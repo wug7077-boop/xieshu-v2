@@ -335,8 +335,10 @@ async function gitHookItems(project, source, {settings, run, uninstall, blocked,
     const reason = current.blockers.join('；') || '共享 Git Hook 仍有需求者';
     return [planned({...item, status: 'retained', reason, demanders: current.demanders, blockers: current.blockers}, 'skip', reason)];
   }
-  const safeguard = blocked ?? (current.installation.conflict && !(uninstall && current.fingerprint) ? current.reason : null);
   const recoverWithoutDemand = recovering && authoritative && !installGitHookDemand;
+  const hasBlockingConflict = hook => hook.installation.conflict && (!recoverWithoutDemand || hook.installation.managed) &&
+    !(uninstall && hook.fingerprint);
+  const safeguard = blocked ?? (hasBlockingConflict(current) ? current.reason : null);
   const remove = uninstall || recoverWithoutDemand;
   const change = remove ? (current.installation.managed || recoverWithoutDemand) && 'remove'
     : (authoritative && !installGitHookDemand) || (current.status === 'pass' && !recovering) ? null : 'install';
@@ -344,7 +346,7 @@ async function gitHookItems(project, source, {settings, run, uninstall, blocked,
     const on = withStore(settings.filename, true, store => store.readSnapshot(() =>
       isConfigAuthoritative(store.configAuthorityPhase()) ? undefined : pluginEnabled(store, project.profile.repository, gitHooksPlugin)));
     const latest = await projectGitHooks('status', project, {run, enabled: on, filename: settings.filename});
-    if (latest.installation.conflict && !recoverWithoutDemand && !(uninstall && latest.fingerprint)) throw new Error(latest.reason);
+    if (hasBlockingConflict(latest)) throw new Error(latest.reason);
     return projectGitHooks(remove ? 'uninstall' : 'install', project, {run, enabled: on, filename: settings.filename, recoverStaleLock: recovering, leaseId});
   }) : planned(item, 'skip', safeguard ?? current.reason)];
 }

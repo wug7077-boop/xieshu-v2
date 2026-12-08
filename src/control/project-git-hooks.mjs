@@ -239,12 +239,12 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
         return {...before, status: 'retained', demanders, blockers,
           reason: blockers.join('；') || '共享 Git Hook 仍有需求者'};
       }
-      if (!before.installation.managed && !resumeRemoval) {
+      if (!before.installation.managed && !recoverStaleLock) {
         keepUninstallMarker = false;
         return before;
       }
       const receipt = await ifPresent(() => readFile(receiptPath, 'utf8'));
-      const onlyDirectories = !before.installation.managed && receipt === undefined;
+      const onlyDirectories = !before.installation.managed && !before.configured.includes(directory) && receipt === undefined;
       const observedFiles = before.files.map(file => [file.path, file.actualSha256]);
       const occupied = await ifPresent(() => lstat(directory));
       const onlyConfig = before.installation.managed && !occupied?.isDirectory() &&

@@ -3123,6 +3123,73 @@ test('authoritative acceptance-only recovery releases an interrupted uninstall w
   assert.equal(f.update(store => store.uninstallAdmissionBlocker(repository)), null);
 });
 
+test('authoritative recovery preserves external Git Hooks when no Git Hook is demanded', async t => {
+  for (const scenario of ['external hooksPath', 'default hooks directory', 'orphaned fingerprint', 'mixed hooksPath']) {
+    await t.test(scenario, async t => {
+      const f = await fixture(t, {acceptanceOnly: true});
+      f.update(store => {
+        const {projectId} = store.projectIdentity(repository);
+        store.putContainer({projectId, containerId: 'acceptance', businessType: 'acceptance', name: 'acceptance'});
+        store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+      });
+      await f.injection('apply');
+      const gitDirectory = path.join(f.main, '.git');
+      const stateDirectory = path.join(gitDirectory, 'xieshu-v2');
+      const managedDirectory = path.join(stateDirectory, 'git-hooks');
+      const externalDirectory = path.join(f.directory, 'external-hooks');
+      const file = path.join(scenario === 'default hooks directory' ? path.join(gitDirectory, 'hooks') : externalDirectory, 'pre-commit');
+      const content = '#!/bin/sh\n# User-owned Git hook\nexit 0\n';
+      await mkdir(path.dirname(file), {recursive: true});
+      await writeFile(file, content, {mode: 0o755});
+      const configured = [];
+      if (scenario !== 'default hooks directory') configured.push(externalDirectory);
+      if (scenario === 'mixed hooksPath') configured.push(managedDirectory);
+      for (const value of configured) await f.git(f.main, 'config', '--local', '--add', 'core.hooksPath', value);
+
+      const ownerPid = interruptedProjectUninstall(f, {'clarification.enabled': false});
+      const lock = path.join(stateDirectory, 'git-hooks.lock');
+      if (scenario === 'external hooksPath') {
+        await mkdir(lock, {recursive: true});
+        await symlink(String(ownerPid), path.join(lock, 'owner'));
+        await writeFile(path.join(lock, 'uninstall'), '');
+      }
+      const receipt = path.join(stateDirectory, 'git-hooks-fingerprint.json');
+      const invalidReceipt = JSON.stringify({hooksPath: managedDirectory, manifestSha256: '0'.repeat(64)});
+      if (scenario === 'orphaned fingerprint') {
+        await mkdir(stateDirectory, {recursive: true});
+        await writeFile(receipt, invalidReceipt);
+      }
+      assert.equal(f.update(store => store.uninstallAdmissionBlocker(repository)), 'uninstall-recovery-required');
+      if (scenario === 'external hooksPath') {
+        const setInstance = state => f.update(store => store.putInstance({projectId: store.projectIdentity(repository).projectId,
+          containerId: 'acceptance', instanceId: 'busy-acceptance', state}));
+        setInstance('active');
+        await assert.rejects(recoverRepoInjectionCLI(f), /uninstall-recovery-required/);
+        assert.equal(injectionLease(f).state, 'recovery-required');
+        assert.equal(await readFile(path.join(lock, 'uninstall'), 'utf8'), '');
+        setInstance('closed');
+      }
+      if (scenario === 'orphaned fingerprint' || scenario === 'mixed hooksPath') {
+        await assert.rejects(recoverRepoInjectionCLI(f), /uninstall-recovery-required/);
+        assert.equal(injectionLease(f).state, 'recovery-required');
+        if (scenario === 'orphaned fingerprint') assert.equal(await readFile(receipt, 'utf8'), invalidReceipt);
+      } else {
+        const recovered = await recoverRepoInjectionCLI(f);
+        assert.ok(recovered.results.some(row => row.id === 'git-hooks' && row.change === 'remove' && row.status === 'applied'));
+        assert.equal(gitHook(recovered.readback).status, 'disabled');
+        await assert.rejects(stat(lock), {code: 'ENOENT'});
+        await assert.rejects(stat(managedDirectory), {code: 'ENOENT'});
+        assert.equal(injectionLease(f), undefined);
+        assert.equal(f.update(store => store.uninstallAdmissionBlocker(repository)), null);
+      }
+      assert.equal(await readFile(file, 'utf8'), content);
+      assert.equal((await stat(file)).mode & 0o777, 0o755);
+      if (configured.length) assert.equal(await f.git(f.main, 'config', '--get-all', 'core.hooksPath'), configured.join('\n') + '\n');
+      else await assert.rejects(f.git(f.main, 'config', '--get', 'core.hooksPath'), {code: 1});
+    });
+  }
+});
+
 test('recovery finishes a partially removed Git Hook once the container withdraws its last demand', async t => {
   const f = await fixture(t);
   await f.injection('apply');
