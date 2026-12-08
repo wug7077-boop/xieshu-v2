@@ -271,6 +271,55 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.match(conflict.reason, new RegExp(`communication message.*--reply-to ${changedSequence}\\b`));
 });
 
+test('directory SessionEnd with an explicit session reports within the host deadline without probing Git', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-ending-deadline-'));
+  const checkout = path.join(home, 'checkout');
+  execFileSync('git', ['init', '-q', checkout]);
+  const tools = path.join(home, 'tools');
+  await mkdir(tools);
+  const gitCalls = path.join(home, 'git-calls');
+  await writeFile(path.join(tools, 'git'), `#!/bin/sh
+printf '%s\\n' "$*" >> "$XIESHU_TEST_GIT_CALLS"
+if [ "$*" = "rev-parse --show-toplevel" ]; then exec sleep 5; fi
+exit 1
+`, {mode: 0o700});
+  const env = {HOME: home, PATH: tools + path.delimiter + process.env.PATH, XIESHU_COMMUNICATION_HOME: home,
+    XIESHU_TEST_GIT_CALLS: gitCalls, ORCA_AGENT_SESSION_ID: session};
+  const statePath = path.join(home, 'registry.sqlite');
+  const db = openProjectStore(statePath);
+  db.put({state: 'active', profile: {repository}});
+  const service = communicationService(db);
+  const {threadId} = service.bind({repository, issue: 7, session});
+  db.putCommunicationThread({...service.binding(threadId), finalization: {decisionId: 'fixture'}});
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  grantAccess(db, {role: 'agent', session, repository, threadId, api: listening.url, env});
+  const [dispatch] = listening.server.listeners('request');
+  listening.server.removeListener('request', dispatch);
+  listening.server.on('request', (request, response) => {
+    if (request.url !== '/v1/active-thread') return dispatch(request, response);
+    setTimeout(() => { if (!response.destroyed) dispatch(request, response); }, 900);
+  });
+  manageCommunicationHooks('install', checkout, {agents: ['codex'], env});
+  const {hooks} = JSON.parse(await readFile(path.join(checkout, '.codex/hooks.json'), 'utf8'));
+  const [handler] = hooks.SessionEnd[0].hooks;
+  assert.equal(handler.timeout, 3);
+  service.message(threadId, {operationKey: 'pending', text: '退出前尚有待办'}, {role: 'user', entry: 'workbench'});
+  await writeFile(gitCalls, '');
+  const hook = fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url));
+  const child = spawn(process.execPath, [hook, '--agent', 'codex', '--scope', 'directory'], {
+    cwd: checkout, env, timeout: handler.timeout * 1000, stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  const exited = once(child, 'exit');
+  child.stdin.end(JSON.stringify({hook_event_name: 'SessionEnd', session_id: 'native-end', cwd: checkout}));
+  const [code, signal] = await exited;
+  const report = service.view(threadId).events.at(-1);
+  assert.equal(report.type, 'agent.stopped', `Hook 退出状态 ${signal ?? code}`);
+  assert.equal(report.stoppage.reason, 'native-exit');
+  assert.equal(code, 0);
+  assert.equal(await readFile(gitCalls, 'utf8'), '');
+});
+
 test('workbench native turns finish and keep the Stop guard active', async t => {
   for (const {agent, subject} of [
     {agent: 'codex', subject: {task: 'workbench-native'}},

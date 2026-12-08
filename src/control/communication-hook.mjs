@@ -247,24 +247,32 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
   }
   const stopping = eventName === 'Stop' || Object.hasOwn(endingReasons, eventName);
   if (!scheduling && !invocation && !stopping && !['SessionStart','UserPromptSubmit'].includes(eventName)) return {output:{}};
-  const workspace = await findHookWorktree(hookWorkspaceCandidates(payload));
   const fallback = payload.cwd ?? payload.workspacePaths?.[0];
-  // An unknown checkout disables worktree-based lookup. Native identities can still authenticate communication.
-  const cwd = workspace?.failure ? null : workspace?.cwd ??
-    (typeof fallback === 'string' && path.isAbsolute(fallback) ? fallback : null);
-  const repositoryHandlesEvent = () => scope === 'user' && workspace?.top &&
-    hasActiveRepoCommunicationHook(workspace.top, agent, nativeEvent, {cwd: process.cwd(), workspaceCwd: cwd, env, payload});
+  const fallbackCwd = typeof fallback === 'string' && path.isAbsolute(fallback) ? fallback : null;
+  let worktreeLookup;
+  const resolveWorktree = () => worktreeLookup ??= findHookWorktree(hookWorkspaceCandidates(payload));
+  const worktreeCwd = workspace => workspace?.failure ? null : workspace?.cwd ?? fallbackCwd;
+  const repositoryHandlesEvent = async () => {
+    if (scope !== 'user') return false;
+    const workspace = await resolveWorktree();
+    return workspace?.top && hasActiveRepoCommunicationHook(workspace.top, agent, nativeEvent, {
+      cwd: process.cwd(), workspaceCwd: workspace.cwd, env, payload,
+    });
+  };
   if (scheduling) {
-    if (repositoryHandlesEvent()) return {output:{}};
+    if (await repositoryHandlesEvent()) return {output:{}};
+    const cwd = worktreeLookup ? worktreeCwd(await worktreeLookup) : undefined;
     return runCommunicationScheduleGuard({payload, env, cwd});
   }
   let journal;
   let connected = false;
   try {
+    const needsWorktree = env.ORCA_STRUCTURED_SESSION === '1' && !env.ORCA_AGENT_SESSION_ID && !env.ORCA_TERMINAL_HANDLE;
+    const cwd = needsWorktree ? worktreeCwd(await resolveWorktree()) : null;
     const session = await communicationSession(env, undefined, {cwd, agent});
     if (!session) return {output:{}};
     const credential = machineCredential('agent',session,env);
-    if (!credential || repositoryHandlesEvent()) return {output:{}};
+    if (!credential || await repositoryHandlesEvent()) return {output:{}};
     connected = true;
     let turn;
     // PreInvocation repeats before model/tool steps. Only a transcript-backed user boundary may
@@ -291,8 +299,9 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         if (turn && !turn.stopped) journal.stopped(turn.turn);
         return {output:{}};
       }
-      if (cwd && (stop.driveState.state === 'RUNNABLE' || (nativeReply && stop.entry === 'main-agent'))) {
-        if (isConfirmedDeliveryWorker(cwd, session)) return {output:{}};
+      const workerCwd = worktreeLookup ? worktreeCwd(await worktreeLookup) : nativeEvent === 'Stop' ? fallbackCwd : null;
+      if (workerCwd && (stop.driveState.state === 'RUNNABLE' || (nativeReply && stop.entry === 'main-agent'))) {
+        if (isConfirmedDeliveryWorker(workerCwd, session)) return {output:{}};
       }
       if (nativeReply && stop.entry === 'main-agent') {
         if (antigravity) payload = {...payload, last_assistant_message: agyTurn.reply};
