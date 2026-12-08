@@ -233,10 +233,10 @@ export function communicationService(store, {
     if (actor?.role === 'agent') agentFor(thread, actor);
   }
 
-  function writableThread(thread) {
-    if (thread.releasedAt) {
-      throw communicationError(409, 'thread-released', '本事项已释放主会话，历史仍可查看，留言已关闭。');
-    }
+  function writableThread(thread, {actor, operationKey, replyTo} = {}) {
+    if (!thread.releasedAt) return;
+    if (actor?.role === 'agent' && store.hasPendingContinuationResult(thread, operationKey, replyTo)) return;
+    throw communicationError(409, 'thread-released', '本事项已释放主会话，历史仍可查看，留言已关闭。');
   }
 
   // 用户入口在写事务内核对总开关和本事项是否已切换（工单定稿回执确认或开工接入）。切换后旧入口的新增写入被拒；
@@ -519,7 +519,7 @@ export function communicationService(store, {
           throw communicationError(409, 'thread-subject-conflict', '已有线程属于独立任务，无法提交工单草稿');
         }
         return command(thread, actor, operationKey, 'draft.submitted', content, () => {
-          writableThread(thread);
+          writableThread(thread, {actor, operationKey, replyTo: content.replyTo});
           const events = store.communicationEvents(thread.threadId);
           const version = events.findLast(event => event.type === 'draft.submitted')?.draft.version ?? null;
           if (content.expectedVersion !== version) {
@@ -845,7 +845,7 @@ export function communicationService(store, {
           throw communicationError(403, 'user-entry-required', '草稿修改提议须由当前用户入口提交');
         }
         return command(thread, actor, operationKey, 'message.recorded', content, () => {
-          if (!content.delivery?.receipts.length) writableThread(thread);
+          if (!content.delivery?.receipts.length) writableThread(thread, {actor, operationKey, replyTo: content.replyTo});
           if (actor.role === 'user' && thread.mergedDelivery) {
             throw communicationError(409, 'delivery-merged', '本事项已合并，历史仍可查看，留言已关闭');
           }

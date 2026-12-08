@@ -1339,19 +1339,23 @@ function projectStoreForConnection(db, readOnly) {
   function hasOpenRequests(store, threadId) {
     return projectCommunication(store.communicationEvents(threadId)).requests.some(request => request.state === 'open');
   }
+  function originalV2Transition(store, thread, intake = thread.issue && store.operation(thread.repository, thread.threadId + '-intake')) {
+    const {threadId, repository, continuation, sessionId} = thread;
+    if (intake?.type !== 'issueTaskIntake' || intake.engineVersion !== 'v2' || intake.workflowId !== threadId + '-intake' ||
+        !intake.runId || (continuation && continuation.intakeRunId !== intake.runId)) return null;
+    const event = store.latestTransitionEvent(threadId, intake.runId);
+    if (!event || event.threadId !== threadId || event.workflowId !== intake.workflowId || event.runId !== intake.runId ||
+        event.engineVersion !== 'v2' || repositoryKey(event.repository) !== repositoryKey(repository) ||
+        (event.payload.continuation?.sessionId && event.payload.continuation.sessionId !== sessionId)) return null;
+    return event;
+  }
   function terminalThread(store, thread) {
     if (thread.mergedDelivery) return true;
     const {threadId, repository, instanceId, containerId, continuation} = thread;
     const intake = thread.issue && store.operation(repository, threadId + '-intake');
     if (store.latestTerminalDeliveryObservation(threadId, continuation?.intakeRunId ?? intake?.runId) ||
         store.operation(repository, threadId)?.state === 'done' || intake?.state === 'done') return true;
-    if (intake?.type === 'issueTaskIntake' && intake.engineVersion === 'v2' && intake.workflowId === threadId + '-intake' &&
-        intake.runId && (!continuation || continuation.intakeRunId === intake.runId)) {
-      const event = store.latestTransitionEvent(threadId, intake.runId);
-      if (terminalTransition(event) && event.threadId === threadId && event.workflowId === intake.workflowId &&
-          event.runId === intake.runId && repositoryKey(event.repository) === repositoryKey(repository) &&
-          (!event.payload.continuation?.sessionId || event.payload.continuation.sessionId === thread.sessionId)) return true;
-    }
+    if (terminalTransition(originalV2Transition(store, thread, intake))) return true;
     if (readOnly && !hasTable('instances')) return false;
     const projectId = thread.projectId ?? store.projectIdentity(repository)?.projectId;
     return Boolean(projectId && (instanceId ? store.instance(projectId, containerId, instanceId)
@@ -1658,6 +1662,13 @@ function projectStoreForConnection(db, readOnly) {
     },
     releaseCompletedSessionThread(sessionId, releasedAt) {
       return atomic(() => releaseThread(this, this.communicationThreadBySession(sessionId), releasedAt));
+    },
+    hasPendingContinuationResult(thread, operationKey, replyTo) {
+      const continuation = thread.continuation && originalV2Transition(this, thread)?.payload.continuation;
+      if (!continuation || continuation.sessionId !== thread.sessionId) return false;
+      return continuation.items.some(({claim, result, disposition}) =>
+        claim && claim.operationKey === operationKey && !result && !disposition &&
+        (!claim.answerSequence || (replyTo === claim.answerSequence && thread.readSequence >= claim.answerSequence)));
     },
     communicationThreads(repo) {
       if (readOnly && !hasTable('communication_threads')) return [];

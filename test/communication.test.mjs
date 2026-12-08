@@ -17,9 +17,11 @@ import {
   requestStage,
 } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { claimContinuation, finishContinuation } from '../src/domain/delivery-core.mjs';
 import { digest, grantAccess, machineCredential, permits } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { recordDriveTerminal } from '../src/control/communication-drive.mjs';
+import { deliveryCoreActivities } from '../src/control/delivery-core-activities.mjs';
 import { observeDeliveryTermination } from '../src/control/delivery-terminal.mjs';
 import { consumeDeliveryTransitions } from '../src/control/delivery-transition-consumer.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
@@ -419,6 +421,69 @@ test('a V2 merge receipt frees the main session before the communication project
   assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
   assert.equal(consumeDeliveryTransitions(store), 2);
   assert.deepEqual(store.communicationThread(threadId).mergedDelivery, {pr: 3, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)});
+  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
+});
+
+test('a released V2 thread still accepts original claim results during Run closure', async t => {
+  const {service, store, filename, finalized} = await fixture(t);
+  const owner = agent(SESSION_A);
+  const subject = {repository: REPO, issue: 7};
+  const {threadId} = service.bind({...subject, session: SESSION_A});
+  finalized(threadId);
+  const {request: {requestId}} = service.request(threadId, {operationKey: 'ask', kind: 'clarification', question: '确认？'}, owner);
+  const answer = service.answer(threadId, requestId, {operationKey: 'answer', answer: {text: '已确认'}}, workbench());
+  const runId = 'original-v2-run';
+  const workflowId = threadId + '-intake';
+  store.putOperation(REPO, {id: workflowId, workflowId, runId, engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved'});
+  store.putCommunicationThread({...store.communicationThread(threadId), continuation: {intakeRunId: runId, sessionId: SESSION_A}});
+
+  const active = {runId, sessionId: SESSION_A, mode: 'active', items: [
+    {id: 'delivery:review', ready: true}, {id: 'reply:' + requestId, ready: true, answerSequence: answer.sequence},
+    {id: 'delivery:unfinished', ready: true},
+  ]};
+  const items = active.items.map(({id}) => ({
+    ...claimContinuation(active, {id, sessionId: SESSION_A, commandKey: id}, answer.at).item, ready: false,
+  }));
+  const continuation = {...active, mode: 'closed', items};
+  const state = {phase: 'merged', target: {pr: 3, sha: 'a'.repeat(40)}, mergeSha: 'b'.repeat(40)};
+  const terminal = {stream: threadId, epoch: runId, workflowId, runId, threadId, repository: REPO, engineVersion: 'v2'};
+  store.appendTransitionEvent({...terminal, sequence: 1, kind: 'delivery.merged', payload: {state, continuation}});
+  const {releasedAt} = store.communicationThread(threadId);
+  assert.ok(releasedAt);
+  const next = issueTaskId(REPO, 8);
+  assert.equal(service.reserveLaunchOwner({repository: REPO, issue: 8, workflowId: next}, SESSION_A), SESSION_A);
+
+  const [review, reply, unfinished] = items;
+  const message = {operationKey: review.claim.operationKey, text: '已核对实际结果'};
+  const draft = {...subject, operationKey: reply.claim.operationKey, expectedVersion: null,
+    draft: {title: '按答复补录', goal: '说明变更'}};
+  const released = {status: 409, code: 'thread-released'};
+  assert.throws(() => service.message(threadId, {...message, operationKey: 'ordinary'}, owner), released);
+  assert.throws(() => service.message(threadId, message, workbench()), released);
+  assert.throws(() => service.request(threadId, {operationKey: review.claim.operationKey, kind: 'clarification', question: '继续吗？'}, owner), released);
+  const recorded = service.message(threadId, message, owner);
+  assert.throws(() => service.submitDraft({...draft, replyTo: answer.sequence}, owner), released);
+  service.confirmRead(threadId, answer.sequence, owner);
+  assert.throws(() => service.submitDraft(draft, owner), released);
+  const submitted = service.submitDraft({...draft, replyTo: answer.sequence}, owner);
+
+  t.mock.method(Context, 'current', () => ({info: {workflowExecution: {workflowId, runId}}}));
+  const activities = deliveryCoreActivities({filename, workflowId, threadId, repository: REPO, runId, providers: []});
+  const settled = [recorded, submitted].map((receipt, index) => {
+    const {id, claim} = items[index];
+    const {sequence, eventId} = receipt;
+    const observed = activities.readContinuationResult(SESSION_A, claim, sequence);
+    const result = finishContinuation(continuation, {id, sessionId: SESSION_A, operationKey: claim.operationKey,
+      sequence, outcome: 'completed'}, observed);
+    assert.equal(result.status, 'settled');
+    assert.equal(result.result.eventId, eventId);
+    return {...items[index], result: result.result};
+  });
+  store.appendTransitionEvent({...terminal, sequence: 2, kind: 'continuation.closed', payload: {state,
+    continuation: {...continuation, items: [...settled, {...unfinished, disposition: 'continuation-abandoned'}]}}});
+  assert.throws(() => service.message(threadId, {...message, operationKey: unfinished.claim.operationKey}, owner), released);
+  assert.deepEqual(service.message(threadId, message, owner), {...recorded, duplicate: true});
+  assert.equal(store.communicationThread(threadId).releasedAt, releasedAt);
   assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
 });
 

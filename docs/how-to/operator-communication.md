@@ -384,7 +384,7 @@ XIESHU_ISSUE_CORE_V2_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
 
 ### 受管项目的 V2 工单
 
-普通工单的续办待办由原 `deliveryCoreV2` Run 的跃迁生成。用 `continuation`、`continuation-claim` 和 `continuation-result` 回读、认领和回传，已认领的工作在原 Run 退出后可回读裁决。认领后用原认领键发送结果消息，随后传回该消息的实际序号。网络中断时以相同参数重发。若原 Run 已拒绝某条命令，修正结果序号后用新的 `--command-key` 提交，`--operation-key` 仍传原认领键。
+普通工单的续办待办由原 `deliveryCoreV2` Run 的跃迁生成。用 `continuation`、`continuation-claim` 和 `continuation-result` 回读、认领和回传。认领后用原认领键发送结果消息，随后传回该消息的实际序号。即使旧线程已释放主会话，原主会话仍可在原 Run 的回传窗口内用该键提交尚未结清的结果，并在 Run 退出后回读裁决。网络中断时以相同参数重发。若原 Run 已拒绝某条命令，修正结果序号后用新的 `--command-key` 提交，`--operation-key` 仍传原认领键。
 
 4330 停机时交付 Run 继续写本地登记库。恢复后 4330 依序投影已保存的跃迁和唤醒。原 Run 取消后，同键重试回读已保存的回执或终态裁决。操作端可用原开工回执的 `registration` 查询 Workflow 状态和 `publishedSequence`。[原 Run 裁决](../reference/architecture.md#52-版本隔离与原-run-裁决)
 
