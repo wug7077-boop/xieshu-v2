@@ -33,7 +33,8 @@ export function gateIntentOutcome({state, operationKey, receipt, error}) {
   if (state === 'failed') {
     const verdict = ['read-unavailable', 'reject-to-author'].includes(error?.verdict) ? error.verdict : 'block-for-human';
     return {verdict, operationKey, reason: error?.reason ?? 'dispatch-rejected',
-      ...(verdict === 'read-unavailable' && {retryableRead: true})};
+      ...(verdict === 'read-unavailable' && {retryableRead: true}),
+      ...(verdict === 'reject-to-author' && error?.receipt != null && {receipt: error.receipt})};
   }
   if (state === 'intent-recorded') return {verdict: 'wait', operationKey};
   return {verdict: 'reconcile-required', operationKey};
