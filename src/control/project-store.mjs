@@ -1418,8 +1418,10 @@ function configStore(db, atomic, hasTable) {
   function validateChildren(owner, projectConfig, proposed) {
     const {profile, pathPolicy, pathAllowlist} = JSON.parse(owner.data);
     const authoritative = ['cutover-frozen', 'retired'].includes(configMigration(containerConfigMigrationKey)?.phase);
-    const containers = db.prepare('SELECT container_id, business_type, config_json FROM containers WHERE project_id=?')
-      .all(owner.project_id).map(({container_id: containerId, business_type: businessType, config_json}) => ({
+    // Tombstoned children retain their override for history but no longer inherit project settings.
+    const activeChildren = authoritative && !proposed ? " AND state<>'tombstone'" : '';
+    const containers = db.prepare(`SELECT container_id, business_type, config_json FROM containers
+      WHERE project_id=?${activeChildren}`).all(owner.project_id).map(({container_id: containerId, business_type: businessType, config_json}) => ({
         containerId, businessType,
         declared: authoritative ? JSON.parse(config_json)
           : containerId === defaultContainerId ? singlePrContainerConfig(profile) : profile.containers?.[containerId],

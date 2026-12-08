@@ -186,9 +186,9 @@ Stop 在原会话内推进未完成项，合法停靠后的跨空闲投递仍由
 
 4330 的 `GET /v1/config/{global,project,container}` 与本地 `project config show` 共用控制端读用例。项目和容器请求带 `repository`，容器请求还带 `containerId`。返回值包括声明、覆盖、有效值、来源和覆盖修订号。有效修订号是解析后的值、来源和 Floor 的摘要。项目视图也列出可配置容器。仓级请求要求 `workbench` 或 `operator` 的登记仓授权。全局请求要求同类凭据有显式 `global` 授权。
 
-`POST /v1/config/{global,project,container}` 和本地 `project config set|unset` 复用同一写用例。在同一短同步事务内先核对授权和迁移阶段，然后按身份和 `operationKey` 回读 `command_receipts`。同键同载荷回放原回执，同键异载荷返回 409。新操作按 `expectedRevision` 提交，冲突返回 `revision-conflict` 及当前 `revision`。仓级写入同时复核子容器覆盖，冲突返回 422 和具体容器，整笔回滚。全局偏好独立解析与保存，无需读取仓库或容器配置。无变化的写入只登记操作回执。清除末项时保存规范空配置并递增修订号。仅 `cutover-frozen` 和 `retired` 阶段接受修改。
+`POST /v1/config/{global,project,container}` 和本地 `project config set|unset` 复用同一写用例。在同一短同步事务内先核对授权和迁移阶段，然后按身份和 `operationKey` 回读 `command_receipts`。同键同载荷回放原回执，同键异载荷返回 409。新操作按 `expectedRevision` 提交，冲突返回 `revision-conflict` 及当前 `revision`。仓级写入同时复核仍在生命周期内的子容器覆盖，冲突返回 422 和具体容器，整笔回滚。墓碑容器保留历史覆盖，项目写入跳过这些覆盖。全局偏好独立解析与保存，无需读取仓库或容器配置。无变化的写入只登记操作回执。清除末项时保存规范空配置并递增修订号。仅 `cutover-frozen` 和 `retired` 阶段接受修改。
 
-配置表经同事务触发器投影为 `global-config`、`project-config` 和 `container-config`。变更记录固化仓库、项目与容器授权维度，只包含身份、Schema 版本、修订号、时间和区块名。历史事件按写入时的归属过滤，授权快照使用相同维度恢复当前配置元数据。客户端收到相关事件或快照后重新查询配置视图。
+离线 CLI 在写锁内核对权威阶段，然后在同一事务中补齐登记结构与触发器。配置表经同事务触发器投影为 `global-config`、`project-config` 和 `container-config`。变更记录固化仓库、项目与容器授权维度，只包含身份、Schema 版本、修订号、时间和区块名。历史事件按写入时的归属过滤，授权快照使用相同维度恢复当前配置元数据。客户端收到相关事件或快照后重新查询配置视图。
 
 文档治理页面由独立 DSH 插件提供，经固定项目 CLI 读取计划、确认派发和查询进度。工作台启动器管理治理 Worker，独立执行也可由 `governance-worker` 轮询原队列。页面的装卸和查询均不触发 Worker 启停。文档治理派发用已确认的目录迁移计划登记一个 Workflow。计划标识包含控制仓治理规范的共用段，派工简报和候选复查使用该计划固定的原文。回执丢失时按原分支、操作标记和基线核对独立 Orca 工作树。脚本把无冲突的变更暂存，已执行的补丁可用暂存路径和反向检查回读。Claude 复用工作树写入权与首发简报回执。候选须从原会话回报，完整 SHA 与工作树 HEAD 一致，工作树干净且只含受支持文件类型的改动，治理复查没有待处理项。迁移计划之外的文档改动不再拦截候选，路径和差异随本地候选记录，供维护者在派发进度中审阅。该 Workflow 在本地候选核对后结束。
 

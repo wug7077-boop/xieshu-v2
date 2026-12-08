@@ -1176,6 +1176,20 @@ test('configuration HTTP checks scopes and atomically applies optimistic idempot
   assert.equal(independent.body.effective.orca.worktreeDisplayName, false);
   assert.ok(!('conflicts' in independent.body));
   assert.equal(store.projectConfig(projectId).revision, 1);
+
+  const scope = {projectId, containerId: configContainerId};
+  const {generation} = store.beginContainerDrain(scope);
+  const {blockers, tombstone} = store.completeContainerTombstone(scope, generation);
+  assert.deepEqual(blockers, []);
+  store.completeLifecycleTombstone(tombstone.tombstoneId);
+  assert.equal((await get(limited, 'config/container', target)).status, 404);
+  assert.deepEqual((await get(limited, 'config/project', {repository})).body.containers, []);
+  const afterRetirement = await post(limited, 'config/project', {
+    operationKey: 'project-after-tombstone', repository, expectedRevision: 1, set: {'clarification.enabled': true},
+  });
+  assert.equal(afterRetirement.status, 200, JSON.stringify(afterRetirement.body));
+  assert.equal(afterRetirement.body.revision, 2);
+  assert.deepEqual(store.containerConfigOverride(projectId, configContainerId).document.guardFloor.allow, ['src/a']);
 });
 
 test('workbench control writes enforce repository grants and record idempotent changes', async t => {

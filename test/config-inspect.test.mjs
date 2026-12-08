@@ -8,6 +8,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { grantAccess } from '../src/control/communication-access.mjs';
+import { listenCommunication } from '../src/control/communication-http.mjs';
+import { communicationService } from '../src/control/communication.mjs';
 import { inspectConfig } from '../src/control/config-inspect.mjs';
 import {
   isFlowPluginEnabled, isIssueReviewEnabled, isProjectGitHooksEnabled, listFlowPlugins,
@@ -104,9 +107,21 @@ test('local configuration CLI reads and patches the registry without a workbench
   assert.equal(store.globalConfig().revision, 0);
 
   store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
+  const oldCursor = store.readChanges().watermark;
+  // The base registry already has the configuration tables but predates their stream triggers.
+  seedLegacy(filename, db => {
+    for (const table of ['global_config', 'project_config', 'container_config_overrides']) {
+      for (const verb of ['INSERT', 'UPDATE', 'DELETE']) db.exec(`DROP TRIGGER stream_${table}_${verb}`);
+    }
+  });
+  await rejectConfig([...globalSet, '--expected-revision', '1'], /revision-conflict/);
+  assert.equal(store.readChanges().watermark, oldCursor);
+  assert.equal(store.globalConfig().revision, 0);
   const global = await config(...globalSet);
   assert.equal(global.effective.interaction.operatorChannel, 'main-agent');
   assert.deepEqual(await config(...globalSet), global);
+  const globalChanges = store.readChanges({afterSeq: oldCursor}).events;
+  assert.deepEqual(globalChanges.map(event => [event.entityKind, event.data.revision]), [['global-config', 1]]);
   const settings = await config(...projectSet);
   assert.equal(settings.effective.review.dispatchEnabled, false);
   const override = await config(...containerSet);
@@ -120,6 +135,36 @@ test('local configuration CLI reads and patches the registry without a workbench
   assert.equal(clear.effective.candidates.dualCandidate, false);
   assert.deepEqual(store.containerConfigOverride(projectId, containerId).document, {schemaVersion: 1});
   assert.equal((await config('show', ...container)).revision, 2);
+  assert.deepEqual(store.readChanges({afterSeq: oldCursor}).events.map(event => [event.entityKind, event.data.revision]),
+    [['global-config', 1], ['project-config', 1], ['container-config', 1], ['container-config', 2]]);
+
+  const reopened = openProjectStore(filename);
+  const controller = await listenCommunication(communicationService(reopened), {port: 0, pollIntervalMs: 10});
+  try {
+    const {file} = grantAccess(reopened, {role: 'workbench', repository, api: controller.url, env});
+    const {token} = JSON.parse(await readFile(file, 'utf8'));
+    const response = await fetch(controller.url + '/v1/events', {
+      headers: {authorization: 'Bearer ' + token, 'last-event-id': String(oldCursor)},
+      signal: AbortSignal.timeout(5000),
+    });
+    assert.equal(response.status, 200);
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let frames = '';
+    while ((frames.match(/event: change/g) ?? []).length < 3 || !frames.endsWith('\n\n')) {
+      const {done, value} = await reader.read();
+      assert.equal(done, false);
+      frames += value;
+    }
+    assert.doesNotMatch(frames, /event: snapshot/);
+    assert.deepEqual([...frames.matchAll(/data: (.*)\n/g)].map(([, data]) => {
+      const frame = JSON.parse(data);
+      return [frame.entityKind, frame.data.revision];
+    }), [['project-config', 1], ['container-config', 1], ['container-config', 2]]);
+    await reader.cancel();
+  } finally {
+    await controller.close();
+    reopened.close();
+  }
 });
 
 test('cold legacy configuration CLI resolves profile containers in a read-only registry', async t => {

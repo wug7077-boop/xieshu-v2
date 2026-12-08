@@ -150,7 +150,12 @@ async function runConfigCommand(command, argv) {
       result = readContainerConfig(store, scope, input);
     } else {
       const patch = command === 'set' ? {set: configSetArguments(fields)} : {unset: fields};
-      result = writeContainerConfig(store, scope, {...input, operationKey, expectedRevision: Number(revision), ...patch});
+      result = store.transaction(() => {
+        // Check authority under the write lock before upgrading an existing registry.
+        requireConfigWriteAuthority(store);
+        store.backfillIdentities();
+        return writeContainerConfig(store, scope, {...input, operationKey, expectedRevision: Number(revision), ...patch});
+      });
     }
     if (flags.json) console.log(JSON.stringify(result));
     else print(result);
