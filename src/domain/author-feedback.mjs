@@ -6,6 +6,8 @@ export const DEFAULT_REVIEW_FINDING_LIMITS = Object.freeze({
   maxTotalChars: 6000,
 });
 
+export const DEFAULT_REVIEW_SUMMARY_LIMIT = 1000;
+
 export const DEFAULT_PATH_GATE_LIMITS = Object.freeze({
   maxViolations: 50,
   maxFieldChars: 400,
@@ -79,6 +81,27 @@ function formatLabeledField(label, value) {
   const lines = normalized.split('\n');
   if (lines.length === 1) return `  ${label}: ${lines[0]}`;
   return [`  ${label}: ${lines[0]}`, ...lines.slice(1).map(line => `    ${line}`)].join('\n');
+}
+
+/** Format and safely bound a concise review summary without splitting UTF-16 surrogate pairs. */
+export function formatReviewSummary(compacted, maxChars = DEFAULT_REVIEW_SUMMARY_LIMIT) {
+  const findings = Array.isArray(compacted?.findings) ? compacted.findings : [];
+  const totalFindings = Number.isSafeInteger(compacted?.totalFindings) && compacted.totalFindings >= findings.length
+    ? compacted.totalFindings
+    : findings.length;
+  const omittedFindings = Number.isSafeInteger(compacted?.omittedFindings) && compacted.omittedFindings >= 0
+    ? compacted.omittedFindings
+    : Math.max(0, totalFindings - findings.length);
+  const limit = boundedInt(maxChars, DEFAULT_REVIEW_SUMMARY_LIMIT, 1);
+  if (!findings.length) return normalizeText(`审查发现 ${totalFindings} 项缺陷`, limit);
+  const lines = findings.map(item => {
+    const pathText = typeof item?.path === 'string' ? item.path : '';
+    const location = Number.isSafeInteger(item?.line) && item.line > 0 ? `${pathText}:${item.line}` : pathText;
+    const impactText = typeof item?.impact === 'string' ? item.impact : '';
+    return `${location} ${impactText}`.trim();
+  });
+  if (omittedFindings > 0) lines.push(`另有 ${omittedFindings} 项审查发现已按预算省略`);
+  return normalizeText(lines.join('\n'), limit);
 }
 
 /** Deterministically render a structured review-findings block for Orca feedback messages. */

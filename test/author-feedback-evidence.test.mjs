@@ -15,6 +15,7 @@ import {
   DEFAULT_PATH_GATE_LIMITS,
   DEFAULT_REVIEW_FINDING_LIMITS,
   formatReviewFeedbackBlock,
+  formatReviewSummary,
   normalizePathGateDetail,
 } from '../src/domain/author-feedback.mjs';
 import { parseGateManifest } from '../src/domain/delivery-core.mjs';
@@ -294,6 +295,13 @@ test('domain: normalizePathGateDetail validates structure, preserves filename sp
   assert.equal(bounded.violations.length, DEFAULT_PATH_GATE_LIMITS.maxViolations);
   assert.equal(bounded.totalViolations, 55);
   assert.equal(bounded.omittedViolations, 5);
+
+  const surrogatePath = 'a'.repeat(15) + '😀' + 'b'.repeat(20);
+  const boundedField = normalizePathGateDetail({
+    sha: 'a'.repeat(40), baseSha, version: policyVersion, violations: [{path: surrogatePath, rule: 'project.secrets'}],
+  }, {maxFieldChars: 19});
+  assert.equal(boundedField.violations[0].path.isWellFormed(), true);
+  assert.equal(Buffer.from(boundedField.violations[0].path, 'utf8').toString('utf8'), boundedField.violations[0].path);
 });
 
 test('AC1: candidate-review@v2 and merge-review@v2 deliver bounded structured findings via author-feedback@v2', async t => {
@@ -393,6 +401,66 @@ test('AC1: candidate-review@v2 and merge-review@v2 deliver bounded structured fi
   assert.match(sentBodies[1], /delegationId: del-merge-v2/);
   assert.match(sentBodies[1], /1\. src\/file-1\.mjs:11 \(candidate\)/);
   assert.doesNotMatch(sentBodies[1], /omittedFindings:/);
+});
+
+test('AC1 regression: review summary truncation across UTF-16 surrogate boundary stays well-formed and reconciles after UTF-8 transport', async t => {
+  const loneSurrogate = /(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
+  const fixture = await createFixture(t, {
+    orcaSend: () => { throw new Error('response lost after delivery'); },
+  });
+  const {activities, gateContext, putReviewDelegation, sentBodies, orcaHistory} = fixture;
+
+  // Build 4 valid findings so the joined summary exceeds 1000 UTF-16 code units and an emoji spans indices 996/997:
+  // lines 1-3: 3 * (14 + 300) + 3 newlines = 945; line 4 prefix "src/f4.mjs:40 " = 14 -> 959; 959 + 37 = 996.
+  const findings = [
+    makeFinding(1, {path: 'src/f1.mjs', line: 10, impact: 'a'.repeat(300)}),
+    makeFinding(2, {path: 'src/f2.mjs', line: 20, impact: 'b'.repeat(300)}),
+    makeFinding(3, {path: 'src/f3.mjs', line: 30, impact: 'c'.repeat(300)}),
+    makeFinding(4, {path: 'src/f4.mjs', line: 40, impact: 'd'.repeat(37) + '😀' + 'e'.repeat(50)}),
+  ];
+  const rawJoined = findings.map(f => `${f.path}:${f.line} ${f.impact}`).join('\n');
+  assert.ok(rawJoined.length > 1000);
+  assert.equal(rawJoined.charCodeAt(996), 0xd83d);
+  assert.equal(rawJoined.charCodeAt(997), 0xde00);
+
+  const directSummary = formatReviewSummary(compactReviewFindings(findings));
+  assert.ok(directSummary.length <= 1000);
+  assert.ok(directSummary.endsWith('...'));
+  assert.equal(directSummary.isWellFormed(), true);
+  assert.doesNotMatch(directSummary, /[\uD800-\uDFFF]/);
+
+  putReviewDelegation('del-surrogate-boundary', findings);
+  const reject = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-surrogate-boundary'}}},
+  }));
+  assert.equal(reject.verdict, 'reject-to-author');
+  assert.equal(reject.summary, directSummary);
+  assert.doesNotMatch(reject.summary, /[\uD800-\uDFFF]/);
+
+  const fbCtx = gateContext('author-feedback', {pr: null, round: 1, feedback: reject});
+  const intent = await activities.ensureGateIntent(fbCtx);
+  const lost = await activities.dispatchGateOnce(fbCtx, intent.operationKey);
+  assert.equal(lost.verdict, 'reconcile-required');
+  assert.equal(sentBodies.length, 1);
+
+  const body = sentBodies[0];
+  assert.equal(body.isWellFormed(), true);
+  assert.doesNotMatch(body, loneSurrogate);
+  // Summary line itself dropped the boundary emoji cleanly while the structured review block retains the intact emoji.
+  const summarySection = body.slice(body.indexOf('summary: '), body.indexOf('\n\nreviewFeedback:'));
+  assert.doesNotMatch(summarySection, /[\uD800-\uDFFF]/);
+  assert.match(body, /impact: d{37}😀e{50}/);
+
+  // Simulate execFile UTF-8 transport round-trip: if any lone surrogate existed, U+FFFD would break reconcileFeedback().
+  const utf8Echo = Buffer.from(body, 'utf8').toString('utf8');
+  assert.equal(utf8Echo, body);
+  orcaHistory.push({kind: 'message', role: 'user', text: utf8Echo, messageId: 'msg_utf8_reconciled'});
+  const reconciled = await activities.reconcileGateByOriginalKey(fbCtx, intent.operationKey);
+  assert.deepEqual(reconciled, {
+    verdict: 'pass',
+    operationKey: intent.operationKey,
+    receipt: {status: 'confirmed', messageId: 'msg_utf8_reconciled'},
+  });
 });
 
 test('AC2: candidate-verification@v2 and verified-rerun@v3 forward CI checkUrl via author-feedback@v2', async t => {

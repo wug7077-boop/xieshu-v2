@@ -5,7 +5,7 @@ import { Context } from '@temporalio/activity';
 import { bindDeliveryWriter, checkFeedbackWriter } from '../agents/delivery-writer-binding.mjs';
 import { command } from '../agents/native-orca.mjs';
 import { readCandidate, reconcileFeedback, sendFeedback } from '../agents/orca.mjs';
-import { compactReviewFindings, normalizePathGateDetail } from '../domain/author-feedback.mjs';
+import { compactReviewFindings, formatReviewSummary, normalizePathGateDetail } from '../domain/author-feedback.mjs';
 import { evaluateReviewFeedback, parseGateManifest } from '../domain/delivery-core.mjs';
 import { taskApprovalFile } from '../domain/issue-task.mjs';
 import { api } from '../github/api.mjs';
@@ -63,14 +63,6 @@ const implementationPins = [...firstManifest.entries, upgradedRerunV2, ...upgrad
 const applied = receipt => ({status: 'applied', receipt});
 const pending = () => ({status: 'pending'});
 const rejected = (verdict, reason, extra) => ({status: 'rejected', error: {verdict, reason, ...extra}});
-
-function reviewSummary(compacted) {
-  if (!compacted.findings.length) return `审查发现 ${compacted.totalFindings} 项缺陷`;
-  const lines = compacted.findings.map(f => `${f.path}:${f.line} ${f.impact}`);
-  if (compacted.omittedFindings > 0) lines.push(`另有 ${compacted.omittedFindings} 项审查发现已按预算省略`);
-  const text = lines.join('\n');
-  return text.length <= 1000 ? text : text.slice(0, 997).trimEnd() + '...';
-}
 
 function readback(receipt, accepts, project = value => value) {
   if (receipt?.status === 'confirmed' && accepts(receipt)) return applied(project(receipt));
@@ -209,7 +201,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
       const compacted = compactReviewFindings(conclusion?.findings);
       return {
         ...evaluation,
-        summary: reviewSummary(compacted),
+        summary: formatReviewSummary(compacted),
         receipt: {
           kind: 'review',
           delegationId: record.operationId,
