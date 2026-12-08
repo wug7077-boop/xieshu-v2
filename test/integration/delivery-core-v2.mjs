@@ -51,8 +51,8 @@ async function openPort() {
   await new Promise((resolve, reject) => socket.close(error => error ? reject(error) : resolve()));
   return port;
 }
-async function until(label, probe) {
-  const untilAt = Date.now() + 35_000;
+async function until(label, probe, timeoutMs = 35_000) {
+  const untilAt = Date.now() + timeoutMs;
   while (Date.now() < untilAt) {
     const result = await probe();
     if (result) return result;
@@ -85,7 +85,7 @@ try {
   const client = new Client({connection});
   const workflowBundle = await bundleWorkflowCode({workflowsPath: fileURLToPath(new URL('../../src/engine/delivery-core-v2.ts', import.meta.url))});
 
-  async function run(issue, entries, providers, body, extra = () => ({}), terminal = 'COMPLETED', prepared = true, inputOverrides = {}) {
+  async function run(issue, entries, providers, body, extra = () => ({}), terminal = 'COMPLETED', prepared = true, inputOverrides = {}, timeoutMs = 45_000) {
     const manifest = parseGateManifest(entries);
     const threadId = issueTaskId(repository, issue);
     const workflowId = threadId + '-intake';
@@ -108,7 +108,7 @@ try {
     const worker = await Worker.create({connection: native, taskQueue, workflowBundle, maxHeartbeatThrottleInterval: '1 second',
       activities: {...activities, ...extra(activities, {workflowId, runId, threadId, sourceSession})}});
     const timeout = Promise.withResolvers();
-    const timer = setTimeout(() => timeout.reject(new Error('Case timed out: ' + issue)), 45_000);
+    const timer = setTimeout(() => timeout.reject(new Error('Case timed out: ' + issue)), timeoutMs);
     try {
       await worker.runUntil(() => Promise.race([body({handle, runId, threadId, workflowId, service}), timeout.promise]),
         {promiseCompletionTimeout: '5s'});
@@ -588,7 +588,7 @@ try {
       assert.equal((await handle.result()).phase, 'closed');
     });
 
-  await runDeliveryCoreRecoveryScenarios({run, target, until, store, address});
+  await runDeliveryCoreRecoveryScenarios({run, target, until, store, address, workflowBundle, openPort, filename, repository, client, native});
   console.log('deliveryCoreV2: original Runs passed manifest coexistence, target drift, original-key recovery and offline continuation');
 } finally {
   await connection?.close();

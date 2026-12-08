@@ -853,6 +853,22 @@ test('工作台在线交付源可列出并只读回读处于审查停损待人�
     assert.equal(redacted.reason, 'internal-reason-redacted');
     assert.ok(!JSON.stringify(redacted).includes('/var/private/runtime.sqlite'));
 
+    // TD-02 AC4: history-budget-paused is a safe public reason code and passes through unredacted.
+    currentQueryState = {
+      engineVersion: 'v2',
+      phase: 'checking-ci',
+      verdict: 'read-unavailable',
+      reason: 'history-budget-paused',
+      sha,
+      pr: 7,
+      target: { repository, pr: 7, branch: 'xieshu/issue-88', sha, baseSha, policyDigest: 'a'.repeat(64) },
+    };
+    const budgetPaused = await source.read(id, activeRunId);
+    assert.equal(budgetPaused.queryStatus, 'confirmed');
+    assert.equal(budgetPaused.phase, 'checking-ci');
+    assert.equal(budgetPaused.verdict, 'read-unavailable');
+    assert.equal(budgetPaused.reason, 'history-budget-paused');
+
     // Advisory 1: recoverIssueWorkspace binds initialHead to original baseSha even when state.target.baseSha advances.
     const originalBaseSha = '1'.repeat(40);
     const advancedBaseSha = '2'.repeat(40);

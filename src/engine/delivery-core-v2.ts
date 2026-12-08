@@ -7,9 +7,11 @@ import {
   DEFAULT_REVIEW_SUMMARY_LIMIT, formatReviewSummary,
 } from '../domain/author-feedback.mjs';
 import {
-  claimContinuation, continuationReplay, DEFAULT_MAX_REVIEW_ROUNDS, deliveryWorkItemId, evaluateGateAdmission,
-  evaluateSeparatedGateStage, finishContinuation, gateFailureVerdict, isGateEvidenceValid, isValidMaxReviewRounds,
-  normalizeGateOutcome, sameGateTarget, transitionEvent, validateReviewRiskAcceptance, validGateTarget,
+  claimContinuation, compactActivityTask, continuationReplay, DEFAULT_MAX_REVIEW_ROUNDS, deliveryWorkItemId,
+  evaluateGateAdmission, evaluateSeparatedGateStage, finishContinuation, gateFailureVerdict,
+  INITIAL_READ_UNAVAILABLE_DELAY_MS, isGateEvidenceValid, isHistoryBudgetNearLimit, isValidMaxReviewRounds,
+  nextReadUnavailableDelayMs, normalizeGateOutcome, sameGateTarget, transitionEvent, validateReviewRiskAcceptance,
+  validGateTarget,
 } from '../domain/delivery-core.mjs';
 
 type Verdict = 'pass' | 'wait' | 'reject-to-author' | 'block-for-human' | 'read-unavailable' | 'reconcile-required';
@@ -18,8 +20,8 @@ type Candidate = Target & {reportId?: string};
 type Gate = {timing: string; id: string; kind: 'readonly' | 'side-effect'; implementationVersion: string; paramsDigest: string};
 type Manifest = {entries: Gate[]; manifestDigest: string};
 type Outcome = {verdict: Verdict; operationKey?: string; reason?: string; summary?: string; receipt?: unknown; evidenceId?: string; retryableRead?: boolean};
-type Task = {input: {sessionId: string; branch: string; baseSha: string}; receipt: object; plan: Plan};
-type Plan = {operationId: string};
+type Task = {input: {sessionId: string; branch: string; baseSha: string}; receipt: object; plan?: Plan};
+type Plan = {operationId: string; enableGitHooks?: boolean};
 type Workspace = {status: 'bound'; binding: Omit<Task, 'plan'>} |
   {status: 'pending'; nativeOperationId?: string; reason: string};
 type Approval = {repository: string; pr: number; sha: string; decisionId: string};
@@ -152,6 +154,7 @@ export async function deliveryCoreV2(input: Input) {
   let rechecks = 0;
   let watching: CancellationScope | undefined;
   let task: Task | undefined;
+  let compactTaskEnabled = false;
   let accepted: {revision: number; decision: Approval} | undefined;
   let reviewRiskAccepted: {revision: number; sha: string; delegationId: string | null; decision: ReviewRiskDecision} | undefined;
   let reviewRejectionCount = 0;
@@ -367,39 +370,144 @@ export async function deliveryCoreV2(input: Input) {
     }
   }
 
+  function backgroundTransition(
+    watchScope: CancellationScope,
+    kind: string,
+    patch: Partial<State>,
+    stillCurrent: () => boolean,
+  ) {
+    return CancellationScope.nonCancellable(() =>
+      transition(kind, patch, undefined, () => !watchScope.consideredCancelled && stillCurrent()));
+  }
+
   async function monitorTarget(bound: Task, scope: CancellationScope) {
-    await scope.run(async () => {
-      let lastSampled: Candidate | undefined;
-      for (;;) {
-        try {
-          const sampled = await watches.watchDeliveryTarget(bound, lastSampled);
+    try {
+      await scope.run(async () => {
+        let lastSampled: Candidate | undefined;
+        let errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+        let monitorPaused = false;
+        for (;;) {
+          const checked = rechecks;
+          let sampled: Candidate | null;
+          try {
+            sampled = await watches.watchDeliveryTarget(bound, lastSampled);
+          } catch {
+            if (scope.consideredCancelled) return;
+            if (patched('delivery-core-v2-monitor-backoff-v1')) {
+              if (rechecks !== checked) {
+                errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+                continue;
+              }
+              if (isHistoryBudgetNearLimit(workflowInfo())) {
+                const paused = await backgroundTransition(scope, 'candidate.watch-paused',
+                  {verdict: 'read-unavailable', reason: 'history-budget-paused'},
+                  () => state.phase === 'discovering-candidate' &&
+                    (state.verdict !== 'read-unavailable' || state.reason !== 'history-budget-paused'));
+                if (scope.consideredCancelled) return;
+                if (paused) monitorPaused = true;
+                if (rechecks === checked) await condition(() => rechecks !== checked);
+                errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+              } else {
+                await condition(() => rechecks !== checked, errorDelayMs);
+                errorDelayMs = rechecks === checked
+                  ? nextReadUnavailableDelayMs(errorDelayMs)
+                  : INITIAL_READ_UNAVAILABLE_DELAY_MS;
+              }
+            } else {
+              await sleep('5 seconds');
+            }
+            continue;
+          }
+          errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
           if (sampled) {
             // Advance the watch cursor even when the report leaves the pinned candidate intact.
             lastSampled = sampled;
             observeTarget({...sampled, pr: published?.pr ?? null});
-          } else await sleep('5 seconds');
-        } catch {
-          if (scope.consideredCancelled) return;
-          await sleep('5 seconds');
+          }
+          if (monitorPaused) {
+            monitorPaused = false;
+            await backgroundTransition(scope, 'candidate.watch-resumed',
+              {verdict: undefined, reason: undefined},
+              () => state.phase === 'discovering-candidate' &&
+                state.verdict === 'read-unavailable' &&
+                state.reason === 'history-budget-paused');
+            if (scope.consideredCancelled) return;
+          }
+          if (!sampled) await sleep('5 seconds');
         }
-      }
-    });
+      });
+    } catch (error) {
+      if (!isCancellation(error)) throw error;
+    }
   }
 
   async function waitForSliceRepair(target: Candidate) {
+    const watchScope = CancellationScope.current();
+    let errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+    let repairPaused = false;
+    const publishPaused = async () => {
+      const paused = await backgroundTransition(watchScope, 'candidate.watch-paused',
+        {verdict: 'read-unavailable', reason: 'history-budget-paused'},
+        () => state.phase === 'awaiting-repair-candidate' &&
+          (state.verdict !== 'read-unavailable' || state.reason !== 'history-budget-paused'));
+      if (watchScope.consideredCancelled) await condition(() => false);
+      if (paused) repairPaused = true;
+    };
     for (;;) {
+      const checked = rechecks;
       let sampled: Candidate | null;
-      try { sampled = await watches.watchDeliveryTarget(undefined, target); }
-      catch (error) {
+      let readFailed = false;
+      try {
+        sampled = await watches.watchDeliveryTarget(undefined, target);
+      } catch (error) {
         if (isCancellation(error)) throw error;
         sampled = null;
+        readFailed = true;
       }
-      if (sampled && sampled.sha !== target.sha && sampled.reportId) {
-        const selected = revision;
-        observeTarget({...sampled, pr: target.pr});
-        if (selected !== revision) return;
+      if (!readFailed) {
+        errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+        if (repairPaused) {
+          repairPaused = false;
+          await backgroundTransition(watchScope, 'candidate.watch-resumed',
+            {verdict: 'wait', reason: undefined},
+            () => state.phase === 'awaiting-repair-candidate' &&
+              state.verdict === 'read-unavailable' &&
+              state.reason === 'history-budget-paused');
+          if (watchScope.consideredCancelled) await condition(() => false);
+        }
+        if (sampled && sampled.sha !== target.sha && sampled.reportId) {
+          const selected = revision;
+          observeTarget({...sampled, pr: target.pr});
+          if (selected !== revision) return;
+        }
+        await sleep('5 seconds');
+        continue;
       }
-      await sleep('5 seconds');
+      if (patched('delivery-core-v2-slice-repair-backoff-v1')) {
+        if (rechecks !== checked) {
+          errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+          continue;
+        }
+        if (isHistoryBudgetNearLimit(workflowInfo())) {
+          if (state.phase === 'awaiting-repair-candidate') {
+            await publishPaused();
+          } else {
+            await condition(() => rechecks !== checked || state.phase === 'awaiting-repair-candidate');
+            if (rechecks === checked && state.phase === 'awaiting-repair-candidate') {
+              await publishPaused();
+            }
+          }
+          if (rechecks === checked) await condition(() => rechecks !== checked);
+          errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+        } else {
+          await condition(() => rechecks !== checked, errorDelayMs);
+          errorDelayMs = rechecks === checked
+            ? nextReadUnavailableDelayMs(errorDelayMs)
+            : INITIAL_READ_UNAVAILABLE_DELAY_MS;
+        }
+      } else {
+        await sleep('5 seconds');
+      }
     }
   }
 
@@ -488,9 +596,19 @@ export async function deliveryCoreV2(input: Input) {
         if (patched('delivery-core-v2-reconcile-backoff-v1')) {
           const supersedeOnAuthorMove = context.stage === 'feedback' && patched('delivery-core-v2-feedback-drift-v1');
           if (rechecks === checked && !(supersedeOnAuthorMove && feedbackSuperseded())) {
-            await condition(() => rechecks !== checked || (supersedeOnAuthorMove && feedbackSuperseded()), delayMs);
+            if (isHistoryBudgetNearLimit(workflowInfo()) && patched('delivery-core-v2-reconcile-history-guard-v1')) {
+              await gateChanged(context, {verdict: 'read-unavailable', reason: 'history-budget-paused', operationKey});
+              delayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+              if (rechecks === checked && !(supersedeOnAuthorMove && feedbackSuperseded())) {
+                await condition(() => rechecks !== checked || (supersedeOnAuthorMove && feedbackSuperseded()));
+              }
+            } else {
+              await condition(() => rechecks !== checked || (supersedeOnAuthorMove && feedbackSuperseded()), delayMs);
+              delayMs = Math.min(delayMs * 2, 60_000);
+            }
+          } else {
+            delayMs = Math.min(delayMs * 2, 60_000);
           }
-          delayMs = Math.min(delayMs * 2, 60_000);
         } else await sleep('5 seconds');
       } else return outcome;
     } while (true);
@@ -522,11 +640,39 @@ export async function deliveryCoreV2(input: Input) {
     const retainedEffects = () => effects.size > 0 && patched('delivery-core-v2-confirmed-effects-v1')
       ? {staleEffects: effects} : undefined;
     let watched: {id: string; outcome: Outcome; recheck: number} | undefined;
+    let readUnavailableBackoff: {gateId: string; delayMs: number} | undefined;
+
+    async function waitReadUnavailable(context: GateContext, gateId: string, expectedVersion: number, checked: number) {
+      if (expectedVersion !== revision || checked !== rechecks) {
+        readUnavailableBackoff = undefined;
+        return;
+      }
+      if (isHistoryBudgetNearLimit(workflowInfo())) {
+        await gateChanged(context, {verdict: 'read-unavailable', reason: 'history-budget-paused'});
+        readUnavailableBackoff = undefined;
+        if (expectedVersion === revision && checked === rechecks) {
+          await condition(() => expectedVersion !== revision || checked !== rechecks);
+        }
+        return;
+      }
+      const delayMs = readUnavailableBackoff?.gateId === gateId
+        ? readUnavailableBackoff.delayMs : INITIAL_READ_UNAVAILABLE_DELAY_MS;
+      await condition(() => expectedVersion !== revision || checked !== rechecks, delayMs);
+      if (expectedVersion === revision && checked === rechecks) {
+        readUnavailableBackoff = {gateId, delayMs: nextReadUnavailableDelayMs(delayMs)};
+      } else {
+        readUnavailableBackoff = undefined;
+      }
+    }
+
     while (revision === version) {
       const checked = rechecks;
       try {
         if (evaluateGateAdmission(manifest, target).verdict !== 'pass') throw new Error('invalid-stage-target');
-        await reads.validateGateStage(common);
+        await reads.validateGateStage(compactTaskEnabled
+          ? {instanceId: common.instanceId, stage: common.stage, target: common.target, round: common.round,
+              manifestDigest: common.manifestDigest}
+          : common);
       } catch {
         await transition('stage.unavailable', {phase: stagePhase[stage] ?? 'evaluating-gates', stage,
           verdict: 'block-for-human', reason: 'gate-stage-admission-failed'},
@@ -552,7 +698,14 @@ export async function deliveryCoreV2(input: Input) {
         const observed = stillCurrent?.() ? cached!.outcome : undefined;
         const outcome = gate.kind === 'readonly'
           ? observed ?? await readGate(context) : effects.get(gate.id) ?? await executeEffect(context, version, passedReads);
-        if (!outcome) { retry = true; break; }
+        if (!outcome) {
+          if (readUnavailableBackoff?.gateId === gate.id) readUnavailableBackoff = undefined;
+          retry = true;
+          break;
+        }
+        if (outcome.verdict !== 'read-unavailable' && readUnavailableBackoff?.gateId === gate.id) {
+          readUnavailableBackoff = undefined;
+        }
         outcomes[gate.id] = outcome;
         if (gate.kind === 'side-effect' && outcome.verdict === 'pass') effects.set(gate.id, outcome);
         const pr = !preparedOnly && stage === 'pre-publish' && gate.id === 'publish-candidate' && gate.kind === 'side-effect'
@@ -578,13 +731,32 @@ export async function deliveryCoreV2(input: Input) {
           if (version !== revision) return retainedEffects();
           if (gate.kind === 'readonly' && (outcome.verdict === 'wait' || outcome.verdict === 'read-unavailable')) {
             const next = await readGate(context, outcome);
-            if (revision === version && checked === rechecks && next && next.verdict !== 'pass') {
-              // Apply a watch verdict on the next ordered pass. Fresh reads still fence every write.
-              if (next.verdict !== outcome.verdict || next.reason !== outcome.reason) watched = {id: gate.id, outcome: next, recheck: checked};
-              else if (next.verdict === 'read-unavailable') await condition(() => version !== revision || checked !== rechecks, '5 seconds');
+            if (revision !== version || checked !== rechecks) {
+              readUnavailableBackoff = undefined;
+            } else if (next && next.verdict !== 'pass') {
+              if (outcome.verdict === 'read-unavailable' && next.verdict === 'read-unavailable' &&
+                  patched('delivery-core-v2-read-unavailable-backoff-v1')) {
+                if (next.reason !== outcome.reason && !isHistoryBudgetNearLimit(workflowInfo())) {
+                  await gateChanged(context, next);
+                }
+                await waitReadUnavailable(context, gate.id, version, checked);
+              } else {
+                if (next.verdict !== 'read-unavailable' && readUnavailableBackoff?.gateId === gate.id) {
+                  readUnavailableBackoff = undefined;
+                }
+                // Apply a watch verdict on the next ordered pass. Fresh reads still fence every write.
+                if (next.verdict !== outcome.verdict || next.reason !== outcome.reason) watched = {id: gate.id, outcome: next, recheck: checked};
+                else if (next.verdict === 'read-unavailable') await condition(() => version !== revision || checked !== rechecks, '5 seconds');
+              }
+            } else if (next?.verdict === 'pass' && readUnavailableBackoff?.gateId === gate.id) {
+              readUnavailableBackoff = undefined;
             }
           } else if (gate.kind === 'side-effect' && outcome.verdict === 'read-unavailable') {
-            await condition(() => version !== revision || checked !== rechecks, '5 seconds');
+            if (patched('delivery-core-v2-read-unavailable-backoff-v1')) {
+              await waitReadUnavailable(context, gate.id, version, checked);
+            } else {
+              await condition(() => version !== revision || checked !== rechecks, '5 seconds');
+            }
           } else await condition(() => version !== revision || checked !== rechecks);
           retry = true;
           break;
@@ -741,6 +913,8 @@ export async function deliveryCoreV2(input: Input) {
     if (!desired && input.target) observeTarget(input.target);
     await transition('delivery.registered', {});
     if (!input.target && !input.coordinationOnly) task = await openWorkspace();
+    compactTaskEnabled = !!task && patched('delivery-core-v2-compact-activity-task-v1');
+    if (compactTaskEnabled) task = compactActivityTask(task) as Task;
     await bindContinuation();
 
     if (input.coordinationOnly) {
