@@ -970,7 +970,15 @@ function payloadDigest(payload, expectedVersion) {
   return hash.update(canonical).digest('hex');
 }
 
-const endsWithoutMerge = event => ['closed', 'cancelled', 'failed'].includes(event?.payload?.state?.phase);
+const transitionSha = /^[a-f0-9]{40}$/;
+function terminalTransition(event) {
+  const {phase, target, mergeSha} = event?.payload?.state ?? {};
+  if (phase === 'merged') {
+    return Number.isSafeInteger(target?.pr) && target.pr > 0 &&
+      transitionSha.test(target.sha ?? '') && transitionSha.test(mergeSha ?? '');
+  }
+  return ['closed', 'cancelled', 'failed'].includes(phase);
+}
 
 function deliveryTransitionStore(db, atomic, hasTable, releaseThread) {
   const eventColumns = `stream, epoch, sequence, workflow_id AS workflowId, run_id AS runId, thread_id AS threadId,
@@ -1012,7 +1020,7 @@ function deliveryTransitionStore(db, atomic, hasTable, releaseThread) {
       db.prepare(`INSERT INTO workflow_transition_events(stream,epoch,sequence,workflow_id,run_id,thread_id,
         repository,engine_version,event_type,payload_json,payload_digest,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
         .run(stream, epoch, sequence, workflowId, runId, threadId, repository, engineVersion, kind, json, digest, recordedAt);
-      if (endsWithoutMerge(event)) releaseThread(this, this.communicationThread(threadId), recordedAt);
+      if (terminalTransition(event)) releaseThread(this, this.communicationThread(threadId), recordedAt);
       return {sequence};
     });
   }
@@ -1340,7 +1348,7 @@ function projectStoreForConnection(db, readOnly) {
     if (intake?.type === 'issueTaskIntake' && intake.engineVersion === 'v2' && intake.workflowId === threadId + '-intake' &&
         intake.runId && (!continuation || continuation.intakeRunId === intake.runId)) {
       const event = store.latestTransitionEvent(threadId, intake.runId);
-      if (endsWithoutMerge(event) && event.threadId === threadId && event.workflowId === intake.workflowId &&
+      if (terminalTransition(event) && event.threadId === threadId && event.workflowId === intake.workflowId &&
           event.runId === intake.runId && repositoryKey(event.repository) === repositoryKey(repository) &&
           (!event.payload.continuation?.sessionId || event.payload.continuation.sessionId === thread.sessionId)) return true;
     }

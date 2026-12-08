@@ -390,6 +390,38 @@ test('a confirmed V2 cancellation keeps the slot occupied while a request is ope
   assert.equal(store.communicationThreadBySession(SESSION_A), null);
 });
 
+test('a V2 merge receipt frees the main session before the communication projection runs', async t => {
+  const {service, store, filename} = await fixture(t);
+  const {threadId} = service.bind({repository: REPO, issue: 7, session: SESSION_A});
+  const runId = 'original-v2-run';
+  const workflowId = threadId + '-intake';
+  store.putOperation(REPO, {id: workflowId, workflowId, runId, engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved'});
+  store.putCommunicationThread({...store.communicationThread(threadId), continuation: {intakeRunId: runId, sessionId: SESSION_A}});
+  const terminal = {stream: threadId, epoch: runId, workflowId, runId, threadId, repository: REPO,
+    engineVersion: 'v2', kind: 'delivery.merged'};
+  const transition = mergeSha => ({state: {phase: 'merged', target: {pr: 3, sha: 'a'.repeat(40)}, mergeSha},
+    continuation: {mode: 'closed', sessionId: SESSION_A, items: []}});
+  store.appendTransitionEvent({...terminal, sequence: 1, payload: transition(undefined)});
+  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, threadId);
+  store.appendTransitionEvent({...terminal, sequence: 2, payload: transition('b'.repeat(40))});
+  assert.equal(store.threadDriveSnapshot(threadId), null);
+  assert.equal(store.communicationThread(threadId).mergedDelivery, undefined);
+  assert.equal(store.communicationThreadBySession(SESSION_A), null);
+
+  // Exercise the same persisted receipt in a registry written by the older controller.
+  const legacy = new DatabaseSync(filename);
+  legacy.prepare("UPDATE communication_threads SET data=json_remove(data,'$.releasedAt') WHERE thread_id=?").run(threadId);
+  legacy.close();
+  const next = issueTaskId(REPO, 8);
+  assert.equal(service.reserveLaunchOwner({repository: REPO, issue: 8, workflowId: next}, SESSION_A), SESSION_A);
+  assert.equal(store.hasDeliveryReservation(next), false);
+  assert.ok(store.communicationThread(threadId).releasedAt);
+  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
+  assert.equal(consumeDeliveryTransitions(store), 2);
+  assert.deepEqual(store.communicationThread(threadId).mergedDelivery, {pr: 3, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)});
+  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
+});
+
 test('binds an issue and its delivery task to one thread and keeps one subject per main session', async t => {
   const { service, store, filename } = await fixture(t);
   assert.deepEqual(await service.bind({ repository: REPO.toUpperCase(), issue: 7, session: SESSION_A.toUpperCase() }), {

@@ -128,7 +128,7 @@ Temporal 默认地址保存在本机项目登记中，供首次开工读取。�
 
 登记库用 `communication_threads_active_session` 部分唯一索引约束 `released_at IS NULL` 的会话绑定。`released_at` 由线程数据里的 `releasedAt` 生成，兼容旧进程的四列写入。控制端确认终态且无待答请求时释放占位。新绑定或授权也可在同一写事务内释放满足条件的旧线程，保留原会话 ID、历史事件和读取授权。已释放线程的新增普通交互返回 `409 thread-released`，原主会话仍可补录带 `delivery.receipts` 的交付结果。旧库首次可写打开时在事务内迁移线程表和变更流触发器，迁移前后均支持只读冷打开。
 
-V2 的取消、关闭和失败以登记库中匹配原 Run 的终态跃迁为证据，终止和超时沿现有流程分别记录为取消和失败。终态入库时先检查有无待答请求，再在同一事务内释放线程。新开工也会回读已入库的终态跃迁。
+V2 以登记库中匹配原 Run 的终态跃迁为证据，合并跃迁须带 PR 编号、候选 SHA 和合并 SHA，终止和超时分别记录为取消和失败。终态入库时先检查有无待答请求，再在同一事务内释放线程。新开工可在沟通服务补投影前回读已入库的终态跃迁。
 
 `xieshu task` 启动回执的 `starterContinuation` 依据原登记或控制单元冻结的发起会话与只读登记库快照计算。`status` 为 `eligible`、`occupied` 或 `missing`，其余字段提供 `starterSessionId`、`occupiedByThreadId` 和 `reason`。已有冻结发起会话的工单若已为交付会话预留或绑定其他主会话，`occupiedByThreadId` 指向目标工单。非 `eligible` 时 CLI 在 stderr 提示原因。
 
