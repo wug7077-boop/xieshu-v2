@@ -580,7 +580,6 @@ export function communicationService(store, {
         throw communicationError(403, 'user-entry-required', '调查批准须由工作台用户入口提交');
       }
       const thread = threadFor(threadId);
-      writableThread(thread);
       if (channel() !== 'workbench') {
         throw communicationError(409, 'channel-changed', '工作台管控已停用，请在任务主 Agent 会话确认并批准调查', { channel: channel() });
       }

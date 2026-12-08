@@ -225,6 +225,7 @@ test('回执不明时同一内容沿用原操作键，被拒的答复移除表�
 
 test('草稿条目的修改提议保留版本和条目，修订及交付可回到原证据', async () => {
   let channel = 'workbench';
+  let releasedAt;
   let proposal;
   const items = [{ id: 'D1', status: 'confirmed', text: '重试三次' }, { id: 'D2', status: 'open', text: '是否提供示例？' }];
   const draft = { version: 1, title: '重试说明', goal: '明确重试行为', boundaries: [], examples: [], items };
@@ -238,7 +239,7 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
     message: { text: '交付完成', references: [], replyTo: null, delivery: { receipts: [{ kind: 'merge', url: merge }] } } }];
   const page = await openPage([
     service(() => ({ channel })), listing(thread()),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: proposal ? 4 : 1 }),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: proposal ? 4 : 1, releasedAt }),
       channel, requests: [], references: {}, investigations: [], events: proposal ? revised() : [saved] } })],
     [/\/messages$/, body => { proposal = body; return { body: { sequence: 2 } }; }],
   ], { search: `?thread=${THREAD}` });
@@ -254,6 +255,15 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
   assert.match(timeline.textContent, /草稿 v1.*提议修改条目 D1.*草稿 v2.*默认三次、可配置.*交付结果/s);
   assert.deepEqual(timeline.querySelectorAll('a').map(node => node.href), ['#event-1', '#event-2', merge]);
   assert.equal(timeline.querySelectorAll('button').length, 2);
+  const oldButton = timeline.querySelector('button');
+  releasedAt = AT;
+  await page.context.refresh();
+  assert.match(timeline.textContent, /草稿 v2.*默认三次、可配置/s);
+  assert.equal(timeline.querySelectorAll('button').length, 0);
+  await oldButton.fire('click');
+  assert.equal(page.node('draft-proposal').hidden, true);
+  assert.equal(page.node('send').disabled, true);
+  releasedAt = undefined;
   channel = 'main-agent';
   await page.context.refresh();
   assert.equal(timeline.querySelectorAll('button').length, 0);

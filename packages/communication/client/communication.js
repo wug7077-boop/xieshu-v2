@@ -281,12 +281,12 @@ function renderDraft(event, current) {
     for (const item of draft.items.filter(row => row.status === status)) {
       const row = element('li', 'draft-item');
       row.append(element('span', '', item.id + ' · ' + item.text));
-      if (current && service?.entry === 'workbench' && !view?.thread.mergedDelivery) {
+      if (current && service?.entry === 'workbench' && !view?.thread.mergedDelivery && !view?.thread.releasedAt) {
         const change = element('button', 'btn', '提议修改');
         change.type = 'button';
         change.setAttribute('aria-label', '提议修改条目 ' + item.id);
         change.addEventListener('click', () => {
-          if (service?.entry !== 'workbench' || sendingMessage || view?.thread.threadId !== event.threadId) return;
+          if (service?.entry !== 'workbench' || sendingMessage || view?.thread.threadId !== event.threadId || view?.thread.releasedAt) return;
           proposal = { replyTo: sequence, draftItem: item.id, version: draft.version };
           renderComposer();
           messageText.focus();

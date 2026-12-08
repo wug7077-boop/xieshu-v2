@@ -298,6 +298,11 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         if (turn && !turn.stopped) journal.stopped(turn.turn);
         return {output:{}};
       }
+      if ((eventName === 'Interrupt' || eventName === 'StopFailure') && turn?.received != null &&
+          turn.received_thread_id && turn.received_thread_id !== stop.thread.threadId) {
+        if (!turn.stopped) journal.stopped(turn.turn);
+        return {output:{}};
+      }
       if (nativeReply && turn.received_thread_id == null && stop.entry === 'main-agent') {
         const {events} = await client.events(stop.thread.threadId, turn.received - 1);
         const input = events.find(event => event.sequence === turn.received);

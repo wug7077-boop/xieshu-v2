@@ -274,9 +274,11 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
 });
 
 test('a native Stop keeps its original thread, including an upgraded in-flight turn', async t => {
-  for (const [name, nextRepository, legacyReceipt] of [
+  for (const [name, nextRepository, legacyReceipt, eventName = 'Stop'] of [
     [repository, repository, false],
     ['acme/other', 'acme/other', false],
+    ['late Interrupt after rebinding', repository, false, 'Interrupt'],
+    ['late StopFailure after rebinding', 'acme/other', false, 'StopFailure'],
     ['legacy receipt with the same thread', null, true],
     ['legacy receipt after rebinding', repository, true],
   ]) {
@@ -314,14 +316,18 @@ test('a native Stop keeps its original thread, including an upgraded in-flight t
       if (!legacyReceipt) await hook('UserPromptSubmit', {prompt: '原事项输入'});
       const history = db.communicationEvents(original.threadId);
       assert.equal(history[0].actor.role, 'user');
-      const stop = () => hook('Stop', {last_assistant_message: '原事项回复'});
+      const stop = () => hook(eventName, {last_assistant_message: '原事项回复'});
       if (nextRepository) {
         db.putOperation(repository, {id: original.threadId + '-intake', type: 'issueTaskIntake', state: 'done'});
         const next = service.bind({repository: nextRepository, issue: 8, session});
         grant(next);
         const prompt = service.message(next.threadId, {operationKey: 'new-input', text: '下一单独立输入'}, {role: 'user', entry: 'main-agent'});
         assert.equal(prompt.sequence, history[0].sequence);
-        await stop();
+        if (eventName === 'Stop') await stop();
+        else {
+          assert.deepEqual((await stop()).output, {});
+          assert.deepEqual((await stop()).output, {});
+        }
         assert.deepEqual(db.communicationEvents(original.threadId), history);
         assert.deepEqual(db.communicationEvents(next.threadId).map(event => event.eventId), [prompt.eventId]);
       } else {

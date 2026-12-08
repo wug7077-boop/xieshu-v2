@@ -304,6 +304,7 @@ test('a released thread stops waking and starting an approved investigation', as
       {filename: f.filename, run, request: f.state.request, session: f.mainSession}), released);
     assert.ok(rebound && store.communicationThread(f.threadId).releasedAt);
     await assert.rejects(f.call('dispatch', proposal.decisionId), released);
+    assert.deepEqual(await f.approve(proposal), approved);
 
     let sent = 0;
     const gateway = wakeGateway(store, f.filename, {transport: {

@@ -203,10 +203,12 @@ export async function approveInvestigation(ctx, input, channel, actor = {role: '
   if (!proposal.source) await checkDecisionTrees(ctx, proposal);
   return transaction(ctx, () => {
     let current = decisionFor(ctx, decisionId);
+    checkApprovalChannel(ctx.store, channel, current);
     if (current.threadId && ctx.store.communicationThread(current.threadId)?.releasedAt) {
+      const {source, decidedAt, binding: {scope: {executionMode}}} = current;
+      if (source && current.revision === revision) return {decisionId, revision, source, decidedAt, ...(executionMode !== undefined && {executionMode})};
       throw communicationError(409, 'thread-released', '本事项已释放主会话，调查审批已关闭。');
     }
-    checkApprovalChannel(ctx.store, channel, current);
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
     let {source, decidedAt} = current;
     if (channel === 'workbench' && !current.intent && !current.delivery && !current.binding.runId) {
