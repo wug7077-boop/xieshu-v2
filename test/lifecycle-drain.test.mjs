@@ -52,6 +52,8 @@ function verifyBlocked(result, kind) {
 test('draining container rejects fresh and late reservations and scoped writes while another connection can write', async t => {
   const {filename, store, container, instance, thread, binding} = registry(t);
   store.putContainer({...container, state: 'paused'});
+  store.putContainerConfigOverride(container.projectId, container.containerId, {set: {'review.dispatchEnabled': false}},
+    {expectedRevision: 0});
   store.putInstance(instance);
   const healthEntered = Promise.withResolvers();
   const healthRelease = Promise.withResolvers();
@@ -73,6 +75,8 @@ test('draining container rejects fresh and late reservations and scoped writes w
     const other = openProjectStore(filename);
     try {
       assert.equal(other.container(container.projectId, container.containerId).state, 'draining');
+      assert.throws(() => other.deleteContainer(container.projectId, container.containerId), conflict);
+      assert.equal(other.containerConfigOverride(container.projectId, container.containerId).revision, 1);
       await assert.rejects(admit('fresh', async () => ({checks: []})), conflict);
       healthRelease.resolve({checks: []});
       await assert.rejects(late, conflict);

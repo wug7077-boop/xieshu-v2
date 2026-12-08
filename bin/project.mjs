@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { isValidBranch, isValidRepository, parseProject } from '../src/domain/project.mjs';
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
+import { hookDatabaseMissing } from '../src/control/hook-registry-read.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
 import { projectTemporalAddress } from '../src/control/issue-task-entry.mjs';
 import { communicationSession } from '../src/agents/communication-session.mjs';
@@ -60,6 +63,7 @@ const usage = `项目管理
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity> [<门禁 ID>]
   npm run --silent project -- config inspect [--state <path>]
+  npm run --silent project -- config shadow-migrate [--state <path>] [--dry-run]
   npm run project -- flow-plugins list [--repository <owner/repo>]
   npm run project -- flow-plugins models issue-review --repository <owner/repo> [--agent claude|codex|antigravity]
   npm run project -- flow-plugins configure issue-review --repository <owner/repo> [--agent claude|codex|antigravity] [--model <模型 ID，空串使用默认>] [--effort <档位>]
@@ -249,13 +253,46 @@ try {
     if (!config) throw new Error(usage);
     const { positionals: args, values: options } = parseArgs({
       args: process.argv.slice(3), allowPositionals: true,
-      options: { state: { type: 'string' }, help: { type: 'boolean' } },
+      options: { state: { type: 'string' }, 'dry-run': { type: 'boolean' }, help: { type: 'boolean' } },
     });
     if (options.help) console.log(usage);
     else {
-      if (args.length !== 1 || args[0] !== 'inspect') throw new Error(usage);
-      const { inspectConfig } = await import('../src/control/config-inspect.mjs');
-      print(inspectConfig(options.state ?? await projectStorePath({ required: false })));
+      const [command] = args;
+      if (args.length !== 1 || !['inspect', 'shadow-migrate'].includes(command) ||
+          (command === 'inspect' && options['dry-run'])) throw new Error(usage);
+      const filename = options.state ?? await projectStorePath({ required: false });
+      if (command === 'inspect') {
+        const { inspectConfig } = await import('../src/control/config-inspect.mjs');
+        print(inspectConfig(filename));
+      } else {
+        const { shadowMigrateConfig } = await import('../src/control/config-migration.mjs');
+        let report;
+        if (options.state !== undefined || options['dry-run'] || !filename || !existsSync(filename)) {
+          report = shadowMigrateConfig(filename, {apply: !options['dry-run']});
+        } else {
+          const directory = await mkdtemp(path.join(tmpdir(), 'xieshu-config-shadow-'));
+          try {
+            const copy = path.join(directory, 'registry.sqlite');
+            let source;
+            try {
+              source = new DatabaseSync(filename, {readOnly: true, timeout: 5000});
+              source.exec('PRAGMA locking_mode=EXCLUSIVE');
+              await backup(source, copy);
+            } catch (error) {
+              const exists = !hookDatabaseMissing(filename);
+              report = {path: path.resolve(filename), exists, status: exists ? 'unreadable' : 'missing',
+                ...(exists && {error: error.code}), changed: false};
+            } finally {
+              source?.close();
+            }
+            report ??= {...shadowMigrateConfig(copy), target: 'temporary-copy'};
+          } finally {
+            await rm(directory, {recursive: true, force: true});
+          }
+        }
+        print(report);
+        if (!['ready', 'ok'].includes(report.status)) process.exitCode = 1;
+      }
     }
   }
   else if (values.help || !action) console.log(usage);
