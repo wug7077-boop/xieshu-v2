@@ -1066,3 +1066,46 @@ test('TD-01a B2: review-dispatch passes pinned candidate-review severity mode to
     assert.equal(calls[0].respectSeverity, expectedRespectSeverity, `${label} must pass respectSeverity=${expectedRespectSeverity}`);
   }
 });
+
+test('TD-01a B1 race: concurrent SQLite authoritative blocking receipt overrides stale advisory-only mail fallback', async t => {
+  let putAuthoritativeReceipt;
+  const fixture = await createFixture(t, {
+    collectReviewMail: async (_store, _thread, _input, onReport) => {
+      // During mail-fallback read, an authoritative conclusion with a blocking finding is persisted to SQLite
+      // (e.g. via collect-reports --message-id), while the inbox callback observes an earlier advisory-only mail.
+      putAuthoritativeReceipt();
+      onReport(null, {
+        delegationId: 'del-race-v3',
+        sessionId: reviewerSessionId,
+        sha: fixture.sha,
+        checks: [],
+        findings: [makeFinding(1, {severity: 'advisory', impact: '过时邮箱首封仅建议'})],
+        dismissed: [],
+      });
+      return {received: 1, duplicates: 0, rejected: [], unavailable: 0, incomplete: 0};
+    },
+  });
+  const {activities, gateContext, putReviewDelegation, sha} = fixture;
+
+  putReviewDelegation('del-race-v3', [], {completed: false});
+  putAuthoritativeReceipt = () => {
+    putReviewDelegation('del-race-v3', [
+      makeFinding(2, {severity: 'blocking', impact: '已落库权威阻塞发现'}),
+      makeFinding(3, {severity: 'advisory', impact: '已落库非阻塞建议'}),
+    ], {completed: true});
+  };
+
+  const outcome = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-race-v3'}}},
+  }));
+  assert.equal(outcome.verdict, 'reject-to-author');
+  assert.equal(outcome.reason, 'review-findings');
+  assert.equal(outcome.receipt.kind, 'review');
+  assert.equal(outcome.receipt.delegationId, 'del-race-v3');
+  assert.equal(outcome.receipt.sha, sha);
+  assert.equal(outcome.receipt.totalFindings, 1);
+  assert.equal(outcome.receipt.advisoryFindings, 1);
+  assert.deepEqual(outcome.receipt.findings.map(item => item.path), ['src/file-2.mjs']);
+  assert.match(outcome.summary, /已落库权威阻塞发现/);
+  assert.doesNotMatch(outcome.summary, /过时邮箱首封仅建议/);
+});

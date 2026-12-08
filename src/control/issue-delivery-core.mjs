@@ -211,8 +211,10 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
               !independentReviewer(latestRecords, record, record.assignee.sessionId)) {
             return {verdict: 'wait', reason: 'review-target-changed'};
           }
-          persistedInStore = issueReviewStatus(store, latestRecords, latestRecord, target.sha).status === 'completed';
-          review = {...review, status: 'completed'};
+          const latestReview = issueReviewStatus(store, latestRecords, latestRecord, target.sha);
+          persistedInStore = latestReview.status === 'completed';
+          if (persistedInStore) conclusion = latestRecord.reviewReceipt.conclusion;
+          review = persistedInStore ? latestReview : {...review, status: 'completed'};
         }
       }
       const evaluation = evaluateReviewFeedback(target, {...review, findings: conclusion?.findings}, {respectSeverity});
