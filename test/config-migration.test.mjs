@@ -218,6 +218,76 @@ test('verification and repeated cutover reject a replaced freeze trigger and arc
   assert.deepEqual(readFileSync(filename), bytes);
 });
 
+test('cutover refreshes earlier shadow values from the final legacy edits and resets', async t => {
+  const {filename, store, add, plugin} = registry(t);
+  const projectId = add(main);
+  plugin('orca-issue-display-name', false);
+  plugin('issue-review', true, main, {agent: 'codex', model: 'old-review', maxReviewRounds: 7});
+  assert.equal(shadowMigrateConfig(filename, {now}).status, 'ok');
+  await setFlowPluginEnabled('orca-issue-display-name', true, {filename, now});
+  plugin('issue-review', true, main, {agent: 'codex', model: 'new-review', maxReviewRounds: 8});
+  let plan = cutoverConfig(filename);
+  assert.equal(plan.status, 'ready', JSON.stringify(plan.conflicts));
+  assert.equal(plan.checks.find(row => row.scope === main && row.field === 'review.maxReviewRounds').after, 8);
+  plugin('issue-review', false, main);
+  plan = cutoverConfig(filename, {apply: true, now});
+  assert.equal(plan.status, 'ok', JSON.stringify(plan.conflicts));
+  assert.deepEqual(store.projectConfig(projectId).document.review, {dispatchEnabled: false});
+  assert.equal(store.globalConfig().document.orca.worktreeDisplayName, true);
+  assert.equal(store.agentProfile('repository:' + main, 'review'), null);
+  assert.equal(verifyCutoverConfig(filename).status, 'ok');
+  store.close();
+});
+
+test('cutover detects edits to its tracked shadow targets', t => {
+  const {filename, store, add, plugin} = registry(t);
+  add(main);
+  plugin('orca-issue-display-name', false);
+  assert.equal(shadowMigrateConfig(filename, {now}).status, 'ok');
+  store.putGlobalConfig({set: {'orca.worktreeDisplayName': true}}, {expectedRevision: 1});
+  const before = readFileSync(filename);
+  const result = cutoverConfig(filename, {apply: true, now});
+  assert.equal(result.status, 'blocked');
+  assert.ok(result.conflicts.some(row => row.reason === 'shadow-target-drift'));
+  assert.deepEqual(readFileSync(filename), before);
+  store.close();
+});
+
+test('cutover reconciles unchanged rows carried across earlier-format shadow rehearsals', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('orca-issue-display-name', false);
+  assert.equal(shadowMigrateConfig(filename, {now}).status, 'ok');
+  const earlierFormat = () => read(db => db.exec("UPDATE config_migrations SET summary_json=json_remove(summary_json, '$.shadowDocuments')"));
+  earlierFormat();
+  plugin('issue-revision-admission', true, main);
+  assert.equal(shadowMigrateConfig(filename, {now: () => '2030-01-02T00:00:00.000Z'}).status, 'ok');
+  earlierFormat();
+  assert.equal(store.globalConfig().updatedAt, now());
+  plugin('orca-issue-display-name', true);
+  const result = cutoverConfig(filename, {apply: true, now});
+  assert.equal(result.status, 'ok', JSON.stringify(result.conflicts));
+  assert.equal(store.globalConfig().document.orca.worktreeDisplayName, true);
+  store.close();
+});
+
+test('release verification rejects lost target rows even when SQLite and the archive are intact', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  const id = add(main);
+  plugin('issue-revision-admission', true, main);
+  store.close();
+  assert.equal(cutoverConfig(filename, {apply: true, now}).status, 'ok');
+  read(db => db.prepare('DELETE FROM project_config WHERE project_id=?').run(id));
+  const before = readFileSync(filename);
+  const verified = verifyCutoverConfig(filename);
+  assert.equal(verified.status, 'blocked');
+  assert.deepEqual(verified.foreignKeyViolations, []);
+  assert.deepEqual(verified.integrityCheck, ['ok']);
+  assert.ok(verified.conflicts.some(row => row.reason === 'cutover-target-drift'));
+  assert.equal(cutoverConfig(filename, {apply: true}).status, 'blocked');
+  assert.deepEqual(readFileSync(filename), before);
+});
+
 test('cutover rejects malformed source keys and noncanonical shadow profile scopes without writing', t => {
   const {filename, store, add, read} = registry(t);
   add(main);

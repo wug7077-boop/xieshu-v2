@@ -44,7 +44,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 或 Temporal 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。
 
-配置切权后，执行策略在「容器配置」维护，审查模型在「Agent 配置」维护。旧流程插件的启停和配置写入由登记库冻结触发器拒绝。切权和只读验收通过本地维护 CLI 办理。[维护窗口切权与验收](../how-to/project-onboarding.md#维护窗口切权与验收)
+配置切权后，执行策略在「容器配置」维护，项目编排和单 PR 容器编排均提供审查停损轮次设置。审查模型在「Agent 配置」维护。旧流程插件的启停和配置写入由登记库冻结触发器拒绝。切权和只读验收通过本地维护 CLI 办理。[维护窗口切权与验收](../how-to/project-onboarding.md#维护窗口切权与验收)
 
 ## 如何验收
 

@@ -78,10 +78,11 @@ JSON
 
 受管普通工单的交付会话用 `XIESHU_CANDIDATE` 交卷后，原登记 Run 按交卷的完整 SHA 按仓库设置派发独立审查 Agent。工作流收取原派发邮箱中经核对的完整结论，再发布这个 SHA。返工或整合产生新 SHA 时，沿同一工单重新审查。工作台在「等待独立审查」显示当前候选；暂停派审期间候选继续等待，恢复后自动接续。
 
-在「流程插件」选中仓库，在「候选独立审查」选择审查 Agent（Claude、Codex 或 Antigravity），再从该 Agent 的 Orca 目录选择模型并保存。Claude 目录暂不可用时显示 Sonnet、Opus 和 Haiku。菜单始终提供 Orca 默认模型和自定义模型 ID，已保存的自定义 ID 会回显。Agent 和模型在每笔委托登记时固定，修改后用于新派审。也可用下列命令保存。
+在 `legacy` / `shadow` 阶段，在「流程插件」选中仓库并在「候选独立审查」选择审查 Agent（Claude、Codex 或 Antigravity），再从该 Agent 的 Orca 目录选择模型并保存。Claude 目录暂不可用时显示 Sonnet、Opus 和 Haiku。菜单始终提供 Orca 默认模型和自定义模型 ID，已保存的自定义 ID 会回显。Agent 和模型在每笔委托登记时固定，修改后用于新派审。切权前使用流程插件 CLI 保存；切权后在「Agent 配置」的审查角色维护 Agent、模型与强度，或通过 `POST /v1/agents/profiles` 保存。停损轮次在「容器配置」的项目及单 PR 容器编排区设置，字段为 `review.maxReviewRounds`。
 
 ```sh
 npm run project -- flow-plugins configure issue-review --repository owner/repo --agent claude --model sonnet
+# 该命令仅适用于 legacy / shadow 阶段
 ```
 
 Reviewer 在独立工作树固定 SHA，按委托简报读出从任务基准到候选的 Git 差异以及该版的调用者、保护条件和测试。缺陷定位在改动行，说明触发条件、实际影响、复现或调用链及反证核对结果，并按真实运行威胁模型标注严重度 `severity`（`blocking` 或 `advisory`，省略默认 `blocking`）：`v3` 审查门禁仅在存在至少一条 `blocking` 发现时阻断发布并退回返修，`advisory` 保留在原审查委托结论中但不阻断发布（存活的旧 `v1`/`v2` Run 沿用全量 `findings` 打回口径）。改动涉及对外用法、模块职责、插件边界或架构约束时，同时核对 `README.md`、`docs/how-to/`、`docs/reference/` 等活文档是否同步，并核对新增文档规则是否重复已有主落点或应下沉为测试、架构检查与 Hook（单纯行文膨胀一般标为 `advisory`）；`.scratch/` 与 `docs/history/` 是历史过程快照，不要求修改。可被保护排除的怀疑写进 `dismissed`，无发现时提交空 `findings` 和逐项 `checks`。这沿用 AO 固定版本的缺陷核对准则，协枢使用 Orca 原派发邮箱收回结论。[AO Reviewer 准则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/review/prompt.go#L98-L104)

@@ -20,11 +20,11 @@ npm run --silent project -- config set --repository owner/repo --expected-revisi
 npm run --silent project -- config set --global --expected-revision 0 --operation-key clarify-channel-1 interaction.operatorChannel=main-agent
 ```
 
-`interaction.operatorChannel` 取 `workbench` 或 `main-agent`，默认是 `workbench`。切权后要同时调整审批入口和本地提示时，分别更新服务的旧开关与本地 Hook 的全局配置。
+`interaction.operatorChannel` 取 `workbench` 或 `main-agent`，默认是 `workbench`。切权后，审批入口和本地 Hook 提示共用这个全局配置。
 
-控制端审批和任务对话的全局「工作台管控」继续使用 `workbench-control`，默认开启，在工作台「流程插件 → 全局设置」切换。开启时预览在所属任务的「任务对话」里生成审批卡，操作员在卡上直接批准，系统自动唤醒绑定的任务会话，由它在原 Run 派发，「调查详情」只用于回读。停用时操作员直接在主 Agent 会话确认，主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换后立即应用到尚未批准的预览。
+在 `legacy` / `shadow` 阶段可通过流程插件入口修改旧配置。进入 `cutover-frozen` / `retired` 后，旧写入口由冻结触发器拒绝，改用全局偏好 `interaction.operatorChannel` 设置审批入口。开启时预览在所属任务的「任务对话」里生成审批卡，操作员在卡上直接批准，系统自动唤醒绑定的任务会话，由它在原 Run 派发，「调查详情」只用于回读。停用时操作员直接在主 Agent 会话确认，主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换后立即应用到尚未批准的预览。
 
-也可让主 Agent 从可信控制端切换：
+在 `legacy` / `shadow` 阶段，也可让主 Agent 从可信控制端切换。
 
 ```sh
 npm run --silent project -- flow-plugins disable workbench-control

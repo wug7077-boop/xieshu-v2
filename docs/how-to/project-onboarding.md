@@ -97,7 +97,7 @@ npm run --silent project -- config cutover --state <登记库路径> --apply --j
 npm run --silent project -- config verify-cutover --state <登记库路径> --json
 ```
 
-第三条命令是放行点二。在恢复服务前确认 `status: "ok"`，验收会核对阶段、数据库完整性与外键、归档摘要、冻结触发器及有效配置。冻结后用三层配置修改执行策略，用 Agent 配置修改审查角色。单 PR 容器可覆盖项目级 `review.maxReviewRounds`，默认 3，支持 1 至 20。
+第三条命令是放行点二。在恢复服务前确认 `status: "ok"`，验收会核对阶段、数据库完整性与外键、冻结触发器、归档摘要及切权时的目标配置摘要。恢复服务前保留这份验收回执。冻结后用三层配置修改执行策略，用 Agent 配置修改审查角色。项目和单 PR 容器均可设置 `review.maxReviewRounds`，默认 3，支持 1 至 20。
 
 ### 受管项目注入
 
