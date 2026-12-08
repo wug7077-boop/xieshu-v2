@@ -6,7 +6,7 @@ import { DEFAULT_ISSUE_REVIEW_AGENT } from '../domain/issue-review.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { FLOW_PLUGIN_CATALOG, GLOBAL_SCOPE, ISSUE_REVIEW, REPOSITORY_SCOPE, WORKBENCH_CONTROL } from './flow-plugins.mjs';
 import { hookDatabaseMissing } from './hook-registry-read.mjs';
-import { containerPluginScope, projectGitHookDemandReader, validateContainerFloor } from './project-store.mjs';
+import { containerPluginScope, isShadowReviewProfile, projectGitHookDemandReader, validateContainerFloor } from './project-store.mjs';
 
 const tables = new Set([
   'projects', 'project_identities', 'containers', 'instances', 'operations', 'resource_bindings',
@@ -318,7 +318,42 @@ function readClarificationContext(db, present) {
       }
     }
   }
-  return { invalidTopicRepositories, invalidDecisions };
+  return { invalidTopicRepositories: [...invalidTopicRepositories].sort(), invalidDecisions };
+}
+
+function readGitHookDemand(db, projects) {
+  const readDemand = projectGitHookDemandReader(db);
+  return projects.filter(({ repository }) => canonicalRepositoryScope(repository)).map(({ repository }) => {
+    try {
+      return [repository, readDemand(repository).demanders];
+    } catch {
+      // One unreadable demand list must not hide other projects or raw rows.
+      return [repository, null];
+    }
+  });
+}
+
+/** Ordered configuration inputs for inspection and the migration's commit-time comparison. */
+export function readConfigSource(db) {
+  const present = new Set(db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").all().map(row => row.name));
+  const all = (table, sql) => {
+    if (!present.has(table)) return [];
+    const query = db.prepare(sql);
+    query.setReadBigInts(true);
+    return query.all().map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, jsonInteger(value)])));
+  };
+  const projects = all('projects', 'SELECT repository, data FROM projects ORDER BY repository');
+  return {
+    projects,
+    identities: all('project_identities', 'SELECT project_id, repository FROM project_identities ORDER BY project_id'),
+    containers: all('containers', 'SELECT project_id, container_id, business_type, state, config_json FROM containers ORDER BY project_id, container_id'),
+    agents: all('agent_profiles', 'SELECT scope, role, data FROM agent_profiles ORDER BY scope, role'),
+    plugins: all('flow_plugins', 'SELECT id, scope, data FROM flow_plugins ORDER BY scope, id'),
+    // These projections participate in old-authority reconciliation. Capture them
+    // through the same readers in preflight and again under the migration write lock.
+    clarificationContext: readClarificationContext(db, present),
+    gitHookDemand: readGitHookDemand(db, projects),
+  };
 }
 
 function readSnapshot(db) {
@@ -330,15 +365,12 @@ function readSnapshot(db) {
     statement.setReadBigInts(true);
     return statement;
   };
-  const projects = present.has('projects') ? readIntegers('SELECT repository, data FROM projects ORDER BY repository').all()
-    .map(({ repository, data }) => ({ repository: jsonInteger(repository), data })) : [];
-  const identities = all('project_identities', 'SELECT project_id, repository FROM project_identities');
-  const containers = all('containers', 'SELECT project_id, container_id, business_type, state, config_json FROM containers ORDER BY project_id, container_id');
+  const source = readConfigSource(db);
   const instances = all('instances', "SELECT project_id, container_id, state FROM instances WHERE state IN ('active', 'draining')");
   const operations = all('operations', 'SELECT repository, data FROM operations');
   const resources = all('resource_bindings', "SELECT project_id FROM resource_bindings WHERE resource_kind='readonly-workspace' AND state='active'");
-  const profiles = all('agent_profiles', "SELECT scope, role, data FROM agent_profiles WHERE role IN ('review', 'default') ORDER BY scope, role")
-    .map(({ scope, role, data }) => ({ scope, role, record: decodeJson(data) }));
+  const profiles = source.agents.filter(row => ['review', 'default'].includes(row.role))
+    .map(({scope, role, data}) => ({scope, role, record: decodeJson(data)}));
   let retainedSequence = null;
   let allocatedSequence;
   if (present.has('change_stream')) {
@@ -347,35 +379,22 @@ function readSnapshot(db) {
       allocatedSequence = readIntegers("SELECT seq FROM sqlite_sequence WHERE name='change_stream'").get()?.seq;
     }
   }
-  const plugins = present.has('flow_plugins')
-    ? readIntegers('SELECT id, scope, data FROM flow_plugins ORDER BY scope, id').all() : [];
-  const demandersByRepo = new Map();
-  const readDemand = projectGitHookDemandReader(db);
-  for (const { repository } of projects) {
-    if (!canonicalRepositoryScope(repository)) continue;
-    try {
-      demandersByRepo.set(repository, readDemand(repository).demanders);
-    } catch {
-      // One unreadable demand list must not hide other projects or raw rows.
-      demandersByRepo.set(repository, null);
-    }
-  }
-
   return {
     journalMode: db.prepare('PRAGMA journal_mode').get().journal_mode,
     tables: [...present].filter(table => tables.has(table)),
     triggers: schema.filter(row => row.type === 'trigger' && tables.has(row.tbl_name)).map(row => row.name),
     changeSequence: jsonInteger(allocatedSequence ?? retainedSequence),
     retainedChangeSequence: jsonInteger(retainedSequence),
-    projects, identities, containers, instances, operations, resources, profiles, plugins, demandersByRepo,
-    clarificationContext: readClarificationContext(db, present),
+    source, instances, operations, resources, profiles,
   };
 }
 
 function inspectSnapshot({
-  projects, identities, containers, instances, operations, resources, profiles, plugins, demandersByRepo,
-  clarificationContext, ...meta
+  source, instances, operations, resources, profiles, ...meta
 }) {
+  const {projects, identities, containers, plugins, clarificationContext, gitHookDemand} = source;
+  const demandersByRepo = new Map(gitHookDemand);
+  const invalidTopicRepositories = new Set(clarificationContext.invalidTopicRepositories);
   const idByRepo = new Map(identities.map(row => [row.repository, row.project_id]));
   const repoById = new Map(identities.map(row => [row.project_id, row.repository]));
   const projectRecords = new Map(projects.map(row => [row.repository, decodeJson(row.data)]));
@@ -397,7 +416,10 @@ function inspectSnapshot({
   const profileRows = new Map(profiles.map(row => [rowKey(row.role, row.scope), row.record]));
   const resolverStore = {
     flowPlugin: (id, scope) => rows.get(rowKey(id, scope))?.record,
-    agentProfile: (scope, role) => profileRows.get(rowKey(role, scope)),
+    agentProfile: (scope, role) => {
+      const record = profileRows.get(rowKey(role, scope));
+      return isShadowReviewProfile(record) ? null : record;
+    },
   };
   const reviewSettings = (repository, scope) => {
     if (scope === null) return { source: invalidRepository.source, scope };
@@ -471,7 +493,7 @@ function inspectSnapshot({
       const projectId = idByRepo.get(repository) ?? null;
       const { state } = project;
       const scope = canonicalRepositoryScope(repository);
-      const invalidContext = clarificationContext.invalidTopicRepositories.has(repository) ? 'clarification_topics'
+      const invalidContext = invalidTopicRepositories.has(repository) ? 'clarification_topics'
         : clarificationContext.invalidDecisions ? 'investigation_decisions' : null;
       const { hooks, clarificationChannel } = snapshotHooks(rows, scope, projectRecords.get(repository), invalidContext);
       const registeredContainers = containersById.get(projectId) ?? [];
@@ -499,16 +521,23 @@ function inspectSnapshot({
 
 /** Inspect a registry snapshot without migrations, backfill, or writable SQLite handles. */
 export function inspectConfig(filename, { timeout = 5000 } = {}) {
+  const snapshot = readConfigSnapshot(filename, {timeout});
+  return snapshot.inspection ?? snapshot;
+}
+
+export function readConfigSnapshot(filename, {timeout = 5000, capture} = {}) {
   const dbPath = filename ? path.resolve(filename) : null;
   if (hookDatabaseMissing(dbPath)) return { path: dbPath, exists: false, status: 'missing' };
   let db;
   let snapshot;
+  let captured;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true, timeout });
     // Registries use rollback journaling. Exclusive locking prevents SQLite
     // from opening or creating shared-memory sidecars on an unexpected WAL file.
     db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY; BEGIN');
     snapshot = readSnapshot(db);
+    captured = capture?.(db);
   } catch (error) {
     if (!hookDatabaseMissing(dbPath)) {
       return { path: dbPath, exists: true, status: 'unreadable', error: error.code };
@@ -517,5 +546,9 @@ export function inspectConfig(filename, { timeout = 5000 } = {}) {
   } finally {
     db?.close();
   }
-  return { path: dbPath, exists: true, status: 'ok', ...inspectSnapshot(snapshot) };
+  return {
+    inspection: {path: dbPath, exists: true, status: 'ok', ...inspectSnapshot(snapshot)},
+    source: snapshot.source,
+    captured,
+  };
 }
