@@ -110,9 +110,8 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     const starterId = starter && normalizeSessionId(starter.sessionId);
     const {thread, reserved, occupied} = withStore(store => {
       const thread = store.communicationThread(workflowId);
-      const other = starterId && store.communicationThreadBySession(starterId);
-      return {thread, reserved: store.hasDeliveryReservation(workflowId), occupied: starterId &&
-        ((other && other.threadId !== workflowId) || store.hasOtherAgentScope(starterId, subject))};
+      return {thread, reserved: store.hasDeliveryReservation(workflowId),
+        occupied: starterId && store.communicationSessionBlocker(starterId, subject)};
     });
     if (reserved) {
       bind(undefined, input.sessionId);

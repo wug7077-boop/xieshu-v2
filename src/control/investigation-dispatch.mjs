@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { currentInvestigationRun, observeInvestigation, startInvestigation } from '../agents/clarification-worker.mjs';
 import { HOST_PERMISSIONS_MODE, investigationQuestions } from '../domain/clarification-draft.mjs';
+import { communicationError } from '../domain/communication.mjs';
 import { checkCurrentBinding, checkDecisionTrees, decisionFor, investigationApprovalInstruction } from './investigation-release.mjs';
 import { currentTopic, transaction } from './clarification-session.mjs';
 import { recordInvestigationDispatch } from './investigation-events.mjs';
@@ -69,12 +70,18 @@ async function reconcile(ctx, decisionId) {
   });
 }
 
+function activeDispatchThread(store, {threadId}) {
+  const thread = threadId && store.communicationThread(threadId);
+  if (thread?.releasedAt) throw communicationError(409, 'thread-released', '本事项已释放主会话，调查派发已关闭');
+  return thread;
+}
+
 export async function dispatchInvestigation(ctx, decisionId) {
   const decision = decisionFor(ctx, decisionId);
   if (decision.intent) return investigationStatus(ctx, decisionId);
   if (!decision.source) throw new Error('尚无可信的整版调查放行。' + investigationApprovalInstruction(ctx.store, decision));
+  const thread = activeDispatchThread(ctx.store, decision);
   if (decision.wake || decision.source.type === 'operator-workbench') {
-    const thread = ctx.store.communicationThread(decision.threadId);
     if (!decision.wake || !thread || thread.repository !== ctx.repository || !ctx.session ||
         ctx.session !== thread.sessionId || ctx.session !== decision.wake.sessionId) {
       throw new Error('只有原批准绑定的任务会话可以在原 Run 领取调查');
@@ -94,8 +101,9 @@ export async function dispatchInvestigation(ctx, decisionId) {
   const intent = transaction(ctx, () => {
     const latest = decisionFor(ctx, decisionId);
     if (latest.intent) return null;
+    const thread = activeDispatchThread(ctx.store, latest);
     if (latest.wake && (latest.wake.sessionId !== ctx.session ||
-        ctx.store.communicationThread(latest.threadId)?.sessionId !== ctx.session || !decision.wake)) {
+        thread?.sessionId !== ctx.session || !decision.wake)) {
       throw new Error('调查所属的任务会话已变化，请核对原会话');
     }
     const topic = checkCurrentBinding(ctx, latest);

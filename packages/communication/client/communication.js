@@ -196,11 +196,12 @@ function renderInvestigation(event, requests) {
   const submit = () => {
     if (view?.thread.threadId === event.threadId) approveInvestigation(event, revision);
   };
-  if (!readOnly(view.thread) && state === 'pending' && service?.channel === 'workbench') {
+  const writable = !readOnly(view.thread) && !view.thread.releasedAt;
+  if (writable && state === 'pending' && service?.channel === 'workbench') {
     actions.append(submitButton(hostPermissions ? '批准宿主权限实跑' : '批准调查', true, decisionId, submit));
   }
-  else if (!readOnly(view.thread) && state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
-  else if (!readOnly(view.thread) && state === 'approved' && !['delivered', 'awaiting-session'].includes(dispatch?.status)) {
+  else if (writable && state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
+  else if (writable && state === 'approved' && !['delivered', 'awaiting-session'].includes(dispatch?.status)) {
     actions.append(submitButton('核对派发状态', false, decisionId, submit));
   }
   if (detailsPage) {
@@ -280,12 +281,12 @@ function renderDraft(event, current) {
     for (const item of draft.items.filter(row => row.status === status)) {
       const row = element('li', 'draft-item');
       row.append(element('span', '', item.id + ' · ' + item.text));
-      if (current && service?.entry === 'workbench' && !view?.thread.mergedDelivery) {
+      if (current && service?.entry === 'workbench' && !view?.thread.mergedDelivery && !view?.thread.releasedAt) {
         const change = element('button', 'btn', '提议修改');
         change.type = 'button';
         change.setAttribute('aria-label', '提议修改条目 ' + item.id);
         change.addEventListener('click', () => {
-          if (service?.entry !== 'workbench' || sendingMessage || view?.thread.threadId !== event.threadId) return;
+          if (service?.entry !== 'workbench' || sendingMessage || view?.thread.threadId !== event.threadId || view?.thread.releasedAt) return;
           proposal = { replyTo: sequence, draftItem: item.id, version: draft.version };
           renderComposer();
           messageText.focus();
@@ -329,7 +330,7 @@ function renderWakeAlert(item, event) {
     item.append(element('p', 'hint', event.wakeStatus === 'settled' ? '主会话已接手' : '已登记手动补发'));
     return;
   }
-  if (service?.entry !== 'workbench') return;
+  if (thread.releasedAt || service?.entry !== 'workbench') return;
   const button = element('button', '', '手动重发一次');
   button.type = 'button';
   button.addEventListener('click', async () => {
@@ -506,7 +507,8 @@ function renderThread() {
     }
   }
   // 审批卡失效或等待原因变化时可以没有新事件。
-  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.capabilities, service?.channel, service?.entry,
+  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.releasedAt,
+    thread.capabilities, service?.channel, service?.entry,
     events.filter(event => event.type === 'claim-overdue').map(event => [event.sequence, event.wakeStatus, event.pendingItemIds]),
     investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1), card.waitingReason])]);
   if (signature === rendered) return;
@@ -537,11 +539,13 @@ function renderService() {
   // 管控已开启而本事项尚未定稿：留言和答复仍由任务主 Agent 会话受理，调查审批卡照常办理。
   const beforeFinal = on && service?.entry === 'main-agent';
   const merged = mergeReceipt(view?.thread);
+  const released = Boolean(view?.thread?.releasedAt);
   channelPill.textContent = !service ? '控制端未启动' : on ? '工作台管控已开启' : '工作台管控已停用';
   channelPill.className = 'pill ' + (!service ? '' : on ? 'is-enabled' : 'is-wait');
-  channelNotice.hidden = !merged && on && !beforeFinal;
+  channelNotice.hidden = !merged && !released && on && !beforeFinal;
   channelNotice.textContent = merged
     ? '本事项已合并，历史仍可查看，留言已关闭。'
+    : released ? '本事项已释放主会话，历史仍可查看，留言已关闭。'
     : !service
     ? '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve'
     : beforeFinal
@@ -552,8 +556,10 @@ function renderService() {
 
 // 留言只在本事项由工作台受理且已选中事项时可用；提交期间保持锁定。
 function renderComposer() {
+  const merged = mergeReceipt(view?.thread);
+  const released = Boolean(view?.thread?.releasedAt);
   const disabled = sendingMessage || service?.entry !== 'workbench' ||
-    view?.thread.threadId !== threadId || Boolean(mergeReceipt(view?.thread));
+    view?.thread.threadId !== threadId || Boolean(merged) || released;
   messageText.disabled = sendButton.disabled = disabled;
   cancelProposal.disabled = sendingMessage;
   byId('draft-proposal').hidden = !proposal;

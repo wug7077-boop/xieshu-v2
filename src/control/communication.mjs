@@ -195,10 +195,6 @@ export function communicationService(store, {
       (!thread.continuation || thread.continuation.intakeRunId === runId);
   }
 
-  function canOwnThread(sessionId, subject) {
-    return !store.communicationThreadBySession(sessionId) && !store.hasOtherAgentScope(sessionId, subject);
-  }
-
   function bindThread(subject, sessionId, {deliveryLaunch = false} = {}) {
     registered(subject.repository);
     const existing = store.communicationThread(subject.threadId);
@@ -214,12 +210,13 @@ export function communicationService(store, {
     if (!deliveryLaunch && subject.instanceId && threadBusiness(store, subject).businessType === acceptanceDefinition.businessType) {
       throw communicationError(409, 'thread-bound', '只读验收线程由原登记的 Orca 会话接入');
     }
-    if (store.hasOtherAgentScope(sessionId, subject)) {
-      throw communicationError(409, 'session-bound', '该会话已获授其他事项');
+    const blocker = store.communicationSessionBlocker(sessionId, subject);
+    if (blocker) {
+      const message = blocker.reason === 'agent-scope' ? '该会话已获授其他事项' : '同一任务主会话只承接一个事项';
+      throw communicationError(409, 'session-bound', message, {threadId: blocker.threadId});
     }
-    const other = store.communicationThreadBySession(sessionId);
-    if (other) throw communicationError(409, 'session-bound', '同一任务主会话只承接一个事项', { threadId: other.threadId });
     const thread = { ...subject, sessionId, boundAt: now(), readSequence: 0 };
+    store.releaseCompletedSessionThread(sessionId, thread.boundAt);
     store.putCommunicationThread(thread);
     return thread;
   }
@@ -234,6 +231,18 @@ export function communicationService(store, {
   // HTTP 层先核对机器授权；业务层再次核对任务主会话绑定。
   function readAs(thread, actor) {
     if (actor?.role === 'agent') agentFor(thread, actor);
+  }
+
+  function writableThread(thread, {actor, operationKey, replyTo, receipts} = {}) {
+    if (!thread.releasedAt) return;
+    if (receipts?.length) {
+      const sha = store.communicationMergeSha(thread);
+      const repositoryUrl = `https://github.com/${thread.repository}`;
+      const commitPath = `/commit/${sha}`;
+      if (sha && receipts.every(({kind, url}) => kind === 'merge' && url.endsWith(commitPath) &&
+          url.slice(0, -commitPath.length).toLowerCase() === repositoryUrl)) return;
+    } else if (actor?.role === 'agent' && store.hasPendingContinuationResult(thread, operationKey, replyTo)) return;
+    throw communicationError(409, 'thread-released', '本事项已释放主会话，历史仍可查看，留言已关闭。');
   }
 
   // 用户入口在写事务内核对总开关和本事项是否已切换（工单定稿回执确认或开工接入）。切换后旧入口的新增写入被拒；
@@ -457,7 +466,7 @@ export function communicationService(store, {
         }
         registered(subject.repository);
         const sessionId = starter && normalizeSessionId(starter);
-        if (sessionId && canOwnThread(sessionId, subject)) return bindThread(subject, sessionId).sessionId;
+        if (sessionId && !store.communicationSessionBlocker(sessionId, subject)) return bindThread(subject, sessionId).sessionId;
         store.reserveDeliveryThread(subject);
         return null;
       });
@@ -483,7 +492,7 @@ export function communicationService(store, {
           }
         }
         const reserved = store.hasDeliveryReservation(subject.threadId);
-        const sessionId = !reserved && coordinator && canOwnThread(coordinator, subject) ? coordinator : worker;
+        const sessionId = !reserved && coordinator && !store.communicationSessionBlocker(coordinator, subject) ? coordinator : worker;
         const thread = store.communicationThread(subject.threadId) ?? bindThread(subject, sessionId, {deliveryLaunch: true});
         registered(subject.repository);
         if (thread.repository !== subject.repository || thread.issue !== issue) {
@@ -516,6 +525,7 @@ export function communicationService(store, {
           throw communicationError(409, 'thread-subject-conflict', '已有线程属于独立任务，无法提交工单草稿');
         }
         return command(thread, actor, operationKey, 'draft.submitted', content, () => {
+          writableThread(thread, {actor, operationKey, replyTo: content.replyTo});
           const events = store.communicationEvents(thread.threadId);
           const version = events.findLast(event => event.type === 'draft.submitted')?.draft.version ?? null;
           if (content.expectedVersion !== version) {
@@ -569,10 +579,10 @@ export function communicationService(store, {
       if (actor?.role !== 'user' || actor.entry !== 'workbench') {
         throw communicationError(403, 'user-entry-required', '调查批准须由工作台用户入口提交');
       }
+      const thread = threadFor(threadId);
       if (channel() !== 'workbench') {
         throw communicationError(409, 'channel-changed', '工作台管控已停用，请在任务主 Agent 会话确认并批准调查', { channel: channel() });
       }
-      const thread = threadFor(threadId);
       if (threadBusiness(store, thread).capabilities.includes('read-only-workspace')) {
         throw communicationError(403, 'capability-required', '只读验收不受理调查派发');
       }
@@ -622,8 +632,10 @@ export function communicationService(store, {
       return store.transaction(() => {
         const thread = threadFor(threadId);
         agentFor(thread, actor);
-        return command(thread, actor, operationKey, 'agent.paused', pause, () =>
-          receipt(append(thread, 'agent.paused', operationKey, actorOf(actor), pause, {pause})));
+        return command(thread, actor, operationKey, 'agent.paused', pause, () => {
+          writableThread(thread);
+          return receipt(append(thread, 'agent.paused', operationKey, actorOf(actor), pause, {pause}));
+        });
       });
     },
 
@@ -635,6 +647,7 @@ export function communicationService(store, {
         agentFor(thread, actor);
         const system = {...actor, role: 'control'};
         return command(thread, system, operationKey, 'agent.stopped', content, () => {
+          writableThread(thread);
           const {events, driveState, agentStopped} = readThread(thread);
           if (agentStopped) return receipt(events.find(event => event.sequence === agentStopped.sequence), true);
           if (driveState.state !== 'RUNNABLE' || driveState.fingerprint !== content.fingerprint) {
@@ -807,6 +820,7 @@ export function communicationService(store, {
         const operationKey = reason === 'issue-ready' ? 'worker-notice-issue-ready' : `worker-notice-${reason}-${report.eventId}`;
         const type = request ? 'input.requested' : 'message.recorded';
         return command(thread, sender, operationKey, type, content, () => {
+          writableThread(thread);
           if (reason === 'issue-ready') {
             const hold = beforeDelivery(thread, actor, {operationKey, content: [sequence, content], proposed: message, observerReceipt});
             if (hold) return hold;
@@ -840,6 +854,7 @@ export function communicationService(store, {
           throw communicationError(403, 'user-entry-required', '草稿修改提议须由当前用户入口提交');
         }
         return command(thread, actor, operationKey, 'message.recorded', content, () => {
+          writableThread(thread, {actor, operationKey, replyTo: content.replyTo, receipts: content.delivery?.receipts});
           if (actor.role === 'user' && thread.mergedDelivery) {
             throw communicationError(409, 'delivery-merged', '本事项已合并，历史仍可查看，留言已关闭');
           }
@@ -880,6 +895,7 @@ export function communicationService(store, {
               return receipt(original, true);
             }
           }
+          writableThread(thread);
           if (!shouldOpen()) return null;
           const settled = { ...content, target: content.target ? pinned(thread.repository, content.target) : null };
           return receipt(append(thread, 'input.requested', operationKey, actorOf(actor), content, { request: { requestId: randomUUID(), ...settled } }));
@@ -896,6 +912,7 @@ export function communicationService(store, {
         const answer = normalizeAnswer(input.answer, request);
         const content = { requestId, answer };
         return command(thread, actor, operationKey, 'input.resolved', content, () => {
+          writableThread(thread);
           userEntry(thread, store.communicationEvents(threadId), actor);
           if (request.state !== 'open') {
             throw communicationError(409, 'request-not-open', request.state === 'resolved'
