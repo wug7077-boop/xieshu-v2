@@ -10,7 +10,6 @@ import * as ci from '@xieshu-v2/ci-panorama';
 import * as communication from '@xieshu-v2/communication';
 import * as containerConfig from '@xieshu-v2/container-config';
 import * as diagnostics from '@xieshu-v2/gate-diagnostics';
-import * as flowPlugins from '@xieshu-v2/flow-plugins';
 import * as governance from '@xieshu-v2/document-governance';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import ExperimentRunner from '@xieshu-v2/experiment-runner';
@@ -20,15 +19,20 @@ import * as observer from '@xieshu-v2/issue-observer';
 import * as precommit from '@xieshu-v2/precommit-workbench';
 import * as projectAdmin from '@xieshu-v2/project-admin';
 import * as worktrees from '@xieshu-v2/worktrees';
-import observe from '../profiles/dsh/observe.json' with { type: 'json' };
-import experiment from '../profiles/dsh/experiment.json' with { type: 'json' };
-import flowPluginsProfile from '../profiles/dsh/flow-plugins.json' with { type: 'json' };
+import agentProfilesProfile from '../profiles/dsh/agent-profiles.json' with { type: 'json' };
+import communicationProfile from '../profiles/dsh/communication.json' with { type: 'json' };
 import containerConfigProfile from '../profiles/dsh/container-config.json' with { type: 'json' };
+import documentGovernanceProfile from '../profiles/dsh/document-governance.json' with { type: 'json' };
+import experiment from '../profiles/dsh/experiment.json' with { type: 'json' };
+import gateDiagnosticsProfile from '../profiles/dsh/gate-diagnostics.json' with { type: 'json' };
+import observe from '../profiles/dsh/observe.json' with { type: 'json' };
+import observerProfile from '../profiles/dsh/observer.json' with { type: 'json' };
+import precommitProfile from '../profiles/dsh/precommit.json' with { type: 'json' };
+import projectAdminProfile from '../profiles/dsh/project-admin.json' with { type: 'json' };
 
 const defaultPages = [
   '/xieshu/experiments/',
   '/xieshu/experiments/deliveries',
-  '/xieshu/flow-plugins/',
   '/xieshu/investigations/',
   '/xieshu/worktrees/',
   '/xieshu/agents/',
@@ -62,7 +66,6 @@ async function startHost(t, profile) {
     ['@xieshu-v2/communication', [communication, {}]],
     ['@xieshu-v2/container-config', [containerConfig, {}]],
     ['@xieshu-v2/document-governance', [governance, projectConfig]],
-    ['@xieshu-v2/flow-plugins', [flowPlugins, projectConfig]],
     ['@xieshu-v2/gate-diagnostics', [diagnostics, projectConfig]],
     ['@xieshu-v2/experiment-records', [ExperimentRecords, { repository, roots: [repository] }]],
     ['@xieshu-v2/experiment-runner', [ExperimentRunner, { repository }]],
@@ -106,13 +109,30 @@ for (const [name, profile] of Object.entries({ observe, experiment })) {
   test(`the default ${name} profile only links to its mounted pages`, async (t) => {
     const { origin } = await startHost(t, profile);
     await assertNavigation(origin, defaultPages);
+    for (const suffix of ['', '/', '/worktrees?repository=acme%2Fdemo', '/investigations?repository=acme%2Fdemo']) {
+      for (const method of ['GET', 'HEAD']) {
+        const response = await fetch(origin + '/xieshu/flow-plugins' + suffix, {method, redirect: 'manual'});
+        assert.equal(response.status, 404, method + ' ' + suffix);
+        assert.equal(response.headers.get('location'), null);
+      }
+    }
   });
 }
 
-test('the flow-plugins profile mounts all three pages', async t => {
-  const { origin } = await startHost(t, flowPluginsProfile);
-  await assertNavigation(origin, ['/xieshu/flow-plugins/', '/xieshu/investigations/', '/xieshu/worktrees/']);
-});
+for (const [profile, page] of [
+  [agentProfilesProfile, '/xieshu/agents/'],
+  [communicationProfile, '/xieshu/communication/'],
+  [documentGovernanceProfile, '/xieshu/governance/'],
+  [gateDiagnosticsProfile, '/xieshu/gate-diagnostics/'],
+  [observerProfile, '/xieshu/observer/'],
+  [precommitProfile, '/xieshu/precommit/'],
+  [projectAdminProfile, '/xieshu/projects/'],
+]) {
+  test(`the ${profile.name} serves its standalone page`, async t => {
+    const {origin} = await startHost(t, profile);
+    await assertNavigation(origin, [page]);
+  });
+}
 
 test('the container-config profile links to Agent config only while it is mounted', async t => {
   const { origin, mount, fibers } = await startHost(t, containerConfigProfile);
@@ -145,7 +165,7 @@ test('sidebar links follow plugin mounts and disposals on their own host', async
   await assertNavigation(origin, available.filter((page) => page !== '/xieshu/ci/'));
   await mount('@xieshu-v2/ci-panorama');
 
-  for (const key of ['flow-plugins', 'worktrees', 'investigations']) {
+  for (const key of ['worktrees', 'investigations']) {
     const bundle = '@xieshu-v2/' + key;
     await fibers.get(bundle).dispose();
     await assertNavigation(origin, available.filter((page) => page !== '/xieshu/' + key + '/'));

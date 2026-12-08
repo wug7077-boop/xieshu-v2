@@ -8,14 +8,14 @@ import { repositoryInfo, refTip } from '../github/project-remote.mjs';
 import { singlePrPathFloor } from './project-store.mjs';
 import { bindWorktreeScope, evaluateCommitPaths, nulPaths } from '../domain/path-policy.mjs';
 import { readLocalDocumentGovernance, withGovernancePatch } from './document-governance.mjs';
-import { isFlowPluginEnabled, isProjectGitHooksEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { isProjectGitHooksEnabled, isWorktreeDisplayNameEnabled, readExecutionConfig } from './config-read.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 
 // 注入了登记库时读那一份：治理 Worker 的登记库不一定是环境变量指向的默认登记。
 const hooksEnabled = (task, store) => {
   const {repository, containerId = 'single-pr-default'} = task;
   return store ? isProjectGitHooksEnabled(store, repository, containerId)
-    : isFlowPluginEnabled('project-git-hooks', {repository, containerId});
+    : readExecutionConfig(undefined, registry => isProjectGitHooksEnabled(registry, repository, containerId));
 };
 
 export function governanceActivities({ run = command, readLocal = readLocalDocumentGovernance,

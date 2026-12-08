@@ -1,3 +1,4 @@
+import { putSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -370,7 +371,7 @@ test('TD-02 AC1: compactActivityTask shrinks >25 KB task to <1.5 KB while preser
     threadId, issue, repository, sessionId,
     continuation: {intakeRunId: runId, sessionId, workspaceIdentity},
   });
-  store.putFlowPlugin({id: 'issue-review', scope: 'repository:' + repository.toLowerCase(), enabled: true});
+  putSetting(store, 'review.dispatchEnabled', true, {repository: repository});
   store.close();
 
   const claims = await openWriterClaims(realTree, {registryFilename: filename});
@@ -545,15 +546,16 @@ test('TD-02 AC1: compactActivityTask shrinks >25 KB task to <1.5 KB while preser
     const setReview = (enabled, expectedRevision) => configureReview.putContainerConfigOverride(projectId, 'single-pr-default',
       {set: {'review.dispatchEnabled': enabled}}, {expectedRevision});
     setReview(false, 0);
-    configureReview.putConfigMigration({migrationKey: 'container-config-v1', phase: 'shadow'});
-    assert.equal((await evaluateBase()).verdict, 'pass');
     configureReview.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
     const db = new DatabaseSync(filename);
-    try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+    t.after(() => db.close());
+    db.exec(`CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT);
+      INSERT INTO flow_plugins VALUES('issue-review', 'repository:${repository}', '{"enabled":true}');`);
     const blocked = await evaluateBase();
     assert.deepEqual([blocked.verdict, blocked.reason], ['wait', 'review-disabled']);
     setReview(true, 1);
     configureReview.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+    db.exec('DROP TABLE flow_plugins');
     assert.equal((await evaluateBase()).verdict, 'pass');
   } finally {
     configureReview.close();

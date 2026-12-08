@@ -34,11 +34,6 @@ export const entries = {
     label: '门禁诊断',
     path: '<path d="M9 3h6M10 3v6l-5 8a2 2 0 0 0 2 3h10a2 2 0 0 0 2-3l-5-8V3M8 15h8"/>',
   },
-  'flow-plugins': {
-    href: '/xieshu/flow-plugins/',
-    label: '流程插件',
-    path: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><path d="M17.5 14v7"/><path d="M14 17.5h7"/>',
-  },
   agents: {
     href: '/xieshu/agents/',
     label: 'Agent 配置',

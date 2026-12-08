@@ -14,7 +14,7 @@ import { githubActivitiesFor } from '../github/activities.mjs';
 import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
 import { issueCoordinatorSettings, resolveLiveCoordinatorHandle } from './controller-wake-client.mjs';
 import { deliveryCoreActivities } from './delivery-core-activities.mjs';
-import { isIssueReviewEnabled } from './flow-plugins.mjs';
+import { isIssueReviewEnabled } from './config-read.mjs';
 import { advanceDeliveryCandidateReview, reconcileDeliveryCandidateReview } from './issue-delegation.mjs';
 import { issueReviewStatus, independentReviewer } from './issue-review.mjs';
 import { collectIssueWorkerMail, sameReportAssignment } from './issue-worker-mail.mjs';

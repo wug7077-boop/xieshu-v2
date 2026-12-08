@@ -24,7 +24,7 @@ import { recordDriveTerminal } from '../src/control/communication-drive.mjs';
 import { deliveryCoreActivities } from '../src/control/delivery-core-activities.mjs';
 import { observeDeliveryTermination } from '../src/control/delivery-terminal.mjs';
 import { consumeDeliveryTransitions } from '../src/control/delivery-transition-consumer.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const REPO = 'acme/demo';
@@ -47,11 +47,11 @@ async function fixture(t) {
   t.after(() => store.close());
   let clock = Date.parse('2026-11-28T00:00:00.000Z');
   const service = communicationService(store, { storePath: filename, now: () => new Date((clock += 1000)).toISOString() });
-  t.after(() => setFlowPluginEnabled('workbench-control', true, { filename }));
+  t.after(() => setSetting('interaction.operatorChannel', 'workbench', { filename }));
   // 工单事项在定稿回执经原会话确认之前由原会话受理留言和答复；这里直接写入已确认的回执。
   const finalized = threadId => store.putCommunicationThread({ ...store.communicationThread(threadId),
     finalization: { decisionId: 'approve-1', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z' } });
-  return { service, store, filename, finalized, channel: enabled => setFlowPluginEnabled('workbench-control', enabled, { filename }) };
+  return { service, store, filename, finalized, channel: enabled => setSetting('interaction.operatorChannel', enabled ? 'workbench' : 'main-agent', { filename }) };
 }
 
 test('readonly threads tolerate legacy registries and project confirmed independent merges without Temporal', async t => {

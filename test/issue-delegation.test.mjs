@@ -13,8 +13,8 @@ import { issueCoordinatorSettings } from '../src/control/controller-wake-client.
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation, reconcileDeliveryCandidateReview } from '../src/control/issue-delegation.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
-import { setFlowPluginEnabled, setIssueReviewSettings } from '../src/control/flow-plugins.mjs';
 import { setAgentProfile } from '../src/control/agent-profiles.mjs';
+import { putSetting, setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
@@ -279,7 +279,7 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
   const main = await client('agent', {session: MAIN, threadId: id, issue: 1});
   const other = await client('agent', {session: OTHER, threadId: otherId, issue: 2});
   const user = await client('workbench');
-  const setDual = enabled => setFlowPluginEnabled('dual-candidate', enabled, {filename, repository: REPOSITORY});
+  const setDual = enabled => setSetting('candidates.dualCandidate', enabled, {filename, repository: REPOSITORY});
   return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename, setDual, run,
     gateway, setServiceOnline, registration: contexts.get(id + '-intake'), otherRegistration: contexts.get(otherId + '-intake')};
 }
@@ -573,7 +573,7 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   const advance = (reported = candidate, observed = candidate) => advanceDeliveryCandidateReview(f.store, registration, reported,
     {run: f.run, observe: async () => observed});
   const settings = {filename: f.filename, repository: REPOSITORY};
-  await setIssueReviewSettings({agent: 'codex', model: 'review-code', effort: 'high'}, settings);
+  await setAgentProfile({role: 'review', repository: settings.repository, agent: 'codex', model: 'review-code', effort: 'high'}, settings);
 
   assert.equal((await advance({...candidate, reportId: 'old'})).status, 'candidate-changed');
   assert.equal(f.state.creates.length, 0);
@@ -584,7 +584,7 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   const [reserved] = f.store.issueDelegations(f.id);
   assert.deepEqual([reserved.deliveryReview, reserved.agent, reserved.model, reserved.effort, reserved.coordinatorSessionId],
     [true, 'codex', 'review-code', 'high', CONTROLLER_CALLER]);
-  await setIssueReviewSettings({agent: 'antigravity', model: 'review-ag'}, settings);
+  await setAgentProfile({role: 'review', repository: settings.repository, agent: 'antigravity', model: 'review-ag'}, settings);
   f.state.loseStart = false;
   f.state.holdReadback = false;
   assert.equal((await advance()).status, 'assigned');
@@ -611,7 +611,7 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   await f.git(parent.path, 'commit', '--allow-empty', '-m', 'changed reviewer');
   const last = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'last'};
   const beforeChange = await f.main.delegate(f.id, {key: 'before-change', kind: 'review', sha: last.sha, objective: '提前核对新候选'});
-  await setIssueReviewSettings({model: 'review-ag-next'}, settings);
+  await setAgentProfile({role: 'review', repository: settings.repository, model: 'review-ag-next'}, settings);
   assert.equal((await advance(last, last)).status, 'assigned');
   const reviews = f.store.issueDelegations(f.id).filter(record => record.scope.baseSha === last.sha);
   assert.deepEqual(reviews.map(record => [record.agent, record.model, !!record.deliveryReview]), [
@@ -622,7 +622,7 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   await f.git(parent.path, 'commit', '--allow-empty', '-m', 'changed reasoning effort');
   const effortChange = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'effort'};
   const preReview = await f.main.delegate(f.id, {key: 'before-effort', kind: 'review', sha: effortChange.sha, objective: '提前核对候选'});
-  await setIssueReviewSettings({effort: 'high'}, settings);
+  await setAgentProfile({role: 'review', repository: settings.repository, effort: 'high'}, settings);
   assert.equal((await advance(effortChange, effortChange)).status, 'assigned');
   const newReview = f.store.issueDelegations(f.id).find(record => record.deliveryReview && record.scope.baseSha === effortChange.sha);
   assert.notEqual(newReview.operationId, preReview.operationId);
@@ -638,18 +638,18 @@ test('v1 review reads the current profile after Git proof, both to adopt a pre-r
     const mode = reuse ? 'reuse' : 'new';
     await f.git(parent.path, 'commit', '--allow-empty', '-m', mode);
     const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
-    await setIssueReviewSettings(frozen, settings);
+    await setAgentProfile({role: 'review', repository: settings.repository, ...frozen}, settings);
     const proposed = await f.main.delegate(f.id, {
       key: 'pending-proof-' + mode, kind: 'review', sha, objective: '提前核对候选',
     });
     assert.equal(proposed.status, 'assigned');
-    await setIssueReviewSettings({model: 'old-choice', effort: 'low'}, settings);
+    await setAgentProfile({role: 'review', repository: settings.repository, model: 'old-choice', effort: 'low'}, settings);
     const current = reuse ? frozen : {agent: 'codex', model: 'new-choice', effort: 'medium'};
     let checked = 0;
     const run = async (program, args, ...rest) => {
       if (program === 'git' && args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] === sha) {
         checked++;
-        await setIssueReviewSettings(current, settings);
+        await setAgentProfile({role: 'review', repository: settings.repository, ...current}, settings);
       }
       return f.run(program, args, ...rest);
     };
@@ -778,7 +778,7 @@ test('AC2/AC3: competing submissions share one operation and scope or target dri
 
 test('#123 AC2: 停用命名开关后新建的 Worker 树保留初始名称，续办只按现值记录', async t => {
   const f = await fixture(t);
-  await setFlowPluginEnabled('orca-issue-display-name', false, {filename: f.filename});
+  await setSetting('orca.worktreeDisplayName', false, {filename: f.filename});
   const assigned = await f.main.delegate(f.id, worker);
   assert.equal(assigned.status, 'assigned');
   assert.equal(f.state.creates[0].displayName, f.id + '-' + assigned.operationId);
@@ -800,7 +800,7 @@ test('AC4/AC5: the current entry records the single choice, then a new double de
   assert.equal((await f.user.view(f.id)).requests[0].requestId, pending.request.requestId);
   assert.equal(f.state.starts.length, 0);
 
-  f.store.putFlowPlugin({id: 'workbench-control', enabled: false});
+  putSetting(f.store, 'interaction.operatorChannel', 'main-agent');
   await fails(f.user.answer(f.id, pending.request.requestId, {operationKey: 'old-entry', answer: {option: '单候选（默认）'}}), 'channel-changed');
   const nativeUser = {entry: 'main-agent'};
   const one = await f.main.answer(f.id, pending.request.requestId,
@@ -869,7 +869,9 @@ test('authoritative delegation rechecks the selected container before B and resu
   const phase = phase => f.store.putConfigMigration({migrationKey: 'container-config-v1', phase});
   phase('cutover-frozen');
   const db = new DatabaseSync(f.filename);
-  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT);
+    INSERT INTO flow_plugins VALUES('dual-candidate', 'repository:${REPOSITORY}', '{"enabled":true}');`);
   f.store.putGlobalConfig({set: {'orca.worktreeDisplayName': false}}, {expectedRevision: 0});
   patch({'candidates.dualCandidate': true, 'review.dispatchEnabled': false});
   const reply = await f.user.message(f.id, {operationKey: 'authoritative-dual', text: '双候选'});
@@ -887,6 +889,7 @@ test('authoritative delegation rechecks the selected container before B and resu
   assert.equal(f.state.creates.every(tree => !tree.displayName.startsWith('#1 Worker')), true);
   patch({'candidates.dualCandidate': false});
   phase('retired');
+  db.exec('DROP TABLE flow_plugins');
   assert.deepEqual((await f.main.delegate(f.id, request)).dualCandidate, assigned.dualCandidate);
   assert.equal(f.state.starts.length, 2);
 
@@ -968,10 +971,12 @@ test('#113: 冻结 A/B、停用续办、归集原回执并交回所选版本', a
   f.state.holdB = true;
   let duringDispatch;
   f.state.afterStart = async start => {
-    if (!start.brief.includes('本轮候选 A。')) return;
-    const {rounds: [round]} = await f.main.delegations(f.id);
-    duringDispatch = round.dualCandidate;
-    await f.setDual(false);
+    if (start.brief.includes('本轮候选 A。')) {
+      const {rounds: [round]} = await f.main.delegations(f.id);
+      duringDispatch = round.dualCandidate;
+    } else if (start.brief.includes('本轮候选 B。')) {
+      await f.setDual(false);
+    }
   };
   try {
     const started = await f.main.delegate(f.id, command);
@@ -1391,7 +1396,7 @@ for (const [format, text] of [
 ]) {
   test('AC4: ' + format + '经原会话入口沿用单候选，零重复提问', async t => {
     const f = await fixture(t);
-    f.store.putFlowPlugin({id: 'workbench-control', enabled: false});
+    putSetting(f.store, 'interaction.operatorChannel', 'main-agent');
     const reply = await f.main.message(f.id, {operationKey: 'approval', text}, {entry: 'main-agent'});
     const input = {...candidate, decision: {count: 1, sequence: reply.sequence, quote: '单候选'}};
     const result = await f.main.delegate(f.id, input);
@@ -1467,7 +1472,7 @@ test('#124: 候选委托随 writer claim 登记任务绑定，源仓里的项目
   assert.equal(rows.at(-1).phase, 'confirmed');
 
   // 源仓装上项目级钩子后只有候选树被拦：范围外的文件提交被拒，审查树照常提交。
-  await projectGitHooks('install', f.project, {run: f.run, enabled: true});
+  await projectGitHooks('install', f.project, {run: f.run, filename: f.filename});
   for (const tree of [a.worktree, review.worktree]) {
     await mkdir(path.join(tree.path, 'docs'));
     await writeFile(path.join(tree.path, 'docs/notes.md'), 'notes\n');

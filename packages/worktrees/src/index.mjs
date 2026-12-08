@@ -1,6 +1,5 @@
 import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver';
 import { registerNavigation } from '@xieshu-v2/workbench-shell';
-import { registerLegacyPageRedirect } from '@xieshu-v2/workbench-shell/control-page';
 import { worktreesController } from './controller.mjs';
 import { createHandler, mount } from './http.mjs';
 
@@ -15,5 +14,4 @@ export function apply(ctx, config) {
   const handler = createHandler(host.getOrigin(), controller, navigation);
   ctx.effect(() => controller.dispose);
   ctx.effect(() => host.register({ kind: 'prefix', path: mount, handler }));
-  ctx.effect(() => registerLegacyPageRedirect(host, 'worktrees', mount + '/'));
 }

@@ -1,4 +1,4 @@
-import { isFlowPluginEnabled } from '../flow-plugins.mjs';
+import { isStopGuardEnabled, readExecutionConfig } from '../config-read.mjs';
 import { hasActiveRepoStopGuard, inspectStopGuardBinding, planStopGuardHooks, usesDefaultStopRegistry } from '../stop-guard-hook.mjs';
 import { smokeStopGuard } from '../stop-guard-smoke.mjs';
 import { defineGate, worstStatus } from './index.mjs';
@@ -9,7 +9,7 @@ const hookStates = {pass: 'pending', missing: 'uninstalled', disabled: 'disabled
 
 async function health({statePath, registration, tree, homeDir, env = process.env}) {
   const {repository} = registration.profile;
-  const enabled = await isFlowPluginEnabled(id, {filename: statePath, repository});
+  const enabled = await readExecutionConfig(statePath, store => isStopGuardEnabled(store, repository));
   const options = {statePath, homeDir, env, acceptDefaultRegistry: usesDefaultStopRegistry(tree.path, statePath)};
   const hooks = {
     user: planStopGuardHooks('status', tree.path, {...options, user: true}),
@@ -29,7 +29,7 @@ async function health({statePath, registration, tree, homeDir, env = process.env
   const details = agents.map(({agent, status, source}) => agent + ' ' + {
     pending: source + '已安装', uninstalled: '未安装', disabled: '已禁用', invalid: '配置失效', unknown: '未知',
   }[status]);
-  const detail = [enabled ? '仓级流程插件已启用' : '仓级流程插件已停用', binding.detail, details.join('、')];
+  const detail = [enabled ? '仓级 Stop Guard已启用' : '仓级 Stop Guard已停用', binding.detail, details.join('、')];
   if (status === 'pending') detail.push('等待真实 Stop 执行记录');
   return {status, detail: detail.join('；'), ...(!enabled && {inactive: true}), observedAt: new Date().toISOString(),
     evidence: {plugin: {enabled}, hooks, binding}};

@@ -12,8 +12,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「真实交付」项目筛选 → `project-admin` | 同源 `GET /xieshu/projects/api/repositories` 合并已登记仓库与历史交付记录，`repo` 查询参数贯穿列表、直链与前进后退。[HTTP 入口](../../packages/project-admin/src/http.mjs) |
 | 「CI 全景」→ `ci-panorama` → `gh` CLI | `/xieshu/ci/` 只读聚合多仓库 Actions 状态与重跑链，拒绝跨站刷新，项目清单存 `.xieshu/ci-projects.json`。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
 | 「门禁诊断」→ `gate-diagnostics` → `gate-diagnose` | `/xieshu/gate-diagnostics/` 由 provider 目录生成路由，子进程只读查健康或在临时夹具跑隔离冒烟。[路由](../../packages/gate-diagnostics/src/index.mjs) · [控制端](../../bin/project.mjs) |
-| 「流程插件」→ `flow-plugins` → `project-console` / 4330 | `/xieshu/flow-plugins/` 只读查目录与开关，启停与审查配置经同源 JSON 转 4330 写接口。[路由](../../packages/flow-plugins/src/index.mjs) · [详述](dsh-plugins-catalog.md#流程插件) |
-| 「工作树」/「调查详情」→ `worktrees` / `investigations` | `/xieshu/worktrees/` 与 `/xieshu/investigations/` 经 `project-console` 执行只读盘点与预览，保留旧路径 307 跳转。[详述](dsh-plugins-catalog.md#工作树与调查详情) |
+| 「工作树」/「调查详情」→ `worktrees` / `investigations` | `/xieshu/worktrees/` 与 `/xieshu/investigations/` 经 `project-console` 执行只读盘点与预览。[详述](dsh-plugins-catalog.md#工作树与调查详情) |
 | 「Agent 配置」/「容器配置」/「观察者情报」/「任务对话」→ 4330 | 分别挂载 `/xieshu/{agents,config,observer,communication}/`，经 `@xieshu-v2/daemon-client` 同源代理访问 4330，凭据留在宿主服务端。[详述](dsh-plugins-catalog.md#任务对话) |
 | 「文档治理」→ `document-governance` → `project-console` | `/xieshu/governance/` 展示全景图、计划预览、确认派发与进度轮询。[详述](dsh-plugins-catalog.md#文档治理) |
 
@@ -29,7 +28,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 能力需由 profile 独立选择、替换或启停 | 单独提供 DSH bundle，声明所需服务及公开接口；按独立装配需求拆包 |
 | 向 Orca / GitHub 写入，或等待批准、超时与恢复 | 改对应 Activity、适配器或 Temporal Workflow；插件卸载只释放宿主资源 |
 
-按插件域查阅路由、profile 与接口细则：[项目接入与注入](dsh-plugins-catalog.md#项目接入与注入健康) · [门禁管理](dsh-plugins-catalog.md#门禁管理) · [流程插件](dsh-plugins-catalog.md#流程插件) · [工作树与调查详情](dsh-plugins-catalog.md#工作树与调查详情) · [任务对话](dsh-plugins-catalog.md#任务对话) · [Agent 配置](dsh-plugins-catalog.md#agent-配置) · [容器配置](dsh-plugins-catalog.md#容器配置) · [观察者情报](dsh-plugins-catalog.md#观察者情报) · [文档治理](dsh-plugins-catalog.md#文档治理)。
+按插件域查阅路由、profile 与接口细则：[项目接入与注入](dsh-plugins-catalog.md#项目接入与注入健康) · [门禁管理](dsh-plugins-catalog.md#门禁管理) · [工作树与调查详情](dsh-plugins-catalog.md#工作树与调查详情) · [任务对话](dsh-plugins-catalog.md#任务对话) · [Agent 配置](dsh-plugins-catalog.md#agent-配置) · [容器配置](dsh-plugins-catalog.md#容器配置) · [观察者情报](dsh-plugins-catalog.md#观察者情报) · [文档治理](dsh-plugins-catalog.md#文档治理)。
 
 ## 如何装配
 
@@ -40,11 +39,11 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 ## 工作台普通配置写入
 
-流程插件启停、候选审查设置、项目暂停和路径白名单分别调用 4330 的 `POST /v1/flow-plugins/state`、`POST /v1/flow-plugins/configure`、`POST /v1/projects/pause` 和 `POST /v1/projects/path-allowlist`。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 与 `credentialFile`，凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码与本次 `operationKey`；回执待核对沿用原键，同键异载荷返回 409。[凭据配置](../how-to/operator-communication.md)
+容器配置、Agent 配置、项目暂停和路径白名单分别调用 4330 的 `POST /v1/config/{global,project,container}`、`POST /v1/agents/profiles`、`POST /v1/projects/pause` 和 `POST /v1/projects/path-allowlist`。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 与 `credentialFile`，凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码与本次 `operationKey`；回执待核对沿用原键，同键异载荷返回 409。[凭据配置](../how-to/operator-communication.md)
 
 高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 或 Temporal 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。
 
-配置切权后，执行策略在「容器配置」维护，项目编排和单 PR 容器编排均提供审查停损轮次设置。审查模型在「Agent 配置」维护。旧流程插件的启停和配置写入由登记库冻结触发器拒绝。切权和只读验收通过本地维护 CLI 办理。[维护窗口切权与验收](../how-to/project-onboarding.md#维护窗口切权与验收)
+执行策略在「容器配置」维护，项目编排和单 PR 容器编排均提供审查停损轮次设置。审查模型在「Agent 配置」维护。登记库退役由维护者在本地执行 CLI。[登记库退役](../how-to/project-onboarding.md#配置盘点与退役)
 
 ## 如何验收
 
@@ -56,16 +55,14 @@ npm run workbench -- --profile observe --dump-config
 npm run workbench -- --profile experiment --dump-config
 npm run workbench -- --profile project-admin --dump-config
 npm run workbench -- --profile precommit --dump-config
-npm run workbench -- --profile flow-plugins --dump-config
 npm run workbench -- --profile container-config --dump-config
 npm run workbench -- --profile observer --container-config --dump-config
 node --test test/container-config-host.test.mjs test/workbench-navigation.test.mjs
-npm run workbench -- --profile communication --flow-plugins --dump-config
 npm run workbench -- --profile communication --dump-config
 npm run workbench -- --profile observer --dump-config
 npm run workbench -- --profile document-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
-node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/flow-plugins-host.test.mjs test/readonly-pages-host.test.mjs test/live-delivery-http.test.mjs
+node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/readonly-pages-host.test.mjs test/live-delivery-http.test.mjs
 node --test test/communication-workbench.test.mjs test/communication-client.test.mjs test/communication.test.mjs test/communication-http.test.mjs
 node --test test/business-acceptance.test.mjs test/sqlite-journal-matrix.test.mjs test/browser-credentials.test.mjs
 node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs test/daemon-client.test.mjs
@@ -73,7 +70,7 @@ node --test test/precommit-workbench-host.test.mjs test/workbench-navigation.tes
 node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
 ```
 
-仅试验配置应列出 `xieshu-v2-experiment-runner`。`observe` 与 `experiment` 均应包含 `xieshu-v2-flow-plugins`、`xieshu-v2-worktrees`、`xieshu-v2-investigations` 与 `xieshu-v2-communication`。宿主测试核对独立装卸与重装、导航去重、旧页面跳转、冷库预览及任务对话审批回执。
+仅试验配置应列出 `xieshu-v2-experiment-runner`。`observe` 与 `experiment` 均应包含 `xieshu-v2-container-config`、`xieshu-v2-worktrees`、`xieshu-v2-investigations`、`xieshu-v2-agent-profiles` 与 `xieshu-v2-communication`。宿主测试核对独立装卸与重装、导航去重、退役页面的请求拒绝、冷库预览及任务对话审批回执。
 
 ## 门禁诊断插件验收
 

@@ -78,11 +78,10 @@ JSON
 
 受管普通工单的交付会话用 `XIESHU_CANDIDATE` 交卷后，原登记 Run 按交卷的完整 SHA 按仓库设置派发独立审查 Agent。工作流收取原派发邮箱中经核对的完整结论，再发布这个 SHA。返工或整合产生新 SHA 时，沿同一工单重新审查。工作台在「等待独立审查」显示当前候选；暂停派审期间候选继续等待，恢复后自动接续。
 
-在 `legacy` / `shadow` 阶段，在「流程插件」选中仓库并在「候选独立审查」选择审查 Agent（Claude、Codex 或 Antigravity），再从该 Agent 的 Orca 目录选择模型并保存。Claude 目录暂不可用时显示 Sonnet、Opus 和 Haiku。菜单始终提供 Orca 默认模型和自定义模型 ID，已保存的自定义 ID 会回显。Agent 和模型在每笔委托登记时固定，修改后用于新派审。切权前使用流程插件 CLI 保存；切权后在「Agent 配置」的审查角色维护 Agent、模型与强度，或通过 `POST /v1/agents/profiles` 保存。停损轮次在「容器配置」的项目及单 PR 容器编排区设置，字段为 `review.maxReviewRounds`。
+在「Agent 配置」选中仓库和审查角色，维护 Agent、模型与强度。页面从 Orca 读取模型目录，也支持手动填入模型 ID。可通过 `POST /v1/agents/profiles` 或 `project agents configure` 保存。每笔委托登记时固定本次配置，修改影响之后的派审。停损轮次在「容器配置」的项目及单 PR 容器编排区设置，字段为 `review.maxReviewRounds`。
 
 ```sh
-npm run project -- flow-plugins configure issue-review --repository owner/repo --agent claude --model sonnet
-# 该命令仅适用于 legacy / shadow 阶段
+npm run project -- agents configure review --repository owner/repo --agent claude --model sonnet
 ```
 
 Reviewer 在独立工作树固定 SHA，按委托简报读出从任务基准到候选的 Git 差异以及该版的调用者、保护条件和测试。缺陷定位在改动行，说明触发条件、实际影响、复现或调用链及反证核对结果，并按真实运行威胁模型标注严重度 `severity`（`blocking` 或 `advisory`，省略默认 `blocking`）：`v3` 审查门禁仅在存在至少一条 `blocking` 发现时阻断发布并退回返修，`advisory` 保留在原审查委托结论中但不阻断发布（存活的旧 `v1`/`v2` Run 沿用全量 `findings` 打回口径）。改动涉及对外用法、模块职责、插件边界或架构约束时，同时核对 `README.md`、`docs/how-to/`、`docs/reference/` 等活文档是否同步，并核对新增文档规则是否重复已有主落点或应下沉为测试、架构检查与 Hook（单纯行文膨胀一般标为 `advisory`）；`.scratch/` 与 `docs/history/` 是历史过程快照，不要求修改。可被保护排除的怀疑写进 `dismissed`，无发现时提交空 `findings` 和逐项 `checks`。这沿用 AO 固定版本的缺陷核对准则，协枢使用 Orca 原派发邮箱收回结论。[AO Reviewer 准则](https://github.com/OrchestratorInc/agent-orchestrator/blob/224d5f4d9ed2765825e65bb32df7b01fdf384a5d/backend/internal/review/prompt.go#L98-L104)
@@ -91,7 +90,7 @@ Reviewer 用原派发身份向原 Run 邮箱发送 `worker_done --outcome succee
 
 结论的每个文本字段都有上限：criterion 300 字符，result、evidence、path、trigger、impact、counterevidence、suspicion 各 1000 字符，checks 为 1 至 30 项，findings 和 dismissed 各 30 项以内。委托简报写明全部上限和压缩提示；超限时控制端返回 `invalid-review-text`，带字段名、上限与当前长度，批量收件的 `rejected` 也带同样信息。原派发已结束、`worker_done` 被上游拒发时，Reviewer 可用同一委托的 `status` 邮件（主题仍为「协枢 Reviewer 结论」）补交修正后的完整结论；控制端仍核对原 Run、Task、Dispatch 和会话，结论记在原委托上，不新建委托记录。
 
-审查受阻时，在工作台查看原 Run 的门禁原因与原派审回执。项目暂停时先恢复接单。派审停用时，在 `legacy` / `shadow` 阶段恢复仓级 `issue-review`。切权后，在「容器配置」核对原工单容器的有效 `review.dispatchEnabled`，恢复项目默认值或容器覆盖，使原 Run 继续核对同一候选。终端不可用时恢复协调终端，并沿原派审意图接续。切权前在「候选独立审查」修正模型，切权后在「Agent 配置」维护审查角色。后续派审采用新配置，已派发委托保留原设置。需要换版时，由交付会话提交新候选的完整 SHA，原 Run 重新评估并派审。普通 V2 工单可用 `delegations` 和 `worker-reports` 只读回查委托。
+审查受阻时，在工作台查看原 Run 的门禁原因与原派审回执。项目暂停时先恢复接单。派审停用时，在「容器配置」核对原工单容器的有效 `review.dispatchEnabled`，恢复项目默认值或容器覆盖，使原 Run 继续核对同一候选。终端不可用时恢复协调终端，并沿原派审意图接续。在「Agent 配置」维护审查角色。后续派审采用新配置，已派发委托保留原设置。需要换版时，由交付会话提交新候选的完整 SHA，原 Run 重新评估并派审。普通 V2 工单可用 `delegations` 和 `worker-reports` 只读回查委托。
 
 已有 PR 时，CI 和等待批准阶段继续核对该 PR 的当前候选 SHA。暂停派审时，当前必审候选进入待审并保留 PR 与 SHA。恢复后，原 Run 对同一 PR 复核 CI，再开放人工批准。
 
@@ -100,7 +99,7 @@ Reviewer 用原派发身份向原 Run 邮箱发送 `worker_done --outcome succee
 本仓历史样例的父版、缺陷版和修复版分别保留 1、0、1 条首轮答复。缺陷版在同一会话的两轮 Stop 倒序到达时只核对最后一条轮次收据，晚到的首轮 Stop 因轮次不一致而失去匹配。三版对同轮、同文重投均只存一条提问，原有查重可排除重复提问的怀疑。[缺陷版定位](https://github.com/wug7077-boop/xieshu-v2/blob/ac5a659ac10949cef756349358bb14b88fc62bc4/src/control/communication-native-turn.mjs#L22-L41) · [修复版定位](https://github.com/wug7077-boop/xieshu-v2/blob/c724b43721799351be735d7aeb744f9816823686/src/control/communication-native-turn.mjs#L60)
 
 ```sh
-node --test test/issue-delegation.test.mjs test/flow-plugins-host.test.mjs
+node --test test/issue-delegation.test.mjs test/agent-profiles.test.mjs
 XIESHU_ISSUE_CORE_V2_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
   node test/integration/issue-intake.mjs /path/to/new-evidence-dir
 ```

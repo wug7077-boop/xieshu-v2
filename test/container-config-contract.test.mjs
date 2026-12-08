@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { acceptanceDefinition } from '../src/business/acceptance/definition.mjs';
-import { containerPluginScope, openProjectStore, singlePrPathFloor, validateContainerFloor } from '../src/control/project-store.mjs';
+import { openProjectStore, singlePrPathFloor, validateContainerFloor } from '../src/control/project-store.mjs';
 import { sliceClaimBinding } from '../src/control/run-slices.mjs';
 import { bindPathPolicy, bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import {
@@ -222,7 +222,8 @@ test('stored project allowlists use worktree binding normalization with or witho
     pathAllowlist: projectPathAllowlist};
   const bind = floor => bindPathPolicy(repository, 'task', {rules: [], exceptions: [], floor}, {mode: 'strict', paths});
   for (const declared of [{}, {guardFloor: {}}]) {
-    const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared})};
+    const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared}),
+    containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
     const legacyFloor = singlePrPathFloor(store, project);
     assert.deepEqual(bind(legacyFloor).allowlist, ['docs/a']);
 
@@ -243,7 +244,8 @@ test('legacy declarations accept redundant padded aliases without granting undec
   const projectPathAllowlist = {enabled: false, paths: []};
   const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a'], ...declared},
     pathAllowlist: projectPathAllowlist};
-  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared})};
+  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared}),
+    containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
   const bind = floor => bindPathPolicy(repository, 'task', {rules: [], exceptions: [], floor}, {mode: 'open'});
   const legacyFloor = singlePrPathFloor(store, project);
   assert.deepEqual(legacyFloor.allow, paths);
@@ -268,7 +270,8 @@ test('a legacy floor can bind through each slice without binding the whole floor
   const projectPathAllowlist = {enabled: false, paths: []};
   const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/b', 'docs/c'], ...declared},
     pathAllowlist: projectPathAllowlist};
-  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared})};
+  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared}),
+    containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
   const legacyFloor = singlePrPathFloor(store, project);
   assert.throws(() => bindWorktreeScope(repository, workflowId, undefined, legacyFloor), violation);
   const slicePaths = [['docs/b'], ['docs/c']];
@@ -290,7 +293,8 @@ test('a bindable stored override preserves raw members across migration and pare
   const businessType = 'single-pr';
   const oldConfig = {guardFloor: {allow: [' docs/a ', 'docs/a']}};
   const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a']}};
-  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: oldConfig})};
+  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: oldConfig}),
+    containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
   const legacyFloor = singlePrPathFloor(store, project);
   const bind = floor => bindWorktreeScope(repository, 'task', undefined, floor);
   assert.deepEqual(bind(legacyFloor).allowlist, ['docs/a']);
@@ -374,8 +378,11 @@ test('a legacy project list rejected by ordinary binding does not create a conta
     assert.equal(bindWorktreeScope(repository, 'governance', undefined, legacyFloor).mode, 'open');
 
     const slice = floor => sliceClaimBinding({repository, workflowId: 'task'}, {id: 'A'}, ['docs/b'], floor, filename);
-    const hook = {id: 'project-git-hooks', scope: containerPluginScope(repository, containerId)};
-    store.putFlowPlugin({...hook, enabled: true});
+    const {projectId} = store.projectIdentity(repository);
+    const setHook = enabled => store.putContainerConfigOverride(projectId, containerId,
+      {set: {'gitHooks.installationRequested': enabled}},
+      {expectedRevision: store.containerConfigOverride(projectId, containerId).revision});
+    setHook(true);
     const legacyBinding = await slice(legacyFloor);
     assert.deepEqual(legacyBinding.pathPolicy.allowlist, ['docs/b']);
 
@@ -384,7 +391,7 @@ test('a legacy project list rejected by ordinary binding does not create a conta
     assert.equal(result.effectivePathFloor, undefined);
     assert.deepEqual(result.guardFloor.effective, {deny: [workflowDeny], allow: paths});
     assert.deepEqual(await slice(result.effectivePathFloor), legacyBinding);
-    store.putFlowPlugin({...hook, enabled: false});
+    setHook(false);
     assert.equal(await slice(result.effectivePathFloor), undefined);
     assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist}), []);
   } finally { store.close(); }
@@ -436,7 +443,8 @@ test('a narrowed legacy floor can bind without parsing project paths outside tha
   const projectPathAllowlist = {enabled: true, paths};
   const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: paths, ...declared},
     pathAllowlist: projectPathAllowlist};
-  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared})};
+  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared}),
+    containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
   const legacyFloor = singlePrPathFloor(store, project);
   const {mandatoryNodes, ...validated} = validateContainerFloor(project, declared, true);
   assert.deepEqual(legacyFloor, {deny: [workflowDeny], allow: ['docs/b']});
@@ -577,7 +585,9 @@ test('single-PR path floors match the legacy contract with either layer present 
       const stored = storedFloor === undefined ? component : {guardFloor: storedFloor};
       const registryProject = {profile: {repository: 'fixture/contract', workflow: 'ci.yml', job: 'checks',
         allowedPaths: ['docs/a', 'docs/b'], ...component}, pathPolicy: projectPathPolicy, pathAllowlist: projectPathAllowlist};
-      const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: stored})};
+      const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: component}),
+        containerConfigOverride: () => ({document: storedFloor === undefined ? v1 : {...v1, guardFloor: storedFloor}}),
+        projectConfig: () => ({document: v1})};
       const result = resolveContainerConfig({businessType: 'single-pr', declared: component, projectPathPolicy, projectPathAllowlist,
         projectConfig: {...v1, ...hookSetting}, overrides: storedFloor === undefined ? v1 : {...v1, guardFloor: storedFloor}});
       assert.deepEqual(result.effectivePathFloor, singlePrPathFloor(store, registryProject));
@@ -608,7 +618,8 @@ test('legacy sensitive paths can cover the strict allowlist until a container de
   const projectPathAllowlist = {enabled: true, paths: ['private/a']};
   const registryProject = {profile: {repository: 'fixture/contract', workflow: 'ci.yml', job: 'checks',
     allowedPaths: ['private/a']}, pathPolicy: projectPathPolicy, pathAllowlist: projectPathAllowlist};
-  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: {}})};
+  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: {}}),
+    containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
   assert.equal(singlePrPathFloor(store, registryProject), undefined);
 
   const parents = {projectPathPolicy, projectPathAllowlist};

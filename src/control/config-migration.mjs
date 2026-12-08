@@ -697,82 +697,144 @@ function verifyEffectiveConfigs(db, targets, records, conflicts) {
   }
 }
 
-/** Read the frozen archive and effective configuration without initialization or backfill. */
-export function verifyCutoverConfig(filename) {
+function verifyFrozenSnapshot(db, report, {retirement = false} = {}) {
+  const {conflicts} = report;
+  report.journalMode = db.prepare('PRAGMA journal_mode').get().journal_mode;
+  if (report.journalMode !== 'delete') {
+    conflicts.push({reason: 'unsupported-journal-mode', journalMode: report.journalMode});
+    return;
+  }
+  const targets = readTargets(db);
+  const marker = targets.migrations?.find(row => row.migration_key === containerConfigMigrationKey);
+  report.phase = marker?.phase ?? 'legacy';
+  if (report.phase !== 'cutover-frozen' && !(retirement && report.phase === 'retired')) {
+    conflicts.push({reason: 'not-cutover-frozen', phase: report.phase});
+    return;
+  }
+  report.foreignKeyViolations = db.prepare('PRAGMA foreign_key_check').all();
+  if (report.foreignKeyViolations.length) conflicts.push({reason: 'foreign-key-check'});
+  report.integrityCheck = db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check);
+  if (!same(report.integrityCheck, ['ok'])) conflicts.push({reason: 'integrity-check'});
+
+  const triggers = db.prepare(`SELECT name, sql FROM sqlite_schema WHERE type='trigger'
+    AND (tbl_name=? OR name GLOB 'freeze_flow_plugins_*' OR name GLOB 'stream_flow_plugins_*')`).all(archiveTable);
+  const triggerSql = new Map(triggers.map(({name, sql}) => [name, sql]));
+  report.summary = JSON.parse(marker.summary_json);
+  if (report.phase === 'retired') {
+    if (targets.archivePresent || triggers.length) conflicts.push({reason: 'retired-archive-present'});
+    report.sourceDigest = marker.source_digest;
+  } else {
+    report.freezeTriggers = [...freezeTriggers.keys()].filter(name => triggerSql.has(name));
+    for (const {name} of triggers) {
+      if (name.startsWith('freeze_flow_plugins_') && !freezeTriggers.has(name)) {
+        conflicts.push({reason: 'incorrect-freeze-trigger', name});
+      }
+    }
+    report.streamTriggers = triggers.filter(({name}) => name.startsWith('stream_flow_plugins_')).map(({name}) => name);
+    if (report.streamTriggers.length) conflicts.push({reason: 'legacy-stream-triggers-present'});
+    for (const [name, expected] of freezeTriggers) {
+      const found = triggerSql.get(name);
+      if (targets.archivePresent ? found !== expected : found || retirement) {
+        conflicts.push({reason: 'incorrect-freeze-trigger', name});
+      }
+    }
+    const plugins = targets.archivePresent
+      ? db.prepare('SELECT id, scope, data FROM flow_plugins ORDER BY scope, id').all() : [];
+    report.sourceDigest = digest(plugins);
+    if (report.sourceDigest !== marker.source_digest || !retirement &&
+        (report.summary?.archivePresent !== targets.archivePresent || report.summary?.totalRows !== plugins.length)) {
+      conflicts.push({reason: 'flow-plugins-archive-drift'});
+    }
+    if (!retirement && (report.summary?.unclassifiedCount !== 0 || report.summary?.unexplainedDifferenceCount !== 0 ||
+        !Array.isArray(report.summary?.archived) || !['promotedReviewProfiles', 'migratedFloors']
+          .every(field => Number.isSafeInteger(report.summary[field]) && report.summary[field] >= 0))) {
+      conflicts.push({reason: 'invalid-cutover-summary'});
+    }
+  }
+
+  const required = ['global_config', 'project_config', 'project_identities', 'projects',
+    'containers', 'container_config_overrides', 'agent_profiles'];
+  const missing = required.filter(table => !tablePresent(db, table));
+  if (missing.length) {
+    conflicts.push({reason: 'missing-config-tables', tables: missing});
+    return;
+  }
+  // The cutover verifier compares the original destination. Retirement validates
+  // the current destination because it has accepted authoritative edits since then.
+  if (!retirement && report.summary?.targetDigest !== cutoverTargetDigest(db, targets)) {
+    conflicts.push({reason: 'cutover-target-drift'});
+  }
+  report.shadowProfiles = [];
+  const records = agentRecords(db).flatMap(row => {
+    const {scope, role} = row;
+    const profile = parseStoredProfile(row);
+    if (!profile) conflicts.push({reason: 'invalid-agent-profile', scope, role});
+    if (profile && Object.hasOwn(profile, 'shadowMigration')) report.shadowProfiles.push({scope, role});
+    return profile ? [profile] : [];
+  });
+  if (report.shadowProfiles.length) conflicts.push({reason: 'shadow-profiles-remain'});
+  verifyEffectiveConfigs(db, targets, records, conflicts);
+}
+
+function verifyConfigFile(filename, {retirement = false, apply = false, now} = {}) {
   const dbPath = filename ? path.resolve(filename) : null;
   if (hookDatabaseMissing(dbPath)) return {path: dbPath, exists: false, status: 'missing', changed: false};
   let db;
   const report = {path: dbPath, exists: true, status: 'blocked', changed: false, conflicts: []};
-  const {conflicts} = report;
   try {
-    db = new DatabaseSync(dbPath, {readOnly: true, timeout: 5000});
-    db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY; BEGIN');
-    report.journalMode = db.prepare('PRAGMA journal_mode').get().journal_mode;
-    if (report.journalMode !== 'delete') {
-      conflicts.push({reason: 'unsupported-journal-mode', journalMode: report.journalMode});
+    const existingFile = pathToFileURL(dbPath);
+    existingFile.searchParams.set('mode', apply ? 'rw' : 'ro');
+    db = new DatabaseSync(existingFile, {readOnly: !apply, enableForeignKeyConstraints: true, timeout: 5000});
+    db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY');
+    if (apply && db.prepare('PRAGMA journal_mode').get().journal_mode === 'delete') {
+      // Release the preflight read lock before requesting the write reservation.
+      db.exec('PRAGMA locking_mode=NORMAL');
+    }
+    const dataVersion = () => db.prepare('PRAGMA data_version').get().data_version;
+    db.exec('BEGIN');
+    const before = dataVersion();
+    verifyFrozenSnapshot(db, report, {retirement});
+    if (report.conflicts.length) return report;
+    if (!retirement || report.phase === 'retired') return {...report, status: 'ok'};
+    if (!apply) return {...report, status: 'ready'};
+
+    db.exec('COMMIT');
+    const retiredAt = now();
+    db.exec('BEGIN IMMEDIATE');
+    if (dataVersion() !== before || db.prepare('PRAGMA journal_mode').get().journal_mode !== 'delete') {
+      report.conflicts.push({reason: 'snapshot-changed'});
       return report;
     }
-    const targets = readTargets(db);
-    const marker = targets.migrations?.find(row => row.migration_key === containerConfigMigrationKey);
-    report.phase = marker?.phase ?? 'legacy';
-    if (report.phase !== 'cutover-frozen') {
-      conflicts.push({reason: 'not-cutover-frozen', phase: report.phase});
-      return report;
-    }
+    for (const name of [...freezeTriggers.keys(), ...legacyStreamTriggers]) db.exec('DROP TRIGGER IF EXISTS ' + name);
+    db.exec('DROP TABLE IF EXISTS flow_plugins');
+    const summary = {...report.summary, retiredAt};
+    db.prepare(`UPDATE config_migrations SET phase='retired', summary_json=?, updated_at=?
+      WHERE migration_key=?`).run(JSON.stringify(summary), retiredAt, containerConfigMigrationKey);
     report.foreignKeyViolations = db.prepare('PRAGMA foreign_key_check').all();
-    if (report.foreignKeyViolations.length) conflicts.push({reason: 'foreign-key-check'});
-    report.integrityCheck = db.prepare('PRAGMA integrity_check').all().map(row => row.integrity_check);
-    if (!same(report.integrityCheck, ['ok'])) conflicts.push({reason: 'integrity-check'});
-
-    const trigger = db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?");
-    report.freezeTriggers = [];
-    report.streamTriggers = legacyStreamTriggers.filter(name => trigger.get(name));
-    if (report.streamTriggers.length) conflicts.push({reason: 'legacy-stream-triggers-present'});
-    for (const [name, expected] of freezeTriggers) {
-      const found = trigger.get(name);
-      if (found) report.freezeTriggers.push(name);
-      if (targets.archivePresent ? found?.sql !== expected : found) {
-        conflicts.push({reason: 'incorrect-freeze-trigger', name});
-      }
+    if (report.foreignKeyViolations.length) {
+      report.conflicts.push({reason: 'foreign-key-check'});
+      return report;
     }
-
-    const plugins = targets.archivePresent
-      ? db.prepare('SELECT id, scope, data FROM flow_plugins ORDER BY scope, id').all() : [];
-    report.sourceDigest = digest(plugins);
-    report.summary = JSON.parse(marker.summary_json);
-    if (report.sourceDigest !== marker.source_digest || report.summary?.archivePresent !== targets.archivePresent ||
-        report.summary?.totalRows !== plugins.length) conflicts.push({reason: 'flow-plugins-archive-drift'});
-    if (report.summary?.unclassifiedCount !== 0 || report.summary?.unexplainedDifferenceCount !== 0 ||
-        !Array.isArray(report.summary?.archived) || !['promotedReviewProfiles', 'migratedFloors']
-          .every(field => Number.isSafeInteger(report.summary[field]) && report.summary[field] >= 0)) {
-      conflicts.push({reason: 'invalid-cutover-summary'});
-    }
-
-    const required = ['global_config', 'project_config', 'project_identities', 'projects',
-      'containers', 'container_config_overrides', 'agent_profiles'];
-    const missing = required.filter(table => !tablePresent(db, table));
-    if (missing.length) conflicts.push({reason: 'missing-config-tables', tables: missing});
-    else {
-      if (report.summary?.targetDigest !== cutoverTargetDigest(db, targets)) {
-        conflicts.push({reason: 'cutover-target-drift'});
-      }
-      report.shadowProfiles = [];
-      const records = agentRecords(db).flatMap(row => {
-        const {scope, role} = row;
-        const profile = parseStoredProfile(row);
-        if (!profile) conflicts.push({reason: 'invalid-agent-profile', scope, role});
-        if (profile && Object.hasOwn(profile, 'shadowMigration')) report.shadowProfiles.push({scope, role});
-        return profile ? [profile] : [];
-      });
-      if (report.shadowProfiles.length) conflicts.push({reason: 'shadow-profiles-remain'});
-      verifyEffectiveConfigs(db, targets, records, conflicts);
-    }
-    if (!conflicts.length) report.status = 'ok';
-    return report;
+    db.exec('COMMIT');
+    return {...report, status: 'ok', changed: true, phase: 'retired', summary, freezeTriggers: []};
   } catch (error) {
-    conflicts.push({reason: 'cutover-verification-failed', code: error.code, message: error.message});
+    report.conflicts.push({
+      reason: retirement ? 'retirement-failed' : 'cutover-verification-failed',
+      code: error.code, message: error.message,
+    });
     return report;
   } finally {
+    if (db?.isTransaction) db.exec('ROLLBACK');
     db?.close();
   }
+}
+
+/** Read the frozen archive and effective configuration without initialization or backfill. */
+export function verifyCutoverConfig(filename) {
+  return verifyConfigFile(filename);
+}
+
+/** Preflight or explicitly remove the archive from an already cut-over registry. */
+export function retireConfig(filename, {now = () => new Date().toISOString(), apply = false} = {}) {
+  return verifyConfigFile(filename, {retirement: true, apply, now});
 }

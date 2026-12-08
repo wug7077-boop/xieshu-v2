@@ -22,7 +22,6 @@ import {
 import { grantAccess } from '../src/control/communication-access.mjs';
 import { listenCommunication } from '../src/control/communication-http.mjs';
 import { communicationService } from '../src/control/communication.mjs';
-import { issueReviewSettings, listFlowPlugins, setIssueReviewSettings } from '../src/control/flow-plugins.mjs';
 import { admitProjectTask } from '../src/control/project-admission.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { workbenchCommands } from '../src/control/workbench-commands.mjs';
@@ -110,11 +109,6 @@ test('resolution takes the most specific allowed complete configuration and fall
   assert.equal(resolveAgentProfile({...base, envAgent: 'antigravity'}).agent, 'claude');
   assert.throws(() => resolveAgentProfile({...base, envAgent: 'antigravity', strictEnv: true}), /PreToolUse/);
   assert.throws(() => resolveAgentProfile({...base, envAgent: 'unknown', strictEnv: true}), /不支持的 Orca/);
-  const legacyRecord = row(repoScope, 'review', 'legacy', 'claude');
-  assert.equal(resolveAgentProfile({role: 'review', repository, legacyRecord,
-    records: [row('global', 'review', 'global')]}).source, 'legacy-flow-plugin');
-  assert.equal(resolveAgentProfile({role: 'review', repository, legacyRecord,
-    records: [row(repoScope, 'review', 'review')]}).source, 'repository');
   for (const effort of ['turbo', 'ultracode']) {
     const resolved = resolveAgentProfile({role: 'observer', records: [{...records[4], effort}]});
     assert.deepEqual([resolved.source, resolved.agent, resolved.model, resolved.effort], ['global-default', 'codex', 'global-default', null]);
@@ -224,55 +218,34 @@ exports.RuntimeClient = class {
   assert.equal((await readOrcaModelCatalog()).models[0].id, 'probe-1');
 });
 
-test('old databases and legacy review settings read safely, and review writes mirror both ways', async t => {
+test('review profiles ignore the frozen archive and reset to inheritance', async t => {
   const filename = path.join(await tempDir(t), 'registry.sqlite');
-  let registry = openProjectStore(filename);
-  registry.put({ profile: { repository }, state: 'active' });
-  registry.putFlowPlugin({ id: 'issue-review', scope: repoScope, enabled: false, model: 'legacy' });
-  registry.pruneChanges(0);
-  registry.close();
+  const registry = openProjectStore(filename);
+  t.after(() => registry.close());
+  registry.put({profile: {repository}, state: 'active'});
+  registry.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
   const db = new DatabaseSync(filename);
-  db.exec('DROP TABLE agent_profiles');
-  db.close();
-  registry = openProjectStore(filename, { readOnly: true });
-  assert.equal(registry.agentProfile(repoScope, 'review'), null);
-  assert.deepEqual(registry.agentProfiles(repoScope), []);
-  assert.deepEqual(registry.readChanges({ repository }).snapshot.agentProfiles, []);
-  assert.deepEqual(issueReviewSettings(registry, repository), { agent: 'claude', model: 'legacy' });
-  registry.close();
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT);
+    CREATE TRIGGER freeze_flow_plugins_UPDATE BEFORE UPDATE ON flow_plugins
+      BEGIN SELECT RAISE(ABORT, 'frozen fixture'); END`);
+  const archived = JSON.stringify({id: 'issue-review', scope: repoScope, enabled: false, model: 'legacy'});
+  db.prepare('INSERT INTO flow_plugins VALUES(?,?,?)').run('issue-review', repoScope, archived);
 
-  const getReview = async () => (await listAgentProfiles({ filename, repository })).profiles.find(row => row.role === 'review');
-  assert.equal((await getReview()).effective.source, 'legacy-flow-plugin');
-  await setAgentProfile({ role: 'default', agent: 'claude', model: 'org-default' }, { filename });
-  await setIssueReviewSettings({ agent: 'codex', model: 'new-review', effort: 'high' }, { filename, repository });
+  const getReview = async () => (await listAgentProfiles({filename, repository})).profiles.find(row => row.role === 'review');
+  assert.equal((await getReview()).effective.model, null);
+  await setAgentProfile({role: 'default', agent: 'claude', model: 'org-default'}, {filename});
+  await setAgentProfile({role: 'review', repository, agent: 'codex', model: 'new-review', effort: 'high'}, {filename});
   assert.equal((await getReview()).override.effort, 'high');
-  registry = openProjectStore(filename);
-  registry.putFlowPlugin({ ...registry.flowPlugin('issue-review', repoScope), agent: 'claude', model: 'stale-mirror' });
-  registry.close();
-  const diverged = await getReview();
-  assert.equal(diverged.effective.source, 'repository');
-  assert.equal(diverged.effective.agent, 'codex');
-  assert.equal(diverged.effective.model, 'new-review');
-  assert.deepEqual((await listFlowPlugins({ filename, repository })).plugins.find(row => row.id === 'issue-review').settings,
-    { agent: 'codex', model: 'new-review', effort: 'high' });
-  await setAgentProfile({ role: 'review', repository, effort: 'medium' }, { filename, now: () => at });
-  registry = openProjectStore(filename, { readOnly: true });
-  assert.deepEqual(registry.flowPlugin('issue-review', repoScope),
-    { id: 'issue-review', scope: repoScope, enabled: false, agent: 'codex', model: 'new-review', effort: 'medium', updatedAt: at });
-  registry.close();
-  await resetAgentProfile({ role: 'review', repository }, { filename });
-  const listed = (await listFlowPlugins({ filename, repository })).plugins.find(row => row.id === 'issue-review');
-  assert.equal(listed.enabled, false);
-  assert.deepEqual(listed.settings, { agent: 'claude', model: 'org-default' });
-  assert.equal((await getReview()).override, null);
-  assert.equal((await getReview()).effective.source, 'global-default');
-  await assert.rejects(setAgentProfile({ role: 'review', repository: otherRepository, agent: 'codex' }, { filename }),
+  await setAgentProfile({role: 'review', repository, effort: 'medium'}, {filename, now: () => at});
+  assert.deepEqual(registry.agentProfile(repoScope, 'review'),
+    {role: 'review', scope: repoScope, agent: 'codex', model: 'new-review', effort: 'medium', updatedAt: at});
+  assert.equal(db.prepare('SELECT data FROM flow_plugins').get().data, archived);
+  await resetAgentProfile({role: 'review', repository}, {filename});
+  const {effective, override} = await getReview();
+  assert.deepEqual([override, effective.source, effective.model], [null, 'global-default', 'org-default']);
+  await assert.rejects(setAgentProfile({role: 'review', repository: otherRepository, agent: 'codex'}, {filename}),
     {code: 'repository-not-registered'});
-  const reopened = new DatabaseSync(filename, {readOnly: true});
-  assert.equal(reopened.prepare('PRAGMA journal_mode').get().journal_mode, 'delete');
-  assert.deepEqual(JSON.parse(reopened.prepare("SELECT data FROM flow_plugins WHERE id='issue-review' AND scope=?")
-    .get(repoScope).data), { id: 'issue-review', scope: repoScope, enabled: false, updatedAt: listed.updatedAt });
-  reopened.close();
 });
 
 test('project agents CLI and its independent 4330 server use the same registry', async t => {
@@ -310,8 +283,8 @@ test('project agents CLI and its independent 4330 server use the same registry',
   }
   const draft = await agents('configure', 'worker', ...scoped, '--model', 'custom/model', '--effort', 'high');
   assert.deepEqual([draft.override.agent, draft.override.model, draft.override.effort], ['codex', 'custom/model', 'high']);
-  const review = await cli('flow-plugins', 'configure', 'issue-review', ...scoped, '--model', 'reviewer', '--effort', 'medium');
-  assert.deepEqual(review.settings, {agent: 'codex', model: 'reviewer', effort: 'medium'});
+  const review = await agents('configure', 'review', ...scoped, '--model', 'reviewer', '--effort', 'medium');
+  assert.deepEqual([review.effective.agent, review.effective.model, review.effective.effort], ['codex', 'reviewer', 'medium']);
   const reset = await agents('reset', 'worker', ...scoped);
   assert.deepEqual([reset.override, reset.effective.source], [null, 'global-default']);
   await assert.rejects(agents('reset', 'worker', '--agent', 'claude'), /项目管理/);
@@ -429,14 +402,13 @@ test('4330 authorizes profile reads and commits idempotent scoped writes with ch
   const conflict = await post({...review, effort: 'medium'});
   assert.equal(conflict.status, 409);
   assert.equal((await conflict.json()).code, 'idempotency-payload-mismatch');
-  assert.deepEqual(issueReviewSettings(store, repository), { agent: 'codex', model: 'reviewer', effort: 'high' });
+  assert.deepEqual([receipt.effective.agent, receipt.effective.model, receipt.effective.effort], ['codex', 'reviewer', 'high']);
 
   const db = new DatabaseSync(filename);
   t.after(() => db.close());
   db.exec("CREATE TRIGGER reject_agent_receipt BEFORE INSERT ON command_receipts BEGIN SELECT RAISE(ABORT, 'fixture'); END");
   assert.equal((await post({...review, effort: 'medium', operationKey: 'rollback'})).status, 500);
   assert.equal(store.agentProfile(repoScope, 'review').effort, 'high');
-  assert.equal(store.flowPlugin('issue-review', repoScope).effort, 'high');
   db.exec('DROP TRIGGER reject_agent_receipt');
 
   const threadProfile = { scope: 'thread:' + thread.threadId, repository, role: 'observer', agent: 'claude', operationKey: 'thread' };
@@ -447,8 +419,7 @@ test('4330 authorizes profile reads and commits idempotent scoped writes with ch
   const resetReceipt = await (await post(reset)).json();
   assert.deepEqual([resetReceipt.override, resetReceipt.effective.source], [null, 'global']);
   assert.deepEqual(await (await post(reset)).json(), resetReceipt);
-  const patch = await request('flow-plugins/configure', limited,
-    {payload: {id: 'issue-review', repository, model: 'legacy-api', effort: 'medium', operationKey: 'legacy-api'}});
+  const patch = await post({...review, model: 'updated-review', effort: 'medium', operationKey: 'review-again'});
   assert.equal(patch.status, 200);
   assert.equal(store.agentProfile(repoScope, 'review').effort, 'medium');
   const changes = store.readChanges({afterSeq: before}).events.filter(item => item.entityKind === 'agent-profile');

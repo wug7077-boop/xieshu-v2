@@ -5,7 +5,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
-import { backfillProjectIdentity, containerConfigMigrationKey, containerPluginScope, foreignKeyCheck, openProjectStore, singlePrPathFloor } from '../src/control/project-store.mjs';
+import { backfillProjectIdentity, containerConfigMigrationKey, foreignKeyCheck, openProjectStore, singlePrPathFloor } from '../src/control/project-store.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 
@@ -402,7 +402,7 @@ test('显式配置跨保存、doctor、回填和重开保留，并按 revision �
     {containerId: defaultContainer, ...reopened.containerConfigOverride(projectId, defaultContainer)},
   ]);
   assert.deepEqual(reopened.containerConfigOverride(projectId, defaultContainer).document, override.document);
-  assert.equal(reopened.configMigration(containerConfigMigrationKey), null);
+  assert.equal(reopened.configMigration(containerConfigMigrationKey).phase, 'retired');
   assert.throws(() => store.putProjectConfig(projectId, settings.document, {expectedRevision: 0}),
     {status: 409, code: 'config-revision-conflict'});
   const same = reopened.putProjectConfig(projectId, settings.document, {expectedRevision: 1});
@@ -416,11 +416,14 @@ test('显式配置跨保存、doctor、回填和重开保留，并按 revision �
 });
 
 test('父层写入发现既有子容器覆盖与当前路径策略冲突时回滚', t => {
-  const store = connect(t, openProjectStore(registry(t)));
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const db = connect(t, new DatabaseSync(filename));
   const {projectId} = store.save(project(repo));
   store.putContainerConfigOverride(projectId, defaultContainer, {set: {guardFloor: {allow: ['src/a']}}},
     {expectedRevision: 0});
-  store.save({...store.get(repo), pathAllowlist: {enabled: true, paths: ['src/b']}});
+  const conflicting = {...store.get(repo), pathAllowlist: {enabled: true, paths: ['src/b']}};
+  db.prepare('UPDATE projects SET data=? WHERE repository=?').run(JSON.stringify(conflicting), repo);
   assert.throws(() => store.putProjectConfig(projectId, {set: {'review.dispatchEnabled': false}}, {expectedRevision: 0}),
     {status: 422, code: 'config-child-conflict'});
   assert.equal(store.projectConfig(projectId).revision, 0);
@@ -444,8 +447,10 @@ test('删除所有者前清配置，外键拒绝时回滚配置与 change_stream
   assert.equal(store.projectConfig(projectId).revision, 1);
   assert.equal(store.containerConfigOverride(projectId, defaultContainer).revision, 1);
   store.deleteInstance(projectId, defaultContainer, 'active');
-  const scope = containerPluginScope(repo, defaultContainer);
-  store.putFlowPlugin({id: 'project-git-hooks', scope, enabled: false});
+  const scope = 'container:' + repo + ':' + defaultContainer;
+  const archived = JSON.stringify({id: 'project-git-hooks', scope, enabled: false});
+  db.exec('CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT)');
+  db.prepare('INSERT INTO flow_plugins VALUES(?,?,?)').run('project-git-hooks', scope, archived);
   store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
   db.exec(`CREATE TRIGGER freeze_flow_plugins_DELETE BEFORE DELETE ON flow_plugins
     BEGIN SELECT RAISE(ABORT, 'flow_plugins_frozen'); END`);
@@ -453,10 +458,10 @@ test('删除所有者前清配置，外键拒绝时回滚配置与 change_stream
   assert.equal(reopened.configMigration(containerConfigMigrationKey).phase, 'cutover-frozen');
   assert.equal(reopened.deleteContainer(projectId, defaultContainer), 1);
   assert.equal(reopened.containerConfigOverride(projectId, defaultContainer).revision, 0);
-  assert.equal(reopened.flowPlugin('project-git-hooks', scope).enabled, false);
+  assert.equal(db.prepare('SELECT data FROM flow_plugins').get().data, archived);
   assert.equal(reopened.deleteProject(projectId), 1);
   assert.equal(reopened.projectConfig(projectId).revision, 0);
-  assert.deepEqual(reopened.flowPlugin('project-git-hooks', scope), {id: 'project-git-hooks', scope, enabled: false});
+  assert.equal(db.prepare('SELECT data FROM flow_plugins').get().data, archived);
   assert.deepEqual(reopened.foreignKeyCheck(), []);
 });
 
@@ -465,13 +470,10 @@ test('authoritative paths use the explicit override, reject conflicting parent p
   const store = connect(t, openProjectStore(filename));
   const paths = {enabled: true, paths: ['src/a', 'src/b']};
   const {projectId} = store.save({...project(repo), pathAllowlist: paths});
-  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'shadow'});
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
   const {changed, ...override} = store.putContainerConfigOverride(projectId, defaultContainer,
     {set: {guardFloor: {allow: ['src/b']}}}, {expectedRevision: 0});
   assert.equal(changed, true);
-  assert.equal(singlePrPathFloor(store, store.get(repo)), undefined);
-
-  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
   assert.deepEqual(singlePrPathFloor(store, store.get(repo)), {deny: ['.github/workflows/'], allow: ['src/b']});
   const before = store.get(repo);
   const watermark = store.readChanges().watermark;
@@ -506,7 +508,7 @@ test('authoritative paths use the explicit override, reject conflicting parent p
   assert.deepEqual(store.container(projectId, defaultContainer).config, config);
   store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'retired'});
   const db = connect(t, new DatabaseSync(filename));
-  db.exec('UPDATE containers SET config_json = json_remove(config_json, \'$.guardFloor\'); DROP TABLE flow_plugins');
+  db.exec('UPDATE containers SET config_json = json_remove(config_json, \'$.guardFloor\')');
   const reopened = connect(t, openProjectStore(filename));
   assert.deepEqual(reopened.container(projectId, defaultContainer).config, config);
   assert.deepEqual(reopened.containerConfigOverride(projectId, defaultContainer), override);
@@ -524,25 +526,25 @@ test('authoritative change snapshots skip the archive while old cursors retain a
   const db = connect(t, new DatabaseSync(filename));
   for (const repository of [repo, other]) store.save(project(repository));
   const afterSeq = store.readChanges().watermark;
-  for (const repository of [repo, other]) store.putFlowPlugin({
-    id: 'issue-review', scope: 'repository:' + repository, enabled: false,
-  });
+  const archived = db.prepare(`INSERT INTO change_stream
+    (entity_kind, repository, event_type, data)
+    VALUES('flow-plugin', ?, 'flow-plugin.updated', ?)`);
+  for (const repository of [repo, other]) {
+    archived.run(repository, JSON.stringify({enabled: false}));
+  }
   store.pruneChanges(2);
   const permits = repository => repository === repo;
   const old = {afterSeq: 0, permits};
-  assert.equal(store.readChanges(old).kind, 'snapshot');
-  assert.equal(store.readChanges(old).snapshot.flowPlugins.length, 1);
-  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
   const delta = store.readChanges({afterSeq, permits});
   assert.equal(delta.kind, 'delta');
   assert.deepEqual(delta.events.map(({entityKind, repository, data}) => [entityKind, repository, data.enabled]),
     [['flow-plugin', repo, false]]);
   const snapshot = store.readChanges(old);
   assert.equal(snapshot.kind, 'snapshot');
-  assert.deepEqual(snapshot.snapshot.flowPlugins, []);
+  assert.equal(Object.hasOwn(snapshot.snapshot, 'flowPlugins'), false);
   assert.deepEqual(snapshot.snapshot.projects.map(p => p.repository), [repo]);
 
-  db.exec('DROP TABLE flow_plugins; DROP TRIGGER stream_projects_UPDATE');
+  db.exec('DROP TRIGGER stream_projects_UPDATE');
   store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'retired'});
   const reopened = connect(t, openProjectStore(filename));
   assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='stream_projects_UPDATE'").get());

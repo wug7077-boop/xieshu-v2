@@ -17,7 +17,7 @@ import {
   applyContainerOverridePatch, CONTAINER_CONFIG_REGISTRY, containerConfigContract, parseContainerOverrides,
   resolveContainerConfig, validateParentChangeImpact,
 } from '../platform/contracts/container-config.mjs';
-import { configAuthorityPhase, containerConfigMigrationKey, isConfigAuthoritative } from './config-authority.mjs';
+import { configAuthorityPhase, containerConfigMigrationKey } from './config-authority.mjs';
 import { wakeForEvent } from './wake-outbox.mjs';
 
 export const repositoryKey = repository => repository.toLowerCase();
@@ -67,10 +67,6 @@ const configSchema = `
       source_digest TEXT, summary_json TEXT NOT NULL DEFAULT '{}' CHECK(json_valid(summary_json)), updated_at TEXT NOT NULL);`;
 
 export { containerConfigMigrationKey };
-
-export function isShadowReviewProfile(record) {
-  return record?.role === 'review' && record.shadowMigration === containerConfigMigrationKey;
-}
 
 const registrySchema = `
     CREATE TABLE IF NOT EXISTS projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -297,9 +293,6 @@ const streamSources = [
   {table: 'projects', list: 'projects', kind: 'project', repository: 'src.repository',
     project: projectIdentity,
     data: `json_object('projectId',${projectIdentity},'repository',src.repository,'state',json_extract(src.data,'$.state'))`},
-  {table: 'flow_plugins', list: 'flowPlugins', kind: 'flow-plugin',
-    repository: "CASE WHEN src.scope='global' THEN 'global' WHEN src.scope LIKE 'repository:%' THEN substr(src.scope,12) END",
-    data: "json_object('id',src.id,'scope',src.scope,'enabled',src.data->'$.enabled','updatedAt',json_extract(src.data,'$.updatedAt'))"},
   agentProfileStreamSource,
   ...configStreamSources,
   {table: 'containers', list: 'containers', kind: 'container', repository: projectOwner,
@@ -348,11 +341,7 @@ function streamTriggers(source) {
 }
 
 const registryDDL = registrySchema + identitySchema + configSchema + streamSchema +
-  streamSources.filter(source => source.table !== 'flow_plugins').map(streamTriggers).join('');
-const legacyPluginDDL = `
-  CREATE TABLE IF NOT EXISTS flow_plugins(id TEXT NOT NULL, scope TEXT NOT NULL, data TEXT NOT NULL,
-    PRIMARY KEY(id,scope));
-` + streamTriggers(streamSources.find(source => source.table === 'flow_plugins'));
+  streamSources.map(streamTriggers).join('');
 
 const fencedState = state => state === 'draining' || state === 'tombstone';
 const lifecycleConflict = message => Object.assign(new Error(message), {status: 409});
@@ -446,7 +435,7 @@ function lifecycleBlockers(db, {projectId, containerId, instanceId = null}) {
   }
 }
 
-function identityStore(db, atomic, legacyConfigFrozen) {
+function identityStore(db, atomic) {
   const column = field => field === 'config' ? 'config_json' : field.replace(/[A-Z]/g, c => '_' + c.toLowerCase());
   const predicate = fields => fields.map(field => column(field) + '=?').join(' AND ');
   function decode(row) {
@@ -618,12 +607,7 @@ function identityStore(db, atomic, legacyConfigFrozen) {
     deleteContainer: (projectId, containerId) => atomic(() => {
       db.prepare('DELETE FROM container_config_overrides WHERE project_id=? AND container_id=?')
         .run(projectId, containerId);
-      const removed = deleteEntity(containers, projectId, containerId);
-      if (removed && !legacyConfigFrozen()) {
-        const {repository} = db.prepare('SELECT repository FROM project_identities WHERE project_id=?').get(projectId);
-        db.prepare('DELETE FROM flow_plugins WHERE scope=?').run(containerPluginScope(repository, containerId));
-      }
-      return removed;
+      return deleteEntity(containers, projectId, containerId);
     }),
     instance: instances.get,
     instances: (projectId, containerId) => instances.list(containerKey, projectId, containerId),
@@ -720,27 +704,22 @@ function identityStore(db, atomic, legacyConfigFrozen) {
 const defaultContainerId = 'single-pr-default';
 const taskContainerId = 'standalone-task';
 
-function profileContainers(db, profile, preserveFloor = true) {
+function profileContainers(db, profile, {preserveGitHooks = true} = {}) {
   const containers = [];
-  const authoritative = isConfigAuthoritative(configAuthorityPhase(db));
-  function add(containerId, businessType, config, keepFloor = false) {
-    const keepGitHooks = authoritative && containerConfigContract(businessType)?.fields.includes('gitHooks.installationRequested');
-    const stored = (keepFloor || keepGitHooks) && db.prepare(`SELECT c.business_type, c.config_json
+  function add(containerId, businessType, config) {
+    const keepGitHooks = preserveGitHooks && containerConfigContract(businessType)?.fields.includes('gitHooks.installationRequested');
+    const stored = keepGitHooks && db.prepare(`SELECT c.business_type, c.config_json
       FROM containers c JOIN project_identities i USING(project_id)
       WHERE i.repository=? AND c.container_id=?`).get(repositoryKey(profile.repository), containerId);
-    const current = stored ? JSON.parse(stored.config_json) : undefined;
-    // Refreshing a legacy profile can carry over an independently tightened Floor.
-    if (keepFloor && current?.guardFloor) config = {...config, guardFloor: current.guardFloor};
-    // Once cut over, the container owns its Git Hook declaration. An absent
-    // declaration inherits the project value, even if the profile still declares one.
-    if (keepGitHooks && stored?.business_type === businessType) {
-      config = {...config, gitHooks: current?.gitHooks};
+    // A registered container owns its Git Hook declaration. An absent value inherits the project.
+    if (stored?.business_type === businessType) {
+      config = {...config, gitHooks: JSON.parse(stored.config_json)?.gitHooks};
     }
     containers.push({containerId, businessType, config: JSON.stringify(config)});
   }
 
   const singlePr = singlePrContainerConfig(profile);
-  if (singlePr) add(defaultContainerId, 'single-pr', {baseBranch: profile.baseBranch, ...singlePr}, !authoritative && preserveFloor);
+  if (singlePr) add(defaultContainerId, 'single-pr', {baseBranch: profile.baseBranch, ...singlePr});
   for (const [businessType, config] of Object.entries(profile.containers ?? {})) {
     if (businessType !== 'single-pr') add(businessType, businessType, config);
   }
@@ -765,23 +744,15 @@ export function singlePrPathFloor(store, project) {
   const container = identity && store.container(identity.projectId, defaultContainerId);
   if (!container) return undefined;
   const {config} = container;
-  if (isConfigAuthoritative(store.configAuthorityPhase?.())) {
-    const overrides = store.containerConfigOverride(identity.projectId, defaultContainerId).document;
-    if (config?.guardFloor === undefined && overrides.guardFloor === undefined) return undefined;
-    return resolveContainerConfig({
-      businessType: 'single-pr', declared: config,
-      overrides,
-      projectConfig: store.projectConfig(identity.projectId).document,
-      projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
-    }).effectivePathFloor;
-  }
-  if (!config?.guardFloor) return undefined;
-  const {deny, allow} = validateContainerFloor(project, config, true);
-  return {deny, ...(allow && {allow})};
+  const overrides = store.containerConfigOverride(identity.projectId, defaultContainerId).document;
+  if (config?.guardFloor === undefined && overrides.guardFloor === undefined) return undefined;
+  return resolveContainerConfig({
+    businessType: 'single-pr', declared: config,
+    overrides,
+    projectConfig: store.projectConfig(identity.projectId).document,
+    projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
+  }).effectivePathFloor;
 }
-
-export const containerPluginScope = (repository, containerId) =>
-  'container:' + JSON.stringify([repositoryKey(repository), containerId]);
 
 const fallbackProjectId = repository => 'project:' + repository;
 
@@ -972,7 +943,6 @@ const schemaInventory = ddl => Array.from(ddl
   ([, type, name]) => type.toLowerCase() + ':' + name);
 
 const requiredSchema = schemaInventory(registryDDL);
-const legacyPluginSchema = schemaInventory(legacyPluginDDL);
 
 // Nested writes can roll back independently if a caller handles their error.
 function atomicWrite(db, action) {
@@ -1306,10 +1276,9 @@ function changeStore(db, atomic, hasTable) {
 
   function snapshot(repository, threadId, permits) {
     const state = {};
-    const authoritative = isConfigAuthoritative(configAuthorityPhase(db));
     for (const source of streamSources) {
       const items = state[source.list] = [];
-      if ((authoritative && source.table === 'flow_plugins') || (threadId && !source.thread) || !hasTable(source.table)) continue;
+      if ((threadId && !source.thread) || !hasTable(source.table)) continue;
       const where = [];
       const args = [];
       if (repository) { where.push(source.repository + '=?'); args.push(repository); }
@@ -1357,8 +1326,7 @@ function changeStore(db, atomic, hasTable) {
 function registryNeedsSchema(db) {
   const existing = new Set(db.prepare('SELECT type, name FROM sqlite_schema').all()
     .map(row => row.type + ':' + row.name));
-  return requiredSchema.some(key => !existing.has(key))
-    || (!isConfigAuthoritative(configAuthorityPhase(db)) && legacyPluginSchema.some(key => !existing.has(key)));
+  return requiredSchema.some(key => !existing.has(key));
 }
 
 function staleStreamTriggers(db, table, marker) {
@@ -1405,8 +1373,12 @@ function migrateRegistry(db) {
     if (stale.length || registryNeedsSchema(db)) {
       for (const name of stale) db.exec('DROP TRIGGER ' + name);
       migrateCommunicationThreads(db);
+      const newRegistry = !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='projects'").get();
       db.exec(registryDDL);
-      if (!isConfigAuthoritative(configAuthorityPhase(db))) db.exec(legacyPluginDDL);
+      if (newRegistry) {
+        db.prepare(`INSERT INTO config_migrations(migration_key, phase, updated_at)
+          VALUES(?, 'retired', ?)`).run(containerConfigMigrationKey, new Date().toISOString());
+      }
     }
     identityBackfill(db, true);
   });
@@ -1420,12 +1392,6 @@ export function foreignKeyCheck(filename) {
   const store = openProjectStore(filename, {readOnly: true});
   try { return store.foreignKeyCheck(); }
   finally { store.close(); }
-}
-
-/** Read demand on the caller's existing snapshot, using the registry's normal readers. */
-export function projectGitHookDemandReader(db) {
-  const store = projectStoreForConnection(db, true);
-  return repository => store.gitHookDemand(repository);
 }
 
 export function openProjectStore(filename, {readOnly = false, initialize = true} = {}) {
@@ -1467,10 +1433,10 @@ export function shadowConfigStore(db) {
     for (const name of stale) db.exec('DROP TRIGGER ' + name);
     db.exec(streamTriggers(agentProfileStreamSource));
   }
-  return projectStoreForConnection(db, false);
+  return projectStoreForConnection(db, false, {migration: true});
 }
 
-function configStore(db, atomic, hasTable) {
+function configStore(db, atomic, hasTable, migration) {
   const empty = () => ({document: {schemaVersion: 1}, revision: 0, updatedAt: null});
   const decode = row => row ? {
     document: {...JSON.parse(row.config_json), schemaVersion: row.schema_version},
@@ -1494,18 +1460,17 @@ function configStore(db, atomic, hasTable) {
   const project = scope('project_config', ['project_id']);
   const container = scope('container_config_overrides', ['project_id', 'container_id']);
   function validateChildren(projectId, {profile, pathPolicy, pathAllowlist}, projectConfig, proposed) {
-    const authoritative = isConfigAuthoritative(configAuthorityPhase(db));
     // Tombstoned children retain their override for history but no longer inherit project settings.
-    const activeChildren = authoritative && !proposed ? " AND state<>'tombstone'" : '';
+    const activeChildren = !migration && !proposed ? " AND state<>'tombstone'" : '';
     const containers = db.prepare(`SELECT container_id, business_type, config_json FROM containers
       WHERE project_id=?${activeChildren}`).all(projectId).map(({container_id: containerId, business_type: businessType, config_json}) => ({
         containerId, businessType,
-        declared: authoritative ? JSON.parse(config_json)
+        declared: !migration ? JSON.parse(config_json)
           : containerId === defaultContainerId ? singlePrContainerConfig(profile) : profile.containers?.[containerId],
         overrides: proposed?.containerId === containerId ? proposed.document
           : container.read(projectId, containerId).document,
       })).filter(child => proposed ? child.containerId === proposed.containerId
-        : Object.keys(child.overrides).length > 1 || (authoritative && child.declared?.guardFloor !== undefined));
+        : Object.keys(child.overrides).length > 1 || (!migration && child.declared?.guardFloor !== undefined));
     const conflicts = validateParentChangeImpact({
       containers, projectConfig, projectPathPolicy: pathPolicy, projectPathAllowlist: pathAllowlist,
     });
@@ -1582,11 +1547,11 @@ function configStore(db, atomic, hasTable) {
   };
 }
 
-function projectStoreForConnection(db, readOnly) {
+function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
   const atomic = action => atomicWrite(db, action);
   const decode = result => result ? JSON.parse(result.data) : null;
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
-  const {validateChildren, ...configPersistence} = configStore(db, atomic, hasTable);
+  const {validateChildren, ...configPersistence} = configStore(db, atomic, hasTable, migration);
   function latestCommunicationSequence(threadId) {
     if (readOnly && !hasTable('communication_events')) return 0;
     return db.prepare('SELECT COALESCE(MAX(sequence), 0) AS sequence FROM communication_events WHERE thread_id=?')
@@ -1650,7 +1615,7 @@ function projectStoreForConnection(db, readOnly) {
       : db.prepare(`SELECT data FROM ${table} ORDER BY rowid`).all()).map(decode);
   };
   const configPhase = () => configAuthorityPhase(db);
-  const entities = identityStore(db, atomic, () => isConfigAuthoritative(configPhase()));
+  const entities = identityStore(db, atomic);
   const getProject = repo => decode(db.prepare('SELECT data FROM projects WHERE repository=?').get(repositoryKey(repo)));
 
   function configRegistration(repository, { legacy }) {
@@ -1664,7 +1629,7 @@ function projectStoreForConnection(db, readOnly) {
     // Project profiles predate the identity tables. Project their declarations without a schema upgrade.
     const projectId = identity?.projectId ?? project.projectId ?? fallbackProjectId(repository);
     try {
-      const containers = profileContainers(db, project.profile, false)
+      const containers = profileContainers(db, project.profile, {preserveGitHooks: false})
         .map(({containerId, businessType, config}) => ({containerId, businessType, name: 'default', config: JSON.parse(config)}));
       return {project, projectId, containers};
     } catch (error) {
@@ -1682,16 +1647,9 @@ function projectStoreForConnection(db, readOnly) {
       for (const config of [project.profile, ...Object.values(project.profile.containers ?? {})]) {
         if (Object.hasOwn(config, 'guardFloor')) validateContainerFloor(project, config);
       }
-      const authoritative = isConfigAuthoritative(configPhase());
-      let preserveFloor = false;
-      if (!authoritative) {
-        const prior = getProject(project.profile.repository);
-        const priorFloor = prior && singlePrContainerConfig(prior.profile)?.guardFloor;
-        preserveFloor = prior && JSON.stringify(priorFloor) === JSON.stringify(singlePrContainerConfig(project.profile)?.guardFloor);
-      }
-      const containers = profileContainers(db, project.profile, preserveFloor);
+      const containers = profileContainers(db, project.profile);
       const id = ensureProjectIdentity(db, {...project, projectId}, new Date().toISOString(), containers);
-      if (authoritative) validateChildren(id, project, configPersistence.projectConfig(id).document);
+      validateChildren(id, project, configPersistence.projectConfig(id).document);
       db.prepare(`INSERT INTO projects(repository, data) VALUES(?,?)
         ON CONFLICT(repository) DO UPDATE SET data=excluded.data`)
         .run(repositoryKey(project.profile.repository), JSON.stringify(project));
@@ -1714,7 +1672,7 @@ function projectStoreForConnection(db, readOnly) {
     configRegistration,
     configAuthorityPhase: configPhase,
     ...commandStore(db, atomic),
-    ...changeStore(db, atomic, name => (!readOnly && name !== 'flow_plugins') || hasTable(name)),
+    ...changeStore(db, atomic, name => !readOnly || hasTable(name)),
     ...deliveryTransitionStore(db, atomic, name => !readOnly || hasTable(name), releaseThread),
     ...gateIntentStore(db, atomic, () => !readOnly || hasTable('gate_intents')),
     projectById: id => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
@@ -1802,34 +1760,24 @@ function projectStoreForConnection(db, readOnly) {
       if (readOnly && !hasTable('resource_bindings')) return false;
       return Boolean(db.prepare(readonlyProjects + ' AND repository=?').get(repositoryKey(repository)));
     },
-    flowPlugin(id, scope = 'global') {
-      if (readOnly && !hasTable('flow_plugins')) return null;
-      return decode(db.prepare('SELECT data FROM flow_plugins WHERE id=? AND scope=?').get(id, scope));
-    },
     gitHookDemand(repository, {withdrawProject = false, enableProject = false} = {}) {
       return this.readSnapshot(() => {
         const key = repositoryKey(repository);
         const project = this.get(key);
         const {projectId} = this.projectIdentity(key);
         const containers = this.containers(projectId);
-        const authoritative = isConfigAuthoritative(configPhase());
-        const current = authoritative ? this.projectConfig(projectId).document : undefined;
+        const current = this.projectConfig(projectId).document;
         // Preview changes to the project value while keeping each container's own intent.
-        const projectConfig = authoritative && (withdrawProject || enableProject)
+        const projectConfig = withdrawProject || enableProject
           ? {...current, gitHooks: {installationRequested: !withdrawProject}} : current;
-        const enabled = authoritative
-          ? resolveProjectConfig(projectConfig).values.gitHooks.installationRequested
-          : !withdrawProject && (this.flowPlugin('project-git-hooks', 'repository:' + key)?.enabled ?? true);
+        const enabled = resolveProjectConfig(projectConfig).values.gitHooks.installationRequested;
         const demanders = [];
         let busy = this.operations(key).some(operation => operation.state !== 'done') || this.hasActiveReadonlyWorkspace(key);
         for (const container of containers) {
           const {containerId, businessType, config, state} = container;
           const active = project.state === 'active' && state === 'active';
           let requested;
-          if (!authoritative) {
-            // Legacy inspection also decodes overrides on inactive and orphaned rows.
-            requested = this.flowPlugin('project-git-hooks', containerPluginScope(key, containerId))?.enabled ?? enabled;
-          } else if (active && containerConfigContract(businessType)?.fields.includes('gitHooks.installationRequested')) {
+          if (active && containerConfigContract(businessType)?.fields.includes('gitHooks.installationRequested')) {
             const {values} = resolveContainerConfig({
               businessType, declared: config, overrides: this.containerConfigOverride(projectId, containerId).document,
               projectConfig, projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
@@ -1843,31 +1791,16 @@ function projectStoreForConnection(db, readOnly) {
         return {repository: key, demanders, busy};
       });
     },
-    flowPlugins(scope = 'global') {
-      if (readOnly && !hasTable('flow_plugins')) return [];
-      const rows = scope === null
-        ? db.prepare('SELECT data FROM flow_plugins ORDER BY scope, id').all()
-        : db.prepare('SELECT data FROM flow_plugins WHERE scope=? ORDER BY id').all(scope);
-      return rows.map(decode);
-    },
-    putFlowPlugin(record) {
-      db.prepare(`INSERT INTO flow_plugins VALUES(?,?,?)
-        ON CONFLICT(id,scope) DO UPDATE SET data=excluded.data`)
-        .run(record.id, record.scope ?? 'global', JSON.stringify(record));
-    },
     agentProfile(scope, role) {
       if (readOnly && !hasTable('agent_profiles')) return null;
-      const record = decode(db.prepare('SELECT data FROM agent_profiles WHERE scope=? AND role=?').get(scope, role));
-      return isShadowReviewProfile(record) ? null : record;
+      return decode(db.prepare('SELECT data FROM agent_profiles WHERE scope=? AND role=?').get(scope, role));
     },
     agentProfiles(scope) {
       if (readOnly && !hasTable('agent_profiles')) return [];
       const rows = scope == null
         ? db.prepare('SELECT data FROM agent_profiles ORDER BY scope,role').all()
         : db.prepare('SELECT data FROM agent_profiles WHERE scope=? ORDER BY role').all(scope);
-      // Backfilled rows are available to migration through the raw snapshot.
-      // The legacy profile readers continue to resolve the original review record.
-      return rows.map(decode).filter(record => !isShadowReviewProfile(record));
+      return rows.map(decode);
     },
     putAgentProfile(record) {
       db.prepare(`INSERT INTO agent_profiles VALUES(?,?,?) ON CONFLICT(scope,role) DO UPDATE SET data=excluded.data`)

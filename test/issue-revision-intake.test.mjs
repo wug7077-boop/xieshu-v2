@@ -11,7 +11,7 @@ import { openProjectStore } from '../src/control/project-store.mjs';
 import { admitProjectTask, reserveIssueIntake } from '../src/control/project-admission.mjs';
 import { previewIssue, readIssueForIntake } from '../src/control/issue-admission.mjs';
 import { approveIssue } from '../src/control/issue-approval.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 
 async function setup(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'revision-intake-'));
@@ -28,7 +28,7 @@ async function setup(t) {
   const health = async () => ({checks: []});
   const readIssue = (project, issue, options) => readIssueForIntake(project, issue, {...options, request});
   const reserve = options => reserveIssueIntake(profile, binding, {filename, health, readIssue, ...options});
-  const enable = enabled => setFlowPluginEnabled('issue-revision-admission', enabled, {filename, repository});
+  const enable = enabled => setSetting('admission.requireApprovedRevision', enabled, {filename, repository});
   const approve = async id => {
     const {card} = await previewIssue(repository, 3, {request});
     await approveIssue(repository, 3, card.revision, id, {filename, request});

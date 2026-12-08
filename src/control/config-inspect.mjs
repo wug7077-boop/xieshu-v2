@@ -3,17 +3,37 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { isValidRepository, singlePrContainerConfig } from '../domain/project.mjs';
 import { DEFAULT_ISSUE_REVIEW_AGENT } from '../domain/issue-review.mjs';
-import { resolveRoleAgentProfile } from './agent-profiles.mjs';
-import { FLOW_PLUGIN_CATALOG, GLOBAL_SCOPE, ISSUE_REVIEW, REPOSITORY_SCOPE, WORKBENCH_CONTROL } from './flow-plugins.mjs';
+import { isAgentAllowedForRole, resolveAgentProfile } from '../platform/contracts/agent-profiles.mjs';
 import { hookDatabaseMissing } from './hook-registry-read.mjs';
-import { containerPluginScope, isShadowReviewProfile, projectGitHookDemandReader, validateContainerFloor } from './project-store.mjs';
+import { containerConfigMigrationKey, validateContainerFloor } from './project-store.mjs';
+
+const GLOBAL_SCOPE = 'global';
+const REPOSITORY_SCOPE = 'repository';
+const ISSUE_REVIEW = 'issue-review';
+const WORKBENCH_CONTROL = 'workbench-control';
+
+// The defaults and scopes used by the archived configuration format.
+const archiveEntries = [
+  {id: 'orca-issue-display-name', scope: GLOBAL_SCOPE, defaultEnabled: true},
+  {id: WORKBENCH_CONTROL, scope: GLOBAL_SCOPE, defaultEnabled: true},
+  {id: 'issue-revision-admission', scope: REPOSITORY_SCOPE, defaultEnabled: false},
+  {id: 'requirement-clarification', scope: REPOSITORY_SCOPE, defaultEnabled: false},
+  {id: 'project-git-hooks', scope: REPOSITORY_SCOPE, defaultEnabled: true},
+  {id: 'agent-stop-guard', scope: REPOSITORY_SCOPE, defaultEnabled: true},
+  {id: 'dual-candidate', scope: REPOSITORY_SCOPE, defaultEnabled: false},
+  {id: 'agent-pretool-guard', scope: REPOSITORY_SCOPE, defaultEnabled: true},
+  {id: ISSUE_REVIEW, scope: REPOSITORY_SCOPE, defaultEnabled: true},
+  {id: 'delivery-verification', scope: REPOSITORY_SCOPE, defaultEnabled: true, mandatory: true},
+];
+const containerPluginScope = (repository, containerId) =>
+  'container:' + JSON.stringify([repository.toLowerCase(), containerId]);
 
 const tables = new Set([
   'projects', 'project_identities', 'containers', 'instances', 'operations', 'resource_bindings',
   'flow_plugins', 'agent_profiles', 'change_stream', 'global_config', 'project_config',
   'container_config_overrides', 'config_migrations',
 ]);
-const entries = new Map(FLOW_PLUGIN_CATALOG.map(entry => [entry.id, entry]));
+const entries = new Map(archiveEntries.map(entry => [entry.id, entry]));
 const CLARIFICATION = 'requirement-clarification';
 const GIT_HOOKS = 'project-git-hooks';
 const hookIds = new Set([CLARIFICATION, 'agent-stop-guard', 'agent-pretool-guard']);
@@ -109,12 +129,13 @@ function classifyPlugins(rows, projectByRepo, containersByScope) {
   return { counts, classified };
 }
 
+const settings = (record, defaultAgent = null) => record && {
+  agent: record.agent ?? defaultAgent, model: record.model ?? null, effort: record.effort ?? null,
+};
+
 function reviewDifferences(plugins, profiles) {
   const legacy = new Map(plugins.filter(row => row.id === ISSUE_REVIEW).map(row => [row.scope, row]));
   const overrides = new Map(profiles.filter(row => row.role === 'review').map(row => [row.scope, row.record]));
-  const settings = (record, defaultAgent = null) => record && {
-    agent: record.agent ?? defaultAgent, model: record.model ?? null, effort: record.effort ?? null,
-  };
   return [...new Set([...legacy.keys(), ...overrides.keys()])].sort().map(scope => {
     const row = legacy.get(scope);
     const profile = settings(asObject(overrides.get(scope)));
@@ -253,7 +274,7 @@ function effectiveValues(rows, project, { container } = {}) {
   const { hooks, repository, scope: repositoryScope, state, demandFailure, demanders } = project;
   const registered = state !== 'removed' && state !== 'unreadable';
   const containerScope = repositoryScope && container && containerPluginScope(repository, container.container_id);
-  return FLOW_PLUGIN_CATALOG.map(entry => {
+  return archiveEntries.map(entry => {
     const { id, defaultEnabled } = entry;
     const scope = entry.scope === GLOBAL_SCOPE ? GLOBAL_SCOPE : repositoryScope;
     const facade = facadeValue(rows, entry, scope, containerScope);
@@ -321,13 +342,27 @@ function readClarificationContext(db, present) {
   return { invalidTopicRepositories: [...invalidTopicRepositories].sort(), invalidDecisions };
 }
 
-function readGitHookDemand(db, projects) {
-  const readDemand = projectGitHookDemandReader(db);
-  return projects.filter(({ repository }) => canonicalRepositoryScope(repository)).map(({ repository }) => {
+function readGitHookDemand(db, projects, plugins) {
+  const archived = new Map(plugins.map(row => [rowKey(row.id, row.scope), row.data]));
+  const requested = (scope, fallback) => JSON.parse(archived.get(rowKey(GIT_HOOKS, scope)) ?? 'null')?.enabled ?? fallback;
+  return projects.filter(({repository}) => canonicalRepositoryScope(repository)).map(({repository, data}) => {
     try {
-      return [repository, readDemand(repository).demanders];
+      const project = JSON.parse(data);
+      const {project_id: projectId} = db.prepare('SELECT project_id FROM project_identities WHERE repository=?').get(repository);
+      const containers = db.prepare(`SELECT container_id AS containerId, state, config_json FROM containers
+        WHERE project_id=? ORDER BY container_id`).all(projectId);
+      const enabled = requested(repoScope(repository), true);
+      // A corrupt operation also made the archived demand reader unavailable.
+      db.prepare('SELECT data FROM operations WHERE repository=? ORDER BY id').all(repository)
+        .map(row => JSON.parse(row.data)).some(operation => operation.state !== 'done');
+      const demanders = containers.flatMap(({containerId, state, config_json}) => {
+        JSON.parse(config_json);
+        const installationRequested = requested(containerPluginScope(repository, containerId), enabled);
+        return project?.state === 'active' && state === 'active' && installationRequested ? [{repository, containerId}] : [];
+      });
+      if (!containers.length && project?.state === 'active' && enabled) demanders.push({repository});
+      return [repository, demanders];
     } catch {
-      // One unreadable demand list must not hide other projects or raw rows.
       return [repository, null];
     }
   });
@@ -343,16 +378,17 @@ export function readConfigSource(db) {
     return query.all().map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, jsonInteger(value)])));
   };
   const projects = all('projects', 'SELECT repository, data FROM projects ORDER BY repository');
+  const plugins = all('flow_plugins', 'SELECT id, scope, data FROM flow_plugins ORDER BY scope, id');
   return {
     projects,
     identities: all('project_identities', 'SELECT project_id, repository FROM project_identities ORDER BY project_id'),
     containers: all('containers', 'SELECT project_id, container_id, business_type, state, config_json FROM containers ORDER BY project_id, container_id'),
     agents: all('agent_profiles', 'SELECT scope, role, data FROM agent_profiles ORDER BY scope, role'),
-    plugins: all('flow_plugins', 'SELECT id, scope, data FROM flow_plugins ORDER BY scope, id'),
+    plugins,
     // These projections participate in old-authority reconciliation. Capture them
     // through the same readers in preflight and again under the migration write lock.
     clarificationContext: readClarificationContext(db, present),
-    gitHookDemand: readGitHookDemand(db, projects),
+    gitHookDemand: readGitHookDemand(db, projects, plugins),
   };
 }
 
@@ -414,13 +450,6 @@ function inspectSnapshot({
   const { counts, classified } = classifyPlugins(plugins, projectByRepo, containersByScope);
   const rows = new Map(classified.map(row => [rowKey(row.id, row.scope), row]));
   const profileRows = new Map(profiles.map(row => [rowKey(row.role, row.scope), row.record]));
-  const resolverStore = {
-    flowPlugin: (id, scope) => rows.get(rowKey(id, scope))?.record,
-    agentProfile: (scope, role) => {
-      const record = profileRows.get(rowKey(role, scope));
-      return isShadowReviewProfile(record) ? null : record;
-    },
-  };
   const reviewSettings = (repository, scope) => {
     if (scope === null) return { source: invalidRepository.source, scope };
     for (const candidateScope of [scope, GLOBAL_SCOPE]) {
@@ -432,7 +461,19 @@ function inspectSnapshot({
       }
     }
     if (unreadableRow(rows.get(rowKey(ISSUE_REVIEW, scope)))) return { source: 'invalid-row', scope };
-    return resolveRoleAgentProfile(resolverStore, 'review', { repository });
+    const archived = rows.get(rowKey(ISSUE_REVIEW, scope))?.record;
+    const records = [scope, GLOBAL_SCOPE].flatMap(candidateScope => ['review', 'default']
+      .map(role => profileRows.get(rowKey(role, candidateScope)))).filter(record =>
+      record?.role !== 'review' || record.shadowMigration !== containerConfigMigrationKey);
+    const native = records.find(record => record?.role === 'review' && record.scope === scope);
+    const useArchive = !isAgentAllowedForRole('review', native?.agent) &&
+      reviewFields.some(field => archived && Object.hasOwn(archived, field)) &&
+      isAgentAllowedForRole('review', archived.agent ?? DEFAULT_ISSUE_REVIEW_AGENT);
+    if (useArchive) records.push({
+      ...settings(archived, DEFAULT_ISSUE_REVIEW_AGENT), scope, role: 'review', updatedAt: archived.updatedAt,
+    });
+    const resolved = resolveAgentProfile({role: 'review', repository, records, envAgent: process.env.XIESHU_ORCA_AGENT});
+    return useArchive ? {...resolved, source: 'legacy-flow-plugin'} : resolved;
   };
   const unfinished = operations.filter(row => jsonObject(row.data)?.state !== 'done');
   const activeByRepo = countBy(unfinished, row => row.repository);
@@ -486,7 +527,7 @@ function inspectSnapshot({
       containers: containers.length, activeOperations: unfinished.length, activeInstances: active.length,
       drainingInstances: instances.length - active.length, activeReadOnlyWorkspaces: resources.length,
     },
-    global: FLOW_PLUGIN_CATALOG.filter(entry => entry.scope === GLOBAL_SCOPE).map(entry => ({
+    global: archiveEntries.filter(entry => entry.scope === GLOBAL_SCOPE).map(entry => ({
       id: entry.id, facade: enabledValue(rows, entry.id, GLOBAL_SCOPE, entry.defaultEnabled),
     })),
     projects: [...projectByRepo].map(([repository, project]) => {

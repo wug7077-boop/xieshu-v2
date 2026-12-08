@@ -11,11 +11,12 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { resetAgentProfile } from '../src/control/agent-profiles.mjs';
-import { shadowMigrateConfig } from '../src/control/config-migration.mjs';
+import { cutoverConfig, retireConfig } from '../src/control/config-migration.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { digest, grantAccess, machineCredential } from '../src/control/communication-access.mjs';
 import { listenCommunication } from '../src/control/communication-http.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { putArchivedSetting, seedConfigArchive } from './fixtures/config-archive.mjs';
 
 const repo = 'acme/first';
 const otherRepo = 'acme/second';
@@ -281,47 +282,36 @@ test('server.close ends active SSE subscriptions without waiting for either clie
     f.server.server.close(error => error ? reject(error) : resolve()))]);
 });
 
-test('shadow review backfills stay out of subscribed deltas and snapshots', {timeout: 10000}, async t => {
+test('pruned legacy SSE cursor resumes with an authorized snapshot after archive retirement', {timeout: 10000}, async t => {
   const f = await fixture(t);
-  const scope = 'repository:' + repo;
-  f.writer.putFlowPlugin({id: 'issue-review', scope, enabled: true, agent: 'codex'});
-  // Exercise an installed registry still using the old, unfiltered triggers.
-  for (const verb of ['INSERT', 'UPDATE', 'DELETE']) {
-    const row = verb === 'DELETE' ? 'OLD' : 'NEW';
-    const name = 'stream_agent_profiles_' + verb;
-    f.sql.exec(`DROP TRIGGER stream_project_config_${verb};
-      CREATE TRIGGER stream_project_config_${verb} AFTER ${verb} ON project_config BEGIN
-        INSERT INTO change_stream(repository,entity_kind,event_type,data)
-        VALUES('${repo}','project-config','project-config.fixture','{}');
-      END;
-      DROP TRIGGER ${name};
-      CREATE TRIGGER ${name} AFTER ${verb} ON agent_profiles BEGIN
-        INSERT INTO change_stream(repository,entity_kind,event_type,data)
-        VALUES('${repo}','agent-profile','agent-profile.fixture',${row}.data);
-      END;`);
-  }
-  const token = f.credential('workbench');
-  const url = f.server.url + '/v1/events?repository=' + repo;
-  const cursor = f.seq();
-  const delta = await subscribe(url + '&afterSeq=' + cursor, token);
-  t.after(() => delta.close());
-  const migration = shadowMigrateConfig(f.env.XIESHU_PROJECT_STATE);
-  assert.equal(migration.status, 'ok', JSON.stringify(migration.conflicts));
-  assert.equal(f.sql.prepare("SELECT COUNT(*) AS count FROM agent_profiles WHERE role='review'").get().count, 1);
-  assert.equal(f.seq(), cursor);
-  f.writer.pruneChanges(1);
-  const snapshot = await subscribe(url, token);
-  t.after(() => snapshot.close());
-  const frame = await snapshot.next();
-  assert.equal(frame.event, 'snapshot');
-  assert.deepEqual(frame.data.snapshot.agentProfiles, []);
+  const filename = f.env.XIESHU_PROJECT_STATE;
+  seedConfigArchive(f.sql);
+  putArchivedSetting(filename, {id: 'issue-review', scope: 'repository:' + repo, enabled: false});
+  const oldCursor = f.seq();
+  assert.equal(f.sql.prepare('SELECT entity_kind FROM change_stream WHERE change_seq=?').get(oldCursor).entity_kind, 'flow-plugin');
+  const cutover = cutoverConfig(filename, {apply: true});
+  assert.equal(cutover.status, 'ok', JSON.stringify(cutover.conflicts));
+  const retirement = retireConfig(filename, {apply: true});
+  assert.equal(retirement.status, 'ok', JSON.stringify(retirement.conflicts));
+  assert.equal(f.sql.prepare('SELECT entity_kind FROM change_stream WHERE change_seq=?').get(oldCursor).entity_kind, 'flow-plugin');
 
-  const explicit = {scope, role: 'review', agent: 'claude'};
-  f.writer.putAgentProfile(explicit);
-  const change = await delta.next();
-  assert.equal(change.event, 'change');
-  assert.equal(change.data.eventType, 'agent-profile.created');
-  assert.deepEqual(change.data.data, explicit);
+  f.message(f.first, 'authorized-before-resume');
+  f.message(f.foreign, 'foreign-before-resume');
+  f.writer.pruneChanges(1);
+  const feed = await subscribe(f.server.url + '/v1/events', f.credential('workbench'), {'Last-Event-ID': oldCursor});
+  t.after(() => feed.close());
+  const frame = await feed.next();
+  assert.equal(frame.event, 'snapshot');
+  assert.ok(frame.id > oldCursor);
+  assert.equal(Object.hasOwn(frame.data.snapshot, 'flowPlugins'), false);
+  assert.ok(frame.data.snapshot.threads.some(row => row.threadId === f.first));
+  assert.ok(!frame.data.snapshot.threads.some(row => row.threadId === f.foreign));
+
+  f.message(f.first, 'after-resume');
+  const delta = await feed.next();
+  assert.equal(delta.event, 'change');
+  assert.equal(delta.data.threadId, f.first);
+  assert.ok(delta.id > frame.id);
 });
 
 test('config subscriptions recover authorized metadata and filter deltas after a container is removed', {timeout: 10000}, async t => {

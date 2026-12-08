@@ -1,7 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { communicationError } from '../domain/communication.mjs';
-import { isConfigAuthoritative } from './config-authority.mjs';
-import { isDualCandidateEnabled } from './flow-plugins.mjs';
+import { isDualCandidateEnabled } from './config-read.mjs';
 import { readCandidateRound } from './issue-candidate-count.mjs';
 
 export function candidateAcceptance(scope, issueCard) {
@@ -62,7 +61,6 @@ export async function dispatchDualCandidate(ctx, roundId, selection, delegate) {
     if (decision?.count !== 2 || decision.ref.eventId !== selection.ref.eventId || !isDeepStrictEqual(current.owner, owner)) {
       throw communicationError(409, 'candidate-choice-changed', '本轮数量决定已变化，请沿原记录核对');
     }
-    if (current.dualPlan && !isConfigAuthoritative(store.configAuthorityPhase())) return current;
     const issued = store.issueDelegations(threadId).filter(item =>
       item.round === roundId && isDeepStrictEqual(item.owner, owner));
     if (!issued.some(item => item.slot === 'B') && !isDualCandidateEnabled(store, repository, containerId)) return null;

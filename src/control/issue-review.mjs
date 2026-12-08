@@ -1,7 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
 import { COMMUNICATION_SCHEMA_VERSION, communicationError } from '../domain/communication.mjs';
 import { partitionReviewFindings, sameReviewConclusion } from '../domain/issue-review.mjs';
-import { isIssueReviewEnabled } from './flow-plugins.mjs';
+import { isIssueReviewEnabled } from './config-read.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { openProjectStore } from './project-store.mjs';
 

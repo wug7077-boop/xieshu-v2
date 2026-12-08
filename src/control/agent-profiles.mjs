@@ -4,7 +4,6 @@ import { validThreadId } from '../domain/communication.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import {
   AGENT_ROLE_CATALOG,
-  DEFAULT_AGENT,
   MANAGED_AGENTS,
   agentProfileError,
   agentRoleDescriptor,
@@ -16,12 +15,9 @@ import {
   resolveAgentProfile,
   scopeKind,
 } from '../platform/contracts/agent-profiles.mjs';
-import { isConfigAuthoritative } from './config-authority.mjs';
 import { openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
 
-const REVIEW_PLUGIN = 'issue-review';
 const repoScope = repository => 'repository:' + repositoryKey(repository);
-const reviewFields = ['agent', 'model', 'effort'];
 
 function requireRepository(store, repository) {
   if (!isValidRepository(repository)) {
@@ -90,17 +86,6 @@ export async function listRoleAgentModels({
   })) };
 }
 
-function legacyReviewOverride(store, repository) {
-  if (!repository || isConfigAuthoritative(store?.configAuthorityPhase?.())) return null;
-  const scope = repoScope(repository);
-  const stored = store?.flowPlugin?.(REVIEW_PLUGIN, scope);
-  if (!stored || !reviewFields.some(field => Object.hasOwn(stored, field))) return null;
-  return {
-    role: 'review', scope, agent: stored.agent ?? DEFAULT_AGENT, model: stored.model ?? null,
-    effort: stored.effort ?? null, updatedAt: stored.updatedAt ?? null,
-  };
-}
-
 function legacyObserverOverride(store, threadId) {
   const config = store?.observerConfig?.(threadId);
   if (!config?.agent?.id) return null;
@@ -120,7 +105,6 @@ export function resolveRoleAgentProfile(store, role, { repository, threadId, env
     }
     return resolveAgentProfile({
       role, repository, threadId, records, envAgent: env.XIESHU_ORCA_AGENT, strictEnv,
-      legacyRecord: role === 'review' ? legacyReviewOverride(store, repository) : null,
     });
   }
   return store?.readSnapshot ? store.readSnapshot(resolve) : resolve();
@@ -134,13 +118,11 @@ export async function listAgentProfiles({ filename, repository, store, env = pro
     const scopeRecords = repository ? (registry?.agentProfiles(scope) ?? []) : globalRecords;
     const records = repository ? [...globalRecords, ...scopeRecords] : globalRecords;
     const overrides = new Map(scopeRecords.map(record => [record.role, record]));
-    const legacy = legacyReviewOverride(registry, repository);
     const profiles = AGENT_ROLE_CATALOG.map(descriptor => {
       const role = descriptor.id;
-      const legacyRecord = role === 'review' ? legacy : null;
       return {
-        role, descriptor, override: overrides.get(role) ?? legacyRecord,
-        effective: resolveAgentProfile({ role, repository, records, legacyRecord, envAgent: env.XIESHU_ORCA_AGENT }),
+        role, descriptor, override: overrides.get(role) ?? null,
+        effective: resolveAgentProfile({ role, repository, records, envAgent: env.XIESHU_ORCA_AGENT }),
       };
     });
     return { scope, ...(repository && { repository: repositoryKey(repository) }), profiles };
@@ -169,17 +151,6 @@ function mutationScope(scope, repository, descriptor) {
   return kind === 'repository' ? repo : scope;
 }
 
-function mirrorReviewProfile(store, scope, record, now) {
-  const stored = store.flowPlugin(REVIEW_PLUGIN, scope);
-  if (!record && (!stored || !reviewFields.some(field => Object.hasOwn(stored, field)))) return;
-  const { agent, model, effort, ...other } = stored ?? {};
-  store.putFlowPlugin({
-    id: REVIEW_PLUGIN, scope, enabled: true, ...other,
-    updatedAt: record?.updatedAt ?? now(),
-    ...(record && { agent: record.agent, model: record.model, ...(record.effort && { effort: record.effort }) }),
-  });
-}
-
 export function prepareAgentProfileMutation(
   { scope, repository, role, agent, model, effort, reset = false },
   { now = () => new Date().toISOString(), env = process.env } = {},
@@ -190,7 +161,6 @@ export function prepareAgentProfileMutation(
     throw agentProfileError(422, 'invalid-agent-profile', '恢复继承不能同时设置 Agent、模型或思维强度');
   }
   const threadId = scopeKind(targetScope) === 'thread' ? targetScope.slice('thread:'.length) : undefined;
-  const mirror = role === 'review' && scopeKind(targetScope) === 'repository';
   return store => {
     if (repository !== undefined) requireRepository(store, repository);
     if (threadId && store.communicationThread(threadId)?.repository !== repositoryKey(repository)) {
@@ -207,15 +177,12 @@ export function prepareAgentProfileMutation(
         store.putObserverConfig(threadId, { ...enabled, selection });
       }
     } else {
-      const legacy = mirror ? legacyReviewOverride(store, repository) : threadId && legacyObserverOverride(store, threadId);
+      const legacy = threadId && legacyObserverOverride(store, threadId);
       const previous = store.agentProfile(targetScope, role) ?? legacy ?? null;
       override = normalizeAgentProfilePatch({ role, agent, model, effort }, {
         scope: targetScope, previous, inheritedAgent: resolve().agent, now,
       });
       store.putAgentProfile(override);
-    }
-    if (mirror && !isConfigAuthoritative(store.configAuthorityPhase?.())) {
-      mirrorReviewProfile(store, targetScope, override, now);
     }
     return { role, scope: targetScope, override, effective: resolve() };
   };

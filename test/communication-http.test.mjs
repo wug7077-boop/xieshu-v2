@@ -17,6 +17,7 @@ import { communicationService } from '../src/control/communication.mjs';
 import { communicationError, communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { containerConfigMigrationKey, openProjectStore } from '../src/control/project-store.mjs';
+import { putSetting } from './fixtures/config-settings.mjs';
 import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
 
 const repository = 'acme/demo';
@@ -244,7 +245,7 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   }
 
   await agent.confirmRead(threadId, (await events()).lastSequence);
-  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: false});
+  putSetting(db, 'interaction.operatorChannel', 'main-agent');
   const start = (await view()).events.length;
   const turn_id = 'user-hook-turn';
   await fire('UserPromptSubmit', {turn_id, prompt: '核对用户级归档'});
@@ -254,7 +255,7 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.equal(archived[1].message.replyTo, archived[0].sequence);
 
   // A message arriving between the Stop snapshot and report recheck has no event body in the conflict receipt.
-  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: true});
+  putSetting(db, 'interaction.operatorChannel', 'workbench');
   await add('办理中的待办');
   service.reportStop = (...args) => {
     service.message(threadId, {operationKey: 'raced-stop', text: '核对期间新增'}, {role: 'user', entry: 'workbench'});
@@ -296,7 +297,7 @@ test('a native Stop keeps its original thread, including an upgraded in-flight t
       const db = openProjectStore(path.join(home, 'registry.sqlite'));
       const env = {XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
       for (const repo of new Set([repository, nextRepository ?? repository])) db.put({state: 'active', profile: {repository: repo}});
-      db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: false});
+      putSetting(db, 'interaction.operatorChannel', 'main-agent');
       const service = communicationService(db);
       const original = service.bind({repository, issue: 7, session});
       const listening = await listenCommunication(service, {port: 0});
@@ -854,7 +855,7 @@ console.log(JSON.stringify({ok:true,result}));
   await agent.message(id,{operationKey:'result',replyTo:answer.sequence,text:'结论'});
   assert.equal(await stage(),'result');
   assert.equal((await sibling.view(b)).requests[0].stage,'open');
-  db.putFlowPlugin({id:'workbench-control',scope:'global',enabled:false});
+  putSetting(db, 'interaction.operatorChannel', 'main-agent');
   assert.equal((await web.answer(id,q.request.requestId,body)).duplicate,true);
   await refused(web.message(id,{operationKey:'after',text:'旧入口'}),409);
   await assert.rejects(web.approveInvestigation(id,approval),{status:409,code:'channel-changed'});
@@ -1082,7 +1083,7 @@ async function antigravityFixture(t, workbench) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'communication-antigravity-'));
   const db = openProjectStore(path.join(home, 'registry.sqlite'));
   db.put({state: 'active', profile: {repository}});
-  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: workbench});
+  putSetting(db, 'interaction.operatorChannel', workbench ? 'workbench' : 'main-agent');
   const service = communicationService(db);
   const {threadId} = service.bind({repository, issue: 7, session});
   const listening = await listenCommunication(service, {port: 0});
@@ -1278,6 +1279,7 @@ function seedConfigurationContainer(store) {
 
 test('configuration HTTP reads shadow state and rejects all writes before authority moves', async t => {
   const {store, db, credential, get, post} = await workbenchControlFixture(t);
+  db.prepare('DELETE FROM config_migrations WHERE migration_key = ?').run(containerConfigMigrationKey);
   const full = credential('workbench', repository, 'full');
   credential('workbench', 'global', 'full');
   const projectId = seedConfigurationContainer(store);
@@ -1431,38 +1433,35 @@ test('configuration HTTP checks scopes and atomically applies optimistic idempot
   assert.deepEqual(store.containerConfigOverride(projectId, configContainerId).document.guardFloor.allow, ['src/a']);
 });
 
-test('workbench control writes enforce repository grants and record idempotent changes', async t => {
+test('retired workbench routes reject reads and writes without issuing receipts or events', async t => {
+  const {db, credential, get, post} = await workbenchControlFixture(t);
+  const token = credential('workbench', repository, 'allowed');
+  const counts = () => ['change_stream', 'command_receipts']
+    .map(table => db.prepare('SELECT count(*) AS n FROM ' + table).get().n);
+  const before = counts();
+  for (const [route, body] of [
+    ['flow-plugins/state', {id: 'issue-revision-admission', enabled: true, repository, operationKey: 'retired-state'}],
+    ['flow-plugins/configure', {id: 'issue-review', repository, model: 'sonnet', operationKey: 'retired-configure'}],
+  ]) {
+    assert.deepEqual([(await get(token, route, {})).status,
+      (await post(token, route, body)).status], [404, 404], route);
+  }
+  assert.deepEqual(counts(), before);
+});
+
+test('project pause enforces repository grants and records idempotent changes', async t => {
   const {home, env, store, db, server, credential, post} = await workbenchControlFixture(t);
   const authorized = credential('workbench', repository, 'allowed');
   const otherRepo = credential('workbench', 'other/repo', 'other');
-  const operator = credential('operator', repository, 'operator');
   const count = () => db.prepare('SELECT count(*) AS n FROM change_stream').get().n;
   const start = count();
-  const plugin = {id: 'issue-revision-admission', enabled: true, repository, operationKey: 'plugin-on'};
-  const firstPlugin = await post(authorized, 'flow-plugins/state', plugin);
-  assert.equal(firstPlugin.status, 200);
-  assert.equal(firstPlugin.body.enabled, true);
-  assert.deepEqual(await post(authorized, 'flow-plugins/state', plugin), firstPlugin);
-  assert.equal(count(), start + 1);
-  assert.equal(store.flowPlugin('issue-revision-admission', 'repository:' + repository).enabled, true);
-  const mismatch = await post(authorized, 'flow-plugins/state', {...plugin, enabled: false});
-  assert.equal(mismatch.status, 409);
-  assert.equal(mismatch.body.code, 'idempotency-payload-mismatch');
-  const operatorWrite = await post(operator, 'flow-plugins/state', {id: 'issue-revision-admission', enabled: false,
-    repository, operationKey: 'operator-disable'});
-  assert.equal(operatorWrite.status, 200);
-  assert.equal(operatorWrite.body.enabled, false);
-  assert.equal((await post(otherRepo, 'flow-plugins/state', {...plugin, id: 'unauthorized'})).status, 403);
-  assert.equal((await post(operator, 'flow-plugins/state', {...plugin, id: 'delivery-verification', enabled: false,
-    operationKey: 'required'})).status, 422);
-
   const pause = {repository, operationKey: 'pause-project'};
   const firstPause = await post(authorized, 'projects/pause', pause);
   assert.equal(firstPause.status, 200);
   assert.equal(firstPause.body.state, 'paused');
   assert.equal(store.get(repository).state, 'paused');
   assert.deepEqual(await post(authorized, 'projects/pause', pause), firstPause);
-  assert.equal(count(), start + 3);
+  assert.equal(count(), start + 1);
   assert.equal((await post(otherRepo, 'projects/pause', {repository})).status, 403);
   assert.equal((await post(authorized, 'projects/pause', {repository: 'ungranted/repo'})).status, 403);
   const readerEnv = {...env, XIESHU_COMMUNICATION_HOME: path.join(home, 'reader')};
@@ -1476,7 +1475,7 @@ test('workbench control writes enforce repository grants and record idempotent c
     BEGIN SELECT RAISE(ABORT, 'fixture: receipt write failed'); END`);
   assert.equal((await post(authorized, 'projects/pause', {repository: 'other/repo', operationKey: 'rollback'})).status, 500);
   assert.equal(store.get('other/repo').state, 'active');
-  assert.equal(count(), start + 3);
+  assert.equal(count(), start + 1);
 
   const stream = await fetch(server.url + '/v1/events?afterSeq=' + start + '&repository=' + encodeURIComponent(repository), {
     headers: {authorization: 'Bearer ' + authorized}, signal: AbortSignal.timeout(5000),
@@ -1489,57 +1488,36 @@ test('workbench control writes enforce repository grants and record idempotent c
   }
   const changes = frames.split('\n').filter(line => line.startsWith('data: '))
     .map(line => JSON.parse(line.slice(6)));
-  assert.deepEqual(changes.map(change => change.entityKind), ['flow-plugin', 'flow-plugin', 'project']);
+  assert.deepEqual(changes.map(change => change.entityKind), ['project']);
 });
 
-test('review settings and path allowlist write through HTTP, with atomic receipts and ordered SSE changes', async t => {
+test('path allowlist writes atomically with receipts and ordered SSE changes', async t => {
   const {store, db, server, credential, post} = await workbenchControlFixture(t);
   const workbench = credential('workbench', repository, 'allowed');
   const operator = credential('operator', repository, 'operator');
   const highWater = () => db.prepare('SELECT max(change_seq) AS seq FROM change_stream').get().seq;
   const start = highWater();
-  const configure = 'flow-plugins/configure';
-  const allowlist = 'projects/path-allowlist';
-  const review = {id: 'issue-review', repository, agent: 'codex', model: ' sonnet ', operationKey: 'configure'};
+  const route = 'projects/path-allowlist';
   const paths = {repository, enabled: true, paths: 'test/demo.mjs\nREADME.md\nREADME.md', operationKey: 'allowlist'};
-
-  const reviewReceipt = await post(workbench, configure, review);
-  assert.equal(reviewReceipt.status, 200);
-  assert.deepEqual(reviewReceipt.body.settings, {agent: 'codex', model: 'sonnet'});
-  assert.equal(store.flowPlugin(review.id, 'repository:' + repository).model, 'sonnet');
-  const allowlistReceipt = await post(workbench, allowlist, paths);
-  assert.equal(allowlistReceipt.status, 200);
-  assert.deepEqual(allowlistReceipt.body.pathAllowlist, {enabled: true, paths: ['README.md', 'test/demo.mjs']});
-  assert.deepEqual(store.get(repository).pathAllowlist, allowlistReceipt.body.pathAllowlist);
+  const receipt = await post(workbench, route, paths);
+  assert.equal(receipt.status, 200);
+  assert.deepEqual(receipt.body.pathAllowlist, {enabled: true, paths: ['README.md', 'test/demo.mjs']});
+  assert.deepEqual(store.get(repository).pathAllowlist, receipt.body.pathAllowlist);
 
   // Both actors may use the same operation key in their own scope.
-  const reset = await post(operator, configure, {...review, agent: undefined, model: ''});
-  assert.equal(reset.status, 200);
-  assert.deepEqual(reset.body.settings, {agent: 'codex', model: null});
-  const disabled = await post(operator, allowlist, {...paths, enabled: false, paths: ''});
+  const disabled = await post(operator, route, {...paths, enabled: false, paths: ''});
   assert.equal(disabled.status, 200);
   assert.deepEqual(disabled.body.pathAllowlist, {enabled: false, paths: []});
-
-  for (const [route, payload, receipt, changed] of [
-    [configure, review, reviewReceipt, {model: 'invalid model'}],
-    [allowlist, paths, allowlistReceipt, {paths: '../outside'}],
-  ]) {
-    assert.deepEqual(await post(workbench, route, {...payload, repository: repository.toUpperCase()}), receipt);
-    const conflict = await post(workbench, route, {...payload, ...changed});
-    assert.equal(conflict.status, 409);
-    assert.equal(conflict.body.code, 'idempotency-payload-mismatch');
-  }
+  assert.deepEqual(await post(workbench, route, {...paths, repository: repository.toUpperCase()}), receipt);
+  const conflict = await post(workbench, route, {...paths, paths: '../outside'});
+  assert.deepEqual([conflict.status, conflict.body.code], [409, 'idempotency-payload-mismatch']);
 
   db.exec(`CREATE TRIGGER reject_receipt BEFORE INSERT ON command_receipts
     BEGIN SELECT RAISE(ABORT, 'fixture: receipt write failed'); END`);
-  for (const [route, payload] of [[configure, review], [allowlist, paths]]) {
-    assert.equal((await post(workbench, route, {...payload, operationKey: 'rollback'})).status, 500);
-  }
-  assert.equal(store.flowPlugin(review.id, 'repository:' + repository).model, null);
-  assert.equal(store.agentProfile('repository:' + repository, 'review').model, null);
+  assert.equal((await post(workbench, route, {...paths, operationKey: 'rollback'})).status, 500);
   assert.deepEqual(store.get(repository).pathAllowlist, disabled.body.pathAllowlist);
-  assert.equal(highWater(), start + 6);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM command_receipts WHERE scope_key='workbench-commands'").get().n, 4);
+  assert.equal(highWater(), start + 2);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM command_receipts WHERE scope_key='workbench-commands'").get().n, 2);
 
   const query = new URLSearchParams({repository, afterSeq: start});
   const stream = await fetch(server.url + '/v1/events?' + query, {
@@ -1559,13 +1537,15 @@ test('review settings and path allowlist write through HTTP, with atomic receipt
       assert.equal(id, 'id: ' + change.changeSeq);
       changes.push([change.changeSeq, change.entityKind, change.repository]);
     }
-    if (changes.length >= 6) break;
+    if (changes.length >= 2) break;
   }
-  assert.deepEqual(changes, ['agent-profile', 'flow-plugin', 'project', 'agent-profile', 'flow-plugin', 'project']
-    .map((kind, index) => [start + index + 1, kind, repository]));
+  assert.deepEqual(changes, [
+    [start + 1, 'project', repository],
+    [start + 2, 'project', repository],
+  ]);
 });
 
-test('review settings and path allowlist use one SQLite transaction without savepoints', async t => {
+test('path allowlist uses one SQLite transaction without savepoints', async t => {
   const {credential, post} = await workbenchControlFixture(t);
   const token = credential('workbench', repository, 'allowed');
   const statements = [];
@@ -1575,21 +1555,17 @@ test('review settings and path allowlist use one SQLite transaction without save
     return exec.call(this, sql);
   });
 
-  for (const [route, payload] of [
-    ['flow-plugins/configure', {id: 'issue-review', repository, model: 'sonnet'}],
-    ['projects/path-allowlist', {repository, enabled: true, paths: 'README.md'}],
-  ]) {
-    const keyed = {...payload, operationKey: route.replace('/', ':')};
-    for (const body of [payload, keyed, keyed]) {
-      statements.length = 0;
-      const response = await post(token, route, body);
-      assert.equal(response.status, 200, JSON.stringify(response.body));
-      assert.deepEqual(statements, ['BEGIN IMMEDIATE', 'COMMIT'], route);
-    }
+  const payload = {repository, enabled: true, paths: 'README.md'};
+  const keyed = {...payload, operationKey: 'path-allowlist'};
+  for (const body of [payload, keyed, keyed]) {
+    statements.length = 0;
+    const response = await post(token, 'projects/path-allowlist', body);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.deepEqual(statements, ['BEGIN IMMEDIATE', 'COMMIT']);
   }
 });
 
-test('review settings and path allowlist reject unauthorized and invalid HTTP requests', async t => {
+test('path allowlist rejects unauthorized and invalid HTTP requests', async t => {
   const {store, credential, post} = await workbenchControlFixture(t);
   const workbench = credential('workbench', repository, 'allowed');
   const operator = credential('operator', repository, 'operator');
@@ -1604,87 +1580,45 @@ test('review settings and path allowlist reject unauthorized and invalid HTTP re
     [workbench, {'x-xieshu-entry': 'main-agent'}],
     [operator, {'x-xieshu-entry': ''}],
   ];
-  const configure = 'flow-plugins/configure';
-  const allowlist = 'projects/path-allowlist';
-  const review = {id: 'issue-review', repository, agent: 'codex', operationKey: 'invalid-configure'};
+  const route = 'projects/path-allowlist';
   const paths = {repository, enabled: true, paths: 'README.md', operationKey: 'invalid-allowlist'};
-  for (const [route, payload] of [[configure, review], [allowlist, paths]]) {
-    for (const [token, headers] of denied) {
-      const response = await post(token, route, payload, headers);
-      assert.equal(response.status, 403);
-      assert.equal(response.body.code, 'scope-denied');
-    }
-    assert.equal((await post(workbench, route, {...payload, repository: 'unknown/repo'})).status, 403);
-    for (const invalid of [{repository: undefined}, {repository: 'bad'}, {operationKey: false}, {confirmed: true}]) {
-      assert.equal((await post(workbench, route, {...payload, ...invalid})).status, 400);
-    }
+  for (const [token, headers] of denied) {
+    const response = await post(token, route, paths, headers);
+    assert.deepEqual([response.status, response.body.code], [403, 'scope-denied']);
   }
-  for (const invalid of [{id: 'dual-candidate'}, {enabled: true}, {agent: undefined}, {agent: 1}, {model: null}]) {
-    assert.equal((await post(workbench, configure, {...review, ...invalid})).status, 400);
-  }
-  for (const invalid of [{agent: 'unknown'}, {model: 'contains spaces'}]) {
-    assert.equal((await post(workbench, configure, {...review, ...invalid})).status, 422);
-  }
-  for (const invalid of [{enabled: 'on'}, {paths: ['README.md']}, {paths: undefined}]) {
-    assert.equal((await post(workbench, allowlist, {...paths, ...invalid})).status, 400);
+  assert.equal((await post(workbench, route, {...paths, repository: 'unknown/repo'})).status, 403);
+  for (const invalid of [{repository: undefined}, {repository: 'bad'}, {operationKey: false}, {confirmed: true},
+    {enabled: 'on'}, {paths: ['README.md']}, {paths: undefined}]) {
+    assert.equal((await post(workbench, route, {...paths, ...invalid})).status, 400);
   }
   for (const invalid of ['../outside', '  \n']) {
-    const response = await post(workbench, allowlist, {...paths, paths: invalid});
-    assert.equal(response.status, 422);
-    assert.equal(response.body.code, 'invalid-path-allowlist');
+    const response = await post(workbench, route, {...paths, paths: invalid});
+    assert.deepEqual([response.status, response.body.code], [422, 'invalid-path-allowlist']);
   }
   store.put({state: 'installing', profile: {repository}});
-  assert.equal((await post(workbench, allowlist, paths)).status, 422);
+  assert.equal((await post(workbench, route, paths)).status, 422);
   assert.equal(store.get(repository).pathAllowlist, undefined);
-  assert.equal(store.flowPlugin(review.id, 'repository:' + repository), null);
 });
 
 test('removed projects deny workbench writes and receipt replay', async t => {
   const {store, credential, post} = await workbenchControlFixture(t);
   const token = credential('workbench', repository, 'allowed');
-  const plugin = {id: 'issue-revision-admission', enabled: true, repository, operationKey: 'plugin'};
   const pause = {repository, operationKey: 'pause'};
-  const review = {id: 'issue-review', repository, model: 'sonnet', operationKey: 'configure'};
   const allowlist = {repository, enabled: true, paths: 'README.md', operationKey: 'allowlist'};
-  assert.equal((await post(token, 'flow-plugins/state', plugin)).status, 200);
   assert.equal((await post(token, 'projects/pause', pause)).status, 200);
-  assert.equal((await post(token, 'flow-plugins/configure', review)).status, 200);
   assert.equal((await post(token, 'projects/path-allowlist', allowlist)).status, 200);
 
   store.put({state: 'removed', profile: {repository}});
   for (const [route, body] of [
-    ['flow-plugins/state', plugin],
-    ['flow-plugins/state', {...plugin, enabled: false, operationKey: 'disable'}],
     ['projects/pause', pause],
     ['projects/pause', {...pause, operationKey: 'new-pause'}],
-    ['flow-plugins/configure', review],
-    ['flow-plugins/configure', {...review, operationKey: 'new-configure'}],
     ['projects/path-allowlist', allowlist],
     ['projects/path-allowlist', {...allowlist, operationKey: 'new-allowlist'}],
   ]) {
     const response = await post(token, route, body);
-    assert.equal(response.status, 403);
-    assert.equal(response.body.code, 'scope-denied');
+    assert.deepEqual([response.status, response.body.code], [403, 'scope-denied']);
   }
-  assert.equal(store.flowPlugin(plugin.id, 'repository:' + repository).enabled, true);
   assert.equal(store.get(repository).state, 'removed');
-});
-
-test('global plugin writes require grants on every registered repository', async t => {
-  const {store, credential, post} = await workbenchControlFixture(t);
-  const token = credential('workbench', repository, 'allowed');
-  const plugin = {id: 'workbench-control', enabled: false, operationKey: 'disable'};
-  const update = () => post(token, 'flow-plugins/state', plugin);
-  const denied = await update();
-  assert.equal(denied.status, 403);
-  assert.equal(denied.body.code, 'scope-denied');
-  credential('workbench', 'other/repo', 'allowed');
-  assert.equal((await update()).status, 200);
-  store.put({state: 'removed', profile: {repository}});
-  store.put({state: 'removed', profile: {repository: 'other/repo'}});
-  const empty = await update();
-  assert.equal(empty.status, 403);
-  assert.equal(empty.body.code, 'scope-denied');
 });
 
 test('configuration HTTP rolls back Git Hook demand during an uninstall lease', async t => {

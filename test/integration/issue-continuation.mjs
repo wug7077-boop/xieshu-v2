@@ -1,4 +1,5 @@
 // TEMPORAL_CLI=/path/to/temporal node test/integration/issue-continuation.mjs [evidence.json]
+import { putSetting } from '../fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -24,7 +25,6 @@ import { issueDelegationClient } from '../../src/control/issue-delegation-client
 import { registerIssueTask } from '../../src/control/run-issue-task.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { deliveryCoreActivities } from '../../src/control/delivery-core-activities.mjs';
-import { WORKBENCH_CONTROL } from '../../src/control/flow-plugins.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
 import { parseGateManifest } from '../../src/domain/delivery-core.mjs';
 import { projectDigest } from '../../src/domain/project.mjs';
@@ -109,7 +109,7 @@ try {
     ['delivery-core-v2.ts', 'issue-non-delivery.ts'].map(bundle));
   store = openProjectStore(filename);
   store.put({ profile, state: 'active', onboardPlan: 'continuation-fixture', repositoryId: 81, workflowBlob: baseSha });
-  store.putFlowPlugin({ id: WORKBENCH_CONTROL, scope: 'global', enabled: true });
+  putSetting(store, 'interaction.operatorChannel', 'workbench');
   const communication = communicationService(store);
   let gatewaySession;
   const gateway = wakeGateway(store, filename, {api: () => listening.url,

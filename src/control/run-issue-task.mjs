@@ -21,7 +21,7 @@ import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
 import { DEFAULT_DELIVERY_ENGINE, assertIssueDeliveryAvailable, retiredDeliveryRun, validateDeliveryEngine } from './delivery-engine.mjs';
 import { taskBinding } from './task-binding.mjs';
-import { isFlowPluginEnabled, issueReviewMaxRounds } from './flow-plugins.mjs';
+import { isProjectGitHooksEnabled, isWorktreeDisplayNameEnabled, issueReviewMaxRounds, readExecutionConfig } from './config-read.mjs';
 import { DEFAULT_MAX_REVIEW_ROUNDS } from '../domain/issue-review.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { ControllerStartupError, issueControllerStarter } from './issue-controller.mjs';
@@ -329,17 +329,18 @@ function plannedTaskConversation(request, stateFile) {
 
 export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
   readTitle = openIssueTitle,
-  pluginEnabled = isFlowPluginEnabled,
+  readConfig = readExecutionConfig,
   planWorktree = planIssueWorktree,
   stateFile,
   taskConversation,
 } = {}) {
   const issueTitle = await readTitle(request.repository, request.issue, {verifyRepository: true});
-  const enableDisplayName = await pluginEnabled('orca-issue-display-name', stateFile ? {filename: stateFile} : undefined);
-  // 钩子开关在建树计划里固定：之后的启停只影响新登记的工单。
-  const enableGitHooks = request.acceptance !== 'read-only' &&
-    await pluginEnabled('project-git-hooks', {filename: stateFile, repository: request.repository,
-      containerId: request.containerId ?? 'single-pr-default'});
+  const {enableDisplayName, enableGitHooks} = await readConfig(stateFile, store => ({
+    enableDisplayName: isWorktreeDisplayNameEnabled(store),
+    // 钩子配置在建树计划里固定，之后的修改只影响新登记的工单。
+    enableGitHooks: request.acceptance !== 'read-only' &&
+      isProjectGitHooksEnabled(store, request.repository, request.containerId ?? 'single-pr-default'),
+  }));
   let agentProfile;
   if (stateFile && existsSync(stateFile)) {
     const store = openProjectStore(stateFile, {readOnly: true});

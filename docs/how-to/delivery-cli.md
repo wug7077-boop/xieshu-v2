@@ -34,16 +34,14 @@ v2 开工回执的 `registration` 是 `npm run delivery -- get`、`npm run deliv
 
 试点项目可在可信控制端的项目清单增加 `"issueAdmission": "required"`。新登记在建树和派发前检查工单正文的目标、范围和验收条件。短方案可写在「方案」段落。独立方案在「方案文档」段落贴本项目的 GitHub 文件永久链接，含完整提交 SHA。支持的工单段落见[工单写法](../agents/issue-tracker.md#启用开工检查时的工单写法)。登记事件 #1 保存实际采用的工单版本和独立方案位置，Orca 首发简报引用同一版本。续办沿用原登记。
 
-若维护者需要在开工前固定已审阅的版本，可为已登记仓库启用 `issue-revision-admission`。插件默认关闭。选择试点仓库后，即使其通用 `issue-policy` 为 `off`，首次单工作树登记也会核对完整任务卡。切权前使用流程插件 CLI，切权后用项目配置 CLI 设置 `admission.requireApprovedRevision`，也可在单 PR 容器覆盖。控制端 CLI 可独立于 DSH 宿主运行。
+若维护者需要在开工前固定已审阅的版本，可为已登记仓库设置 `admission.requireApprovedRevision`。该字段默认关闭，可在项目或单 PR 容器配置。启用后，即使通用 `issue-policy` 为 `off`，首次单工作树登记也会核对完整任务卡。控制端 CLI 可独立于 DSH 宿主运行。
 
-`requirement-clarification` 是另一项默认关闭的能力，用于 A 草稿澄清和经操作员批准的 A→B 调查。切权前使用流程插件 CLI，切权后通过项目配置设置 `clarification.enabled`，全局 `interaction.operatorChannel` 决定批准入口。调查默认只读，整版批准可授权 Worker 使用当前宿主权限实跑。A 由用户经 `xieshu-flow` 显式启动，会话 Hook 只为有当前主题的会话注入引导。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](requirement-clarification.md)。既有 A→D/EF/O 流程不变。
+`requirement-clarification` 是另一项默认关闭的能力，用于 A 草稿澄清和经操作员批准的 A→B 调查。通过项目配置 `clarification.enabled` 启用，全局 `interaction.operatorChannel` 决定批准入口。调查默认只读，整版批准可授权 Worker 使用当前宿主权限实跑。A 由用户经 `xieshu-flow` 显式启动，会话 Hook 只为有当前主题的会话注入引导。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](requirement-clarification.md)。既有 A→D/EF/O 流程不变。
 
 ```sh
-# legacy / shadow
-npm run project -- flow-plugins enable issue-revision-admission --repository owner/repo
-# cutover-frozen / retired，先用 config show 回读当前 revision
+npm run project -- config show --repository owner/repo --json
+# 用回读的 revision 代入下行，为本次修改分配操作键
 npm run project -- config set --repository owner/repo --expected-revision "$revision" --operation-key "$operation_key" admission.requireApprovedRevision=true
-# 两个阶段均使用以下预览和批准入口
 npm run project -- issue-preview owner/repo 18
 npm run project -- issue-approve owner/repo 18 "$reviewed_revision" "$decision_id"
 npm run project -- issue-readback owner/repo 18
@@ -83,7 +81,7 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 用 `npm run delivery -- get <任务 ID>-intake` 查看原 Run。首次推送、创建 PR、返修反馈、重测和合并均先保存门禁意图。外部回执不明时，原 Run 沿原门禁操作键核对并继续等待。用状态的 `stage`、`gateId`、`verdict`、`reason` 和 `target` 定位实际等待原因和受影响的仓库、PR、分支及候选。
 
-普通单 PR 工单默认启用 3 轮发布前审查停损熔断。在 `legacy` / `shadow` 阶段，用 `npm run project -- flow-plugins configure issue-review --repository <owner/repo> --max-review-rounds <1-20|default>` 调整。切权后，在「容器配置」的项目和单 PR 容器编排区设置 `review.maxReviewRounds`，也可用 `project config set` 写入整数或用 `project config unset` 恢复继承。每个新登记的 Run 固定本次有效轮次。前 `maxReviewRounds - 1` 次发布前审查打回通过 `author-feedback@v3` 附带紧凑历史失败记忆与重复失败软停损引导返回原会话；达到第 `maxReviewRounds` 轮时原 Run 停止自动返修并进入 `phase: "awaiting-review-risk-decision"`（`reason: "review-round-limit-reached"`）。若维护者核对未清阻塞发现后确认按风险接受放行，提交 `npm run delivery -- accept-review-risk <任务 ID>-intake '{"repository":"owner/repo","sha":"<完整40位SHA>","decisionId":"<单行决定ID>","reason":"<风险接受理由>"}'`（同 `decisionId` 幂等，换 SHA 自动失效）。放行后原 Run 在同一候选上重新执行 `pre-publish`（`candidate-base`、`push-initial-candidate`、`publish-candidate` 照常执行，`candidate-review@v4` 核验放行决定）并在后续 `pre-merge` 的 `merge-review@v4` 与合并前复核中一致认可。
+普通单 PR 工单默认启用 3 轮发布前审查停损熔断。在「容器配置」的项目和单 PR 容器编排区设置 `review.maxReviewRounds`，也可用 `project config set` 写入整数或用 `project config unset` 恢复继承。每个新登记的 Run 固定本次有效轮次。前 `maxReviewRounds - 1` 次发布前审查打回通过 `author-feedback@v3` 附带紧凑历史失败记忆与重复失败软停损引导返回原会话；达到第 `maxReviewRounds` 轮时原 Run 停止自动返修并进入 `phase: "awaiting-review-risk-decision"`（`reason: "review-round-limit-reached"`）。若维护者核对未清阻塞发现后确认按风险接受放行，提交 `npm run delivery -- accept-review-risk <任务 ID>-intake '{"repository":"owner/repo","sha":"<完整40位SHA>","decisionId":"<单行决定ID>","reason":"<风险接受理由>"}'`（同 `decisionId` 幂等，换 SHA 自动失效）。放行后原 Run 在同一候选上重新执行 `pre-publish`（`candidate-base`、`push-initial-candidate`、`publish-candidate` 照常执行，`candidate-review@v4` 核验放行决定）并在后续 `pre-merge` 的 `merge-review@v4` 与合并前复核中一致认可。
 
 收到对仓库、PR、完整 SHA 的明确决定后，由操作员运行 `xieshu approval-path <工单号>` 回读原登记的批准文件位置。文件包含 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`，其中 `workflowId` 填任务 ID。用 `npm run delivery -- approve <任务 ID>-intake '<决定 JSON>'` 提交 `repository`、`pr`、`sha`、`decisionId`，沿用开工回执中的 `TEMPORAL_ADDRESS`。收到 `accepted` 后，原 Run 继续重测、复核及合并。用 `get` 查最终 `phase: "merged"` 与 `mergeSha`。[分离式门禁与原 Run](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
 

@@ -11,7 +11,7 @@ import test from 'node:test';
 import { withExclusiveLock } from './fixtures/hook-db-lock.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import {
   managePretoolGuardHooks, planPretoolGuardHooks, readPreToolGuardCoverage,
@@ -467,7 +467,7 @@ test('AC2/AC3 active claims from reserved to confirmed are denied; released, unb
     tool_name: 'Bash', tool_input: {command: 'git commit --no-verify'}})), {});
 });
 
-test('AC3 unbound, role-restricted, mismatched origin and disabled plugin trees pass', async t => {
+test('AC3 unbound, role-restricted and mismatched origin trees pass', async t => {
   const unbound = fixture(t, {bound: false});
   await unbound.bind('confirmed');
   assert.deepEqual(pretool(unbound, 'git commit --no-verify'), {});
@@ -479,9 +479,6 @@ test('AC3 unbound, role-restricted, mismatched origin and disabled plugin trees 
   git(f.source, 'remote', 'set-url', 'origin', 'https://github.com/other/repo.git');
   assert.deepEqual(pretool(f, 'git commit --no-verify'), {});
   git(f.source, 'remote', 'set-url', 'origin', 'https://github.com/' + repository + '.git');
-  await setFlowPluginEnabled('agent-pretool-guard', false, {filename: f.registry, repository});
-  assert.deepEqual(pretool(f, 'git commit --no-verify'), {});
-  await setFlowPluginEnabled('agent-pretool-guard', true, {filename: f.registry, repository});
   assert.ok(denied(pretool(f, 'git commit --no-verify')));
 });
 
@@ -599,7 +596,7 @@ test('发现 6：外部登记库的控制面路径按实际 registry.sqlite 定�
   assert.equal(denied(pretool(f, 'git commit -m x')), false);
 });
 
-test('unreadable claims respect PreTool opt-out and preserve the failure reason when both databases fail', async t => {
+test('PreTool preserves the failure reason when claims and registry both fail', async t => {
   const f = fixture(t);
   await f.bind();
   const claims = path.join(f.source, '.git', 'xieshu-v2', 'writer-claims.sqlite');
@@ -611,17 +608,14 @@ test('unreadable claims respect PreTool opt-out and preserve the failure reason 
     assert.deepEqual(readPreToolGuardCoverage(options), {covered: false, reason});
   };
 
-  await setFlowPluginEnabled('agent-pretool-guard', false, {filename: f.registry, repository});
   const lock = new DatabaseSync(claims);
   try {
     lock.exec('BEGIN EXCLUSIVE');
-    assertPass('guard-disabled');
+    assert.equal(runPreToolGuardHook(options).action, 'deny');
   } finally { lock.close(); }
   writeFileSync(claims, 'invalid SQLite database');
-  assertPass('guard-disabled');
-  assert.deepEqual(invoke(f, options.stdinText), {});
+  assert.equal(runPreToolGuardHook(options).action, 'deny');
 
-  await setFlowPluginEnabled('agent-pretool-guard', true, {filename: f.registry, repository});
   git(f.source, 'remote', 'remove', 'origin');
   assertPass('origin-mismatch');
   git(f.source, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
@@ -657,9 +651,6 @@ test('发现 9：覆盖状态只读回读区分相位、角色、缺绑定与未
   git(f.source, 'remote', 'set-url', 'origin', 'https://github.com/other/repo.git');
   assert.deepEqual(read(), {covered: false, reason: 'origin-mismatch'});
   git(f.source, 'remote', 'set-url', 'origin', 'https://github.com/' + repository + '.git');
-  await setFlowPluginEnabled('agent-pretool-guard', false, {filename: f.registry, repository});
-  assert.deepEqual(read(), {covered: false, reason: 'guard-disabled'});
-  await setFlowPluginEnabled('agent-pretool-guard', true, {filename: f.registry, repository});
   assert.deepEqual(read({filename: path.join(f.dir, 'missing.sqlite')}), {covered: false, reason: 'project-not-registered'});
   assert.equal(read().covered, true);
 });
@@ -855,25 +846,25 @@ test('AC3 xieshu-hook 实际入口两端只输出规范 deny 或 {}；显式要�
     `无 Hook ${record.noHook.p50.toFixed(1)}/${record.noHook.p95.toFixed(1)} ms，已写入 ${report}`);
 });
 
-test('PreTool writer Floor follows authority through the CLI, including after legacy table removal', async t => {
+test('PreTool writer Floor remains active through the CLI across retirement', async t => {
   const f = fixture(t);
   await f.bind();
   const command = 'git commit --no-verify';
-  await setFlowPluginEnabled('agent-pretool-guard', false, {filename: f.registry, repository});
+  const db = new DatabaseSync(f.registry);
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT);
+    INSERT INTO flow_plugins VALUES('agent-pretool-guard', 'repository:${repository}', '{"enabled":false}');`);
   const store = openProjectStore(f.registry);
   const migration = phase => store.putConfigMigration({migrationKey: 'container-config-v1', phase});
   try {
-    assert.deepEqual(pretool(f, command), {});
-    migration('shadow');
-    assert.deepEqual(pretool(f, command), {});
     migration('cutover-frozen');
+    assert.ok(denied(pretool(f, command)));
     for (const role of ['delivery', 'slice', 'governance']) {
       await f.bind('confirmed', role);
       assert.ok(denied(pretool(f, command)), role);
     }
     migration('retired');
-    const db = new DatabaseSync(f.registry);
-    try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+    db.exec('DROP TABLE flow_plugins');
     assert.ok(denied(pretool(f, command)));
     store.save({...store.get(repository), state: 'removed'});
     assert.deepEqual(pretool(f, command), {});

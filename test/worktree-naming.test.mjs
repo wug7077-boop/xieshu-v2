@@ -13,7 +13,7 @@ import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { clarificationDisplayName, governanceDisplayName, initialDisplayName, isManualDisplayName, issueDisplayName,
   parseWorktreeMarker, workerCategoryDisplayName, workerDisplayName, workerRole } from '../src/domain/worktree-naming.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 import { governanceActivities } from '../src/control/governance-activities.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { delegationTreeNaming, namingReasonText, namingView, noteWorktreeBindings, recordNamingResult, recordTreeNaming,
@@ -233,7 +233,7 @@ test('AC5 续办：拒绝、超时与回读不明都记为待补，按原身份�
   original.displayName = '#117 人工命名';
   assert.equal((await retryWorktreeName(store, 'wt2:intake', { run: orca.run })).reason, 'manual-name');
   original.displayName = thread(117);
-  await setFlowPluginEnabled('orca-issue-display-name', false, { filename });
+  await setSetting('orca.worktreeDisplayName', false, { filename });
   assert.deepEqual([await retryWorktreeName(store, 'wt2:intake', { run: orca.run }), original.displayName],
     [{ action: 'keep', identity: 'wt2:intake', state: 'pending', reason: 'plugin-disabled',
       reasonText: namingReasonText('plugin-disabled'), plannedName: intake.plannedName }, thread(117)]);
@@ -388,12 +388,12 @@ test('存量补名：只改来源已核实且仍用初始名称的协枢树，�
   assert.deepEqual(await applyWorktreeBackfill(store, again, inventory, { run: orca.run }), []);
   assert.equal(orca.sets(), 5);
   // 开关停用：存量补名同样跳过。
-  await setFlowPluginEnabled('orca-issue-display-name', false, { filename });
+  await setSetting('orca.worktreeDisplayName', false, { filename });
   // 已补名成功的树被改回初始名称：按 Orca 现值显示为待补；开关停用时不再写入。
   orca.trees.get('wt2:worker-110').displayName = workerKey(110);
   const drifted = await readWorktreeInventory({ store, run: orca.run, claims: async () => world.claims });
   assert.deepEqual([drifted.rows.find(item => item.identity === 'wt2:worker-110').naming.state, drifted.summary.namingPending], ['pending', 1]);
-  await setFlowPluginEnabled('orca-issue-display-name', false, { filename });
+  await setSetting('orca.worktreeDisplayName', false, { filename });
   const disabled = await readWorktreeInventory({ store, run: orca.run, claims: async () => world.claims });
   assert.equal(disabled.plugin.enabled, false);
   assert.deepEqual(backfillDecision(disabled.rows.find(item => item.identity === 'wt2:worker-110'), disabled.plugin.enabled),
@@ -545,12 +545,12 @@ test('文档治理树：新建时按任务用途命名并落库，开关停用�
   assert.equal((await activities.recoverGovernanceWorkspace(first)).status, 'ok');
   assert.deepEqual([trees[0].displayName, store.worktreeName(REPOSITORY, 'wt2:governance-0').reason], ['人工命名', 'manual-name']);
   // AC2：开关停用时新建的治理树保留初始名称，记为跳过。
-  await setFlowPluginEnabled('orca-issue-display-name', false, { filename });
+  await setSetting('orca.worktreeDisplayName', false, { filename });
   const second = task('2');
   assert.equal((await activities.createGovernanceWorkspace(second)).status, 'ok');
   assert.deepEqual([trees[1].displayName, store.worktreeName(REPOSITORY, 'wt2:governance-1').state, store.worktreeName(REPOSITORY, 'wt2:governance-1').reason],
     ['治理-' + second.id.slice(-12), 'skipped', 'plugin-disabled']);
-  await setFlowPluginEnabled('orca-issue-display-name', true, { filename });
+  await setSetting('orca.worktreeDisplayName', true, { filename });
   assert.equal((await activities.createGovernanceWorkspace(task('3'))).status, 'ok');
   assert.equal(trees[2].displayName, '文档治理 · main · 33333333');
 });
@@ -674,7 +674,8 @@ console.log(JSON.stringify({ ok: true, result }));
       ['identity:wt2:worker-110']]);
 
   // 开关停用后不再写入，待补记录保留。
-  await cli('flow-plugins', 'disable', 'orca-issue-display-name');
+  await cli('config', 'set', '--global', '--expected-revision', '0', '--operation-key', 'disable-tree-naming',
+    'orca.worktreeDisplayName=false');
   assert.deepEqual([await cli('worktree-name', 'retry', 'wt2:topic'), orca().sets.length],
     [{ action: 'keep', identity: 'wt2:topic', state: 'pending', reason: 'plugin-disabled',
       reasonText: namingReasonText('plugin-disabled'), plannedName: '澄清 · orca-naming' }, written]);

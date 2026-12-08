@@ -56,9 +56,9 @@ Linux 上执行 `xieshu task <工单号>` 时，JSON 回执中的 `starterContin
 
    使用「容器配置」中的平台偏好时，在同一个操作端另执行 `C grant global --role workbench`。该命令把全局配置权限加到宿主已使用的凭据。项目和容器配置仍按目标仓库授权。仅需管理仓级配置时，沿用上面的仓级命令即可。[容器配置宿主](../reference/dsh-plugins-catalog.md#容器配置)
 
-   如果需要从调查审批卡回读整版草稿，改用 `npm run workbench -- --profile communication --flow-plugins`，或用 `npm run workbench` 启动主工作台。这两种配置都装配 `@xieshu-v2/investigations`。单独的 `communication` profile 只显示审批卡本身。
+   如果需要从调查审批卡回读整版草稿，使用主工作台 `npm run workbench` 或 `--profile observe`。两者均装配 `@xieshu-v2/investigations`，独立的 `communication` profile 显示审批卡本身。
 
-   项目暂停、流程插件启停、候选审查设置及路径白名单的页面写入也使用同一份工作台凭据。让工作台的查询命令和 4330 使用同一个 `XIESHU_PROJECT_STATE`。[写入路由与回执](../reference/dsh-plugins.md#工作台普通配置写入)
+   项目暂停、容器配置、Agent 配置及路径白名单的页面写入也使用同一份工作台凭据。让工作台的查询命令和 4330 使用同一个 `XIESHU_PROJECT_STATE`。[写入路由与回执](../reference/dsh-plugins.md#工作台普通配置写入)
 
    在操作端获得原 Orca 主会话的实际 UUID 后，将其赋给 `SESSION`。沿现有授权把 Agent 授到这个仓库、Issue 和会话。结构化聊天使用运行时 ORCA_AGENT_SESSION_ID。原生 TUI 使用运行时 ORCA_TERMINAL_HANDLE 和 ORCA_WORKTREE_ID，沿 terminal show 的工作树、tabId、leafId 与 agent list 返回的同树终端 paneKey 唯一匹配。Hook 和 CLI 每次重新核对，匹配缺失或冲突时停止办理。CLI 的 `--session` 仅供操作员办理绑定和授权。
 
@@ -147,13 +147,11 @@ Linux 上执行 `xieshu task <工单号>` 时，JSON 回执中的 `starterContin
 
 ## 切换答复入口
 
-`legacy` / `shadow` 阶段使用全局流程插件 `workbench-control`。切权后通过全局偏好 `interaction.operatorChannel` 设置办理入口，使用容器配置页或 `project config show/set` CLI。旧写入口会被冻结触发器拒绝。
+在「容器配置」或 `project config set` 中设置全局偏好 `interaction.operatorChannel`。选择 `workbench` 启用工作台管控，选择 `main-agent` 回到原主会话办理。
 
 ```sh
-# legacy / shadow
-npm run project -- flow-plugins disable workbench-control
-npm run project -- flow-plugins enable workbench-control
-# cutover-frozen / retired，先回读全局配置 revision
+npm run project -- config show --global --json
+# 用回读的 revision 代入下行，为本次修改分配操作键
 npm run project -- config set --global --expected-revision "$revision" --operation-key "$operation_key" interaction.operatorChannel=main-agent
 ```
 
@@ -161,7 +159,7 @@ npm run project -- config set --global --expected-revision "$revision" --operati
 - 切换后的新增写入由控制端按**当前**入口核对：仍停在旧入口的页面或会话提交新内容时收到 409 `channel-changed` 和当前入口说明；此前已受理的同一主体、同一操作键重试仍取回原回执。
 - 关闭管控并停用工作台宿主后，只要控制端还在运行，主会话仍能经命令行收发。
 
-打开或关闭页面本身不切换管控模式。处于 `legacy`、`shadow` 时，本地澄清 Hook 也读取 `workbench-control`。处于 `cutover-frozen`、`retired` 时，本地澄清 Hook 的提示来自全局 `interaction.operatorChannel`。全局配置同时决定服务入口和本地提示。[澄清指南](requirement-clarification.md#启用与权限)
+服务入口和本地澄清 Hook 的提示均由全局 `interaction.operatorChannel` 决定。[澄清指南](requirement-clarification.md#启用与权限)
 
 ### 工单的事项入口
 
@@ -193,7 +191,7 @@ npm run project -- issue-approve <owner/repo> <Issue 编号> <审阅的预览版
 
 工作台管控开启、主题已关联对话时，需求澄清的 `preview` 在所属任务的对话里生成一张审批卡（见[需求澄清指南](requirement-clarification.md#ab预览批准与派发)）。当前任务主会话已绑定的对话就是所属对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话。主题尚未关联对话的调查没有审批卡：`preview` 返回 `approvalChannel: "main-agent"`，由主 Agent 在当前会话回读整版、用户确认后记录并派发，不需要先绑定对话。
 
-- 卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。「调查详情」链接随 `@xieshu-v2/investigations` 装配，打开后可只读回看该决定的整版草稿。若独立的 `communication` profile 中没有链接，用 `npm run workbench -- --profile communication --flow-plugins` 或主工作台重新打开原对话。核对后点「批准调查」提交。
+- 卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。「调查详情」链接随 `@xieshu-v2/investigations` 装配，打开后可只读回看该决定的整版草稿。若独立的 `communication` profile 中没有链接，用主工作台重新打开原对话。核对后点「批准调查」提交。
 - 控制端核对当前入口、对话与决定的绑定和当前预览，按调查业务入口的校验同时登记批准、绑定会话的待办和操作键。沟通服务自动唤醒原会话，由它在调查预览固定的原生 Run 中派发。批准、等待绑定会话、派发待核对、已派发和调查结果都作为回执事件关联到原审批卡；后续问题引用该决定时也回到这张卡，用户在同一条对话里答复。
 - 双击、刷新或回执不明后再次点击都沿同一决定和对话办理，最多批准一次、派发一次。派发待核对时卡上出现「核对派发状态」；主 Agent 也可沿原决定运行 `clarification status`。
 - 事项释放后，待派发的旧调查停止唤醒，首次派发返回 `409 thread-released`。已受理的派发沿原决定回读收尾。

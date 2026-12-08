@@ -97,11 +97,11 @@ test('authoritative Issue admission uses the container override before readback 
     });
 
   requireApproval(true);
-  phase('shadow');
-  assert.equal((await reserve('shadow-admission')).request.issueTitle, 'Fixed plan');
   phase('cutover-frozen');
   const db = new DatabaseSync(filename);
-  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT);
+    INSERT INTO flow_plugins VALUES('issue-revision-admission', 'repository:${repository}', '{"enabled":false}');`);
   await assert.rejects(reserve('authoritative-admission'), /缺少批准/);
   assert.equal(store.operation(repository, 'authoritative-admission-intake'), null);
 
@@ -112,6 +112,7 @@ test('authoritative Issue admission uses the container override before readback 
   }), /工单定稿核对设置已变化/);
   assert.equal(store.operation(repository, 'authoritative-admission-intake'), null);
   phase('retired');
+  db.exec('DROP TABLE flow_plugins');
   assert.equal((await reserve('authoritative-admission')).request.issueTitle, 'Fixed plan');
   assert.equal(store.operation(repository, 'authoritative-admission-intake').state, 'reserved');
 });

@@ -216,7 +216,11 @@ async function run() {
     // 这里的 Orca 调用一律改走夹具替身的绝对路径，不接触真实 Orca 与真实源仓。
     const { projectGitHooks } = await import('../../src/control/project-git-hooks.mjs');
     const run = async (program, args, cwd) => (await exec(program === 'git' ? 'git' : shim, args, {cwd, env})).stdout;
-    const installed = await projectGitHooks('install', {state: 'active', profile: {repository}}, {enabled: true, run});
+    const registration = {state: 'active', profile: {repository}};
+    const filename = path.join(root, 'hooks-registry.sqlite');
+    const store = openProjectStore(filename);
+    try { store.put(registration); } finally { store.close(); }
+    const installed = await projectGitHooks('install', registration, {filename, run});
     assert.equal(installed.status, 'pass');
     assert.ok(installed.hooksPath.startsWith(root + path.sep), '钩子须装在试验的临时源仓里：' + installed.hooksPath);
   }

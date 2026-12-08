@@ -7,7 +7,7 @@ import { validateInvestigationScope } from '../domain/clarification-draft.mjs';
 import { communicationError } from '../domain/communication.mjs';
 import { draftPath, freezeDraft, pinnedDraft, readTopicFile, sha, textVersion, topicGit } from './clarification-files.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, reviewedDraft, transaction } from './clarification-session.mjs';
-import { operatorInteractionChannel } from './flow-plugins.mjs';
+import { operatorInteractionChannel } from './config-read.mjs';
 import {
   investigationState,
   investigationThread,
