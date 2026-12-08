@@ -599,6 +599,45 @@ test('TD-01b AC4: projects acceptReviewRisk updates, circuit-breaker transitions
   assert.equal(timeline[1].presentation.status, '已接受');
   assert.match(timeline[2].presentation.description, /重新执行发布前门禁/);
 
+  // Non-ASCII single-line decisionId (matching validateReviewRiskAcceptance) projects cleanly without 422 fallback.
+  const cjkDecision = { ...riskDecision, decisionId: '维护者-1' };
+  const cjkHistory = {
+    events: [
+      started(),
+      {
+        eventId: '10',
+        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED',
+        workflowExecutionUpdateAcceptedEventAttributes: {
+          acceptedRequest: { input: { name: 'acceptReviewRisk', args: payloads(cjkDecision) } },
+        },
+      },
+      {
+        eventId: '11',
+        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED',
+        workflowExecutionUpdateCompletedEventAttributes: {
+          acceptedEventId: '10',
+          outcome: { success: payloads({ status: 'accepted', sha: candidate, decisionId: '维护者-1' }) },
+        },
+      },
+    ],
+  };
+  assert.equal(projectDeliveryEvent(cjkHistory, 10).fields.decisionId, '维护者-1');
+  assert.equal(projectDeliveryEvent(cjkHistory, 11).fields.status, 'accepted');
+  assert.equal(temporalTimeline(cjkHistory, { events: [{ eventId: 10 }, { eventId: 11 }] })[1].presentation.status, '已接受');
+  const badDecisionHistory = {
+    events: [
+      started(),
+      {
+        eventId: '10',
+        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED',
+        workflowExecutionUpdateAcceptedEventAttributes: {
+          acceptedRequest: { input: { name: 'acceptReviewRisk', args: payloads({ ...riskDecision, decisionId: 'bad\nid' }) } },
+        },
+      },
+    ],
+  };
+  assert.throws(() => projectDeliveryEvent(badDecisionHistory, 10), { status: 422 });
+
   // deliveryCoreActivityRow projects circuit-broken and risk-accepted transitions cleanly.
   const startAttrs = {
     workflowType: { name: 'deliveryCoreV2' },

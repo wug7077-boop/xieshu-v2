@@ -1391,3 +1391,86 @@ test('TD-01b AC3 & AC4: v4 review gates honor verified reviewRiskAcceptance acro
   assert.equal((await v3.activities.dispatchGateOnce(v2FbCtx, v2FbIntent.operationKey)).verdict, 'pass');
   assert.doesNotMatch(v3.sentBodies[0], /repairHistory|repeatWarning/);
 });
+
+test('TD-01b B3: lone UTF-16 surrogates in reviewer findings are normalized via toWellFormed so lost-receipt reconcile matches UTF-8 round-trip', async t => {
+  const loneFinding = {
+    path: 'src/bad\ud800path.mjs',
+    line: 7,
+    side: 'candidate',
+    severity: 'blocking',
+    trigger: 'trigger \udfff edge',
+    impact: 'broken \ud800 surrogate impact',
+    evidence: 'ev \ud800',
+    counterevidence: 'ce \udfff',
+  };
+  const compacted = compactReviewFindings([loneFinding]);
+  for (const field of ['path', 'trigger', 'impact', 'evidence', 'counterevidence']) {
+    assert.equal(compacted.findings[0][field].isWellFormed(), true);
+    assert.doesNotMatch(compacted.findings[0][field], /[\uD800-\uDFFF]/);
+  }
+  const summary = formatReviewSummary(compacted);
+  assert.equal(summary.isWellFormed(), true);
+  assert.doesNotMatch(summary, /[\uD800-\uDFFF]/);
+
+  // Valid astral surrogate pairs (emoji) are still preserved intact.
+  const emojiCompacted = compactReviewFindings([makeFinding(1, { impact: '保持有效 😀 代理对' })]);
+  assert.equal(emojiCompacted.findings[0].impact, '保持有效 😀 代理对');
+  assert.equal(emojiCompacted.findings[0].impact.isWellFormed(), true);
+
+  const memEntry = buildRepairMemoryEntry({
+    round: 1,
+    sha: 'a'.repeat(40),
+    stage: 'pre-publish',
+    gateId: 'candidate-review',
+    outcome: {
+      reason: 'review-findings',
+      summary,
+      receipt: { kind: 'review', findings: [loneFinding] },
+    },
+  });
+  assert.equal(memEntry.highlights[0].isWellFormed(), true);
+  assert.doesNotMatch(memEntry.highlights[0], /[\uD800-\uDFFF]/);
+
+  // Full author-feedback@v3 lost-receipt -> UTF-8 argv round-trip -> reconcileGateByOriginalKey flow.
+  const fixture = await createFixture(t, {
+    orcaSend: () => { throw new Error('response lost after delivery'); },
+  });
+  const { activities, gateContext, putReviewDelegation, sentBodies, orcaHistory, stateRoot, sha } = fixture;
+  putReviewDelegation('del-lone-surrogate', [loneFinding]);
+  const rejectOutcome = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: { 'review-dispatch': { verdict: 'pass', receipt: { operationId: 'del-lone-surrogate' } } },
+  }));
+  assert.equal(rejectOutcome.verdict, 'reject-to-author');
+  assert.doesNotMatch(JSON.stringify(rejectOutcome), /\\u[dD][89a-fA-F][0-9a-fA-F]{2}|[\uD800-\uDFFF]/);
+
+  const priorEntry = buildRepairMemoryEntry({
+    round: 1, sha, stage: 'pre-publish', gateId: 'candidate-review', outcome: rejectOutcome,
+  });
+  const fbCtx = gateContext('author-feedback', {
+    pr: null,
+    round: 2,
+    feedback: rejectOutcome,
+    repairHistory: [priorEntry],
+    repeat: { repeatCount: 1, consecutiveSame: true, priorRounds: [1] },
+  });
+  const fbIntent = await activities.ensureGateIntent(fbCtx);
+  const lost = await activities.dispatchGateOnce(fbCtx, fbIntent.operationKey);
+  assert.equal(lost.verdict, 'reconcile-required');
+  assert.equal(sentBodies.length, 1);
+  assert.equal(sentBodies[0].isWellFormed(), true);
+  assert.doesNotMatch(sentBodies[0], /[\uD800-\uDFFF]/);
+
+  const receiptDir = path.join(path.dirname(taskApprovalFile(stateRoot, threadId)), 'feedback');
+  const [receiptFile] = await readdir(receiptDir);
+  const savedIntent = JSON.parse(await readFile(path.join(receiptDir, receiptFile), 'utf8'));
+  const utf8RoundTrip = Buffer.from(sentBodies[0], 'utf8').toString('utf8');
+  assert.equal(savedIntent.body, utf8RoundTrip);
+
+  orcaHistory.push({ kind: 'message', role: 'user', text: utf8RoundTrip, messageId: 'msg_wellformed_reconciled' });
+  const reconciled = await activities.reconcileGateByOriginalKey(fbCtx, fbIntent.operationKey);
+  assert.deepEqual(reconciled, {
+    verdict: 'pass',
+    operationKey: fbIntent.operationKey,
+    receipt: { status: 'confirmed', messageId: 'msg_wellformed_reconciled' },
+  });
+});

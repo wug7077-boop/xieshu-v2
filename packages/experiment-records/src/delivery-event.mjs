@@ -10,6 +10,7 @@ const SHA = /^[0-9a-f]{40}$/i;
 const REPOSITORY = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9._-]{1,100}$/i;
 const BRANCH = /^(?![-/]|.*(?:\.\.|\/\.|\/\/)|.*\/$)[a-z0-9][a-z0-9._/-]{0,254}$/i;
 const ID = /^[a-z0-9][a-z0-9._:-]{0,199}$/i;
+const REVIEW_RISK_DECISION_ID = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
 const TERMINAL_PHASES = ['merged', 'reconciliation-required', 'repair-budget-exhausted'];
 
 function invalid() {
@@ -71,6 +72,13 @@ function eventLookup(events) {
   return lookup;
 }
 
+function reviewRiskDecisionId(value) {
+  if (typeof value !== 'string' || !value.length || value !== value.trim() || !REVIEW_RISK_DECISION_ID.test(value)) {
+    invalid();
+  }
+  return value;
+}
+
 function approvalFields(attrs) {
   const request = attrs?.acceptedRequest?.input;
   if (request?.name === 'reconcileMerge') return { update: 'reconcileMerge', candidateSha: match(payload(request.args), SHA) };
@@ -80,7 +88,7 @@ function approvalFields(attrs) {
       update: 'acceptReviewRisk',
       repository: repository(decision?.repository),
       candidateSha: match(decision?.sha, SHA),
-      decisionId: match(decision?.decisionId, ID),
+      decisionId: reviewRiskDecisionId(decision?.decisionId),
       ...(typeof decision?.reason === 'string' && decision.reason.trim() && { reason: decision.reason.trim().slice(0, 1000) }),
     };
   }

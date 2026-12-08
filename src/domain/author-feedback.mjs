@@ -25,6 +25,10 @@ function boundedInt(value, fallback, min) {
   return Number.isSafeInteger(value) && value >= min ? value : fallback;
 }
 
+function toWellFormedString(value) {
+  return typeof value === 'string' ? value.toWellFormed() : '';
+}
+
 function sliceWithoutBrokenSurrogate(text, length) {
   if (length <= 0) return '';
   if (text.length <= length) return text;
@@ -34,13 +38,14 @@ function sliceWithoutBrokenSurrogate(text, length) {
 }
 
 function truncateRaw(text, limit) {
-  if (text.length <= limit) return text;
-  if (limit <= 3) return sliceWithoutBrokenSurrogate(text, limit);
-  return sliceWithoutBrokenSurrogate(text, limit - 3) + '...';
+  const wellFormed = toWellFormedString(text);
+  if (wellFormed.length <= limit) return wellFormed;
+  if (limit <= 3) return sliceWithoutBrokenSurrogate(wellFormed, limit);
+  return sliceWithoutBrokenSurrogate(wellFormed, limit - 3) + '...';
 }
 
 function normalizeText(value, limit) {
-  const normalized = typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : '';
+  const normalized = toWellFormedString(value).replace(/\r\n?/g, '\n').trim();
   if (normalized.length <= limit) return normalized;
   if (limit <= 3) return sliceWithoutBrokenSurrogate(normalized, limit);
   return sliceWithoutBrokenSurrogate(normalized, limit - 3).trimEnd() + '...';
@@ -86,7 +91,7 @@ export function compactReviewFindings(findings, limits = {}) {
 }
 
 function formatLabeledField(label, value) {
-  const normalized = String(value ?? '').replace(/\r\n?/g, '\n');
+  const normalized = String(value ?? '').toWellFormed().replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
   if (lines.length === 1) return `  ${label}: ${lines[0]}`;
   return [`  ${label}: ${lines[0]}`, ...lines.slice(1).map(line => `    ${line}`)].join('\n');
@@ -104,9 +109,9 @@ export function formatReviewSummary(compacted, maxChars = DEFAULT_REVIEW_SUMMARY
   const limit = boundedInt(maxChars, DEFAULT_REVIEW_SUMMARY_LIMIT, 1);
   if (!findings.length) return normalizeText(`审查发现 ${totalFindings} 项缺陷`, limit);
   const lines = findings.map(item => {
-    const pathText = typeof item?.path === 'string' ? item.path : '';
+    const pathText = toWellFormedString(item?.path);
     const location = Number.isSafeInteger(item?.line) && item.line > 0 ? `${pathText}:${item.line}` : pathText;
-    const impactText = typeof item?.impact === 'string' ? item.impact : '';
+    const impactText = toWellFormedString(item?.impact);
     return `${location} ${impactText}`.trim();
   });
   if (omittedFindings > 0) lines.push(`另有 ${omittedFindings} 项审查发现已按预算省略`);
@@ -126,7 +131,7 @@ export function formatReviewFeedbackBlock(reviewFeedback) {
   const advisoryFindings = Number.isSafeInteger(reviewFeedback.advisoryFindings) && reviewFeedback.advisoryFindings > 0
     ? reviewFeedback.advisoryFindings
     : 0;
-  const delegationId = typeof reviewFeedback.delegationId === 'string' ? reviewFeedback.delegationId.trim() : '';
+  const delegationId = toWellFormedString(reviewFeedback.delegationId).trim();
   if (!delegationId && findings.length === 0 && omittedFindings === 0 && advisoryFindings === 0) return '';
 
   const lines = [
@@ -136,7 +141,7 @@ export function formatReviewFeedbackBlock(reviewFeedback) {
   ];
   for (let index = 0; index < findings.length; index++) {
     const item = findings[index] ?? {};
-    const pathText = typeof item.path === 'string' ? item.path : '';
+    const pathText = toWellFormedString(item.path);
     const location = Number.isSafeInteger(item.line) && item.line > 0 ? `${pathText}:${item.line}` : pathText;
     const side = item.side === 'base' ? 'base' : 'candidate';
     lines.push(`${index + 1}. ${location} (${side})`);
@@ -201,9 +206,10 @@ function shortDigest(payload) {
 }
 
 function firstLines(text, maxLines, maxChars) {
-  if (typeof text !== 'string' || !text.trim()) return [];
+  const wellFormed = toWellFormedString(text);
+  if (!wellFormed.trim()) return [];
   const lines = [];
-  for (const raw of text.replace(/\r\n?/g, '\n').split('\n')) {
+  for (const raw of wellFormed.replace(/\r\n?/g, '\n').split('\n')) {
     const clean = normalizeText(raw, maxChars);
     if (!clean) continue;
     lines.push(clean);
@@ -213,7 +219,7 @@ function firstLines(text, maxLines, maxChars) {
 }
 
 function findingLocation(item) {
-  const pathText = typeof item?.path === 'string' ? item.path.trim() : '';
+  const pathText = toWellFormedString(item?.path).trim();
   return Number.isSafeInteger(item?.line) && item.line > 0 ? `${pathText}:${item.line}` : pathText;
 }
 
@@ -315,8 +321,8 @@ export function formatRepairHistoryBlock(repairHistory, repeat) {
   const lines = [`repairHistory (${entries.length}):`];
   for (const entry of entries) {
     const roundLabel = Number.isSafeInteger(entry.round) && entry.round > 0 ? `round ${entry.round}` : 'round ?';
-    const gateLabel = [entry.stage, entry.gateId].filter(Boolean).join('/');
-    const shortSha = typeof entry.sha === 'string' && entry.sha ? entry.sha.slice(0, 12) : '';
+    const gateLabel = [toWellFormedString(entry.stage).trim(), toWellFormedString(entry.gateId).trim()].filter(Boolean).join('/');
+    const shortSha = toWellFormedString(entry.sha).slice(0, 12);
     const reasonText = typeof entry.reason === 'string' && entry.reason ? normalizeText(entry.reason, MAX_REPAIR_REASON_CHARS) : '';
     lines.push([`- ${roundLabel}`, gateLabel && `[${gateLabel}]`, shortSha, reasonText].filter(Boolean).join(' '));
     const highlights = Array.isArray(entry.highlights) ? entry.highlights.slice(0, MAX_REPAIR_HIGHLIGHTS) : [];

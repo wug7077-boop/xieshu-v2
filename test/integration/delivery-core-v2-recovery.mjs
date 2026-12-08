@@ -686,5 +686,56 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     },
   });
 
-  console.log('deliveryCoreV2 #328+: 15 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker & risk acceptance)');
+  // TD-01b B1 regression: pre-upgrade reservation pinned to candidate-review@v3 / merge-review@v3
+  // (with maxReviewRounds omitted) cold-starting on upgraded code must stay on legacy repair behavior
+  // after 3 consecutive review rejections instead of deadlocking in an un-acceptably circuit-broken state.
+  const legacyV3Entries = entries.map(entry =>
+    ['candidate-review', 'merge-review'].includes(entry.id)
+      ? {...entry, implementationVersion: 'v3', paramsDigest: 'legacy-v3-' + entry.id}
+      : entry.id === 'author-feedback'
+        ? {...entry, implementationVersion: 'v2', paramsDigest: 'legacy-v2-' + entry.id}
+        : entry,
+  );
+  const b1Shas = [initial.sha, '7'.repeat(40), '8'.repeat(40), '9'.repeat(40)];
+  await runIssue(45, async ({handle, writes, observe}) => {
+    await until('legacy round 1 feedback', () => gateCalls(writes, 'author-feedback').length === 1);
+    assert.equal(gateCalls(writes, 'author-feedback')[0].context.repairHistory, undefined);
+    await observe({sha: b1Shas[1], reportId: 'entry:b1-2'});
+    await until('legacy round 2 feedback', () => gateCalls(writes, 'author-feedback').length === 2);
+    await observe({sha: b1Shas[2], reportId: 'entry:b1-3'});
+    await until('legacy round 3 feedback without circuit breaker deadlock', () => gateCalls(writes, 'author-feedback').length === 3);
+    const afterThird = await handle.query('state');
+    assert.notEqual(afterThird.phase, 'awaiting-review-risk-decision');
+    assert.equal(afterThird.reviewCircuitBreaker, undefined);
+
+    await observe({sha: b1Shas[3], reportId: 'entry:b1-4'});
+    await phase(handle, 'awaiting-approval', 'entry:b1-4');
+    await handle.executeUpdate('approve', {args: [{...approval, sha: b1Shas[3]}]});
+    const merged = await handle.result();
+    assert.equal(merged.phase, 'merged');
+    assert.equal(merged.sha, b1Shas[3]);
+    assert.equal(gateCalls(writes, 'author-feedback').length, 3);
+  }, {
+    manifestEntries: legacyV3Entries,
+    reads: {
+      'candidate-review'(context) {
+        if (context.target.sha === b1Shas[3]) return evidence(context, 'pass');
+        return {
+          ...evidence(context, 'reject-to-author'),
+          reason: 'review-findings',
+          summary: 'legacy v3 finding',
+          receipt: {
+            kind: 'review',
+            delegationId: context.stageOutcomes['review-dispatch']?.receipt?.operationId,
+            sha: context.target.sha,
+            findings: [blockingFinding],
+            totalFindings: 1,
+            omittedFindings: 0,
+          },
+        };
+      },
+    },
+  });
+
+  console.log('deliveryCoreV2 #328+: 16 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance & legacy v3 cold-start)');
 }

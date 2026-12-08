@@ -125,12 +125,16 @@ export async function deliveryCoreV2(input: Input) {
   const concurrentSliceRepair = slicePublication && input.sliceDelivery?.mode === 'split' && input.maxRepairs === 1 &&
     patched('delivery-core-v2-slice-feedback-watch-v1');
   const preparedOnly = !!input.target && !slicePublication;
-  const reviewCircuitBreaker = !slicePublication && !preparedOnly && patched('delivery-core-v2-review-circuit-breaker-v1');
+  const legacyReviewPin = Array.isArray(manifest?.entries) && manifest.entries.some(gate =>
+    ['candidate-review', 'merge-review'].includes(gate?.id) &&
+    ['v1', 'v2', 'v3'].includes(gate?.implementationVersion));
+  const reviewCircuitBreaker = !slicePublication && !preparedOnly && !legacyReviewPin &&
+    patched('delivery-core-v2-review-circuit-breaker-v1');
   // Check canonical order and digest even when an Issue has yet to produce a candidate.
   const startupTarget = input.target ?? {repository: input.repository, pr: null, branch: input.baseBranch,
     sha: 'unselected', baseSha: 'unselected', policyDigest: 'unselected'};
   if (input.engineVersion !== 'v2' || !input.workflowId ||
-      (input.maxReviewRounds !== undefined && !isValidMaxReviewRounds(input.maxReviewRounds)) ||
+      (input.maxReviewRounds !== undefined && (!isValidMaxReviewRounds(input.maxReviewRounds) || legacyReviewPin)) ||
       (input.target && (input.target.repository !== input.repository || !SHA.test(input.target.sha) || !SHA.test(input.target.baseSha))) ||
       (!input.target && workflowId !== input.workflowId + '-intake') ||
       (slicePublication && (workflowId !== input.workflowId || input.target?.pr !== null || !input.target.reportId)) ||

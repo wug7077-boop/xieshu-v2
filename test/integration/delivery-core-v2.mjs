@@ -356,12 +356,18 @@ try {
     });
   }
 
-  // Startup validation rejects invalid maxReviewRounds non-retryably.
+  // Startup validation rejects invalid maxReviewRounds or explicit maxReviewRounds paired with legacy review pins non-retryably.
   for (const [issue, badRounds] of [[50, 0], [51, 21]]) {
     await run(issue, [check], {[check.id]: {...check, evaluate: evidence}}, async ({handle}) => {
       await assert.rejects(handle.result(), error => error?.cause?.type === 'DeliveryCoreAdmissionRejected');
     }, undefined, 'FAILED', true, {maxReviewRounds: badRounds});
   }
+  const legacyV3Providers = Object.fromEntries(legacyReviewV3Entries.map(pin => [pin.id, pin.kind === 'readonly'
+    ? {...pin, evaluate: evidence}
+    : {...pin, provider: pin.id, dispatch: () => applied({ok: true}), reconcile: assert.fail}]));
+  await run(52, legacyReviewV3Entries, legacyV3Providers, async ({handle}) => {
+    await assert.rejects(handle.result(), error => error?.cause?.type === 'DeliveryCoreAdmissionRejected');
+  }, undefined, 'FAILED', false, {maxReviewRounds: 3});
 
   // Watch-only verdicts must replace obsolete work. Cancellation must also persist its own terminal projection.
   const first = gate('first-block');
