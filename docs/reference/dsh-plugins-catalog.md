@@ -69,7 +69,7 @@
 
 ## 文档治理
 
-独立的 `@xieshu-v2/document-governance` bundle 注入本机 `webServer`，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、确认派发和进度查询（支持 `--profile document-governance` 或 `--document-governance`）。与项目接入同宿主装配时，旧治理标签链接保留仓库参数跳转至本页。
+独立的 `@xieshu-v2/document-governance` bundle 注入本机 `webServer`，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、只读上下文体检、确认派发和进度查询（支持 `--profile document-governance` 或 `--document-governance`）。与项目接入同宿主装配时，旧治理标签链接保留仓库参数跳转至本页。
 
-- 通过 `@xieshu-v2/project-console` 调用控制端固定命令，共用登记库与 Temporal 地址；工作台启动器管理 `governance-worker`，自定义宿主可独立运行该 CLI。页面轮询只读进度，列出本地候选实际改动路径及计划外改动差异供维护者审阅；卸载释放路由并等待在途命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../how-to/project-onboarding.md#文档治理检查与补齐)
+- 通过 `@xieshu-v2/project-console` 调用控制端固定命令，共用登记库与 Temporal 地址；工作台启动器管理 `governance-worker`，自定义宿主可独立运行该 CLI。检查报告随带非阻断的 `audit` 体检结果（活文档体积/行数清点、预算与 100 KB 读取上限告警、相对链接与锚点核对），页面在「上下文体检」卡呈现并支持复制只读四分类体检提示词。页面轮询只读进度，列出本地候选实际改动路径及计划外改动差异供维护者审阅；卸载释放路由并等待在途命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../how-to/project-onboarding.md#文档治理检查与补齐)
 - **固定试验回读（S12–S14）**：返修试验夹具记录模拟 Orca 传输与回执丢失，S12 回读资源端 SQLite 账本与写入权回执，S13/S14a/S14b 在同一父任务下展示双切片收集与分开/合成子交付 Run 的 Temporal 与外部证据。[V2 试验驱动](../../test/integration/delivery-core-v2-experiment.mjs)

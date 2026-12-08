@@ -60,7 +60,7 @@ test('dispatch and candidate inspection use the shared rules from the confirmed 
   const task=governanceTask(project,planning,'governance-alignment');
   const source=await readFile(new URL('../docs/document-governance.md',import.meta.url),'utf8');
   assert.ok(source.includes(task.sharedRules));
-  for (const topic of ['主落点','### 文档用途','### 证据引用','## 固定目录','Wayfinder']) {
+  for (const topic of ['主落点','### 文档用途','### 证据引用','### 防膨胀与机械约束','## 固定目录','Wayfinder']) {
     assert.ok(task.sharedRules.includes(topic),topic);
   }
   const rules='docs/document-governance.md';
@@ -223,6 +223,25 @@ test('fixed layout migrates existing files and links in a checked separate workt
   const after=(await readDocumentGovernance(project,options)).report;
   assert.deepEqual(after.changes,[]);
   assert.equal(after.blocked,false);
+  assert.ok(after.audit.summary.liveDocCount >= 4);
+  assert.equal(after.audit.summary.sizeWarningCount, 0);
+  assert.equal(after.audit.summary.brokenLinkCount, 0);
+});
+
+test('governance report attaches non-blocking live-doc audit with >100KB and broken-link warnings', async t=>{
+  const {repo,file,commit,options}=await fixture(t);
+  await file('README.md','# 项目\n\n参见[缺失文档](docs/reference/missing.md)。\n');
+  await file('docs/reference/huge.md','# 超大参考\n'+'a'.repeat(105_000)+'\n');
+  await file('docs/history/frozen.md','# 冻结快照\n'+'b'.repeat(120_000)+'\n');
+  commit();
+  const {report}=await readDocumentGovernance(project,options);
+  assert.equal(report.blocked,false);
+  assert.deepEqual((await readLocalDocumentGovernance(repo)).report.audit,report.audit);
+  assert.equal(report.audit.summary.unreadLargeCount,1);
+  assert.ok(report.audit.sizeWarnings.some(item=>item.path==='docs/reference/huge.md'&&item.unreadOverLimit));
+  assert.ok(!report.audit.inventory.some(item=>item.path==='docs/history/frozen.md'));
+  assert.equal(report.audit.summary.brokenLinkCount,1);
+  assert.equal(report.audit.brokenLinks[0].target,'docs/reference/missing.md');
 });
 
 test('migration blocks collisions and incompatible templates without overwriting files', async t=>{
