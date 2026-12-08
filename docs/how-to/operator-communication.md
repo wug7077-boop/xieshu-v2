@@ -49,6 +49,8 @@ Linux 上执行 `xieshu task <工单号>` 时，JSON 回执中的 `starterContin
    npm run workbench -- --profile communication
    ```
 
+   使用「容器配置」中的平台偏好时，在同一个操作端另执行 `C grant global --role workbench`。该命令把全局配置权限加到宿主已使用的凭据。项目和容器配置仍按目标仓库授权。仅需管理仓级配置时，沿用上面的仓级命令即可。[容器配置宿主](../reference/dsh-plugins.md#容器配置)
+
    如果需要从调查审批卡回读整版草稿，改用 `npm run workbench -- --profile communication --flow-plugins`，或用 `npm run workbench` 启动主工作台。这两种配置都装配 `@xieshu-v2/investigations`。单独的 `communication` profile 只显示审批卡本身。
 
    项目暂停、流程插件启停、候选审查设置及路径白名单的页面写入也使用同一份工作台凭据。让工作台的查询命令和 4330 使用同一个 `XIESHU_PROJECT_STATE`。[写入路由与回执](../reference/dsh-plugins.md#工作台普通配置写入)

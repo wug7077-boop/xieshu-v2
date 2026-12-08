@@ -23,6 +23,7 @@ import { wakeGateway } from './wake-gateway.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
+  npm run project -- communication grant global --role operator|workbench
   npm run project -- communication grant <owner/repo> --role operator|workbench|reader|source|agent [--issue N | --task ID] [--session UUID]
   npm run project -- communication install-hooks <工作树>
   npm run project -- communication re-nudge <owner/repo> --issue N --wake-key <原唤醒键> --operation-key <操作键>
@@ -211,7 +212,9 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
   if (action === 'grant') {
     const store = openProjectStore(await projectStorePath());
     try {
-      const subject = Object.entries(target).some(([key, value]) => key !== 'repository' && value !== undefined)
+      const hasTarget = Object.entries(target).some(([key, value]) => key !== 'repository' && value !== undefined);
+      if (repository.toLowerCase() === 'global' && hasTarget) throw new Error('全局配置授权不接受任务参数');
+      const subject = hasTarget
         ? communicationService(store).resolveSubject({...target, sessionId: values.role === 'agent' ? values.session : undefined}) : {};
       return grantAccess(store,{role:values.role,repository:repository.toLowerCase(),threadId:subject.threadId,
         issue:subject.issue ?? undefined,session:values.session,api:api ?? DEFAULT_COMMUNICATION_API,env});

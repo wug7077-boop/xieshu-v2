@@ -62,6 +62,9 @@ const usage = `项目管理
   node bin/project.mjs gate-diagnose catalog|projects|smoke [<门禁 ID>]
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity> [<门禁 ID>]
+  npm run --silent project -- config show (--global | --repository <owner/repo> [--container <id>]) [--state <path>] [--json]
+  npm run --silent project -- config set (--global | --repository <owner/repo> [--container <id>]) --expected-revision <n> --operation-key <key> <key=value ... | JSON>
+  npm run --silent project -- config unset (--global | --repository <owner/repo> [--container <id>]) --expected-revision <n> --operation-key <key> <路径 ...>
   npm run --silent project -- config inspect [--state <path>]
   npm run --silent project -- config shadow-migrate [--state <path>] [--dry-run]
   npm run project -- flow-plugins list [--repository <owner/repo>]
@@ -95,6 +98,82 @@ const {positionals, values} = communication || config ? {positionals: [], values
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
+
+function configSetArguments(fields) {
+  if (fields.length === 1 && fields[0].trimStart().startsWith('{')) return JSON.parse(fields[0]);
+  const set = Object.create(null);
+  for (const field of fields) {
+    const equals = field.indexOf('=');
+    const key = field.slice(0, equals);
+    if (equals < 1 || Object.hasOwn(set, key)) throw new Error('set 需要不重复的 key=value 或一个 JSON 对象');
+    const value = field.slice(equals + 1);
+    try { set[key] = JSON.parse(value); }
+    catch { set[key] = value; }
+  }
+  return set;
+}
+
+async function runConfigCommand(command, argv) {
+  const {positionals: fields, values: flags} = parseArgs({
+    args: argv, allowPositionals: true,
+    options: {
+      state: {type: 'string'}, global: {type: 'boolean'}, repository: {type: 'string'},
+      container: {type: 'string'}, 'expected-revision': {type: 'string'}, 'operation-key': {type: 'string'},
+      json: {type: 'boolean'}, help: {type: 'boolean'},
+    },
+  });
+  if (flags.help) return console.log(usage);
+  const {repository, container: containerId} = flags;
+  if (Boolean(flags.global) === (repository !== undefined) || flags.global && containerId !== undefined) {
+    throw new Error('须选择 --global 或 --repository；--container 需要 --repository');
+  }
+  const scope = flags.global ? 'global' : containerId === undefined ? 'project' : 'container';
+  const input = {repository, containerId};
+  const read = command === 'show';
+  const revision = flags['expected-revision'];
+  const operationKey = flags['operation-key'];
+  if (read ? fields.length || revision !== undefined || operationKey !== undefined
+    : !fields.length || !/^\d+$/.test(revision ?? '') || !operationKey) throw new Error(usage);
+  const {readContainerConfig, requireConfigWriteAuthority, writeContainerConfig} = await import('../src/control/container-config.mjs');
+  const filename = flags.state ?? await projectStorePath();
+  let store;
+  try {
+    store = openProjectStore(filename, {readOnly: true});
+    if (!read) {
+      requireConfigWriteAuthority(store);
+      store.close();
+      store = undefined;
+      store = openProjectStore(filename, {initialize: false});
+    }
+    let result;
+    if (read) {
+      result = readContainerConfig(store, scope, input);
+    } else {
+      const patch = command === 'set' ? {set: configSetArguments(fields)} : {unset: fields};
+      result = store.transaction(() => {
+        // Check authority under the write lock before upgrading an existing registry.
+        requireConfigWriteAuthority(store);
+        store.backfillIdentities();
+        return writeContainerConfig(store, scope, {...input, operationKey, expectedRevision: Number(revision), ...patch});
+      });
+    }
+    if (flags.json) console.log(JSON.stringify(result));
+    else print(result);
+  } catch (error) {
+    const sqliteError = error.code === 'ERR_SQLITE_ERROR';
+    if (!sqliteError && (!error.code || !error.status)) throw error;
+    const {revision, conflicts} = error;
+    const code = sqliteError ? 'config-registry-unavailable' : error.code;
+    const message = sqliteError ? '无法读取或修改配置登记库' : error.message;
+    const details = {code, error: message, revision, conflicts};
+    if (flags.json) console.error(JSON.stringify(details));
+    else console.error(code + ' ' + message, revision === undefined ? '' : 'revision=' + revision,
+      conflicts ? JSON.stringify(conflicts) : '');
+    process.exitCode = 1;
+  } finally {
+    store?.close();
+  }
+}
 
 async function readDraft(filename) {
   const text = values.draft ?? await readFile(filename, 'utf8');
@@ -248,6 +327,9 @@ try {
     const {communicationCommand} = await import('../src/control/communication-cli.mjs');
     const result = await communicationCommand(process.argv.slice(3));
     if (result !== undefined) print(result);
+  }
+  else if (config && ['show', 'set', 'unset'].includes(process.argv[3])) {
+    await runConfigCommand(process.argv[3], process.argv.slice(4));
   }
   else if (config || action === 'config') {
     if (!config) throw new Error(usage);

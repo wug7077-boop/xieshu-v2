@@ -1,10 +1,20 @@
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { pipeline } from 'node:stream/promises';
 
 const DEFAULT_API = 'http://127.0.0.1:4330';
 
 export function isControlEnd(api) {
   return /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d{1,5})?\/?$/.test(api);
+}
+
+async function readCredential(credentialFile, controlOrigin) {
+  if (!credentialFile) throw Object.assign(new Error('工作台机器凭据未配置'), { status: 503 });
+  const { token, api } = JSON.parse(await readFile(credentialFile, 'utf8'));
+  if (new URL(api).origin !== controlOrigin) {
+    throw Object.assign(new Error('工作台凭据对应其他控制端'), { status: 503 });
+  }
+  return token;
 }
 
 export function createDaemonProxy({
@@ -29,10 +39,12 @@ export function createDaemonProxy({
 
     let deadline;
     try {
-      if (!credentialFile) return { status: 503, body: { error: '工作台机器凭据未配置' } };
-      const { token, api: boundApi } = JSON.parse(await readFile(credentialFile, 'utf8'));
-      if (new URL(boundApi).origin !== controlOrigin) {
-        return { status: 503, body: { error: '工作台凭据对应其他控制端' } };
+      let token;
+      try {
+        token = await readCredential(credentialFile, controlOrigin);
+      } catch (error) {
+        if (error.status === 503) return { status: 503, body: { error: error.message } };
+        throw error;
       }
       const payload = write ? JSON.stringify(await readJson()) : undefined;
       deadline = AbortSignal.timeout(timeout);
@@ -56,6 +68,53 @@ export function createDaemonProxy({
         error: '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve',
         code: 'control-end-unavailable',
       } };
+    }
+  };
+}
+
+export function createDaemonEventProxy({
+  api = DEFAULT_API, credentialFile = process.env.XIESHU_WORKBENCH_CREDENTIAL, signal: lifecycle,
+}) {
+  if (!isControlEnd(api)) throw new Error('控制端沟通接口地址须为本机回环地址');
+  const controlOrigin = new URL(api).origin;
+  return async (req, res, search) => {
+    if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405, { Allow: 'GET, HEAD' }).end();
+    const connection = new AbortController();
+    const disconnect = () => connection.abort();
+    res.once('close', disconnect);
+    const timer = setTimeout(disconnect, 10_000);
+    function unavailable() {
+      if (req.method === 'HEAD' || lifecycle?.aborted) return res.writeHead(503).end();
+      // A non-200 EventSource response is terminal. A short stream keeps native
+      // reconnection and Last-Event-ID intact while the controller is unavailable.
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      return res.end('retry: 1500\n\n');
+    }
+    try {
+      const token = await readCredential(credentialFile, controlOrigin);
+      const signal = lifecycle ? AbortSignal.any([lifecycle, connection.signal]) : connection.signal;
+      const headers = { authorization: 'Bearer ' + token };
+      if (req.headers['last-event-id'] !== undefined) headers['last-event-id'] = req.headers['last-event-id'];
+      const response = await fetch(controlOrigin + '/v1/events' + search, {
+        headers, signal, redirect: 'error', method: req.method,
+      });
+      clearTimeout(timer);
+      if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
+        await response.body?.cancel();
+        return response.status >= 400 && response.status < 500
+          ? res.writeHead(response.status).end() : unavailable();
+      }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      if (req.method === 'HEAD') return res.end();
+      res.flushHeaders();
+      await pipeline(response.body, res, { signal });
+    } catch {
+      if (res.destroyed) return;
+      if (res.headersSent) res.destroy();
+      else unavailable();
+    } finally {
+      clearTimeout(timer);
+      res.off('close', disconnect);
     }
   };
 }
