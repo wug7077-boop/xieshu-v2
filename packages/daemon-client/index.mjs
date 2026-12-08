@@ -83,6 +83,13 @@ export function createDaemonEventProxy({
     const disconnect = () => connection.abort();
     res.once('close', disconnect);
     const timer = setTimeout(disconnect, 10_000);
+    function unavailable() {
+      if (req.method === 'HEAD' || lifecycle?.aborted) return res.writeHead(503).end();
+      // A non-200 EventSource response is terminal. A short stream keeps native
+      // reconnection and Last-Event-ID intact while the controller is unavailable.
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
+      return res.end('retry: 1500\n\n');
+    }
     try {
       const token = await readCredential(credentialFile, controlOrigin);
       const signal = lifecycle ? AbortSignal.any([lifecycle, connection.signal]) : connection.signal;
@@ -94,7 +101,8 @@ export function createDaemonEventProxy({
       clearTimeout(timer);
       if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
         await response.body?.cancel();
-        return res.writeHead(response.status >= 400 ? response.status : 502).end();
+        return response.status >= 400 && response.status < 500
+          ? res.writeHead(response.status).end() : unavailable();
       }
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8' });
       if (req.method === 'HEAD') return res.end();
@@ -103,7 +111,7 @@ export function createDaemonEventProxy({
     } catch {
       if (res.destroyed) return;
       if (res.headersSent) res.destroy();
-      else res.writeHead(503).end();
+      else unavailable();
     } finally {
       clearTimeout(timer);
       res.off('close', disconnect);

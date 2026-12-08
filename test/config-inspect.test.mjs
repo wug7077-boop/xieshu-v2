@@ -152,6 +152,24 @@ test('cold legacy configuration CLI resolves profile containers in a read-only r
   assert.deepEqual(await fingerprint(dir, filename), before);
 });
 
+test('legacy configuration set and unset leave a writable cold registry unchanged', async t => {
+  const {dir, filename} = await tempRegistry(t);
+  const repository = 'acme/legacy';
+  seedLegacy(filename, db => {
+    db.exec('CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    db.prepare('INSERT INTO projects VALUES (?,?)').run(repository, JSON.stringify({
+      state: 'active', profile: {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs']},
+    }));
+  });
+  const before = await fingerprint(dir, filename);
+  for (const [action, field] of [['set', 'review.dispatchEnabled=false'], ['unset', 'review.dispatchEnabled']]) {
+    await assert.rejects(exec(process.execPath, [cli, 'config', action, '--state', filename, '--json',
+      '--repository', repository, '--expected-revision', '0', '--operation-key', 'cold-' + action, field]),
+    error => error.code === 1 && JSON.parse(error.stderr).code === 'config-authority-legacy');
+    assert.deepEqual(await fingerprint(dir, filename), before);
+  }
+});
+
 test('a cold 0555 legacy directory stays byte-for-byte unchanged through both inspection entry points', async t => {
   const { dir, filename } = await tempRegistry(t);
   const db = new DatabaseSync(filename);

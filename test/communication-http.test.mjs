@@ -1168,6 +1168,14 @@ test('configuration HTTP checks scopes and atomically applies optimistic idempot
   assert.equal(store.projectConfig(projectId).revision, 1);
   assert.equal(streamCount(), beforeConflict);
   assert.equal(receipts.get().n, beforeReceipts);
+  const independent = await post(globalOnly, 'config/global', {
+    operationKey: 'global-independent', expectedRevision: 2, set: {'orca.worktreeDisplayName': false},
+  });
+  assert.equal(independent.status, 200);
+  assert.equal(independent.body.revision, 3);
+  assert.equal(independent.body.effective.orca.worktreeDisplayName, false);
+  assert.ok(!('conflicts' in independent.body));
+  assert.equal(store.projectConfig(projectId).revision, 1);
 });
 
 test('workbench control writes enforce repository grants and record idempotent changes', async t => {

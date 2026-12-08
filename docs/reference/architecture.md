@@ -186,7 +186,7 @@ Stop 在原会话内推进未完成项，合法停靠后的跨空闲投递仍由
 
 4330 的 `GET /v1/config/{global,project,container}` 与本地 `project config show` 共用控制端读用例。项目和容器请求带 `repository`，容器请求还带 `containerId`。返回值包括声明、覆盖、有效值、来源和覆盖修订号。有效修订号是解析后的值、来源和 Floor 的摘要。项目视图也列出可配置容器。仓级请求要求 `workbench` 或 `operator` 的登记仓授权。全局请求要求同类凭据有显式 `global` 授权。
 
-`POST /v1/config/{global,project,container}` 和本地 `project config set|unset` 复用同一写用例。在同一短同步事务内先核对授权和迁移阶段，然后按身份和 `operationKey` 回读 `command_receipts`。同键同载荷回放原回执，同键异载荷返回 409。新操作按 `expectedRevision` 提交，冲突返回 `revision-conflict` 及当前 `revision`。仓级写入同时复核子容器覆盖，冲突返回 422 和具体容器，整笔回滚。无变化的写入只登记操作回执。清除末项时保存规范空配置并递增修订号。仅 `cutover-frozen` 和 `retired` 阶段接受修改。
+`POST /v1/config/{global,project,container}` 和本地 `project config set|unset` 复用同一写用例。在同一短同步事务内先核对授权和迁移阶段，然后按身份和 `operationKey` 回读 `command_receipts`。同键同载荷回放原回执，同键异载荷返回 409。新操作按 `expectedRevision` 提交，冲突返回 `revision-conflict` 及当前 `revision`。仓级写入同时复核子容器覆盖，冲突返回 422 和具体容器，整笔回滚。全局偏好独立解析与保存，无需读取仓库或容器配置。无变化的写入只登记操作回执。清除末项时保存规范空配置并递增修订号。仅 `cutover-frozen` 和 `retired` 阶段接受修改。
 
 配置表经同事务触发器投影为 `global-config`、`project-config` 和 `container-config`。变更记录固化仓库、项目与容器授权维度，只包含身份、Schema 版本、修订号、时间和区块名。历史事件按写入时的归属过滤，授权快照使用相同维度恢复当前配置元数据。客户端收到相关事件或快照后重新查询配置视图。
 

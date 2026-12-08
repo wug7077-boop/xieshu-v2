@@ -24,9 +24,10 @@ test('container config DSH bundle reads, writes and streams via its same-origin 
   const store = openProjectStore(path.join(home, 'registry.sqlite'));
   store.save({state: 'active', profile: {repository, baseBranch: 'main', workflow: 'ci.yml',
     job: 'checks', allowedPaths: ['src']}});
-  const control = await listenCommunication(communicationService(store), {
-    port: 0, pollIntervalMs: 10, workbenchCommands: workbenchCommands(store),
+  const startControl = port => listenCommunication(communicationService(store), {
+    port, pollIntervalMs: 10, workbenchCommands: workbenchCommands(store),
   });
+  let control = await startControl(0);
   const env = { XIESHU_COMMUNICATION_HOME: home };
   const { file: credentialFile } = grantAccess(store, {role: 'workbench', repository, api: control.url, env});
   const ctx = new Context();
@@ -111,6 +112,39 @@ test('container config DSH bundle reads, writes and streams via its same-origin 
   await ctx.plugin(containerConfig, options);
   assert.equal((await fetch(page)).status, 200);
   assert.equal((await (await fetch(containerRoute + '?' + query)).json()).revision, 1);
+
+  const lastEventId = /id: (\d+)/.exec(frames)[1];
+  const resume = {headers: {'last-event-id': lastEventId}, signal: AbortSignal.timeout(5000)};
+  const port = Number(new URL(control.url).port);
+  await control.close();
+  const offline = await fetch(page + 'api/events', resume);
+  assert.equal(offline.status, 200);
+  assert.match(offline.headers.get('content-type'), /^text\/event-stream/);
+  assert.match(await offline.text(), /^retry: \d+\n\n$/);
+  const {projectId} = store.projectIdentity(repository);
+  store.putContainerConfigOverride(projectId, containerId, {set: {'review.dispatchEnabled': true}}, {expectedRevision: 1});
+  store.pruneChanges(0);
+  control = await startControl(port);
+
+  const reopened = await fetch(page + 'api/events', resume);
+  const reconnected = reopened.body.pipeThrough(new TextDecoderStream()).getReader();
+  async function readFrame() {
+    let frame = '';
+    while (!frame.includes('\n\n')) {
+      const {done, value} = await reconnected.read();
+      assert.equal(done, false);
+      frame += value;
+    }
+    return frame;
+  }
+  const snapshot = await readFrame();
+  assert.match(snapshot, /event: snapshot/);
+  assert.match(snapshot, /"revision":2/);
+  store.putContainerConfigOverride(projectId, containerId, {set: {'review.dispatchEnabled': false}}, {expectedRevision: 2});
+  const change = await readFrame();
+  assert.match(change, /event: change/);
+  assert.match(change, /"revision":3/);
+  await reconnected.cancel();
 });
 
 test('a delayed save preserves a newer edit and submits it against the confirmed revision', async () => {

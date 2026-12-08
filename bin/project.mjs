@@ -134,11 +134,17 @@ async function runConfigCommand(command, argv) {
   const operationKey = flags['operation-key'];
   if (read ? fields.length || revision !== undefined || operationKey !== undefined
     : !fields.length || !/^\d+$/.test(revision ?? '') || !operationKey) throw new Error(usage);
-  const {readContainerConfig, writeContainerConfig} = await import('../src/control/container-config.mjs');
+  const {readContainerConfig, requireConfigWriteAuthority, writeContainerConfig} = await import('../src/control/container-config.mjs');
   const filename = flags.state ?? await projectStorePath();
   let store;
   try {
-    store = openProjectStore(filename, {readOnly: read});
+    store = openProjectStore(filename, {readOnly: true});
+    if (!read) {
+      requireConfigWriteAuthority(store);
+      store.close();
+      store = undefined;
+      store = openProjectStore(filename, {initialize: false});
+    }
     let result;
     if (read) {
       result = readContainerConfig(store, scope, input);

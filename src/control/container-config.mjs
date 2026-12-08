@@ -11,6 +11,14 @@ function authority(store) {
   return {authorityPhase, writable: ['cutover-frozen', 'retired'].includes(authorityPhase)};
 }
 
+export function requireConfigWriteAuthority(store) {
+  const phase = authority(store);
+  if (!phase.writable) {
+    throw communicationError(409, 'config-authority-legacy', '当前阶段由旧配置提供权威，新配置只读', phase);
+  }
+  return phase;
+}
+
 function configTarget(store, scope, {repository, containerId}, {writable}) {
   if (scope === 'global' && repository === undefined && containerId === undefined) {
     return {
@@ -99,10 +107,7 @@ export function writeContainerConfig(store, scope, {operationKey, expectedRevisi
     }
   }, {beforeMatch() {
     authorize?.();
-    phase = authority(store);
-    if (!phase.writable) {
-      throw communicationError(409, 'config-authority-legacy', '当前阶段由旧配置提供权威，新配置只读', phase);
-    }
+    phase = requireConfigWriteAuthority(store);
     validateOperationKey(operationKey);
     if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
       throw configError('invalid-config-revision', 'expectedRevision 须为非负安全整数');

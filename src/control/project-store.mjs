@@ -1353,22 +1353,22 @@ export function projectGitHookDemandReader(db) {
   return repository => store.gitHookDemand(repository);
 }
 
-export function openProjectStore(filename, {readOnly = false} = {}) {
-  if (!readOnly) mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
+export function openProjectStore(filename, {readOnly = false, initialize = true} = {}) {
+  if (!readOnly && initialize) mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
   const db = new DatabaseSync(filename, {timeout: 5000, readOnly});
   try {
     db.exec('PRAGMA foreign_keys = ON');
     // Keep rollback journals: a cold read-only connection must also work from
     // an unwritable registry directory without WAL/SHM sidecars.
     if (!readOnly && filename !== ':memory:' && db.prepare('PRAGMA journal_mode').get().journal_mode !== 'delete' &&
-        db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete') {
+        (!initialize || db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete')) {
       throw new Error('登记库必须使用 DELETE 日志模式');
     }
     db.function('matches_issue_intake', {deterministic: true}, (repository, workflowId) => {
       const issue = /^issue-([1-9]\d*)-/.exec(workflowId)?.[1];
       return Number(Boolean(issue && workflowId === issueTaskId(repository, issue) + '-intake'));
     });
-    if (!readOnly) migrateRegistry(db);
+    if (!readOnly && initialize) migrateRegistry(db);
   } catch (error) {
     db.close();
     throw error;
@@ -1415,8 +1415,6 @@ function configStore(db, atomic, hasTable) {
   const global = scope('global_config', ['scope_key']);
   const project = scope('project_config', ['project_id']);
   const container = scope('container_config_overrides', ['project_id', 'container_id']);
-  const projectRows = id => db.prepare(`SELECT i.project_id, p.data FROM project_identities i
-    JOIN projects p USING(repository) ${id === undefined ? '' : 'WHERE i.project_id=?'}`).all(...(id === undefined ? [] : [id]));
   function validateChildren(owner, projectConfig, proposed) {
     const {profile, pathPolicy, pathAllowlist} = JSON.parse(owner.data);
     const authoritative = ['cutover-frozen', 'retired'].includes(configMigration(containerConfigMigrationKey)?.phase);
@@ -1449,14 +1447,15 @@ function configStore(db, atomic, hasTable) {
       }
       const document = Object.hasOwn(input ?? {}, 'schemaVersion') ? parse(input) : patch(current.document, input).document;
       if (isDeepStrictEqual(document, current.document)) return {...current, changed: false};
-      validate(document);
+      validate?.(document);
       const next = {document, revision: current.revision + 1, updatedAt};
       target.write(ids, next);
       return {...next, changed: true};
     });
   }
   const requireProject = projectId => {
-    const [owner] = projectRows(projectId);
+    const owner = db.prepare(`SELECT i.project_id, p.data FROM project_identities i
+      JOIN projects p USING(repository) WHERE i.project_id=?`).get(projectId);
     if (!owner) throw configError('config-owner-missing', '配置所属项目不存在');
     return owner;
   };
@@ -1470,10 +1469,7 @@ function configStore(db, atomic, hasTable) {
   };
   return {
     globalConfig: () => global.read('global'),
-    putGlobalConfig: (input, options = {}) => put(global, ['global'], input, options, parseGlobalConfig, applyGlobalConfigPatch,
-      () => {
-        for (const owner of projectRows()) validateChildren(owner, project.read(owner.project_id).document);
-      }),
+    putGlobalConfig: (input, options = {}) => put(global, ['global'], input, options, parseGlobalConfig, applyGlobalConfigPatch),
     projectConfig: project.read,
     putProjectConfig: (projectId, input, options = {}) => put(project, [projectId], input, options,
       parseProjectConfig, applyProjectConfigPatch, document => validateChildren(requireProject(projectId), document)),

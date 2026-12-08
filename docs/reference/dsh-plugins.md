@@ -158,6 +158,8 @@ Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并
 
 宿主使用 `@xieshu-v2/daemon-client` 和已有的 `XIESHU_COMMUNICATION_API`、`XIESHU_WORKBENCH_CREDENTIAL` 代理仓库列表、三层配置和 SSE。保存请求通过本机同源 JSON 校验后发送到 4330。页面按容器呈现编排、护栏、项目澄清与平台偏好，显示解析后的只读 Floor。旧权威阶段显示只读状态。收到配置变更或快照时重读当前视图，卸载时撤下路由与导航并终止代理连接。
 
+4330 暂时不可用时，SSE 代理返回可重试的短事件流，浏览器沿原 `Last-Event-ID` 自动重连。游标落后于保留窗口时，页面收到授权快照并重读配置，随后继续接收增量事件。
+
 宿主的仓级凭据可读取并修改获授权仓库的项目与容器配置。要使用页面的「平台偏好」，在受信任操作端为同一宿主凭据执行 `npm run project -- communication grant global --role workbench`。全局权限缺失时，平台偏好区会显示权限提示，仓级页面仍可使用。[工作台授权步骤](../how-to/operator-communication.md#走通一次往返)
 
 ### 观察者情报

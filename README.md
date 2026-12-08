@@ -237,7 +237,7 @@ npm run --silent project -- config set --repository owner/repo --expected-revisi
 npm run --silent project -- config unset --repository owner/repo --expected-revision 1 --operation-key clarification-2 clarification.enabled
 ```
 
-`legacy` 与 `shadow` 阶段的三层视图只读，修改返回 `config-authority-legacy`。上述写入示例适用于 `cutover-frozen` 和 `retired`。显式设置 `false` 会保存覆盖，`unset` 恢复继承。写入前读取当前 `revision`，重试同一载荷时沿用操作键。使用工作台管理全局偏好时，操作员可执行 `npm run project -- communication grant global --role workbench` 授权宿主凭据。仓级授权仍按目标仓库办理。 [DSH 配置代理](docs/reference/dsh-plugins.md#容器配置)
+`legacy` 与 `shadow` 阶段的三层视图只读，修改返回 `config-authority-legacy`。本地 CLI 先只读核对权威阶段，旧库上的拒写不会建表、回填身份或写入变更流。上述写入示例适用于 `cutover-frozen` 和 `retired`。显式设置 `false` 会保存覆盖，`unset` 恢复继承。写入前读取当前 `revision`，重试同一载荷时沿用操作键。使用工作台管理全局偏好时，操作员可执行 `npm run project -- communication grant global --role workbench` 授权宿主凭据。仓级授权仍按目标仓库办理。 [DSH 配置代理](docs/reference/dsh-plugins.md#容器配置)
 
 ### 配置盘点与影子迁移
 
