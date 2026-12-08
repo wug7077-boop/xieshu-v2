@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { isValidBranch, isValidRepository, parseProject } from '../src/domain/project.mjs';
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
+import { hookDatabaseMissing } from '../src/control/hook-registry-read.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
 import { projectTemporalAddress } from '../src/control/issue-task-entry.mjs';
 import { communicationSession } from '../src/agents/communication-session.mjs';
@@ -272,14 +273,19 @@ try {
           const directory = await mkdtemp(path.join(tmpdir(), 'xieshu-config-shadow-'));
           try {
             const copy = path.join(directory, 'registry.sqlite');
-            const source = new DatabaseSync(filename, {readOnly: true, timeout: 5000});
+            let source;
             try {
+              source = new DatabaseSync(filename, {readOnly: true, timeout: 5000});
               source.exec('PRAGMA locking_mode=EXCLUSIVE');
               await backup(source, copy);
+            } catch (error) {
+              const exists = !hookDatabaseMissing(filename);
+              report = {path: path.resolve(filename), exists, status: exists ? 'unreadable' : 'missing',
+                ...(exists && {error: error.code}), changed: false};
             } finally {
-              source.close();
+              source?.close();
             }
-            report = {...shadowMigrateConfig(copy), target: 'temporary-copy'};
+            report ??= {...shadowMigrateConfig(copy), target: 'temporary-copy'};
           } finally {
             await rm(directory, {recursive: true, force: true});
           }

@@ -240,8 +240,10 @@ const threadBusiness = `CASE WHEN json_extract(src.data,'$.instanceId') IS NULL
     WHERE p.repository=src.repository AND c.container_id=coalesce(json_extract(src.data,'$.containerId'),
       (SELECT i.container_id FROM instances i WHERE i.project_id=p.project_id AND i.legacy_thread_id=src.thread_id))),
     CASE WHEN json_extract(src.data,'$.issue') IS NOT NULL THEN 'single-pr' ELSE 'task' END) END`;
-const shadowReviewProfileSql = "json_extract(src.data,'$.role')='review' AND " +
-  `json_extract(src.data,'$.shadowMigration')='${containerConfigMigrationKey}'`;
+const shadowReviewProfileGuard = 'CASE WHEN json_valid(';
+const shadowReviewProfileSql = `${shadowReviewProfileGuard}src.data) THEN ` +
+  "json_extract(src.data,'$.role')='review' AND " +
+  `json_extract(src.data,'$.shadowMigration')='${containerConfigMigrationKey}' ELSE 0 END`;
 const agentProfileStreamSource = {
   table: 'agent_profiles', list: 'agentProfiles', kind: 'agent-profile',
   repository: `CASE WHEN ${shadowReviewProfileSql} THEN NULL WHEN src.scope='global' THEN 'global' ` +
@@ -1289,7 +1291,7 @@ function staleRegistryTriggers(db) {
   return [
     ...staleStreamTriggers(db, 'instances', "'businessType'"),
     ...staleStreamTriggers(db, 'communication_threads', '$.businessType'),
-    ...staleStreamTriggers(db, 'agent_profiles', '$.shadowMigration'),
+    ...staleStreamTriggers(db, 'agent_profiles', shadowReviewProfileGuard),
   ];
 }
 
@@ -1349,7 +1351,7 @@ export function shadowConfigStore(db) {
   if (!db.isTransaction) throw new Error('影子配置初始化需要在事务内执行');
   db.exec(configSchema + agentProfilesSchema);
   // Shadow rehearsal may open an existing registry without running migrateRegistry.
-  const stale = staleStreamTriggers(db, 'agent_profiles', '$.shadowMigration');
+  const stale = staleStreamTriggers(db, 'agent_profiles', shadowReviewProfileGuard);
   if (stale.length) {
     for (const name of stale) db.exec('DROP TRIGGER ' + name);
     db.exec(streamTriggers(agentProfileStreamSource));

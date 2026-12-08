@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -442,4 +442,24 @@ test('a legacy acceptance Git Hook override is a contract conflict during planni
   assert.equal(after.global_config.length, 0);
   assert.equal(after.container_config_overrides.length, 0);
   assert.equal(after.config_migrations.length, 0);
+});
+
+test('default shadow rehearsal reports an unreadable registry as JSON without modifying it', t => {
+  const {filename, store} = registry(t);
+  store.close();
+  const bytes = Buffer.from('not a SQLite registry');
+  writeFileSync(filename, bytes);
+  const directory = path.dirname(filename);
+  for (const flags of [[], ['--state', filename], ['--dry-run']]) {
+    const cli = spawnSync(process.execPath, ['bin/project.mjs', 'config', 'shadow-migrate', ...flags], {
+      encoding: 'utf8', env: {...process.env, XIESHU_PROJECT_STATE: filename, TMPDIR: directory},
+    });
+    assert.equal(cli.status, 1);
+    assert.ok(cli.stdout, cli.stderr);
+    assert.deepEqual(JSON.parse(cli.stdout), {
+      path: filename, exists: true, status: 'unreadable', error: 'ERR_SQLITE_ERROR', changed: false,
+    });
+    assert.deepEqual(readFileSync(filename), bytes);
+    assert.deepEqual(readdirSync(directory), ['registry.sqlite']);
+  }
 });

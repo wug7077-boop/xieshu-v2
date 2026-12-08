@@ -10,6 +10,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { resetAgentProfile } from '../src/control/agent-profiles.mjs';
 import { shadowMigrateConfig } from '../src/control/config-migration.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { digest, grantAccess, machineCredential } from '../src/control/communication-access.mjs';
@@ -316,4 +317,37 @@ test('shadow review backfills stay out of subscribed deltas and snapshots', {tim
   assert.equal(change.event, 'change');
   assert.equal(change.data.eventType, 'agent-profile.created');
   assert.deepEqual(change.data.data, explicit);
+});
+
+function corruptReviewProfile(f) {
+  f.sql.exec('DROP TRIGGER stream_agent_profiles_INSERT');
+  f.sql.prepare('INSERT INTO agent_profiles VALUES(?,?,?)').run('repository:' + otherRepo, 'review', '{broken');
+}
+
+test('a corrupt legacy review profile can be reset through the role API', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  corruptReviewProfile(f);
+  // Simulate a database carrying the previous shadow predicate on DELETE.
+  f.sql.exec(`DROP TRIGGER stream_agent_profiles_DELETE;
+    CREATE TRIGGER stream_agent_profiles_DELETE AFTER DELETE ON agent_profiles BEGIN
+      SELECT json_extract(OLD.data,'$.shadowMigration');
+    END;`);
+  const reset = await resetAgentProfile({role: 'review', repository: otherRepo}, {filename: f.env.XIESHU_PROJECT_STATE});
+  assert.equal(reset.override, null);
+  assert.equal(f.writer.agentProfile('repository:' + otherRepo, 'review'), null);
+});
+
+test('a scoped profile snapshot ignores malformed rows belonging to another repository', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  const visible = {scope: 'repository:' + repo, role: 'review', agent: 'codex'};
+  f.writer.putAgentProfile(visible);
+  corruptReviewProfile(f);
+  f.writer.pruneChanges(1);
+  const url = f.server.url + '/v1/events?repository=' + repo;
+  const feed = await subscribe(url, f.credential('workbench'));
+  try {
+    const frame = await feed.next();
+    assert.equal(frame.event, 'snapshot');
+    assert.deepEqual(frame.data.snapshot.agentProfiles, [visible]);
+  } finally { feed.close(); }
 });
