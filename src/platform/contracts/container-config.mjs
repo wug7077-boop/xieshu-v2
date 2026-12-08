@@ -169,7 +169,7 @@ function composeFloor(role, platform, project, declared, overrides) {
 
 /**
  * Paths use the project registry shapes (pathPolicy.rules and pathAllowlist.enabled/paths).
- * Values report container, project or default as their source. The Floor has its own layer view.
+ * Values report container, declared, project or default as their source. The Floor has its own layer view.
  */
 export function resolveContainerConfig({
   businessType, declared, overrides, projectConfig, projectPathPolicy, projectPathAllowlist, platformFloor,
@@ -178,16 +178,21 @@ export function resolveContainerConfig({
   const {role, capabilities, fields} = definition;
   const explicit = overrides === undefined ? {} : parseConfigDocument(overrides, schemaFor(definition));
   const project = resolveProjectConfig(projectConfig);
+  const component = declared == null ? {} : configObject(declared, invalidContainer, '容器声明');
   const values = [];
   const sources = {};
   for (const path of fields) {
     if (path === 'guardFloor') continue;
     const override = configValue(explicit, path);
-    values.push([path, override ?? configValue(project.values, path)]);
-    sources[path] = override !== undefined ? 'container' : project.sources[path] === 'explicit' ? 'project' : 'default';
+    const declaredValue = path === gitHooks ? configValue(component, path) : undefined;
+    if (declaredValue !== undefined && typeof declaredValue !== 'boolean') {
+      throw configError(invalidContainer, `${path} 须为布尔值`);
+    }
+    values.push([path, override ?? declaredValue ?? configValue(project.values, path)]);
+    sources[path] = override !== undefined ? 'container' : declaredValue !== undefined ? 'declared'
+      : project.sources[path] === 'explicit' ? 'project' : 'default';
   }
 
-  const component = declared == null ? {} : configObject(declared, invalidContainer, '容器声明');
   const declaredFloor = Object.hasOwn(component, 'guardFloor')
     ? parseGuardFloor(component.guardFloor, role, {legacyDeclaration: true}) : undefined;
   const overrideFloor = explicit.guardFloor;

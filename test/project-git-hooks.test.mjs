@@ -997,3 +997,54 @@ test('卸载最近一次需求扫描后到撤销配置之间，仓级和容器�
   assert.equal((await tree.hooks('install', {filename})).status, 'pass');
   assert.equal(store.flowPlugin('project-git-hooks', 'repository:' + repository).enabled, false);
 });
+
+test('Git Hook installation in new authority follows writer declarations and preserves busy acceptance', async t => {
+  const tree = await fixture(t);
+  const filename = path.join(tree.root, 'authority.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.save(registration);
+  const add = (containerId, businessType, config = {}) =>
+    store.putContainer({projectId, containerId, name: containerId, businessType, config});
+  const migration = phase => store.putConfigMigration({migrationKey: 'container-config-v1', phase});
+  const demand = options => store.gitHookDemand(repository, options).demanders.map(row => row.containerId);
+  const hooks = (action, options) => tree.hooks(action, {filename, ...options});
+  store.putFlowPlugin({id: 'project-git-hooks', scope: 'repository:' + repository, enabled: false});
+  store.putProjectConfig(projectId, {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 0});
+  add('acceptance', 'acceptance');
+  add('writer-a', 'single-pr', {gitHooks: {installationRequested: true}});
+  add('writer-b', 'standalone-task');
+  store.putContainerConfigOverride(projectId, 'writer-b', {set: {'gitHooks.installationRequested': true}}, {expectedRevision: 0});
+  migration('shadow');
+  assert.deepEqual(demand(), []);
+  await assert.rejects(hooks('install'), {reason: 'plugin-disabled'});
+  migration('cutover-frozen');
+  assert.deepEqual(demand(), ['writer-a', 'writer-b']);
+  assert.deepEqual(demand({withdrawProject: true}), ['writer-a', 'writer-b']);
+  assert.equal((await hooks('install')).status, 'pass');
+  store.putContainerConfigOverride(projectId, 'writer-b', {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 1});
+  const retained = await hooks('uninstall');
+  assert.equal(retained.status, 'retained');
+  assert.deepEqual(retained.demanders, [{repository, containerId: 'writer-a'}]);
+  migration('retired');
+  const db = new DatabaseSync(filename);
+  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+  store.putContainerConfigOverride(projectId, 'writer-a', {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 0});
+  store.putInstance({projectId, containerId: 'acceptance', instanceId: 'accepting'});
+  assert.deepEqual(demand(), []);
+  assert.equal(store.gitHookDemand(repository).busy, true);
+  const acceptance = await hooks('uninstall');
+  assert.equal(acceptance.status, 'retained');
+  assert.match(acceptance.blockers.join(), /在途实例/);
+  store.putInstance({projectId, containerId: 'acceptance', instanceId: 'accepting', state: 'closed'});
+  const writer = await claim(tree, tree.target);
+  const claimed = await hooks('uninstall');
+  assert.equal(claimed.status, 'retained');
+  assert.match(claimed.blockers.join(), /writer claim/);
+  const claims = await openWriterClaims(tree.main);
+  try {
+    assert.equal(claims.release(writer, {...writer, sessionId, launchState: 'confirmed'}).status, 'released');
+  } finally { claims.close(); }
+  assert.equal((await hooks('uninstall')).changed, true);
+  assert.equal((await hooks('status')).status, 'disabled');
+});

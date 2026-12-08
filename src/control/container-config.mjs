@@ -2,13 +2,13 @@ import { createHash } from 'node:crypto';
 import { communicationError, communicationRepository, validateOperationKey } from '../domain/communication.mjs';
 import { containerConfigContract, resolveContainerConfig } from '../platform/contracts/container-config.mjs';
 import {
-  DEFAULT_GLOBAL_CONFIG, DEFAULT_PROJECT_CONFIG, configError, resolveGlobalConfig, resolveProjectConfig,
+  DEFAULT_GLOBAL_CONFIG, DEFAULT_PROJECT_CONFIG, configError, configValue, resolveGlobalConfig, resolveProjectConfig,
 } from '../platform/contracts/platform-settings.mjs';
-import { containerConfigMigrationKey } from './project-store.mjs';
+import { isConfigAuthoritative } from './config-authority.mjs';
 
 function authority(store) {
-  const authorityPhase = store.configMigration(containerConfigMigrationKey)?.phase ?? 'legacy';
-  return {authorityPhase, writable: ['cutover-frozen', 'retired'].includes(authorityPhase)};
+  const authorityPhase = store.configAuthorityPhase();
+  return {authorityPhase, writable: isConfigAuthoritative(authorityPhase)};
 }
 
 export function requireConfigWriteAuthority(store) {
@@ -100,7 +100,15 @@ export function writeContainerConfig(store, scope, {operationKey, expectedRevisi
     const target = configTarget(store, scope, {repository, containerId}, phase);
     try {
       const result = target.put(patch, {expectedRevision});
-      return {...configView(scope, target, phase, result), changed: result.changed};
+      const view = configView(scope, target, phase, result);
+      const gitHooksPath = 'gitHooks.installationRequested';
+      if (view.effective.gitHooks?.installationRequested === true &&
+          (patch.set?.[gitHooksPath] === true || configValue(patch.set, gitHooksPath) === true ||
+            patch.unset?.some(path => path === gitHooksPath || path === 'gitHooks')) &&
+          store.injectionLease()?.intent === 'uninstall') {
+        throw communicationError(409, 'uninstall-active', '共享 Git Hook 正在卸载，暂不能启用需求');
+      }
+      return {...view, changed: result.changed};
     } catch (error) {
       if (error.code === 'config-revision-conflict') error.code = 'revision-conflict';
       throw error;

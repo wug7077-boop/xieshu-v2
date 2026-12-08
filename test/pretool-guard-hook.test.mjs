@@ -854,3 +854,37 @@ test('AC3 xieshu-hook 实际入口两端只输出规范 deny 或 {}；显式要�
     `非受管 ${record.unmanaged.p50.toFixed(1)}/${record.unmanaged.p95.toFixed(1)} ms，` +
     `无 Hook ${record.noHook.p50.toFixed(1)}/${record.noHook.p95.toFixed(1)} ms，已写入 ${report}`);
 });
+
+test('PreTool writer Floor follows authority through the CLI, including after legacy table removal', async t => {
+  const f = fixture(t);
+  await f.bind();
+  const command = 'git commit --no-verify';
+  await setFlowPluginEnabled('agent-pretool-guard', false, {filename: f.registry, repository});
+  const store = openProjectStore(f.registry);
+  const migration = phase => store.putConfigMigration({migrationKey: 'container-config-v1', phase});
+  try {
+    assert.deepEqual(pretool(f, command), {});
+    migration('shadow');
+    assert.deepEqual(pretool(f, command), {});
+    migration('cutover-frozen');
+    for (const role of ['delivery', 'slice', 'governance']) {
+      await f.bind('confirmed', role);
+      assert.ok(denied(pretool(f, command)), role);
+    }
+    migration('retired');
+    const db = new DatabaseSync(f.registry);
+    try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+    assert.ok(denied(pretool(f, command)));
+    store.save({...store.get(repository), state: 'removed'});
+    assert.deepEqual(pretool(f, command), {});
+
+    await f.release();
+    const {projectId} = store.projectIdentity(repository);
+    const acceptance = {projectId, containerId: 'acceptance', instanceId: 'read-only'};
+    store.putContainer({projectId, containerId: acceptance.containerId, name: 'acceptance', businessType: 'acceptance'});
+    store.putInstance(acceptance);
+    store.reserveReadonlyWorkspace({...acceptance, bindingId: 'readonly-fixture',
+      workspaceIdentity: f.resource.workspaceIdentity, gitDir: f.gitDir});
+    assert.ok(denied(pretool(f, 'git commit -m readonly')));
+  } finally { store.close(); }
+});

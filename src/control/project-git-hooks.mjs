@@ -4,7 +4,7 @@ import { access, chmod, lstat, mkdir, readFile, readdir, readlink, realpath, ren
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command, sourceRepo } from '../agents/native-orca.mjs';
-import { isFlowPluginEnabled } from './flow-plugins.mjs';
+import { isConfigAuthoritative } from './config-authority.mjs';
 import { listActiveWriters } from '../agents/writer-claims.mjs';
 import { openProjectStore, ownerIsDead, projectStorePath } from './project-store.mjs';
 
@@ -252,11 +252,22 @@ export async function projectGitHooks(action, registration, { run = command, ena
   if (!registration || !projectStates.includes(registration.state)) throw new Error('需要已验收的接入项目');
   const { repository } = registration.profile;
   filename ??= await projectStorePath();
-  let pluginEnabled = enabled ?? await isFlowPluginEnabled(plugin, { repository, filename });
-  if (!pluginEnabled && existsSync(filename)) {
+  let pluginEnabled = enabled;
+  if (existsSync(filename)) {
     const store = openProjectStore(filename, {readOnly: true});
-    try { pluginEnabled = Boolean(store.get(repository) && store.gitHookDemand(repository).demanders.length); }
-    finally { store.close(); }
+    try {
+      pluginEnabled = store.readSnapshot(() => {
+        if (isConfigAuthoritative(store.configAuthorityPhase())) {
+          return Boolean(store.get(repository) && store.gitHookDemand(repository).demanders.length);
+        }
+        const setting = enabled === undefined || enabled === null
+          ? store.flowPlugin(plugin, 'repository:' + repository.toLowerCase()) : null;
+        const configured = enabled ?? (setting ? Boolean(setting.enabled) : true);
+        return configured || Boolean(store.get(repository) && store.gitHookDemand(repository).demanders.length);
+      });
+    } finally { store.close(); }
+  } else {
+    pluginEnabled ??= true;
   }
   if (action === 'install' && registration.state !== 'active') throw new Error('项目已暂停，无法安装项目级 Git 钩子');
   if (action === 'install' && !pluginEnabled) {

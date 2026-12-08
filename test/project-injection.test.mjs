@@ -88,7 +88,7 @@ async function locate(program) {
   throw new Error('宿主 PATH 上找不到 ' + program);
 }
 
-async function fixture(t, {linkedSource = false, defaultRegistry = false, sourceAlias = false} = {}) {
+async function fixture(t, {linkedSource = false, defaultRegistry = false, sourceAlias = false, acceptanceOnly = false} = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-injection-'));
   t.after(() => rm(directory, {recursive: true, force: true}));
   const home = path.join(directory, 'home');
@@ -128,7 +128,8 @@ async function fixture(t, {linkedSource = false, defaultRegistry = false, source
   };
   const run = async (program, args, cwd) => program === 'git' ? git(cwd, ...args)
     : JSON.stringify({ok: true, result: call(args)});
-  const profile = {repository, baseBranch: 'main', workflow: 'check.yml', job: 'check', allowedPaths: ['README.md']};
+  const profile = {repository, baseBranch: 'main', ...(!acceptanceOnly &&
+    {workflow: 'check.yml', job: 'check', allowedPaths: ['README.md']})};
   const registration = {state: 'active', profile, repositoryId: 10, onboardPlan: 'fixture'};
   const update = action => {
     const store = openProjectStore(filename);
@@ -136,7 +137,7 @@ async function fixture(t, {linkedSource = false, defaultRegistry = false, source
   };
   update(store => {
     store.put(registration);
-    store.putOperation(repository, {id: taskId + '-intake', type: 'issueTaskIntake', state: 'done',
+    if (!acceptanceOnly) store.putOperation(repository, {id: taskId + '-intake', type: 'issueTaskIntake', state: 'done',
       onboardPlan: registration.onboardPlan, managed: {pathPolicy: bindWorktreeScope(repository, taskId)}});
     store.putFlowPlugin({id: 'issue-revision-admission', scope: storeScope, enabled: true});
   });
@@ -3003,4 +3004,75 @@ test('同一安装面的容器需求独立回读，最后一个需求退出后�
   const removed = await f.injection('apply', {uninstall: true});
   assert.equal(gitHook(removed).change, 'remove');
   await assert.rejects(stat(installed), {code: 'ENOENT'});
+});
+
+test('authoritative injection updates only project config and keeps the writer Floor when uninstalling', async t => {
+  const f = await fixture(t);
+  const ids = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard'];
+  const floor = 'agent-pretool-guard';
+  const item = (report, id) => report.items.find(row => row.id === id);
+  const {projectId} = f.update(store => {
+    const identity = store.projectIdentity(repository);
+    for (const id of [...ids, floor]) store.putFlowPlugin({id, scope: storeScope, enabled: false});
+    store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'shadow'});
+    return identity;
+  });
+  assert.equal(item(await f.injection('status'), floor).status, 'disabled');
+  f.update(store => store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'}));
+  const db = new DatabaseSync(f.filename);
+  t.after(() => db.close());
+  for (const verb of ['INSERT', 'UPDATE', 'DELETE']) {
+    db.exec(`CREATE TRIGGER freeze_${verb} BEFORE ${verb} ON flow_plugins
+      BEGIN SELECT RAISE(ABORT, 'flow_plugins frozen'); END`);
+  }
+  const install = await f.injection('plan');
+  assert.equal(item(install, floor).status, 'pass');
+  assert.equal(item(install, floor).change, 'skip');
+  const installed = await f.injection('apply', {planId: install.planId});
+  assert.equal(gitHook(installed.readback).status, 'pass');
+  assert.ok(installed.results.every(row => row.status === 'applied'), JSON.stringify(installed.results));
+  assert.equal(f.update(store => store.projectConfig(projectId)).document.clarification.enabled, true);
+  assert.ok(db.prepare("SELECT count(*) AS n FROM change_stream WHERE entity_kind='project-config'").get().n > 0);
+
+  f.update(store => {
+    store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+    store.putContainerConfigOverride(projectId, 'single-pr-default', {set: {'gitHooks.installationRequested': true}},
+      {expectedRevision: 0});
+  });
+  db.exec('DROP TABLE flow_plugins');
+  const retained = await f.injection('apply', {uninstall: true});
+  assert.equal(gitHook(retained).status, 'retained');
+  assert.equal(item(retained, floor).change, 'skip');
+  assert.deepEqual(f.update(store => store.projectConfig(projectId)).document, {
+    schemaVersion: 1, clarification: {enabled: false}, gitHooks: {installationRequested: false},
+    guards: {stop: {enabled: false}},
+  });
+  const shared = await f.injection('plan', {user: true, uninstall: true});
+  assert.match(shared.blockers.flatMap(row => row.reasons).join(), /容器需求共享 Git Hook/);
+  f.update(store => store.putContainerConfigOverride(projectId, 'single-pr-default',
+    {unset: ['gitHooks']}, {expectedRevision: 1}));
+  const removed = await f.injection('apply', {uninstall: true});
+  assert.ok(removed.results.some(row => row.id === 'git-hooks' && row.status === 'applied'));
+  const user = await f.injection('apply', {user: true, uninstall: true});
+  assert.deepEqual(user.blockers, []);
+  assert.ok(user.results.length > 0);
+  assert.ok(user.results.every(row => row.status === 'applied'));
+  assert.equal(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='flow_plugins'").get(), undefined);
+  f.update(store => store.save({...store.get(repository), state: 'removed'}));
+  assert.equal(item(await f.injection('status'), floor).status, 'disabled');
+});
+
+test('authoritative injection skips Git Hook installation for an acceptance-only project', async t => {
+  const f = await fixture(t, {acceptanceOnly: true});
+  f.update(store => {
+    const {projectId} = store.projectIdentity(repository);
+    store.putContainer({projectId, containerId: 'acceptance', businessType: 'acceptance', name: 'acceptance'});
+    store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
+  });
+  const plan = await f.injection('plan');
+  assert.equal(gitHook(plan).status, 'disabled');
+  assert.equal(gitHook(plan).change, 'skip');
+  const applied = await f.injection('apply');
+  assert.equal(gitHook(applied.readback).status, 'disabled');
+  assert.ok(applied.results.every(row => row.status === 'applied'), JSON.stringify(applied.results));
 });

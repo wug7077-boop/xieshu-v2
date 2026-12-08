@@ -211,3 +211,29 @@ test('cold missing config tables read as empty and a writable reopen creates onl
     assert.throws(() => db.exec("INSERT INTO config_migrations VALUES('v1','other',NULL,'{}','now')"), /CHECK/);
   }, false);
 });
+
+test('authoritative local Hook reads from cold 0500 and 0555 directories without WAL/SHM', {
+  skip: process.getuid?.() === 0 || process.platform === 'win32' ? 'requires non-root POSIX directory permissions' : false,
+}, async t => {
+  const {readHookRegistry} = await import('../src/control/hook-registry-read.mjs');
+  const dir = scratch(t);
+  const filename = registry(dir);
+  const store = openProjectStore(filename);
+  store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+  store.close();
+  raw(filename, db => db.exec('DROP TABLE flow_plugins'));
+  assert.equal(raw(filename, mode, true), 'delete');
+  for (const permissions of [0o500, 0o555]) {
+    chmodSync(dir, permissions);
+    try {
+      for (const [plugin, enabled] of [
+        ['agent-pretool-guard', true], ['agent-stop-guard', true], ['requirement-clarification', false],
+      ]) {
+        const result = readHookRegistry(filename, repo, plugin);
+        assert.equal(result.status, 'ok', plugin);
+        assert.equal(result.value.pluginEnabled, enabled, plugin);
+      }
+      assert.equal(existsSync(filename + '-wal') || existsSync(filename + '-shm'), false);
+    } finally { chmodSync(dir, 0o700); }
+  }
+});
