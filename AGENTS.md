@@ -22,13 +22,14 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 | 什么时候读 | 文件 |
 |---|---|
 | 判断任务范围 | `README.md#项目目标与边界` |
-| 改交付流程（交班、工作树绑定、候选检查、批准、续办） | `docs/reference/architecture.md` |
-| 改 DSH 服务、路由、页面或 profile | `docs/reference/dsh-plugins.md` |
-| 操作交付、切片或项目管理 CLI | `README.md#单-pr-自动交付` |
-| 跑迭代试验或读试验报告 | `README.md#每次迭代的流程试验` |
-| 使用或修改工作台 | `README.md#试验可视化工作台` |
+| 查架构总览、依赖边界与专题索引 | `docs/reference/architecture.md` |
+| 改交付流程、门禁 SPI、控制进程或自动续办 | `docs/reference/architecture-delivery-flow.md` |
+| 改项目接入、存储、护栏或运行时 Hook | `docs/reference/architecture-onboarding.md`、`docs/reference/architecture-guards-and-hooks.md` |
+| 改 DSH 服务、路由、页面、验收或 profile | `docs/reference/dsh-plugins.md`、`docs/reference/dsh-plugins-catalog.md` |
+| 操作交付、切片、项目管理 CLI 或跑迭代试验 | `docs/how-to/delivery-cli.md`、`docs/how-to/project-onboarding.md` |
+| 使用或修改工作台 | `docs/how-to/workbenches.md` |
 | 查产品流程与待开发项 | `docs/reference/product-flows.md` |
-| 查早期选型依据与试点记录 | `docs/history/` |
+| 查早期选型依据、V1 对照与试点记录 | `docs/history/` |
 | 查找或落盘任务资料、调研、决策与验收证据 | [资料落点与维护规则](docs/document-governance.md) |
 
 ## 关键约定
@@ -49,20 +50,17 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 - Orca 主 Agent 派发 Worker 或独立审查后，若回信会投递到原主会话且当前只剩等待，在最终回复中写明工单和等待对象，结束本轮。避免用 `schedule` 或循环查状态占住回合。回信启动下一轮后，先核对所属工单、委托和候选，再接续办理。
 - `npm run task`、`npm run delivery`、`npm run project` 会产生真实的 Orca、Temporal 和 GitHub 写入，只在用户明确要求时运行。
 - 真实 GitHub 副作用的验收只使用明确选定的目标仓库。
-- 普通工单使用 `--issue`，只读验收用 `--accept read-only`，父单协调用 `--coordinate`，切片收集与发布分别用 `--slices` 和 `--publish-slices`。
 - 被派发任务时，每轮本地提交后在最终回复末行写 `XIESHU_CANDIDATE <任务 ID> <完整 SHA>`。
 - 推送和创建 PR 由平台办理，被派发的会话不自行推送。
 
 ### 验证与文档
 - 改流程行为后运行 `npm test`、`npm run test:integration` 和 `npm run experiment`。跑试验前先把改动提交为本地候选。
-- 试验报告写明受影响的场景、预期与实际差异，以及对应的轮次或事件。
-- 报告中区分真实交付、实际执行的规则和模拟的外部响应。
+- 试验与验收报告写明受影响场景、预期与实际差异及对应轮次/事件，区分真实交付、实际执行规则与模拟外部响应，跨层文档引用同一份运行证据。
 - PR 合入、部署完成和目标环境验收分别取证。
 - 改 DSH 插件的装配或生命周期后，按[插件验收](docs/reference/dsh-plugins.md#如何验收)验证。
 - 职责、对外用法或实现边界改变时，同步更新 `README.md`、`docs/how-to/`、`docs/reference/architecture.md` 和 `docs/reference/dsh-plugins.md` 等活文档；`.scratch/` 与 `docs/history/` 作为过程快照冻结归档，不回头重写。
 - 里程碑验收后，把提交、检查和归档链接留在对应 GitHub Issue、PR 或任务对话回执，不再维护 `docs/other/progress.md`。
-- 跨层文档引用同一份运行证据。
-- `docs/reference/product-flows.md` 由 `bin/product-flows.mjs` 生成，不要手改。
+- 遇到反复出现的 Agent 失败模式时，优先转化为测试、架构检查、Hook 或类型约束，不往规则文档末尾追加文字。
 
 ## Agent skills
 

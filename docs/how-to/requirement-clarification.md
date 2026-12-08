@@ -24,7 +24,7 @@ npm run --silent project -- flow-plugins enable workbench-control
 
 ### 会话 Hook 自动感知与注入（Claude / Codex / Antigravity）
 
-本仓已内置 `.claude/settings.json`（`UserPromptSubmit`）、`.codex/hooks.json`（`UserPromptSubmit`）与 `.agents/hooks.json`（`PreInvocation`），统一调用 `bin/clarification-hook.mjs`。便携入口从当前目录解析 Git 顶层。其他受管仓可通过[统一项目注入](../../README.md#受管项目注入)安装用户级 Hook。三端用户级 Hook 在该仓已启用且入口可用的仓级 Hook 前让位。仓级便携命令从启动它的 shell 所在检出查找脚本。Claude 还可使用有效的 `CLAUDE_PROJECT_DIR`，Codex 则根据实际入口核对登记库与处理器授权。用户级 Hook 核实仓级命令可以从该 shell 定位到对应入口并找到可执行的 Node 后才让位。仓级便携命令找不到检出时，用户级继续处理事件所指的工作树。已有仓库使用旧相对命令时，项目健康检查按登记目录核对其入口，实际让位按会话的当前目录核对。两处都优先使用环境中 `XIESHU_PROJECT_STATE` 指定的绝对路径，未设置时才查入口对应的默认登记库。旧启动器无法确定仓级使用哪个库时，由用户级继续处理。跨仓注入的指引和命令使用可信控制树的绝对路径。
+本仓已内置 `.claude/settings.json`（`UserPromptSubmit`）、`.codex/hooks.json`（`UserPromptSubmit`）与 `.agents/hooks.json`（`PreInvocation`），统一调用 `bin/clarification-hook.mjs`。便携入口从当前目录解析 Git 顶层。其他受管仓可通过[统一项目注入](project-onboarding.md#受管项目注入)安装用户级 Hook。三端用户级 Hook 在该仓已启用且入口可用的仓级 Hook 前让位。仓级便携命令从启动它的 shell 所在检出查找脚本。Claude 还可使用有效的 `CLAUDE_PROJECT_DIR`，Codex 则根据实际入口核对登记库与处理器授权。用户级 Hook 核实仓级命令可以从该 shell 定位到对应入口并找到可执行的 Node 后才让位。仓级便携命令找不到检出时，用户级继续处理事件所指的工作树。已有仓库使用旧相对命令时，项目健康检查按登记目录核对其入口，实际让位按会话的当前目录核对。两处都优先使用环境中 `XIESHU_PROJECT_STATE` 指定的绝对路径，未设置时才查入口对应的默认登记库。旧启动器无法确定仓级使用哪个库时，由用户级继续处理。跨仓注入的指引和命令使用可信控制树的绝对路径。
 
 ```sh
 npm run --silent project -- clarification-hooks status --user
@@ -39,7 +39,7 @@ Hook 全程只读 SQLite 状态库（文件不存在时静默返回 `{}`，不�
 - 主题状态提醒：主题已启动而尚未保存草稿时提醒执行 `save`；主题树 `.scratch/<主题>/` 下有未提交或未跟踪的资料（含被 Git 忽略的文件，空目录不计）时提醒提交；草稿已提交且主题目录干净时给出收口指引——定稿内容同步进仓库活文档，过程草稿和调查记录留在主题目录作为冻结的过程快照，再经 `inventory`、`agree`、`close` 结项。是否已保存草稿、是否有未提交资料纳入去重指纹，状态变化时才重新注入；检查只读主题树，读不到时按没有未提交资料处理。
 - 自动跳过正式交付分支（`xieshu/issue-*` 等非 `xieshu/clarification/*` 分支）、持有活跃写入占用的工作树（`writer-claims.sqlite`）、分离 HEAD / `*-smoke` 临时树、`A→B` 调查目标树以及 Orca 派发的子 worker 会话。
 
-澄清 Hook 与 `clarification start` 共用 Orca 会话查找。共享进程设置 `ORCA_STRUCTURED_SESSION=1` 且缺少显式 Orca 会话 ID 和终端句柄时，以目标工作树的规范 Git 根目录核对 Orca 会话。Hook 的工作树提示来自载荷的 `cwd` 和 `workspacePaths`，`start` 使用 `INIT_CWD` 或调用目录。Provider 优先取非空的 `ORCA_SHARED_TOOL_PROCESS_PROVIDER`，其次取 Hook 的 `--agent`。查找仅接受目标树上唯一且 ID 有效的本机 `working` 聊天会话。原生终端按 Orca 终端回执核对。[会话识别规则](operator-communication.md#工单主会话自动续办)
+澄清 Hook 与 `clarification start` 共用 Orca 会话查找。共享进程设置 `ORCA_STRUCTURED_SESSION=1` 且缺少显式 Orca 会话 ID 和终端句柄时，以目标工作树的规范 Git 根目录核对 Orca 会话。Hook 的工作树提示来自载荷的 `cwd` 和 `workspacePaths`，`start` 使用 `INIT_CWD` 或调用目录。Provider 优先取非空的 `ORCA_SHARED_TOOL_PROCESS_PROVIDER`，其次取 Hook 的 `--agent`。查找仅接受目标树上唯一且 ID 有效的本机 `working` 聊天会话。原生终端按 Orca 终端回执核对。[会话识别规则](operator-communication-delegation.md#工单主会话自动续办)
 
 任务对话使用独立的会话 Hook。安装与授权见[任务对话指南](operator-communication.md)。
 
@@ -207,7 +207,7 @@ npm run --silent project -- clarification open "$REPO" "$TOPIC"
 node bin/project.mjs clarification inventory "$REPO" "$TOPIC" > inventory.json
 ```
 
-逐项核对 `inventory` 返回的主题跟踪文件和已登记 finding。每项包含来源路径、提交、Git blob 和工作树内容的 blob；未提交的新增文件尚无来源提交。将返回的 `manifest`、`agreementId` 原样带入 `agree.json`（首次为 `null`）。假设主题仅有下列两份文件，合入示例文档 PR 后应能从进度页分别进入它们：
+逐项核对 `inventory` 返回的主题跟踪文件和已登记 finding。每项包含来源路径、提交、Git blob 和工作树内容的 blob；未提交的新增文件尚无来源提交。将返回的 `manifest`、`agreementId` 原样带入 `agree.json`（首次为 `null`）。假设主题仅有下列两份文件，合入示例文档 PR 后应能从目标读者入口分别进入它们：
 
 ```json
 {
@@ -216,7 +216,7 @@ node bin/project.mjs clarification inventory "$REPO" "$TOPIC" > inventory.json
   "groups": [{
     "owner": "主 Agent",
     "destination": {"kind": "target-branch", "pr": 80, "base": "main", "reviewedHead": "<该文档 PR 的完整评审 SHA>"},
-    "readerPath": "docs/other/progress.md",
+    "readerPath": "docs/explanation/research/service-timeout.md",
     "files": [
       {"path": ".scratch/service-timeout/spec.md"},
       {"path": ".scratch/service-timeout/flow-diagram.html"}
@@ -243,4 +243,4 @@ node bin/project.mjs clarification history "$REPO" "$TOPIC"
 
 `open` 的 `closure` 为已办理的结项记录；`publication` 汇总当前清单与最近观察，结合最近结项的归档凭据重查本地状态。检查 `delivery.groups[].items` 查看逐项匹配或失败原因，检查 `conclusion` 判断可续办、可结项或已结项，检查 `retention.mustRetainTree` 与 `retention.reasons` 判断物理树是否须保留。PR 开放、交付凭据不足或原调查待核对时，`close` 返回 `resumable`。沿原决定运行 `status` 查询调查投递，继续 `record` 证据。资料交付完成后，即使本地尚有唯一原件，也可办理结项并保留工作树。
 
-旧版 `owner`、自由文本 `destination` 和可选 `archiveRef` 仍可回读。已有旧结项时，再次 `close` 会沿原归档引用重查工作树。可从 `open.publication.retention.dirty` 读取当前未跟踪的文件，从 `open.closure` 读取当时的判断。自由文本的远端交付状态为 `unverified`。历史结项保留原文，修订或重新登记后可经 `history.closures` 查阅。对尚无结构化约定的主题，新提交的自由文本保存在 `open.lastClose`，交付待补凭据。正式办理结果见[里程碑进度页](../other/progress.md)。本次用例、#80 的实际合并与文件回读见[验收摘要](../../.scratch/document-delivery-closure/acceptance.md)。
+旧版 `owner`、自由文本 `destination` 和可选 `archiveRef` 仍可回读。已有旧结项时，再次 `close` 会沿原归档引用重查工作树。可从 `open.publication.retention.dirty` 读取当前未跟踪的文件，从 `open.closure` 读取当时的判断。自由文本的远端交付状态为 `unverified`。历史结项保留原文，修订或重新登记后可经 `history.closures` 查阅。对尚无结构化约定的主题，新提交的自由文本保存在 `open.lastClose`，交付待补凭据。本次用例、#80 的实际合并与文件回读见[验收摘要](../../.scratch/document-delivery-closure/acceptance.md)。
