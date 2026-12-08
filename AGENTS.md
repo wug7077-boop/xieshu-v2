@@ -54,7 +54,7 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 - 推送和创建 PR 由平台办理，被派发的会话不自行推送。
 
 ### 验证与文档
-- 改流程行为后运行 `npm test`、`npm run test:integration` 和 `npm run experiment`。跑试验前先把改动提交为本地候选。
+- 涉及交付流程核心改动（T3）时，必跑 `npm run check:architecture`、`npm test`、`npm run test:integration` 与先提交本地候选后的 `npm run experiment`；非流程核心局部返修（T1/T2）可按[本地验证分层](docs/agents/task-card.md#本地验证分层)执行本地验证并在验收表注明跳过项，但绝不放松 PR CI、批准后重测与合并队列全量兜底。
 - 试验与验收报告写明受影响场景、预期与实际差异及对应轮次/事件，区分真实交付、实际执行规则与模拟外部响应，跨层文档引用同一份运行证据。
 - PR 合入、部署完成和目标环境验收分别取证。
 - 改 DSH 插件的装配或生命周期后，按[插件验收](docs/reference/dsh-plugins.md#如何验收)验证。
