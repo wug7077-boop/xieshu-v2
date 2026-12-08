@@ -56,7 +56,9 @@ function consumed(store, row) {
     const decision = store.investigationDecision(row.decisionId);
     return !decision || decision.intent || decision.delivery || investigationHold(store, decision);
   }
-  if ((thread.mergedDelivery || thread.releasedAt) && row.kind !== 'delivery.changed') return true;
+  // Terminal batches already settle ordinary sources while retaining their delivery notices.
+  if (row.kind !== 'delivery.changed' &&
+      (thread.mergedDelivery || (thread.releasedAt && !threadDeliveryTerminal(store, thread)))) return true;
   // Reading past a report does not acknowledge its receipt. worker.received
   // settles the report's item in the event transaction.
   if (row.kind === 'worker.reported') return false;

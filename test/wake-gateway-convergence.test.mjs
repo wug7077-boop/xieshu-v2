@@ -598,7 +598,8 @@ test('merge consumes a delivered ordinary wake before its claim deadline', async
   await gateway.poll();
   assert.equal(f.row(key).status, 'settled');
   assert.deepEqual(f.store.communicationEvents(f.threadId).filter(event => event.type === 'claim-overdue'), []);
-  assert.throws(() => gateway.renudge(f.threadId, {operationKey: 'retry-merged', wakeKey: key}), /仅可补发/);
+  assert.throws(() => gateway.renudge(f.threadId, {operationKey: 'retry-merged', wakeKey: key}),
+    {status: 409, code: 'thread-released'});
 });
 
 test('a released thread cannot send or re-nudge its old ordinary wakes after rebinding', async t => {
