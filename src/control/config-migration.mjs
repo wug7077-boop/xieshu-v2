@@ -324,11 +324,15 @@ function comparePluginValues(compare, scope, plugins, projectValues, state, disa
     if (id === 'agent-pretool-guard' && disabled?.projectState === 'paused') continue;
     const path = mapping.get(id);
     const inherited = path && configValue(projectValues, path);
-    const value = path ? configValue(container?.values, path) ?? inherited : true;
+    const containerEffective = path && configValue(container?.values, path);
+    const value = path ? containerEffective ?? inherited : true;
     // Globals have their own comparison. Only project Git Hook facade uses a container scope.
     if (facade.scope === 'global') continue;
     const facadeValue = container && id !== 'project-git-hooks' ? inherited ?? true : value;
     compare(scope, id + '.facade', facade.enabled, facadeValue);
+    if (path && containerEffective !== undefined && id !== 'project-git-hooks') {
+      compare(scope, id + '.containerEffective', facade.enabled, containerEffective);
+    }
     if (hook && state !== 'removed') compare(scope, id + '.hook', hook.enabled, inherited ?? true);
     if (injection) {
       compare(scope, id + '.injection', injection.enabled, inherited ?? true);

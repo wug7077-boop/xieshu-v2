@@ -226,3 +226,77 @@ test('shadow migration never replaces a frozen or retired receipt', t => {
   }
   store.close();
 });
+
+for (const [id, field, value, baseline] of [
+  ['dual-candidate', 'candidates.dualCandidate', true, false],
+  ['issue-revision-admission', 'admission.requireApprovedRevision', true, false],
+  ['issue-review', 'review.dispatchEnabled', false, true],
+]) {
+  test(`a preexisting container override for ${id} must match the legacy effective setting`, t => {
+    const {filename, store, add, read} = registry(t);
+    const projectId = add(main);
+    store.putContainerConfigOverride(projectId, containerId, {set: {[field]: value}}, {expectedRevision: 0});
+    store.close();
+    const before = readFileSync(filename);
+    const result = shadowMigrateConfig(filename);
+    assert.equal(result.status, 'blocked');
+    assert.ok(result.unexplainedDifferences.some(diff =>
+      diff.scope === JSON.stringify([main, containerId]) && diff.field === id + '.containerEffective' &&
+      diff.before === baseline && diff.after === value));
+    assert.deepEqual(readFileSync(filename), before);
+    assert.equal(snapshot(read).config_migrations.length, 0);
+
+    const legacy = openProjectStore(filename);
+    try {
+      legacy.putFlowPlugin({id, scope: 'repository:' + main, enabled: value});
+    } finally { legacy.close(); }
+    assert.equal(shadowMigrateConfig(filename).status, 'ok');
+    assert.equal(snapshot(read).container_config_overrides[0].revision, 1);
+  });
+}
+
+for (const table of ['clarification_topics', 'investigation_decisions']) {
+  test(`unreadable ${table} arriving after preflight invalidates the snapshot`, t => {
+    const {filename, store, add, plugin, read} = registry(t);
+    add(main);
+    plugin('requirement-clarification', true, main);
+    plugin('workbench-control', false);
+    store.close();
+    read(db => db.prepare(table === 'clarification_topics'
+      ? 'INSERT INTO clarification_topics VALUES(?,?,?)'
+      : 'INSERT INTO investigation_decisions VALUES(?,?)')
+      .run(...(table === 'clarification_topics' ? [main, 'test-topic'] : ['test-decision']), '{}'));
+    assert.equal(shadowMigrateConfig(filename, {apply: false}).status, 'ready');
+    const apply = shadowMigrateConfig(filename, {now: () => {
+      read(db => {
+        // The fixture simulates a legacy row that bypassed the event trigger.
+        db.exec(`DROP TRIGGER IF EXISTS stream_${table}_UPDATE`);
+        db.prepare(`UPDATE ${table} SET data=?`).run('{broken');
+      });
+      return now();
+    }});
+    assert.equal(apply.status, 'blocked');
+    assert.equal(apply.conflicts.at(-1).reason, 'snapshot-changed');
+    const after = snapshot(read);
+    assert.equal(after.config_migrations.length, 0);
+    assert.equal(after.global_config.length, 0);
+    assert.equal(after.project_config.length, 0);
+    assert.equal(shadowMigrateConfig(filename, {apply: false}).status, 'blocked');
+  });
+}
+
+test('a Git Hook demand read becoming unavailable after preflight invalidates the snapshot', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('workbench-control', false);
+  store.close();
+  assert.equal(shadowMigrateConfig(filename, {apply: false}).status, 'ready');
+  const result = shadowMigrateConfig(filename, {now: () => {
+    read(db => db.prepare('INSERT INTO operations VALUES(?,?,?)').run(main, 'bad-operation', 'null'));
+    return now();
+  }});
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.conflicts.at(-1).reason, 'snapshot-changed');
+  assert.equal(snapshot(read).config_migrations.length, 0);
+  assert.equal(shadowMigrateConfig(filename, {apply: false}).status, 'blocked');
+});

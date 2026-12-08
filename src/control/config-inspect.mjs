@@ -318,7 +318,19 @@ function readClarificationContext(db, present) {
       }
     }
   }
-  return { invalidTopicRepositories, invalidDecisions };
+  return { invalidTopicRepositories: [...invalidTopicRepositories].sort(), invalidDecisions };
+}
+
+function readGitHookDemand(db, projects) {
+  const readDemand = projectGitHookDemandReader(db);
+  return projects.filter(({ repository }) => canonicalRepositoryScope(repository)).map(({ repository }) => {
+    try {
+      return [repository, readDemand(repository).demanders];
+    } catch {
+      // One unreadable demand list must not hide other projects or raw rows.
+      return [repository, null];
+    }
+  });
 }
 
 /** Ordered configuration inputs for inspection and the migration's commit-time comparison. */
@@ -330,12 +342,17 @@ export function readConfigSource(db) {
     query.setReadBigInts(true);
     return query.all().map(row => Object.fromEntries(Object.entries(row).map(([key, value]) => [key, jsonInteger(value)])));
   };
+  const projects = all('projects', 'SELECT repository, data FROM projects ORDER BY repository');
   return {
-    projects: all('projects', 'SELECT repository, data FROM projects ORDER BY repository'),
+    projects,
     identities: all('project_identities', 'SELECT project_id, repository FROM project_identities ORDER BY project_id'),
     containers: all('containers', 'SELECT project_id, container_id, business_type, state, config_json FROM containers ORDER BY project_id, container_id'),
     agents: all('agent_profiles', 'SELECT scope, role, data FROM agent_profiles ORDER BY scope, role'),
     plugins: all('flow_plugins', 'SELECT id, scope, data FROM flow_plugins ORDER BY scope, id'),
+    // These projections participate in old-authority reconciliation. Capture them
+    // through the same readers in preflight and again under the migration write lock.
+    clarificationContext: readClarificationContext(db, present),
+    gitHookDemand: readGitHookDemand(db, projects),
   };
 }
 
@@ -348,11 +365,11 @@ function readSnapshot(db) {
     statement.setReadBigInts(true);
     return statement;
   };
-  const {projects, identities, containers, agents, plugins} = readConfigSource(db);
+  const source = readConfigSource(db);
   const instances = all('instances', "SELECT project_id, container_id, state FROM instances WHERE state IN ('active', 'draining')");
   const operations = all('operations', 'SELECT repository, data FROM operations');
   const resources = all('resource_bindings', "SELECT project_id FROM resource_bindings WHERE resource_kind='readonly-workspace' AND state='active'");
-  const profiles = agents.filter(row => ['review', 'default'].includes(row.role))
+  const profiles = source.agents.filter(row => ['review', 'default'].includes(row.role))
     .map(({scope, role, data}) => ({scope, role, record: decodeJson(data)}));
   let retainedSequence = null;
   let allocatedSequence;
@@ -362,33 +379,22 @@ function readSnapshot(db) {
       allocatedSequence = readIntegers("SELECT seq FROM sqlite_sequence WHERE name='change_stream'").get()?.seq;
     }
   }
-  const demandersByRepo = new Map();
-  const readDemand = projectGitHookDemandReader(db);
-  for (const { repository } of projects) {
-    if (!canonicalRepositoryScope(repository)) continue;
-    try {
-      demandersByRepo.set(repository, readDemand(repository).demanders);
-    } catch {
-      // One unreadable demand list must not hide other projects or raw rows.
-      demandersByRepo.set(repository, null);
-    }
-  }
-
   return {
     journalMode: db.prepare('PRAGMA journal_mode').get().journal_mode,
     tables: [...present].filter(table => tables.has(table)),
     triggers: schema.filter(row => row.type === 'trigger' && tables.has(row.tbl_name)).map(row => row.name),
     changeSequence: jsonInteger(allocatedSequence ?? retainedSequence),
     retainedChangeSequence: jsonInteger(retainedSequence),
-    projects, identities, containers, instances, operations, resources, profiles, plugins, demandersByRepo, agents,
-    clarificationContext: readClarificationContext(db, present),
+    source, instances, operations, resources, profiles,
   };
 }
 
 function inspectSnapshot({
-  projects, identities, containers, instances, operations, resources, profiles, plugins, demandersByRepo,
-  clarificationContext, agents, ...meta
+  source, instances, operations, resources, profiles, ...meta
 }) {
+  const {projects, identities, containers, plugins, clarificationContext, gitHookDemand} = source;
+  const demandersByRepo = new Map(gitHookDemand);
+  const invalidTopicRepositories = new Set(clarificationContext.invalidTopicRepositories);
   const idByRepo = new Map(identities.map(row => [row.repository, row.project_id]));
   const repoById = new Map(identities.map(row => [row.project_id, row.repository]));
   const projectRecords = new Map(projects.map(row => [row.repository, decodeJson(row.data)]));
@@ -484,7 +490,7 @@ function inspectSnapshot({
       const projectId = idByRepo.get(repository) ?? null;
       const { state } = project;
       const scope = canonicalRepositoryScope(repository);
-      const invalidContext = clarificationContext.invalidTopicRepositories.has(repository) ? 'clarification_topics'
+      const invalidContext = invalidTopicRepositories.has(repository) ? 'clarification_topics'
         : clarificationContext.invalidDecisions ? 'investigation_decisions' : null;
       const { hooks, clarificationChannel } = snapshotHooks(rows, scope, projectRecords.get(repository), invalidContext);
       const registeredContainers = containersById.get(projectId) ?? [];
@@ -537,10 +543,9 @@ export function readConfigSnapshot(filename, {timeout = 5000, capture} = {}) {
   } finally {
     db?.close();
   }
-  const {projects, identities, containers, agents, plugins} = snapshot;
   return {
     inspection: {path: dbPath, exists: true, status: 'ok', ...inspectSnapshot(snapshot)},
-    source: {projects, identities, containers, agents, plugins},
+    source: snapshot.source,
     captured,
   };
 }
