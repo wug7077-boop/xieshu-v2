@@ -407,9 +407,9 @@ npm run project -- communication show owner/repo --issue 81 --after 0
 
 安装或更新 Hook 用 `communication install-hooks <工作树>`。可在独立登记库中通过 `test/communication-http.test.mjs` 回读实际 Stop、暂停和异常回执，观察任务对话页的头部与时间线，另用 `test/integration/issue-continuation.mjs` 从固定工单 Run 启动原 Worker 核对续办。 [控制端与状态投影](../reference/architecture.md#主-agent-的合法交接点)
 
-当 Orca 设置 `ORCA_STRUCTURED_SESSION=1` 且未提供会话 ID 或终端句柄时，协枢按目标工作树的规范 Git 根目录查询 Orca。仅当本机有唯一匹配的 `working` 聊天会话且其 ID 有效时，才使用该会话。远端宿主、历史会话和文件夹会话不参与匹配。查询失败或结果不唯一时，协枢无法确认主会话。
+当 Orca 设置 `ORCA_STRUCTURED_SESSION=1` 且未提供会话 ID 或终端句柄时，协枢按目标工作树的规范 Git 根目录查询 Orca。仅当本机有唯一匹配的 `working` 聊天会话且其 ID 有效时，才使用该会话。远端宿主、历史会话和文件夹会话不参与匹配。单行路径收到 `ENOENT` 或 `ENOTDIR` 时跳过该行。其他查询错误、列表截断或结果不唯一时，协枢无法确认主会话。
 
-跨仓执行 `xieshu` 时沿用调用方工作树，优先使用已有的 `INIT_CWD`。用户级 Hook 从载荷的 `cwd` 和 `workspacePaths` 依次选择首个 Git 检出目录。Provider 优先取非空的 `ORCA_SHARED_TOOL_PROCESS_PROVIDER`，其次取 Hook 的 `--agent`，例如 `antigravity` 或 `claude`。两处均未给出提示时，工作树上的所有 Provider 一起参与唯一性检查。
+跨仓执行 `xieshu` 时沿用调用方工作树，优先使用已有的 `INIT_CWD`。用户级 Hook 优先使用载荷中位于 Git 检出内的 `cwd`。缺少这样的 `cwd` 时，从 `workspacePaths` 收集去重后的规范 Git 根目录。恰有一个根目录时采用该目录，发现多个 Git 根目录时静默退出。Provider 优先取非空的 `ORCA_SHARED_TOOL_PROCESS_PROVIDER`，其次取 Hook 的 `--agent`，例如 `antigravity` 或 `claude`。两处均未给出提示时，工作树上的所有 Provider 一起参与唯一性检查。
 
 ## 观察者核对
 

@@ -35,9 +35,11 @@ npm run --silent project -- clarification-hooks uninstall /path/to/target-repo
 
 Hook 全程只读 SQLite 状态库（文件不存在时静默返回 `{}`，不创建数据库）：
 
-- A 显式启动：用户在会话里用 `xieshu-flow` 显式进入需求澄清（`clarification start`）后，该会话与主题建立关联，一会话只引导一个在途主题。会话 Hook 只为有当前主题的会话注入引导——本会话启动的主题（结构化会话取运行时会话，原生终端沿 Orca 核对当前会话），或位于主题工作树内的会话——内容含角色行「协枢主 Agent · 需求澄清」、当前主题、`grilling` 指引与 `clarification open/save` 命令。恢复沿原主题继续，普通聊天不另开主题；同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
+- A 显式启动：用户在会话里用 `xieshu-flow` 显式进入需求澄清（`clarification start`）后，该会话与主题建立关联，一会话只引导一个在途主题。会话 Hook 为已启动当前主题的会话或主题工作树内的会话注入角色行「协枢主 Agent · 需求澄清」、当前主题、`grilling` 指引与 `clarification open/save` 命令。恢复沿原主题继续，普通聊天不另开主题；同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
 - 主题状态提醒：主题已启动而尚未保存草稿时提醒执行 `save`；主题树 `.scratch/<主题>/` 下有未提交或未跟踪的资料（含被 Git 忽略的文件，空目录不计）时提醒提交；草稿已提交且主题目录干净时给出收口指引——定稿内容同步进仓库活文档，过程草稿和调查记录留在主题目录作为冻结的过程快照，再经 `inventory`、`agree`、`close` 结项。是否已保存草稿、是否有未提交资料纳入去重指纹，状态变化时才重新注入；检查只读主题树，读不到时按没有未提交资料处理。
 - 自动跳过正式交付分支（`xieshu/issue-*` 等非 `xieshu/clarification/*` 分支）、持有活跃写入占用的工作树（`writer-claims.sqlite`）、分离 HEAD / `*-smoke` 临时树、`A→B` 调查目标树以及 Orca 派发的子 worker 会话。
+
+澄清 Hook 与 `clarification start` 共用 Orca 会话查找。共享进程设置 `ORCA_STRUCTURED_SESSION=1` 且缺少显式 Orca 会话 ID 和终端句柄时，以目标工作树的规范 Git 根目录核对 Orca 会话。Hook 的工作树提示来自载荷的 `cwd` 和 `workspacePaths`，`start` 使用 `INIT_CWD` 或调用目录。Provider 优先取非空的 `ORCA_SHARED_TOOL_PROCESS_PROVIDER`，其次取 Hook 的 `--agent`。查找仅接受目标树上唯一且 ID 有效的本机 `working` 聊天会话。原生终端按 Orca 终端回执核对。[会话识别规则](operator-communication.md#工单主会话自动续办)
 
 任务对话使用独立的会话 Hook。安装与授权见[任务对话指南](operator-communication.md)。
 

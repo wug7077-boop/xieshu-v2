@@ -19,8 +19,12 @@ test('user schedule hook uses the Antigravity session for the Git checkout in wo
   t.after(() => rm(home, {recursive: true, force: true}));
   const cwd = path.join(home, '.gemini', 'config');
   const tree = path.join(home, 'repo');
+  const otherTree = path.join(home, 'other-repo');
+  const nested = path.join(tree, 'nested');
   await mkdir(cwd, {recursive: true});
   execFileSync('git', ['init', '-q', tree]);
+  execFileSync('git', ['init', '-q', otherTree]);
+  await mkdir(nested);
   const fixture = structuredSessionFixture(home);
   const session = randomUUID();
   const env = {...fixture.env, XIESHU_COMMUNICATION_HOME: home};
@@ -51,12 +55,14 @@ test('user schedule hook uses the Antigravity session for the Git checkout in wo
     return JSON.parse(Buffer.concat(chunks));
   }
   assert.match((await invoke({cwd: home, workspacePaths: [home, tree]})).reason, /worker-1/);
-  assert.equal((await invoke({cwd: tree, workspacePaths: [home]})).decision, 'deny');
+  assert.deepEqual(await invoke({cwd: home, workspacePaths: [tree, otherTree]}), {});
+  assert.equal((await invoke({cwd: tree, workspacePaths: [otherTree, tree]})).decision, 'deny');
+  assert.equal((await invoke({workspacePaths: [tree, nested]})).decision, 'deny');
   fixture.setAgents([agy, claude, {...agy, orcaSessionId: randomUUID()}]);
   assert.deepEqual(await invoke({workspacePaths: [tree]}), {});
-  assert.deepEqual(requests, [['/v1/active-thread', session], ['/v1/active-thread', session]]);
+  assert.deepEqual(requests, Array(3).fill(['/v1/active-thread', session]));
   const top = await realpath(tree);
-  assert.deepEqual(fixture.lookups(), [top, top, top]);
+  assert.deepEqual(fixture.lookups(), Array(4).fill(top));
 });
 
 test('Antigravity schedule guard uses authenticated work-item wait facts, including delivery phase and reply routing', async t => {

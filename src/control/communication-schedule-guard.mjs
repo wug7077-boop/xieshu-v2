@@ -56,6 +56,7 @@ export async function runCommunicationScheduleGuard({payload, env = process.env,
   if (payload?.hookEventName !== 'PreToolUse' || payload.toolCall?.name !== 'schedule') return {output: {}};
   if (cwd === undefined) {
     const workspace = await findHookWorktree(hookWorkspaceCandidates(payload));
+    if (workspace?.ambiguous) return {output: {}};
     cwd = workspace?.cwd ?? payload.cwd ?? payload.workspacePaths?.[0];
   }
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return {output: {}};

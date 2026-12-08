@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -59,7 +59,13 @@ test('structured sessions resolve the caller worktree and prefer the environment
   assert.equal(await lookup({agent: ''}), undefined);
   assert.equal(await lookup({agents: [...rows, {...row, orcaSessionId: claude}]}), undefined);
   assert.equal(await lookup({agents: [...rows, {...row, orcaSessionId: 'invalid'}]}), undefined);
-  assert.equal(await lookup({agents: [...rows, {...row, worktreeId: 'checkout::' + path.join(temp, 'missing')}]}), undefined);
+  const file = path.join(temp, 'file');
+  writeFileSync(file, '');
+  const staleRows = [path.join(temp, 'missing'), path.join(file, 'not-a-directory')]
+    .map(root => ({...row, worktreeId: 'checkout::' + root}));
+  assert.equal(await lookup({agents: [...staleRows, ...rows]}), antigravity);
+  assert.equal(await lookup({agents: staleRows}), undefined);
+  assert.equal(await lookup({agents: [...staleRows, row, {...row, orcaSessionId: claude}]}), undefined);
   assert.equal(await lookup({agents: [{...row, orcaSessionId: 'invalid'}]}), undefined);
   assert.equal(await lookup({agents: []}), undefined);
   assert.equal(await lookup({agents: null}), undefined);

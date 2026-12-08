@@ -880,11 +880,14 @@ test('user communication hooks re-read working chat identity at SessionStart, Pr
   const claude = workingChat(tree, 'claude', other);
   const irrelevant = [{...agy, worktreeId: 'folder:fixture'}, {...agy, hostId: 'remote'}];
   fixture.setAgents([agy, claude, ...irrelevant]);
+  const otherTree = path.join(home, 'other-repo');
+  execFileSync('git', ['init', '-q', otherTree]);
+  assert.deepEqual(await fire('SessionStart', {workspacePaths: [tree, otherTree]}), {});
   const start = await fire('SessionStart');
   assert.match(JSON.stringify(start), /Antigravity 启动事项/);
   assert.doesNotMatch(JSON.stringify(start), /Claude 启动事项/);
   const claudeStart = await command(['-c', claudeHooks.SessionStart[0].hooks[0].command], env, JSON.stringify({
-    hook_event_name: 'SessionStart', cwd: tree, workspacePaths: [home], session_id: 'claude-native',
+    hook_event_name: 'SessionStart', cwd: tree, workspacePaths: [otherTree, tree], session_id: 'claude-native',
   }), {program: '/bin/sh', cwd: config});
   assert.match(JSON.stringify(claudeStart), /Claude 启动事项/);
   assert.doesNotMatch(JSON.stringify(claudeStart), /Antigravity 启动事项/);

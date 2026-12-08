@@ -831,6 +831,8 @@ test('user clarification hooks resolve the same checkout separately for Antigrav
   const configDir = path.join(homeDir, '.gemini', 'config');
   mkdirSync(configDir, {recursive: true});
   const {env, setAgents, lookups} = structuredSessionFixture(homeDir);
+  const otherRepo = path.join(temp, 'other-repo');
+  git(temp, 'init', '-q', otherRepo);
   const agy = workingChat(repoDir, 'antigravity', NATIVE);
   setAgents([agy, workingChat(repoDir, 'claude', claude), {...agy, worktreeId: 'folder:fixture'}]);
   const store = openProjectStore(statePath);
@@ -849,6 +851,7 @@ test('user clarification hooks resolve the same checkout separately for Antigrav
     cwd: configDir, env, encoding: 'utf8', input: JSON.stringify(payload),
   }));
   const agyPayload = {hookEventName: 'PreInvocation', cwd: homeDir, workspacePaths: [homeDir, repoDir]};
+  assert.deepEqual(invoke(agyCommand, {...agyPayload, workspacePaths: [repoDir, otherRepo]}), {});
   assert.match(JSON.stringify(invoke(agyCommand, agyPayload)), /agy-topic/);
   const claudeOutput = invoke(claudeCommand, {hook_event_name: 'UserPromptSubmit', cwd: repoDir});
   assert.match(JSON.stringify(claudeOutput), /claude-topic/);

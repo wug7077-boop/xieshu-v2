@@ -208,7 +208,7 @@ function hasDirtyTopicFiles(treePath, topic) {
 
 async function inspectStoreFacts({ topics, decisions, interactionChannel, pluginEnabled }, repository, gitFacts, sessions, env, agent) {
   const openRecords = topics.filter(record => record && !record.closure);
-  // 原生终端会话的载荷不带 Orca 会话 ID：仓库里有已启动而尚未对上的主题时，沿 Orca 核对当前会话，与 clarification start 同源。
+  // 仓库里有已启动而尚未对上的主题时，沿 Orca 核对当前会话，与 clarification start 同源。
   if (openRecords.some(record => record.sessionId && !sessions.has(record.sessionId))) {
     const native = await communicationSession(env, undefined, {cwd: gitFacts.top, agent}).catch(() => undefined);
     if (native) sessions.add(native);
@@ -275,7 +275,8 @@ export async function runClarificationHook({
   }
 
   const fallbackCwd = typeof parsed.workspaceCwd === 'string' && parsed.workspaceCwd ? path.resolve(parsed.workspaceCwd) : undefined;
-  const workspace = await findHookWorktree([...parsed.workspaceCandidates, fallbackCwd]);
+  const workspace = await findHookWorktree(parsed.workspaceCandidates) ?? await findHookWorktree([fallbackCwd]);
+  if (workspace?.ambiguous) return skip('ambiguous-workspace');
   const gitFacts = workspace && readGitFacts(workspace.top);
   const repository = gitFacts ? parseGitHubRemote(gitFacts.remoteUrl) : null;
   const storePath = gitFacts && repository

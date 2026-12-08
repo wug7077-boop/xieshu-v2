@@ -13,12 +13,24 @@ async function gitRoot(read, cwd) {
   return realpathSync(top);
 }
 
-export async function findHookWorktree(candidates) {
-  for (const cwd of new Set(candidates)) {
-    if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) continue;
-    try { return {cwd, top: await gitRoot(readSessionCommand(command), cwd)}; }
-    catch { /* A workspace entry can be outside any Git checkout. */ }
+async function hookGitCheckout(cwd) {
+  if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return undefined;
+  try { return {cwd, top: await gitRoot(readSessionCommand(command), cwd)}; }
+  catch { return undefined; }
+}
+
+export async function findHookWorktree([cwd, ...workspacePaths]) {
+  const explicit = await hookGitCheckout(cwd);
+  if (explicit) return explicit;
+
+  let match;
+  for (const candidate of new Set(workspacePaths)) {
+    const checkout = await hookGitCheckout(candidate);
+    if (!checkout) continue;
+    if (match && match.top !== checkout.top) return {ambiguous: true};
+    match ??= checkout;
   }
+  return match;
 }
 
 async function structuredChatSession(env, read, cwd, agent) {
@@ -36,7 +48,12 @@ async function structuredChatSession(env, read, cwd, agent) {
       const separator = row.worktreeId.indexOf('::');
       if (separator === -1) return false;
       const root = row.worktreeId.slice(separator + 2);
-      return path.isAbsolute(root) && realpathSync(root) === top;
+      if (!path.isAbsolute(root)) return false;
+      try { return realpathSync(root) === top; }
+      catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return false;
+        throw error;
+      }
     });
     const session = matches[0]?.orcaSessionId;
     if (matches.length === 1 && typeof session === 'string' && sessionIdFormat.test(session)) return session.toLowerCase();
