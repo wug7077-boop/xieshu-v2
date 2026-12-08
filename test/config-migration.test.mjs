@@ -319,10 +319,10 @@ test('release verification tolerates reserialization of equivalent container dec
     ...otherConfig,
   }});
   store.close();
-  assert.equal(cutoverConfig(filename, {apply: true, now}).status, 'ok');
   const declared = () => read(db => db.prepare('SELECT config_json FROM containers WHERE project_id=? AND container_id=?')
     .get(id, containerId).config_json);
   const before = declared();
+  assert.equal(cutoverConfig(filename, {apply: true, now}).status, 'ok');
   openProjectStore(filename).close();
   assert.notEqual(declared(), before);
   assert.deepEqual(JSON.parse(declared()), row.config);
@@ -333,6 +333,26 @@ test('release verification tolerates reserialization of equivalent container dec
   read(db => db.prepare("UPDATE containers SET config_json=json_set(config_json, '$.guardFloor.deny[#]', 'restricted/') WHERE project_id=? AND container_id=?")
     .run(id, containerId));
   assert.ok(verifyCutoverConfig(filename).conflicts.some(row => row.reason === 'cutover-target-drift'));
+});
+
+test('cutover normalizes a stored floor equal to the inherited platform floor', t => {
+  const {filename, store, add} = registry(t);
+  const id = add(main, 'active', {});
+  const row = store.container(id, containerId);
+  store.putContainer({...row, config: {...row.config, guardFloor: {deny: ['.github/workflows/']}}});
+  store.close();
+  const applied = cutoverConfig(filename, {apply: true, now});
+  assert.equal(applied.status, 'ok', JSON.stringify(applied.conflicts));
+  assert.equal(applied.summary.migratedFloors, 0);
+  const reopened = openProjectStore(filename);
+  try { assert.deepEqual(reopened.container(id, containerId).config.guardFloor, {}); }
+  finally { reopened.close(); }
+  const before = readFileSync(filename);
+  const verified = verifyCutoverConfig(filename);
+  assert.equal(verified.status, 'ok', JSON.stringify(verified.conflicts));
+  const repeated = cutoverConfig(filename, {apply: true, now});
+  assert.deepEqual([repeated.status, repeated.changed], ['ok', false]);
+  assert.deepEqual(readFileSync(filename), before);
 });
 
 test('release verification rejects lost target rows even when SQLite and the archive are intact', t => {

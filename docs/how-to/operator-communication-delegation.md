@@ -91,7 +91,7 @@ Reviewer 用原派发身份向原 Run 邮箱发送 `worker_done --outcome succee
 
 结论的每个文本字段都有上限：criterion 300 字符，result、evidence、path、trigger、impact、counterevidence、suspicion 各 1000 字符，checks 为 1 至 30 项，findings 和 dismissed 各 30 项以内。委托简报写明全部上限和压缩提示；超限时控制端返回 `invalid-review-text`，带字段名、上限与当前长度，批量收件的 `rejected` 也带同样信息。原派发已结束、`worker_done` 被上游拒发时，Reviewer 可用同一委托的 `status` 邮件（主题仍为「协枢 Reviewer 结论」）补交修正后的完整结论；控制端仍核对原 Run、Task、Dispatch 和会话，结论记在原委托上，不新建委托记录。
 
-审查受阻时，在工作台查看原 Run 的门禁原因与原派审回执。项目暂停或仓级 `issue-review` 停用时，恢复接单或派审，原 Run 继续核对同一候选。若原因是终端不可用，恢复协调终端后沿原派审意图接续。模型等配置可在仓级「候选独立审查」修正，后续派审采用新配置，已派发委托保留原设置。需要换版时，由交付会话提交新候选的完整 SHA，原 Run 重新评估并派审。普通 V2 工单可用 `delegations` 和 `worker-reports` 只读回查委托。
+审查受阻时，在工作台查看原 Run 的门禁原因与原派审回执。项目暂停时先恢复接单。派审停用时，在 `legacy` / `shadow` 阶段恢复仓级 `issue-review`。切权后，在「容器配置」核对原工单容器的有效 `review.dispatchEnabled`，恢复项目默认值或容器覆盖，使原 Run 继续核对同一候选。终端不可用时恢复协调终端，并沿原派审意图接续。切权前在「候选独立审查」修正模型，切权后在「Agent 配置」维护审查角色。后续派审采用新配置，已派发委托保留原设置。需要换版时，由交付会话提交新候选的完整 SHA，原 Run 重新评估并派审。普通 V2 工单可用 `delegations` 和 `worker-reports` 只读回查委托。
 
 已有 PR 时，CI 和等待批准阶段继续核对该 PR 的当前候选 SHA。暂停派审时，当前必审候选进入待审并保留 PR 与 SHA。恢复后，原 Run 对同一 PR 复核 CI，再开放人工批准。
 

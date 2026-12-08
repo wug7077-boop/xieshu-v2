@@ -153,7 +153,6 @@ function planMigration(source, inspection, targets) {
   const rows = [];
   const backfills = [];
   const checks = [];
-  const migratedFloors = [];
   const legacyReviewRounds = new Map();
   const compare = (scope, field, before, after, {expectedDifference} = {}) => {
     const check = {scope, field, before, after, ...(expectedDifference && {expectedDifference})};
@@ -371,7 +370,6 @@ function planMigration(source, inspection, targets) {
         if (values.conflict) conflicts.push({scope, reason: values.conflict});
         else {
           compare(scope, 'effectivePathFloor', values.before ?? null, values.after ?? null);
-          if (floor.status === 'independent-tightening') migratedFloors.push(floor);
         }
         const result = resolveContainerConfig({
           ...context,
@@ -437,7 +435,8 @@ function planMigration(source, inspection, targets) {
   };
   const shadowDocuments = [plans.global, ...plans.projects.values(), ...plans.containers.values()]
     .filter(plan => plan.owned.size).map(plan => [plan.id, {digest: digest(plan.next), paths: [...plan.owned].sort()}]);
-  return {report, plans, backfills, shadowProfiles, shadowDocuments, marker, summary, migratedFloors, targetsDigest: digest(targets)};
+  const floorsToNormalize = guardFloors.filter(floor => floor.status !== 'conflict' && !same(floor.stored, floor.declared));
+  return {report, plans, backfills, shadowProfiles, shadowDocuments, marker, summary, floorsToNormalize, targetsDigest: digest(targets)};
 }
 
 function comparePluginValues(compare, scope, plugins, projectValues, state, disabled, container) {
@@ -584,11 +583,11 @@ function cutoverTargetDigest(db, {global, projects, containers}) {
   });
 }
 
-function normalizeMigratedFloors(db, floors, updatedAt) {
+function normalizeFloorDeclarations(db, floors, updatedAt) {
   const read = db.prepare('SELECT config_json FROM containers WHERE project_id=? AND container_id=?');
   const write = db.prepare('UPDATE containers SET config_json=?, updated_at=? WHERE project_id=? AND container_id=?');
   for (const {projectId, containerId, declared} of floors) {
-    // Replace the independently tightened legacy declaration with its profile equivalent.
+    // Match the declaration a writable reopen projects from the profile.
     const config = JSON.parse(read.get(projectId, containerId).config_json);
     if (declared === null) delete config.guardFloor;
     else config.guardFloor = declared;
@@ -612,7 +611,7 @@ export function cutoverConfig(filename, {now = () => new Date().toISOString(), a
   if (phase === 'cutover-frozen') return verifyCutoverConfig(filename);
   if (!plan) return {status: 'blocked', changed: false, phase, conflicts: [{reason: 'migration-phase-frozen', phase}]};
 
-  const {report, plans, backfills, shadowProfiles, summary, migratedFloors, targetsDigest} = plan;
+  const {report, plans, backfills, shadowProfiles, summary, floorsToNormalize, targetsDigest} = plan;
   const {archivePresent} = snapshot.captured;
   const sourceDigest = digest(snapshot.source.plugins);
   const cutoverReport = {...report, phase, sourceDigest, targetsDigest, archivePresent};
@@ -630,10 +629,11 @@ export function cutoverConfig(filename, {now = () => new Date().toISOString(), a
     applyPlans(store, plans, updatedAt);
     applyShadowProfiles(store, backfills, shadowProfiles);
     const promotedReviewProfiles = promoteReviewProfiles(db, store);
-    normalizeMigratedFloors(db, migratedFloors, updatedAt);
+    normalizeFloorDeclarations(db, floorsToNormalize, updatedAt);
     for (const name of legacyStreamTriggers) db.exec('DROP TRIGGER IF EXISTS ' + name);
     if (archivePresent) for (const sql of freezeTriggers.values()) db.exec(sql);
-    const finalSummary = {...summary, archivePresent, promotedReviewProfiles, migratedFloors: migratedFloors.length,
+    const finalSummary = {...summary, archivePresent, promotedReviewProfiles,
+      migratedFloors: floorsToNormalize.filter(floor => floor.status === 'independent-tightening').length,
       targetDigest: cutoverTargetDigest(db, readTargets(db))};
     store.putConfigMigration({
       migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen', sourceDigest, summary: finalSummary, updatedAt,

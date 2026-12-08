@@ -336,7 +336,14 @@ async function fulfillDelegation(ctx, record) {
       if (ctx.beforeReviewLaunch) await ctx.beforeReviewLaunch();
       authorize();
     };
+    let dualCandidateUnavailable = false;
     const launchReady = () => {
+      // A local B reservation is not a native dispatch. Recheck the authoritative
+      // switch in beginLaunch's reserved branch. A prior attempt goes straight
+      // to readback without consulting the current switch.
+      dualCandidateUnavailable = record.slot === 'B' && isConfigAuthoritative(store.configAuthorityPhase()) &&
+        !isDualCandidateEnabled(store, record.repository, ctx.containerId);
+      if (dualCandidateUnavailable) return false;
       const latest = current();
       return Boolean(launchCoordinator) && latest.status !== 'withdrawn' && !latest.pendingRun &&
         (!latest.requireTerminalCoordinator || terminalHandleFormat.test(launchCoordinator)) &&
@@ -345,6 +352,7 @@ async function fulfillDelegation(ctx, record) {
     };
     const writer = ctx.readbackOnly ? await readWorkspaceLaunch(target, owner, record.brief, observe)
       : await startWorkspaceWriter(target, owner, record.brief, run, {launch, reconcile: observe, beforeLaunch, launchReady});
+    if (dualCandidateUnavailable) return {status: 'extension-unavailable'};
     if (writer.status === 'unsent') return writer;
     if (writer.status === 'confirmed') {
       if (!assignee) await observe();
