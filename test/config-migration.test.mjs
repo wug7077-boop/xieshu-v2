@@ -464,3 +464,23 @@ test('default shadow rehearsal reports an unreadable registry as JSON without mo
     assert.deepEqual(readdirSync(directory), ['registry.sqlite']);
   }
 });
+
+test('shadow Git Hook demand predicts the runtime effect of a standalone container declaration', t => {
+  const {filename, store} = registry(t);
+  t.after(() => store.close());
+  const {projectId} = store.save({state: 'active', profile: {repository: main}});
+  const containerId = 'standalone-task';
+  store.putContainer({projectId, containerId, businessType: 'standalone-task', name: 'standalone',
+    config: {gitHooks: {installationRequested: false}}});
+  const legacy = store.gitHookDemand(main).demanders.length > 0;
+  const draft = shadowMigrateConfig(filename, {apply: false});
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
+  const effective = store.gitHookDemand(main).demanders.length > 0;
+  assert.deepEqual([legacy, effective], [true, false]);
+  for (const scope of [main, JSON.stringify([main, containerId])]) {
+    const field = 'project-git-hooks.demand';
+    assert.deepEqual(draft.unexplainedDifferences.find(row => row.scope === scope && row.field === field),
+      {scope, field, before: legacy, after: effective});
+  }
+  assert.equal(draft.status, 'blocked');
+});

@@ -164,11 +164,13 @@ async function acquireHookLock(lock, recoverStaleLock) {
   }
 }
 
-async function change(action, git, repoPath, common, directory, recoverStaleLock, inspectDemand) {
+async function change(action, git, repoPath, common, directory, recoverStaleLock, inspectDemand, preserveFailedRemoval = false) {
   const lock = path.join(common, 'xieshu-v2', 'git-hooks.lock');
   await mkdir(path.dirname(lock), { recursive: true, mode: 0o700 });
   await acquireHookLock(lock, recoverStaleLock);
   const staged = path.join(lock, 'file');
+  const uninstallMarker = path.join(lock, 'uninstall');
+  let keepUninstallMarker = false;
   const replace = async (name, content, mode) => {
     await writeFile(staged, content, { mode, flag: 'wx' });
     await rename(staged, path.join(directory, name));
@@ -179,8 +181,8 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
   };
   const leftBehind = error => { if (!['ENOENT', 'ENOTEMPTY', 'ENOTDIR'].includes(error.code)) throw error; };
   try {
-    const uninstallMarker = path.join(lock, 'uninstall');
     const resumeRemoval = recoverStaleLock && action === 'uninstall' && existsSync(uninstallMarker);
+    keepUninstallMarker = resumeRemoval;
     if (recoverStaleLock) await rm(staged, { force: true });
     if (action === 'uninstall' && !resumeRemoval) await writeFile(uninstallMarker, '', {flag: 'wx', mode: 0o600});
     const before = await observe(git, repoPath, common, directory);
@@ -207,9 +209,15 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
       await git(repoPath, ['config', '--local', '--replace-all', 'core.hooksPath', directory]);
     } else {
       const {demanders, blockers} = await inspectDemand();
-      if (demanders.length || blockers.length) return {...before, status: 'retained', demanders, blockers,
-        reason: blockers.join('；') || '共享 Git Hook 仍有需求者'};
-      if (!before.installation.managed) return before;
+      if (demanders.length || blockers.length) {
+        if (before.status === 'pass') keepUninstallMarker = false;
+        return {...before, status: 'retained', demanders, blockers,
+          reason: blockers.join('；') || '共享 Git Hook 仍有需求者'};
+      }
+      if (!before.installation.managed) {
+        keepUninstallMarker = false;
+        return before;
+      }
       const receipt = await ifPresent(() => readFile(receiptPath, 'utf8'));
       const actual = fingerprint(directory, before.files.map(file => [file.path, file.actualSha256]));
       const occupied = await ifPresent(() => lstat(directory));
@@ -225,6 +233,8 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
           !onlyConfig && saved.manifestSha256 !== actual.manifestSha256 && !matchesRemaining) {
         return {...before, status: 'conflict', reason: '安装指纹无法核实，保留现有 Git Hook'};
       }
+      // A failed injection can resume only a removal that reached the verified write phase.
+      keepUninstallMarker = preserveFailedRemoval;
       if (before.configured.includes(directory)) {
         await git(repoPath, ['config', '--local', '--fixed-value', '--unset-all', 'core.hooksPath', directory]);
       }
@@ -237,16 +247,19 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
       }
       try { await rmdir(path.join(common, 'xieshu-v2')); }
       catch (error) { leftBehind(error); }
+      keepUninstallMarker = false;
     }
     const after = await observe(git, repoPath, common, directory);
     return action === 'uninstall' ? {...after, changed: true} : after;
   } finally {
     await rm(staged, { force: true });
-    await remove(path.join(lock, 'uninstall'));
+    if (!keepUninstallMarker) await remove(uninstallMarker);
     await unlink(path.join(lock, 'owner'));
-    await rmdir(lock);
-    // 拒绝或失败后不留下空的协枢目录；仍被 claims 库占用的目录原样保留。
-    await rmdir(path.dirname(lock)).catch(() => {});
+    if (!keepUninstallMarker) {
+      await rmdir(lock);
+      // The claims database may still occupy the parent directory.
+      await rmdir(path.dirname(lock)).catch(() => {});
+    }
   }
 }
 
@@ -304,7 +317,8 @@ export async function projectGitHooks(action, registration, { run = command, ena
         status = {...await observe(git, repoPath, common, directory), ...await inspectDemand(),
           status: 'retained', reason: '仍有在途任务'};
       } else {
-        status = await change(action, git, repoPath, common, directory, Boolean(leaseId && recoverStaleLock), inspectDemand);
+        status = await change(action, git, repoPath, common, directory,
+          Boolean(leaseId && recoverStaleLock), inspectDemand, Boolean(leaseId));
       }
     } finally {
       try { if (acquired?.leaseId) store.releaseInjectionLease(acquired.leaseId); }
