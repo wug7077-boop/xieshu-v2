@@ -95,15 +95,22 @@ async function assertDeliveryPortsOffline() {
   }));
 }
 
-async function checkVersionedDelivery({client, launch, registry, revision, env}) {
+async function setProjectConfig(project, artifact, field, value) {
+  const view = await project(artifact + '-before.json', 'config', 'show', '--repository', repository, '--json');
+  return project(artifact + '.json', 'config', 'set', '--repository', repository,
+    '--expected-revision', String(view.revision), '--operation-key', artifact, field + '=' + value);
+}
+
+async function checkVersionedDelivery({client, launch, project, registry, revision, env}) {
   assert.ok(!env.XIESHU_DELIVERY_ENGINE, 'The managed v2 trial exercises the default engine');
   await assertDeliveryPortsOffline();
-  const {setSetting} = await import('../fixtures/config-settings.mjs');
   const {REVIEW_REPORT_SUBJECT} = await import('../../src/domain/issue-review.mjs');
-  await setSetting('review.dispatchEnabled', true, {repository, filename: registry});
   await writeFile(path.join(root, 'issue-body.md'), '## Problem Statement\nUse the versioned delivery core\n## Implementation Decisions\nChange example.mjs only\n## Testing Decisions\n- AC1: publish the verified candidate\n## Solution\nUse the existing adapter');
   await rm(path.join(root, 'hold-response'));
   const recoveryTrial = process.env.XIESHU_REVIEW_RECOVERY_TRIAL;
+  if (recoveryTrial === 'plugin-toggle') {
+    await setProjectConfig(project, 'review-config-initial', 'review.dispatchEnabled', true);
+  }
   const preload = path.join(root, 'review-reservation-fault.mjs');
   const busyMarker = path.join(root, 'review-reservation-busy');
   await writeFile(preload, `import { DatabaseSync } from 'node:sqlite';
@@ -154,7 +161,8 @@ DatabaseSync.prototype.exec = function(sql) {
       const {operation} = await readWorktreeWriter(delegation.target.path, {repository, workspaceIdentity: delegation.target.identity});
       assert.equal(operation.operationId, delegation.operationId);
       assert.equal(operation.launchState, 'reserved');
-      await setSetting('review.dispatchEnabled', true, {repository, filename: registry});
+      const settings = await setProjectConfig(project, 'review-config-restored', 'review.dispatchEnabled', true);
+      assert.equal(settings.effective.review.dispatchEnabled, true);
     }
     const review = await until('original v2 review assignment', () => store.issueDelegations(threadId)
       .find(record => record.assignee && record.deliveryGateKey));
@@ -364,11 +372,7 @@ async function trial() {
     XIESHU_MANUAL_CONTINUATION: '1', PILOT_WORKFLOW_ID: issueTaskId(repository, 17),
     ...(v2ReviewTrial && {XIESHU_ISSUE_REVIEW_TRIAL: '1'}) };
   delete env.XIESHU_DELIVERY_ENGINE;
-  if (!v2ReviewTrial && !revisionTrial) {
-    env.XIESHU_ISSUE_INTAKE_EXPERIMENT = '1';
-    const {setSetting} = await import('../fixtures/config-settings.mjs');
-    await setSetting('review.dispatchEnabled', true, {repository, filename: registry});
-  }
+  if (!v2ReviewTrial && !revisionTrial) env.XIESHU_ISSUE_INTAKE_EXPERIMENT = '1';
   const launch = (issue, log, workerEnv = env) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile],
     { cwd: control, env: workerEnv }, log);
   async function project(log, ...args) {
@@ -381,7 +385,7 @@ async function trial() {
 
   const revision = process.env.XIESHU_EXPERIMENT_REVISION ?? await git(control, 'rev-parse', 'HEAD');
   assert.match(revision, /^[a-f0-9]{40}$/);
-  if (v2ReviewTrial) return checkVersionedDelivery({client, launch, registry, revision, env});
+  if (v2ReviewTrial) return checkVersionedDelivery({client, launch, project, registry, revision, env});
   if (revisionTrial) return runRevisionTrial({launch, project, client, revision, registry});
   const empty = launch('', 'empty.log');
   await until('the empty issue refusal', () => empty.exitCode !== null, 30_000);
@@ -452,9 +456,7 @@ async function runRevisionTrial({launch, project, client, revision, registry}) {
   const policy = await project('revision-policy-off.json', 'issue-policy', repository, 'off');
   assert.equal(policy.issuePolicy, 'off');
   const setRevisionAdmission = async (artifact, enabled) => {
-    const view = await project(artifact + '-before.json', 'config', 'show', '--repository', repository, '--json');
-    const result = await project(artifact + '.json', 'config', 'set', '--repository', repository,
-      '--expected-revision', String(view.revision), '--operation-key', artifact, 'admission.requireApprovedRevision=' + enabled);
+    const result = await setProjectConfig(project, artifact, 'admission.requireApprovedRevision', enabled);
     assert.equal(result.effective.admission.requireApprovedRevision, enabled);
   };
   await setRevisionAdmission('revision-config-on', true);
