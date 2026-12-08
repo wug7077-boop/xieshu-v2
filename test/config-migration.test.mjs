@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { listAgentProfiles, setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { inspectConfig } from '../src/control/config-inspect.mjs';
 import { shadowMigrateConfig } from '../src/control/config-migration.mjs';
 import { containerConfigMigrationKey, containerPluginScope, openProjectStore } from '../src/control/project-store.mjs';
@@ -113,7 +114,8 @@ test('CLI dry run and two shadow commits reconcile all ten plugins, archived row
       guardFloor: {deny: [...declaration.deny, 'restricted/'], allow: ['docs/a'], nodes: {'extra-check': true}}});
     assert.equal(reader.containerConfigOverride(equal, containerId).revision, 0);
     assert.equal(reader.containerConfigOverride(historical, containerId).revision, 0);
-    assert.equal(reader.agentProfile('repository:' + main, 'review').agent, 'codex');
+    assert.equal(reader.agentProfile('repository:' + main, 'review'), null);
+    assert.equal(JSON.parse(applied.agent_profiles.find(row => row.scope === 'repository:' + main).data).agent, 'codex');
     assert.equal(reader.agentProfile('repository:' + paused, 'review'), null);
     assert.equal(reader.configMigration(containerConfigMigrationKey).phase, 'shadow');
   } finally { reader.close(); }
@@ -367,4 +369,46 @@ test('CLI reports an invalid legacy single-PR profile as a structured conflict',
       row.reason === 'invalid-floor-or-declaration'));
     assert.deepEqual(readFileSync(filename), before);
   }
+});
+
+test('a renamed source after preflight returns snapshot-changed without recreating the path', t => {
+  const {filename, store, add, plugin} = registry(t);
+  add(main);
+  plugin('workbench-control', false);
+  store.close();
+  const moved = filename + '.moved';
+  const original = readFileSync(filename);
+  const result = shadowMigrateConfig(filename, {now: () => {
+    renameSync(filename, moved);
+    return now();
+  }});
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.conflicts.at(-1).reason, 'snapshot-changed');
+  assert.equal(existsSync(filename), false);
+  assert.deepEqual(readFileSync(moved), original);
+});
+
+test('shadow review backfill preserves the existing profile API and explicit edits take precedence', async t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('issue-review', true, main, {agent: 'codex', model: 'legacy-model'});
+  store.close();
+
+  const review = async () => (await listAgentProfiles({filename, repository: main})).profiles.find(row => row.role === 'review');
+  const original = await review();
+  assert.equal(original.effective.source, 'legacy-flow-plugin');
+  const first = shadowMigrateConfig(filename);
+  assert.equal(first.status, 'ok');
+  assert.equal(first.phase, 'shadow');
+  assert.deepEqual(await review(), original);
+  assert.equal(inspectConfig(filename).projects[0].reviewSettings.source, 'legacy-flow-plugin');
+  assert.equal(JSON.parse(snapshot(read).agent_profiles[0].data).agent, 'codex');
+  const second = shadowMigrateConfig(filename);
+  assert.equal(second.status, 'ok');
+  assert.equal(second.changed, false);
+  assert.equal(second.sourceDigest, first.sourceDigest);
+
+  await setAgentProfile({role: 'review', repository: main, agent: 'claude'}, {filename, now});
+  assert.equal((await review()).effective.source, 'repository');
+  assert.equal((await review()).effective.agent, 'claude');
 });

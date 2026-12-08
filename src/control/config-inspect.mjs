@@ -6,7 +6,7 @@ import { DEFAULT_ISSUE_REVIEW_AGENT } from '../domain/issue-review.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { FLOW_PLUGIN_CATALOG, GLOBAL_SCOPE, ISSUE_REVIEW, REPOSITORY_SCOPE, WORKBENCH_CONTROL } from './flow-plugins.mjs';
 import { hookDatabaseMissing } from './hook-registry-read.mjs';
-import { containerPluginScope, projectGitHookDemandReader, validateContainerFloor } from './project-store.mjs';
+import { containerPluginScope, isShadowReviewProfile, projectGitHookDemandReader, validateContainerFloor } from './project-store.mjs';
 
 const tables = new Set([
   'projects', 'project_identities', 'containers', 'instances', 'operations', 'resource_bindings',
@@ -416,7 +416,10 @@ function inspectSnapshot({
   const profileRows = new Map(profiles.map(row => [rowKey(row.role, row.scope), row.record]));
   const resolverStore = {
     flowPlugin: (id, scope) => rows.get(rowKey(id, scope))?.record,
-    agentProfile: (scope, role) => profileRows.get(rowKey(role, scope)),
+    agentProfile: (scope, role) => {
+      const record = profileRows.get(rowKey(role, scope));
+      return isShadowReviewProfile(record) ? null : record;
+    },
   };
   const reviewSettings = (repository, scope) => {
     if (scope === null) return { source: invalidRepository.source, scope };

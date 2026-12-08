@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { isAgentAllowedForRole, isAgentEffortAllowedForRole, isAgentModelId, resolveAgentProfile }
   from '../platform/contracts/agent-profiles.mjs';
@@ -8,6 +9,7 @@ import { containerConfigContract, parseContainerOverrides, resolveContainerConfi
 import { configValue, parseGlobalConfig, parseProjectConfig, resolveGlobalConfig, resolveProjectConfig }
   from '../platform/contracts/platform-settings.mjs';
 import { readConfigSnapshot, readConfigSource } from './config-inspect.mjs';
+import { hookDatabaseMissing } from './hook-registry-read.mjs';
 import { containerConfigMigrationKey, shadowConfigStore, validateContainerFloor } from './project-store.mjs';
 
 const mapping = new Map([
@@ -219,7 +221,8 @@ function planMigration(source, inspection, targets) {
       conflicts.push({scope, reason: 'issue-review-' + (status === 'legacy-only' || status === 'aligned' ? 'invalid-settings' : status)});
     } else if (status === 'legacy-only') {
       const old = source.plugins.find(row => row.id === 'issue-review' && row.scope === scope);
-      backfills.push({scope, role: 'review', ...legacy, updatedAt: JSON.parse(old.data).updatedAt ?? null});
+      backfills.push({scope, role: 'review', ...legacy, updatedAt: JSON.parse(old.data).updatedAt ?? null,
+        shadowMigration: containerConfigMigrationKey});
     }
   }
 
@@ -369,7 +372,9 @@ export function shadowMigrateConfig(filename, {now = () => new Date().toISOStrin
   const blocked = reason => ({...report, status: 'blocked', conflicts: [...report.conflicts, reason]});
   try {
     const updatedAt = now();
-    db = new DatabaseSync(filename, {timeout: 5000, enableForeignKeyConstraints: true});
+    const existingFile = pathToFileURL(snapshot.inspection.path);
+    existingFile.searchParams.set('mode', 'rw');
+    db = new DatabaseSync(existingFile, {timeout: 5000, enableForeignKeyConstraints: true});
     db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA foreign_keys=ON; BEGIN IMMEDIATE');
     if (db.prepare('PRAGMA journal_mode').get().journal_mode !== 'delete' ||
         digest(readConfigSource(db)) !== report.inputSourceDigest || digest(readTargets(db)) !== targetsDigest) {
@@ -387,6 +392,9 @@ export function shadowMigrateConfig(filename, {now = () => new Date().toISOStrin
     db.exec('COMMIT');
     return {...report, status: 'ok', changed: configChanged || backfills.length > 0 || markerChanged, phase: 'shadow'};
   } catch (error) {
+    if (!db && hookDatabaseMissing(snapshot.inspection.path)) {
+      return blocked({reason: 'snapshot-changed'});
+    }
     return blocked({reason: 'shadow-write-failed', code: error.code, message: error.message});
   } finally {
     if (db?.isTransaction) db.exec('ROLLBACK');

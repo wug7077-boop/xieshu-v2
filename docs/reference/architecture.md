@@ -238,7 +238,7 @@ L0 的角色目录声明可选 Agent、作用域和可用强度。每层配置�
 
 登记库使用 DELETE 日志模式并启用外键。新增的 `global_config`、`project_config` 和 `container_config_overrides` 保存有版本的显式配置，`config_migrations` 保存演练阶段和证据。普通可写开库会补齐结构并运行既有身份回填，可能写入项目身份、profile 派生容器和旧实例归属。盘点原始资料时应在可写开库前使用只读入口或 SQLite 一致性备份。普通开库不会执行影子迁移或修改迁移阶段，冷只读库缺少新表时可按空配置读取。配置写入按 `expectedRevision` 核对，同值写入保持修订号，移除最后一个字段仍保留版本与修订号。项目刷新继续维护 profile 派生的 `containers.config_json`。容器与项目的显式删除先删除各自的配置，所有者删除被外键或生命周期围栏拒绝时整笔回滚。
 
-`project config shadow-migrate` 先在只读快照核对逐项有效值，再在短事务内复核输入与目标快照，写入三层配置、缺失的 review 角色和 `shadow` 回执。已退役且无载荷的旧工作树 Git Hook 行保留归档证据。活跃仓关闭 PreTool 会阻断演练。独立的护栏收紧只迁移有变化的显式字段，显式拒绝清单沿用 C0 的完整清单格式。运行时继续以旧配置和旧 Floor 为准。 [影子迁移器](../../src/control/config-migration.mjs) · [回归夹具](../../test/config-migration.test.mjs)
+`project config shadow-migrate` 先在只读快照核对逐项有效值，再在短事务内复核输入与目标快照，写入三层配置、缺失的 review 角色和 `shadow` 回执。缺失的 review 角色回填至 `agent_profiles` 并标记为影子数据，旧角色读取入口继续解析原审查配置，显式保存的仓级角色仍按原优先级读取。已退役且无载荷的旧工作树 Git Hook 行保留归档证据。活跃仓关闭 PreTool 会阻断演练。独立的护栏收紧只迁移有变化的显式字段，显式拒绝清单沿用 C0 的完整清单格式。运行时继续以旧配置和旧 Floor 为准。 [影子迁移器](../../src/control/config-migration.mjs) · [回归夹具](../../test/config-migration.test.mjs)
 
 ### 三层配置 v1 纯契约
 

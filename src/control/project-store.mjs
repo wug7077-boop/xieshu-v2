@@ -59,6 +59,10 @@ const configSchema = `
 
 export const containerConfigMigrationKey = 'container-config-v1';
 
+export function isShadowReviewProfile(record) {
+  return record?.role === 'review' && record.shadowMigration === containerConfigMigrationKey;
+}
+
 const registrySchema = `
     CREATE TABLE IF NOT EXISTS projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS plans(id TEXT PRIMARY KEY, repository TEXT NOT NULL, data TEXT NOT NULL);
@@ -1620,14 +1624,17 @@ function projectStoreForConnection(db, readOnly) {
     },
     agentProfile(scope, role) {
       if (readOnly && !hasTable('agent_profiles')) return null;
-      return decode(db.prepare('SELECT data FROM agent_profiles WHERE scope=? AND role=?').get(scope, role));
+      const record = decode(db.prepare('SELECT data FROM agent_profiles WHERE scope=? AND role=?').get(scope, role));
+      return isShadowReviewProfile(record) ? null : record;
     },
     agentProfiles(scope) {
       if (readOnly && !hasTable('agent_profiles')) return [];
       const rows = scope == null
         ? db.prepare('SELECT data FROM agent_profiles ORDER BY scope,role').all()
         : db.prepare('SELECT data FROM agent_profiles WHERE scope=? ORDER BY role').all(scope);
-      return rows.map(decode);
+      // Backfilled rows are available to migration through the raw snapshot.
+      // The legacy profile readers continue to resolve the original review record.
+      return rows.map(decode).filter(record => !isShadowReviewProfile(record));
     },
     putAgentProfile(record) {
       db.prepare(`INSERT INTO agent_profiles VALUES(?,?,?) ON CONFLICT(scope,role) DO UPDATE SET data=excluded.data`)
