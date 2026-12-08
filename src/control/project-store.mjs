@@ -240,6 +240,20 @@ const threadBusiness = `CASE WHEN json_extract(src.data,'$.instanceId') IS NULL
     WHERE p.repository=src.repository AND c.container_id=coalesce(json_extract(src.data,'$.containerId'),
       (SELECT i.container_id FROM instances i WHERE i.project_id=p.project_id AND i.legacy_thread_id=src.thread_id))),
     CASE WHEN json_extract(src.data,'$.issue') IS NOT NULL THEN 'single-pr' ELSE 'task' END) END`;
+const shadowReviewProfileSql = "json_extract(src.data,'$.role')='review' AND " +
+  `json_extract(src.data,'$.shadowMigration')='${containerConfigMigrationKey}'`;
+const agentProfileStreamSource = {
+  table: 'agent_profiles', list: 'agentProfiles', kind: 'agent-profile',
+  repository: `CASE WHEN ${shadowReviewProfileSql} THEN NULL WHEN src.scope='global' THEN 'global' ` +
+    "WHEN src.scope LIKE 'repository:%' THEN substr(src.scope,12) " +
+    `ELSE (SELECT repository FROM communication_threads WHERE thread_id=${agentProfileThread}) END`,
+  thread: agentProfileThread, data: 'src.data',
+  updated: {
+    eventType: `CASE WHEN ${shadowReviewProfileSql.replaceAll('src.', 'OLD.')} ` +
+      "THEN 'agent-profile.created' ELSE 'agent-profile.updated' END",
+  },
+};
+
 const streamSources = [
   {table: 'projects', list: 'projects', kind: 'project', repository: 'src.repository',
     project: projectIdentity,
@@ -247,10 +261,7 @@ const streamSources = [
   {table: 'flow_plugins', list: 'flowPlugins', kind: 'flow-plugin',
     repository: "CASE WHEN src.scope='global' THEN 'global' WHEN src.scope LIKE 'repository:%' THEN substr(src.scope,12) END",
     data: "json_object('id',src.id,'scope',src.scope,'enabled',src.data->'$.enabled','updatedAt',json_extract(src.data,'$.updatedAt'))"},
-  {table: 'agent_profiles', list: 'agentProfiles', kind: 'agent-profile',
-    repository: "CASE WHEN src.scope='global' THEN 'global' WHEN src.scope LIKE 'repository:%' THEN substr(src.scope,12) " +
-      `ELSE (SELECT repository FROM communication_threads WHERE thread_id=${agentProfileThread}) END`,
-    thread: agentProfileThread, data: 'src.data'},
+  agentProfileStreamSource,
   {table: 'containers', list: 'containers', kind: 'container', repository: projectOwner,
     project: 'src.project_id', container: 'src.container_id',
     data: "json_object('projectId',src.project_id,'containerId',src.container_id,'businessType',src.business_type," +
@@ -284,7 +295,7 @@ function streamTriggers(source) {
   return ['INSERT', 'UPDATE', 'DELETE'].map(verb => {
     const {table, kind, repository, thread, project, container, instance, data} =
       verb === 'UPDATE' ? {...source, ...source.updated} : source;
-    const type = {INSERT: source.inserted ?? `'${kind}.created'`, UPDATE: `'${kind}.updated'`, DELETE: `'${kind}.deleted'`}[verb];
+    const type = {INSERT: source.inserted ?? `'${kind}.created'`, UPDATE: source.updated?.eventType ?? `'${kind}.updated'`, DELETE: `'${kind}.deleted'`}[verb];
     const values = [repository, thread, project, container, instance, `'${kind}'`, type, data].map(v => v ?? 'NULL').join(',');
     // A legacy orphan has no authorizable owner. Its repair can subsequently emit a scoped row.
     return `
@@ -1266,19 +1277,26 @@ function registryNeedsSchema(db) {
   return requiredSchema.some(key => !existing.has(key));
 }
 
-function staleBusinessTriggers(db) {
+function staleStreamTriggers(db, table, marker) {
   const statements = db.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND name=?");
-  return [['instances', "'businessType'"], ['communication_threads', '$.businessType']].flatMap(([table, marker]) =>
-    ['INSERT', 'UPDATE', 'DELETE'].map(verb => `stream_${table}_${verb}`).filter(name => {
-      const trigger = statements.get(name);
-      return trigger && !trigger.sql.includes(marker);
-    }));
+  return ['INSERT', 'UPDATE', 'DELETE'].map(verb => `stream_${table}_${verb}`).filter(name => {
+    const trigger = statements.get(name);
+    return trigger && !trigger.sql.includes(marker);
+  });
+}
+
+function staleRegistryTriggers(db) {
+  return [
+    ...staleStreamTriggers(db, 'instances', "'businessType'"),
+    ...staleStreamTriggers(db, 'communication_threads', '$.businessType'),
+    ...staleStreamTriggers(db, 'agent_profiles', '$.shadowMigration'),
+  ];
 }
 
 function migrateRegistry(db) {
-  if (!registryNeedsSchema(db) && !staleBusinessTriggers(db).length && !identityBackfill(db)) return;
+  if (!registryNeedsSchema(db) && !staleRegistryTriggers(db).length && !identityBackfill(db)) return;
   atomicWrite(db, () => {
-    const stale = staleBusinessTriggers(db);
+    const stale = staleRegistryTriggers(db);
     if (stale.length || registryNeedsSchema(db)) {
       for (const name of stale) db.exec('DROP TRIGGER ' + name);
       db.exec(registryDDL);
@@ -1330,6 +1348,12 @@ export function openProjectStore(filename, {readOnly = false} = {}) {
 export function shadowConfigStore(db) {
   if (!db.isTransaction) throw new Error('影子配置初始化需要在事务内执行');
   db.exec(configSchema + agentProfilesSchema);
+  // Shadow rehearsal may open an existing registry without running migrateRegistry.
+  const stale = staleStreamTriggers(db, 'agent_profiles', '$.shadowMigration');
+  if (stale.length) {
+    for (const name of stale) db.exec('DROP TRIGGER ' + name);
+    db.exec(streamTriggers(agentProfileStreamSource));
+  }
   return projectStoreForConnection(db, false);
 }
 
