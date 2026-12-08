@@ -1,0 +1,665 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { ApplicationFailure, Context } from '@temporalio/activity';
+import { bindDeliveryWriter } from '../src/agents/delivery-writer-binding.mjs';
+import { reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
+import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../src/control/issue-delivery-core.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import {
+  compactReviewFindings,
+  DEFAULT_PATH_GATE_LIMITS,
+  DEFAULT_REVIEW_FINDING_LIMITS,
+  formatReviewFeedbackBlock,
+  normalizePathGateDetail,
+} from '../src/domain/author-feedback.mjs';
+import { parseGateManifest } from '../src/domain/delivery-core.mjs';
+import { issueTaskId, taskApprovalFile } from '../src/domain/issue-task.mjs';
+
+const repository = 'acme/feedback-demo';
+const issue = 77;
+const threadId = issueTaskId(repository, issue);
+const workflowId = threadId + '-intake';
+const runId = 'run-feedback-evidence-1';
+const sessionId = '00000000-0000-4000-8000-000000000077';
+const reviewerSessionId = '00000000-0000-4000-8000-000000000088';
+const workspaceIdentity = 'wt2:local:00000000-0000-4000-8000-000000000099';
+const branch = 'xieshu/' + threadId;
+const baseSha = '1'.repeat(40);
+const policyVersion = '2'.repeat(64);
+const profileDigest = '3'.repeat(64);
+const pathPolicyDigest = '4'.repeat(64);
+const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'test', allowedPaths: ['src/app.mjs']};
+
+const digest = payload => createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+const pinAt = (entry, implementationVersion) => ({
+  ...entry,
+  implementationVersion,
+  paramsDigest: digest([entry.id, implementationVersion]),
+});
+
+const legacyV1Manifest = parseGateManifest(issueDeliveryManifest.entries.map(entry => pinAt(entry, 'v1')));
+const legacyRerunV2Manifest = parseGateManifest(
+  legacyV1Manifest.entries.map(entry => entry.id === 'verified-rerun' ? pinAt(entry, 'v2') : entry),
+);
+
+function git(args, cwd) {
+  return execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
+}
+
+function makeFinding(index, overrides = {}) {
+  return {
+    path: `src/file-${index}.mjs`,
+    line: 10 + index,
+    side: index % 2 === 0 ? 'base' : 'candidate',
+    trigger: `trigger condition ${index}`,
+    impact: `impact description ${index}`,
+    evidence: `evidence trace ${index}`,
+    counterevidence: `counterevidence check ${index}`,
+    ...overrides,
+  };
+}
+
+async function createFixture(t, {manifest = issueDeliveryManifest, githubMethods = {}, orcaSend = null, collectReviewMail = null} = {}) {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'xs-feedback-evidence-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const tree = path.join(root, 'worktree');
+  const stateRoot = path.join(root, 'state');
+  const filename = path.join(root, 'registry.sqlite');
+  execFileSync('git', ['init', '-b', branch, tree], {encoding: 'utf8'});
+  git(['config', 'user.email', 'test@example.invalid'], tree);
+  git(['config', 'user.name', 'Test'], tree);
+  await writeFile(path.join(tree, 'app.mjs'), 'export const ok = true;\n');
+  git(['add', 'app.mjs'], tree);
+  git(['commit', '-m', 'candidate'], tree);
+  const sha = git(['rev-parse', 'HEAD'], tree);
+
+  const store = openProjectStore(filename);
+  store.put({profile, state: 'active', onboardPlan: 'plan-1'});
+  store.putOperation(repository, {
+    id: workflowId, workflowId, runId, engineVersion: 'v2',
+    type: 'issueTaskIntake', state: 'reserved', onboardPlan: 'plan-1',
+  });
+  store.putCommunicationThread({
+    threadId, repository, issue, sessionId,
+    continuation: {intakeRunId: runId, sessionId, workspaceIdentity},
+  });
+  store.putFlowPlugin({id: 'issue-review', scope: 'repository:' + repository.toLowerCase(), enabled: true});
+  store.close();
+
+  const sentBodies = [];
+  const orcaHistory = [];
+  const commandRunner = async (exe, args, options) => {
+    if (exe === 'git') {
+      if (args[0] === 'remote') return {stdout: `git@github.com:${repository}.git\n`};
+      return {stdout: execFileSync(exe, args, {...options, encoding: 'utf8'})};
+    }
+    if (args[0] === 'worktree' && args[1] === 'show') {
+      return JSON.stringify({ok: true, result: {worktree: {
+        id: 'repo::worktree', identity: {key: workspaceIdentity}, repoId: 'repo',
+        projectId: 'github:' + repository, path: tree, branch: 'refs/heads/' + branch, head: sha,
+      }}});
+    }
+    if (args[0] === 'agent' && args[1] === 'list') {
+      return JSON.stringify({ok: true, result: {truncated: false, agents: [
+        {orcaSessionId: sessionId, worktreeId: 'repo::worktree', state: 'done'},
+      ]}});
+    }
+    if (args[0] === 'agent' && args[1] === 'show') {
+      return JSON.stringify({ok: true, result: {
+        orcaSessionId: sessionId,
+        places: [{worktreeId: 'repo::worktree', state: 'done'}],
+      }});
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      return JSON.stringify({ok: true, result: {
+        orcaSessionId: sessionId, state: 'done', entries: orcaHistory,
+      }});
+    }
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      const body = args[args.indexOf('--body') + 1];
+      sentBodies.push(body);
+      if (orcaSend) return orcaSend(args, body);
+      return JSON.stringify({ok: true, result: {message: {id: `msg_sent_${sentBodies.length}`}}});
+    }
+    throw new Error(`unexpected command: ${exe} ${args.join(' ')}`);
+  };
+
+  const taskInput = {
+    workflowId: threadId, repository, issue, branch, baseSha,
+    workspaceIdentity, sessionId, profileDigest, pathPolicyDigest,
+    commandRunner,
+  };
+  const taskReceipt = {
+    result: {
+      worktree: {path: tree, branch: 'refs/heads/' + branch, identity: {key: workspaceIdentity}},
+      launch: {outcome: {sessionId}},
+    },
+  };
+  await bindDeliveryWriter(tree, taskInput, taskReceipt);
+  const task = {input: taskInput, receipt: taskReceipt, plan: {operationId: 'plan-op-1'}};
+
+  t.mock.method(Context, 'current', () => ({info: {workflowExecution: {workflowId, runId}}}));
+
+  const activities = issueDeliveryCoreActivities({
+    request: {
+      workflowId: threadId, repository, issue, stateRoot,
+      profileDigest, pathPolicyDigest, gateManifest: manifest,
+    },
+    project: profile,
+    managed: {},
+    filename,
+    runId,
+    sendAuthorFeedback: sendFeedback,
+    reconcileAuthorFeedback: reconcileFeedback,
+    resolveCoordinator: async () => 'term_coordinator_test',
+    githubApi: async () => ({commit: {sha: baseSha}}),
+    githubFactory: () => githubMethods,
+    collectReviewMail: collectReviewMail ?? (async () => ({received: 0, duplicates: 0, rejected: [], unavailable: 0, incomplete: 0})),
+  });
+
+  function gateContext(gateId, {pr = null, round = 1, ...extras} = {}) {
+    const gate = manifest.entries.find(entry => entry.id === gateId);
+    assert.ok(gate, `gate ${gateId} missing from manifest`);
+    const target = {repository, pr, branch, sha, baseSha, policyDigest: pathPolicyDigest};
+    return {
+      instanceId: runId,
+      stage: gate.timing,
+      round,
+      target,
+      manifestDigest: manifest.manifestDigest,
+      gate,
+      task,
+      ...extras,
+    };
+  }
+
+  function putReviewDelegation(operationId, findings, {completed = true} = {}) {
+    const db = openProjectStore(filename);
+    try {
+      db.putIssueDelegation({
+        operationId,
+        threadId,
+        repository,
+        issue,
+        status: 'assigned',
+        owner: {runId, mainSessionId: sessionId},
+        assignee: {
+          sessionId: reviewerSessionId,
+          runId: 'orca-review-run-1',
+          taskId: 'task-review-1',
+          dispatchId: 'dispatch-review-1',
+          worktreeId: 'repo::review',
+        },
+        target: {id: 'repo::review'},
+        scope: {kind: 'review', baseSha: sha, review: {mode: 'full', diffBaseSha: baseSha}},
+        ...(completed && {
+          reviewReceipt: {
+            conclusion: {delegationId: operationId, sessionId: reviewerSessionId, sha, checks: [], findings, dismissed: []},
+            source: {messageId: 'msg_rev_1', runId: 'orca-review-run-1', taskId: 'task-review-1', dispatchId: 'dispatch-review-1'},
+          },
+        }),
+      });
+    } finally {
+      db.close();
+    }
+  }
+
+  return {root, tree, stateRoot, filename, sha, task, activities, gateContext, putReviewDelegation, sentBodies, orcaHistory};
+}
+
+test('domain: compactReviewFindings and formatReviewFeedbackBlock enforce deterministic bounds', () => {
+  assert.deepEqual(compactReviewFindings(null), {findings: [], totalFindings: 0, omittedFindings: 0});
+  assert.deepEqual(compactReviewFindings([]), {findings: [], totalFindings: 0, omittedFindings: 0});
+
+  // Count limit (default 10)
+  const twelve = Array.from({length: 12}, (_, index) => makeFinding(index + 1));
+  const byCount = compactReviewFindings(twelve);
+  assert.equal(byCount.findings.length, DEFAULT_REVIEW_FINDING_LIMITS.maxFindings);
+  assert.equal(byCount.totalFindings, 12);
+  assert.equal(byCount.omittedFindings, 2);
+  assert.equal(byCount.findings[0].side, 'candidate');
+  assert.equal(byCount.findings[1].side, 'base');
+
+  // Single-field truncation without breaking surrogate pair
+  const emoji = '😀'; // 2 UTF-16 code units
+  const longField = 'a'.repeat(15) + emoji + 'b'.repeat(20);
+  const singleField = compactReviewFindings([makeFinding(1, {trigger: longField, evidence: 'line1\r\nline2'})], {
+    maxFieldChars: 19,
+  });
+  assert.ok(singleField.findings[0].trigger.length <= 19);
+  assert.ok(singleField.findings[0].trigger.endsWith('...'));
+  assert.equal(singleField.findings[0].trigger.includes('\uFFFD'), false);
+  // High surrogate at cut boundary must not remain unpaired
+  const lastBeforeDots = singleField.findings[0].trigger.charCodeAt(singleField.findings[0].trigger.length - 4);
+  assert.equal(lastBeforeDots >= 0xd800 && lastBeforeDots <= 0xdbff, false);
+  assert.equal(singleField.findings[0].evidence, 'line1\nline2');
+
+  // Total character budget truncation preserves prefix order
+  const largeFindings = Array.from({length: 6}, (_, index) => makeFinding(index + 1, {
+    trigger: 't'.repeat(450),
+    impact: 'i'.repeat(450),
+    evidence: 'e'.repeat(450),
+    counterevidence: 'c'.repeat(450),
+  }));
+  const byBudget = compactReviewFindings(largeFindings);
+  assert.equal(byBudget.totalFindings, 6);
+  assert.equal(byBudget.findings.length, 3); // each ~1614 chars -> 3 = ~4842 <= 6000; 4th > 6000
+  assert.equal(byBudget.omittedFindings, 3);
+  assert.equal(byBudget.findings[0].trigger.length, DEFAULT_REVIEW_FINDING_LIMITS.maxFieldChars);
+
+  // Format determinism and omission hint presence
+  const blockWithOmission = formatReviewFeedbackBlock({delegationId: 'del-99', ...byBudget});
+  assert.equal(blockWithOmission, formatReviewFeedbackBlock({delegationId: 'del-99', ...byBudget}));
+  assert.match(blockWithOmission, /delegationId: del-99/);
+  assert.match(blockWithOmission, /findings \(3\/6\):/);
+  assert.match(blockWithOmission, /1\. src\/file-1\.mjs:11 \(candidate\)/);
+  assert.match(blockWithOmission, /2\. src\/file-2\.mjs:12 \(base\)/);
+  assert.match(blockWithOmission, /omittedFindings: 3/);
+
+  const clean = compactReviewFindings([makeFinding(1, {evidence: 'first line\nsecond line'})]);
+  const blockNoOmission = formatReviewFeedbackBlock({delegationId: 'del-clean', ...clean});
+  assert.doesNotMatch(blockNoOmission, /omittedFindings:/);
+  assert.match(blockNoOmission, /  evidence: first line\n    second line/);
+});
+
+test('domain: normalizePathGateDetail validates structure, preserves filename spaces, and bounds violations', () => {
+  assert.equal(normalizePathGateDetail(null), null);
+  assert.equal(normalizePathGateDetail({sha: 'short', baseSha, version: policyVersion, violations: [{path: 'a', rule: 'r'}]}), null);
+  assert.equal(normalizePathGateDetail({sha: 'a'.repeat(40), baseSha, version: policyVersion, violations: []}), null);
+  assert.equal(normalizePathGateDetail({sha: 'a'.repeat(40), baseSha, version: policyVersion, violations: [{path: 'a'}]}), null);
+
+  const exact = normalizePathGateDetail({
+    sha: 'a'.repeat(40),
+    baseSha,
+    version: policyVersion,
+    violations: [{path: ' leading-space.sql ', rule: 'project.db', extra: 'dropped'}],
+    ignored: true,
+  });
+  assert.deepEqual(exact, {
+    sha: 'a'.repeat(40),
+    baseSha,
+    version: policyVersion,
+    violations: [{path: ' leading-space.sql ', rule: 'project.db'}],
+  });
+  assert.equal(Object.hasOwn(exact, 'totalViolations'), false);
+  assert.equal(Object.hasOwn(exact, 'omittedViolations'), false);
+
+  const manyViolations = Array.from({length: 55}, (_, index) => ({path: `secret/file-${index}.env`, rule: 'project.secrets'}));
+  const bounded = normalizePathGateDetail({sha: 'a'.repeat(40), baseSha, version: policyVersion, violations: manyViolations});
+  assert.equal(bounded.violations.length, DEFAULT_PATH_GATE_LIMITS.maxViolations);
+  assert.equal(bounded.totalViolations, 55);
+  assert.equal(bounded.omittedViolations, 5);
+});
+
+test('AC1: candidate-review@v2 and merge-review@v2 deliver bounded structured findings via author-feedback@v2', async t => {
+  let mailMode = 'empty';
+  const fixture = await createFixture(t, {
+    collectReviewMail: async (_store, _thread, _input, onReport) => {
+      if (mailMode === 'unavailable') return {received: 0, duplicates: 0, rejected: [], unavailable: 1, incomplete: 0};
+      if (mailMode === 'fallback-findings') {
+        onReport(null, {delegationId: 'del-pending', sessionId: reviewerSessionId, sha: fixture.sha, checks: [], findings: [makeFinding(3)], dismissed: []});
+        return {received: 1, duplicates: 0, rejected: [], unavailable: 0, incomplete: 0};
+      }
+      return {received: 0, duplicates: 0, rejected: [], unavailable: 0, incomplete: 0};
+    },
+  });
+  const {activities, gateContext, putReviewDelegation, sentBodies, sha} = fixture;
+
+  // Non-terminal wait and read-unavailable verdicts must NOT attach a receipt or summary.
+  putReviewDelegation('del-pending', [], {completed: false});
+  const waiting = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-pending'}}},
+  }));
+  assert.equal(waiting.verdict, 'wait');
+  assert.equal(waiting.receipt, undefined);
+  assert.equal(waiting.summary, undefined);
+
+  mailMode = 'unavailable';
+  const mailUnavailable = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-pending'}}},
+  }));
+  assert.equal(mailUnavailable.verdict, 'read-unavailable');
+  assert.equal(mailUnavailable.receipt, undefined);
+  assert.equal(mailUnavailable.summary, undefined);
+
+  // 4330 outage mail-fallback path also attaches structured review receipt on terminal reject-to-author.
+  mailMode = 'fallback-findings';
+  const mailFallbackReject = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-pending'}}},
+  }));
+  assert.equal(mailFallbackReject.verdict, 'reject-to-author');
+  assert.equal(mailFallbackReject.receipt.kind, 'review');
+  assert.equal(mailFallbackReject.receipt.delegationId, 'del-pending');
+  assert.equal(mailFallbackReject.receipt.findings.length, 1);
+
+  // Clean pass verdict must NOT attach a receipt or summary.
+  putReviewDelegation('del-clean', []);
+  const passed = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-clean'}}},
+  }));
+  assert.equal(passed.verdict, 'pass');
+  assert.equal(passed.receipt, undefined);
+  assert.equal(passed.summary, undefined);
+
+  // Pre-publish candidate-review@v2 with 12 findings -> bounded to 10 with omittedFindings=2.
+  const twelveFindings = Array.from({length: 12}, (_, index) => makeFinding(index + 1));
+  putReviewDelegation('del-candidate-v2', twelveFindings);
+  const candidateReject = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-candidate-v2'}}},
+  }));
+  assert.equal(candidateReject.verdict, 'reject-to-author');
+  assert.equal(candidateReject.receipt.kind, 'review');
+  assert.equal(candidateReject.receipt.delegationId, 'del-candidate-v2');
+  assert.equal(candidateReject.receipt.sha, sha);
+  assert.equal(candidateReject.receipt.findings.length, 10);
+  assert.equal(candidateReject.receipt.totalFindings, 12);
+  assert.equal(candidateReject.receipt.omittedFindings, 2);
+
+  const feedbackCtx = gateContext('author-feedback', {pr: null, round: 1, feedback: candidateReject});
+  const intent = await activities.ensureGateIntent(feedbackCtx);
+  const sent = await activities.dispatchGateOnce(feedbackCtx, intent.operationKey);
+  assert.equal(sent.verdict, 'pass');
+  assert.equal(sentBodies.length, 1);
+  assert.doesNotMatch(sentBodies[0], /^pr:/m);
+  assert.match(sentBodies[0], /delegationId: del-candidate-v2/);
+  assert.match(sentBodies[0], /1\. src\/file-1\.mjs:11 \(candidate\)/);
+  assert.match(sentBodies[0], /2\. src\/file-2\.mjs:12 \(base\)/);
+  assert.match(sentBodies[0], /trigger: trigger condition 1/);
+  assert.match(sentBodies[0], /impact: impact description 1/);
+  assert.match(sentBodies[0], /evidence: evidence trace 1/);
+  assert.match(sentBodies[0], /counterevidence: counterevidence check 1/);
+  assert.match(sentBodies[0], /omittedFindings: 2/);
+
+  // Pre-merge merge-review@v2 with pr: 42 -> includes pr: 42 and structured findings without omission notice.
+  putReviewDelegation('del-merge-v2', [makeFinding(1)]);
+  const mergeReject = await activities.evaluateGate(gateContext('merge-review', {
+    pr: 42,
+    review: {operationId: 'del-merge-v2'},
+  }));
+  assert.equal(mergeReject.verdict, 'reject-to-author');
+  assert.equal(mergeReject.receipt.delegationId, 'del-merge-v2');
+  assert.equal(mergeReject.receipt.omittedFindings, 0);
+
+  const mergeFeedbackCtx = gateContext('author-feedback', {pr: 42, round: 2, feedback: mergeReject});
+  const mergeIntent = await activities.ensureGateIntent(mergeFeedbackCtx);
+  assert.equal((await activities.dispatchGateOnce(mergeFeedbackCtx, mergeIntent.operationKey)).verdict, 'pass');
+  assert.equal(sentBodies.length, 2);
+  assert.match(sentBodies[1], /^pr: 42$/m);
+  assert.match(sentBodies[1], /delegationId: del-merge-v2/);
+  assert.match(sentBodies[1], /1\. src\/file-1\.mjs:11 \(candidate\)/);
+  assert.doesNotMatch(sentBodies[1], /omittedFindings:/);
+});
+
+test('AC2: candidate-verification@v2 and verified-rerun@v3 forward CI checkUrl via author-feedback@v2', async t => {
+  const candidateUrl = 'https://github.com/acme/feedback-demo/actions/runs/5001';
+  const rerunUrl = 'https://github.com/acme/feedback-demo/actions/runs/5001/attempts/2';
+  const rerunOptions = [];
+  let shaRef = '';
+  const fixture = await createFixture(t, {
+    githubMethods: {
+      inspectCandidate: async () => ({status: 'failed', head: shaRef, checkUrl: candidateUrl, summary: 'candidate CI failed'}),
+      inspectVerificationRerun: async (_input, _pr, _sha, _verification, options) => {
+        rerunOptions.push(options);
+        if (rerunOptions.length === 1) {
+          return {status: 'failed', head: shaRef, checkUrl: rerunUrl, summary: 'rerun CI failed'};
+        }
+        return {status: 'read-unavailable', head: shaRef};
+      },
+    },
+  });
+  shaRef = fixture.sha;
+  const {activities, gateContext, sentBodies} = fixture;
+
+  const ciReject = await activities.evaluateGate(gateContext('candidate-verification', {pr: 42}));
+  assert.equal(ciReject.verdict, 'reject-to-author');
+  assert.deepEqual(ciReject.receipt, {kind: 'verification', checkUrl: candidateUrl});
+
+  const ciFeedbackCtx = gateContext('author-feedback', {pr: 42, round: 1, feedback: ciReject});
+  const ciIntent = await activities.ensureGateIntent(ciFeedbackCtx);
+  assert.equal((await activities.dispatchGateOnce(ciFeedbackCtx, ciIntent.operationKey)).verdict, 'pass');
+  assert.match(sentBodies[0], new RegExp(`^checkUrl: ${candidateUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+  assert.match(sentBodies[0], /^pr: 42$/m);
+
+  const rerunReject = await activities.evaluateGate(gateContext('verified-rerun', {pr: 42, verification: {runId: 5001, attempt: 1}}));
+  assert.equal(rerunReject.verdict, 'reject-to-author');
+  assert.deepEqual(rerunReject.receipt, {kind: 'verification', checkUrl: rerunUrl});
+  assert.deepEqual(rerunOptions[0], {preserveReadFailure: true});
+
+  const rerunFeedbackCtx = gateContext('author-feedback', {pr: 42, round: 2, feedback: rerunReject});
+  const rerunIntent = await activities.ensureGateIntent(rerunFeedbackCtx);
+  assert.equal((await activities.dispatchGateOnce(rerunFeedbackCtx, rerunIntent.operationKey)).verdict, 'pass');
+  assert.match(sentBodies[1], new RegExp(`^checkUrl: ${rerunUrl.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'm'));
+
+  // Non-terminal read-unavailable on verified-rerun@v3 must preserve read-unavailable without receipt.
+  const unavailable = await activities.evaluateGate(gateContext('verified-rerun', {pr: 42, verification: {runId: 5001, attempt: 1}}));
+  assert.equal(unavailable.verdict, 'read-unavailable');
+  assert.equal(unavailable.receipt, undefined);
+});
+
+test('AC3: push-initial-candidate@v2 and publish-candidate@v2 persist and forward pathGate violations', async t => {
+  let shaRef = '';
+  const violations = [
+    {path: '.github/workflows/ci.yml', rule: 'platform.github-workflows'},
+    {path: 'db/schema.sql', rule: 'project.database'},
+  ];
+  const makeBlockedError = () => ApplicationFailure.nonRetryable('敏感路径发布门禁拒绝候选', 'SensitivePathsBlocked', {
+    sha: shaRef, baseSha, version: policyVersion, violations,
+  });
+  const fixture = await createFixture(t, {
+    githubMethods: {
+      pushInitialCandidate: async () => { throw makeBlockedError(); },
+      publishCandidate: async () => { throw makeBlockedError(); },
+    },
+  });
+  shaRef = fixture.sha;
+  const {activities, gateContext, sentBodies, filename, sha} = fixture;
+
+  // 1. push-initial-candidate@v2 (pre-publish, pr: null)
+  const pushCtx = gateContext('push-initial-candidate', {pr: null, round: 1});
+  const pushIntent = await activities.ensureGateIntent(pushCtx);
+  const pushOutcome = await activities.dispatchGateOnce(pushCtx, pushIntent.operationKey);
+  assert.equal(pushOutcome.verdict, 'reject-to-author');
+  assert.equal(pushOutcome.reason, '敏感路径发布门禁拒绝候选');
+  assert.deepEqual(pushOutcome.receipt, {
+    kind: 'path-gate',
+    pathGate: {sha, baseSha, version: policyVersion, violations},
+  });
+
+  // Verify durable persistence in SQLite and idempotent readback via ensureGateIntent
+  const store = openProjectStore(filename, {readOnly: true});
+  try {
+    assert.deepEqual(store.gateIntent(pushIntent.operationKey).error.receipt, pushOutcome.receipt);
+  } finally {
+    store.close();
+  }
+  assert.deepEqual(await activities.ensureGateIntent(pushCtx), pushOutcome);
+
+  const pushFeedbackCtx = gateContext('author-feedback', {pr: null, round: 1, feedback: pushOutcome});
+  const pushFeedbackIntent = await activities.ensureGateIntent(pushFeedbackCtx);
+  assert.equal((await activities.dispatchGateOnce(pushFeedbackCtx, pushFeedbackIntent.operationKey)).verdict, 'pass');
+  assert.doesNotMatch(sentBodies[0], /^pr:/m);
+  const pushPathGateLine = sentBodies[0].split('\n').find(line => line.startsWith('pathGate: '));
+  assert.ok(pushPathGateLine, 'push feedback must include pathGate line');
+  assert.deepEqual(JSON.parse(pushPathGateLine.slice('pathGate: '.length)), {
+    sha, baseSha, version: policyVersion, violations,
+  });
+
+  // 2. publish-candidate@v2 (repair on existing pr: 42)
+  const publishCtx = gateContext('publish-candidate', {
+    pr: 42, round: 2, stageOutcomes: {'push-initial-candidate': {verdict: 'pass', receipt: {head: sha}}},
+  });
+  const publishIntent = await activities.ensureGateIntent(publishCtx);
+  const publishOutcome = await activities.dispatchGateOnce(publishCtx, publishIntent.operationKey);
+  assert.equal(publishOutcome.verdict, 'reject-to-author');
+  assert.deepEqual(publishOutcome.receipt, {
+    kind: 'path-gate',
+    pathGate: {sha, baseSha, version: policyVersion, violations},
+  });
+
+  const publishFeedbackCtx = gateContext('author-feedback', {pr: 42, round: 2, feedback: publishOutcome});
+  const publishFeedbackIntent = await activities.ensureGateIntent(publishFeedbackCtx);
+  assert.equal((await activities.dispatchGateOnce(publishFeedbackCtx, publishFeedbackIntent.operationKey)).verdict, 'pass');
+  assert.match(sentBodies[1], /^pr: 42$/m);
+  const publishPathGateLine = sentBodies[1].split('\n').find(line => line.startsWith('pathGate: '));
+  assert.ok(publishPathGateLine, 'publish feedback must include pathGate line');
+  assert.deepEqual(JSON.parse(publishPathGateLine.slice('pathGate: '.length)), {
+    sha, baseSha, version: policyVersion, violations,
+  });
+
+  // 3. Over-limit violations (>50) are deterministically bounded with totalViolations & omittedViolations preserved end-to-end.
+  const manyViolations = Array.from({length: 53}, (_, index) => ({path: `db/m-${index}.sql`, rule: 'project.database'}));
+  const boundedFixture = await createFixture(t, {
+    githubMethods: {
+      pushInitialCandidate: async () => {
+        throw ApplicationFailure.nonRetryable('敏感路径发布门禁拒绝候选', 'SensitivePathsBlocked', {
+          sha: boundedFixture.sha, baseSha, version: policyVersion, violations: manyViolations,
+        });
+      },
+    },
+  });
+  const boundedPushCtx = boundedFixture.gateContext('push-initial-candidate', {pr: null, round: 1});
+  const boundedPushIntent = await boundedFixture.activities.ensureGateIntent(boundedPushCtx);
+  const boundedPushOutcome = await boundedFixture.activities.dispatchGateOnce(boundedPushCtx, boundedPushIntent.operationKey);
+  assert.equal(boundedPushOutcome.receipt.pathGate.violations.length, 50);
+  assert.equal(boundedPushOutcome.receipt.pathGate.totalViolations, 53);
+  assert.equal(boundedPushOutcome.receipt.pathGate.omittedViolations, 3);
+  const boundedFbCtx = boundedFixture.gateContext('author-feedback', {pr: null, round: 1, feedback: boundedPushOutcome});
+  const boundedFbIntent = await boundedFixture.activities.ensureGateIntent(boundedFbCtx);
+  assert.equal((await boundedFixture.activities.dispatchGateOnce(boundedFbCtx, boundedFbIntent.operationKey)).verdict, 'pass');
+  const boundedLine = boundedFixture.sentBodies[0].split('\n').find(line => line.startsWith('pathGate: '));
+  const parsedBounded = JSON.parse(boundedLine.slice('pathGate: '.length));
+  assert.equal(parsedBounded.violations.length, 50);
+  assert.equal(parsedBounded.totalViolations, 53);
+  assert.equal(parsedBounded.omittedViolations, 3);
+});
+
+test('AC4: historical v1 and verified-rerun@v2 pins load cleanly, stay byte-for-byte unchanged, and reconcile legacy intents', async t => {
+  // 1. Validate all 4 stages across all 3 manifest generations (all-v1, v1+rerun@v2, latest).
+  for (const manifest of [legacyV1Manifest, legacyRerunV2Manifest, issueDeliveryManifest]) {
+    const fixture = await createFixture(t, {manifest});
+    for (const stage of ['pre-publish', 'candidate', 'pre-merge', 'feedback']) {
+      fixture.activities.validateGateStage({
+        instanceId: runId,
+        stage,
+        round: 1,
+        target: {repository, pr: stage === 'pre-publish' ? null : 42, branch, sha: fixture.sha, baseSha, policyDigest: pathPolicyDigest},
+        manifestDigest: manifest.manifestDigest,
+      });
+    }
+  }
+
+  // 2. Historical verified-rerun@v2 preserves read failure but emits NO failure receipt.
+  let v2Sha = '';
+  const rerunV2Calls = [];
+  const rerunV2Fixture = await createFixture(t, {
+    manifest: legacyRerunV2Manifest,
+    githubMethods: {
+      inspectVerificationRerun: async (_input, _pr, _sha, _verification, options) => {
+        rerunV2Calls.push(options);
+        return {status: 'failed', head: v2Sha, checkUrl: 'https://github.com/acme/feedback-demo/actions/runs/777', summary: 'rerun fail'};
+      },
+    },
+  });
+  v2Sha = rerunV2Fixture.sha;
+  const rerunV2Outcome = await rerunV2Fixture.activities.evaluateGate(
+    rerunV2Fixture.gateContext('verified-rerun', {pr: 42, verification: {runId: 777, attempt: 1}}),
+  );
+  assert.deepEqual(rerunV2Calls, [{preserveReadFailure: true}]);
+  assert.equal(rerunV2Outcome.verdict, 'reject-to-author');
+  assert.equal(rerunV2Outcome.receipt, undefined);
+
+  // 3. Historical v1 gates emit NO structured receipts and author-feedback@v1 reconciles pre-existing v1 intent file byte-for-byte.
+  let v1Sha = '';
+  const rerunV1Calls = [];
+  const v1Fixture = await createFixture(t, {
+    manifest: legacyV1Manifest,
+    githubMethods: {
+      inspectCandidate: async () => ({status: 'failed', head: v1Sha, checkUrl: 'https://github.com/acme/feedback-demo/actions/runs/888', summary: 'ci fail'}),
+      inspectVerificationRerun: async (_input, _pr, _sha, _verification, options) => {
+        rerunV1Calls.push(options);
+        return {status: 'failed', head: v1Sha, checkUrl: 'https://github.com/acme/feedback-demo/actions/runs/888/attempts/2', summary: 'rerun fail'};
+      },
+      pushInitialCandidate: async () => {
+        throw ApplicationFailure.nonRetryable('敏感路径发布门禁拒绝候选', 'SensitivePathsBlocked', {
+          sha: v1Sha, baseSha, version: policyVersion, violations: [{path: '.github/workflows/ci.yml', rule: 'platform.github-workflows'}],
+        });
+      },
+    },
+    orcaSend: () => { throw new Error('response lost after delivery'); },
+  });
+  v1Sha = v1Fixture.sha;
+  const {activities, gateContext, putReviewDelegation, sentBodies, orcaHistory, stateRoot, sha} = v1Fixture;
+
+  putReviewDelegation('del-v1', [makeFinding(1)]);
+  const reviewV1 = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-v1'}}},
+  }));
+  assert.equal(reviewV1.verdict, 'reject-to-author');
+  assert.equal(reviewV1.summary, 'src/file-1.mjs:11 impact description 1');
+  assert.equal(reviewV1.receipt, undefined);
+
+  const ciV1 = await activities.evaluateGate(gateContext('candidate-verification', {pr: 42}));
+  assert.equal(ciV1.verdict, 'reject-to-author');
+  assert.equal(ciV1.receipt, undefined);
+
+  const rerunV1 = await activities.evaluateGate(gateContext('verified-rerun', {pr: 42, verification: {runId: 888, attempt: 1}}));
+  assert.deepEqual(rerunV1Calls, [{preserveReadFailure: false}]);
+  assert.equal(rerunV1.verdict, 'reject-to-author');
+  assert.equal(rerunV1.receipt, undefined);
+
+  const pushV1Ctx = gateContext('push-initial-candidate', {pr: null, round: 1});
+  const pushV1Intent = await activities.ensureGateIntent(pushV1Ctx);
+  const pushV1Outcome = await activities.dispatchGateOnce(pushV1Ctx, pushV1Intent.operationKey);
+  assert.equal(pushV1Outcome.verdict, 'reject-to-author');
+  assert.equal(Object.hasOwn(pushV1Outcome, 'receipt'), false);
+
+  // Even if feedback carries a v2-like receipt, author-feedback@v1 produces the exact byte-for-byte v1 body
+  // and reconciles a pre-existing v1 feedback/<opId>.json intent without payload mismatch.
+  const v1FeedbackCtx = gateContext('author-feedback', {
+    pr: null,
+    round: 1,
+    feedback: {
+      verdict: 'reject-to-author',
+      reason: 'review-findings',
+      summary: 'src/file-1.mjs:11 impact description 1',
+      receipt: {kind: 'review', delegationId: 'del-v1', sha, findings: [makeFinding(1)], totalFindings: 1, omittedFindings: 0},
+    },
+  });
+  const fbIntent = await activities.ensureGateIntent(v1FeedbackCtx);
+  const expectedV1Body = [
+    `workflowId: ${threadId}`,
+    `key: ${fbIntent.operationKey}`,
+    `sha: ${sha}`,
+    'pr: ',
+    'checkUrl: ',
+    'summary: src/file-1.mjs:11 impact description 1',
+    '',
+    '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：',
+    `XIESHU_CANDIDATE ${threadId} <完整SHA>`,
+    '不要推送远端，也不要自行创建 PR。',
+  ].join('\n');
+
+  // Dispatch loses reply -> intent enters reconcile-required with exact v1 body written to disk.
+  const lost = await activities.dispatchGateOnce(v1FeedbackCtx, fbIntent.operationKey);
+  assert.equal(lost.verdict, 'reconcile-required');
+  assert.equal(sentBodies[0], expectedV1Body);
+
+  const receiptDir = path.join(path.dirname(taskApprovalFile(stateRoot, threadId)), 'feedback');
+  const [receiptFile] = await readdir(receiptDir);
+  const savedIntent = JSON.parse(await readFile(path.join(receiptDir, receiptFile), 'utf8'));
+  assert.equal(savedIntent.body, expectedV1Body);
+
+  // Orca session history confirms the original v1 message -> reconcileGateByOriginalKey confirms cleanly.
+  orcaHistory.push({kind: 'message', role: 'user', text: expectedV1Body, messageId: 'msg_v1_reconciled'});
+  const reconciled = await activities.reconcileGateByOriginalKey(v1FeedbackCtx, fbIntent.operationKey);
+  assert.deepEqual(reconciled, {
+    verdict: 'pass',
+    operationKey: fbIntent.operationKey,
+    receipt: {status: 'confirmed', messageId: 'msg_v1_reconciled'},
+  });
+});

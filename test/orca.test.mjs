@@ -772,3 +772,98 @@ test('sendFeedback resolves coordinator --from with clean env and rolls back onl
   );
   assert.equal(withReqAttempts, 1);
 });
+
+test('renders reviewFeedback block for pre-publish and pre-merge while reconciling legacy v1 intents byte-for-byte', async () => {
+  const dir = path.join(root, 'review-feedback-receipts');
+  process.env.V2_RECEIPT_DIR = dir;
+  const fixture = cliFixture();
+  const sentBodies = [];
+  const target = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      sentBodies.push(args[args.indexOf('--body') + 1]);
+      return JSON.stringify({ result: { message: { id: `msg_review_${sentBodies.length}` } } });
+    }
+    return fixture(exe, args, options);
+  });
+
+  const reviewFeedback = {
+    kind: 'review',
+    delegationId: 'del-review-1',
+    sha: head,
+    findings: [{
+      path: 'src/core.mjs',
+      line: 42,
+      side: 'candidate',
+      trigger: 'null input',
+      impact: 'throws TypeError',
+      evidence: 'line 42 reads input.id',
+      counterevidence: 'checked caller A; no guard',
+    }],
+    totalFindings: 3,
+    omittedFindings: 2,
+  };
+
+  // Pre-publish review rejection omits empty pr: line and renders structured block + omission notice.
+  await sendFeedback(target, {
+    key: 'review-pre-publish',
+    sha: head,
+    pr: null,
+    checkUrl: null,
+    summary: 'src/core.mjs:42 throws TypeError',
+    reviewFeedback,
+  });
+  assert.doesNotMatch(sentBodies[0], /^pr:/m);
+  assert.match(sentBodies[0], /delegationId: del-review-1/);
+  assert.match(sentBodies[0], /1\. src\/core\.mjs:42 \(candidate\)/);
+  assert.match(sentBodies[0], /trigger: null input/);
+  assert.match(sentBodies[0], /impact: throws TypeError/);
+  assert.match(sentBodies[0], /evidence: line 42 reads input\.id/);
+  assert.match(sentBodies[0], /counterevidence: checked caller A; no guard/);
+  assert.match(sentBodies[0], /omittedFindings: 2/);
+
+  // Pre-merge review rejection retains pr: 42 and omits omittedFindings when none were dropped.
+  await sendFeedback(target, {
+    key: 'review-pre-merge',
+    sha: head,
+    pr: 42,
+    checkUrl: null,
+    summary: 'src/core.mjs:42 throws TypeError',
+    reviewFeedback: { ...reviewFeedback, totalFindings: 1, omittedFindings: 0 },
+  });
+  assert.match(sentBodies[1], /^pr: 42$/m);
+  assert.match(sentBodies[1], /delegationId: del-review-1/);
+  assert.doesNotMatch(sentBodies[1], /omittedFindings:/);
+
+  // Legacy v1 receipt on disk (without reviewFeedback) reconciles cleanly with exact byte-for-byte body match.
+  const legacyDir = path.join(root, 'legacy-v1-receipts');
+  process.env.V2_RECEIPT_DIR = legacyDir;
+  let legacyBody;
+  const legacyTarget = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      legacyBody = args[args.indexOf('--body') + 1];
+      throw new Error('response lost');
+    }
+    if (args[0] === 'agent' && args[1] === 'read' && legacyBody) {
+      return JSON.stringify({ result: { orcaSessionId: sessionId, state: 'done', entries: [
+        { kind: 'message', role: 'user', text: legacyBody, messageId: 'msg_legacy_v1' },
+      ] } });
+    }
+    return fixture(exe, args, options);
+  });
+  const legacyReceipt = { key: 'legacy-v1-key', sha: head, pr: null, checkUrl: null, summary: 'src/core.mjs:42 throws TypeError' };
+  const expectedLegacyBody = [
+    `workflowId: ${workflowId}`,
+    'key: legacy-v1-key',
+    `sha: ${head}`,
+    'pr: ',
+    'checkUrl: ',
+    'summary: src/core.mjs:42 throws TypeError',
+    '',
+    '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：',
+    `XIESHU_CANDIDATE ${workflowId} <完整SHA>`,
+    '不要推送远端，也不要自行创建 PR。',
+  ].join('\n');
+  await assert.rejects(sendFeedback(legacyTarget, legacyReceipt), /response lost/);
+  assert.equal(legacyBody, expectedLegacyBody);
+  assert.deepEqual(await reconcileFeedback(legacyTarget, legacyReceipt), { status: 'confirmed', messageId: 'msg_legacy_v1' });
+});
