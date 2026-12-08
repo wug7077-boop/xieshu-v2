@@ -147,7 +147,7 @@ Linux 上执行 `xieshu task <工单号>` 时，JSON 回执中的 `starterContin
 
 ## 切换答复入口
 
-全局流程插件 `workbench-control` 决定用户从哪里办理，工作台「流程插件」页与命令行共用同一开关：
+控制端任务对话和调查审批服务使用全局流程插件 `workbench-control` 决定用户从哪里办理。工作台「流程插件」页与这些命令共用该开关。
 
 ```sh
 npm run project -- flow-plugins disable workbench-control
@@ -158,7 +158,7 @@ npm run project -- flow-plugins enable workbench-control
 - 切换后的新增写入由控制端按**当前**入口核对：仍停在旧入口的页面或会话提交新内容时收到 409 `channel-changed` 和当前入口说明；此前已受理的同一主体、同一操作键重试仍取回原回执。
 - 关闭管控并停用工作台宿主后，只要控制端还在运行，主会话仍能经命令行收发。
 
-打开或关闭页面本身不切换管控模式。
+打开或关闭页面本身不切换管控模式。处于 `legacy`、`shadow` 时，本地澄清 Hook 也读取 `workbench-control`。处于 `cutover-frozen`、`retired` 时，本地澄清 Hook 的提示来自全局 `interaction.operatorChannel`。同时切换服务入口和本地提示时，按[澄清指南](requirement-clarification.md#启用与权限)分别更新。
 
 ### 工单的事项入口
 

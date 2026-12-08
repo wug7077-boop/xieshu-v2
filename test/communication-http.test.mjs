@@ -1683,3 +1683,45 @@ test('global plugin writes require grants on every registered repository', async
   assert.equal(empty.status, 403);
   assert.equal(empty.body.code, 'scope-denied');
 });
+
+test('configuration HTTP rolls back Git Hook demand during an uninstall lease', async t => {
+  const {store, db, credential, post} = await workbenchControlFixture(t);
+  const full = credential('operator', repository, 'full');
+  const projectId = seedConfigurationContainer(store);
+  const set = {'gitHooks.installationRequested': false};
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
+  store.putProjectConfig(projectId, {set}, {expectedRevision: 0});
+  store.putContainerConfigOverride(projectId, configContainerId, {set}, {expectedRevision: 0});
+  const {leaseId} = store.acquireInjectionLease({repository, intent: 'uninstall'});
+  assert.ok(leaseId);
+  const counts = () => ['change_stream', 'command_receipts']
+    .map(table => db.prepare('SELECT count(*) AS n FROM ' + table).get().n);
+  const before = counts();
+  const project = {repository, expectedRevision: 1};
+  const container = {...project, containerId: configContainerId};
+  const enable = {set: {'gitHooks.installationRequested': true}};
+  const unset = {unset: ['gitHooks']};
+  const requests = [
+    ['project', {...project, ...enable, operationKey: 'project-set'}],
+    ['project', {...project, ...unset, operationKey: 'project-unset'}],
+    ['container', {...container, ...enable, operationKey: 'container-set'}],
+  ];
+  for (const [scope, body] of requests) {
+    const conflict = await post(full, 'config/' + scope, body);
+    assert.deepEqual([conflict.status, conflict.body.code], [409, 'uninstall-active']);
+  }
+  assert.deepEqual(counts(), before);
+  store.releaseInjectionLease(leaseId);
+  const unblocked = await post(full, 'config/project', requests[1][1]);
+  assert.equal(unblocked.status, 200);
+  assert.equal(unblocked.body.effective.gitHooks.installationRequested, true);
+
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'retired'});
+  const retired = store.acquireInjectionLease({repository, intent: 'uninstall'});
+  const inherited = await post(full, 'config/container', {...container, ...unset, operationKey: 'container-unset'});
+  assert.deepEqual([inherited.status, inherited.body.code], [409, 'uninstall-active']);
+  assert.equal(store.containerConfigOverride(projectId, configContainerId).revision, 1);
+  const safe = await post(full, 'config/project', {...project, expectedRevision: 2, set, operationKey: 'project-disable'});
+  assert.equal(safe.status, 200);
+  store.releaseInjectionLease(retired.leaseId);
+});

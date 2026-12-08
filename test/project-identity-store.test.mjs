@@ -456,3 +456,18 @@ test('删除所有者前清配置，外键拒绝时回滚配置与 change_stream
   assert.equal(reopened.projectConfig(projectId).revision, 0);
   assert.deepEqual(reopened.foreignKeyCheck(), []);
 });
+
+test('after cutover a removed named container Git Hook declaration stays absent through compatibility refresh', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const containerId = 'standalone-task';
+  const {projectId} = store.save({state: 'active', profile: {repository: repo, baseBranch: 'main',
+    containers: {[containerId]: {gitHooks: {installationRequested: false}}}}});
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'retired'});
+  assert.deepEqual(store.gitHookDemand(repo).demanders, []);
+  store.putContainer({...store.container(projectId, containerId), config: {}});
+  const reopened = connect(t, openProjectStore(filename));
+  reopened.save(reopened.get(repo));
+  assert.equal(reopened.container(projectId, containerId).config.gitHooks, undefined);
+  assert.deepEqual(reopened.gitHookDemand(repo).demanders, [{repository: repo, containerId}]);
+});

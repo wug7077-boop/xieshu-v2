@@ -17,6 +17,7 @@
       "local": [
         "src/control/codex-hook-file.mjs",
         "src/control/codex-hook-trust.mjs",
+        "src/control/config-authority.mjs",
         "src/control/global-trigger.mjs",
         "src/control/hook-registry-read.mjs",
         "src/control/node-runtime.mjs",
@@ -28,7 +29,8 @@
         "src/domain/clarification-json-stream.mjs",
         "src/domain/issue-task.mjs",
         "src/domain/project.mjs",
-        "src/domain/stop-guard-hook.mjs"
+        "src/domain/stop-guard-hook.mjs",
+        "src/platform/contracts/platform-settings.mjs"
       ],
       "builtins": [
         "child_process",
@@ -46,13 +48,15 @@
     },
     "bin/pretool-guard-hook.mjs": {
       "local": [
+        "src/control/config-authority.mjs",
         "src/control/hook-registry-read.mjs",
         "src/control/pretool-guard-runtime.mjs",
         "src/domain/clarification-draft.mjs",
         "src/domain/clarification-hook.mjs",
         "src/domain/clarification-json-stream.mjs",
         "src/domain/pretool-guard-hook.mjs",
-        "src/domain/project.mjs"
+        "src/domain/project.mjs",
+        "src/platform/contracts/platform-settings.mjs"
       ],
       "builtins": [
         "child_process",
@@ -88,6 +92,7 @@
         "src/control/clarification-hook.mjs",
         "src/control/codex-hook-file.mjs",
         "src/control/codex-hook-trust.mjs",
+        "src/control/config-authority.mjs",
         "src/control/global-trigger.mjs",
         "src/control/hook-registry-read.mjs",
         "src/control/node-runtime.mjs",
@@ -96,7 +101,8 @@
         "src/domain/clarification-draft.mjs",
         "src/domain/clarification-hook.mjs",
         "src/domain/clarification-json-stream.mjs",
-        "src/domain/project.mjs"
+        "src/domain/project.mjs",
+        "src/platform/contracts/platform-settings.mjs"
       ],
       "builtins": [
         "child_process",

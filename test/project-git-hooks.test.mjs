@@ -997,3 +997,111 @@ test('卸载最近一次需求扫描后到撤销配置之间，仓级和容器�
   assert.equal((await tree.hooks('install', {filename})).status, 'pass');
   assert.equal(store.flowPlugin('project-git-hooks', 'repository:' + repository).enabled, false);
 });
+
+test('Git Hook installation in new authority follows writer declarations and preserves busy acceptance', async t => {
+  const tree = await fixture(t);
+  const filename = path.join(tree.root, 'authority.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.save(registration);
+  const add = (containerId, businessType, config = {}) =>
+    store.putContainer({projectId, containerId, name: containerId, businessType, config});
+  const migration = phase => store.putConfigMigration({migrationKey: 'container-config-v1', phase});
+  const demand = options => store.gitHookDemand(repository, options).demanders.map(row => row.containerId);
+  const hooks = (action, options) => tree.hooks(action, {filename, ...options});
+  store.putFlowPlugin({id: 'project-git-hooks', scope: 'repository:' + repository, enabled: false});
+  store.putProjectConfig(projectId, {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 0});
+  add('acceptance', 'acceptance');
+  add('writer-a', 'single-pr', {gitHooks: {installationRequested: true}});
+  add('writer-b', 'standalone-task');
+  store.putContainerConfigOverride(projectId, 'writer-b', {set: {'gitHooks.installationRequested': true}}, {expectedRevision: 0});
+  migration('shadow');
+  assert.deepEqual(demand(), []);
+  await assert.rejects(hooks('install'), {reason: 'plugin-disabled'});
+  migration('cutover-frozen');
+  assert.deepEqual(demand(), ['writer-a', 'writer-b']);
+  assert.deepEqual(demand({withdrawProject: true}), ['writer-a', 'writer-b']);
+  assert.equal((await hooks('install')).status, 'pass');
+  store.putContainerConfigOverride(projectId, 'writer-b', {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 1});
+  const retained = await hooks('uninstall');
+  assert.equal(retained.status, 'retained');
+  assert.deepEqual(retained.demanders, [{repository, containerId: 'writer-a'}]);
+  migration('retired');
+  const db = new DatabaseSync(filename);
+  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+  store.putContainerConfigOverride(projectId, 'writer-a', {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 0});
+  store.putInstance({projectId, containerId: 'acceptance', instanceId: 'accepting'});
+  assert.deepEqual(demand(), []);
+  assert.equal(store.gitHookDemand(repository).busy, true);
+  const acceptance = await hooks('uninstall');
+  assert.equal(acceptance.status, 'retained');
+  assert.match(acceptance.blockers.join(), /在途实例/);
+  store.putInstance({projectId, containerId: 'acceptance', instanceId: 'accepting', state: 'closed'});
+  const writer = await claim(tree, tree.target);
+  const claimed = await hooks('uninstall');
+  assert.equal(claimed.status, 'retained');
+  assert.match(claimed.blockers.join(), /writer claim/);
+  const claims = await openWriterClaims(tree.main);
+  try {
+    assert.equal(claims.release(writer, {...writer, sessionId, launchState: 'confirmed'}).status, 'released');
+  } finally { claims.close(); }
+  assert.equal((await hooks('uninstall')).changed, true);
+  assert.equal((await hooks('status')).status, 'disabled');
+});
+
+test('Git Hook CLI refusal points to the authoritative installation setting after legacy table removal', async t => {
+  const tree = await fixture(t);
+  const filename = path.join(tree.root, 'authority.sqlite');
+  const store = openProjectStore(filename);
+  const {projectId} = store.save(registration);
+  store.putProjectConfig(projectId, {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 0});
+  store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+  store.close();
+  const db = new DatabaseSync(filename);
+  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+
+  const cli = spawnSync(process.execPath, ['bin/project.mjs', 'git-hooks', 'install', repository], {
+    cwd: control, env: {...smokeGitEnv(), XIESHU_PROJECT_STATE: filename}, encoding: 'utf8',
+  });
+  assert.equal(cli.status, 1, cli.stdout + cli.stderr);
+  assert.match(cli.stderr, /gitHooks\.installationRequested/);
+  assert.doesNotMatch(cli.stderr, /先启用 project-git-hooks/);
+});
+
+test('Git Hook CLI reports active acceptance instances as retained before idle disablement', async t => {
+  const tree = await fixture(t);
+  const filename = path.join(tree.root, 'authority.sqlite');
+  const store = openProjectStore(filename);
+  const {projectId} = store.save(registration);
+  store.putContainer({projectId, containerId: 'acceptance', name: 'acceptance', businessType: 'acceptance'});
+  store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+  store.putInstance({projectId, containerId: 'acceptance', instanceId: 'accepting'});
+  store.close();
+
+  const binary = path.join(tree.root, 'orca-fixture');
+  await writeFile(binary, `#!/usr/bin/env node
+const repo = ${JSON.stringify(tree.repos[0])};
+console.log(JSON.stringify(process.argv[2] === 'repo' ? {ok: true, result: {repos: [repo]}} : {ok: false}));
+`, {mode: 0o700});
+  const cli = () => spawnSync(process.execPath, [control + 'bin/project.mjs', 'git-hooks', 'uninstall', repository], {
+    cwd: control,
+    env: {...smokeGitEnv(), ORCA_CLI_COMMAND: binary, XIESHU_PROJECT_STATE: filename},
+    encoding: 'utf8',
+  });
+  const retained = cli();
+  assert.equal(retained.status, 0, retained.stdout + retained.stderr);
+  const retainedReport = JSON.parse(retained.stdout);
+  assert.equal(retainedReport.status, 'retained');
+  assert.match(retainedReport.reason, /在途实例/);
+  assert.match(retainedReport.blockers.join(), /在途实例/);
+
+  const closed = openProjectStore(filename);
+  try { closed.putInstance({projectId, containerId: 'acceptance', instanceId: 'accepting', state: 'closed'}); }
+  finally { closed.close(); }
+  const idle = cli();
+  assert.equal(idle.status, 0, idle.stdout + idle.stderr);
+  const idleReport = JSON.parse(idle.stdout);
+  assert.equal(idleReport.status, 'disabled');
+  assert.doesNotMatch(idleReport.reason, /在途实例/);
+  await absent(path.join(tree.common, 'xieshu-v2'));
+});

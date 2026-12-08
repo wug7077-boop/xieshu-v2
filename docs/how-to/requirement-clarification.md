@@ -1,6 +1,6 @@
 # 需求澄清：A 与 A→B
 
-本指南介绍 `requirement-clarification`。A 维护需求草稿。操作员在当前管控入口批准整版后，B 在独立 Orca 工作树按固定草稿、代码基准和获准执行方式调查，再将证据交回 A。两者共用一个仓级开关。此能力不替代既有 A→D/EF/O 流程，旧流程及入口保持原样。
+本指南介绍 `requirement-clarification`。A 维护需求草稿。操作员在当前管控入口批准整版后，B 在独立 Orca 工作树按固定草稿、代码基准和获准执行方式调查，再将证据交回 A。本地会话 Hook 的启用和路由提示按登记库的配置权威阶段读取。此能力不替代既有 A→D/EF/O 流程，旧流程及入口保持原样。
 
 ## 启用与权限
 
@@ -11,7 +11,18 @@ export XIESHU_PROJECT_STATE=/secure/control/state/projects.sqlite
 npm run --silent project -- flow-plugins enable requirement-clarification --repository owner/repo
 ```
 
-目标仓须先登记并启用插件。全局「工作台管控」默认开启，在工作台「流程插件 → 全局设置」切换。开启时预览在所属任务的「任务对话」里生成审批卡，操作员在卡上直接批准，系统自动唤醒绑定的任务会话，由它在原 Run 派发，「调查详情」只用于回读。停用时操作员直接在主 Agent 会话确认，主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换后立即应用到尚未批准的预览。
+目标仓须先登记。用 `npm run --silent project -- config show --global --json` 查看 `authorityPhase`。上面的启用命令适用于 `legacy`、`shadow` 的本地 Hook，也用于仍读取旧插件的控制端入口。
+
+在 `cutover-frozen`、`retired` 阶段，按以下示例启用本地 Hook，并为它选择要提示的管控入口。分别用 `config show --repository owner/repo --json` 和 `config show --global --json` 回读当前 `revision`，替换示例中的修订号。每次不同的修改使用新的操作键。
+
+```sh
+npm run --silent project -- config set --repository owner/repo --expected-revision 0 --operation-key clarify-hook-1 clarification.enabled=true
+npm run --silent project -- config set --global --expected-revision 0 --operation-key clarify-channel-1 interaction.operatorChannel=main-agent
+```
+
+`interaction.operatorChannel` 取 `workbench` 或 `main-agent`，默认是 `workbench`。切权后要同时调整审批入口和本地提示时，分别更新服务的旧开关与本地 Hook 的全局配置。
+
+控制端审批和任务对话的全局「工作台管控」继续使用 `workbench-control`，默认开启，在工作台「流程插件 → 全局设置」切换。开启时预览在所属任务的「任务对话」里生成审批卡，操作员在卡上直接批准，系统自动唤醒绑定的任务会话，由它在原 Run 派发，「调查详情」只用于回读。停用时操作员直接在主 Agent 会话确认，主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换后立即应用到尚未批准的预览。
 
 也可让主 Agent 从可信控制端切换：
 

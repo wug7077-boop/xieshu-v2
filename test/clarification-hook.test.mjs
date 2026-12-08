@@ -1149,3 +1149,32 @@ test('the user-scoped CLI follows the configured Claude and Codex directories wh
   assert.equal(cli('uninstall').installed, false);
   assert.deepEqual(JSON.parse(readFileSync(codexFile, 'utf8')), custom);
 });
+
+test('Clarification switches both settings while keeping its session topic after legacy table removal', async t => {
+  const {repoDir, statePath, repository} = setupRepoFixture(t);
+  const hook = () => runClarificationHook({
+    stdinText: JSON.stringify({cwd: repoDir, hook_event_name: 'UserPromptSubmit', prompt: '继续讨论'}),
+    agent: 'claude', env: orcaEnv(), filename: statePath,
+  });
+  const store = openProjectStore(statePath);
+  try {
+    const {projectId} = store.save({profile: {repository}, state: 'active'});
+    const migration = phase => store.putConfigMigration({migrationKey: 'container-config-v1', phase});
+    store.putClarificationTopic({repository, topic: 'current', sessionId: NATIVE, closure: null});
+    store.putProjectConfig(projectId, {set: {'clarification.enabled': true}}, {expectedRevision: 0});
+    store.putGlobalConfig({set: {'interaction.operatorChannel': 'main-agent'}}, {expectedRevision: 0});
+    migration('shadow');
+    assert.equal((await hook()).decision.reason, 'plugin-disabled');
+    migration('cutover-frozen');
+    const agent = await hook();
+    assert.equal(agent.decision.action, 'inject');
+    assert.match(agent.output.hookSpecificOutput.additionalContext, /主题 current/);
+    assert.match(agent.output.hookSpecificOutput.additionalContext, /工作台管控已关闭/);
+    migration('retired');
+    const db = new DatabaseSync(statePath);
+    try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+    assert.equal((await hook()).decision.action, 'inject');
+    store.putGlobalConfig({unset: ['interaction.operatorChannel']}, {expectedRevision: 1});
+    assert.doesNotMatch((await hook()).output.hookSpecificOutput.additionalContext, /工作台管控已关闭/);
+  } finally { store.close(); }
+});

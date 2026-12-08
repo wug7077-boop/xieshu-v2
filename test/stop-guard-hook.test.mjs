@@ -706,3 +706,24 @@ test('交卷前健康只读区分任务绑定、有效安装、插件停用，�
   assert.equal(existsSync(path.join(f.gitDir, 'xieshu-stop-guard')), false);
   assert.equal(existsSync(path.join(f.gitDir, 'config.worktree')), false);
 });
+
+test('Stop CLI switches from the legacy plugin to the project guard setting', async t => {
+  const f = fixture(t);
+  await f.bind();
+  const store = openProjectStore(f.filename);
+  try {
+    const {projectId} = store.projectIdentity(repository);
+    const migration = phase => store.putConfigMigration({migrationKey: 'container-config-v1', phase});
+    store.putProjectConfig(projectId, {set: {'guards.stop.enabled': false}}, {expectedRevision: 0});
+    migration('shadow');
+    assert.equal(cli(f, payload(f, '')).output.decision, 'block');
+    migration('cutover-frozen');
+    assert.deepEqual(cli(f, payload(f, '')).output, {});
+    migration('retired');
+    const db = new DatabaseSync(f.filename);
+    try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+    assert.deepEqual(cli(f, payload(f, '')).output, {});
+    store.putProjectConfig(projectId, {unset: ['guards.stop.enabled']}, {expectedRevision: 1});
+    assert.equal(cli(f, payload(f, '')).output.decision, 'block');
+  } finally { store.close(); }
+});
