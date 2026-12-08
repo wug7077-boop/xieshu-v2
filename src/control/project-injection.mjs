@@ -467,6 +467,8 @@ async function build({repository, user, run, uninstall, settings, snapshot, read
   }
   return {scope: user ? 'user' : 'project',
     ...(project && {repository: project.profile.repository, registration: project.onboardPlan}),
+    keepProjectGitHooksDisabled: registration?.authoritative && registration.gitHookDemand &&
+      !registration.plugins.includes(gitHooksPlugin),
     items, blockers, references};
 }
 
@@ -494,7 +496,7 @@ function present(plan, action, uninstall) {
   return report;
 }
 
-function recoveryVerified(report, results, readback, user) {
+function recoveryVerified(plan, report, results, readback, user) {
   if (report.expired || report.blockers.length || results.some(row => row.status === 'failed')) return false;
   // Repository recovery always checks the old Git lock. Without demand it can finish
   // removal, or verify the installation retained for a different project.
@@ -506,8 +508,12 @@ function recoveryVerified(report, results, readback, user) {
   const required = readback.items.filter(item => applied.has(item.id) || (user
     ? item.scope === 'user' && item.id !== 'user-codex-hook-trust'
     : item.id === 'git-hooks' || pluginIds.includes(item.id)));
+  const installedForContainer = plan.keepProjectGitHooksDisabled && git?.change === 'install' && git.status === 'applied';
   return required.every(item => (item.configurationStatus ?? item.status) === 'pass' ||
-    (item.id === 'git-hooks' && git?.change === 'remove' && git.status === 'applied' && item.status === 'disabled'));
+    (item.status === 'disabled' && (
+      (item.id === 'git-hooks' && git?.change === 'remove' && git.status === 'applied') ||
+      (item.id === gitHooksPlugin.id && installedForContainer)
+    )));
 }
 
 /** The status, planning and mutation paths project the same inventory. */
@@ -572,7 +578,7 @@ export async function projectInjection(action, {
         }
       }
       const readback = present(await build({...context, uninstall: false, observe: true}), 'status', false);
-      if (lease.recovering && !recoveryVerified(report, results, readback, user)) {
+      if (lease.recovering && !recoveryVerified(plan, report, results, readback, user)) {
         throw Object.assign(new Error('uninstall-recovery-required: 安装回读未通过'), {reason: 'uninstall-recovery-required'});
       }
       needsRecovery = uninstall && needsRecovery && results.some(row => row.status === 'failed');

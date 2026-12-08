@@ -273,13 +273,13 @@ export async function projectGitHooks(action, registration, { run = command, ena
   const { repository } = registration.profile;
   filename ??= await projectStorePath();
   let pluginEnabled = enabled;
+  let authoritative = false;
   if (existsSync(filename)) {
     const store = openProjectStore(filename, {readOnly: true});
     try {
       pluginEnabled = store.readSnapshot(() => {
-        if (isConfigAuthoritative(store.configAuthorityPhase())) {
-          return Boolean(store.get(repository) && store.gitHookDemand(repository).demanders.length);
-        }
+        authoritative = isConfigAuthoritative(store.configAuthorityPhase());
+        if (authoritative) return Boolean(store.get(repository) && store.gitHookDemand(repository).demanders.length);
         const setting = enabled === undefined || enabled === null
           ? store.flowPlugin(plugin, 'repository:' + repository.toLowerCase()) : null;
         const configured = enabled ?? (setting ? Boolean(setting.enabled) : true);
@@ -291,7 +291,10 @@ export async function projectGitHooks(action, registration, { run = command, ena
   }
   if (action === 'install' && registration.state !== 'active') throw new Error('项目已暂停，无法安装项目级 Git 钩子');
   if (action === 'install' && !pluginEnabled) {
-    throw Object.assign(new Error('项目级 Git 钩子开关已停用，请先启用 ' + plugin), { reason: 'plugin-disabled' });
+    const message = authoritative
+      ? '项目级 Git 钩子没有安装需求，请核对项目或可写容器的 gitHooks.installationRequested'
+      : '项目级 Git 钩子开关已停用，请先启用 ' + plugin;
+    throw Object.assign(new Error(message), {reason: 'plugin-disabled'});
   }
   const git = gitReader(run);
   const repoPath = (await sourceRepo(repository, run)).path;

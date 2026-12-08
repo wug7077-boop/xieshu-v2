@@ -3077,6 +3077,21 @@ test('authoritative injection skips Git Hook installation for an acceptance-only
   assert.ok(applied.results.every(row => row.status === 'applied'), JSON.stringify(applied.results));
 });
 
+function interruptedProjectUninstall(f, set) {
+  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import {openProjectStore} from './src/control/project-store.mjs';
+    const store = openProjectStore(process.argv[1]);
+    const repository = process.argv[2];
+    const {projectId} = store.projectIdentity(repository);
+    store.acquireInjectionLease({repository, intent: 'uninstall'});
+    const {revision} = store.projectConfig(projectId);
+    store.putProjectConfig(projectId, {set: JSON.parse(process.argv[3])}, {expectedRevision: revision});
+    process.kill(process.pid, 'SIGKILL');
+  `, f.filename, repository, JSON.stringify(set)], {env: f.env, timeout: 60000});
+  assert.equal(child.signal, 'SIGKILL');
+  return child.pid;
+}
+
 test('authoritative acceptance-only recovery releases an interrupted uninstall without installing Git Hooks', async t => {
   const f = await fixture(t, {acceptanceOnly: true});
   f.update(store => {
@@ -3085,17 +3100,7 @@ test('authoritative acceptance-only recovery releases an interrupted uninstall w
     store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
   });
   await f.injection('apply');
-  const child = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import {openProjectStore} from './src/control/project-store.mjs';
-    const store = openProjectStore(process.argv[1]);
-    const repository = process.argv[2];
-    const {projectId} = store.projectIdentity(repository);
-    store.acquireInjectionLease({repository, intent: 'uninstall'});
-    const {revision} = store.projectConfig(projectId);
-    store.putProjectConfig(projectId, {set: {'clarification.enabled': false}}, {expectedRevision: revision});
-    process.kill(process.pid, 'SIGKILL');
-  `, f.filename, repository], {env: f.env, timeout: 60000});
-  assert.equal(child.signal, 'SIGKILL');
+  const ownerPid = interruptedProjectUninstall(f, {'clarification.enabled': false});
   const db = new DatabaseSync(f.filename);
   try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
   await assert.rejects(f.injection('apply'), /uninstall-recovery-required/);
@@ -3103,7 +3108,7 @@ test('authoritative acceptance-only recovery releases an interrupted uninstall w
 
   const lock = path.join(f.main, '.git', 'xieshu-v2', 'git-hooks.lock');
   await mkdir(lock, {recursive: true});
-  await symlink(String(child.pid), path.join(lock, 'owner'));
+  await symlink(String(ownerPid), path.join(lock, 'owner'));
   await writeFile(path.join(lock, 'uninstall'), '');
   const recovery = await f.injection('apply', {recoverStaleLease: true});
   assert.equal(gitHook(recovery.readback).status, 'disabled');
@@ -3173,5 +3178,52 @@ test('a graceful partial Git Hook uninstall failure preserves its evidence for e
   assert.equal(gitHook(recovered.readback).status, 'disabled');
   await assert.rejects(stat(directory), {code: 'ENOENT'});
   await assert.rejects(stat(lock), {code: 'ENOENT'});
+  assert.equal(f.update(store => store.uninstallAdmissionBlocker(repository)), null);
+});
+
+test('authoritative injection applies the confirmed plan without overwriting a default container declaration', async t => {
+  const f = await fixture(t);
+  const containerId = 'single-pr-default';
+  const {projectId} = f.update(store => {
+    const owner = store.projectIdentity(repository);
+    store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
+    const row = store.container(owner.projectId, containerId);
+    store.putContainer({...row, config: {...row.config, gitHooks: {installationRequested: false}}});
+    return owner;
+  });
+  const plan = await f.injection('plan');
+  assert.equal(gitHook(plan).change, 'skip');
+  const confirmed = await f.injection('apply', {planId: plan.planId});
+  assert.equal(confirmed.expired, undefined);
+  assert.equal(gitHook(confirmed.readback).status, 'disabled');
+  const unconfirmed = await f.injection('apply');
+  assert.equal(gitHook(unconfirmed.readback).status, 'disabled');
+  assert.ok(!unconfirmed.results.some(row => row.id === 'git-hooks'));
+  assert.equal(f.update(store => {
+    store.save(store.get(repository));
+    return store.container(projectId, containerId).config.gitHooks?.installationRequested;
+  }), false);
+  await assert.rejects(f.git(f.main, 'config', '--get', 'core.hooksPath'), {code: 1});
+});
+
+test('authoritative recovery reinstalls the hooks demanded by a container with the project switch disabled', async t => {
+  const f = await fixture(t);
+  const {projectId} = f.update(store => {
+    const owner = store.projectIdentity(repository);
+    store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+    store.putContainerConfigOverride(owner.projectId, 'single-pr-default',
+      {set: {'gitHooks.installationRequested': true}}, {expectedRevision: 0});
+    return owner;
+  });
+  await f.injection('apply');
+  interruptedProjectUninstall(f, {'gitHooks.installationRequested': false});
+  await assert.rejects(f.injection('apply'), /uninstall-recovery-required/);
+
+  const recovery = await f.injection('apply', {recoverStaleLease: true});
+  assert.equal(item(recovery.readback, 'project-git-hooks').status, 'disabled');
+  assert.equal(gitHook(recovery.readback).status, 'pass');
+  assert.ok(recovery.results.some(row => row.id === 'git-hooks' && row.status === 'applied'));
+  assert.equal(f.update(store => store.projectConfig(projectId).document.gitHooks.installationRequested), false);
+  assert.equal(injectionLease(f), undefined);
   assert.equal(f.update(store => store.uninstallAdmissionBlocker(repository)), null);
 });

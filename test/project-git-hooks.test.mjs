@@ -1048,3 +1048,22 @@ test('Git Hook installation in new authority follows writer declarations and pre
   assert.equal((await hooks('uninstall')).changed, true);
   assert.equal((await hooks('status')).status, 'disabled');
 });
+
+test('Git Hook CLI refusal points to the authoritative installation setting after legacy table removal', async t => {
+  const tree = await fixture(t);
+  const filename = path.join(tree.root, 'authority.sqlite');
+  const store = openProjectStore(filename);
+  const {projectId} = store.save(registration);
+  store.putProjectConfig(projectId, {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 0});
+  store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+  store.close();
+  const db = new DatabaseSync(filename);
+  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+
+  const cli = spawnSync(process.execPath, ['bin/project.mjs', 'git-hooks', 'install', repository], {
+    cwd: control, env: {...smokeGitEnv(), XIESHU_PROJECT_STATE: filename}, encoding: 'utf8',
+  });
+  assert.equal(cli.status, 1, cli.stdout + cli.stderr);
+  assert.match(cli.stderr, /gitHooks\.installationRequested/);
+  assert.doesNotMatch(cli.stderr, /先启用 project-git-hooks/);
+});

@@ -722,19 +722,27 @@ const taskContainerId = 'standalone-task';
 
 function profileContainers(db, profile, preserveFloor = true) {
   const containers = [];
-  const singlePr = singlePrContainerConfig(profile);
-  if (singlePr) {
-    // Refreshing a legacy profile or health record must preserve an independent
-    // tightening saved on its container. An explicit profile change replaces it.
-    const current = preserveFloor && db.prepare(`SELECT json_extract(c.config_json,'$.guardFloor') AS floor
+  const authoritative = isConfigAuthoritative(configAuthorityPhase(db));
+  function add(containerId, businessType, config, keepFloor = false) {
+    const keepGitHooks = authoritative && containerConfigContract(businessType)?.fields.includes('gitHooks.installationRequested');
+    const stored = (keepFloor || keepGitHooks) && db.prepare(`SELECT c.business_type, c.config_json
       FROM containers c JOIN project_identities i USING(project_id)
-      WHERE i.repository=? AND c.container_id=?`).get(repositoryKey(profile.repository), defaultContainerId);
-    const config = {baseBranch: profile.baseBranch, ...singlePr};
-    if (current?.floor) config.guardFloor = JSON.parse(current.floor);
-    containers.push({containerId: defaultContainerId, businessType: 'single-pr', config: JSON.stringify(config)});
+      WHERE i.repository=? AND c.container_id=?`).get(repositoryKey(profile.repository), containerId);
+    const current = stored ? JSON.parse(stored.config_json) : undefined;
+    // Refreshing a legacy profile can carry over an independently tightened Floor.
+    if (keepFloor && current?.guardFloor) config = {...config, guardFloor: current.guardFloor};
+    // Once cut over, the container owns its Git Hook declaration. An absent
+    // declaration inherits the project value, even if the profile still declares one.
+    if (keepGitHooks && stored?.business_type === businessType) {
+      config = {...config, gitHooks: current?.gitHooks};
+    }
+    containers.push({containerId, businessType, config: JSON.stringify(config)});
   }
+
+  const singlePr = singlePrContainerConfig(profile);
+  if (singlePr) add(defaultContainerId, 'single-pr', {baseBranch: profile.baseBranch, ...singlePr}, preserveFloor);
   for (const [businessType, config] of Object.entries(profile.containers ?? {})) {
-    if (businessType !== 'single-pr') containers.push({containerId: businessType, businessType, config: JSON.stringify(config)});
+    if (businessType !== 'single-pr') add(businessType, businessType, config);
   }
   return containers;
 }
