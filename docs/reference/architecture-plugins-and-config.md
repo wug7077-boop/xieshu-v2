@@ -16,7 +16,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 ### 项目注入与共享底座
 
-项目接入页通过 `project-console` 读取控制端 `project injection` 与 `project doctor` 共用的清单，回读接入、CI、项目级 Git 钩子、仓级开关及用户级触发入口。`injection apply` 通过登记库中的单行 SQLite 租约串行办理项目及共享用户配置注入；卸载预留与任务预留共用短写事务互锁，进程中断后卸载持续阻断准入直到操作员显式恢复重装。项目卸载只处理该仓；共享底座卸载要求引用归零。
+项目接入页通过 `project-console` 读取控制端 `project injection` 与 `project doctor` 共用的清单，回读接入、CI、项目级 Git 钩子、仓级开关及用户级触发入口。`injection apply` 通过登记库中的单行 SQLite 租约串行办理项目及共享用户配置注入；卸载预留与任务预留共用短写事务互锁，进程中断后卸载持续阻断准入，直到操作员显式恢复并通过回读。项目卸载只处理该仓。共享底座引用包括可切换的项目开关、容器 Git Hook 需求和写入占用。切权后，注入把澄清、Git Hook 和 Stop 的项目开关写入 `project_config`，配置变更与写入同事务投影。PreTool 平台 Floor 为只读条目。
 
 用户级澄清、工具执行前护栏、交卷自检和任务通信共享固定的 `~/.local/bin/xieshu-hook` 启动器，绑定控制树和登记库，通过 POSIX `exec` 转发到对应 Node 脚本；换发布目录只更新 CLI 与启动器，三端配置沿用已审阅命令。Codex 授权诊断按配置文件路径、事件、组序号、处理器序号及 `matcher` 只读核对 `[hooks.state]`；安装与卸载保护已停用位置和其他处理器的授权指纹，无法无损改写或存在未核实的第三方启动器依赖时保留原文与启动器（具体词法解析与边界见源码与回归测试）。[项目注入清单](../../src/control/project-injection.mjs) · [启动器](../../src/control/global-trigger.mjs) · [Codex 授权诊断](../../src/control/codex-hook-trust.mjs) · [操作说明](../how-to/project-onboarding.md#受管项目注入)
 
@@ -40,8 +40,10 @@ L0 的角色目录声明可选 Agent、作用域和可用强度。每层配置�
 
 `project config shadow-migrate` 先在只读快照核对逐项有效值，再在短事务内复核输入与目标快照，写入三层配置、缺失的 review 角色和 `shadow` 回执。缺失的 review 角色回填至 `agent_profiles` 并标记为影子数据，旧角色读取入口继续解析原审查配置，原订阅快照和增量排除影子回填。活跃仓关闭 PreTool 会阻断演练；已登记容器旧覆盖超出 C0 允许字段时报告 `unsupported-container-override` 并拒绝写入整库。运行时继续以旧配置和旧 Floor 为准。[影子迁移器](../../src/control/config-migration.mjs) · [回归夹具](../../test/config-migration.test.mjs)
 
+本地 Stop、Clarification 与 PreTool Hook 在同一个 SQLite 只读快照读取 `config_migrations` 阶段。缺少迁移表或记录，以及 `legacy` / `shadow` 阶段沿用 `flow_plugins`；`cutover-frozen` / `retired` 阶段则不查询旧表。此时 Stop 取项目 `guards.stop.enabled`（默认启用），Clarification 取项目 `clarification.enabled`（默认关闭）与全局 `interaction.operatorChannel`（由旧 `workbench-control` 迁入），并在同快照读取主题和决定。已登记且未移除项目的受管写角色始终应用 `pretool-r1-r4` 平台 Floor，项目开关不能停用；已移除项目不应用该 Floor。轻量 Hook 只读使用 C0 解析器，不经过 DSH 或项目存储入口。
+
 ### 三层配置 v1 纯契约
 
-全局、项目和容器覆盖文档各自带 `schemaVersion`。C0 契约校验文档和显式 `set` / `unset` 补丁，输出规范文档、变化标记与字段来源。容器覆盖按 `businessType` 限制可写字段。持久化和配置入口负责读写与并发控制，解析函数只接收显式输入。现行 Hook、交付和配置入口继续以 `flow_plugins` 与现有 `validateContainerFloor` / `singlePrPathFloor` 为运行时依据。[平台设置契约](../../src/platform/contracts/platform-settings.mjs) · [容器配置契约](../../src/platform/contracts/container-config.mjs) · [现行 Floor 入口](../../src/control/project-store.mjs)
+全局、项目和容器覆盖文档各自带 `schemaVersion`。C0 契约校验文档和显式 `set` / `unset` 补丁，输出规范文档、变化标记与字段来源。容器覆盖按 `businessType` 限制可写字段。持久化和配置入口负责读写与并发控制，解析函数只接收显式输入。切权前的兼容入口仍以 `flow_plugins` 为准；切权后 Hook、注入与 Git Hook 需求分别按 C0 解析 `project_config`、`global_config` 与 `container_config_overrides`，不读写旧插件表。[平台设置契约](../../src/platform/contracts/platform-settings.mjs) · [容器配置契约](../../src/platform/contracts/container-config.mjs) · [配置入口](../../src/control/project-store.mjs)
 
 容器声明或覆盖提供 `guardFloor` 时，按平台、项目路径策略、容器声明和容器覆盖的顺序收紧约束。共享平台节点按角色投影，写者保留 `pretool-r1-r4` 等必选节点，验收容器保留 `read-only-workspace` 并拒绝配置写者节点。父层变更校验逐个试算子容器并返回冲突，保留原覆盖供处置。无容器声明 Floor 且无覆盖 Floor 时，`effectivePathFloor` 为 `undefined`，保持旧入口路径绑定条件。治理入口直接绑定 Floor，普通工单还解析项目白名单，切片按各自允许清单取交集；拒绝项可使用相对路径或目录前缀。
