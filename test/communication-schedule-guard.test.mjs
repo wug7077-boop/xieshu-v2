@@ -60,6 +60,9 @@ test('user schedule hook uses the Antigravity session for the Git checkout in wo
   assert.deepEqual(await invoke({cwd: home, workspacePaths: [otherTree, tree]}), {});
   assert.deepEqual(await invoke({cwd: home, workspacePaths: [tree, otherTree]}), {});
   assert.deepEqual(await invoke({cwd: otherTree, workspacePaths: [tree]}), {});
+  const incompleteTree = path.join(home, 'incomplete');
+  await mkdir(path.join(incompleteTree, '.git'), {recursive: true});
+  assert.deepEqual(await invoke({cwd: home, workspacePaths: [incompleteTree, tree]}), {});
   assert.equal((await invoke({cwd: tree, workspacePaths: [otherTree, tree]})).decision, 'deny');
   assert.equal((await invoke({workspacePaths: [tree, nested]})).decision, 'deny');
   fixture.setAgents([agy, claude, {...agy, orcaSessionId: randomUUID()}]);

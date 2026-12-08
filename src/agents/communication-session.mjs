@@ -1,4 +1,4 @@
-import { realpathSync } from 'node:fs';
+import { lstatSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { command, orca, sessionIdFormat } from './native-orca.mjs';
 
@@ -13,6 +13,26 @@ async function gitRoot(read, cwd) {
   return realpathSync(top);
 }
 
+function isOutsideGitCheckout(error, cwd) {
+  if (error.code !== 128) return false;
+  const message = error.stderr?.trimEnd();
+  if (message === 'fatal: this operation must be run in a work tree') return true;
+  const mount = /^fatal: not a git repository \(or any parent up to mount point (.+)\)\r?\nStopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.$/.exec(message);
+  if (!mount && message !== 'fatal: not a git repository (or any of the parent directories): .git') return false;
+
+  // Git can emit the same diagnostic when an existing .git marker is unreadable.
+  try {
+    for (let directory = realpathSync(cwd); ;) {
+      if (lstatSync(path.join(directory, '.git'), {throwIfNoEntry: false})) return false;
+      const parent = path.dirname(directory);
+      if (parent === directory || directory === mount?.[1]) return true;
+      directory = parent;
+    }
+  } catch {
+    return false;
+  }
+}
+
 async function hookGitCheckout(cwd) {
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return undefined;
   try {
@@ -21,13 +41,7 @@ async function hookGitCheckout(cwd) {
     }), cwd);
     return {cwd, top};
   } catch (error) {
-    const message = error.stderr?.trimEnd();
-    const knownNonCheckout = error.code === 128 && (
-      message === 'fatal: not a git repository (or any of the parent directories): .git' ||
-      message === 'fatal: this operation must be run in a work tree' ||
-      /^fatal: not a git repository \(or any parent up to mount point .+\)\r?\nStopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.$/.test(message)
-    );
-    return knownNonCheckout ? undefined : {failure: 'workspace-unavailable'};
+    return isOutsideGitCheckout(error, cwd) ? undefined : {failure: 'workspace-unavailable'};
   }
 }
 
