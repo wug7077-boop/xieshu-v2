@@ -44,6 +44,11 @@ export const entries = {
     label: 'Agent 配置',
     path: '<path d="M4 6h4m4 0h8M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>',
   },
+  'container-config': {
+    href: '/xieshu/config/',
+    label: '容器配置',
+    path: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m6-11h3m-3 6h3"/>',
+  },
   investigations: {
     href: '/xieshu/investigations/',
     label: '调查详情',

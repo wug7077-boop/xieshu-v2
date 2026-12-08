@@ -15,7 +15,7 @@ import { runCommunicationHook } from '../src/control/communication-hook.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { communicationError, communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { openProjectStore } from '../src/control/project-store.mjs';
+import { containerConfigMigrationKey, openProjectStore } from '../src/control/project-store.mjs';
 
 const repository = 'acme/demo';
 const session = '11111111-1111-4111-8111-111111111111';
@@ -1024,8 +1024,173 @@ async function workbenchControlFixture(t) {
     });
     return {status: response.status, body: await response.json()};
   }
-  return {home, env, store, db, server, credential, post};
+  async function get(token, route, query, headers = {}) {
+    const response = await fetch(server.url + '/v1/' + route + '?' + new URLSearchParams(query), {
+      headers: {authorization: 'Bearer ' + token, ...headers},
+    });
+    return {status: response.status, body: await response.json()};
+  }
+  return {home, env, store, db, server, credential, post, get};
 }
+
+const configContainerId = 'single-pr-default';
+
+function seedConfigurationContainer(store) {
+  return store.save({state: 'active', profile: {repository, baseBranch: 'main',
+    workflow: 'ci.yml', job: 'checks', allowedPaths: ['src']}}).projectId;
+}
+
+test('configuration HTTP reads shadow state and rejects all writes before authority moves', async t => {
+  const {store, db, credential, get, post} = await workbenchControlFixture(t);
+  const full = credential('workbench', repository, 'full');
+  credential('workbench', 'global', 'full');
+  const projectId = seedConfigurationContainer(store);
+  const cases = [
+    ['global', {}, {'orca.worktreeDisplayName': false}, 'orca.worktreeDisplayName'],
+    ['project', {repository}, {'clarification.enabled': true}, 'clarification.enabled'],
+    ['container', {repository, containerId: configContainerId}, {'candidates.dualCandidate': true}, 'candidates.dualCandidate'],
+  ];
+  const counts = () => ['global_config', 'project_config', 'container_config_overrides', 'change_stream', 'command_receipts']
+    .map(table => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n);
+  for (const phase of ['legacy', 'shadow']) {
+    if (phase === 'shadow') {
+      store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase});
+      store.putProjectConfig(projectId, {set: {'review.dispatchEnabled': false}}, {expectedRevision: 0});
+    }
+    const before = counts();
+    for (const [scope, target, set, path] of cases) {
+      const route = 'config/' + scope;
+      const {status, body} = await get(full, route, target);
+      assert.equal(status, 200, JSON.stringify(body));
+      assert.equal(body.scope, scope);
+      assert.equal(body.authorityPhase, phase);
+      assert.equal(body.writable, false);
+      for (const key of ['declared', 'overrides', 'effective', 'source', 'revision', 'effectiveRevision', 'mandatoryNodes']) {
+        assert.ok(Object.hasOwn(body, key), scope + ' response missing ' + key);
+      }
+      if (scope !== 'global' && phase === 'shadow') assert.equal(body.effective.review.dispatchEnabled, false);
+      if (scope === 'container') {
+        assert.equal(body.businessType, 'single-pr');
+        assert.equal(body.projectId, projectId);
+        assert.equal(body.containerId, configContainerId);
+        assert.ok(body.mandatoryNodes.includes('path-policy'));
+      }
+      for (const [action, patch] of [['set', {set}], ['unset', {unset: [path]}]]) {
+        const result = await post(full, route, {...target, operationKey: phase + '-' + scope + '-' + action,
+          expectedRevision: body.revision, ...patch});
+        assert.deepEqual([result.status, result.body.code], [409, 'config-authority-legacy']);
+      }
+    }
+    assert.deepEqual(counts(), before);
+  }
+});
+
+test('configuration HTTP checks scopes and atomically applies optimistic idempotent patches', async t => {
+  const {store, db, server, credential, get, post} = await workbenchControlFixture(t);
+  const limited = credential('workbench', repository, 'limited');
+  const full = credential('operator', repository, 'full');
+  credential('operator', 'other/repo', 'full');
+  const projectId = seedConfigurationContainer(store);
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
+  const global = {operationKey: 'global-1', expectedRevision: 0, set: {'orca.worktreeDisplayName': false}};
+  assert.equal((await get(limited, 'config/global', {})).status, 403);
+  assert.equal((await post(limited, 'config/global', global)).status, 403);
+  assert.equal((await post(limited, 'config/global', {...global, repository})).status, 400);
+  assert.equal((await post(full, 'config/global', global)).status, 403);
+  assert.equal(credential('operator', 'global', 'full'), full);
+  const globalOnly = credential('operator', 'global', 'global-only');
+  assert.equal((await get(globalOnly, 'config/global', {})).status, 200);
+  assert.equal((await get(globalOnly, 'config/project', {repository})).status, 403);
+  assert.equal((await get(limited, 'config/project', {repository: 'other/repo'})).status, 403);
+  assert.equal((await post(limited, 'config/container', {...global, repository: 'other/repo',
+    containerId: configContainerId})).status, 403);
+  const extra = await post(full, 'config/global', {...global, extra: true});
+  assert.deepEqual([extra.status, extra.body.code], [400, 'unknown-field']);
+  const unknownQuery = await get(full, 'config/global', {extra: 'true'});
+  assert.deepEqual([unknownQuery.status, unknownQuery.body.code], [400, 'invalid-query']);
+  const origin = await post(full, 'config/global', global, {Origin: server.url});
+  assert.deepEqual([origin.status, origin.body.code], [403, 'origin-rejected']);
+  const streamCount = () => db.prepare('SELECT count(*) AS n FROM change_stream').get().n;
+  const first = await post(full, 'config/global', global);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.authorityPhase, 'cutover-frozen');
+  assert.equal(first.body.writable, true);
+  assert.equal(first.body.revision, 1);
+  assert.equal(first.body.effective.orca.worktreeDisplayName, false);
+  const afterFirst = streamCount();
+  const same = await post(full, 'config/global', {...global, operationKey: 'global-noop', expectedRevision: 1});
+  assert.equal(same.status, 200);
+  assert.equal(same.body.revision, 1);
+  assert.equal(same.body.effectiveRevision, first.body.effectiveRevision);
+  assert.equal(streamCount(), afterFirst);
+  const clear = await post(full, 'config/global', {operationKey: 'global-2', expectedRevision: 1,
+    unset: ['orca.worktreeDisplayName']});
+  assert.equal(clear.status, 200);
+  assert.equal(clear.body.revision, 2);
+  assert.equal(clear.body.effective.orca.worktreeDisplayName, true);
+  assert.equal(db.prepare("SELECT config_json FROM global_config WHERE scope_key='global'").get().config_json, '{}');
+  const afterClear = streamCount();
+  assert.deepEqual(await post(full, 'config/global', global), first);
+  const mismatch = await post(full, 'config/global', {...global, expectedRevision: 2});
+  assert.deepEqual([mismatch.status, mismatch.body.code], [409, 'idempotency-payload-mismatch']);
+  const stale = await post(full, 'config/global', {...global, operationKey: 'global-stale'});
+  assert.deepEqual([stale.status, stale.body.code, stale.body.revision], [409, 'revision-conflict', 2]);
+  assert.equal(streamCount(), afterClear);
+
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'retired'});
+  const target = {repository, containerId: configContainerId};
+  const beforeInheritance = await get(limited, 'config/container', target);
+  assert.equal(beforeInheritance.status, 200);
+  const project = await post(limited, 'config/project', {operationKey: 'project-1', repository,
+    expectedRevision: 0, set: {'review.dispatchEnabled': false}});
+  assert.equal(project.status, 200, JSON.stringify(project.body));
+  assert.equal(project.body.authorityPhase, 'retired');
+  const inherited = await get(limited, 'config/container', target);
+  assert.equal(inherited.body.effective.review.dispatchEnabled, false);
+  assert.equal(inherited.body.source['review.dispatchEnabled'], 'project');
+  assert.equal(inherited.body.revision, beforeInheritance.body.revision);
+  assert.notEqual(inherited.body.effectiveRevision, beforeInheritance.body.effectiveRevision);
+  const override = await post(limited, 'config/container', {...target, operationKey: 'container-1',
+    expectedRevision: 0, set: {'review.dispatchEnabled': true, guardFloor: {allow: ['src/a']}}});
+  assert.equal(override.status, 200, JSON.stringify(override.body));
+  assert.equal(override.body.effective.review.dispatchEnabled, true);
+  assert.equal(override.body.source['review.dispatchEnabled'], 'container');
+  assert.deepEqual(override.body.effectivePathFloor.allow, ['src/a']);
+
+  store.save({...store.get(repository), pathAllowlist: {enabled: true, paths: ['src/b']}});
+  const beforeConflict = streamCount();
+  const receipts = db.prepare('SELECT count(*) AS n FROM command_receipts');
+  const beforeReceipts = receipts.get().n;
+  const conflict = await post(limited, 'config/project', {operationKey: 'project-conflict', repository,
+    expectedRevision: 1, set: {'clarification.enabled': true}});
+  assert.deepEqual([conflict.status, conflict.body.code], [422, 'config-child-conflict']);
+  assert.deepEqual(conflict.body.conflicts.map(child => child.containerId), [configContainerId]);
+  assert.equal(store.projectConfig(projectId).revision, 1);
+  assert.equal(streamCount(), beforeConflict);
+  assert.equal(receipts.get().n, beforeReceipts);
+  const independent = await post(globalOnly, 'config/global', {
+    operationKey: 'global-independent', expectedRevision: 2, set: {'orca.worktreeDisplayName': false},
+  });
+  assert.equal(independent.status, 200);
+  assert.equal(independent.body.revision, 3);
+  assert.equal(independent.body.effective.orca.worktreeDisplayName, false);
+  assert.ok(!('conflicts' in independent.body));
+  assert.equal(store.projectConfig(projectId).revision, 1);
+
+  const scope = {projectId, containerId: configContainerId};
+  const {generation} = store.beginContainerDrain(scope);
+  const {blockers, tombstone} = store.completeContainerTombstone(scope, generation);
+  assert.deepEqual(blockers, []);
+  store.completeLifecycleTombstone(tombstone.tombstoneId);
+  assert.equal((await get(limited, 'config/container', target)).status, 404);
+  assert.deepEqual((await get(limited, 'config/project', {repository})).body.containers, []);
+  const afterRetirement = await post(limited, 'config/project', {
+    operationKey: 'project-after-tombstone', repository, expectedRevision: 1, set: {'clarification.enabled': true},
+  });
+  assert.equal(afterRetirement.status, 200, JSON.stringify(afterRetirement.body));
+  assert.equal(afterRetirement.body.revision, 2);
+  assert.deepEqual(store.containerConfigOverride(projectId, configContainerId).document.guardFloor.allow, ['src/a']);
+});
 
 test('workbench control writes enforce repository grants and record idempotent changes', async t => {
   const {home, env, store, db, server, credential, post} = await workbenchControlFixture(t);

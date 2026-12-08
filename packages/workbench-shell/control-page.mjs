@@ -46,7 +46,7 @@ async function readJson(req) {
   }
 }
 
-export function createControlPage({ origin, mount, assets, client, label, navigation, proxy }) {
+export function createControlPage({ origin, mount, assets, client, label, navigation, proxy, stream, renderHtml = withNavigation }) {
   const host = new URL(origin).host;
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -70,6 +70,7 @@ export function createControlPage({ origin, mount, assets, client, label, naviga
         return json(404, { error: '路径不存在' });
       }
       const route = pathname.slice(mount.length + 1);
+      if (route === 'api/events' && stream) return await stream(req, res, search);
       if (route.startsWith('api/')) {
         const { status, body, allow } = await proxy({
           route: route.slice(4), search, method: req.method,
@@ -91,7 +92,7 @@ export function createControlPage({ origin, mount, assets, client, label, naviga
       if (!asset) return json(404, { error: '路径不存在' });
       const [file, type] = asset;
       const content = await readFile(new URL(file, client), 'utf8');
-      return send(200, type, type === 'text/html' ? withNavigation(content, navigation()) : content);
+      return send(200, type, type === 'text/html' ? renderHtml(content, navigation()) : content);
     } catch (error) {
       const status = [400, 403, 413, 415, 503].includes(error.status) ? error.status : 500;
       return json(status, { error: status === 500 ? label + '暂不可用' : error.message });
