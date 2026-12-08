@@ -142,6 +142,31 @@ async function remainingDemand({filename, repository, repoPath, common, run, wit
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const fingerprint = (hooksPath, files) => ({hooksPath, manifestSha256: sha256(JSON.stringify(files))});
 
+function recoverVerifiedFiles(marker, files, saved) {
+  let expected;
+  try {
+    if (marker === '') {
+      // Older removals only wrote an empty marker. The current manifest can
+      // supply the missing hashes if it still matches the installed receipt.
+      expected = files.map(file => [file.path, file.sha256]);
+    } else {
+      const record = JSON.parse(marker);
+      if (record?.schemaVersion !== 1 || record.hooksPath !== saved.hooksPath ||
+          record.manifestSha256 !== saved.manifestSha256) return;
+      expected = record.files;
+    }
+  } catch { return; }
+  if (!Array.isArray(expected) || expected.length !== files.length) return;
+  const matches = files.every((file, index) => {
+    const entry = expected[index];
+    return Array.isArray(entry) && entry.length === 2 && entry[0] === file.path &&
+      typeof entry[1] === 'string' && /^[a-f0-9]{64}$/.test(entry[1]) &&
+      (file.actualSha256 === undefined || file.actualSha256 === entry[1]);
+  });
+  if (matches && fingerprint(saved.hooksPath, expected).manifestSha256 === saved.manifestSha256) return expected;
+}
+
+
 async function acquireHookLock(lock, recoverStaleLock) {
   const owner = path.join(lock, 'owner');
   const busy = () => new Error('源仓正在执行另一项项目级 Git 钩子操作（锁目录 ' + lock + '）');
@@ -219,21 +244,29 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
         return before;
       }
       const receipt = await ifPresent(() => readFile(receiptPath, 'utf8'));
-      const actual = fingerprint(directory, before.files.map(file => [file.path, file.actualSha256]));
+      const observedFiles = before.files.map(file => [file.path, file.actualSha256]);
       const occupied = await ifPresent(() => lstat(directory));
       const onlyConfig = !occupied?.isDirectory() && before.files.every(file => file.status === 'missing');
       let saved;
       try { saved = JSON.parse(receipt); } catch { /* Missing or damaged owner receipt. */ }
-      // After a known interrupted removal the remaining files must still match
-      // the version authenticated by the saved installation fingerprint.
-      const matchesRemaining = resumeRemoval &&
-        saved?.manifestSha256 === fingerprint(directory, before.files.map(file => [file.path, file.sha256])).manifestSha256 &&
-        before.files.every(file => file.actualSha256 === undefined || file.actualSha256 === file.sha256);
-      if (saved?.hooksPath !== directory || !/^[a-f0-9]{64}$/.test(saved?.manifestSha256) ||
-          !onlyConfig && saved.manifestSha256 !== actual.manifestSha256 && !matchesRemaining) {
-        return {...before, status: 'conflict', reason: '安装指纹无法核实，保留现有 Git Hook'};
+      const conflict = () => ({...before, status: 'conflict', reason: '安装指纹无法核实，保留现有 Git Hook'});
+      if (saved?.hooksPath !== directory || !/^[a-f0-9]{64}$/.test(saved?.manifestSha256)) return conflict();
+
+      let verifiedFiles;
+      if (saved.manifestSha256 === fingerprint(directory, observedFiles).manifestSha256) {
+        verifiedFiles = observedFiles;
+      } else if (resumeRemoval && (await lstat(uninstallMarker)).isFile()) {
+        const marker = await readFile(uninstallMarker, 'utf8');
+        verifiedFiles = recoverVerifiedFiles(marker, before.files, saved);
       }
-      // A failed injection can resume only a removal that reached the verified write phase.
+      if (!onlyConfig && !verifiedFiles) return conflict();
+
+      // Record the authenticated installed version before removing any bytes.
+      if (verifiedFiles) {
+        const marker = {schemaVersion: 1, hooksPath: directory, manifestSha256: saved.manifestSha256, files: verifiedFiles};
+        await writeFile(staged, JSON.stringify(marker), {flag: 'wx', mode: 0o600});
+        await rename(staged, uninstallMarker);
+      }
       keepUninstallMarker = preserveFailedRemoval;
       if (before.configured.includes(directory)) {
         await git(repoPath, ['config', '--local', '--fixed-value', '--unset-all', 'core.hooksPath', directory]);

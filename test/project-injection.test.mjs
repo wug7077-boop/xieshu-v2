@@ -3125,6 +3125,8 @@ test('recovery finishes a partially removed Git Hook once the container withdraw
   const directory = (await f.git(f.main, 'config', '--get', 'core.hooksPath')).trim();
   const receipt = path.join(f.main, '.git', 'xieshu-v2', 'git-hooks-fingerprint.json');
   await killedApply(f, true);
+  // Recover a partial removal started before file hashes were recorded.
+  await writeFile(path.join(path.dirname(directory), 'git-hooks.lock', 'uninstall'), '');
   // Simulate interruption after unlinking one of the fingerprinted files.
   await rm(path.join(directory, 'pre-commit'));
   f.update(store => {
@@ -3226,4 +3228,56 @@ test('authoritative recovery reinstalls the hooks demanded by a container with t
   assert.equal(f.update(store => store.projectConfig(projectId).document.gitHooks.installationRequested), false);
   assert.equal(injectionLease(f), undefined);
   assert.equal(f.update(store => store.uninstallAdmissionBlocker(repository)), null);
+});
+
+test('recovery authenticates remaining files from an older Hook installation', async t => {
+  for (const [scenario, change] of [
+    ['verified older bytes are removed', null],
+    ['changed remaining bytes block recovery', 'file'],
+    ['rewriting the marker cannot override the installation receipt', 'marker'],
+  ]) {
+    await t.test(scenario, async t => {
+      const f = await fixture(t);
+      await f.injection('apply');
+      const directory = (await f.git(f.main, 'config', '--get', 'core.hooksPath')).trim();
+      const receipt = path.join(path.dirname(directory), 'git-hooks-fingerprint.json');
+      const oldSource = path.join(directory, 'src/agents/git-hook-check.mjs');
+      await writeFile(oldSource, '// Installed by an older release\n' + await readFile(oldSource, 'utf8'));
+      const paths = ['pre-commit', 'pre-push', 'src/agents/git-hook-check.mjs', 'src/domain/path-policy.mjs',
+        'src/domain/project.mjs', 'src/domain/issue-task.mjs'];
+      const files = await Promise.all(paths.map(async name => [name,
+        createHash('sha256').update(await readFile(path.join(directory, name))).digest('hex')]));
+      const saved = {hooksPath: directory,
+        manifestSha256: createHash('sha256').update(JSON.stringify(files)).digest('hex')};
+      await writeFile(receipt, JSON.stringify(saved));
+      f.update(store => {
+        const {projectId} = store.projectIdentity(repository);
+        store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
+        store.putContainerConfigOverride(projectId, 'single-pr-default',
+          {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 0});
+      });
+      await killedApply(f, true);
+      const marker = path.join(path.dirname(directory), 'git-hooks.lock', 'uninstall');
+      assert.deepEqual(JSON.parse(await readFile(marker, 'utf8')), {schemaVersion: 1, ...saved, files});
+      await rm(path.join(directory, 'pre-commit'));
+
+      if (change) {
+        const changed = '// Changed after the uninstall was interrupted\n';
+        await writeFile(oldSource, changed);
+        if (change === 'marker') {
+          files.find(([name]) => name === 'src/agents/git-hook-check.mjs')[1] = createHash('sha256').update(changed).digest('hex');
+          await writeFile(marker, JSON.stringify({schemaVersion: 1, ...saved, files}));
+        }
+        await assert.rejects(f.injection('apply', {recoverStaleLease: true}), /uninstall-recovery-required/);
+        assert.equal(await readFile(oldSource, 'utf8'), changed);
+        assert.equal(injectionLease(f).state, 'recovery-required');
+        return;
+      }
+      const recovered = await f.injection('apply', {recoverStaleLease: true});
+      assert.equal(gitHook(recovered.readback).status, 'disabled');
+      await assert.rejects(stat(directory), {code: 'ENOENT'});
+      await assert.rejects(stat(receipt), {code: 'ENOENT'});
+      assert.equal(f.update(store => store.uninstallAdmissionBlocker(repository)), null);
+    });
+  }
 });
