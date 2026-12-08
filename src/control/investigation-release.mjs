@@ -4,6 +4,7 @@ import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { currentInvestigationRun } from '../agents/clarification-worker.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { validateInvestigationScope } from '../domain/clarification-draft.mjs';
+import { communicationError } from '../domain/communication.mjs';
 import { draftPath, freezeDraft, pinnedDraft, readTopicFile, sha, textVersion, topicGit } from './clarification-files.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, reviewedDraft, transaction } from './clarification-session.mjs';
 import { operatorInteractionChannel } from './flow-plugins.mjs';
@@ -203,6 +204,11 @@ export async function approveInvestigation(ctx, input, channel, actor = {role: '
   return transaction(ctx, () => {
     let current = decisionFor(ctx, decisionId);
     checkApprovalChannel(ctx.store, channel, current);
+    if (current.threadId && ctx.store.communicationThread(current.threadId)?.releasedAt) {
+      const {source, decidedAt, binding: {scope: {executionMode}}} = current;
+      if (source && current.revision === revision) return {decisionId, revision, source, decidedAt, ...(executionMode !== undefined && {executionMode})};
+      throw communicationError(409, 'thread-released', '本事项已释放主会话，调查审批已关闭。');
+    }
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
     let {source, decidedAt} = current;
     if (channel === 'workbench' && !current.intent && !current.delivery && !current.binding.runId) {

@@ -260,6 +260,90 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.match(conflict.reason, /communication read/);
   assert.match(conflict.reason, new RegExp(`communication ack.*--sequence ${changedSequence}\\b`));
   assert.match(conflict.reason, new RegExp(`communication message.*--reply-to ${changedSequence}\\b`));
+
+  service.reportStop = report;
+  db.putOperation(repository, {id: threadId + '-intake', type: 'issueTaskIntake', state: 'done'});
+  service.bind({repository, issue: 8, session});
+  assert.ok(db.communicationThread(threadId).releasedAt);
+  const historical = await events();
+  assert.equal(historical.driveState.state, 'RUNNABLE');
+  await assert.rejects(agent.reportStop(threadId, {...key, operationKey: 'released-stop',
+    fingerprint: historical.driveState.fingerprint}), {status: 409, code: 'thread-released'});
+  assert.equal((await agent.reportStop(threadId, key)).eventId, stopped.eventId);
+  assert.equal((await events()).lastSequence, historical.lastSequence);
+});
+
+test('a native Stop keeps its original thread, including an upgraded in-flight turn', async t => {
+  for (const [name, nextRepository, legacyReceipt, eventName = 'Stop'] of [
+    [repository, repository, false],
+    ['acme/other', 'acme/other', false],
+    ['late Interrupt after rebinding', repository, false, 'Interrupt'],
+    ['late StopFailure after rebinding', 'acme/other', false, 'StopFailure'],
+    ['legacy receipt with the same thread', null, true],
+    ['legacy receipt after rebinding', repository, true],
+  ]) {
+    await t.test(name, async t => {
+      const home = await mkdtemp(path.join(os.tmpdir(), 'communication-released-turn-'));
+      const db = openProjectStore(path.join(home, 'registry.sqlite'));
+      const env = {XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
+      for (const repo of new Set([repository, nextRepository ?? repository])) db.put({state: 'active', profile: {repository: repo}});
+      db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: false});
+      const service = communicationService(db);
+      const original = service.bind({repository, issue: 7, session});
+      const listening = await listenCommunication(service, {port: 0});
+      t.after(async () => {
+        await listening.close();
+        db.close();
+        await rm(home, {recursive: true, force: true});
+      });
+      const grant = thread => grantAccess(db, {...thread, role: 'agent', session, api: listening.url, env});
+      const {file} = grant(original);
+      const legacy = new DatabaseSync(file + '.turns.sqlite');
+      legacy.exec(`CREATE TABLE native_turns (position INTEGER PRIMARY KEY, native TEXT NOT NULL, native_turn TEXT,
+        turn TEXT NOT NULL UNIQUE, signature TEXT NOT NULL, human INTEGER NOT NULL, received INTEGER,
+        stopped INTEGER NOT NULL DEFAULT 0)`);
+      if (legacyReceipt) {
+        const token = machineCredential('agent', session, env).token;
+        const client = communicationClient(listening.url, {session, token});
+        const input = await client.message(original.threadId, {operationKey: 'native-user-legacy-receipt', text: '原事项输入'},
+          {role: 'user', entry: 'main-agent'});
+        legacy.prepare('INSERT INTO native_turns(native,native_turn,turn,signature,human,received) VALUES(?,?,?,?,?,?)')
+          .run('native-rebind', 'original-turn', 'legacy-receipt', 'legacy-signature', 1, input.sequence);
+      }
+      legacy.close();
+      const hook = (eventName, payload) => runCommunicationHook({agent: 'codex', eventName, env,
+        payload: {session_id: 'native-rebind', turn_id: 'original-turn', ...payload}});
+      if (!legacyReceipt) await hook('UserPromptSubmit', {prompt: '原事项输入'});
+      const history = db.communicationEvents(original.threadId);
+      assert.equal(history[0].actor.role, 'user');
+      const stop = () => hook(eventName, {last_assistant_message: '原事项回复'});
+      if (nextRepository) {
+        db.putOperation(repository, {id: original.threadId + '-intake', type: 'issueTaskIntake', state: 'done'});
+        const next = service.bind({repository: nextRepository, issue: 8, session});
+        grant(next);
+        const prompt = service.message(next.threadId, {operationKey: 'new-input', text: '下一单独立输入'}, {role: 'user', entry: 'main-agent'});
+        assert.equal(prompt.sequence, history[0].sequence);
+        if (eventName === 'Stop') await stop();
+        else {
+          assert.deepEqual((await stop()).output, {});
+          assert.deepEqual((await stop()).output, {});
+        }
+        assert.deepEqual(db.communicationEvents(original.threadId), history);
+        assert.deepEqual(db.communicationEvents(next.threadId).map(event => event.eventId), [prompt.eventId]);
+      } else {
+        await stop();
+        await stop();
+        const replies = db.communicationEvents(original.threadId).slice(history.length);
+        assert.deepEqual(replies.map(({message: {replyTo, text}}) => ({replyTo, text})),
+          [{replyTo: history[0].sequence, text: '原事项回复'}]);
+      }
+      const journal = new DatabaseSync(file + '.turns.sqlite', {readOnly: true});
+      try {
+        const turn = journal.prepare('SELECT received_thread_id, stopped FROM native_turns').get();
+        assert.deepEqual({...turn}, {received_thread_id: legacyReceipt && nextRepository ? null : original.threadId, stopped: 1});
+      } finally { journal.close(); }
+    });
+  }
 });
 
 test('workbench native turns finish and keep the Stop guard active', async t => {

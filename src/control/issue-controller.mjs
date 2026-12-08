@@ -6,6 +6,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { command, sessionIdFormat } from '../agents/native-orca.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
+import { normalizeSessionId } from '../domain/communication.mjs';
 import { issueTaskId, taskApprovalFile } from '../domain/issue-task.mjs';
 import { resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
 import { grantAccess } from './communication-access.mjs';
@@ -267,11 +268,31 @@ async function installOnce(filename, owner, contents) {
   await writeFile(staging, contents, {flag: 'wx', mode: 0o600, flush: true});
   try {
     await link(staging, filename);
+    return contents;
   } catch (error) {
-    if (error.code !== 'EEXIST' || !await ownedFile(filename, owner)) throw error;
+    if (error.code !== 'EEXIST') throw error;
+    const existing = await ownedFile(filename, owner);
+    if (!existing) throw error;
+    return existing;
   } finally {
     await rm(staging);
   }
+}
+
+function starterDiagnostic(store, subject, starter) {
+  if (!starter) return {status: 'missing', starterSessionId: null, occupiedByThreadId: null,
+    reason: '原登记或控制服务未固定可用于自动续办的 Orca 发起会话'};
+  const starterSessionId = normalizeSessionId(starter.sessionId);
+  const reserved = store.hasDeliveryReservation(subject.threadId);
+  const binding = store.communicationThread(subject.threadId);
+  if (reserved || (binding && binding.sessionId !== starterSessionId)) {
+    return {status: 'occupied', starterSessionId, occupiedByThreadId: subject.threadId,
+      reason: reserved ? '本工单已为交付会话预留' : '本工单已绑定其他主会话'};
+  }
+  const blocker = store.communicationSessionBlocker(starterSessionId, subject);
+  if (!blocker) return {status: 'eligible', starterSessionId, occupiedByThreadId: null, reason: null};
+  return {status: 'occupied', starterSessionId, occupiedByThreadId: blocker.threadId,
+    reason: blocker.reason === 'agent-scope' ? '发起会话已获授其他活跃事项' : '发起会话仍绑定其他活跃事项'};
 }
 
 /** Start or recover the same managed Issue controller through the host's user service manager. */
@@ -292,9 +313,21 @@ export async function startIssueController({repository, issue, root, profile, re
   const workflowId = issueTaskId(repository, issue);
   const {unit, filename, owner} = issueControllerLocation(workflowId, {registry, address, stateRoot, env});
   const ctl = args => run('systemctl', ['--user', ...args], root, {environment: env, timeout: 30_000});
-  const receipt = controller => ({repository, issue, workflowId, unit, controller, stateRoot, temporalAddress: address,
-    approvalFile: reservation?.intakeRequest?.acceptance || reservation?.intakeRequest?.coordinationOnly
-      ? null : taskApprovalFile(stateRoot, workflowId)});
+  const approvalFile = reservation?.intakeRequest?.acceptance || reservation?.intakeRequest?.coordinationOnly
+    ? null : taskApprovalFile(stateRoot, workflowId);
+  let unitContents;
+  const receipt = controller => {
+    const store = openProjectStore(registry, {readOnly: true});
+    try {
+      return store.readSnapshot(() => {
+        const request = (store.operation(repository, workflowId + '-intake') ?? reservation)?.intakeRequest;
+        const starter = request ? request.startupContinuation?.starter
+          : issueControllerStarter(readUnitSetting(unitContents, 'XIESHU_ISSUE_CONTROLLER_STARTER') ?? 'null');
+        return {repository, issue, workflowId, unit, controller, stateRoot, temporalAddress: address, approvalFile,
+          starterContinuation: starterDiagnostic(store, {repository, threadId: workflowId}, starter)};
+      });
+    } finally { store.close(); }
+  };
 
   async function observe({target = filename, reloaded = false, afterStart = false} = {}) {
     let values;
@@ -322,6 +355,7 @@ export async function startIssueController({repository, issue, root, profile, re
   let {state, target} = observed;
   const waitingToRestart = state === 'activating' && observed.subState === 'auto-restart';
   const existing = observed.contents ?? await ownedFile(target, owner);
+  unitContents = existing;
   const credentialEnv = {...env,
     XIESHU_COMMUNICATION_HOME: env.XIESHU_COMMUNICATION_HOME ?? readUnitSetting(existing, 'XIESHU_COMMUNICATION_HOME')};
   const credentialApi = (existing ? readUnitSetting(existing, 'XIESHU_COMMUNICATION_API') : env.XIESHU_COMMUNICATION_API)
@@ -363,7 +397,8 @@ export async function startIssueController({repository, issue, root, profile, re
   if (running.has(state)) return receipt(state);
   if (!existing) {
     target = filename;
-    const starter = env.XIESHU_MANUAL_CONTINUATION === '1' ? null : await locateStarter(repository);
+    const starter = reservation?.intakeRequest ? reservation.intakeRequest.startupContinuation?.starter
+      : env.XIESHU_MANUAL_CONTINUATION === '1' ? null : await locateStarter(repository);
     const callerSession = env.ORCA_AGENT_SESSION_ID;
     const settings = {
       ...Object.fromEntries(forwardedSettings.filter(key => env[key] !== undefined).map(key => [key, env[key]])),
@@ -372,7 +407,7 @@ export async function startIssueController({repository, issue, root, profile, re
       TEMPORAL_ADDRESS: address, XIESHU_PROJECT_STATE: registry, XIESHU_STATE_DIR: stateRoot,
       XIESHU_ISSUE_CONTROLLER_STARTER: JSON.stringify(starter ?? null),
     };
-    await installOnce(filename, owner, unitContent({owner, workflowId, issue, unit, root, profile, env: settings}));
+    unitContents = await installOnce(filename, owner, unitContent({owner, workflowId, issue, unit, root, profile, env: settings}));
   }
   if (state === 'failed') await ctl(['reset-failed', '--', unit]);
   try {

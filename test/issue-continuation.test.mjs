@@ -1,10 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { Context } from '@temporalio/activity';
 import { continuationItems } from '../src/domain/issue-continuation.mjs';
 import { normalizeContinuationPlan } from '../src/domain/issue-continuation-plan.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { issueContinuationOrca } from '../src/agents/issue-continuation-orca.mjs';
+import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
 import { communicationService, continuationCommunicationFacts } from '../src/control/communication.mjs';
+import { issueContinuationActivities } from '../src/control/issue-continuation-activities.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { WORKBENCH_CONTROL } from '../src/control/flow-plugins.mjs';
 
@@ -16,6 +24,50 @@ const candidateSha = 'a'.repeat(40);
 const mergeSha = 'b'.repeat(40);
 const childStep = { id: 'deploy', when: 'child-terminal', childIssue: 107, childRunId, phase: 'merged',
   action: 'deployment', next: '提交已授权部署到原入口', authorization: { requestId: authorityRequest, option: '部署固定版本' } };
+
+test('开工接入沿原发起会话续办并释放已有历史终态的线程', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-attach-released-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const filename = path.join(root, 'registry.sqlite');
+  const env = {XIESHU_COMMUNICATION_HOME: root};
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  store.put({profile: {repository}, state: 'active'});
+  const service = communicationService(store);
+  const old = service.bind({repository, issue: 105, session: sessionId});
+  grantAccess(store, {role: 'agent', repository, issue: 105, threadId: old.threadId, session: sessionId,
+    api: 'http://127.0.0.1:4330', env});
+  const legacy = new DatabaseSync(filename);
+  const historical = {threadId: old.threadId, eventId: randomUUID(), operationKey: 'older-version', sequence: 1,
+    actor: {role: 'control'}, type: 'delivery.changed', delivery: {state: 'ended', phase: 'closed'}};
+  legacy.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
+    .run(old.threadId, historical.sequence, historical.operationKey, JSON.stringify(historical));
+  legacy.close();
+
+  const issue = 106;
+  const workflowId = issueTaskId(repository, issue);
+  const intakeId = workflowId + '-intake';
+  const runId = 'intake-original';
+  const worker = randomUUID();
+  const starter = {sessionId, workspaceIdentity: 'original-worktree'};
+  const request = {repository, issue, workflowId, bindTaskConversation: true, startupContinuation: {starter}};
+  store.putOperation(repository, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake', state: 'reserved', runId});
+  t.mock.method(Context, 'current', () => ({info: {workflowExecution: {workflowId: intakeId, runId}}}));
+  const orca = {async locate(repo, session, identity) {
+    assert.deepEqual([repo, session, identity], [repository, sessionId, starter.workspaceIdentity]);
+    return {state: 'idle', workspaceIdentity: identity};
+  }};
+  const activities = issueContinuationActivities({request, runId, filename, env, orca});
+  const result = await activities.attachIssueConversation({workflowId, sessionId: worker});
+  assert.equal(result.registration?.sessionId, sessionId, result.reason);
+  assert.equal(store.communicationThreadBySession(sessionId).threadId, workflowId);
+  const releasedAt = store.communicationThread(old.threadId).releasedAt;
+  assert.ok(releasedAt);
+  assert.deepEqual(store.communicationEvents(old.threadId), [historical]);
+  assert.equal(machineCredential('agent', worker, env), null);
+  assert.deepEqual(await activities.attachIssueConversation({workflowId, sessionId: worker}), result);
+  assert.equal(store.communicationThread(old.threadId).releasedAt, releasedAt);
+});
 
 test('交卷和 CI 条件各自匹配同一个完整候选，CI 复核期间保留等待', () => {
   const plan = { steps: [{ id: 'report', when: 'candidate' }, { id: 'review', when: 'ci-passed' }], replies: false };

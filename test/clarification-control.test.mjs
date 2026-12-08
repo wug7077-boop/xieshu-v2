@@ -10,6 +10,7 @@ import { inspectClosure } from '../src/control/clarification-evidence.mjs';
 import { topicGit } from '../src/control/clarification-files.mjs';
 import { clarification, clarificationReview } from '../src/control/requirement-clarification.mjs';
 import { communicationService } from '../src/control/communication.mjs';
+import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { setAgentProfile } from '../src/control/agent-profiles.mjs';
@@ -248,6 +249,75 @@ test('#123 AC2/AC5: 命名开关停用时跳过；Orca 拒绝时主题照常保�
   ['rename', 'confirmed', 'orca-readback', 2, '澄清 · 恢复需求草稿', 'investigator', 2]);
   assert.deepEqual(await retryWorktreeName(store, saved.tree.identity, {run: f.run}), {action: 'keep', identity: saved.tree.identity,
     state: 'confirmed', reason: 'already-set', reasonText: 'Orca 显示名已是目标值', plannedName: '澄清 · 恢复需求草稿'});
+});
+
+test('workbench approval cannot write to a thread released during investigation readback', async t => {
+  const f = await fixture(t);
+  await f.call('save', {expectedVersion: null, draft});
+  const {decisionId, revision} = await f.call('preview', f.preview);
+  const store = openProjectStore(f.filename);
+  try {
+    const thread = store.communicationThread(f.threadId);
+    const through = store.communicationLastSequence(f.threadId);
+    let rebound = false;
+    const service = communicationService(store, {run: async (...args) => {
+      if (!rebound) {
+        store.putOperation(thread.repository, {id: thread.threadId, state: 'done'});
+        service.bind({repository: thread.repository, issue: 878, session: thread.sessionId});
+        rebound = true;
+      }
+      return f.run(...args);
+    }});
+    const released = {status: 409, code: 'thread-released'};
+    await assert.rejects(service.investigationApproval(f.threadId, {decisionId, revision}, f.operator), released);
+    assert.ok(rebound && store.communicationThread(f.threadId).releasedAt);
+    await assert.rejects(f.approve({decisionId, revision}), released);
+    assert.deepEqual(store.communicationEvents(f.threadId, through), []);
+    const decision = store.investigationDecision(decisionId);
+    assert.equal(decision.source, undefined);
+    assert.equal(decision.wake, undefined);
+    assert.equal(f.state.starts, 0);
+  } finally { store.close(); }
+});
+
+test('a released thread stops waking and starting an approved investigation', async t => {
+  const f = await fixture(t);
+  await f.call('save', {expectedVersion: null, draft});
+  const proposal = await f.call('preview', f.preview);
+  const approved = await f.approve(proposal);
+  assert.equal(approved.dispatch.status, 'awaiting-session');
+  const store = openProjectStore(f.filename);
+  try {
+    const old = store.communicationThread(f.threadId);
+    const through = store.communicationLastSequence(f.threadId);
+    let rebound = false;
+    const run = async (...args) => {
+      if (!rebound) {
+        store.putOperation(old.repository, {id: old.threadId, state: 'done'});
+        communicationService(store).bind({repository: old.repository, issue: 878, session: old.sessionId});
+        rebound = true;
+      }
+      return f.run(...args);
+    };
+    const released = {status: 409, code: 'thread-released'};
+    await assert.rejects(clarification('dispatch', old.repository, 'recover', proposal.decisionId,
+      {filename: f.filename, run, request: f.state.request, session: f.mainSession}), released);
+    assert.ok(rebound && store.communicationThread(f.threadId).releasedAt);
+    await assert.rejects(f.call('dispatch', proposal.decisionId), released);
+    assert.deepEqual(await f.approve(proposal), approved);
+
+    let sent = 0;
+    const gateway = wakeGateway(store, f.filename, {transport: {
+      async senderTerminalHandle() { return 'term_fixture'; },
+      async locate() { return {state: 'idle', workspaceIdentity: f.target.identity.key}; },
+      async send() { sent++; return {messageId: 'msg_fixture'}; },
+    }, onError(error) { throw error; }});
+    await gateway.poll();
+    assert.equal(sent, 0);
+    assert.equal(f.state.starts, 0);
+    assert.equal(store.investigationDecision(proposal.decisionId).intent, undefined);
+    assert.deepEqual(store.communicationEvents(f.threadId, through), []);
+  } finally { store.close(); }
 });
 
 test('AC3 workbench approval is independent of chat, bound to all inputs and distinct from F and merge approval', async t => {

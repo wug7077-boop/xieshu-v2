@@ -194,9 +194,9 @@ test('historical terminal delivery drives both automatic filters and idle delive
   const observe = (operationKey, state, phase) => f.service.recordControllerObservation(f.threadId, {
     intakeRunId, operationKey, delivery: {runId: 'delivery-run', state, phase},
   }, controller);
+  const ordinary = f.service.message(f.threadId, {operationKey: 'old-work', text: '旧待办'}, user);
   const notice = observe('terminal-observation', 'ended', 'TIMED_OUT');
   observe('late-active-observation', 'active', 'checking-ci');
-  const ordinary = f.service.message(f.threadId, {operationKey: 'old-work', text: '旧待办'}, user);
   f.target.state = 'idle';
   const reads = [];
   const service = communicationService(f.store, {monotonicNow: f.now, async run(_program, args) {
@@ -598,7 +598,36 @@ test('merge consumes a delivered ordinary wake before its claim deadline', async
   await gateway.poll();
   assert.equal(f.row(key).status, 'settled');
   assert.deepEqual(f.store.communicationEvents(f.threadId).filter(event => event.type === 'claim-overdue'), []);
-  assert.throws(() => gateway.renudge(f.threadId, {operationKey: 'retry-merged', wakeKey: key}), /仅可补发/);
+  assert.throws(() => gateway.renudge(f.threadId, {operationKey: 'retry-merged', wakeKey: key}),
+    {status: 409, code: 'thread-released'});
+});
+
+test('a released thread cannot send or re-nudge its old ordinary wakes after rebinding', async t => {
+  const f = await fixture(t);
+  const gateway = f.gateway({claimTimeoutMs: 1_000});
+  f.target.state = 'idle';
+  const overdue = f.append('message.recorded', {message: {text: '已送达的旧待办'}}, user);
+  await gateway.poll();
+  f.advance(1_000);
+  await gateway.poll();
+  assert.equal(f.row(overdue).status, 'claim-overdue');
+  const deferred = f.append('message.recorded', {message: {text: '未送达的旧待办'}}, user);
+  assert.equal(f.row(deferred).status, 'deferred');
+
+  f.bindIntake({state: 'done'});
+  const next = f.service.bind({repository, issue: 13, session});
+  assert.ok(f.store.communicationThread(f.threadId).releasedAt);
+  assert.equal(f.store.communicationThreadBySession(session).threadId, next.threadId);
+  const events = f.store.communicationEvents(f.threadId);
+  const retry = {operationKey: 'retry-released', wakeKey: overdue};
+  assert.throws(() => gateway.renudge(f.threadId, retry), {status: 409, code: 'thread-released'});
+  assert.equal(f.row(retry.operationKey), null);
+  assert.equal(f.row(overdue).status, 'claim-overdue');
+
+  await gateway.poll();
+  assert.equal(f.calls.sends.length, 1);
+  assert.equal(f.row(deferred).status, 'settled');
+  assert.deepEqual(f.store.communicationEvents(f.threadId), events);
 });
 
 test('an ordinary retry queued before terminal delivery settles without another send', async t => {

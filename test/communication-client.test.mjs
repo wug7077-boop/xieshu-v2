@@ -67,6 +67,33 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   assert.equal(messageStatus(), '任务主 Agent 已读');
 });
 
+test('已释放但未合并的事项在管控开启和停用时均显示只读提示', async () => {
+  let channel = 'workbench';
+  let posted = false;
+  const summary = thread({releasedAt: AT, lastSequence: 1});
+  const oldMessage = {sequence: 1, type: 'message.recorded', at: AT, actor: agent,
+    message: {text: '已完成的历史记录', replyTo: null, references: []}};
+  const page = await openPage([
+    service(() => ({channel})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel, entry: channel,
+      requests: [], references: {}, investigations: [], events: [oldMessage]}})],
+    [new RegExp(`^api/threads/${THREAD}/messages$`), () => { posted = true; return {body: {sequence: 2}}; }],
+  ], {search: `?thread=${THREAD}`});
+  for (const entry of ['workbench', 'main-agent']) {
+    channel = entry;
+    await page.tick();
+    assert.equal(page.node('channel-notice').hidden, false);
+    assert.equal(page.node('channel-notice').textContent, '本事项已释放主会话，历史仍可查看，留言已关闭。');
+    assert.equal(page.node('message-text').disabled, true);
+    assert.equal(page.node('send').disabled, true);
+    assert.match(page.node('timeline').textContent, /已完成的历史记录/);
+    page.node('message-text').value = '新增留言';
+    await page.node('composer').fire('submit');
+    await page.settle();
+  }
+  assert.equal(posted, false);
+});
+
 test('任务对话高亮异常停止，展示待办与恢复后的消息和当前状态', async () => {
   let driveState = {state: 'RUNNABLE', reason: '有待办'};
   let agentStopped = {sequence: 1, reason: 'block-limit', at: AT};
@@ -198,6 +225,7 @@ test('回执不明时同一内容沿用原操作键，被拒的答复移除表�
 
 test('草稿条目的修改提议保留版本和条目，修订及交付可回到原证据', async () => {
   let channel = 'workbench';
+  let releasedAt;
   let proposal;
   const items = [{ id: 'D1', status: 'confirmed', text: '重试三次' }, { id: 'D2', status: 'open', text: '是否提供示例？' }];
   const draft = { version: 1, title: '重试说明', goal: '明确重试行为', boundaries: [], examples: [], items };
@@ -211,7 +239,7 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
     message: { text: '交付完成', references: [], replyTo: null, delivery: { receipts: [{ kind: 'merge', url: merge }] } } }];
   const page = await openPage([
     service(() => ({ channel })), listing(thread()),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: proposal ? 4 : 1 }),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: proposal ? 4 : 1, releasedAt }),
       channel, requests: [], references: {}, investigations: [], events: proposal ? revised() : [saved] } })],
     [/\/messages$/, body => { proposal = body; return { body: { sequence: 2 } }; }],
   ], { search: `?thread=${THREAD}` });
@@ -227,6 +255,15 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
   assert.match(timeline.textContent, /草稿 v1.*提议修改条目 D1.*草稿 v2.*默认三次、可配置.*交付结果/s);
   assert.deepEqual(timeline.querySelectorAll('a').map(node => node.href), ['#event-1', '#event-2', merge]);
   assert.equal(timeline.querySelectorAll('button').length, 2);
+  const oldButton = timeline.querySelector('button');
+  releasedAt = AT;
+  await page.context.refresh();
+  assert.match(timeline.textContent, /草稿 v2.*默认三次、可配置/s);
+  assert.equal(timeline.querySelectorAll('button').length, 0);
+  await oldButton.fire('click');
+  assert.equal(page.node('draft-proposal').hidden, true);
+  assert.equal(page.node('send').disabled, true);
+  releasedAt = undefined;
   channel = 'main-agent';
   await page.context.refresh();
   assert.equal(timeline.querySelectorAll('button').length, 0);
@@ -261,6 +298,29 @@ function investigationView({ channel, status = 'pending', dispatches = [], waiti
       dispatches: receipts.map(event => event.sequence), waitingReason }] };
 }
 const details = '/xieshu/investigations/';
+
+test('已释放事项的调查卡保留详情并隐藏批准和派发核对操作', async () => {
+  let status = 'pending';
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})), listing(thread({releasedAt: AT})),
+    [new RegExp(`^api/threads/${THREAD}$`), () => {
+      const view = investigationView({channel: 'workbench', status, dispatches: status === 'approved' ? [pendingDispatch] : []});
+      view.thread = {...view.thread, releasedAt: AT, openRequests: 0};
+      view.events = view.events.filter(event => event.type !== 'input.requested');
+      view.requests = [];
+      return {body: view};
+    }],
+  ], {search: `?thread=${THREAD}`, pages: [details]});
+  const timeline = page.node('timeline');
+  const buttons = () => timeline.querySelectorAll('button').map(node => node.textContent);
+  assert.match(timeline.textContent, /调查详情/);
+  assert.match(timeline.textContent, /待批准/);
+  assert.ok(!buttons().includes('批准调查'));
+  status = 'approved';
+  await page.tick();
+  assert.match(timeline.textContent, /派发待核对/);
+  assert.ok(!buttons().includes('核对派发状态'));
+});
 
 test('宿主权限调查卡显示执行方式和权限说明，批准沿原预览版本提交', async () => {
   const body = investigationView({ channel: 'workbench' });
@@ -533,6 +593,10 @@ test('认领超时卡展示送达时间、待办和交接命令，手动重发�
   await submit.fire('click');
   assert.deepEqual(posts, [{operationKey: 're-nudge-alert-id', wakeKey: 'wake-1'}]);
   assert.match(page.node('feedback').textContent, /已登记/);
+  summary.releasedAt = AT;
+  await page.tick();
+  assert.match(card().textContent, /认领超时.*送达时间.*user-message:2/);
+  assert.equal(card().querySelector('button'), null);
   events[0].wakeStatus = 'superseded';
   await page.tick();
   assert.match(page.node('timeline').textContent, /已登记手动补发/);
