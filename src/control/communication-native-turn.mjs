@@ -11,7 +11,8 @@ export function nativeTurnStore(session, env, payload) {
   const db = new DatabaseSync(credentialPath('agent',session,env) + '.turns.sqlite',{timeout:2000});
   db.exec(`CREATE TABLE IF NOT EXISTS native_turns (
     position INTEGER PRIMARY KEY, native TEXT NOT NULL, native_turn TEXT, turn TEXT NOT NULL UNIQUE,
-    signature TEXT NOT NULL, human INTEGER NOT NULL, received INTEGER, stopped INTEGER NOT NULL DEFAULT 0
+    signature TEXT NOT NULL, human INTEGER NOT NULL, received INTEGER, received_thread_id TEXT,
+    stopped INTEGER NOT NULL DEFAULT 0
   );
   CREATE TABLE IF NOT EXISTS startup_deliveries (agent TEXT, native TEXT, digest TEXT NOT NULL, PRIMARY KEY(agent,native));
   CREATE TABLE IF NOT EXISTS native_prompt_boundaries(turn TEXT PRIMARY KEY, file TEXT NOT NULL, floor INTEGER NOT NULL, fresh INTEGER NOT NULL);
@@ -19,6 +20,18 @@ export function nativeTurnStore(session, env, payload) {
   CREATE TABLE IF NOT EXISTS native_drive_blocks (
     native_session TEXT NOT NULL, thread_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(native_session,thread_id)
   )`);
+  const receivedThreadColumn = db.prepare("SELECT 1 FROM pragma_table_info('native_turns') WHERE name='received_thread_id'");
+  if (!receivedThreadColumn.get()) {
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      if (!receivedThreadColumn.get()) db.exec('ALTER TABLE native_turns ADD COLUMN received_thread_id TEXT');
+      db.exec('COMMIT');
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      db.close();
+      throw error;
+    }
+  }
   const native = typeof payload.session_id === 'string' ? payload.session_id : '';
   const nativeTurn = typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id : null;
   const latest = () => db.prepare('SELECT * FROM native_turns WHERE native=? ORDER BY position DESC LIMIT 1').get(native);
@@ -143,8 +156,8 @@ export function nativeTurnStore(session, env, payload) {
         UNION ALL SELECT 1 FROM native_turns WHERE native=? AND turn<>?
         AND (stopped=0 OR native_turn=?) LIMIT 1`).get(row.turn,native,row.turn,row.native_turn);
     },
-    recorded(turn,sequence) {
-      db.prepare('UPDATE native_turns SET received=? WHERE turn=?').run(sequence,turn);
+    recorded(turn, sequence, threadId) {
+      db.prepare('UPDATE native_turns SET received=?, received_thread_id=? WHERE turn=?').run(sequence, threadId, turn);
     },
     exclude(turn) {
       db.prepare('UPDATE native_turns SET human=0 WHERE turn=? AND received IS NULL').run(turn);

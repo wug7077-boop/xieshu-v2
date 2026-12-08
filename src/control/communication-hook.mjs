@@ -139,14 +139,14 @@ async function archiveNativePrompt(client, delivery, payload, session, turn, jou
   const operationKey = 'native-user-' + turn.turn;
   const existing = events.find(e => e.operationKey === operationKey && e.actor.session === session);
   if (existing) {
-    journal.recorded(turn.turn, existing.sequence);
+    journal.recorded(turn.turn, existing.sequence, id);
     return;
   }
   const matches = delivery.openRequests.filter(r => r.kind === 'choice' && r.options.includes(text));
   const receipt = matches.length === 1
     ? await client.answer(id, matches[0].requestId, {operationKey, answer:{option:text}}, user)
     : await client.message(id, {operationKey, text}, user);
-  journal.recorded(turn.turn, receipt.sequence);
+  journal.recorded(turn.turn, receipt.sequence, id);
 }
 
 async function archiveNativeReply(client, delivery, payload, agent, turn, journal, proof) {
@@ -298,10 +298,15 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         if (turn && !turn.stopped) journal.stopped(turn.turn);
         return {output:{}};
       }
-      if (payload.cwd && (stop.driveState.state === 'RUNNABLE' || (nativeReply && stop.entry === 'main-agent'))) {
+      const replyHere = nativeReply && turn.received_thread_id === stop.thread.threadId;
+      if (nativeReply && !replyHere) {
+        journal.stopped(turn.turn);
+        turn.stopped = 1;
+      }
+      if (payload.cwd && (stop.driveState.state === 'RUNNABLE' || (replyHere && stop.entry === 'main-agent'))) {
         if (isConfirmedDeliveryWorker(payload.cwd, session)) return {output:{}};
       }
-      if (nativeReply && stop.entry === 'main-agent') {
+      if (replyHere && stop.entry === 'main-agent') {
         if (antigravity) payload = {...payload, last_assistant_message: agyTurn.reply};
         const archived = await archiveNativeReply(client, stop, payload, agent, turn, journal, proof).catch(() => null);
         if (archived) {

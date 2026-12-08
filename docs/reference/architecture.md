@@ -130,6 +130,8 @@ Temporal 默认地址保存在本机项目登记中，供首次开工读取。�
 
 V2 以登记库中匹配原 Run 的终态跃迁为证据，合并跃迁须带 PR 编号、候选 SHA 和合并 SHA，终止和超时分别记录为取消和失败。终态入库时先检查有无待答请求，再在同一事务内释放线程。新开工可在沟通服务补投影前回读已入库的终态跃迁。
 
+原生轮次收据同时保存入账线程 ID 和事件序号，Stop 在入账线程仍为当前事项时才归档。已释放线程保留历史调查详情，批准事务在写入批准和派发预留前核对线程是否仍在用。
+
 `xieshu task` 启动回执的 `starterContinuation` 依据原登记或控制单元冻结的发起会话与只读登记库快照计算。`status` 为 `eligible`、`occupied` 或 `missing`，其余字段提供 `starterSessionId`、`occupiedByThreadId` 和 `reason`。已有冻结发起会话的工单若已为交付会话预留或绑定其他主会话，`occupiedByThreadId` 指向目标工单。非 `eligible` 时 CLI 在 stderr 提示原因。
 
 普通工单的待办由 `deliveryCoreV2` 跃迁生成。父单计划由操作端显式登记，`issueCoordination` 复用 `issueContinuation` 办理登记、认领、回传和结项。父单用指定子工单的原交付 Run ID 回读终态及合并 SHA，子 Run 结束后仍由父单登记办理。

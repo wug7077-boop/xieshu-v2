@@ -289,6 +289,29 @@ function investigationView({ channel, status = 'pending', dispatches = [], waiti
 }
 const details = '/xieshu/investigations/';
 
+test('已释放事项的调查卡保留详情并隐藏批准和派发核对操作', async () => {
+  let status = 'pending';
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})), listing(thread({releasedAt: AT})),
+    [new RegExp(`^api/threads/${THREAD}$`), () => {
+      const view = investigationView({channel: 'workbench', status, dispatches: status === 'approved' ? [pendingDispatch] : []});
+      view.thread = {...view.thread, releasedAt: AT, openRequests: 0};
+      view.events = view.events.filter(event => event.type !== 'input.requested');
+      view.requests = [];
+      return {body: view};
+    }],
+  ], {search: `?thread=${THREAD}`, pages: [details]});
+  const timeline = page.node('timeline');
+  const buttons = () => timeline.querySelectorAll('button').map(node => node.textContent);
+  assert.match(timeline.textContent, /调查详情/);
+  assert.match(timeline.textContent, /待批准/);
+  assert.ok(!buttons().includes('批准调查'));
+  status = 'approved';
+  await page.tick();
+  assert.match(timeline.textContent, /派发待核对/);
+  assert.ok(!buttons().includes('核对派发状态'));
+});
+
 test('宿主权限调查卡显示执行方式和权限说明，批准沿原预览版本提交', async () => {
   const body = investigationView({ channel: 'workbench' });
   body.events[0] = { ...preview, investigation: {

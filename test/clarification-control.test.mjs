@@ -250,6 +250,35 @@ test('#123 AC2/AC5: 命名开关停用时跳过；Orca 拒绝时主题照常保�
     state: 'confirmed', reason: 'already-set', reasonText: 'Orca 显示名已是目标值', plannedName: '澄清 · 恢复需求草稿'});
 });
 
+test('workbench approval cannot write to a thread released during investigation readback', async t => {
+  const f = await fixture(t);
+  await f.call('save', {expectedVersion: null, draft});
+  const {decisionId, revision} = await f.call('preview', f.preview);
+  const store = openProjectStore(f.filename);
+  try {
+    const thread = store.communicationThread(f.threadId);
+    const through = store.communicationLastSequence(f.threadId);
+    let rebound = false;
+    const service = communicationService(store, {run: async (...args) => {
+      if (!rebound) {
+        store.putOperation(thread.repository, {id: thread.threadId, state: 'done'});
+        service.bind({repository: thread.repository, issue: 878, session: thread.sessionId});
+        rebound = true;
+      }
+      return f.run(...args);
+    }});
+    const released = {status: 409, code: 'thread-released'};
+    await assert.rejects(service.investigationApproval(f.threadId, {decisionId, revision}, f.operator), released);
+    assert.ok(rebound && store.communicationThread(f.threadId).releasedAt);
+    await assert.rejects(f.approve({decisionId, revision}), released);
+    assert.deepEqual(store.communicationEvents(f.threadId, through), []);
+    const decision = store.investigationDecision(decisionId);
+    assert.equal(decision.source, undefined);
+    assert.equal(decision.wake, undefined);
+    assert.equal(f.state.starts, 0);
+  } finally { store.close(); }
+});
+
 test('AC3 workbench approval is independent of chat, bound to all inputs and distinct from F and merge approval', async t => {
   const f = await fixture(t);
   const bad = {...draft, items: [{id: 'D1', status: 'open', text: '能否写入？', scopeAffecting: true, kind: 'product'}]};

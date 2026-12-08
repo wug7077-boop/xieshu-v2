@@ -196,11 +196,12 @@ function renderInvestigation(event, requests) {
   const submit = () => {
     if (view?.thread.threadId === event.threadId) approveInvestigation(event, revision);
   };
-  if (!readOnly(view.thread) && state === 'pending' && service?.channel === 'workbench') {
+  const writable = !readOnly(view.thread) && !view.thread.releasedAt;
+  if (writable && state === 'pending' && service?.channel === 'workbench') {
     actions.append(submitButton(hostPermissions ? '批准宿主权限实跑' : '批准调查', true, decisionId, submit));
   }
-  else if (!readOnly(view.thread) && state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
-  else if (!readOnly(view.thread) && state === 'approved' && !['delivered', 'awaiting-session'].includes(dispatch?.status)) {
+  else if (writable && state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
+  else if (writable && state === 'approved' && !['delivered', 'awaiting-session'].includes(dispatch?.status)) {
     actions.append(submitButton('核对派发状态', false, decisionId, submit));
   }
   if (detailsPage) {

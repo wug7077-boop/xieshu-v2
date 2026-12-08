@@ -262,6 +262,51 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.match(conflict.reason, new RegExp(`communication message.*--reply-to ${changedSequence}\\b`));
 });
 
+test('a native Stop keeps its original thread after the main session is rebound', async t => {
+  for (const nextRepository of [repository, 'acme/other']) {
+    await t.test(nextRepository, async t => {
+      const home = await mkdtemp(path.join(os.tmpdir(), 'communication-released-turn-'));
+      const db = openProjectStore(path.join(home, 'registry.sqlite'));
+      const env = {XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
+      for (const repo of new Set([repository, nextRepository])) db.put({state: 'active', profile: {repository: repo}});
+      db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: false});
+      const service = communicationService(db);
+      const original = service.bind({repository, issue: 7, session});
+      const listening = await listenCommunication(service, {port: 0});
+      t.after(async () => {
+        await listening.close();
+        db.close();
+        await rm(home, {recursive: true, force: true});
+      });
+      const grant = thread => grantAccess(db, {...thread, role: 'agent', session, api: listening.url, env});
+      const {file} = grant(original);
+      const legacy = new DatabaseSync(file + '.turns.sqlite');
+      legacy.exec(`CREATE TABLE native_turns (position INTEGER PRIMARY KEY, native TEXT NOT NULL, native_turn TEXT,
+        turn TEXT NOT NULL UNIQUE, signature TEXT NOT NULL, human INTEGER NOT NULL, received INTEGER,
+        stopped INTEGER NOT NULL DEFAULT 0)`);
+      legacy.close();
+      const hook = (eventName, payload) => runCommunicationHook({agent: 'codex', eventName, env,
+        payload: {session_id: 'native-rebind', turn_id: 'original-turn', ...payload}});
+      await hook('UserPromptSubmit', {prompt: '原事项输入'});
+      const history = db.communicationEvents(original.threadId);
+      assert.equal(history[0].actor.role, 'user');
+      db.putOperation(repository, {id: original.threadId + '-intake', type: 'issueTaskIntake', state: 'done'});
+      const next = service.bind({repository: nextRepository, issue: 8, session});
+      grant(next);
+      const prompt = service.message(next.threadId, {operationKey: 'new-input', text: '下一单独立输入'}, {role: 'user', entry: 'main-agent'});
+      assert.equal(prompt.sequence, history[0].sequence);
+      await hook('Stop', {last_assistant_message: '原事项回复'});
+      assert.deepEqual(db.communicationEvents(original.threadId), history);
+      assert.deepEqual(db.communicationEvents(next.threadId).map(event => event.eventId), [prompt.eventId]);
+      const journal = new DatabaseSync(file + '.turns.sqlite', {readOnly: true});
+      try {
+        const turn = journal.prepare('SELECT received_thread_id, stopped FROM native_turns').get();
+        assert.deepEqual({...turn}, {received_thread_id: original.threadId, stopped: 1});
+      } finally { journal.close(); }
+    });
+  }
+});
+
 test('workbench native turns finish and keep the Stop guard active', async t => {
   for (const {agent, subject} of [
     {agent: 'codex', subject: {task: 'workbench-native'}},
