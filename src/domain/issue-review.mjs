@@ -21,6 +21,25 @@ export const REVIEW_TEXT_LIMIT = 1000;
 export const REVIEW_LIST_LIMIT = 30;
 export const REVIEW_FINDING_SEVERITIES = Object.freeze(['blocking', 'advisory']);
 export const DEFAULT_REVIEW_FINDING_SEVERITY = 'blocking';
+export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
+export const MIN_MAX_REVIEW_ROUNDS = 1;
+export const MAX_MAX_REVIEW_ROUNDS = 20;
+
+export function isValidMaxReviewRounds(value) {
+  return Number.isSafeInteger(value) && value >= MIN_MAX_REVIEW_ROUNDS && value <= MAX_MAX_REVIEW_ROUNDS;
+}
+
+export function normalizeMaxReviewRounds(value) {
+  if (!isValidMaxReviewRounds(value)) {
+    throw communicationError(
+      422,
+      'invalid-review-rounds',
+      `发布前审查停损轮次须为 ${MIN_MAX_REVIEW_ROUNDS} 至 ${MAX_MAX_REVIEW_ROUNDS} 的安全整数`,
+      {field: 'maxReviewRounds', min: MIN_MAX_REVIEW_ROUNDS, max: MAX_MAX_REVIEW_ROUNDS},
+    );
+  }
+  return value;
+}
 
 export function reviewFindingSeverity(item) {
   return item?.severity === 'advisory' ? 'advisory' : DEFAULT_REVIEW_FINDING_SEVERITY;

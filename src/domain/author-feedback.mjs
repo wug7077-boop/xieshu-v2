@@ -1,3 +1,6 @@
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
+
 const SHA = /^[a-f0-9]{40}$/;
 
 export const DEFAULT_REVIEW_FINDING_LIMITS = Object.freeze({
@@ -7,6 +10,11 @@ export const DEFAULT_REVIEW_FINDING_LIMITS = Object.freeze({
 });
 
 export const DEFAULT_REVIEW_SUMMARY_LIMIT = 1000;
+export const DEFAULT_REPAIR_MEMORY_LIMIT = 5;
+const MAX_REPAIR_HIGHLIGHTS = 3;
+const MAX_REPAIR_HIGHLIGHT_CHARS = 160;
+const MAX_REPAIR_REASON_CHARS = 160;
+const MAX_REPAIR_LABEL_CHARS = 64;
 
 export const DEFAULT_PATH_GATE_LIMITS = Object.freeze({
   maxViolations: 50,
@@ -15,6 +23,10 @@ export const DEFAULT_PATH_GATE_LIMITS = Object.freeze({
 
 function boundedInt(value, fallback, min) {
   return Number.isSafeInteger(value) && value >= min ? value : fallback;
+}
+
+function toWellFormedString(value) {
+  return typeof value === 'string' ? value.toWellFormed() : '';
 }
 
 function sliceWithoutBrokenSurrogate(text, length) {
@@ -26,13 +38,14 @@ function sliceWithoutBrokenSurrogate(text, length) {
 }
 
 function truncateRaw(text, limit) {
-  if (text.length <= limit) return text;
-  if (limit <= 3) return sliceWithoutBrokenSurrogate(text, limit);
-  return sliceWithoutBrokenSurrogate(text, limit - 3) + '...';
+  const wellFormed = toWellFormedString(text);
+  if (wellFormed.length <= limit) return wellFormed;
+  if (limit <= 3) return sliceWithoutBrokenSurrogate(wellFormed, limit);
+  return sliceWithoutBrokenSurrogate(wellFormed, limit - 3) + '...';
 }
 
 function normalizeText(value, limit) {
-  const normalized = typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : '';
+  const normalized = toWellFormedString(value).replace(/\r\n?/g, '\n').trim();
   if (normalized.length <= limit) return normalized;
   if (limit <= 3) return sliceWithoutBrokenSurrogate(normalized, limit);
   return sliceWithoutBrokenSurrogate(normalized, limit - 3).trimEnd() + '...';
@@ -77,8 +90,9 @@ export function compactReviewFindings(findings, limits = {}) {
   };
 }
 
-function formatLabeledField(label, value) {
-  const normalized = String(value ?? '').replace(/\r\n?/g, '\n');
+function formatLabeledField(label, value, { wellFormed = true } = {}) {
+  const raw = String(value ?? '');
+  const normalized = (wellFormed ? raw.toWellFormed() : raw).replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
   if (lines.length === 1) return `  ${label}: ${lines[0]}`;
   return [`  ${label}: ${lines[0]}`, ...lines.slice(1).map(line => `    ${line}`)].join('\n');
@@ -96,9 +110,9 @@ export function formatReviewSummary(compacted, maxChars = DEFAULT_REVIEW_SUMMARY
   const limit = boundedInt(maxChars, DEFAULT_REVIEW_SUMMARY_LIMIT, 1);
   if (!findings.length) return normalizeText(`审查发现 ${totalFindings} 项缺陷`, limit);
   const lines = findings.map(item => {
-    const pathText = typeof item?.path === 'string' ? item.path : '';
+    const pathText = toWellFormedString(item?.path);
     const location = Number.isSafeInteger(item?.line) && item.line > 0 ? `${pathText}:${item.line}` : pathText;
-    const impactText = typeof item?.impact === 'string' ? item.impact : '';
+    const impactText = toWellFormedString(item?.impact);
     return `${location} ${impactText}`.trim();
   });
   if (omittedFindings > 0) lines.push(`另有 ${omittedFindings} 项审查发现已按预算省略`);
@@ -106,7 +120,7 @@ export function formatReviewSummary(compacted, maxChars = DEFAULT_REVIEW_SUMMARY
 }
 
 /** Deterministically render a structured review-findings block for Orca feedback messages. */
-export function formatReviewFeedbackBlock(reviewFeedback) {
+export function formatReviewFeedbackBlock(reviewFeedback, { wellFormed = true } = {}) {
   if (!reviewFeedback || typeof reviewFeedback !== 'object') return '';
   const findings = Array.isArray(reviewFeedback.findings) ? reviewFeedback.findings : [];
   const totalFindings = Number.isSafeInteger(reviewFeedback.totalFindings) && reviewFeedback.totalFindings >= findings.length
@@ -118,7 +132,8 @@ export function formatReviewFeedbackBlock(reviewFeedback) {
   const advisoryFindings = Number.isSafeInteger(reviewFeedback.advisoryFindings) && reviewFeedback.advisoryFindings > 0
     ? reviewFeedback.advisoryFindings
     : 0;
-  const delegationId = typeof reviewFeedback.delegationId === 'string' ? reviewFeedback.delegationId.trim() : '';
+  const rawDelegationId = typeof reviewFeedback.delegationId === 'string' ? reviewFeedback.delegationId : '';
+  const delegationId = (wellFormed ? rawDelegationId.toWellFormed() : rawDelegationId).trim();
   if (!delegationId && findings.length === 0 && omittedFindings === 0 && advisoryFindings === 0) return '';
 
   const lines = [
@@ -128,14 +143,15 @@ export function formatReviewFeedbackBlock(reviewFeedback) {
   ];
   for (let index = 0; index < findings.length; index++) {
     const item = findings[index] ?? {};
-    const pathText = typeof item.path === 'string' ? item.path : '';
+    const rawPath = typeof item.path === 'string' ? item.path : '';
+    const pathText = wellFormed ? rawPath.toWellFormed() : rawPath;
     const location = Number.isSafeInteger(item.line) && item.line > 0 ? `${pathText}:${item.line}` : pathText;
     const side = item.side === 'base' ? 'base' : 'candidate';
     lines.push(`${index + 1}. ${location} (${side})`);
-    lines.push(formatLabeledField('trigger', item.trigger));
-    lines.push(formatLabeledField('impact', item.impact));
-    lines.push(formatLabeledField('evidence', item.evidence));
-    lines.push(formatLabeledField('counterevidence', item.counterevidence));
+    lines.push(formatLabeledField('trigger', item.trigger, { wellFormed }));
+    lines.push(formatLabeledField('impact', item.impact, { wellFormed }));
+    lines.push(formatLabeledField('evidence', item.evidence, { wellFormed }));
+    lines.push(formatLabeledField('counterevidence', item.counterevidence, { wellFormed }));
   }
   if (omittedFindings > 0) {
     lines.push(`omittedFindings: ${omittedFindings}（共 ${totalFindings} 项，已展示 ${findings.length} 项，其余 ${omittedFindings} 项按预算省略）`);
@@ -181,4 +197,152 @@ export function normalizePathGateDetail(detail, limits = {}) {
     violations: kept,
     ...(omittedViolations > 0 && {totalViolations, omittedViolations}),
   };
+}
+
+/** Safely trim and bound arbitrary text without splitting UTF-16 surrogate pairs. */
+export function boundFeedbackText(value, limit = DEFAULT_REVIEW_SUMMARY_LIMIT) {
+  return normalizeText(value, boundedInt(limit, DEFAULT_REVIEW_SUMMARY_LIMIT, 1));
+}
+
+function shortDigest(payload) {
+  return bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(payload)))).slice(0, 16);
+}
+
+function firstLines(text, maxLines, maxChars) {
+  const wellFormed = toWellFormedString(text);
+  if (!wellFormed.trim()) return [];
+  const lines = [];
+  for (const raw of wellFormed.replace(/\r\n?/g, '\n').split('\n')) {
+    const clean = normalizeText(raw, maxChars);
+    if (!clean) continue;
+    lines.push(clean);
+    if (lines.length >= maxLines) break;
+  }
+  return lines;
+}
+
+function findingLocation(item) {
+  const pathText = toWellFormedString(item?.path).trim();
+  return Number.isSafeInteger(item?.line) && item.line > 0 ? `${pathText}:${item.line}` : pathText;
+}
+
+/** Extract a deterministic, compact repair-memory entry from a gate rejection outcome. */
+export function buildRepairMemoryEntry({round, sha, stage, gateId, outcome} = {}) {
+  const safeRound = Number.isSafeInteger(round) && round > 0 ? round : 0;
+  const safeSha = typeof sha === 'string' ? normalizeText(sha, 64).toLowerCase() : '';
+  const safeStage = normalizeText(stage, MAX_REPAIR_LABEL_CHARS);
+  const safeGateId = normalizeText(gateId, MAX_REPAIR_LABEL_CHARS);
+  const safeReason = normalizeText(outcome?.reason, MAX_REPAIR_REASON_CHARS) || 'rejected';
+  const receipt = outcome?.receipt && typeof outcome.receipt === 'object' ? outcome.receipt : null;
+
+  let highlights = [];
+  let signatureKind = 'generic';
+  let signatureKeys = [];
+
+  if (receipt?.kind === 'review' && Array.isArray(receipt.findings) && receipt.findings.length > 0) {
+    signatureKind = 'review';
+    const top = receipt.findings.slice(0, MAX_REPAIR_HIGHLIGHTS);
+    highlights = top
+      .map(item => {
+        const loc = findingLocation(item);
+        const detail = normalizeText(item?.impact || item?.trigger, MAX_REPAIR_HIGHLIGHT_CHARS);
+        return normalizeText([loc, detail].filter(Boolean).join(' '), MAX_REPAIR_HIGHLIGHT_CHARS);
+      })
+      .filter(Boolean);
+    signatureKeys = top
+      .map(item => `${normalizeText(item?.path, 120)}|${normalizeText(item?.impact || item?.trigger, 120)}`)
+      .sort();
+  } else if (receipt?.kind === 'path-gate' && Array.isArray(receipt.pathGate?.violations) && receipt.pathGate.violations.length > 0) {
+    signatureKind = 'path-gate';
+    const top = receipt.pathGate.violations.slice(0, MAX_REPAIR_HIGHLIGHTS);
+    highlights = top
+      .map(item => normalizeText([item?.rule, item?.path].filter(Boolean).join(': '), MAX_REPAIR_HIGHLIGHT_CHARS))
+      .filter(Boolean);
+    signatureKeys = top
+      .map(item => `${normalizeText(item?.rule, 80)}|${normalizeText(item?.path, 120)}`)
+      .sort();
+  } else if (receipt?.kind === 'verification') {
+    signatureKind = 'verification';
+    highlights = firstLines(outcome?.summary, MAX_REPAIR_HIGHLIGHTS, MAX_REPAIR_HIGHLIGHT_CHARS);
+    if (!highlights.length) highlights = [normalizeText(safeReason, MAX_REPAIR_HIGHLIGHT_CHARS)];
+    // Exclude volatile checkUrl so repeated CI failures on the same reason produce the same fingerprint.
+    signatureKeys = [safeReason];
+  } else {
+    highlights = firstLines(outcome?.summary, MAX_REPAIR_HIGHLIGHTS, MAX_REPAIR_HIGHLIGHT_CHARS);
+    if (!highlights.length) highlights = [normalizeText(safeReason, MAX_REPAIR_HIGHLIGHT_CHARS)];
+    signatureKeys = highlights;
+  }
+
+  const fingerprint = shortDigest([signatureKind, safeStage, safeGateId, safeReason, signatureKeys]);
+  return {
+    round: safeRound,
+    sha: safeSha,
+    stage: safeStage,
+    gateId: safeGateId,
+    reason: safeReason,
+    fingerprint,
+    highlights,
+  };
+}
+
+/** Purely append a repair-memory entry while keeping at most maxEntries recent items. */
+export function appendRepairHistory(history, entry, maxEntries = DEFAULT_REPAIR_MEMORY_LIMIT) {
+  const limit = boundedInt(maxEntries, DEFAULT_REPAIR_MEMORY_LIMIT, 0);
+  const list = Array.isArray(history) ? history.filter(item => item && typeof item === 'object') : [];
+  const next = entry && typeof entry === 'object' ? [...list, entry] : list;
+  return limit === 0 ? [] : next.slice(-limit);
+}
+
+/** Detect prior occurrences and consecutive repeats of the current failure fingerprint. */
+export function analyzeRepairRepeat(history, currentEntry) {
+  const list = Array.isArray(history) ? history.filter(item => item && typeof item === 'object') : [];
+  const fingerprint = typeof currentEntry?.fingerprint === 'string' && currentEntry.fingerprint
+    ? currentEntry.fingerprint
+    : '';
+  if (!fingerprint || list.length === 0) {
+    return {repeatCount: 0, consecutiveSame: false, priorRounds: []};
+  }
+  const priorRounds = [];
+  for (const item of list) {
+    if (item.fingerprint === fingerprint) {
+      priorRounds.push(Number.isSafeInteger(item.round) ? item.round : 0);
+    }
+  }
+  const consecutiveSame = list.at(-1)?.fingerprint === fingerprint;
+  return {
+    repeatCount: priorRounds.length,
+    consecutiveSame,
+    priorRounds,
+  };
+}
+
+/** Deterministically render compact prior-round failure history and soft-stop guidance for author feedback. */
+export function formatRepairHistoryBlock(repairHistory, repeat) {
+  if (!Array.isArray(repairHistory) || repairHistory.length === 0) return '';
+  const entries = repairHistory.filter(item => item && typeof item === 'object');
+  if (entries.length === 0) return '';
+  const lines = [`repairHistory (${entries.length}):`];
+  for (const entry of entries) {
+    const roundLabel = Number.isSafeInteger(entry.round) && entry.round > 0 ? `round ${entry.round}` : 'round ?';
+    const gateLabel = [toWellFormedString(entry.stage).trim(), toWellFormedString(entry.gateId).trim()].filter(Boolean).join('/');
+    const shortSha = toWellFormedString(entry.sha).slice(0, 12);
+    const reasonText = typeof entry.reason === 'string' && entry.reason ? normalizeText(entry.reason, MAX_REPAIR_REASON_CHARS) : '';
+    lines.push([`- ${roundLabel}`, gateLabel && `[${gateLabel}]`, shortSha, reasonText].filter(Boolean).join(' '));
+    const highlights = Array.isArray(entry.highlights) ? entry.highlights.slice(0, MAX_REPAIR_HIGHLIGHTS) : [];
+    for (const item of highlights) {
+      const clean = normalizeText(item, MAX_REPAIR_HIGHLIGHT_CHARS);
+      if (clean) lines.push(`  * ${clean}`);
+    }
+  }
+  const repeated = Boolean(repeat?.consecutiveSame) ||
+    (Number.isSafeInteger(repeat?.repeatCount) && repeat.repeatCount >= 2);
+  if (repeated) {
+    const prior = Array.isArray(repeat?.priorRounds) && repeat.priorRounds.length > 0
+      ? `（先前轮次：${repeat.priorRounds.join('、')}）`
+      : '';
+    lines.push(
+      `repeatWarning: 检测到相似失败重复出现${prior}。请先检查定稿前提与验收条件是否存在冲突，避免在同一错误假设上继续局部返修；如确有前提冲突或无法在不突破约束下修复，请按任务卡输出 XIESHU_BLOCKED 退回重审。`,
+    );
+  }
+  return lines.join('\n');
 }

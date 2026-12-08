@@ -85,7 +85,7 @@ try {
   const client = new Client({connection});
   const workflowBundle = await bundleWorkflowCode({workflowsPath: fileURLToPath(new URL('../../src/engine/delivery-core-v2.ts', import.meta.url))});
 
-  async function run(issue, entries, providers, body, extra = () => ({}), terminal = 'COMPLETED', prepared = true) {
+  async function run(issue, entries, providers, body, extra = () => ({}), terminal = 'COMPLETED', prepared = true, inputOverrides = {}) {
     const manifest = parseGateManifest(entries);
     const threadId = issueTaskId(repository, issue);
     const workflowId = threadId + '-intake';
@@ -93,7 +93,7 @@ try {
     const taskQueue = 'xieshu-v2-' + workflowId;
     const started = await client.workflow.start('deliveryCoreV2', {workflowId, taskQueue, args: [
       {engineVersion: 'v2', workflowId: threadId, issue, repository, baseBranch: 'main', gateManifest: manifest,
-        ...(prepared && {target, sessionId: sourceSession})},
+        ...(prepared && {target, sessionId: sourceSession}), ...inputOverrides},
     ]});
     const runId = started.firstExecutionRunId;
     const handle = client.workflow.getHandle(workflowId, runId);
@@ -311,16 +311,16 @@ try {
   const expectedLatestVersions = new Map([
     ['candidate-base', 'v1'],
     ['review-dispatch', 'v1'],
-    ['candidate-review', 'v3'],
+    ['candidate-review', 'v4'],
     ['push-initial-candidate', 'v2'],
     ['publish-candidate', 'v2'],
     ['publication-readback', 'v1'],
     ['candidate-verification', 'v2'],
-    ['merge-review', 'v3'],
+    ['merge-review', 'v4'],
     ['verification-rerun', 'v1'],
     ['verified-rerun', 'v3'],
     ['merge-candidate', 'v1'],
-    ['author-feedback', 'v2'],
+    ['author-feedback', 'v3'],
   ]);
   assert.deepEqual(
     new Map(issueDeliveryManifest.entries.map(pin => [pin.id, pin.implementationVersion])),
@@ -332,11 +332,15 @@ try {
   const legacyRerunV2Entries = legacyV1Entries.map(entry =>
     entry.id === 'verified-rerun' ? pinAt(entry, 'v2') : entry);
   const legacyReviewV2Entries = issueDeliveryManifest.entries.map(entry =>
-    ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v2') : entry);
+    ['candidate-review', 'merge-review', 'author-feedback'].includes(entry.id) ? pinAt(entry, 'v2') : entry);
+  const legacyReviewV3Entries = issueDeliveryManifest.entries.map(entry =>
+    ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v3')
+      : entry.id === 'author-feedback' ? pinAt(entry, 'v2') : entry);
   for (const [issue, entries] of [
     [20, legacyV1Entries],
     [21, legacyRerunV2Entries],
     [28, legacyReviewV2Entries],
+    [29, legacyReviewV3Entries],
     [27, issueDeliveryManifest.entries],
   ]) {
     const manifestProviders = Object.fromEntries(entries.map(pin => [pin.id, pin.kind === 'readonly'
@@ -345,12 +349,25 @@ try {
     await run(issue, entries, manifestProviders, async ({handle}) => {
       assert.equal((await handle.result()).phase, 'closed');
     }, (_activities, {threadId, runId}) => {
-      // The production factory must load all historical v1, verified-rerun@v2, review@v2, and latest v3 pins.
+      // The production factory must load all historical v1, verified-rerun@v2, review@v2, review@v3, and latest v4/v3 pins.
       const {validateGateStage} = issueDeliveryCoreActivities({request: {workflowId: threadId, repository,
         stateRoot: root, gateManifest: parseGateManifest(entries)}, project: profile, managed: {}, filename, runId});
       return {validateGateStage};
     });
   }
+
+  // Startup validation rejects invalid maxReviewRounds or explicit maxReviewRounds paired with legacy review pins non-retryably.
+  for (const [issue, badRounds] of [[50, 0], [51, 21]]) {
+    await run(issue, [check], {[check.id]: {...check, evaluate: evidence}}, async ({handle}) => {
+      await assert.rejects(handle.result(), error => error?.cause?.type === 'DeliveryCoreAdmissionRejected');
+    }, undefined, 'FAILED', true, {maxReviewRounds: badRounds});
+  }
+  const legacyV3Providers = Object.fromEntries(legacyReviewV3Entries.map(pin => [pin.id, pin.kind === 'readonly'
+    ? {...pin, evaluate: evidence}
+    : {...pin, provider: pin.id, dispatch: () => applied({ok: true}), reconcile: assert.fail}]));
+  await run(52, legacyReviewV3Entries, legacyV3Providers, async ({handle}) => {
+    await assert.rejects(handle.result(), error => error?.cause?.type === 'DeliveryCoreAdmissionRejected');
+  }, undefined, 'FAILED', false, {maxReviewRounds: 3});
 
   // Watch-only verdicts must replace obsolete work. Cancellation must also persist its own terminal projection.
   const first = gate('first-block');
@@ -571,7 +588,7 @@ try {
       assert.equal((await handle.result()).phase, 'closed');
     });
 
-  await runDeliveryCoreRecoveryScenarios({run, target, until, store});
+  await runDeliveryCoreRecoveryScenarios({run, target, until, store, address});
   console.log('deliveryCoreV2: original Runs passed manifest coexistence, target drift, original-key recovery and offline continuation');
 } finally {
   await connection?.close();

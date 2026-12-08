@@ -111,6 +111,10 @@ export function mainAgentDrive({thread, events = [], requests = [], investigatio
   if (delivery?.state === 'active' && phase === 'awaiting-approval') {
     return state('WAITING_HUMAN', '等待当前候选的人工合并批准', {waiting: {kind: 'merge-approval', pr: delivery.pr, sha: delivery.sha}});
   }
+  if (delivery?.state === 'active' && phase === 'awaiting-review-risk-decision') {
+    return state('WAITING_HUMAN', '等待维护者对审查停损候选做风险接受放行或取消拆单',
+      {waiting: {kind: 'review-risk-decision', sha: delivery.sha}});
+  }
 
   if (delivery?.state === 'active' && Object.hasOwn(deliveryWaits, phase)) {
     return state('WAITING_EXTERNAL', deliveryWaits[phase], {waiting: {kind: 'delivery', runId: delivery.runId,

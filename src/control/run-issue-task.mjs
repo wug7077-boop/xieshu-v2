@@ -21,7 +21,8 @@ import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
 import { DEFAULT_DELIVERY_ENGINE, assertIssueDeliveryAvailable, retiredDeliveryRun, validateDeliveryEngine } from './delivery-engine.mjs';
 import { taskBinding } from './task-binding.mjs';
-import { isFlowPluginEnabled } from './flow-plugins.mjs';
+import { isFlowPluginEnabled, issueReviewMaxRounds } from './flow-plugins.mjs';
+import { DEFAULT_MAX_REVIEW_ROUNDS } from '../domain/issue-review.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { ControllerStartupError, issueControllerStarter } from './issue-controller.mjs';
 import { issueContinuationActivities, resolveIssueContinuationStarter } from './issue-continuation-activities.mjs';
@@ -107,6 +108,13 @@ function readIssueReservation(filename, repository, id) {
   finally { store.close(); }
 }
 
+function readIssueReviewMaxRounds(filename, repository) {
+  if (!filename || !existsSync(filename)) return DEFAULT_MAX_REVIEW_ROUNDS;
+  const store = openProjectStore(filename, {readOnly: true});
+  try { return issueReviewMaxRounds(store, repository).maxReviewRounds; }
+  finally { store.close(); }
+}
+
 async function describeIfPresent(client, id) {
   try {
     return await client.workflow.getHandle(id).describe();
@@ -162,8 +170,12 @@ export async function registerIssueTask(client, binding, project, options = {}) 
         checkSupportedReservation(prior);
         await adoptRecordedRun(prior);
         if (binding.coordinationOnly || binding.acceptance) return binding;
+        const maxReviewRounds = prior?.intakeRequest
+          ? prior.intakeRequest.maxReviewRounds
+          : readIssueReviewMaxRounds(filename, project.repository);
         return {...binding, engineVersion: DEFAULT_DELIVERY_ENGINE,
-          gateManifest: prior?.intakeRequest?.gateManifest ?? (await import('./issue-delivery-core.mjs')).issueDeliveryManifest};
+          gateManifest: prior?.intakeRequest?.gateManifest ?? (await import('./issue-delivery-core.mjs')).issueDeliveryManifest,
+          ...(maxReviewRounds !== undefined && {maxReviewRounds})};
       },
     }));
     managed = reserved.managed;

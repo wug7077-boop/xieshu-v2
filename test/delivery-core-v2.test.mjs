@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { claimContinuation, evaluateGateAdmission, evaluateReviewFeedback, evaluateSeparatedGateStage,
-  finishContinuation, gateFailureVerdict, parseGateManifest, transitionEvent } from '../src/domain/delivery-core.mjs';
+  finishContinuation, gateFailureVerdict, parseGateManifest, transitionEvent, validateReviewRiskAcceptance } from '../src/domain/delivery-core.mjs';
 import { consumeDeliveryTransitions, DELIVERY_TRANSITION_CONSUMER } from '../src/control/delivery-transition-consumer.mjs';
 import { observeDeliveryTermination } from '../src/control/delivery-terminal.mjs';
 import { resolveLiveCoordinatorHandle } from '../src/control/controller-wake-client.mjs';
@@ -197,4 +197,89 @@ test('resolveLiveCoordinatorHandle validates configured terminal before falling 
     null
   );
   assert.equal(seen.length, 2);
+});
+
+test('TD-01b AC3 & AC4: validateReviewRiskAcceptance enforces exact target and safe fields, and transition consumer projects compact circuit-breaker summary', t => {
+  const sha = 'a'.repeat(40);
+  const expected = { repository, sha };
+  const valid = validateReviewRiskAcceptance({
+    repository, sha, decisionId: 'risk-dec-1', reason: '  已评估风险并接受  ',
+  }, expected);
+  assert.deepEqual(valid, {
+    valid: true,
+    decision: { repository, sha, decisionId: 'risk-dec-1', reason: '已评估风险并接受' },
+  });
+  for (const invalid of [
+    null,
+    [],
+    { repository: 'other/repo', sha, decisionId: 'd1', reason: 'ok' },
+    { repository, sha: 'b'.repeat(40), decisionId: 'd1', reason: 'ok' },
+    { repository, sha: sha.toUpperCase(), decisionId: 'd1', reason: 'ok' },
+    { repository, sha: 'short', decisionId: 'd1', reason: 'ok' },
+    { repository, sha, decisionId: '', reason: 'ok' },
+    { repository, sha, decisionId: ' padded ', reason: 'ok' },
+    { repository, sha, decisionId: 'line1\nline2', reason: 'ok' },
+    { repository, sha, decisionId: 'd'.repeat(129), reason: 'ok' },
+    { repository, sha, decisionId: 'd1', reason: '   ' },
+    { repository, sha, decisionId: 'd1', reason: 'x'.repeat(1001) },
+    { repository, sha, decisionId: 'd1', reason: 'bad\u0007control' },
+    { repository, sha, decisionId: 'd1', reason: 'broken\ud800surrogate' },
+  ]) {
+    assert.equal(validateReviewRiskAcceptance(invalid, expected).valid, false);
+  }
+
+  // Transition consumer attaches compact 5-field reviewCircuitBreaker summary only when present.
+  const store = openProjectStore(':memory:');
+  t.after(() => store.close());
+  store.put({
+    profile: { repository, baseBranch: 'main', workflow: 'ci.yml', job: 'ci', allowedPaths: ['src/*'] },
+    state: 'active', onboardPlan: 'original',
+  });
+  const threadId = issueTaskId(repository, 88);
+  const workflowId = threadId + '-intake';
+  store.putOperation(repository, {
+    id: workflowId, workflowId, type: 'issueTaskIntake', state: 'reserved',
+    onboardPlan: 'original', runId, engineVersion: 'v2',
+  });
+  store.putCommunicationThread({ threadId, issue: 88, repository, sessionId, continuation: { intakeRunId: runId } });
+  const push = (sequence, kind, state) => {
+    const transition = transitionEvent(threadId, runId, sequence, kind, {
+      continuation: { sessionId, mode: 'active', items: [] },
+      state,
+    });
+    store.appendTransitionEvent({ ...transition, workflowId, runId, threadId, repository, engineVersion: 'v2' });
+  };
+  push(1, 'delivery.target-selected', { phase: 'evaluating-gates', target });
+  assert.equal(consumeDeliveryTransitions(store), 1);
+  assert.equal(Object.hasOwn(store.threadDriveSnapshot(threadId).delivery, 'reviewCircuitBreaker'), false);
+
+  push(2, 'delivery.review-circuit-broken', {
+    phase: 'awaiting-review-risk-decision',
+    verdict: 'block-for-human',
+    reason: 'review-round-limit-reached',
+    target,
+    reviewCircuitBreaker: {
+      roundCount: 3,
+      maxRounds: 3,
+      sha,
+      delegationId: 'del-88',
+      findings: [{ path: 'src/a.mjs', line: 10, impact: 'large payload omitted from drive snapshot' }],
+      totalFindings: 2,
+      omittedFindings: 0,
+      advisoryFindings: 1,
+      summary: 'src/a.mjs:10 large payload',
+      acceptedDecision: null,
+    },
+  });
+  assert.equal(consumeDeliveryTransitions(store), 1);
+  const brokenSnapshot = store.threadDriveSnapshot(threadId);
+  assert.equal(brokenSnapshot.delivery.phase, 'awaiting-review-risk-decision');
+  assert.deepEqual(brokenSnapshot.delivery.reviewCircuitBreaker, {
+    roundCount: 3,
+    maxRounds: 3,
+    sha,
+    totalFindings: 2,
+    acceptedDecision: null,
+  });
+  assert.equal(Object.hasOwn(brokenSnapshot.delivery.reviewCircuitBreaker, 'findings'), false);
 });

@@ -90,3 +90,25 @@ test('本事项终态优先，历史告警仅在原工作仍未推进时高亮',
   assert.equal(drive({events, thread: {...thread, mergedDelivery: {pr: 8}}}).phase, 'merged');
   assert.equal(drive({events, snapshot: snapshot('checking-ci', {terminal: 'closed'})}).state, 'TERMINAL');
 });
+
+test('TD-01b AC4: awaiting-review-risk-decision 在无更优先待办时投影为 WAITING_HUMAN', () => {
+  const sha = 'a'.repeat(40);
+  const view = drive({snapshot: {observedAt: now, engineVersion: 'v2', delivery: {state: 'active', phase: 'awaiting-review-risk-decision', sha}}});
+  assert.equal(view.state, 'WAITING_HUMAN');
+  assert.equal(view.phase, 'awaiting-review-risk-decision');
+  assert.equal(view.reason, '等待维护者对审查停损候选做风险接受放行或取消拆单');
+  assert.deepEqual(view.waiting, {kind: 'review-risk-decision', sha});
+
+  // 就绪续办待办仍优先于 WAITING_HUMAN 停靠。
+  const runnable = drive({
+    snapshot: {
+      observedAt: now,
+      engineVersion: 'v2',
+      delivery: {state: 'active', phase: 'awaiting-review-risk-decision', sha},
+      ready: [{id: 'delivery:cb', next: '通知维护者审查超限'}],
+      tracking: {mode: 'active', items: []},
+    },
+  });
+  assert.equal(runnable.state, 'RUNNABLE');
+  assert.equal(runnable.pending[0].itemId, 'delivery:cb');
+});

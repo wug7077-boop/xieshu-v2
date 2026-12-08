@@ -24,6 +24,16 @@ const RPC_DEADLINE_MS = 4_000;
 const registrationTypes = ['issueTaskIntake', 'readOnlyAcceptance', 'issueCoordination'];
 const liveTypes = [...registrationTypes, sliceCollectionType, slicePrType, ...slicePrChildTypes];
 const readonlyCapabilities = Object.freeze(['read-only-workspace', 'communication-thread', 'acceptance-report']);
+const ordinaryCorePhases = new Set([
+  'registered', 'awaiting-worktree-plan', 'launching', 'awaiting-worktree-reconciliation', 'awaiting-task-conversation',
+  'coordinating', 'discovering-candidate', 'evaluating-gates', 'publishing', 'confirming-created-pr', 'checking-ci',
+  'awaiting-review', 'awaiting-approval', 'awaiting-review-risk-decision', 'rechecking-for-merge', 'sending-feedback',
+  'awaiting-repair-candidate', 'reconciliation-required', 'merged', 'closed', 'cancelled', 'failed',
+]);
+const PUBLIC_REASON_CODE = /^[a-z][a-z0-9-]{0,63}$/;
+const SAFE_SINGLE_LINE = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
+const UNSAFE_TEXT_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
+const workspaceBindActivities = new Set(['launchIssueWorkspace', 'recoverIssueWorkspace']);
 
 function problem(status, message) {
   return Object.assign(new Error(message), { status });
@@ -90,6 +100,23 @@ function inputFor(info, history, expectedId) {
   if (slicePrChildTypes.includes(info.type) && info.taskQueue === slicePrChildQueue(expectedId)) {
     return info.workflowId === expectedId && REPOSITORY.test(input?.repository) ? slicePrChild(info, start, input) : null;
   }
+  if (isOrdinaryDeliveryCoreV2(info)) {
+    if (!input || input.engineVersion !== 'v2' || input.sliceDelivery || input.target ||
+        typeof input.repository !== 'string' || !REPOSITORY.test(input.repository) ||
+        typeof input.baseBranch !== 'string' || !BRANCH.test(input.baseBranch) ||
+        !Number.isSafeInteger(input.issue) || input.issue <= 0 ||
+        !HASH.test(input.profileDigest) ||
+        !HASH.test(input.gateManifest?.manifestDigest) || !Array.isArray(input.gateManifest?.entries)) {
+      return null;
+    }
+    const key = createHash('sha256').update(input.repository.toLowerCase()).digest('hex').slice(0, 24);
+    const deliveryId = 'issue-' + input.issue + '-' + key;
+    return input.workflowId === deliveryId && deliveryId === expectedId &&
+      info.workflowId === deliveryId + '-intake' &&
+      info.taskQueue === 'xieshu-v2-' + info.workflowId &&
+      start?.workflowType?.name === 'deliveryCoreV2' &&
+      start.taskQueue?.name === info.taskQueue ? input : null;
+  }
   const valid = info.workflowId === expectedId &&
     info.type === 'autoSinglePr' &&
     info.taskQueue === 'xieshu-v2-' + expectedId &&
@@ -125,6 +152,132 @@ function isSliceChild(info) {
   return slicePrChildTypes.includes(info.type) && info.taskQueue === slicePrChildQueue(info.workflowId);
 }
 
+function isOrdinaryDeliveryCoreV2(info) {
+  return info.type === 'deliveryCoreV2' &&
+    typeof info.workflowId === 'string' && info.workflowId.endsWith('-intake') &&
+    info.taskQueue === 'xieshu-v2-' + info.workflowId;
+}
+
+function ordinaryDeliveryCoreState(state, input) {
+  if (state?.engineVersion !== 'v2' || !ordinaryCorePhases.has(state.phase)) return null;
+  if (state.target !== undefined && state.target !== null) {
+    if (typeof state.target !== 'object' || state.target.repository !== input.repository) return null;
+    if (state.target.sha !== undefined && !SHA.test(state.target.sha)) return null;
+    if (state.target.pr !== undefined && state.target.pr !== null &&
+        !(Number.isSafeInteger(state.target.pr) && state.target.pr > 0)) return null;
+  }
+  if (state.sha !== undefined && state.sha !== null && !SHA.test(state.sha)) return null;
+  if (state.pr !== undefined && state.pr !== null && !(Number.isSafeInteger(state.pr) && state.pr > 0)) return null;
+  if (state.mergeSha !== undefined && state.mergeSha !== null && !SHA.test(state.mergeSha)) return null;
+  if (state.target?.sha && state.sha && state.target.sha.toLowerCase() !== state.sha.toLowerCase()) return null;
+  if (state.target?.pr !== undefined && state.pr !== undefined && state.target.pr !== state.pr) return null;
+  if (state.reviewCircuitBreaker !== undefined && state.reviewCircuitBreaker !== null &&
+      (typeof state.reviewCircuitBreaker !== 'object' || Array.isArray(state.reviewCircuitBreaker) ||
+        (state.reviewCircuitBreaker.sha !== undefined && !SHA.test(state.reviewCircuitBreaker.sha)))) {
+    return null;
+  }
+  return state;
+}
+
+function publicReason(reason, phase) {
+  if (typeof reason !== 'string' || !reason.trim()) return undefined;
+  if (PUBLIC_REASON_CODE.test(reason)) return reason;
+  return phase === 'awaiting-worktree-reconciliation'
+    ? 'worktree-reconciliation-pending'
+    : 'internal-reason-redacted';
+}
+
+function safeSingleLine(value) {
+  return typeof value === 'string' && value.length > 0 && value === value.trim() && SAFE_SINGLE_LINE.test(value)
+    ? value
+    : null;
+}
+
+function safeAcceptedDecision(decision) {
+  if (!decision || typeof decision !== 'object' || Array.isArray(decision)) return null;
+  const decisionId = safeSingleLine(decision.decisionId);
+  const reason = typeof decision.reason === 'string' && decision.reason.trim() &&
+      decision.reason.length <= 1000 && !UNSAFE_TEXT_CONTROL.test(decision.reason)
+    ? decision.reason.trim()
+    : null;
+  const acceptedAt = typeof decision.acceptedAt === 'string' && Number.isFinite(Date.parse(decision.acceptedAt))
+    ? decision.acceptedAt
+    : null;
+  if (!decisionId || !reason) return null;
+  return {
+    decisionId,
+    reason,
+    ...(acceptedAt && { acceptedAt }),
+  };
+}
+
+function publicReviewCircuitBreaker(breaker) {
+  if (!breaker || typeof breaker !== 'object' || Array.isArray(breaker)) return undefined;
+  // Explicitly whitelist metadata only; never expose reviewer findings or summary text on public HTTP routes.
+  return {
+    ...(typeof breaker.sha === 'string' && SHA.test(breaker.sha) && { sha: breaker.sha }),
+    ...(Number.isSafeInteger(breaker.roundCount) && breaker.roundCount >= 0 && { roundCount: breaker.roundCount }),
+    ...(Number.isSafeInteger(breaker.maxRounds) && breaker.maxRounds > 0 && { maxRounds: breaker.maxRounds }),
+    delegationId: safeSingleLine(breaker.delegationId),
+    ...(Number.isSafeInteger(breaker.totalFindings) && breaker.totalFindings >= 0 && { totalFindings: breaker.totalFindings }),
+    ...(Number.isSafeInteger(breaker.omittedFindings) && breaker.omittedFindings >= 0 && { omittedFindings: breaker.omittedFindings }),
+    ...(Number.isSafeInteger(breaker.advisoryFindings) && breaker.advisoryFindings >= 0 && { advisoryFindings: breaker.advisoryFindings }),
+    acceptedDecision: safeAcceptedDecision(breaker.acceptedDecision),
+  };
+}
+
+function fingerprintOrNull(value) {
+  return typeof value === 'string' && value.length > 0
+    ? createHash('sha256').update(value).digest('hex').slice(0, 12)
+    : null;
+}
+
+function ordinaryBinding(history, input, state) {
+  let branch = input.branch ?? null;
+  let initialHead = typeof input.baseSha === 'string' && SHA.test(input.baseSha) ? input.baseSha : null;
+  let sessionId = input.sessionId ?? null;
+  let workspaceIdentity = input.workspaceIdentity ?? null;
+  const events = history?.events ?? [];
+  const byId = new Map(events.map(event => [Number(event.eventId), event]));
+  for (let i = events.length - 1; i >= 0; i--) {
+    const completed = events[i]?.activityTaskCompletedEventAttributes;
+    if (!completed) continue;
+    const scheduled = byId.get(Number(completed.scheduledEventId))?.activityTaskScheduledEventAttributes;
+    if (!workspaceBindActivities.has(scheduled?.activityType?.name)) continue;
+    const result = decode(completed.result);
+    if (result?.status === 'bound' && result.binding?.input) {
+      branch ??= typeof result.binding.input.branch === 'string' ? result.binding.input.branch : null;
+      initialHead ??= typeof result.binding.input.baseSha === 'string' && SHA.test(result.binding.input.baseSha)
+        ? result.binding.input.baseSha : null;
+      sessionId ??= typeof result.binding.input.sessionId === 'string' ? result.binding.input.sessionId : null;
+      workspaceIdentity ??= typeof result.binding.input.workspaceIdentity === 'string'
+        ? result.binding.input.workspaceIdentity : null;
+      break;
+    }
+  }
+  branch ??= typeof state?.target?.branch === 'string' ? state.target.branch : null;
+  return {
+    branch,
+    initialHead,
+    sessionFingerprint: fingerprintOrNull(sessionId),
+    workspaceFingerprint: fingerprintOrNull(workspaceIdentity),
+  };
+}
+
+function observedOrdinaryCandidate(history, repository) {
+  const events = history?.events ?? [];
+  const byId = new Map(events.map(event => [Number(event.eventId), event]));
+  for (let i = events.length - 1; i >= 0; i--) {
+    const completed = events[i]?.activityTaskCompletedEventAttributes;
+    if (!completed) continue;
+    const scheduled = byId.get(Number(completed.scheduledEventId))?.activityTaskScheduledEventAttributes;
+    if (scheduled?.activityType?.name !== 'watchDeliveryTarget') continue;
+    const result = decode(completed.result);
+    if (result?.repository === repository && SHA.test(result?.sha ?? '')) return result.sha;
+  }
+  return null;
+}
+
 function runSummary(info) {
   const registration = registrationTypes.includes(info.type);
   const acceptance = registration && info.input?.acceptance === 'read-only';
@@ -133,7 +286,8 @@ function runSummary(info) {
     ...(registration && { registration: true }),
     ...(info.type === sliceCollectionType && { sliceCollection: true }),
     ...(info.type === slicePrType && { slicePrDelivery: true, mode: info.mode }),
-    ...(isSliceChild(info) && { slicePrChild: true, mode: info.mode, workflowType: info.type }) };
+    ...(isSliceChild(info) && { slicePrChild: true, mode: info.mode, workflowType: info.type }),
+    ...(isOrdinaryDeliveryCoreV2(info) && { workflowType: info.type }) };
 }
 
 function stateFromHistory(history) {
@@ -171,11 +325,12 @@ export function createLiveDeliverySource({
       for await (const info of client.workflow.list({ query, pageSize: 100 })) {
         const taskQueue = info.type === sliceCollectionType ? sliceCollectionQueue(info.workflowId)
           : info.type === slicePrType ? slicePrQueue(info.workflowId) : 'xieshu-v2-' + info.workflowId;
+        const ordinaryCore = isOrdinaryDeliveryCoreV2(info);
         if (
           liveTypes.includes(info.type) &&
-          (isSliceChild(info) || (info.type !== 'deliveryCoreV2' && info.taskQueue === taskQueue)) &&
+          (isSliceChild(info) || ordinaryCore || (info.type !== 'deliveryCoreV2' && info.taskQueue === taskQueue)) &&
           WORKFLOW_ID.test(info.workflowId) &&
-          (!id || info.workflowId === id || (registrationTypes.includes(info.type) && info.workflowId === id + '-intake'))
+          (!id || info.workflowId === id || ((registrationTypes.includes(info.type) || ordinaryCore) && info.workflowId === id + '-intake'))
         ) candidates.push(info);
       }
       const rows = [];
@@ -192,9 +347,10 @@ export function createLiveDeliverySource({
               maximumPageSize: 1,
             });
             const history = JSON.parse(historyToJSON(response.history));
-            const id = registrationTypes.includes(info.type) ? info.workflowId.replace(/-intake$/, '') : info.workflowId;
-            const input = inputFor(info, history, id);
-            if (input) rows.push({ ...info, input, deliveryId: id, repository: input.repository, issue: input.issue ?? input.sliceDelivery?.issue,
+            const deliveryId = registrationTypes.includes(info.type) || isOrdinaryDeliveryCoreV2(info)
+              ? info.workflowId.replace(/-intake$/, '') : info.workflowId;
+            const input = inputFor(info, history, deliveryId);
+            if (input) rows.push({ ...info, input, deliveryId, repository: input.repository, issue: input.issue ?? input.sliceDelivery?.issue,
               mode: input.mode ?? input.sliceDelivery?.mode });
           } catch (error) {
             if (error.code !== 5 && error.code !== 'NOT_FOUND') throw error;
@@ -206,7 +362,9 @@ export function createLiveDeliverySource({
   }
 
   function preferredRun(rows) {
-    return rows.find(row => slicePrChildTypes.includes(row.type)) ?? rows[0];
+    return rows.find(row => row.type === 'deliveryCoreV2') ??
+      rows.find(row => slicePrChildTypes.includes(row.type)) ??
+      rows[0];
   }
 
   function latestFirst(rows) {
@@ -260,7 +418,11 @@ export function createLiveDeliverySource({
       queryStatus = 'terminal';
     }
     if (selected.type === 'deliveryCoreV2') {
-      state = slicePrCoreState(state, input);
+      state = isSliceChild(selected)
+        ? slicePrCoreState(state, input)
+        : isOrdinaryDeliveryCoreV2(selected)
+          ? ordinaryDeliveryCoreState(state, input)
+          : null;
       if (!state && queryStatus === 'confirmed') queryStatus = 'unavailable';
     }
     return { selected, rows, description, history, input, state, queryStatus };
@@ -286,7 +448,8 @@ export function createLiveDeliverySource({
       const { selected, rows, description, history, input, state, queryStatus } =
         await load(id, runId, { allowTerminalSummary: true });
       if (!history) {
-        return { workflowId: id, ...runSummary({ ...selected, status: description.status }),
+        return { workflowId: id, ...(isOrdinaryDeliveryCoreV2(selected) && { temporalWorkflowId: selected.workflowId }),
+          ...runSummary({ ...selected, status: description.status }),
           runs: rows.map(runSummary), repository: input.repository, targetBranch: input.baseBranch,
           ...(selected.issue !== undefined && { issue: selected.issue }),
           phase: null, queryStatus, evidenceSource: 'live', historyUnavailable: true,
@@ -326,28 +489,34 @@ export function createLiveDeliverySource({
           events: release.timeline.filter(row => row.highlighted).map(row => ({eventId: row.eventId, eventType: row.eventType, ...row.fields}))};
       }
       const projected = safeRows(history);
+      const ordinaryCore = isOrdinaryDeliveryCoreV2(selected);
       const index = {
         repository: input.repository,
         targetBranch: input.baseBranch,
-        binding: {
-          branch: input.branch,
-          initialHead: input.baseSha,
-          sessionFingerprint: input.sessionId ? createHash('sha256').update(input.sessionId).digest('hex').slice(0, 12) : null,
-          workspaceFingerprint: createHash('sha256').update(input.workspaceIdentity).digest('hex').slice(0, 12),
-        },
+        binding: ordinaryCore
+          ? ordinaryBinding(history, input, state)
+          : {
+              branch: input.branch,
+              initialHead: input.baseSha,
+              sessionFingerprint: fingerprintOrNull(input.sessionId),
+              workspaceFingerprint: fingerprintOrNull(input.workspaceIdentity),
+            },
         events: projected.map(({ eventId, eventType, fields }) => ({ eventId, eventType, ...fields })),
       };
       const phase = state?.phase ?? null;
       // With no answering Worker, keep the last observed business facts and leave phase unknown.
       const core = selected.type === 'deliveryCoreV2';
-      const observedCandidate = projected.findLast(({fields}) => fields.activity === 'readCandidate' && fields.candidateSha)?.fields.candidateSha;
-      const candidate = core ? state?.sha ?? observedCandidate ?? input.target.sha : state ? state.sha : observedCandidate;
+      const observedCandidate = projected.findLast(({fields}) => fields.activity === 'readCandidate' && fields.candidateSha)?.fields.candidateSha
+        ?? (ordinaryCore ? observedOrdinaryCandidate(history, input.repository) : undefined);
+      const candidate = core
+        ? state?.sha ?? state?.target?.sha ?? observedCandidate ?? input.target?.sha ?? null
+        : state ? state.sha : observedCandidate;
       const forCandidate = ({ fields }) => fields.candidateSha === candidate && Boolean(candidate);
       const published = projected.findLast(row => forCandidate(row) && row.fields.head === candidate &&
         (row.fields.activity === 'publishCandidate' ||
           (['confirmCreatedPublication', 'reconcileInitialPublication', 'reconcilePublication'].includes(row.fields.activity) &&
             row.fields.status === 'confirmed')));
-      const prNumber = state ? state.pr : published?.fields.pr;
+      const prNumber = state ? (state.pr ?? state.target?.pr ?? null) : published?.fields.pr;
       const candidateRead = projected.findLast(row => forCandidate(row) && (row.fields.activity === 'readCandidate' ||
         (core && row.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED')));
       const forPull = row => forCandidate(row) && row.fields.pr === prNumber;
@@ -362,14 +531,17 @@ export function createLiveDeliverySource({
           row.fields.update === 'approve' && row.fields.repository === input.repository && row.fields.decisionId === fields.decisionId);
       });
       const check = ciEvent?.fields;
-      const mergeSha = mergeEvent?.fields.mergeSha ?? null;
+      const mergeSha = mergeEvent?.fields.mergeSha ?? (ordinaryCore && SHA.test(state?.mergeSha ?? '') ? state.mergeSha : null);
       const runHistory = temporalTimeline(history, index);
       const issue = input.issue ?? input.sliceDelivery?.issue;
       const pr = Number.isSafeInteger(prNumber) && prNumber > 0
         ? `https://github.com/${input.repository}/pull/${prNumber}` : null;
       const candidateSha = SHA.test(candidate) ? candidate : null;
+      const reason = core ? publicReason(state?.reason, phase) : undefined;
+      const reviewCircuitBreaker = core ? publicReviewCircuitBreaker(state?.reviewCircuitBreaker) : undefined;
       return {
         workflowId: id,
+        ...(ordinaryCore && { temporalWorkflowId: selected.workflowId, workflowType: selected.type }),
         runId: selected.runId,
         runs: rows.map(runSummary),
         repository: input.repository,
@@ -388,6 +560,8 @@ export function createLiveDeliverySource({
         events: index.events,
         phase,
         ...(core && state?.verdict && {verdict: state.verdict}),
+        ...(reason && {reason}),
+        ...(reviewCircuitBreaker && {reviewCircuitBreaker}),
         queryStatus,
         evidenceSource: 'live',
         evidenceEvents: {
@@ -437,6 +611,7 @@ export function createLiveDeliverySource({
         ...detail,
         evidenceFile: undefined,
         source: 'live',
+        ...(isOrdinaryDeliveryCoreV2(loaded.selected) && { temporalWorkflowId: loaded.selected.workflowId }),
         repository: loaded.input.repository,
         step: projectHistoryStep(loaded.history, eventId),
       };

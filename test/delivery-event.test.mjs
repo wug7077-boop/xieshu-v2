@@ -11,6 +11,7 @@ import {
   appearances,
   eventStatus,
 } from '../packages/experiment-records/src/temporal-event-presentation.mjs';
+import { deliveryCoreActivityRow } from '../packages/experiment-trace/delivery-core.mjs';
 
 const candidate = 'a'.repeat(40);
 const merged = 'b'.repeat(40);
@@ -548,4 +549,148 @@ test('pre-review base drift check projects drifted and clean remote base evidenc
   assert.equal(cleanEvent.fields.drifted, false);
   assert.equal(cleanEvent.fields.remoteBaseSha, remoteBaseSha);
   assert.equal(temporalTimeline(cleanHistory, {events: []}).at(-1).presentation.status, '未阻塞');
+});
+
+test('TD-01b AC4: projects acceptReviewRisk updates, circuit-breaker transitions, and read-only deliveries.js labels without write buttons', () => {
+  const riskDecision = {
+    repository: repo,
+    sha: candidate,
+    decisionId: 'risk-dec-9',
+    reason: '已核对剩余风险并批准放行',
+  };
+  const history = {
+    events: [
+      started(),
+      {
+        eventId: '10',
+        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED',
+        workflowExecutionUpdateAcceptedEventAttributes: {
+          acceptedRequest: { input: { name: 'acceptReviewRisk', args: payloads(riskDecision) } },
+        },
+      },
+      {
+        eventId: '11',
+        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED',
+        workflowExecutionUpdateCompletedEventAttributes: {
+          acceptedEventId: '10',
+          outcome: { success: payloads({ status: 'accepted', sha: candidate, decisionId: 'risk-dec-9' }) },
+        },
+      },
+    ],
+  };
+  assert.deepEqual(projectDeliveryEvent(history, 10).fields, {
+    update: 'acceptReviewRisk',
+    repository: repo,
+    candidateSha: candidate,
+    decisionId: 'risk-dec-9',
+    reason: '已核对剩余风险并批准放行',
+  });
+  assert.deepEqual(projectDeliveryEvent(history, 11).fields, {
+    update: 'acceptReviewRisk',
+    repository: repo,
+    candidateSha: candidate,
+    decisionId: 'risk-dec-9',
+    reason: '已核对剩余风险并批准放行',
+    acceptedEventId: 10,
+    status: 'accepted',
+  });
+  const timeline = temporalTimeline(history, { events: [{ eventId: 10 }, { eventId: 11 }] });
+  assert.equal(timeline[1].title, '接受审查风险放行决定');
+  assert.equal(timeline[1].presentation.status, '已接受');
+  assert.equal(timeline[1].presentation.description, '接收指定 SHA 的审查风险放行请求');
+  assert.match(timeline[2].presentation.description, /重新执行发布前门禁/);
+
+  // Non-ASCII single-line decisionId (matching validateReviewRiskAcceptance) projects cleanly without 422 fallback.
+  const cjkDecision = { ...riskDecision, decisionId: '维护者-1' };
+  const cjkHistory = {
+    events: [
+      started(),
+      {
+        eventId: '10',
+        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED',
+        workflowExecutionUpdateAcceptedEventAttributes: {
+          acceptedRequest: { input: { name: 'acceptReviewRisk', args: payloads(cjkDecision) } },
+        },
+      },
+      {
+        eventId: '11',
+        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_COMPLETED',
+        workflowExecutionUpdateCompletedEventAttributes: {
+          acceptedEventId: '10',
+          outcome: { success: payloads({ status: 'accepted', sha: candidate, decisionId: '维护者-1' }) },
+        },
+      },
+    ],
+  };
+  assert.equal(projectDeliveryEvent(cjkHistory, 10).fields.decisionId, '维护者-1');
+  assert.equal(projectDeliveryEvent(cjkHistory, 11).fields.status, 'accepted');
+  assert.equal(temporalTimeline(cjkHistory, { events: [{ eventId: 10 }, { eventId: 11 }] })[1].presentation.status, '已接受');
+  const badDecisionHistory = {
+    events: [
+      started(),
+      {
+        eventId: '10',
+        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED',
+        workflowExecutionUpdateAcceptedEventAttributes: {
+          acceptedRequest: { input: { name: 'acceptReviewRisk', args: payloads({ ...riskDecision, decisionId: 'bad\nid' }) } },
+        },
+      },
+    ],
+  };
+  assert.throws(() => projectDeliveryEvent(badDecisionHistory, 10), { status: 422 });
+
+  // deliveryCoreActivityRow projects circuit-broken and risk-accepted transitions cleanly.
+  const startAttrs = {
+    workflowType: { name: 'deliveryCoreV2' },
+    originalExecutionRunId: 'run-cb-1',
+    input: payloads({ engineVersion: 'v2', workflowId: 'issue-9', repository: repo }),
+  };
+  const brokenTransition = {
+    stream: 'issue-9', epoch: 'run-cb-1', sequence: 5, kind: 'delivery.review-circuit-broken',
+    payload: {
+      state: {
+        phase: 'awaiting-review-risk-decision', verdict: 'block-for-human', reason: 'review-round-limit-reached',
+        sha: candidate, publishedSequence: 5,
+        reviewCircuitBreaker: { roundCount: 3, maxRounds: 3, totalFindings: 2 },
+      },
+    },
+  };
+  const brokenRow = deliveryCoreActivityRow(
+    startAttrs,
+    { eventId: '30', activityTaskScheduledEventAttributes: { activityType: { name: 'publishTransitionEvent' }, input: payloads(brokenTransition) } },
+    { eventId: '31', activityTaskCompletedEventAttributes: { result: payloads({ sequence: 5 }) } },
+  );
+  assert.equal(brokenRow.stage, 'review-circuit-breaker');
+  assert.equal(brokenRow.title, '发布前审查停损熔断');
+  assert.equal(brokenRow.outcome, 'block-for-human');
+  assert.equal(brokenRow.output.roundCount, 3);
+  assert.equal(brokenRow.output.maxRounds, 3);
+  assert.equal(brokenRow.output.totalFindings, 2);
+
+  const acceptedTransition = {
+    stream: 'issue-9', epoch: 'run-cb-1', sequence: 6, kind: 'delivery.review-risk-accepted',
+    payload: {
+      state: {
+        phase: 'publishing', sha: candidate, publishedSequence: 6,
+        reviewCircuitBreaker: { acceptedDecision: { decisionId: 'risk-dec-9', reason: 'ok', acceptedAt: '2026-12-08T00:00:00.000Z' } },
+      },
+    },
+  };
+  const acceptedRow = deliveryCoreActivityRow(
+    startAttrs,
+    { eventId: '32', activityTaskScheduledEventAttributes: { activityType: { name: 'publishTransitionEvent' }, input: payloads(acceptedTransition) } },
+    { eventId: '33', activityTaskCompletedEventAttributes: { result: payloads({ sequence: 6 }) } },
+  );
+  assert.equal(acceptedRow.stage, 'review-risk-acceptance');
+  assert.equal(acceptedRow.title, '记录审查风险接受放行');
+  assert.equal(acceptedRow.output.decisionId, 'risk-dec-9');
+
+  // deliveries.js displays awaiting-review-risk-decision & reviewCircuitBreaker read-only labels without write endpoints.
+  const deliveriesJs = readFileSync(new URL('../packages/experiment-workbench/client/deliveries.js', import.meta.url), 'utf8');
+  assert.match(deliveriesJs, /"awaiting-review-risk-decision":\s*"审查超限待人工裁决"/);
+  assert.match(deliveriesJs, /review-round-limit-reached/);
+  assert.match(deliveriesJs, /record\.reviewCircuitBreaker/);
+  assert.match(deliveriesJs, /circuitBreaker\.delegationId/);
+  assert.doesNotMatch(deliveriesJs, /circuitBreaker\.summary|circuitBreaker\.findings/);
+  assert.doesNotMatch(deliveriesJs, /accept-review-risk|acceptReviewRisk|method:\s*["']POST["']/);
 });
