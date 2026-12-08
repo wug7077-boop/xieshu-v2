@@ -396,7 +396,7 @@ function renderRecord() {
           ? ` · 另有 ${circuitBreaker.advisoryFindings} 项建议` : "");
       addFact(delivery, "未清阻塞发现", countText);
     }
-    addFact(delivery, "未清阻塞摘要", circuitBreaker.summary);
+    addFact(delivery, "审查委托 ID", circuitBreaker.delegationId);
     const accepted = circuitBreaker.acceptedDecision;
     addFact(
       delivery,

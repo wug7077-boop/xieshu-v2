@@ -90,8 +90,9 @@ export function compactReviewFindings(findings, limits = {}) {
   };
 }
 
-function formatLabeledField(label, value) {
-  const normalized = String(value ?? '').toWellFormed().replace(/\r\n?/g, '\n');
+function formatLabeledField(label, value, { wellFormed = true } = {}) {
+  const raw = String(value ?? '');
+  const normalized = (wellFormed ? raw.toWellFormed() : raw).replace(/\r\n?/g, '\n');
   const lines = normalized.split('\n');
   if (lines.length === 1) return `  ${label}: ${lines[0]}`;
   return [`  ${label}: ${lines[0]}`, ...lines.slice(1).map(line => `    ${line}`)].join('\n');
@@ -119,7 +120,7 @@ export function formatReviewSummary(compacted, maxChars = DEFAULT_REVIEW_SUMMARY
 }
 
 /** Deterministically render a structured review-findings block for Orca feedback messages. */
-export function formatReviewFeedbackBlock(reviewFeedback) {
+export function formatReviewFeedbackBlock(reviewFeedback, { wellFormed = true } = {}) {
   if (!reviewFeedback || typeof reviewFeedback !== 'object') return '';
   const findings = Array.isArray(reviewFeedback.findings) ? reviewFeedback.findings : [];
   const totalFindings = Number.isSafeInteger(reviewFeedback.totalFindings) && reviewFeedback.totalFindings >= findings.length
@@ -131,7 +132,8 @@ export function formatReviewFeedbackBlock(reviewFeedback) {
   const advisoryFindings = Number.isSafeInteger(reviewFeedback.advisoryFindings) && reviewFeedback.advisoryFindings > 0
     ? reviewFeedback.advisoryFindings
     : 0;
-  const delegationId = toWellFormedString(reviewFeedback.delegationId).trim();
+  const rawDelegationId = typeof reviewFeedback.delegationId === 'string' ? reviewFeedback.delegationId : '';
+  const delegationId = (wellFormed ? rawDelegationId.toWellFormed() : rawDelegationId).trim();
   if (!delegationId && findings.length === 0 && omittedFindings === 0 && advisoryFindings === 0) return '';
 
   const lines = [
@@ -141,14 +143,15 @@ export function formatReviewFeedbackBlock(reviewFeedback) {
   ];
   for (let index = 0; index < findings.length; index++) {
     const item = findings[index] ?? {};
-    const pathText = toWellFormedString(item.path);
+    const rawPath = typeof item.path === 'string' ? item.path : '';
+    const pathText = wellFormed ? rawPath.toWellFormed() : rawPath;
     const location = Number.isSafeInteger(item.line) && item.line > 0 ? `${pathText}:${item.line}` : pathText;
     const side = item.side === 'base' ? 'base' : 'candidate';
     lines.push(`${index + 1}. ${location} (${side})`);
-    lines.push(formatLabeledField('trigger', item.trigger));
-    lines.push(formatLabeledField('impact', item.impact));
-    lines.push(formatLabeledField('evidence', item.evidence));
-    lines.push(formatLabeledField('counterevidence', item.counterevidence));
+    lines.push(formatLabeledField('trigger', item.trigger, { wellFormed }));
+    lines.push(formatLabeledField('impact', item.impact, { wellFormed }));
+    lines.push(formatLabeledField('evidence', item.evidence, { wellFormed }));
+    lines.push(formatLabeledField('counterevidence', item.counterevidence, { wellFormed }));
   }
   if (omittedFindings > 0) {
     lines.push(`omittedFindings: ${omittedFindings}（共 ${totalFindings} 项，已展示 ${findings.length} 项，其余 ${omittedFindings} 项按预算省略）`);

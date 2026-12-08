@@ -27,9 +27,13 @@ const readonlyCapabilities = Object.freeze(['read-only-workspace', 'communicatio
 const ordinaryCorePhases = new Set([
   'registered', 'awaiting-worktree-plan', 'launching', 'awaiting-worktree-reconciliation', 'awaiting-task-conversation',
   'coordinating', 'discovering-candidate', 'evaluating-gates', 'publishing', 'confirming-created-pr', 'checking-ci',
-  'awaiting-approval', 'awaiting-review-risk-decision', 'rechecking-for-merge', 'sending-feedback',
+  'awaiting-review', 'awaiting-approval', 'awaiting-review-risk-decision', 'rechecking-for-merge', 'sending-feedback',
   'awaiting-repair-candidate', 'reconciliation-required', 'merged', 'closed', 'cancelled', 'failed',
 ]);
+const PUBLIC_REASON_CODE = /^[a-z][a-z0-9-]{0,63}$/;
+const SAFE_SINGLE_LINE = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
+const UNSAFE_TEXT_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
+const workspaceBindActivities = new Set(['launchIssueWorkspace', 'recoverIssueWorkspace']);
 
 function problem(status, message) {
   return Object.assign(new Error(message), { status });
@@ -175,6 +179,53 @@ function ordinaryDeliveryCoreState(state, input) {
   return state;
 }
 
+function publicReason(reason, phase) {
+  if (typeof reason !== 'string' || !reason.trim()) return undefined;
+  if (PUBLIC_REASON_CODE.test(reason)) return reason;
+  return phase === 'awaiting-worktree-reconciliation'
+    ? 'worktree-reconciliation-pending'
+    : 'internal-reason-redacted';
+}
+
+function safeSingleLine(value) {
+  return typeof value === 'string' && value.length > 0 && value === value.trim() && SAFE_SINGLE_LINE.test(value)
+    ? value
+    : null;
+}
+
+function safeAcceptedDecision(decision) {
+  if (!decision || typeof decision !== 'object' || Array.isArray(decision)) return null;
+  const decisionId = safeSingleLine(decision.decisionId);
+  const reason = typeof decision.reason === 'string' && decision.reason.trim() &&
+      decision.reason.length <= 1000 && !UNSAFE_TEXT_CONTROL.test(decision.reason)
+    ? decision.reason.trim()
+    : null;
+  const acceptedAt = typeof decision.acceptedAt === 'string' && Number.isFinite(Date.parse(decision.acceptedAt))
+    ? decision.acceptedAt
+    : null;
+  if (!decisionId || !reason) return null;
+  return {
+    decisionId,
+    reason,
+    ...(acceptedAt && { acceptedAt }),
+  };
+}
+
+function publicReviewCircuitBreaker(breaker) {
+  if (!breaker || typeof breaker !== 'object' || Array.isArray(breaker)) return undefined;
+  // Explicitly whitelist metadata only; never expose reviewer findings or summary text on public HTTP routes.
+  return {
+    ...(typeof breaker.sha === 'string' && SHA.test(breaker.sha) && { sha: breaker.sha }),
+    ...(Number.isSafeInteger(breaker.roundCount) && breaker.roundCount >= 0 && { roundCount: breaker.roundCount }),
+    ...(Number.isSafeInteger(breaker.maxRounds) && breaker.maxRounds > 0 && { maxRounds: breaker.maxRounds }),
+    delegationId: safeSingleLine(breaker.delegationId),
+    ...(Number.isSafeInteger(breaker.totalFindings) && breaker.totalFindings >= 0 && { totalFindings: breaker.totalFindings }),
+    ...(Number.isSafeInteger(breaker.omittedFindings) && breaker.omittedFindings >= 0 && { omittedFindings: breaker.omittedFindings }),
+    ...(Number.isSafeInteger(breaker.advisoryFindings) && breaker.advisoryFindings >= 0 && { advisoryFindings: breaker.advisoryFindings }),
+    acceptedDecision: safeAcceptedDecision(breaker.acceptedDecision),
+  };
+}
+
 function fingerprintOrNull(value) {
   return typeof value === 'string' && value.length > 0
     ? createHash('sha256').update(value).digest('hex').slice(0, 12)
@@ -182,8 +233,8 @@ function fingerprintOrNull(value) {
 }
 
 function ordinaryBinding(history, input, state) {
-  let branch = input.branch ?? state?.target?.branch ?? null;
-  let initialHead = input.baseSha ?? state?.target?.baseSha ?? null;
+  let branch = input.branch ?? null;
+  let initialHead = typeof input.baseSha === 'string' && SHA.test(input.baseSha) ? input.baseSha : null;
   let sessionId = input.sessionId ?? null;
   let workspaceIdentity = input.workspaceIdentity ?? null;
   const events = history?.events ?? [];
@@ -192,7 +243,7 @@ function ordinaryBinding(history, input, state) {
     const completed = events[i]?.activityTaskCompletedEventAttributes;
     if (!completed) continue;
     const scheduled = byId.get(Number(completed.scheduledEventId))?.activityTaskScheduledEventAttributes;
-    if (scheduled?.activityType?.name !== 'launchIssueWorkspace') continue;
+    if (!workspaceBindActivities.has(scheduled?.activityType?.name)) continue;
     const result = decode(completed.result);
     if (result?.status === 'bound' && result.binding?.input) {
       branch ??= typeof result.binding.input.branch === 'string' ? result.binding.input.branch : null;
@@ -204,6 +255,7 @@ function ordinaryBinding(history, input, state) {
       break;
     }
   }
+  branch ??= typeof state?.target?.branch === 'string' ? state.target.branch : null;
   return {
     branch,
     initialHead,
@@ -485,6 +537,8 @@ export function createLiveDeliverySource({
       const pr = Number.isSafeInteger(prNumber) && prNumber > 0
         ? `https://github.com/${input.repository}/pull/${prNumber}` : null;
       const candidateSha = SHA.test(candidate) ? candidate : null;
+      const reason = core ? publicReason(state?.reason, phase) : undefined;
+      const reviewCircuitBreaker = core ? publicReviewCircuitBreaker(state?.reviewCircuitBreaker) : undefined;
       return {
         workflowId: id,
         ...(ordinaryCore && { temporalWorkflowId: selected.workflowId, workflowType: selected.type }),
@@ -506,8 +560,8 @@ export function createLiveDeliverySource({
         events: index.events,
         phase,
         ...(core && state?.verdict && {verdict: state.verdict}),
-        ...(core && state?.reason && {reason: state.reason}),
-        ...(core && state?.reviewCircuitBreaker && {reviewCircuitBreaker: state.reviewCircuitBreaker}),
+        ...(reason && {reason}),
+        ...(reviewCircuitBreaker && {reviewCircuitBreaker}),
         queryStatus,
         evidenceSource: 'live',
         evidenceEvents: {

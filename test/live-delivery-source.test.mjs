@@ -710,11 +710,20 @@ test('工作台在线交付源可列出并只读回读处于审查停损待人�
     maxRounds: 3,
     sha,
     delegationId: 'del-cb-88',
-    findings: [{ path: 'src/a.mjs', line: 12, side: 'candidate', severity: 'blocking', trigger: 't', impact: 'blocking impact', evidence: 'e', counterevidence: 'c' }],
+    findings: [{
+      path: 'src/secret-internal.mjs',
+      line: 12,
+      side: 'candidate',
+      severity: 'blocking',
+      trigger: 'SECRET_REVIEW_TRIGGER',
+      impact: 'SECRET_REVIEW_IMPACT',
+      evidence: 'SECRET_REVIEW_EVIDENCE',
+      counterevidence: 'SECRET_REVIEW_COUNTEREVIDENCE',
+    }],
     totalFindings: 1,
     omittedFindings: 0,
     advisoryFindings: 2,
-    summary: 'src/a.mjs:12 blocking impact',
+    summary: 'src/secret-internal.mjs:12 SECRET_REVIEW_SUMMARY',
     acceptedDecision: null,
   };
   let currentQueryState = {
@@ -776,14 +785,141 @@ test('工作台在线交付源可列出并只读回读处于审查停损待人�
     assert.equal(record.reason, 'review-round-limit-reached');
     assert.equal(record.candidateSha, sha);
     assert.equal(record.pr, null);
-    assert.deepEqual(record.reviewCircuitBreaker, breaker);
+    // B2a: public read model whitelists circuit-breaker metadata only and never leaks reviewer findings/summary text.
+    assert.deepEqual(record.reviewCircuitBreaker, {
+      sha,
+      roundCount: 3,
+      maxRounds: 3,
+      delegationId: 'del-cb-88',
+      totalFindings: 1,
+      omittedFindings: 0,
+      advisoryFindings: 2,
+      acceptedDecision: null,
+    });
+    assert.equal(Object.hasOwn(record.reviewCircuitBreaker, 'findings'), false);
+    assert.equal(Object.hasOwn(record.reviewCircuitBreaker, 'summary'), false);
+    const serialized = JSON.stringify(record);
+    for (const secret of ['SECRET_REVIEW_TRIGGER', 'SECRET_REVIEW_IMPACT', 'SECRET_REVIEW_EVIDENCE', 'SECRET_REVIEW_COUNTEREVIDENCE', 'SECRET_REVIEW_SUMMARY', privateSessionId, privateWorkspace]) {
+      assert.ok(!serialized.includes(secret), `public response must not leak ${secret}`);
+    }
     assert.equal(record.binding.branch, 'xieshu/issue-88');
     assert.equal(record.binding.initialHead, baseSha);
     assert.equal(record.binding.sessionFingerprint.length, 12);
     assert.equal(record.binding.workspaceFingerprint.length, 12);
     assert.ok(record.timeline.length >= 3);
-    assert.ok(!JSON.stringify(record).includes(privateSessionId));
-    assert.ok(!JSON.stringify(record).includes(privateWorkspace));
+
+    // B2b: awaiting-review phase is accepted and confirmed cleanly.
+    currentQueryState = {
+      engineVersion: 'v2',
+      phase: 'awaiting-review',
+      verdict: 'wait',
+      reason: 'review-pending',
+      sha,
+      pr: null,
+      target: { repository, pr: null, branch: 'xieshu/issue-88', sha, baseSha, policyDigest: 'a'.repeat(64) },
+    };
+    const reviewing = await source.read(id, activeRunId);
+    assert.equal(reviewing.queryStatus, 'confirmed');
+    assert.equal(reviewing.phase, 'awaiting-review');
+    assert.equal(reviewing.verdict, 'wait');
+    assert.equal(reviewing.reason, 'review-pending');
+
+    // B2a: non-code reason strings (including host paths from realpath/ENOENT) are mapped to safe public codes.
+    currentQueryState = {
+      engineVersion: 'v2',
+      phase: 'awaiting-worktree-reconciliation',
+      verdict: 'reconcile-required',
+      reason: "ENOENT: no such file or directory, realpath '/home/secret/profile.json'",
+      sha: null,
+      pr: null,
+    };
+    const reconciling = await source.read(id, activeRunId);
+    assert.equal(reconciling.queryStatus, 'confirmed');
+    assert.equal(reconciling.phase, 'awaiting-worktree-reconciliation');
+    assert.equal(reconciling.reason, 'worktree-reconciliation-pending');
+    assert.ok(!JSON.stringify(reconciling).includes('/home/secret/profile.json'));
+
+    currentQueryState = {
+      engineVersion: 'v2',
+      phase: 'publishing',
+      verdict: 'block-for-human',
+      reason: 'unexpected failure at /var/private/runtime.sqlite',
+      sha,
+      pr: null,
+      target: { repository, pr: null, branch: 'xieshu/issue-88', sha, baseSha, policyDigest: 'a'.repeat(64) },
+    };
+    const redacted = await source.read(id, activeRunId);
+    assert.equal(redacted.queryStatus, 'confirmed');
+    assert.equal(redacted.reason, 'internal-reason-redacted');
+    assert.ok(!JSON.stringify(redacted).includes('/var/private/runtime.sqlite'));
+
+    // Advisory 1: recoverIssueWorkspace binds initialHead to original baseSha even when state.target.baseSha advances.
+    const originalBaseSha = '1'.repeat(40);
+    const advancedBaseSha = '2'.repeat(40);
+    const recoveredHistory = proto.temporal.api.history.v1.History.fromObject({
+      events: [
+        {
+          eventId: '1',
+          eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED',
+          workflowExecutionStartedEventAttributes: {
+            workflowType: { name: 'deliveryCoreV2' },
+            taskQueue: { name: taskQueue },
+            originalExecutionRunId: activeRunId,
+            input: payload(startInput),
+          },
+        },
+        {
+          eventId: '2',
+          eventType: 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED',
+          activityTaskScheduledEventAttributes: { activityType: { name: 'recoverIssueWorkspace' } },
+        },
+        {
+          eventId: '3',
+          eventType: 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED',
+          activityTaskCompletedEventAttributes: {
+            scheduledEventId: '2',
+            result: payload({
+              status: 'bound',
+              binding: {
+                input: {
+                  sessionId: privateSessionId,
+                  branch: 'xieshu/issue-88-recovered',
+                  baseSha: originalBaseSha,
+                  workspaceIdentity: privateWorkspace,
+                },
+                receipt: {},
+              },
+            }),
+          },
+        },
+      ],
+    });
+    temporal.histories.set(activeRunId, recoveredHistory);
+    currentQueryState = {
+      engineVersion: 'v2',
+      phase: 'awaiting-review',
+      verdict: 'wait',
+      reason: 'review-pending',
+      sha,
+      pr: null,
+      target: { repository, pr: null, branch: 'xieshu/issue-88-recovered', sha, baseSha: advancedBaseSha, policyDigest: 'a'.repeat(64) },
+    };
+    const recovered = await source.read(id, activeRunId);
+    assert.equal(recovered.binding.branch, 'xieshu/issue-88-recovered');
+    assert.equal(recovered.binding.initialHead, originalBaseSha, 'initialHead must retain bound baseSha, not advanced target.baseSha');
+    assert.equal(recovered.binding.sessionFingerprint.length, 12);
+    assert.equal(recovered.binding.workspaceFingerprint.length, 12);
+    assert.ok(!JSON.stringify(recovered).includes(privateSessionId));
+    assert.ok(!JSON.stringify(recovered).includes(privateWorkspace));
+
+    // When no workspace bind receipt exists in history, initialHead stays null rather than misusing target.baseSha.
+    const unboundHistory = proto.temporal.api.history.v1.History.fromObject({
+      events: [recoveredHistory.events[0].toJSON()],
+    });
+    temporal.histories.set(activeRunId, unboundHistory);
+    const unbound = await source.read(id, activeRunId);
+    assert.equal(unbound.binding.initialHead, null);
+    assert.equal(unbound.binding.branch, 'xieshu/issue-88-recovered');
 
     // A state whose target.repository does not match the bound input is rejected cleanly.
     currentQueryState = { ...currentQueryState, target: { ...currentQueryState.target, repository: 'other/repo' } };

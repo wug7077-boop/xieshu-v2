@@ -469,7 +469,9 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         const {task} = context;
         const worktreePath = taskPath(task);
         const expected = await bindDeliveryWriter(worktreePath, task.input, task.receipt);
+        const wellFormedFeedback = !['v1', 'v2'].includes(context.gate?.implementationVersion);
         const result = await sendAuthorFeedback(task.input, feedbackFor(key, context), {worktreePath, receiptDir,
+          wellFormedFeedback,
           checkWriter: () => checkFeedbackWriter(worktreePath, task.input, expected),
           resolveCoordinator: () => resolveCoordinator(task.input.workflowId, worktreePath)});
         const id = result?.messageId;
@@ -477,7 +479,10 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
       },
       async reconcile(key, context) {
         const {task} = context;
-        const result = await reconcileAuthorFeedback(task.input, feedbackFor(key, context), {worktreePath: taskPath(task), receiptDir});
+        const wellFormedFeedback = !['v1', 'v2'].includes(context.gate?.implementationVersion);
+        const result = await reconcileAuthorFeedback(task.input, feedbackFor(key, context), {
+          worktreePath: taskPath(task), receiptDir, wellFormedFeedback,
+        });
         return result.status === 'confirmed' ? applied(result) : pending();
       },
     },

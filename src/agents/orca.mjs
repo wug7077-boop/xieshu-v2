@@ -112,7 +112,9 @@ function operationId(workflowId, key) {
 }
 
 function messageBody(input, receipt, runtime) {
-  const reviewBlock = receipt.reviewFeedback ? formatReviewFeedbackBlock(receipt.reviewFeedback) : '';
+  const reviewBlock = receipt.reviewFeedback
+    ? formatReviewFeedbackBlock(receipt.reviewFeedback, { wellFormed: runtime.wellFormedFeedback !== false })
+    : '';
   const repairHistoryBlock = Array.isArray(receipt.repairHistory) && receipt.repairHistory.length > 0
     ? formatRepairHistoryBlock(receipt.repairHistory, receipt.repeat)
     : '';

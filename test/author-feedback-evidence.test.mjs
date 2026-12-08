@@ -1474,3 +1474,104 @@ test('TD-01b B3: lone UTF-16 surrogates in reviewer findings are normalized via 
     receipt: { status: 'confirmed', messageId: 'msg_wellformed_reconciled' },
   });
 });
+
+test('TD-01b B3a: legacy author-feedback@v2 reconciles pre-upgrade persisted complete intent containing raw lone surrogates while v3 normalizes them', async t => {
+  const loneFinding = {
+    path: 'src/legacy\ud800.mjs',
+    line: 9,
+    side: 'candidate',
+    severity: 'blocking',
+    trigger: 'legacy trigger \udfff',
+    impact: 'legacy \ud800 surrogate impact',
+    evidence: 'legacy ev \ud800',
+    counterevidence: 'legacy ce',
+  };
+  const legacyFixture = await createFixture(t, {
+    manifest: legacyReviewV3Manifest,
+    orcaSend: () => { throw new Error('response lost after delivery'); },
+  });
+  const rawFeedback = {
+    verdict: 'reject-to-author',
+    reason: 'review-findings',
+    summary: 'src/legacy\ud800.mjs:9 legacy \ud800 surrogate impact',
+    receipt: {
+      kind: 'review',
+      delegationId: 'del-legacy-lone',
+      sha: legacyFixture.sha,
+      findings: [loneFinding],
+      totalFindings: 1,
+      omittedFindings: 0,
+    },
+  };
+  const v2Ctx = legacyFixture.gateContext('author-feedback', {
+    pr: null,
+    round: 1,
+    feedback: rawFeedback,
+  });
+  const v2Intent = await legacyFixture.activities.ensureGateIntent(v2Ctx);
+  // Transition gate_intents to reconcile-required as in an in-flight pre-upgrade run whose receipt was lost.
+  const v2Lost = await legacyFixture.activities.dispatchGateOnce(v2Ctx, v2Intent.operationKey);
+  assert.equal(v2Lost.verdict, 'reconcile-required');
+  const receiptDir = path.join(path.dirname(taskApprovalFile(legacyFixture.stateRoot, threadId)), 'feedback');
+  const [receiptFile] = await readdir(receiptDir);
+  const receiptPath = path.join(receiptDir, receiptFile);
+  const preUpgradeV2Body = [
+    `workflowId: ${threadId}`,
+    `key: ${v2Intent.operationKey}`,
+    `sha: ${legacyFixture.sha}`,
+    'checkUrl: ',
+    `summary: ${rawFeedback.summary}`,
+    '',
+    formatReviewFeedbackBlock(rawFeedback.receipt, { wellFormed: false }),
+    '',
+    '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：',
+    `XIESHU_CANDIDATE ${threadId} <完整SHA>`,
+    '不要推送远端，也不要自行创建 PR。',
+  ].join('\n');
+  assert.match(preUpgradeV2Body, /\ud800/, 'pre-upgrade v2 persisted body intentionally retains raw lone surrogate');
+  const persisted = JSON.parse(await readFile(receiptPath, 'utf8'));
+  assert.equal(persisted.body, preUpgradeV2Body);
+  // Persist the pre-upgrade complete feedback intent (state: 'complete', raw lone surrogate in body).
+  await writeFile(receiptPath, JSON.stringify({
+    ...persisted,
+    body: preUpgradeV2Body,
+    state: 'complete',
+    attemptedAt: '2026-12-07T00:00:00.000Z',
+    messageId: 'msg_legacy_v2_complete',
+  }, null, 2));
+
+  // Reconciling the persisted pre-upgrade author-feedback@v2 intent must succeed directly without payload mismatch.
+  const confirmed = await legacyFixture.activities.reconcileGateByOriginalKey(v2Ctx, v2Intent.operationKey);
+  assert.deepEqual(confirmed, {
+    verdict: 'pass',
+    operationKey: v2Intent.operationKey,
+    receipt: { status: 'confirmed', messageId: 'msg_legacy_v2_complete' },
+  });
+
+  // Meanwhile author-feedback@v3 normalizes raw lone surrogates in reviewFeedback and reconciles across UTF-8 round-trip.
+  const v3Fixture = await createFixture(t, {
+    orcaSend: () => { throw new Error('response lost after delivery'); },
+  });
+  const v3Feedback = {
+    ...rawFeedback,
+    summary: 'src/legacy\ufffd.mjs:9 legacy \ufffd surrogate impact',
+    receipt: { ...rawFeedback.receipt, sha: v3Fixture.sha },
+  };
+  const v3Ctx = v3Fixture.gateContext('author-feedback', {
+    pr: null,
+    round: 1,
+    feedback: v3Feedback,
+  });
+  const v3Intent = await v3Fixture.activities.ensureGateIntent(v3Ctx);
+  const v3Lost = await v3Fixture.activities.dispatchGateOnce(v3Ctx, v3Intent.operationKey);
+  assert.equal(v3Lost.verdict, 'reconcile-required');
+  assert.equal(v3Fixture.sentBodies[0].isWellFormed(), true);
+  assert.doesNotMatch(v3Fixture.sentBodies[0], /[\uD800-\uDFFF]/);
+  const utf8RoundTrip = Buffer.from(v3Fixture.sentBodies[0], 'utf8').toString('utf8');
+  v3Fixture.orcaHistory.push({ kind: 'message', role: 'user', text: utf8RoundTrip, messageId: 'msg_v3_wellformed_ok' });
+  assert.deepEqual(await v3Fixture.activities.reconcileGateByOriginalKey(v3Ctx, v3Intent.operationKey), {
+    verdict: 'pass',
+    operationKey: v3Intent.operationKey,
+    receipt: { status: 'confirmed', messageId: 'msg_v3_wellformed_ok' },
+  });
+});

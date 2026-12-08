@@ -597,6 +597,7 @@ test('TD-01b AC4: projects acceptReviewRisk updates, circuit-breaker transitions
   const timeline = temporalTimeline(history, { events: [{ eventId: 10 }, { eventId: 11 }] });
   assert.equal(timeline[1].title, '接受审查风险放行决定');
   assert.equal(timeline[1].presentation.status, '已接受');
+  assert.equal(timeline[1].presentation.description, '接收指定 SHA 的审查风险放行请求');
   assert.match(timeline[2].presentation.description, /重新执行发布前门禁/);
 
   // Non-ASCII single-line decisionId (matching validateReviewRiskAcceptance) projects cleanly without 422 fallback.
@@ -689,5 +690,7 @@ test('TD-01b AC4: projects acceptReviewRisk updates, circuit-breaker transitions
   assert.match(deliveriesJs, /"awaiting-review-risk-decision":\s*"审查超限待人工裁决"/);
   assert.match(deliveriesJs, /review-round-limit-reached/);
   assert.match(deliveriesJs, /record\.reviewCircuitBreaker/);
+  assert.match(deliveriesJs, /circuitBreaker\.delegationId/);
+  assert.doesNotMatch(deliveriesJs, /circuitBreaker\.summary|circuitBreaker\.findings/);
   assert.doesNotMatch(deliveriesJs, /accept-review-risk|acceptReviewRisk|method:\s*["']POST["']/);
 });
