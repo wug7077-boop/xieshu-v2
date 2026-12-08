@@ -177,16 +177,17 @@ function planMigration(source, inspection, targets) {
     const tracked = previousShadow.get(id);
     if (previous && tracked && tracked.digest !== digest(next)) {
       conflicts.push({...location, reason: 'shadow-target-drift'});
-    } else if (previous) {
-      // Before path tracking, a successful shadow marker covered the targets present at that rehearsal.
-      // A later rehearsal could advance the marker while retaining earlier stamps on unchanged rows.
-      const compatiblePaths = marker?.phase === 'shadow' && !shadowManifest && previous.updated_at <= marker.updated_at
-        ? allowedPaths : [];
-      for (const path of tracked?.paths ?? compatiblePaths) {
+    } else if (tracked) {
+      for (const path of tracked.paths) {
         if (allowedPaths.includes(path)) unsetField(next, path);
       }
     }
-    return {id, previous, next, owned: new Set()};
+    // Older markers lack field provenance. A container override may have been
+    // set independently even when a matching legacy container row exists.
+    const refreshLegacyFields = previous && location.containerId === undefined &&
+      marker?.phase === 'shadow' && !shadowManifest &&
+      previous.updated_at <= marker.updated_at;
+    return {id, previous, next, refreshLegacyFields, owned: new Set()};
   };
   const projectPaths = [...mapping.values()].filter(path =>
     path !== 'orca.worktreeDisplayName' && path !== 'interaction.operatorChannel');
@@ -272,6 +273,10 @@ function planMigration(source, inspection, targets) {
       } else {
         const value = id === 'workbench-control' ? (record.enabled ? 'workbench' : 'main-agent') : record.enabled;
         const maxReviewRounds = id === 'issue-review' ? record.maxReviewRounds : undefined;
+        if (target.refreshLegacyFields) {
+          unsetField(target.next, field);
+          if (id === 'issue-review') unsetField(target.next, reviewRoundsPath);
+        }
         if (maxReviewRounds !== undefined) legacyReviewRounds.set(repository, maxReviewRounds);
         if (!setField(target, field, value) ||
             maxReviewRounds !== undefined && !setField(target, reviewRoundsPath, maxReviewRounds)) {
@@ -544,14 +549,26 @@ function agentRecords(db) {
   return db.prepare('SELECT scope, role, data FROM agent_profiles ORDER BY scope, role').all();
 }
 
+function canonicalJson(value) {
+  if (value === null) return null;
+  return JSON.stringify(JSON.parse(value), (_key, item) => {
+    if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
+    return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
+  });
+}
+
 function cutoverTargetDigest(db, {global, projects, containers}) {
+  const configs = rows => rows.map(row => ({...row, config_json: canonicalJson(row.config_json)}));
   return digest({
-    global, projects, containers, agents: agentRecords(db),
+    global: configs(global), projects: configs(projects), containers: configs(containers),
+    agents: agentRecords(db).map(row => ({...row, data: canonicalJson(row.data)})),
     owners: db.prepare(`SELECT p.repository, i.project_id,
       p.data->'$.pathPolicy' AS path_policy, p.data->'$.pathAllowlist' AS path_allowlist
-      FROM projects p LEFT JOIN project_identities i USING(repository) ORDER BY p.repository`).all(),
+      FROM projects p LEFT JOIN project_identities i USING(repository) ORDER BY p.repository`).all()
+      .map(row => ({...row, path_policy: canonicalJson(row.path_policy), path_allowlist: canonicalJson(row.path_allowlist)})),
     declarations: db.prepare(`SELECT project_id, container_id, business_type, state, config_json
-      FROM containers ORDER BY project_id, container_id`).all(),
+      FROM containers ORDER BY project_id, container_id`).all()
+      .map(row => ({...row, config_json: canonicalJson(row.config_json)})),
   });
 }
 

@@ -271,6 +271,62 @@ test('cutover reconciles unchanged rows carried across earlier-format shadow reh
   store.close();
 });
 
+test('earlier-format shadow markers do not authorize removing independent container overrides', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  const id = add(main);
+  store.putContainerConfigOverride(id, containerId, {set: {'candidates.dualCandidate': true}},
+    {expectedRevision: 0, updatedAt: '2029-12-31T00:00:00.000Z'});
+  plugin('dual-candidate', true, main);
+  assert.equal(shadowMigrateConfig(filename, {now}).status, 'ok');
+  read(db => db.exec("UPDATE config_migrations SET summary_json=json_remove(summary_json, '$.shadowDocuments')"));
+  plugin('dual-candidate', false, main);
+  const before = readFileSync(filename);
+  const result = cutoverConfig(filename, {apply: true, now});
+  assert.equal(result.status, 'blocked');
+  assert.ok(result.unexplainedDifferences.some(row => row.field === 'dual-candidate.containerEffective' &&
+    row.before === false && row.after === true));
+  assert.deepEqual(readFileSync(filename), before);
+  assert.equal(store.containerConfigOverride(id, containerId).document.candidates.dualCandidate, true);
+  store.close();
+});
+
+test('only tracked shadow fields follow a changed legacy container setting', async t => {
+  for (const olderFormat of [false, true]) await t.test(olderFormat ? 'ambiguous old override' : 'tracked projection', t => {
+    const {filename, store, add, plugin, read} = registry(t);
+    const id = add(main);
+    const scope = containerPluginScope(main, containerId);
+    if (olderFormat) store.putContainerConfigOverride(id, containerId, {set: {'gitHooks.installationRequested': true}},
+      {expectedRevision: 0, updatedAt: '2029-12-31T00:00:00.000Z'});
+    plugin('project-git-hooks', true, main, {scope});
+    assert.equal(shadowMigrateConfig(filename, {now}).status, 'ok');
+    if (olderFormat) read(db => db.exec("UPDATE config_migrations SET summary_json=json_remove(summary_json, '$.shadowDocuments')"));
+    plugin('project-git-hooks', false, main, {scope});
+    const result = cutoverConfig(filename, {apply: true, now});
+    assert.equal(result.status, olderFormat ? 'blocked' : 'ok', JSON.stringify(result.conflicts));
+    if (olderFormat) assert.ok(result.conflicts.some(row => row.reason === 'existing-shadow-override'));
+    assert.equal(store.containerConfigOverride(id, containerId).document.gitHooks.installationRequested, olderFormat);
+    store.close();
+  });
+});
+
+test('release verification tolerates reserialization of equivalent container declarations on open', t => {
+  const {filename, store, add, read} = registry(t);
+  const id = add(main, 'active', declaration);
+  const row = store.container(id, containerId);
+  const {guardFloor, ...otherConfig} = row.config;
+  store.putContainer({...row, config: {guardFloor, ...otherConfig}});
+  store.close();
+  assert.equal(cutoverConfig(filename, {apply: true, now}).status, 'ok');
+  const declared = () => read(db => db.prepare('SELECT config_json FROM containers WHERE project_id=? AND container_id=?')
+    .get(id, containerId).config_json);
+  const before = declared();
+  openProjectStore(filename).close();
+  assert.notEqual(declared(), before);
+  assert.deepEqual(JSON.parse(declared()), JSON.parse(before));
+  const result = verifyCutoverConfig(filename);
+  assert.equal(result.status, 'ok', JSON.stringify(result.conflicts));
+});
+
 test('release verification rejects lost target rows even when SQLite and the archive are intact', t => {
   const {filename, store, add, plugin, read} = registry(t);
   const id = add(main);
