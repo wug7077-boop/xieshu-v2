@@ -215,6 +215,13 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.deepEqual(legacy.prepare('SELECT native, event FROM native_stop_wakes').all().map(row => ({...row})),
     [{native: 'drive-native', event: 'old-event'}]);
 
+  await add('会话退出前尚有工作台待办');
+  const missingWorkspace = {cwd: path.join(tree, 'removed'), reason: 'other'};
+  assert.deepEqual(await fire('SessionEnd', missingWorkspace, 'claude', other), {});
+  assert.match((await fire('SessionEnd', missingWorkspace, 'claude')).systemMessage, /已在「任务对话」/);
+  assert.equal((await view()).events.at(-1).stoppage.reason, 'native-exit');
+  await agent.confirmRead(threadId, (await events()).lastSequence);
+
   if (process.env.XIESHU_TEST_STOP_P95 === '1') {
     async function sample(expected) {
       const durations = [];
@@ -891,6 +898,9 @@ test('user communication hooks re-read working chat identity at SessionStart, Pr
   const otherTree = path.join(home, 'other-repo');
   execFileSync('git', ['init', '-q', otherTree]);
   assert.deepEqual(await fire('SessionStart', {workspacePaths: [tree, otherTree]}), {});
+  const incompleteNested = path.join(tree, 'incomplete');
+  await mkdir(path.join(incompleteNested, '.git'), {recursive: true});
+  assert.deepEqual(await fire('SessionStart', {cwd: incompleteNested, workspacePaths: [tree, otherTree]}), {});
   const start = await fire('SessionStart');
   assert.match(JSON.stringify(start), /Antigravity 启动事项/);
   assert.doesNotMatch(JSON.stringify(start), /Claude 启动事项/);
@@ -909,6 +919,7 @@ test('user communication hooks re-read working chat identity at SessionStart, Pr
   fixture.setAgents([agy, {...agy, orcaSessionId: other}, claude, ...irrelevant]);
   assert.deepEqual(await fire('Stop', stop), {});
   fixture.setAgents([agy, claude, ...irrelevant]);
+  assert.deepEqual(await fire('Stop', {...stop, cwd: path.join(tree, 'removed')}), {});
   const output = await fire('Stop', stop);
   assert.equal(output.decision, 'continue');
   assert.match(output.reason, /Antigravity 新事项/);

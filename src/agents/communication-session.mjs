@@ -13,6 +13,20 @@ async function gitRoot(read, cwd) {
   return realpathSync(top);
 }
 
+function hasGitMarker(directory) {
+  return lstatSync(path.join(directory, '.git'), {throwIfNoEntry: false}) !== undefined;
+}
+
+function reachesGitBoundary(cwd, boundary) {
+  for (let directory = realpathSync(cwd); directory !== boundary;) {
+    if (hasGitMarker(directory)) return false;
+    const parent = path.dirname(directory);
+    if (parent === directory) return boundary === undefined;
+    directory = parent;
+  }
+  return true;
+}
+
 function isOutsideGitCheckout(error, cwd) {
   if (error.code !== 128) return false;
   const message = error.stderr?.trimEnd();
@@ -22,12 +36,8 @@ function isOutsideGitCheckout(error, cwd) {
 
   // Git can emit the same diagnostic when an existing .git marker is unreadable.
   try {
-    for (let directory = realpathSync(cwd); ;) {
-      if (lstatSync(path.join(directory, '.git'), {throwIfNoEntry: false})) return false;
-      const parent = path.dirname(directory);
-      if (parent === directory || directory === mount?.[1]) return true;
-      directory = parent;
-    }
+    const boundary = mount?.[1];
+    return reachesGitBoundary(cwd, boundary) && (!boundary || !hasGitMarker(boundary));
   } catch {
     return false;
   }
@@ -39,7 +49,8 @@ async function hookGitCheckout(cwd) {
     const top = await gitRoot((program, args, directory) => command(program, args, directory, {
       timeout: 2200, environment: {...process.env, LC_ALL: 'C'},
     }), cwd);
-    return {cwd, top};
+    // Git can skip an incomplete nested checkout and report the parent repository.
+    return reachesGitBoundary(cwd, top) ? {cwd, top} : {failure: 'workspace-unavailable'};
   } catch (error) {
     return isOutsideGitCheckout(error, cwd) ? undefined : {failure: 'workspace-unavailable'};
   }

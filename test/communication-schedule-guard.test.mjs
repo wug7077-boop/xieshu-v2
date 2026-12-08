@@ -56,6 +56,14 @@ test('user schedule hook uses the Antigravity session for the Git checkout in wo
   }
   assert.match((await invoke({cwd: home, workspacePaths: [home, tree]})).reason, /worker-1/);
   assert.deepEqual(await invoke({cwd: home, workspacePaths: [tree, otherTree]}), {});
+  const incompleteNested = path.join(nested, 'incomplete');
+  const incompleteCwd = path.join(incompleteNested, 'subdir');
+  await mkdir(path.join(incompleteNested, '.git'), {recursive: true});
+  await mkdir(incompleteCwd);
+  assert.equal(execFileSync('git', ['-C', incompleteCwd, 'rev-parse', '--show-toplevel'], {encoding: 'utf8'}).trimEnd(),
+    await realpath(tree));
+  assert.deepEqual(await invoke({cwd: incompleteCwd, workspacePaths: [otherTree, tree]}), {});
+  assert.deepEqual(await invoke({cwd: home, workspacePaths: [incompleteCwd, tree]}), {});
   await writeFile(path.join(otherTree, '.git', 'config'), '[broken\n');
   assert.deepEqual(await invoke({cwd: home, workspacePaths: [otherTree, tree]}), {});
   assert.deepEqual(await invoke({cwd: home, workspacePaths: [tree, otherTree]}), {});
@@ -63,13 +71,13 @@ test('user schedule hook uses the Antigravity session for the Git checkout in wo
   const incompleteTree = path.join(home, 'incomplete');
   await mkdir(path.join(incompleteTree, '.git'), {recursive: true});
   assert.deepEqual(await invoke({cwd: home, workspacePaths: [incompleteTree, tree]}), {});
-  assert.equal((await invoke({cwd: tree, workspacePaths: [otherTree, tree]})).decision, 'deny');
+  assert.equal((await invoke({cwd: nested, workspacePaths: [otherTree, tree]})).decision, 'deny');
   assert.equal((await invoke({workspacePaths: [tree, nested]})).decision, 'deny');
   fixture.setAgents([agy, claude, {...agy, orcaSessionId: randomUUID()}]);
   assert.deepEqual(await invoke({workspacePaths: [tree]}), {});
   assert.deepEqual(requests, Array(3).fill(['/v1/active-thread', session]));
   const top = await realpath(tree);
-  assert.deepEqual(fixture.lookups(), Array(4).fill(top));
+  assert.deepEqual(fixture.lookups(), [top, await realpath(nested), top, top]);
 });
 
 test('Antigravity schedule guard uses authenticated work-item wait facts, including delivery phase and reply routing', async t => {
