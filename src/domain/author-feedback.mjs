@@ -59,6 +59,7 @@ export function compactReviewFindings(findings, limits = {}) {
       path: normalizeText(item?.path, maxFieldChars),
       line: Number.isSafeInteger(item?.line) && item.line > 0 ? item.line : null,
       side: item?.side === 'base' ? 'base' : 'candidate',
+      ...(item?.severity === 'blocking' || item?.severity === 'advisory' ? {severity: item.severity} : {}),
       trigger: normalizeText(item?.trigger, maxFieldChars),
       impact: normalizeText(item?.impact, maxFieldChars),
       evidence: normalizeText(item?.evidence, maxFieldChars),
@@ -114,8 +115,11 @@ export function formatReviewFeedbackBlock(reviewFeedback) {
   const omittedFindings = Number.isSafeInteger(reviewFeedback.omittedFindings) && reviewFeedback.omittedFindings >= 0
     ? reviewFeedback.omittedFindings
     : Math.max(0, totalFindings - findings.length);
+  const advisoryFindings = Number.isSafeInteger(reviewFeedback.advisoryFindings) && reviewFeedback.advisoryFindings > 0
+    ? reviewFeedback.advisoryFindings
+    : 0;
   const delegationId = typeof reviewFeedback.delegationId === 'string' ? reviewFeedback.delegationId.trim() : '';
-  if (!delegationId && findings.length === 0 && omittedFindings === 0) return '';
+  if (!delegationId && findings.length === 0 && omittedFindings === 0 && advisoryFindings === 0) return '';
 
   const lines = [
     'reviewFeedback:',
@@ -135,6 +139,9 @@ export function formatReviewFeedbackBlock(reviewFeedback) {
   }
   if (omittedFindings > 0) {
     lines.push(`omittedFindings: ${omittedFindings}（共 ${totalFindings} 项，已展示 ${findings.length} 项，其余 ${omittedFindings} 项按预算省略）`);
+  }
+  if (advisoryFindings > 0) {
+    lines.push(`advisoryFindings: ${advisoryFindings}（另有 ${advisoryFindings} 项非阻塞 advisory 保留在原审查委托结论中，无需为此返修。）`);
   }
   return lines.join('\n');
 }

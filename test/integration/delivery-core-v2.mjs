@@ -311,12 +311,12 @@ try {
   const expectedLatestVersions = new Map([
     ['candidate-base', 'v1'],
     ['review-dispatch', 'v1'],
-    ['candidate-review', 'v2'],
+    ['candidate-review', 'v3'],
     ['push-initial-candidate', 'v2'],
     ['publish-candidate', 'v2'],
     ['publication-readback', 'v1'],
     ['candidate-verification', 'v2'],
-    ['merge-review', 'v2'],
+    ['merge-review', 'v3'],
     ['verification-rerun', 'v1'],
     ['verified-rerun', 'v3'],
     ['merge-candidate', 'v1'],
@@ -331,9 +331,12 @@ try {
   const legacyV1Entries = issueDeliveryManifest.entries.map(entry => pinAt(entry, 'v1'));
   const legacyRerunV2Entries = legacyV1Entries.map(entry =>
     entry.id === 'verified-rerun' ? pinAt(entry, 'v2') : entry);
+  const legacyReviewV2Entries = issueDeliveryManifest.entries.map(entry =>
+    ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v2') : entry);
   for (const [issue, entries] of [
     [20, legacyV1Entries],
     [21, legacyRerunV2Entries],
+    [28, legacyReviewV2Entries],
     [27, issueDeliveryManifest.entries],
   ]) {
     const manifestProviders = Object.fromEntries(entries.map(pin => [pin.id, pin.kind === 'readonly'
@@ -342,7 +345,7 @@ try {
     await run(issue, entries, manifestProviders, async ({handle}) => {
       assert.equal((await handle.result()).phase, 'closed');
     }, (_activities, {threadId, runId}) => {
-      // The production factory must load all historical v1, verified-rerun@v2, and latest v2/v3 pins.
+      // The production factory must load all historical v1, verified-rerun@v2, review@v2, and latest v3 pins.
       const {validateGateStage} = issueDeliveryCoreActivities({request: {workflowId: threadId, repository,
         stateRoot: root, gateManifest: parseGateManifest(entries)}, project: profile, managed: {}, filename, runId});
       return {validateGateStage};
