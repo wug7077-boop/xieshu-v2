@@ -43,11 +43,12 @@ function isOutsideGitCheckout(error, cwd) {
   }
 }
 
-async function hookGitCheckout(cwd) {
+async function hookGitCheckout(cwd, timeout) {
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return undefined;
+  if (timeout <= 0) return {failure: 'workspace-unavailable'};
   try {
     const top = await gitRoot((program, args, directory) => command(program, args, directory, {
-      timeout: 2200, environment: {...process.env, LC_ALL: 'C'},
+      timeout, environment: {...process.env, LC_ALL: 'C'},
     }), cwd);
     // Git can skip an incomplete nested checkout and report the parent repository.
     return reachesGitBoundary(cwd, top) ? {cwd, top} : {failure: 'workspace-unavailable'};
@@ -56,13 +57,15 @@ async function hookGitCheckout(cwd) {
   }
 }
 
-export async function findHookWorktree([cwd, ...workspacePaths]) {
-  const explicit = await hookGitCheckout(cwd);
+export async function findHookWorktree([cwd, ...workspacePaths], {timeout = Infinity} = {}) {
+  const deadline = performance.now() + timeout;
+  const probe = directory => hookGitCheckout(directory, Math.min(2200, Math.ceil(deadline - performance.now())));
+  const explicit = await probe(cwd);
   if (explicit) return explicit;
 
   let match;
   for (const candidate of new Set(workspacePaths)) {
-    const checkout = await hookGitCheckout(candidate);
+    const checkout = await probe(candidate);
     if (!checkout) continue;
     if (checkout.failure) return checkout;
     if (match && match.top !== checkout.top) return {failure: 'ambiguous-workspace'};

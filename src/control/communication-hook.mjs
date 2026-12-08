@@ -250,11 +250,11 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
   const fallback = payload.cwd ?? payload.workspacePaths?.[0];
   const fallbackCwd = typeof fallback === 'string' && path.isAbsolute(fallback) ? fallback : null;
   let worktreeLookup;
-  const resolveWorktree = () => worktreeLookup ??= findHookWorktree(hookWorkspaceCandidates(payload));
+  const resolveWorktree = options => worktreeLookup ??= findHookWorktree(hookWorkspaceCandidates(payload), options);
   const worktreeCwd = workspace => workspace?.failure ? null : workspace?.cwd ?? fallbackCwd;
   const repositoryHandlesEvent = async () => {
     if (scope !== 'user') return false;
-    const workspace = await resolveWorktree();
+    const workspace = await resolveWorktree({timeout: 1000});
     return workspace?.top && hasActiveRepoCommunicationHook(workspace.top, agent, nativeEvent, {
       cwd: process.cwd(), workspaceCwd: workspace.cwd, env, payload,
     });
@@ -299,9 +299,9 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         if (turn && !turn.stopped) journal.stopped(turn.turn);
         return {output:{}};
       }
-      const workerCwd = worktreeLookup ? worktreeCwd(await worktreeLookup) : nativeEvent === 'Stop' ? fallbackCwd : null;
-      if (workerCwd && (stop.driveState.state === 'RUNNABLE' || (nativeReply && stop.entry === 'main-agent'))) {
-        if (isConfirmedDeliveryWorker(workerCwd, session)) return {output:{}};
+      if (stop.driveState.state === 'RUNNABLE' || (nativeReply && stop.entry === 'main-agent')) {
+        const workspace = await (nativeEvent === 'Stop' ? resolveWorktree() : worktreeLookup);
+        if (workspace?.cwd && isConfirmedDeliveryWorker(workspace.cwd, session)) return {output:{}};
       }
       if (nativeReply && stop.entry === 'main-agent') {
         if (antigravity) payload = {...payload, last_assistant_message: agyTurn.reply};
