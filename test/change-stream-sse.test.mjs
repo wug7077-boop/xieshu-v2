@@ -10,6 +10,8 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { resetAgentProfile } from '../src/control/agent-profiles.mjs';
+import { shadowMigrateConfig } from '../src/control/config-migration.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { digest, grantAccess, machineCredential } from '../src/control/communication-access.mjs';
 import { listenCommunication } from '../src/control/communication-http.mjs';
@@ -277,4 +279,75 @@ test('server.close ends active SSE subscriptions without waiting for either clie
   const ended = feeds.map(({res}) => once(res, 'end'));
   await Promise.all([...ended, new Promise((resolve, reject) =>
     f.server.server.close(error => error ? reject(error) : resolve()))]);
+});
+
+test('shadow review backfills stay out of subscribed deltas and snapshots', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  const scope = 'repository:' + repo;
+  f.writer.putFlowPlugin({id: 'issue-review', scope, enabled: true, agent: 'codex'});
+  // Exercise an installed registry still using the old, unfiltered triggers.
+  for (const verb of ['INSERT', 'UPDATE', 'DELETE']) {
+    const row = verb === 'DELETE' ? 'OLD' : 'NEW';
+    const name = 'stream_agent_profiles_' + verb;
+    f.sql.exec(`DROP TRIGGER ${name};
+      CREATE TRIGGER ${name} AFTER ${verb} ON agent_profiles BEGIN
+        INSERT INTO change_stream(repository,entity_kind,event_type,data)
+        VALUES('${repo}','agent-profile','agent-profile.fixture',${row}.data);
+      END;`);
+  }
+  const token = f.credential('workbench');
+  const url = f.server.url + '/v1/events?repository=' + repo;
+  const cursor = f.seq();
+  const delta = await subscribe(url + '&afterSeq=' + cursor, token);
+  t.after(() => delta.close());
+  const migration = shadowMigrateConfig(f.env.XIESHU_PROJECT_STATE);
+  assert.equal(migration.status, 'ok', JSON.stringify(migration.conflicts));
+  assert.equal(f.sql.prepare("SELECT COUNT(*) AS count FROM agent_profiles WHERE role='review'").get().count, 1);
+  assert.equal(f.seq(), cursor);
+  f.writer.pruneChanges(1);
+  const snapshot = await subscribe(url, token);
+  t.after(() => snapshot.close());
+  const frame = await snapshot.next();
+  assert.equal(frame.event, 'snapshot');
+  assert.deepEqual(frame.data.snapshot.agentProfiles, []);
+
+  const explicit = {scope, role: 'review', agent: 'claude'};
+  f.writer.putAgentProfile(explicit);
+  const change = await delta.next();
+  assert.equal(change.event, 'change');
+  assert.equal(change.data.eventType, 'agent-profile.created');
+  assert.deepEqual(change.data.data, explicit);
+});
+
+function corruptReviewProfile(f) {
+  f.sql.exec('DROP TRIGGER stream_agent_profiles_INSERT');
+  f.sql.prepare('INSERT INTO agent_profiles VALUES(?,?,?)').run('repository:' + otherRepo, 'review', '{broken');
+}
+
+test('a corrupt legacy review profile can be reset through the role API', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  corruptReviewProfile(f);
+  // Simulate a database carrying the previous shadow predicate on DELETE.
+  f.sql.exec(`DROP TRIGGER stream_agent_profiles_DELETE;
+    CREATE TRIGGER stream_agent_profiles_DELETE AFTER DELETE ON agent_profiles BEGIN
+      SELECT json_extract(OLD.data,'$.shadowMigration');
+    END;`);
+  const reset = await resetAgentProfile({role: 'review', repository: otherRepo}, {filename: f.env.XIESHU_PROJECT_STATE});
+  assert.equal(reset.override, null);
+  assert.equal(f.writer.agentProfile('repository:' + otherRepo, 'review'), null);
+});
+
+test('a scoped profile snapshot ignores malformed rows belonging to another repository', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  const visible = {scope: 'repository:' + repo, role: 'review', agent: 'codex'};
+  f.writer.putAgentProfile(visible);
+  corruptReviewProfile(f);
+  f.writer.pruneChanges(1);
+  const url = f.server.url + '/v1/events?repository=' + repo;
+  const feed = await subscribe(url, f.credential('workbench'));
+  try {
+    const frame = await feed.next();
+    assert.equal(frame.event, 'snapshot');
+    assert.deepEqual(frame.data.snapshot.agentProfiles, [visible]);
+  } finally { feed.close(); }
 });

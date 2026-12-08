@@ -1,0 +1,465 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { listAgentProfiles, setAgentProfile } from '../src/control/agent-profiles.mjs';
+import { inspectConfig } from '../src/control/config-inspect.mjs';
+import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { shadowMigrateConfig } from '../src/control/config-migration.mjs';
+import { containerConfigMigrationKey, containerPluginScope, openProjectStore } from '../src/control/project-store.mjs';
+
+const main = 'acme/primary';
+const aligned = 'acme/aligned';
+const paused = 'acme/paused';
+const containerId = 'single-pr-default';
+const v1 = {schemaVersion: 1};
+const declaration = {deny: ['.github/workflows/', 'private/'], allow: ['docs/a', 'docs/b']};
+const now = () => '2030-01-01T00:00:00.000Z';
+
+function registry(t) {
+  const directory = mkdtempSync(path.join(tmpdir(), 'xieshu-config-migration-'));
+  t.after(() => rmSync(directory, {force: true, recursive: true}));
+  const filename = path.join(directory, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  const add = (repository, state = 'active', guardFloor) => store.save({state, profile: {
+    repository, baseBranch: 'main', workflow: 'check.yml', job: 'checks', allowedPaths: ['docs/a', 'docs/b'],
+    ...(guardFloor && {guardFloor}),
+  }}).projectId;
+  const plugin = (id, enabled, repository, extra = {}) => store.putFlowPlugin({
+    id, scope: repository ? 'repository:' + repository : 'global', enabled, updatedAt: now(), ...extra,
+  });
+  const read = action => {
+    const db = new DatabaseSync(filename);
+    try { return action(db); } finally { db.close(); }
+  };
+  return {filename, store, add, plugin, read};
+}
+
+function snapshot(read) {
+  return read(db => Object.fromEntries(
+    ['flow_plugins', 'projects', 'containers', 'agent_profiles', 'global_config', 'project_config',
+      'container_config_overrides', 'config_migrations', 'change_stream'].map(table =>
+      [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]),
+  ));
+}
+
+test('CLI dry run and two shadow commits reconcile all ten plugins, archived rows, reviews and Floors', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  const primary = add(main, 'active', declaration);
+  const equal = add(aligned, 'active', declaration);
+  const historical = add(paused, 'paused');
+  const record = store.container(primary, containerId);
+  store.putContainer({...record, config: {...record.config, guardFloor: {
+    ...declaration, deny: ['restricted/', ...declaration.deny, 'restricted/'], allow: ['docs/a'], nodes: {'extra-check': true},
+  }}});
+  plugin('orca-issue-display-name', false);
+  plugin('workbench-control', false);
+  plugin('requirement-clarification', true, main);
+  plugin('agent-stop-guard', false, main);
+  plugin('project-git-hooks', true, main);
+  plugin('project-git-hooks', false, main, {scope: containerPluginScope(main, containerId)});
+  plugin('issue-revision-admission', true, main);
+  plugin('dual-candidate', true, main);
+  plugin('issue-review', true, main, {agent: 'codex', model: 'test-model'});
+  plugin('issue-review', false, aligned, {agent: 'claude'});
+  store.putAgentProfile({scope: 'repository:' + aligned, role: 'review', agent: 'claude', updatedAt: now()});
+  plugin('issue-review', false, paused);
+  plugin('agent-pretool-guard', true, main);
+  plugin('agent-pretool-guard', false, paused);
+  plugin('delivery-verification', false, main);
+  plugin('worktree-git-hooks', false, main, {config: {}});
+  store.close();
+
+  const before = snapshot(read);
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath, [
+    'bin/project.mjs', 'config', 'shadow-migrate', '--state', filename, ...args,
+  ], {encoding: 'utf8'}));
+  const bytes = readFileSync(filename);
+  const dry = cli('--dry-run');
+  assert.equal(dry.status, 'ready', JSON.stringify(dry.conflicts));
+  assert.deepEqual(readFileSync(filename), bytes);
+  assert.equal(dry.pretoolBranch, 'A');
+  assert.deepEqual(dry.archived.map(row => row.classification).sort(), ['paused-pretool-disabled', 'retired-unconsumed']);
+  assert.deepEqual(dry.issueReview.map(row => row.status).sort(), ['aligned', 'enabled-only', 'legacy-only']);
+  assert.ok(dry.checks.some(row => row.field === 'effectivePathFloor' && row.before === null && row.after === null));
+  const first = cli();
+  assert.equal(first.status, 'ok', JSON.stringify(first.conflicts));
+  assert.equal(first.changed, true);
+  assert.equal(first.phase, 'shadow');
+  assert.equal(first.unclassifiedCount, 0);
+  assert.equal(first.unexplainedDifferenceCount, 0);
+  const applied = snapshot(read);
+  const committedBytes = readFileSync(filename);
+  const second = cli();
+  assert.equal(second.status, 'ok');
+  assert.equal(second.changed, false);
+  assert.equal(first.sourceDigest, second.sourceDigest);
+  assert.deepEqual(snapshot(read), applied);
+  assert.deepEqual(readFileSync(filename), committedBytes);
+  assert.deepEqual(applied.flow_plugins, before.flow_plugins);
+  assert.deepEqual(applied.projects, before.projects);
+  assert.deepEqual(applied.containers, before.containers);
+
+  const reader = openProjectStore(filename, {readOnly: true});
+  try {
+    assert.deepEqual(reader.globalConfig().document, {...v1, orca: {worktreeDisplayName: false},
+      interaction: {operatorChannel: 'main-agent'}});
+    assert.deepEqual(reader.projectConfig(primary).document, {...v1, admission: {requireApprovedRevision: true},
+      candidates: {dualCandidate: true}, clarification: {enabled: true}, gitHooks: {installationRequested: true},
+      guards: {stop: {enabled: false}}, review: {dispatchEnabled: true}});
+    assert.deepEqual(reader.containerConfigOverride(primary, containerId).document, {...v1,
+      gitHooks: {installationRequested: false},
+      guardFloor: {deny: [...declaration.deny, 'restricted/'], allow: ['docs/a'], nodes: {'extra-check': true}}});
+    assert.equal(reader.containerConfigOverride(equal, containerId).revision, 0);
+    assert.equal(reader.containerConfigOverride(historical, containerId).revision, 0);
+    assert.equal(reader.agentProfile('repository:' + main, 'review'), null);
+    assert.equal(JSON.parse(applied.agent_profiles.find(row => row.scope === 'repository:' + main).data).agent, 'codex');
+    assert.equal(reader.agentProfile('repository:' + paused, 'review'), null);
+    assert.equal(reader.configMigration(containerConfigMigrationKey).phase, 'shadow');
+  } finally { reader.close(); }
+  read(db => {
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  });
+});
+
+test('only changed Floor fields are persisted when a tightening inherits deny and nodes', t => {
+  const {filename, store, add, read} = registry(t);
+  const id = add(main, 'active', declaration);
+  const record = store.container(id, containerId);
+  store.putContainer({...record, config: {...record.config, guardFloor: {...declaration, allow: ['docs/a']}}});
+  store.close();
+  assert.equal(shadowMigrateConfig(filename).status, 'ok');
+  assert.deepEqual(JSON.parse(snapshot(read).container_config_overrides[0].config_json), {guardFloor: {allow: ['docs/a']}});
+});
+
+for (const [fixture, setup, reason] of [
+  ['enabled retired switch', ({plugin}) => plugin('worktree-git-hooks', true, main), 'invalid-retired-plugin'],
+  ['retired switch with payload', ({plugin}) => plugin('worktree-git-hooks', false, main, {config: {install: 'yes'}}), 'invalid-retired-plugin'],
+  ['retired switch with bad JSON', ({read}) => read(db => {
+    db.exec('DROP TRIGGER stream_flow_plugins_INSERT');
+    db.prepare('INSERT INTO flow_plugins VALUES(?,?,?)').run('worktree-git-hooks', 'repository:' + main, '{');
+  }), 'invalid-retired-plugin'],
+  ['diverged review', ({store, plugin}) => {
+    plugin('issue-review', true, main, {agent: 'codex'});
+    store.putAgentProfile({scope: 'repository:' + main, role: 'review', agent: 'claude'});
+  }, 'issue-review-diverged'],
+  ['active PreTool disabled', ({plugin}) => plugin('agent-pretool-guard', false, main), 'pretool-branch-b'],
+  ['missing stored Floor', ({read}) => read(db => db.exec("UPDATE containers SET config_json='{}'")), 'missing-stored-floor'],
+  ['weaker stored Floor', ({read}) => read(db => db.prepare('UPDATE containers SET config_json=?')
+    .run(JSON.stringify({guardFloor: {deny: ['.github/workflows/'], allow: declaration.allow}}))), 'weaker-than-declared'],
+  ['preexisting target differs from legacy default', ({store}) =>
+    store.putGlobalConfig({set: {'orca.worktreeDisplayName': false}}, {expectedRevision: 0}), null],
+]) {
+  test(`${fixture} blocks without leaving schema or data changes`, t => {
+    const data = registry(t);
+    data.add(main, 'active', declaration);
+    data.plugin('workbench-control', false);
+    setup(data);
+    data.store.close();
+    const before = readFileSync(data.filename);
+    const result = shadowMigrateConfig(data.filename);
+    assert.equal(result.status, 'blocked');
+    if (reason) assert.ok(result.conflicts.some(item => item.reason === reason), JSON.stringify(result.conflicts));
+    else assert.ok(result.unexplainedDifferenceCount > 0);
+    if (reason === 'pretool-branch-b') assert.equal(result.pretoolBranch, 'B');
+    assert.deepEqual(readFileSync(data.filename), before);
+  });
+}
+
+test('unclassified plugin blocks a cold database without backfilling identity or creating destinations', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('unknown-plugin', false, main);
+  store.close();
+  read(db => db.exec(`DROP TABLE container_config_overrides; DROP TABLE project_config;
+    DROP TABLE global_config; DROP TABLE config_migrations; DELETE FROM containers;`));
+  const before = readFileSync(filename);
+  assert.equal(inspectConfig(filename).flowPlugins.unclassifiedCount, 1);
+  const migration = shadowMigrateConfig(filename);
+  assert.equal(migration.status, 'blocked');
+  assert.equal(migration.unclassifiedCount, 1);
+  assert.deepEqual(readFileSync(filename), before);
+});
+
+test('failed write rolls back earlier target rows, review backfill and change events', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('orca-issue-display-name', false);
+  plugin('issue-review', true, main, {agent: 'codex'});
+  store.close();
+  read(db => db.exec(`CREATE TRIGGER fail_shadow BEFORE INSERT ON config_migrations
+    BEGIN SELECT RAISE(ABORT, 'fixture interrupted'); END`));
+  const before = snapshot(read);
+  const result = shadowMigrateConfig(filename, {now});
+  assert.equal(result.status, 'blocked');
+  assert.match(result.conflicts.at(-1).message, /fixture interrupted/);
+  assert.deepEqual(snapshot(read), before);
+});
+
+test('changed source or target between preflight and apply is rejected', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('issue-review', true, main);
+  for (const change of [
+    () => plugin('issue-review', false, main),
+    () => store.putGlobalConfig({set: {'orca.worktreeDisplayName': true}}, {expectedRevision: 0}),
+  ]) {
+    const result = shadowMigrateConfig(filename, {now: () => { change(); return now(); }});
+    assert.equal(result.status, 'blocked');
+    assert.equal(result.conflicts.at(-1).reason, 'snapshot-changed');
+    assert.equal(snapshot(read).config_migrations.length, 0);
+    assert.equal(snapshot(read).project_config.length, 0);
+  }
+  store.close();
+});
+
+test('shadow migration never replaces a frozen or retired receipt', t => {
+  const {filename, store, add} = registry(t);
+  add(main);
+  for (const phase of ['cutover-frozen', 'retired']) {
+    store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase, updatedAt: now()});
+    const result = shadowMigrateConfig(filename);
+    assert.equal(result.status, 'blocked');
+    assert.equal(result.conflicts[0].reason, 'migration-phase-frozen');
+    assert.equal(store.configMigration(containerConfigMigrationKey).phase, phase);
+  }
+  store.close();
+});
+
+for (const [id, field, value, baseline] of [
+  ['dual-candidate', 'candidates.dualCandidate', true, false],
+  ['issue-revision-admission', 'admission.requireApprovedRevision', true, false],
+  ['issue-review', 'review.dispatchEnabled', false, true],
+]) {
+  test(`a preexisting container override for ${id} must match the legacy effective setting`, t => {
+    const {filename, store, add, read} = registry(t);
+    const projectId = add(main);
+    store.putContainerConfigOverride(projectId, containerId, {set: {[field]: value}}, {expectedRevision: 0});
+    store.close();
+    const before = readFileSync(filename);
+    const result = shadowMigrateConfig(filename);
+    assert.equal(result.status, 'blocked');
+    assert.ok(result.unexplainedDifferences.some(diff =>
+      diff.scope === JSON.stringify([main, containerId]) && diff.field === id + '.containerEffective' &&
+      diff.before === baseline && diff.after === value));
+    assert.deepEqual(readFileSync(filename), before);
+    assert.equal(snapshot(read).config_migrations.length, 0);
+
+    const legacy = openProjectStore(filename);
+    try {
+      legacy.putFlowPlugin({id, scope: 'repository:' + main, enabled: value});
+    } finally { legacy.close(); }
+    assert.equal(shadowMigrateConfig(filename).status, 'ok');
+    assert.equal(snapshot(read).container_config_overrides[0].revision, 1);
+  });
+}
+
+for (const table of ['clarification_topics', 'investigation_decisions']) {
+  test(`unreadable ${table} arriving after preflight invalidates the snapshot`, t => {
+    const {filename, store, add, plugin, read} = registry(t);
+    add(main);
+    plugin('requirement-clarification', true, main);
+    plugin('workbench-control', false);
+    store.close();
+    read(db => db.prepare(table === 'clarification_topics'
+      ? 'INSERT INTO clarification_topics VALUES(?,?,?)'
+      : 'INSERT INTO investigation_decisions VALUES(?,?)')
+      .run(...(table === 'clarification_topics' ? [main, 'test-topic'] : ['test-decision']), '{}'));
+    assert.equal(shadowMigrateConfig(filename, {apply: false}).status, 'ready');
+    const apply = shadowMigrateConfig(filename, {now: () => {
+      read(db => {
+        // The fixture simulates a legacy row that bypassed the event trigger.
+        db.exec(`DROP TRIGGER IF EXISTS stream_${table}_UPDATE`);
+        db.prepare(`UPDATE ${table} SET data=?`).run('{broken');
+      });
+      return now();
+    }});
+    assert.equal(apply.status, 'blocked');
+    assert.equal(apply.conflicts.at(-1).reason, 'snapshot-changed');
+    const after = snapshot(read);
+    assert.equal(after.config_migrations.length, 0);
+    assert.equal(after.global_config.length, 0);
+    assert.equal(after.project_config.length, 0);
+    assert.equal(shadowMigrateConfig(filename, {apply: false}).status, 'blocked');
+  });
+}
+
+test('a Git Hook demand read becoming unavailable after preflight invalidates the snapshot', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('workbench-control', false);
+  store.close();
+  assert.equal(shadowMigrateConfig(filename, {apply: false}).status, 'ready');
+  const result = shadowMigrateConfig(filename, {now: () => {
+    read(db => db.prepare('INSERT INTO operations VALUES(?,?,?)').run(main, 'bad-operation', 'null'));
+    return now();
+  }});
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.conflicts.at(-1).reason, 'snapshot-changed');
+  assert.equal(snapshot(read).config_migrations.length, 0);
+  assert.equal(shadowMigrateConfig(filename, {apply: false}).status, 'blocked');
+});
+
+test('removed projects and tombstoned containers retain mappable settings while their owners exist', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  const removed = add(main, 'removed');
+  const active = add(aligned);
+  plugin('issue-review', false, main);
+  const scope = containerPluginScope(aligned, containerId);
+  plugin('project-git-hooks', false, aligned, {scope});
+  store.close();
+  read(db => db.prepare("UPDATE containers SET state='tombstone' WHERE project_id=? AND container_id=?")
+    .run(active, containerId));
+
+  const before = snapshot(read);
+  const result = shadowMigrateConfig(filename);
+  assert.equal(result.status, 'ok', JSON.stringify(result.conflicts));
+  assert.equal(result.unexplainedDifferenceCount, 0);
+  assert.ok(result.rows.some(row => row.scope === scope && row.classification === 'mapped'));
+  assert.deepEqual(result.checks.find(row => row.field === 'project-git-hooks.demand' && row.scope === aligned),
+    {scope: aligned, field: 'project-git-hooks.demand', before: false, after: false});
+  const applied = snapshot(read);
+  assert.deepEqual(applied.flow_plugins, before.flow_plugins);
+  assert.deepEqual(applied.projects, before.projects);
+  assert.deepEqual(applied.containers, before.containers);
+  const shadow = openProjectStore(filename, {readOnly: true});
+  try {
+    assert.equal(shadow.projectConfig(removed).document.review.dispatchEnabled, false);
+    assert.equal(shadow.containerConfigOverride(active, containerId).document.gitHooks.installationRequested, false);
+  } finally { shadow.close(); }
+  assert.equal(shadowMigrateConfig(filename).changed, false);
+  assert.deepEqual(snapshot(read), applied);
+});
+
+test('known settings still block when their project or default container owner is absent', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  const projectId = add(main);
+  plugin('issue-review', false, 'acme/missing');
+  const scope = containerPluginScope(main, containerId);
+  plugin('project-git-hooks', false, main, {scope});
+  store.close();
+  read(db => db.prepare('DELETE FROM containers WHERE project_id=?').run(projectId));
+  const before = readFileSync(filename);
+  const result = shadowMigrateConfig(filename);
+  assert.equal(result.status, 'blocked');
+  for (const missing of ['repository:acme/missing', scope]) {
+    assert.ok(result.conflicts.some(row => row.scope === missing && row.reason === 'missing-config-owner'));
+  }
+  assert.deepEqual(readFileSync(filename), before);
+});
+
+test('CLI reports an invalid legacy single-PR profile as a structured conflict', t => {
+  const {filename, store, add, read} = registry(t);
+  const projectId = add(main);
+  store.close();
+  read(db => db.prepare("UPDATE projects SET data=json_set(data, '$.profile.workflow', 1) WHERE repository=?").run(main));
+  const before = readFileSync(filename);
+  for (const flags of [['--dry-run'], []]) {
+    const cli = spawnSync(process.execPath, ['bin/project.mjs', 'config', 'shadow-migrate', '--state', filename, ...flags],
+      {encoding: 'utf8'});
+    assert.equal(cli.status, 1);
+    assert.ok(cli.stdout, cli.stderr);
+    const result = JSON.parse(cli.stdout);
+    assert.equal(result.status, 'blocked');
+    assert.equal(result.changed, false);
+    assert.ok(result.conflicts.some(row => row.projectId === projectId && row.containerId === containerId &&
+      row.reason === 'invalid-floor-or-declaration'));
+    assert.deepEqual(readFileSync(filename), before);
+  }
+});
+
+test('a renamed source after preflight returns snapshot-changed without recreating the path', t => {
+  const {filename, store, add, plugin} = registry(t);
+  add(main);
+  plugin('workbench-control', false);
+  store.close();
+  const moved = filename + '.moved';
+  const original = readFileSync(filename);
+  const result = shadowMigrateConfig(filename, {now: () => {
+    renameSync(filename, moved);
+    return now();
+  }});
+  assert.equal(result.status, 'blocked');
+  assert.equal(result.conflicts.at(-1).reason, 'snapshot-changed');
+  assert.equal(existsSync(filename), false);
+  assert.deepEqual(readFileSync(moved), original);
+});
+
+test('shadow review backfill preserves the existing profile API and explicit edits take precedence', async t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('issue-review', true, main, {agent: 'codex', model: 'legacy-model'});
+  store.close();
+
+  const review = async () => (await listAgentProfiles({filename, repository: main})).profiles.find(row => row.role === 'review');
+  const original = await review();
+  assert.equal(original.effective.source, 'legacy-flow-plugin');
+  const first = shadowMigrateConfig(filename);
+  assert.equal(first.status, 'ok');
+  assert.equal(first.phase, 'shadow');
+  assert.deepEqual(await review(), original);
+  assert.equal(inspectConfig(filename).projects[0].reviewSettings.source, 'legacy-flow-plugin');
+  assert.equal(JSON.parse(snapshot(read).agent_profiles[0].data).agent, 'codex');
+  const second = shadowMigrateConfig(filename);
+  assert.equal(second.status, 'ok');
+  assert.equal(second.changed, false);
+  assert.equal(second.sourceDigest, first.sourceDigest);
+
+  await setAgentProfile({role: 'review', repository: main, agent: 'claude'}, {filename, now});
+  assert.equal((await review()).effective.source, 'repository');
+  assert.equal((await review()).effective.agent, 'claude');
+});
+
+test('a legacy acceptance Git Hook override is a contract conflict during planning', async t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  const projectId = add(main);
+  store.putContainer({projectId, containerId: 'acceptance', businessType: 'acceptance', name: 'acceptance'});
+  const scope = containerPluginScope(main, 'acceptance');
+  assert.equal((await setFlowPluginEnabled('project-git-hooks', false, {
+    repository: main, containerId: 'acceptance', filename,
+  })).enabled, false);
+  plugin('workbench-control', false);
+  assert.deepEqual(store.gitHookDemand(main).demanders.map(row => row.containerId), [containerId]);
+  store.close();
+
+  const before = readFileSync(filename);
+  const dryRun = shadowMigrateConfig(filename, {apply: false});
+  assert.equal(dryRun.status, 'blocked');
+  assert.equal(dryRun.unclassifiedCount, 0);
+  assert.deepEqual(dryRun.rows.find(row => row.scope === scope), {id: 'project-git-hooks', scope, classification: 'conflict'});
+  assert.deepEqual(dryRun.conflicts.filter(row => row.scope === scope), [{
+    id: 'project-git-hooks', scope, reason: 'unsupported-container-override',
+    projectId, containerId: 'acceptance', businessType: 'acceptance', field: 'gitHooks.installationRequested',
+    resolution: 'manual-cleanup-before-cutover', message: '该遗留容器覆盖不在 C0 允许字段内，须在切权前人工清理',
+  }]);
+  assert.deepEqual(shadowMigrateConfig(filename, {now: () => assert.fail('规划阻断后不应进入写入')}), dryRun);
+  assert.deepEqual(readFileSync(filename), before);
+  const after = snapshot(read);
+  assert.equal(after.global_config.length, 0);
+  assert.equal(after.container_config_overrides.length, 0);
+  assert.equal(after.config_migrations.length, 0);
+});
+
+test('default shadow rehearsal reports an unreadable registry as JSON without modifying it', t => {
+  const {filename, store} = registry(t);
+  store.close();
+  const bytes = Buffer.from('not a SQLite registry');
+  writeFileSync(filename, bytes);
+  const directory = path.dirname(filename);
+  for (const flags of [[], ['--state', filename], ['--dry-run']]) {
+    const cli = spawnSync(process.execPath, ['bin/project.mjs', 'config', 'shadow-migrate', ...flags], {
+      encoding: 'utf8', env: {...process.env, XIESHU_PROJECT_STATE: filename, TMPDIR: directory},
+    });
+    assert.equal(cli.status, 1);
+    assert.ok(cli.stdout, cli.stderr);
+    assert.deepEqual(JSON.parse(cli.stdout), {
+      path: filename, exists: true, status: 'unreadable', error: 'ERR_SQLITE_ERROR', changed: false,
+    });
+    assert.deepEqual(readFileSync(filename), bytes);
+    assert.deepEqual(readdirSync(directory), ['registry.sqlite']);
+  }
+});

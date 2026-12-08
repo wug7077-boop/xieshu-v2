@@ -167,3 +167,47 @@ test('source writer-claims remains DELETE under concurrent opens, writer transac
     assert.equal(db.prepare("SELECT count(*) AS n FROM writer_operations WHERE phase='released'").get().n, 60);
   }, true);
 });
+
+test('cold missing config tables read as empty and a writable reopen creates only schema', {
+  skip: process.getuid?.() === 0 || process.platform === 'win32' ? 'requires non-root POSIX directory permissions' : false,
+}, t => {
+  const dir = scratch(t);
+  const filename = registry(dir);
+  const tables = ['global_config', 'project_config', 'container_config_overrides', 'config_migrations'];
+  raw(filename, db => {
+    db.exec(tables.map(table => 'DROP TABLE ' + table).join(';'));
+    db.prepare('INSERT INTO flow_plugins VALUES(?,?,?)')
+      .run('orca-issue-display-name', 'global', '{"enabled":false}');
+  });
+  chmodSync(dir, 0o555);
+  try {
+    const store = openProjectStore(filename, {readOnly: true});
+    try {
+      for (const record of [store.globalConfig(), store.projectConfig('fixture'), store.containerConfigOverride('fixture', 'child')]) {
+        assert.deepEqual(record, {document: {schemaVersion: 1}, revision: 0, updatedAt: null});
+      }
+      assert.deepEqual(store.containerConfigOverrides('fixture'), []);
+      assert.equal(store.configMigration('container-config-v1'), null);
+    } finally { store.close(); }
+    assert.equal(existsSync(filename + '-wal') || existsSync(filename + '-shm') || existsSync(filename + '-journal'), false);
+  } finally { chmodSync(dir, 0o700); }
+  const updated = openProjectStore(filename);
+  try {
+    assert.equal(updated.foreignKeysEnabled(), true);
+    assert.equal(updated.configMigration('container-config-v1'), null);
+    assert.equal(updated.globalConfig().revision, 0);
+    assert.equal(updated.flowPlugin('orca-issue-display-name', 'global').enabled, false);
+  } finally { updated.close(); }
+  raw(filename, db => {
+    assert.equal(mode(db), 'delete');
+    for (const table of tables) assert.ok(db.prepare("SELECT sql FROM sqlite_schema WHERE name=?").get(table));
+    for (const table of ['project_config', 'container_config_overrides']) {
+      assert.ok(db.prepare(`PRAGMA foreign_key_list(${table})`).all().every(row => row.on_delete === 'RESTRICT'));
+    }
+    assert.throws(() => db.exec("INSERT INTO global_config VALUES('bad',1,0,'{}','now')"), /CHECK/);
+    assert.throws(() => db.exec("INSERT INTO global_config VALUES('global',0,0,'{}','now')"), /CHECK/);
+    assert.throws(() => db.exec("INSERT INTO global_config VALUES('global',1,-1,'{}','now')"), /CHECK/);
+    assert.throws(() => db.exec("INSERT INTO global_config VALUES('global',1,0,'[]','now')"), /CHECK/);
+    assert.throws(() => db.exec("INSERT INTO config_migrations VALUES('v1','other',NULL,'{}','now')"), /CHECK/);
+  }, false);
+});
