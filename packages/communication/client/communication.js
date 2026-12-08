@@ -330,7 +330,7 @@ function renderWakeAlert(item, event) {
     item.append(element('p', 'hint', event.wakeStatus === 'settled' ? '主会话已接手' : '已登记手动补发'));
     return;
   }
-  if (service?.entry !== 'workbench') return;
+  if (thread.releasedAt || service?.entry !== 'workbench') return;
   const button = element('button', '', '手动重发一次');
   button.type = 'button';
   button.addEventListener('click', async () => {
@@ -507,7 +507,8 @@ function renderThread() {
     }
   }
   // 审批卡失效或等待原因变化时可以没有新事件。
-  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.capabilities, service?.channel, service?.entry,
+  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.releasedAt,
+    thread.capabilities, service?.channel, service?.entry,
     events.filter(event => event.type === 'claim-overdue').map(event => [event.sequence, event.wakeStatus, event.pendingItemIds]),
     investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1), card.waitingReason])]);
   if (signature === rendered) return;

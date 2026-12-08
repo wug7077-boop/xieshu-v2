@@ -56,7 +56,7 @@ function consumed(store, row) {
     const decision = store.investigationDecision(row.decisionId);
     return !decision || decision.intent || decision.delivery || investigationHold(store, decision);
   }
-  if (thread.mergedDelivery && row.kind !== 'delivery.changed') return true;
+  if ((thread.mergedDelivery || thread.releasedAt) && row.kind !== 'delivery.changed') return true;
   // Reading past a report does not acknowledge its receipt. worker.received
   // settles the report's item in the event transaction.
   if (row.kind === 'worker.reported') return false;
@@ -265,10 +265,11 @@ export function wakeGateway(store, filename, {
       const prior = store.wakeOutbox(threadId, operationKey);
       if (prior && prior.originalKey !== wakeKey) throw conflict('操作键已用于其他唤醒');
       if (prior) return response(prior);
+      const thread = store.communicationThread(threadId);
+      if (thread?.releasedAt) throw communicationError(409, 'thread-released', '本事项已释放主会话，手动补发已关闭');
       const row = store.wakeOutbox(threadId, wakeKey);
       const pending = retryMembers(store, row);
       if (!pending.length) throw conflict('仅可补发回执未明或认领超时且未消费的唤醒');
-      const thread = store.communicationThread(threadId);
       const sources = outstandingSources(store, pending);
       const items = members => unique(members.flatMap(source => source.pendingItemIds ?? source.itemIds));
       const groups = Map.groupBy(sources, source => source.claimTimeoutMs ?? claimTimeoutMs);

@@ -583,6 +583,10 @@ test('认领超时卡展示送达时间、待办和交接命令，手动重发�
   await submit.fire('click');
   assert.deepEqual(posts, [{operationKey: 're-nudge-alert-id', wakeKey: 'wake-1'}]);
   assert.match(page.node('feedback').textContent, /已登记/);
+  summary.releasedAt = AT;
+  await page.tick();
+  assert.match(card().textContent, /认领超时.*送达时间.*user-message:2/);
+  assert.equal(card().querySelector('button'), null);
   events[0].wakeStatus = 'superseded';
   await page.tick();
   assert.match(page.node('timeline').textContent, /已登记手动补发/);

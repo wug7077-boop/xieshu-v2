@@ -633,8 +633,10 @@ export function communicationService(store, {
       return store.transaction(() => {
         const thread = threadFor(threadId);
         agentFor(thread, actor);
-        return command(thread, actor, operationKey, 'agent.paused', pause, () =>
-          receipt(append(thread, 'agent.paused', operationKey, actorOf(actor), pause, {pause})));
+        return command(thread, actor, operationKey, 'agent.paused', pause, () => {
+          writableThread(thread);
+          return receipt(append(thread, 'agent.paused', operationKey, actorOf(actor), pause, {pause}));
+        });
       });
     },
 

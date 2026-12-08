@@ -268,6 +268,8 @@ test('reserving the next issue releases a completed intake and keeps its origina
   const deployment = {kind: 'deployment', url: 'https://github.com/acme/demo/deployments/17'};
   const note = {operationKey: 'before-release', text: '已经发出的进展', delivery: {receipts: [deployment]}};
   const recorded = service.message(first.threadId, note, originalAgent);
+  const pause = {operationKey: 'pause-before-release', reason: '记录原阻塞'};
+  const paused = service.pause(first.threadId, pause, originalAgent);
   const credential = machineCredential('agent', SESSION_A, options.env);
   const intakeId = first.threadId + '-intake';
   store.putOperation(REPO, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake', state: 'done', runId: launch.runId});
@@ -282,9 +284,11 @@ test('reserving the next issue releases a completed intake and keeps its origina
   const history = service.view(first.threadId, originalAgent);
   assert.equal(history.thread.sessionId, SESSION_A);
   assert.ok(history.thread.releasedAt);
-  assert.deepEqual(history.events.map(event => event.eventId), [first.eventId, recorded.eventId]);
+  assert.deepEqual(history.events.map(event => event.eventId), [first.eventId, recorded.eventId, paused.eventId]);
   assert.deepEqual(service.message(first.threadId, note, originalAgent), {...recorded, duplicate: true});
+  assert.deepEqual(service.pause(first.threadId, pause, originalAgent), {...paused, duplicate: true});
   const released = {status: 409, code: 'thread-released'};
+  assert.throws(() => service.pause(first.threadId, {...pause, operationKey: 'pause-after-release'}, originalAgent), released);
   for (const actor of [originalAgent, workbench(), mainAgent(), {role: 'source'}]) {
     assert.throws(() => service.message(first.threadId, {operationKey: 'new', text: '普通留言'}, actor), released);
   }

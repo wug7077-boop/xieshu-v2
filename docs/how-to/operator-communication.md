@@ -101,14 +101,14 @@ Linux 上执行 `xieshu task <工单号>` 时，JSON 回执中的 `starterContin
 
 6. **用户在工作台答复。** 事项入口为工作台时，在「任务对话」的请求卡里选择或填写后提交；尚未定稿的工单按第 7 步在原会话答复。提交成功只表示**答复已保存**，卡片状态随后依次变为「任务主 Agent 已读」「已回传结果」。
 
-7. **或在主会话答复。** 关闭管控后，UserPromptSubmit 记录用户的可见消息。答复唯一匹配某个待答选择题的完整选项时直接记录到原请求。自由文本由主 Agent 核对实际意图并关联原请求，随后对收到的序号执行 ack。Stop 沿本轮已受理的用户输入归档可见回复，前提是入账线程仍是当前事项。会话凭据目录内的私有轮次收据保存来源、操作键、入账线程与事件序号。Orca 邮件、收件通知、派工信封及其产生的原生回复跳过归档。例行业务唤起原主会话时，适配器仍投递可信线程里此前已保存的用户事件，直到该会话显式确认。不同真实轮次的同文留言与回复分别归档。
+7. **或在主会话答复。** 关闭管控后，UserPromptSubmit 记录用户的可见消息。答复唯一匹配某个待答选择题的完整选项时直接记录到原请求。自由文本由主 Agent 核对实际意图并关联原请求，随后对收到的序号执行 ack。轮次收据记录的入账线程与当前事项一致时，Stop 沿本轮已受理的用户输入归档可见回复。会话凭据目录内的私有轮次收据保存来源、操作键、入账线程与事件序号。Orca 邮件、收件通知、派工信封及其产生的原生回复跳过归档。例行业务唤起原主会话时，适配器仍投递可信线程里此前已保存的用户事件，直到该会话显式确认。不同真实轮次的同文留言与回复分别归档。
 
    ```sh
    npm run project -- communication answer <owner/repo> --issue <工单编号> --request <请求 ID> --text <用户的答复>
    npm run project -- communication answer <owner/repo> --issue <工单编号> --request <请求 ID> --option <选项>
    ```
 
-   **交错轮次的可见边界。** 同一原生会话里，Stop 的轮次 ID 必须唯一对应一条输入。入账线程仍是当前事项时，用户回复关联原输入的事件序号，随后到达的协调邮件不改变归档归属。主会话承接新事项后，旧轮次的回复仅保留在原生会话内。轮次 ID 冲突、或缺少 ID 的真人输入与邮件交错时，只要原事项仍活跃，主 Agent 可用下方命令回传结论，用户无需重述。内部回复和无法区分收件人的混合文本不会自动入账。没有 ID 的独立回合照常归档。出现过交错后，Claude 后续独立回合可凭本轮转录起点、原生父消息链及可见答复恢复自动归档；证据缺失时沿用显式回传。
+   **交错轮次的可见边界。** 同一原生会话里，Stop 的轮次 ID 必须唯一对应一条输入。入账线程仍是当前事项时，用户回复关联原输入的事件序号，随后到达的协调邮件不改变归档归属。主会话承接新事项后，旧轮次的回复仅保留在原生会话内。升级前已入账、缺少 `received_thread_id` 的在途轮次，Stop 在当前事项核对入账序号、原生输入操作键以及原会话身份，共同匹配时补记线程再归档。缺少匹配收据时，回复只保留在原生会话内。轮次 ID 冲突、或缺少 ID 的真人输入与邮件交错时，只要原事项仍活跃，主 Agent 可用下方命令回传结论，用户无需重述。内部回复和无法区分收件人的混合文本不会自动入账。没有 ID 的独立回合照常归档。出现过交错后，Claude 后续独立回合可凭本轮转录起点、原生父消息链及可见答复恢复自动归档；证据缺失时沿用显式回传。
 
 8. **回传结果并交付。** 主会话处理完后关联那条答复回复。回复里可用 `--reference <种类:ID>` 带上原批准决定。整单交付前，原主 Agent 用 `show` 和 `read` 核清仍在待答的问题和未读的用户沟通，核对已完成的业务回执后用 `deliver` 发送结果。事项活跃时，涉及合并可引用「真实交付」对应 Run 的合并回执，涉及部署可引用该目标环境的发布记录。线程释放后用控制端已记录的合并提交链接补录。每条链接都可从同一 Issue 的交付结果打开。
 
@@ -394,7 +394,7 @@ XIESHU_ISSUE_CORE_V2_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
 
 Antigravity 主会话只剩等 Worker 或独立审查的回信时，在最终回复中写明等待对象并结束本轮。回信到得早会排在输入框上方，回合正常结束后由 Orca 送入下一轮；会话已空闲时由回信直接唤醒。受管通信 Hook 在 `schedule` 执行前核对本会话绑定工单的推进态。直接委托和调查按登记的等待对象核对；交付阶段还要求有效快照显示原续办处于 `active`。命中时拒绝这次工具调用，提示结束本轮。只等 CI、续办已暂停、会话未绑定或控制端不可达时放行。
 
-原主会话确实需要用户解除阻塞时，可以用绑定的事项发出申报。阻塞原因会出现在任务对话和线程头部。用户下一次留言或答复后自动恢复推进。操作员另用 `continuation-mode` 控制原 Run 的异步续办。
+原主会话确实需要用户解除阻塞时，可以在仍活跃的绑定事项发出申报。已释放事项的新申报返回 `409 thread-released`。阻塞原因会出现在任务对话和线程头部。用户下一次留言或答复后自动恢复推进。操作员另用 `continuation-mode` 控制原 Run 的异步续办。
 
 ```sh
 npm run project -- communication pause owner/repo --issue 81 --reason '等待用户提供验收环境'
@@ -471,7 +471,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 
 **回执未明。** `uncertain` 表示网关保留了原发送意图，沿原请求及会话历史核对。默认自动核对期限为 24 小时，超时后显示可读原因并保留原键。服务重启后至多再自动核对一次。需补发尚未消费的待办时，操作员可使用下方命令并指定新的补发键。
 
-**认领超时。** 打开任务对话的告警，核对送达时间及待办，在原主会话用 `communication read` 回读。4330 的默认认领时限为 300 秒，可用环境变量 `XIESHU_WAKE_CLAIM_TIMEOUT_MS` 指定正整数毫秒。已送达的邮件超过时限仍未认领，会出现「手动重发一次」按钮。同封邮件里的待办各按自己的时限告警。告警中的首项已读后，仍可用该告警的原键补发其余未认领项。补发时，网关将同一告警的剩余待办合成一封邮件。各项从本次送达时间起按各自的认领时限重新计时。显式补发也可用下面的操作端命令。回执不明时沿同一操作键再查，已认领的待办沿原业务回执交接。
+**认领超时。** 打开任务对话的告警，核对送达时间及待办，在原主会话用 `communication read` 回读。4330 的默认认领时限为 300 秒，可用环境变量 `XIESHU_WAKE_CLAIM_TIMEOUT_MS` 指定正整数毫秒。已送达的邮件超过时限仍未认领，会出现「手动重发一次」按钮。同封邮件里的待办各按自己的时限告警。告警中的首项已读后，仍可用该告警的原键补发其余未认领项。补发时，网关将同一告警的剩余待办合成一封邮件。各项从本次送达时间起按各自的认领时限重新计时。显式补发也可用下面的操作端命令。回执不明时沿同一操作键再查，已认领的待办沿原业务回执交接。线程释放后历史告警仍可回读，页面隐藏重发按钮，网关结清旧普通唤醒，新的补发请求返回 `409 thread-released`。
 
 ```sh
 npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-key <原唤醒键> --operation-key <本次补发键>
@@ -491,7 +491,7 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 | 线程全貌 | `GET /threads/{thread}`。`channel` 是全局管控，`entry` 是本事项入口；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号 |
 | 按游标补读 | `GET /threads/{thread}/events?after=<游标>`，同时返回当前入口和 `driveState` |
 | 读取 Stop 所需事实 | 原主会话用 `GET /active-thread` 取当前绑定线程、待办及 `driveState` |
-| 申报与汇报停止 | 原主会话用 `POST /threads/{thread}/pause` 传 `{operationKey, reason}`。Hook 用 `POST /threads/{thread}/agent-stops` 传 `{operationKey, fingerprint, reason}`，控制端按当前投影写入报告 |
+| 申报与汇报停止 | 原主会话在仍活跃的事项用 `POST /threads/{thread}/pause` 传 `{operationKey, reason}`。Hook 用 `POST /threads/{thread}/agent-stops` 传 `{operationKey, fingerprint, reason}`，控制端按当前投影写入报告 |
 | 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?, draftItem?, delivery?}`。用户指定 `draftItem` 时，`replyTo` 为草稿事件序号。主 Agent 的 `delivery` 可带 `receipts: [{kind, url}]`，种类为 `merge` 或 `deployment` |
 | 提出待答问题 | `POST /threads/{thread}/input-requests`，正文 `{operationKey, kind, question, options?, target?, decisionKey?}` |
 | 回读用户决定 | `GET /threads/{thread}/decisions?key=<decisionKey>`，同时返回 `channel` 与 `entry` |

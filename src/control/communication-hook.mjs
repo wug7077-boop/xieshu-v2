@@ -298,6 +298,15 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         if (turn && !turn.stopped) journal.stopped(turn.turn);
         return {output:{}};
       }
+      if (nativeReply && turn.received_thread_id == null && stop.entry === 'main-agent') {
+        const {events} = await client.events(stop.thread.threadId, turn.received - 1);
+        const input = events.find(event => event.sequence === turn.received);
+        if (input?.operationKey === 'native-user-' + turn.turn && input.actor.role === 'user' &&
+            input.actor.session === session && input.actor.entry === 'main-agent') {
+          turn.received_thread_id = stop.thread.threadId;
+          journal.recorded(turn.turn, turn.received, turn.received_thread_id);
+        }
+      }
       const replyHere = nativeReply && turn.received_thread_id === stop.thread.threadId;
       if (nativeReply && !replyHere) {
         journal.stopped(turn.turn);
