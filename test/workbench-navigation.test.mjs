@@ -8,6 +8,7 @@ import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as agentProfiles from '@xieshu-v2/agent-profiles';
 import * as ci from '@xieshu-v2/ci-panorama';
 import * as communication from '@xieshu-v2/communication';
+import * as containerConfig from '@xieshu-v2/container-config';
 import * as diagnostics from '@xieshu-v2/gate-diagnostics';
 import * as flowPlugins from '@xieshu-v2/flow-plugins';
 import * as governance from '@xieshu-v2/document-governance';
@@ -22,6 +23,7 @@ import * as worktrees from '@xieshu-v2/worktrees';
 import observe from '../profiles/dsh/observe.json' with { type: 'json' };
 import experiment from '../profiles/dsh/experiment.json' with { type: 'json' };
 import flowPluginsProfile from '../profiles/dsh/flow-plugins.json' with { type: 'json' };
+import containerConfigProfile from '../profiles/dsh/container-config.json' with { type: 'json' };
 
 const defaultPages = [
   '/xieshu/experiments/',
@@ -30,6 +32,7 @@ const defaultPages = [
   '/xieshu/investigations/',
   '/xieshu/worktrees/',
   '/xieshu/agents/',
+  '/xieshu/config/',
   '/xieshu/ci/',
   '/xieshu/communication/',
   '/xieshu/observer/',
@@ -57,6 +60,7 @@ async function startHost(t, profile) {
     ['@xieshu-v2/agent-profiles', [agentProfiles, {}]],
     ['@xieshu-v2/ci-panorama', [ci, { projects: [] }]],
     ['@xieshu-v2/communication', [communication, {}]],
+    ['@xieshu-v2/container-config', [containerConfig, {}]],
     ['@xieshu-v2/document-governance', [governance, projectConfig]],
     ['@xieshu-v2/flow-plugins', [flowPlugins, projectConfig]],
     ['@xieshu-v2/gate-diagnostics', [diagnostics, projectConfig]],
@@ -110,6 +114,18 @@ test('the flow-plugins profile mounts all three pages', async t => {
   await assertNavigation(origin, ['/xieshu/flow-plugins/', '/xieshu/investigations/', '/xieshu/worktrees/']);
 });
 
+test('the container-config profile links to Agent config only while it is mounted', async t => {
+  const { origin, mount, fibers } = await startHost(t, containerConfigProfile);
+  await assertNavigation(origin, ['/xieshu/config/']);
+  const page = async () => (await fetch(origin + '/xieshu/config/')).text();
+  assert.match(await page(), /需要装配 Agent 配置插件/);
+  await mount('@xieshu-v2/agent-profiles');
+  await assertNavigation(origin, ['/xieshu/config/', '/xieshu/agents/']);
+  assert.match(await page(), /class="agents-note">[^<]*<a href="\/xieshu\/agents\/">Agent 配置/);
+  await fibers.get('@xieshu-v2/agent-profiles').dispose();
+  assert.doesNotMatch(await page(), /href="\/xieshu\/agents\/"/);
+});
+
 test('sidebar links follow plugin mounts and disposals on their own host', async (t) => {
   const { origin, mount, fibers } = await startHost(t, observe);
   const otherHost = await startHost(t, experiment);
@@ -140,6 +156,10 @@ test('sidebar links follow plugin mounts and disposals on their own host', async
   await fibers.get('@xieshu-v2/agent-profiles').dispose();
   await assertNavigation(origin, available.filter((page) => page !== '/xieshu/agents/'));
   await mount('@xieshu-v2/agent-profiles');
+
+  await fibers.get('@xieshu-v2/container-config').dispose();
+  await assertNavigation(origin, available.filter((page) => page !== '/xieshu/config/'));
+  await mount('@xieshu-v2/container-config');
 
   await fibers.get('@xieshu-v2/communication').dispose();
   await assertNavigation(origin, available.filter((page) => page !== '/xieshu/communication/'));

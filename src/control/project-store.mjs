@@ -9,10 +9,11 @@ import { issueTaskId } from '../domain/issue-task.mjs';
 import { parseProject, singlePrContainerConfig } from '../domain/project.mjs';
 
 import {
-  applyGlobalConfigPatch, applyProjectConfigPatch, configError, parseGlobalConfig, parseProjectConfig,
+  applyGlobalConfigPatch, applyProjectConfigPatch, configError, DEFAULT_GLOBAL_CONFIG, DEFAULT_PROJECT_CONFIG,
+  parseGlobalConfig, parseProjectConfig,
 } from '../platform/contracts/platform-settings.mjs';
 import {
-  applyContainerOverridePatch, parseContainerOverrides, validateParentChangeImpact,
+  applyContainerOverridePatch, CONTAINER_CONFIG_REGISTRY, parseContainerOverrides, validateParentChangeImpact,
 } from '../platform/contracts/container-config.mjs';
 import { wakeForEvent } from './wake-outbox.mjs';
 
@@ -256,6 +257,35 @@ const agentProfileStreamSource = {
   },
 };
 
+const configStreamWhen = `EXISTS (SELECT 1 FROM config_migrations WHERE migration_key='${containerConfigMigrationKey}'
+  AND phase IN ('cutover-frozen','retired'))`;
+
+function configStreamSource({sections, ...source}) {
+  // Allowlist section names too, so a direct database writer cannot publish arbitrary text as metadata.
+  const sectionNames = [...new Set(sections)].sort().map(section => `'${section}'`).join(',');
+  const sectionValue = "src.config_json -> ('$.' || value)";
+  const repository = `'repository',${source.repository}`;
+  const identity = [repository, source.project && `'projectId',${source.project}`,
+    source.container && `'containerId',${source.container}`].filter(Boolean).join(',');
+  const data = previous => `json_object(${identity},'schemaVersion',src.schema_version,
+    'revision',src.revision,'updatedAt',src.updated_at,'changedSections',json(
+      (SELECT json_group_array(value) FROM json_each(json_array(${sectionNames}))
+        WHERE (${sectionValue}) IS NOT ${previous})))`;
+  return {...source, when: configStreamWhen, data: data('NULL'),
+    updated: {data: data("(OLD.config_json -> ('$.' || value))")}};
+}
+
+const configStreamSources = [
+  configStreamSource({table: 'global_config', list: 'globalConfigs', kind: 'global-config',
+    repository: "'global'", sections: Object.keys(DEFAULT_GLOBAL_CONFIG)}),
+  configStreamSource({table: 'project_config', list: 'projectConfigs', kind: 'project-config',
+    repository: projectOwner, project: 'src.project_id', sections: Object.keys(DEFAULT_PROJECT_CONFIG)}),
+  configStreamSource({table: 'container_config_overrides', list: 'containerConfigs', kind: 'container-config',
+    repository: projectOwner, project: 'src.project_id', container: 'src.container_id',
+    sections: Object.values(CONTAINER_CONFIG_REGISTRY).flatMap(definition =>
+      definition.fields.map(field => field.split('.')[0]))}),
+];
+
 const streamSources = [
   {table: 'projects', list: 'projects', kind: 'project', repository: 'src.repository',
     project: projectIdentity,
@@ -264,6 +294,7 @@ const streamSources = [
     repository: "CASE WHEN src.scope='global' THEN 'global' WHEN src.scope LIKE 'repository:%' THEN substr(src.scope,12) END",
     data: "json_object('id',src.id,'scope',src.scope,'enabled',src.data->'$.enabled','updatedAt',json_extract(src.data,'$.updatedAt'))"},
   agentProfileStreamSource,
+  ...configStreamSources,
   {table: 'containers', list: 'containers', kind: 'container', repository: projectOwner,
     project: 'src.project_id', container: 'src.container_id',
     data: "json_object('projectId',src.project_id,'containerId',src.container_id,'businessType',src.business_type," +
@@ -295,13 +326,13 @@ const streamSources = [
 
 function streamTriggers(source) {
   return ['INSERT', 'UPDATE', 'DELETE'].map(verb => {
-    const {table, kind, repository, thread, project, container, instance, data} =
+    const {table, kind, repository, thread, project, container, instance, data, when} =
       verb === 'UPDATE' ? {...source, ...source.updated} : source;
     const type = {INSERT: source.inserted ?? `'${kind}.created'`, UPDATE: source.updated?.eventType ?? `'${kind}.updated'`, DELETE: `'${kind}.deleted'`}[verb];
     const values = [repository, thread, project, container, instance, `'${kind}'`, type, data].map(v => v ?? 'NULL').join(',');
     // A legacy orphan has no authorizable owner. Its repair can subsequently emit a scoped row.
     return `
-      CREATE TRIGGER IF NOT EXISTS stream_${table}_${verb} AFTER ${verb} ON ${table}
+      CREATE TRIGGER IF NOT EXISTS stream_${table}_${verb} AFTER ${verb} ON ${table}${when ? ' WHEN ' + when : ''}
       BEGIN
         INSERT INTO change_stream(repository,thread_id,project_id,container_id,instance_id,entity_kind,event_type,data)
         SELECT ${values} WHERE ${repository} IS NOT NULL;
@@ -720,11 +751,13 @@ export function singlePrPathFloor(store, project) {
 export const containerPluginScope = (repository, containerId) =>
   'container:' + JSON.stringify([repositoryKey(repository), containerId]);
 
+const fallbackProjectId = repository => 'project:' + repository;
+
 function ensureProjectIdentity(db, project, now, containers) {
   const repository = repositoryKey(project.profile.repository);
   db.prepare(`INSERT INTO project_identities(project_id, repository, created_at, updated_at)
     VALUES(?,?,?,?) ON CONFLICT(repository) DO NOTHING`)
-    .run(project.projectId ?? 'project:' + repository, repository, now, now);
+    .run(project.projectId ?? fallbackProjectId(repository), repository, now, now);
   const {project_id: projectId} = db.prepare('SELECT project_id FROM project_identities WHERE repository=?').get(repository);
   const saveContainer = db.prepare(`INSERT INTO containers(project_id, container_id, business_type, name, config_json, created_at, updated_at)
     VALUES(?,?,?,'default',?,?,?) ON CONFLICT(project_id,container_id) DO UPDATE
@@ -1287,11 +1320,14 @@ function staleStreamTriggers(db, table, marker) {
   });
 }
 
+const staleConfigStreamTriggers = db => configStreamSources.flatMap(source => staleStreamTriggers(db, source.table, configStreamWhen));
+
 function staleRegistryTriggers(db) {
   return [
     ...staleStreamTriggers(db, 'instances', "'businessType'"),
     ...staleStreamTriggers(db, 'communication_threads', '$.businessType'),
     ...staleStreamTriggers(db, 'agent_profiles', shadowReviewProfileGuard),
+    ...staleConfigStreamTriggers(db),
   ];
 }
 
@@ -1323,22 +1359,22 @@ export function projectGitHookDemandReader(db) {
   return repository => store.gitHookDemand(repository);
 }
 
-export function openProjectStore(filename, {readOnly = false} = {}) {
-  if (!readOnly) mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
+export function openProjectStore(filename, {readOnly = false, initialize = true} = {}) {
+  if (!readOnly && initialize) mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
   const db = new DatabaseSync(filename, {timeout: 5000, readOnly});
   try {
     db.exec('PRAGMA foreign_keys = ON');
     // Keep rollback journals: a cold read-only connection must also work from
     // an unwritable registry directory without WAL/SHM sidecars.
     if (!readOnly && filename !== ':memory:' && db.prepare('PRAGMA journal_mode').get().journal_mode !== 'delete' &&
-        db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete') {
+        (!initialize || db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete')) {
       throw new Error('登记库必须使用 DELETE 日志模式');
     }
     db.function('matches_issue_intake', {deterministic: true}, (repository, workflowId) => {
       const issue = /^issue-([1-9]\d*)-/.exec(workflowId)?.[1];
       return Number(Boolean(issue && workflowId === issueTaskId(repository, issue) + '-intake'));
     });
-    if (!readOnly) migrateRegistry(db);
+    if (!readOnly && initialize) migrateRegistry(db);
   } catch (error) {
     db.close();
     throw error;
@@ -1351,6 +1387,12 @@ export function shadowConfigStore(db) {
   if (!db.isTransaction) throw new Error('影子配置初始化需要在事务内执行');
   db.exec(configSchema + agentProfilesSchema);
   // Shadow rehearsal may open an existing registry without running migrateRegistry.
+  for (const source of configStreamSources) {
+    const stale = staleStreamTriggers(db, source.table, configStreamWhen);
+    if (!stale.length) continue;
+    for (const name of stale) db.exec('DROP TRIGGER ' + name);
+    db.exec(streamTriggers(source));
+  }
   const stale = staleStreamTriggers(db, 'agent_profiles', shadowReviewProfileGuard);
   if (stale.length) {
     for (const name of stale) db.exec('DROP TRIGGER ' + name);
@@ -1382,14 +1424,16 @@ function configStore(db, atomic, hasTable) {
   const global = scope('global_config', ['scope_key']);
   const project = scope('project_config', ['project_id']);
   const container = scope('container_config_overrides', ['project_id', 'container_id']);
-  const projectRows = id => db.prepare(`SELECT i.project_id, p.data FROM project_identities i
-    JOIN projects p USING(repository) ${id === undefined ? '' : 'WHERE i.project_id=?'}`).all(...(id === undefined ? [] : [id]));
   function validateChildren(owner, projectConfig, proposed) {
     const {profile, pathPolicy, pathAllowlist} = JSON.parse(owner.data);
-    const containers = db.prepare('SELECT container_id, business_type FROM containers WHERE project_id=?')
-      .all(owner.project_id).map(({container_id: containerId, business_type: businessType}) => ({
+    const authoritative = ['cutover-frozen', 'retired'].includes(configMigration(containerConfigMigrationKey)?.phase);
+    // Tombstoned children retain their override for history but no longer inherit project settings.
+    const activeChildren = authoritative && !proposed ? " AND state<>'tombstone'" : '';
+    const containers = db.prepare(`SELECT container_id, business_type, config_json FROM containers
+      WHERE project_id=?${activeChildren}`).all(owner.project_id).map(({container_id: containerId, business_type: businessType, config_json}) => ({
         containerId, businessType,
-        declared: containerId === defaultContainerId ? singlePrContainerConfig(profile) : profile.containers?.[containerId],
+        declared: authoritative ? JSON.parse(config_json)
+          : containerId === defaultContainerId ? singlePrContainerConfig(profile) : profile.containers?.[containerId],
         overrides: proposed?.containerId === containerId ? proposed.document
           : container.read(owner.project_id, containerId).document,
       })).filter(child => proposed ? child.containerId === proposed.containerId : Object.keys(child.overrides).length > 1);
@@ -1414,14 +1458,15 @@ function configStore(db, atomic, hasTable) {
       }
       const document = Object.hasOwn(input ?? {}, 'schemaVersion') ? parse(input) : patch(current.document, input).document;
       if (isDeepStrictEqual(document, current.document)) return {...current, changed: false};
-      validate(document);
+      validate?.(document);
       const next = {document, revision: current.revision + 1, updatedAt};
       target.write(ids, next);
       return {...next, changed: true};
     });
   }
   const requireProject = projectId => {
-    const [owner] = projectRows(projectId);
+    const owner = db.prepare(`SELECT i.project_id, p.data FROM project_identities i
+      JOIN projects p USING(repository) WHERE i.project_id=?`).get(projectId);
     if (!owner) throw configError('config-owner-missing', '配置所属项目不存在');
     return owner;
   };
@@ -1435,10 +1480,7 @@ function configStore(db, atomic, hasTable) {
   };
   return {
     globalConfig: () => global.read('global'),
-    putGlobalConfig: (input, options = {}) => put(global, ['global'], input, options, parseGlobalConfig, applyGlobalConfigPatch,
-      () => {
-        for (const owner of projectRows()) validateChildren(owner, project.read(owner.project_id).document);
-      }),
+    putGlobalConfig: (input, options = {}) => put(global, ['global'], input, options, parseGlobalConfig, applyGlobalConfigPatch),
     projectConfig: project.read,
     putProjectConfig: (projectId, input, options = {}) => put(project, [projectId], input, options,
       parseProjectConfig, applyProjectConfigPatch, document => validateChildren(requireProject(projectId), document)),
@@ -1491,6 +1533,30 @@ function projectStoreForConnection(db, readOnly) {
     return (repo ? db.prepare(`SELECT data FROM ${table} WHERE repository=? ORDER BY rowid`).all(repositoryKey(repo))
       : db.prepare(`SELECT data FROM ${table} ORDER BY rowid`).all()).map(decode);
   };
+  const entities = identityStore(db, atomic, () => ['cutover-frozen', 'retired']
+    .includes(configPersistence.configMigration(containerConfigMigrationKey)?.phase));
+  const getProject = repo => decode(db.prepare('SELECT data FROM projects WHERE repository=?').get(repositoryKey(repo)));
+
+  function configRegistration(repository, { legacy }) {
+    const project = hasTable('projects') && getProject(repository);
+    if (!project || project.state === 'removed') return null;
+    const identity = hasTable('project_identities') && entities.projectIdentity(repository);
+    if (identity && hasTable('containers')) {
+      return {project, projectId: identity.projectId, containers: entities.containers(identity.projectId)};
+    }
+    if (!legacy) return null;
+    // Project profiles predate the identity tables. Project their declarations without a schema upgrade.
+    const projectId = identity?.projectId ?? project.projectId ?? fallbackProjectId(repository);
+    try {
+      const containers = profileContainers(db, project.profile, false)
+        .map(({containerId, businessType, config}) => ({containerId, businessType, name: 'default', config: JSON.parse(config)}));
+      return {project, projectId, containers};
+    } catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      throw configError('invalid-config-registration', error.message);
+    }
+  }
+
   const decodeProject = row => row ? {...decode(row), projectId: row.project_id} : null;
   function save({projectId, ...project}, {inTransaction = false} = {}) {
     function write() {
@@ -1523,8 +1589,8 @@ function projectStoreForConnection(db, readOnly) {
     foreignKeyCheck: () => db.prepare('PRAGMA foreign_key_check').all(),
     backfillIdentities: () => migrateRegistry(db),
     ...configPersistence,
-    ...identityStore(db, atomic, () => ['cutover-frozen', 'retired']
-      .includes(configPersistence.configMigration(containerConfigMigrationKey)?.phase)),
+    ...entities,
+    configRegistration,
     ...commandStore(db, atomic),
     ...changeStore(db, atomic, name => !readOnly || hasTable(name)),
     ...deliveryTransitionStore(db, atomic, name => !readOnly || hasTable(name)),
@@ -1542,7 +1608,7 @@ function projectStoreForConnection(db, readOnly) {
     }),
     save,
     put: save,
-    get: repo => decode(db.prepare('SELECT data FROM projects WHERE repository=?').get(repositoryKey(repo))),
+    get: getProject,
     projects: () => db.prepare('SELECT data FROM projects ORDER BY repository').all().map(decode),
     plan: id => decode(db.prepare('SELECT data FROM plans WHERE id=?').get(id)),
     plans: repo => db.prepare('SELECT data FROM plans WHERE repository=? ORDER BY rowid').all(repositoryKey(repo)).map(decode),

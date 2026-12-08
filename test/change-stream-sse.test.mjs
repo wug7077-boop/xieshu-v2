@@ -289,7 +289,12 @@ test('shadow review backfills stay out of subscribed deltas and snapshots', {tim
   for (const verb of ['INSERT', 'UPDATE', 'DELETE']) {
     const row = verb === 'DELETE' ? 'OLD' : 'NEW';
     const name = 'stream_agent_profiles_' + verb;
-    f.sql.exec(`DROP TRIGGER ${name};
+    f.sql.exec(`DROP TRIGGER stream_project_config_${verb};
+      CREATE TRIGGER stream_project_config_${verb} AFTER ${verb} ON project_config BEGIN
+        INSERT INTO change_stream(repository,entity_kind,event_type,data)
+        VALUES('${repo}','project-config','project-config.fixture','{}');
+      END;
+      DROP TRIGGER ${name};
       CREATE TRIGGER ${name} AFTER ${verb} ON agent_profiles BEGIN
         INSERT INTO change_stream(repository,entity_kind,event_type,data)
         VALUES('${repo}','agent-profile','agent-profile.fixture',${row}.data);
@@ -317,6 +322,86 @@ test('shadow review backfills stay out of subscribed deltas and snapshots', {tim
   assert.equal(change.event, 'change');
   assert.equal(change.data.eventType, 'agent-profile.created');
   assert.deepEqual(change.data.data, explicit);
+});
+
+test('config subscriptions recover authorized metadata and filter deltas after a container is removed', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  f.writer.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+  const url = f.server.url + '/v1/events';
+  f.credential('operator');
+  f.credential('operator', undefined, undefined, otherRepo);
+  const globalOperator = f.credential('operator', undefined, undefined, 'global');
+  const repoWorkbench = f.credential('workbench');
+  const repoReader = f.credential('reader');
+  const updatedAt = '2026-11-01T00:00:00.000Z';
+  const metadata = {schemaVersion: 1, revision: 1, updatedAt};
+  const first = {expectedRevision: 0, updatedAt};
+  const containerId = 'configured';
+  const global = {repository: 'global', ...metadata, changedSections: ['orca']};
+  const projects = [];
+  const containers = [];
+  f.writer.putGlobalConfig({set: {'orca.worktreeDisplayName': false}}, first);
+  for (const repository of [repo, otherRepo]) {
+    const {projectId} = f.writer.projectIdentity(repository);
+    f.writer.putContainer({projectId, containerId, businessType: 'single-pr', name: containerId});
+    f.writer.putProjectConfig(projectId, {set: {'review.dispatchEnabled': false}}, first);
+    f.writer.putContainerConfigOverride(projectId, containerId,
+      {set: {guardFloor: {deny: ['.github/workflows/', 'private/fixture-sentinel']}}}, first);
+    projects.push({repository, projectId, ...metadata, changedSections: ['review']});
+    containers.push({repository, projectId, containerId, ...metadata, changedSections: ['guardFloor']});
+  }
+  f.writer.pruneChanges(1);
+  const watermark = f.seq();
+  const feeds = await Promise.all([
+    [globalOperator, [global], projects, containers],
+    [repoWorkbench, [], projects.slice(0, 1), containers.slice(0, 1)],
+    [repoReader, [], [], []],
+  ].map(async ([token, globalConfigs, projectConfigs, containerConfigs]) => {
+    const feed = await subscribe(url, token);
+    t.after(() => feed.close());
+    const frame = await feed.next();
+    assert.equal(frame.event, 'snapshot');
+    assert.equal(frame.id, watermark);
+    const snapshot = frame.data.snapshot;
+    assert.deepEqual(snapshot.globalConfigs, globalConfigs);
+    const byRepository = (a, b) => a.repository.localeCompare(b.repository);
+    assert.deepEqual(snapshot.projectConfigs.toSorted(byRepository), projectConfigs);
+    assert.deepEqual(snapshot.containerConfigs.toSorted(byRepository), containerConfigs);
+    return {feed, globalConfigs, containerConfigs};
+  }));
+
+  const globalUrl = url + '?repository=global';
+  const denied = await fetch(globalUrl, {method: 'HEAD', headers: {authorization: 'Bearer ' + repoWorkbench}});
+  assert.equal(denied.status, 403);
+  const globalFeed = await subscribe(globalUrl, globalOperator);
+  t.after(() => globalFeed.close());
+  const globalSnapshot = (await globalFeed.next()).data.snapshot;
+  assert.deepEqual(globalSnapshot.globalConfigs, [global]);
+  assert.deepEqual(globalSnapshot.projectConfigs, []);
+  assert.deepEqual(globalSnapshot.containerConfigs, []);
+  f.writer.putGlobalConfig({unset: ['orca']}, {expectedRevision: 1, updatedAt});
+  const globalChange = await globalFeed.next();
+  assert.equal(globalChange.data.eventType, 'global-config.updated');
+  assert.deepEqual(globalChange.data.data, {...global, revision: 2});
+  for (const {projectId} of containers) f.writer.deleteContainer(projectId, containerId);
+  f.message(f.first, 'public-event-after-config');
+  const last = f.seq();
+  await Promise.all(feeds.map(async ({feed, globalConfigs, containerConfigs}) => {
+    const changes = [];
+    for (;;) {
+      const frame = await feed.next();
+      assert.equal(frame.event, 'change');
+      if (frame.id === last) {
+        assert.equal(frame.data.eventType, 'message.recorded');
+        break;
+      }
+      if (frame.data.entityKind.endsWith('-config')) changes.push([frame.data.eventType, frame.data.data]);
+    }
+    assert.deepEqual(changes, [
+      ...globalConfigs.map(row => ['global-config.updated', {...row, revision: 2}]),
+      ...containerConfigs.map(row => ['container-config.deleted', row]),
+    ]);
+  }));
 });
 
 function corruptReviewProfile(f) {

@@ -1,3 +1,4 @@
+import { readContainerConfig, writeContainerConfig } from './container-config.mjs';
 import { prepareAgentProfileMutation } from './agent-profiles.mjs';
 import { prepareFlowPluginState, prepareIssueReviewSettings } from './flow-plugins.mjs';
 import { projectLifecycle } from './project-lifecycle.mjs';
@@ -5,7 +6,12 @@ import { projectLifecycle } from './project-lifecycle.mjs';
 // Authentication is checked again inside the write transaction, after any installing-project PR readback.
 export function workbenchCommands(store) {
   const projects = projectLifecycle(store);
-  return async (commandType, {operationKey, ...payload}, grant, authorize) => {
+  return async (commandType, {operationKey, ...payload}, grant, authorize, {read = false} = {}) => {
+    if (commandType.startsWith('config/')) {
+      const scope = commandType.slice('config/'.length);
+      return read ? readContainerConfig(store, scope, payload, authorize)
+        : writeContainerConfig(store, scope, {operationKey, ...payload}, {actorScope: grant.id, authorize});
+    }
     const command = {scopeKey: 'workbench-commands', actorScope: grant.id, operationKey, commandType, payload};
     const withAuthorization = action => store.transaction(() => {
       authorize();
