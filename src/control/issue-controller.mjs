@@ -283,6 +283,12 @@ function starterDiagnostic(store, subject, starter) {
   if (!starter) return {status: 'missing', starterSessionId: null, occupiedByThreadId: null,
     reason: '原登记或控制服务未固定可用于自动续办的 Orca 发起会话'};
   const starterSessionId = normalizeSessionId(starter.sessionId);
+  const reserved = store.hasDeliveryReservation(subject.threadId);
+  const binding = store.communicationThread(subject.threadId);
+  if (reserved || (binding && binding.sessionId !== starterSessionId)) {
+    return {status: 'occupied', starterSessionId, occupiedByThreadId: subject.threadId,
+      reason: reserved ? '本工单已为交付会话预留' : '本工单已绑定其他主会话'};
+  }
   const blocker = store.communicationSessionBlocker(starterSessionId, subject);
   if (!blocker) return {status: 'eligible', starterSessionId, occupiedByThreadId: null, reason: null};
   return {status: 'occupied', starterSessionId, occupiedByThreadId: blocker.threadId,

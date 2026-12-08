@@ -20,6 +20,8 @@ import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { digest, grantAccess, machineCredential, permits } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { recordDriveTerminal } from '../src/control/communication-drive.mjs';
+import { observeDeliveryTermination } from '../src/control/delivery-terminal.mjs';
+import { consumeDeliveryTransitions } from '../src/control/delivery-transition-consumer.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -334,6 +336,58 @@ test('terminal observations keep a session occupied until its last open request 
   assert.deepEqual(service.recordControllerObservation(threadId, observation, controller), {...terminal, duplicate: true});
   assert.equal(store.communicationThread(threadId).releasedAt, releasedAt);
   assert.equal(service.bind({repository: REPO, issue: 9, session: SESSION_A}).sessionId, SESSION_A);
+});
+
+test('a confirmed V2 terminal Run frees its original main session for the next issue', async t => {
+  const {service, store, filename} = await fixture(t);
+  const old = service.bind({repository: REPO, issue: 7, session: SESSION_A});
+  const {threadId} = old;
+  const runId = 'original-v2-run';
+  const workflowId = threadId + '-intake';
+  const reservation = {id: workflowId, workflowId, runId, engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved'};
+  store.putOperation(REPO, reservation);
+  store.putCommunicationThread({...old, continuation: {intakeRunId: runId, sessionId: SESSION_A}});
+  const previous = service.message(threadId, {operationKey: 'history', text: '原记录'}, agent(SESSION_A));
+
+  const owner = {repository: REPO, workflowId, threadId, runId};
+  observeDeliveryTermination(filename, {...owner, runId: 'another-run'}, 'TIMED_OUT');
+  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, threadId);
+  observeDeliveryTermination(filename, owner, 'TIMED_OUT');
+  const {releasedAt} = store.communicationThread(threadId);
+  assert.ok(releasedAt);
+  assert.equal(consumeDeliveryTransitions(store), 1);
+  assert.equal(store.threadDriveSnapshot(threadId).terminal, 'failed');
+  assert.deepEqual(store.operation(REPO, workflowId), reservation);
+  assert.equal(store.latestTerminalDeliveryObservation(threadId), null);
+  observeDeliveryTermination(filename, owner, 'TIMED_OUT');
+  assert.equal(store.communicationThread(threadId).releasedAt, releasedAt);
+
+  // An older controller could have persisted the transition without releasing the slot.
+  const legacy = new DatabaseSync(filename);
+  legacy.prepare("UPDATE communication_threads SET data=json_remove(data,'$.releasedAt') WHERE thread_id=?").run(threadId);
+  legacy.close();
+  const next = issueTaskId(REPO, 8);
+  assert.equal(service.reserveLaunchOwner({repository: REPO, issue: 8, workflowId: next}, SESSION_A), SESSION_A);
+  assert.ok(store.communicationThread(threadId).releasedAt);
+  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
+  assert.deepEqual(service.view(threadId, agent(SESSION_A)).events.map(event => event.eventId), [previous.eventId]);
+});
+
+test('a confirmed V2 cancellation keeps the slot occupied while a request is open', async t => {
+  const {service, store, filename, finalized} = await fixture(t);
+  const {threadId} = service.bind({repository: REPO, issue: 7, session: SESSION_A});
+  finalized(threadId);
+  const runId = 'original-v2-run';
+  const workflowId = threadId + '-intake';
+  store.putOperation(REPO, {id: workflowId, workflowId, runId, engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved'});
+  const {request: {requestId}} = service.request(threadId, {operationKey: 'pending', kind: 'clarification', question: '确认取消？'}, agent(SESSION_A));
+  observeDeliveryTermination(filename, {repository: REPO, workflowId, threadId, runId}, 'CANCELLED');
+  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, threadId);
+  assert.throws(() => service.bind({repository: REPO, issue: 8, session: SESSION_A}), {code: 'session-bound'});
+
+  service.answer(threadId, requestId, {operationKey: 'confirm', answer: {text: '已确认'}}, workbench());
+  assert.ok(store.communicationThread(threadId).releasedAt);
+  assert.equal(store.communicationThreadBySession(SESSION_A), null);
 });
 
 test('binds an issue and its delivery task to one thread and keeps one subject per main session', async t => {

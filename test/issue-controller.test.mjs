@@ -355,6 +355,35 @@ test('the startup receipt reports the frozen starter and reassesses its slot on 
     occupiedByThreadId: null, reason: null});
 });
 
+test('task warns when the delivery session was reserved before the frozen starter became free', linux, async t => {
+  const f = fixture(t);
+  const starter = {sessionId: '00000000-0000-4000-8000-000000000042', workspaceIdentity: 'first-worktree'};
+  const worker = '00000000-0000-4000-8000-000000000043';
+  const store = openProjectStore(f.projectState);
+  t.after(() => store.close());
+  const service = communicationService(store);
+  const old = service.bind({repository, issue: 41, session: starter.sessionId});
+  await startIssueController({repository, issue: 42, root: f.root, profile: f.profile, registry: f.projectState,
+    env: {...f.env, XIESHU_MANUAL_CONTINUATION: '0'}}, {locateStarter: async () => starter});
+  assert.equal(service.reserveLaunchOwner({repository, issue: 42, workflowId}, starter.sessionId), null);
+  store.putOperation(repository, {id: old.threadId, state: 'done'});
+  assert.equal(store.communicationSessionBlocker(starter.sessionId, {repository, threadId: workflowId}), null);
+
+  const result = f.run({ORCA_AGENT_SESSION_ID: worker});
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout).starterContinuation, {status: 'occupied', starterSessionId: starter.sessionId,
+    occupiedByThreadId: workflowId, reason: '本工单已为交付会话预留'});
+  const warnings = result.stderr.split('\n').filter(line => line.includes('自动续办告警'));
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes('交付会话预留') && warnings[0].includes(workflowId));
+  assert.equal(store.hasDeliveryReservation(workflowId), true);
+  assert.equal(store.communicationThread(workflowId), null);
+  const attached = service.bindLaunchedIssue({repository, issue: 42, workflowId, session: worker,
+    coordinatorSession: starter.sessionId, runId: 'delivery-run'},
+    {api: 'http://127.0.0.1:4330', env: {XIESHU_COMMUNICATION_HOME: path.join(f.root, 'communication')}});
+  assert.equal(attached.sessionId, worker);
+});
+
 test('controller address validation accepts hosts with or without an explicit port', () => {
   for (const host of ['localhost', 'temporal.example:7233', '127.0.0.1', '[::1]', '[::ffff:192.0.2.1]:7233']) {
     assert.doesNotThrow(() => validateControllerTemporalAddress(host));

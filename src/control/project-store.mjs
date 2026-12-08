@@ -970,7 +970,9 @@ function payloadDigest(payload, expectedVersion) {
   return hash.update(canonical).digest('hex');
 }
 
-function deliveryTransitionStore(db, atomic, hasTable) {
+const endsWithoutMerge = event => ['closed', 'cancelled', 'failed'].includes(event?.payload?.state?.phase);
+
+function deliveryTransitionStore(db, atomic, hasTable, releaseThread) {
   const eventColumns = `stream, epoch, sequence, workflow_id AS workflowId, run_id AS runId, thread_id AS threadId,
     repository, engine_version AS engineVersion, event_type AS kind, payload_json AS payloadJson,
     payload_digest AS payloadDigest, recorded_at AS recordedAt`;
@@ -1006,9 +1008,11 @@ function deliveryTransitionStore(db, atomic, hasTable) {
       if (latestTransitionEvent(stream, epoch)?.kind === 'delivery.terminal-observed') {
         throw Object.assign(lifecycleConflict('原交付 Run 已记录终态'), {code: 'delivery-transition-conflict'});
       }
+      const recordedAt = new Date().toISOString();
       db.prepare(`INSERT INTO workflow_transition_events(stream,epoch,sequence,workflow_id,run_id,thread_id,
         repository,engine_version,event_type,payload_json,payload_digest,recorded_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
-        .run(stream, epoch, sequence, workflowId, runId, threadId, repository, engineVersion, kind, json, digest, new Date().toISOString());
+        .run(stream, epoch, sequence, workflowId, runId, threadId, repository, engineVersion, kind, json, digest, recordedAt);
+      if (endsWithoutMerge(event)) releaseThread(this, this.communicationThread(threadId), recordedAt);
       return {sequence};
     });
   }
@@ -1333,6 +1337,13 @@ function projectStoreForConnection(db, readOnly) {
     const intake = thread.issue && store.operation(repository, threadId + '-intake');
     if (store.latestTerminalDeliveryObservation(threadId, continuation?.intakeRunId ?? intake?.runId) ||
         store.operation(repository, threadId)?.state === 'done' || intake?.state === 'done') return true;
+    if (intake?.type === 'issueTaskIntake' && intake.engineVersion === 'v2' && intake.workflowId === threadId + '-intake' &&
+        intake.runId && (!continuation || continuation.intakeRunId === intake.runId)) {
+      const event = store.latestTransitionEvent(threadId, intake.runId);
+      if (endsWithoutMerge(event) && event.threadId === threadId && event.workflowId === intake.workflowId &&
+          event.runId === intake.runId && repositoryKey(event.repository) === repositoryKey(repository) &&
+          (!event.payload.continuation?.sessionId || event.payload.continuation.sessionId === thread.sessionId)) return true;
+    }
     if (readOnly && !hasTable('instances')) return false;
     const projectId = thread.projectId ?? store.projectIdentity(repository)?.projectId;
     return Boolean(projectId && (instanceId ? store.instance(projectId, containerId, instanceId)
@@ -1404,7 +1415,7 @@ function projectStoreForConnection(db, readOnly) {
     ...identityStore(db, atomic),
     ...commandStore(db, atomic),
     ...changeStore(db, atomic, name => !readOnly || hasTable(name)),
-    ...deliveryTransitionStore(db, atomic, name => !readOnly || hasTable(name)),
+    ...deliveryTransitionStore(db, atomic, name => !readOnly || hasTable(name), releaseThread),
     ...gateIntentStore(db, atomic, () => !readOnly || hasTable('gate_intents')),
     projectById: id => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
       JOIN project_identities i USING(repository) WHERE i.project_id=?`).get(id)),
