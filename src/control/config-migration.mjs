@@ -549,26 +549,38 @@ function agentRecords(db) {
   return db.prepare('SELECT scope, role, data FROM agent_profiles ORDER BY scope, role').all();
 }
 
-function canonicalJson(value) {
+function canonicalJson(value, normalize = item => item) {
   if (value === null) return null;
-  return JSON.stringify(JSON.parse(value), (_key, item) => {
+  return JSON.stringify(normalize(JSON.parse(value)), (_key, item) => {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) return item;
     return Object.fromEntries(Object.keys(item).sort().map(key => [key, item[key]]));
   });
 }
 
+function normalizeContainerPathSets(config) {
+  const floor = config?.guardFloor;
+  // Only these declared paths are sets. Keep ordering elsewhere in the document.
+  // Duplicate allowedPaths are invalid, while the Floor contract deduplicates.
+  for (const [record, field] of [[config, 'allowedPaths'], [floor, 'allow'], [floor, 'deny']]) {
+    const paths = record?.[field];
+    if (Array.isArray(paths) && paths.every(path => typeof path === 'string')) {
+      record[field] = (field === 'allowedPaths' ? [...paths] : [...new Set(paths)]).sort();
+    }
+  }
+  return config;
+}
+
 function cutoverTargetDigest(db, {global, projects, containers}) {
-  const configs = rows => rows.map(row => ({...row, config_json: canonicalJson(row.config_json)}));
+  const configs = (rows, normalize) => rows.map(row => ({...row, config_json: canonicalJson(row.config_json, normalize)}));
   return digest({
-    global: configs(global), projects: configs(projects), containers: configs(containers),
+    global: configs(global), projects: configs(projects), containers: configs(containers, normalizeContainerPathSets),
     agents: agentRecords(db).map(row => ({...row, data: canonicalJson(row.data)})),
     owners: db.prepare(`SELECT p.repository, i.project_id,
       p.data->'$.pathPolicy' AS path_policy, p.data->'$.pathAllowlist' AS path_allowlist
       FROM projects p LEFT JOIN project_identities i USING(repository) ORDER BY p.repository`).all()
       .map(row => ({...row, path_policy: canonicalJson(row.path_policy), path_allowlist: canonicalJson(row.path_allowlist)})),
-    declarations: db.prepare(`SELECT project_id, container_id, business_type, state, config_json
-      FROM containers ORDER BY project_id, container_id`).all()
-      .map(row => ({...row, config_json: canonicalJson(row.config_json)})),
+    declarations: configs(db.prepare(`SELECT project_id, container_id, business_type, state, config_json
+      FROM containers ORDER BY project_id, container_id`).all(), normalizeContainerPathSets),
   });
 }
 

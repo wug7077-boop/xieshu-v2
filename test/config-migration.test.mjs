@@ -314,7 +314,10 @@ test('release verification tolerates reserialization of equivalent container dec
   const id = add(main, 'active', declaration);
   const row = store.container(id, containerId);
   const {guardFloor, ...otherConfig} = row.config;
-  store.putContainer({...row, config: {guardFloor, ...otherConfig}});
+  store.putContainer({...row, config: {
+    guardFloor: {...guardFloor, deny: [...guardFloor.deny].reverse(), allow: [...guardFloor.allow].reverse()},
+    ...otherConfig,
+  }});
   store.close();
   assert.equal(cutoverConfig(filename, {apply: true, now}).status, 'ok');
   const declared = () => read(db => db.prepare('SELECT config_json FROM containers WHERE project_id=? AND container_id=?')
@@ -322,9 +325,14 @@ test('release verification tolerates reserialization of equivalent container dec
   const before = declared();
   openProjectStore(filename).close();
   assert.notEqual(declared(), before);
-  assert.deepEqual(JSON.parse(declared()), JSON.parse(before));
+  assert.deepEqual(JSON.parse(declared()), row.config);
   const result = verifyCutoverConfig(filename);
   assert.equal(result.status, 'ok', JSON.stringify(result.conflicts));
+  const repeated = cutoverConfig(filename, {apply: true, now});
+  assert.deepEqual([repeated.status, repeated.changed], ['ok', false]);
+  read(db => db.prepare("UPDATE containers SET config_json=json_set(config_json, '$.guardFloor.deny[#]', 'restricted/') WHERE project_id=? AND container_id=?")
+    .run(id, containerId));
+  assert.ok(verifyCutoverConfig(filename).conflicts.some(row => row.reason === 'cutover-target-drift'));
 });
 
 test('release verification rejects lost target rows even when SQLite and the archive are intact', t => {
