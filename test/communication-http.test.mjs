@@ -309,13 +309,14 @@ test('workbench native turns finish and keep the Stop guard active', async t => 
       for (const index of [1, 2, 3]) {
         const turnId = agent === 'codex' ? 'turn-' + index : null;
         const identity = turnId ? {turn_id: turnId} : {};
+        const cwd = index === 2 ? path.join(home, 'removed-checkout') : home;
         if (index === 2) {
-          const start = await hook('SessionStart', identity);
-          assert.match(start.output.hookSpecificOutput.additionalContext, /待处理留言 1/);
+          const start = await hook('SessionStart', {...identity, cwd});
+          assert.match(start.output.hookSpecificOutput?.additionalContext ?? '', /待处理留言 1/);
         }
         const {sequence} = await workbench.message(threadId, {operationKey: 'workbench-' + index, text: '待处理留言 ' + index});
         sequences.push(sequence);
-        const submit = await hook('UserPromptSubmit', {...identity, prompt: '真人输入 ' + index});
+        const submit = await hook('UserPromptSubmit', {...identity, cwd, prompt: '真人输入 ' + index});
         assert.equal(submit.delivery?.channel, 'workbench');
         if (index === 2) assert.match(submit.output.hookSpecificOutput.additionalContext, /待处理留言 2/);
         journal ??= new DatabaseSync(file + '.turns.sqlite', {readOnly: true});
@@ -713,8 +714,9 @@ console.log(JSON.stringify({ok:true,result}));
   assert.equal((await web.answer(id,q.request.requestId,body)).duplicate,true);
   await refused(web.message(id,{operationKey:'after',text:'旧入口'}),409);
   await assert.rejects(web.approveInvestigation(id,approval),{status:409,code:'channel-changed'});
-  await runHook('UserPromptSubmit',{turn_id:'t1',prompt:'普通消息'});
-  await runHook('UserPromptSubmit',{turn_id:'t1',prompt:'普通消息'});
+  const missingCheckout = {cwd: path.join(home, 'removed-checkout'), turn_id: 't1'};
+  await runHook('UserPromptSubmit', {...missingCheckout, prompt: '普通消息'});
+  await runHook('UserPromptSubmit', {...missingCheckout, prompt: '普通消息'});
   const stop = {turn_id:'t1',last_assistant_message:'已记录该消息'};
   await runHook('Stop',stop); await runHook('Stop',stop);
   const q2 = await agent.request(id,{kind:'choice',options:['C','D'],operationKey:'q2',question:'继续？'});
@@ -957,7 +959,7 @@ async function antigravityFixture(t, workbench) {
     content: '<USER_REQUEST>\n' + text + '\n</USER_REQUEST>'});
   const assistantStep = (index, text) => step({type: 'PLANNER_RESPONSE', step_index: index, source: 'MODEL',
     status: 'DONE', content: text});
-  return {db, service, threadId, client, prompt, fire, userStep, assistantStep};
+  return {home, db, service, threadId, client, prompt, fire, userStep, assistantStep};
 }
 
 test('Antigravity workbench startup skips unchanged context for a human turn and resumes after Stop', async t => {
@@ -976,13 +978,15 @@ test('Antigravity workbench startup skips unchanged context for a human turn and
 });
 
 test('Antigravity 真实配置入口按回合核收沟通，内部回信不归档为真人输入', async t => {
-  const {service, threadId, client, prompt, fire, userStep, assistantStep} = await antigravityFixture(t, false);
+  const {home, service, threadId, client, prompt, fire, userStep, assistantStep} = await antigravityFixture(t, false);
+  const workspacePaths = ['repo', 'other-repo'].map(name => path.join(home, name));
+  for (const directory of workspacePaths) execFileSync('git', ['init', '-q', directory]);
   service.message(threadId, {operationKey: 'earlier', text: '先前的未读留言'}, {role: 'user', entry: 'main-agent'});
-  assert.match(JSON.stringify(await fire('SessionStart')), /先前的未读留言/);
+  assert.match(JSON.stringify(await fire('SessionStart', {workspacePaths})), /先前的未读留言/);
   assert.deepEqual(await fire('PreInvocation'), {});
   await userStep(0, prompt);
   await fire('SessionStart');
-  assert.match(JSON.stringify(await fire('PreInvocation')), /请核对本单进度/, '归档首条真人输入后摘要已变化');
+  assert.match(JSON.stringify(await fire('PreInvocation', {workspacePaths})), /请核对本单进度/, '归档首条真人输入后摘要已变化');
   assert.deepEqual(await fire('PreInvocation', {invocationNum: 1}), {});
   const work = await fire('Stop', {terminationReason: 'NO_TOOL_CALL'});
   assert.equal(work.decision, 'continue');

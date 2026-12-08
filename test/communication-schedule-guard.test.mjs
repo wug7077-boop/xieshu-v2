@@ -43,9 +43,9 @@ test('user schedule hook uses the Antigravity session for the Git checkout in wo
   await writeFile(credentialPath('agent', session, env),
     JSON.stringify({api: 'http://127.0.0.1:' + server.address().port, token: 'test'}));
   const hook = fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url));
-  async function invoke(workspace) {
+  async function invoke(workspace, childEnv = env) {
     const child = spawn(process.execPath, [hook, '--agent', 'antigravity', '--scope', 'user'],
-      {cwd, env, stdio: ['pipe', 'pipe', 'inherit']});
+      {cwd, env: childEnv, stdio: ['pipe', 'pipe', 'inherit']});
     const exit = once(child, 'close');
     child.stdin.end(JSON.stringify({hookEventName: 'PreToolUse', conversationId: 'native-schedule',
       ...workspace, toolCall: {name: 'schedule'}}));
@@ -55,7 +55,9 @@ test('user schedule hook uses the Antigravity session for the Git checkout in wo
     return JSON.parse(Buffer.concat(chunks));
   }
   assert.match((await invoke({cwd: home, workspacePaths: [home, tree]})).reason, /worker-1/);
-  assert.deepEqual(await invoke({cwd: home, workspacePaths: [tree, otherTree]}), {});
+  const ambiguous = {cwd: home, workspacePaths: [tree, otherTree]};
+  assert.deepEqual(await invoke(ambiguous), {});
+  assert.deepEqual(await invoke(ambiguous, {...env, ORCA_AGENT_SESSION_ID: session}), {});
   const incompleteNested = path.join(nested, 'incomplete');
   const incompleteCwd = path.join(incompleteNested, 'subdir');
   await mkdir(path.join(incompleteNested, '.git'), {recursive: true});

@@ -248,9 +248,8 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
   const stopping = eventName === 'Stop' || Object.hasOwn(endingReasons, eventName);
   if (!scheduling && !invocation && !stopping && !['SessionStart','UserPromptSubmit'].includes(eventName)) return {output:{}};
   const workspace = await findHookWorktree(hookWorkspaceCandidates(payload));
-  if (workspace?.failure && !stopping) return {output:{}};
   const fallback = payload.cwd ?? payload.workspacePaths?.[0];
-  // Stop can still authenticate with a native identity. A failed checkout must never drive a workspace lookup.
+  // An unknown checkout disables worktree-based lookup. Native identities can still authenticate communication.
   const cwd = workspace?.failure ? null : workspace?.cwd ??
     (typeof fallback === 'string' && path.isAbsolute(fallback) ? fallback : null);
   const repositoryHandlesEvent = () => scope === 'user' && workspace?.top &&
