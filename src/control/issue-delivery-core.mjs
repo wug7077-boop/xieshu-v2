@@ -7,6 +7,7 @@ import { command } from '../agents/native-orca.mjs';
 import { readCandidate, reconcileFeedback, sendFeedback } from '../agents/orca.mjs';
 import { compactReviewFindings, formatReviewSummary, normalizePathGateDetail } from '../domain/author-feedback.mjs';
 import { evaluateReviewFeedback, parseGateManifest } from '../domain/delivery-core.mjs';
+import { partitionReviewFindings } from '../domain/issue-review.mjs';
 import { taskApprovalFile } from '../domain/issue-task.mjs';
 import { api } from '../github/api.mjs';
 import { githubActivitiesFor } from '../github/activities.mjs';
@@ -55,10 +56,20 @@ const upgradedEvidencePins = [
   upgrade('verified-rerun', 'v3'),
   upgrade('author-feedback', 'v2'),
 ];
-const latestById = new Map(upgradedEvidencePins.map(gate => [gate.id, gate]));
+// Severity-aware review gates reject only on blocking findings while keeping v1/v2 pins loadable.
+const upgradedReviewSeverityPins = [
+  upgrade('candidate-review', 'v3'),
+  upgrade('merge-review', 'v3'),
+];
+const latestById = new Map([...upgradedEvidencePins, ...upgradedReviewSeverityPins].map(gate => [gate.id, gate]));
 export const issueDeliveryManifest = parseGateManifest(firstManifest.entries.map(gate =>
   latestById.get(gate.id) ?? gate));
-const implementationPins = [...firstManifest.entries, upgradedRerunV2, ...upgradedEvidencePins];
+const implementationPins = [
+  ...firstManifest.entries,
+  upgradedRerunV2,
+  ...upgradedEvidencePins,
+  ...upgradedReviewSeverityPins,
+];
 
 const applied = receipt => ({status: 'applied', receipt});
 const pending = () => ({status: 'pending'});
@@ -161,7 +172,12 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
       candidateSha: target.sha, worktreePath: taskPath(task), allowMovedLocalHead: true}));
   }
 
-  async function reviewFeedback(context, operationId, {structured = false} = {}) {
+  const reviewRespectsSeverity = version => !['v1', 'v2'].includes(version);
+  const mergeReviewRespectsSeverity = reviewRespectsSeverity(
+    request.gateManifest?.entries?.find(entry => entry.id === 'merge-review')?.implementationVersion,
+  );
+
+  async function reviewFeedback(context, operationId, {structured = false, respectSeverity = false} = {}) {
     const {target} = context;
     const store = openProjectStore(filename, {readOnly: true});
     try {
@@ -192,13 +208,17 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
           review = {...review, status: 'completed'};
         }
       }
-      const evaluation = evaluateReviewFeedback(target, {...review, findings: conclusion?.findings});
+      const evaluation = evaluateReviewFeedback(target, {...review, findings: conclusion?.findings}, {respectSeverity});
       if (!structured) {
         return {...evaluation,
-          ...(conclusion?.findings?.length && {summary: conclusion.findings.map(f => f.path + ':' + f.line + ' ' + f.impact).join('\n')})};
+          ...(evaluation.verdict === 'reject-to-author' && conclusion?.findings?.length &&
+            {summary: conclusion.findings.map(f => f.path + ':' + f.line + ' ' + f.impact).join('\n')})};
       }
       if (evaluation.verdict !== 'reject-to-author') return evaluation;
-      const compacted = compactReviewFindings(conclusion?.findings);
+      const {blocking, advisory} = respectSeverity
+        ? partitionReviewFindings(conclusion?.findings)
+        : {blocking: conclusion?.findings ?? [], advisory: []};
+      const compacted = compactReviewFindings(blocking);
       return {
         ...evaluation,
         summary: formatReviewSummary(compacted),
@@ -207,6 +227,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
           delegationId: record.operationId,
           sha: target.sha,
           ...compacted,
+          ...(respectSeverity && advisory.length > 0 ? {advisoryFindings: advisory.length} : {}),
         },
       };
     } finally { store.close(); }
@@ -247,10 +268,14 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
       return withStore(store => isIssueReviewEnabled(store, target.repository) ? {verdict: 'pass'} :
         {verdict: 'wait', reason: 'review-disabled'}, {readOnly: true});
     },
-    'candidate-review': context => reviewFeedback(context, context.stageOutcomes['review-dispatch']?.receipt?.operationId,
-      {structured: context.gate.implementationVersion !== 'v1'}),
-    'merge-review': context => reviewFeedback(context, context.review?.operationId,
-      {structured: context.gate.implementationVersion !== 'v1'}),
+    'candidate-review': context => reviewFeedback(context, context.stageOutcomes['review-dispatch']?.receipt?.operationId, {
+      structured: context.gate.implementationVersion !== 'v1',
+      respectSeverity: reviewRespectsSeverity(context.gate.implementationVersion),
+    }),
+    'merge-review': context => reviewFeedback(context, context.review?.operationId, {
+      structured: context.gate.implementationVersion !== 'v1',
+      respectSeverity: reviewRespectsSeverity(context.gate.implementationVersion),
+    }),
     async 'publication-readback'(context) {
       const {target, task} = context;
       const receipt = await githubFor(context).confirmCreatedPublication(task.input, target.sha, target.pr);
@@ -356,7 +381,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         const {task, target, approval, verification} = context;
         const receipt = await githubFor(context).mergeCandidate({...task.input, approval, verification}, target.pr, target.sha,
           {beforeWrite: async () => {
-            if ((await reviewFeedback(context, context.review?.operationId)).verdict !== 'pass') {
+            if ((await reviewFeedback(context, context.review?.operationId, {respectSeverity: mergeReviewRespectsSeverity})).verdict !== 'pass') {
               throw Object.assign(new Error('合并前审查证据已变化'), {conflictReason: 'review-changed-before-merge'});
             }
           }});

@@ -47,6 +47,9 @@ const legacyV1Manifest = parseGateManifest(issueDeliveryManifest.entries.map(ent
 const legacyRerunV2Manifest = parseGateManifest(
   legacyV1Manifest.entries.map(entry => entry.id === 'verified-rerun' ? pinAt(entry, 'v2') : entry),
 );
+const legacyReviewV2Manifest = parseGateManifest(
+  issueDeliveryManifest.entries.map(entry => ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v2') : entry),
+);
 
 function git(args, cwd) {
   return execFileSync('git', args, {cwd, encoding: 'utf8'}).trim();
@@ -265,7 +268,21 @@ test('domain: compactReviewFindings and formatReviewFeedbackBlock enforce determ
   const clean = compactReviewFindings([makeFinding(1, {evidence: 'first line\nsecond line'})]);
   const blockNoOmission = formatReviewFeedbackBlock({delegationId: 'del-clean', ...clean});
   assert.doesNotMatch(blockNoOmission, /omittedFindings:/);
+  assert.doesNotMatch(blockNoOmission, /advisoryFindings:/);
   assert.match(blockNoOmission, /  evidence: first line\n    second line/);
+
+  // Optional severity is preserved on compacted entries when provided, omitted when absent;
+  // formatReviewFeedbackBlock stays byte-for-byte identical when advisoryFindings is absent or 0.
+  assert.equal(Object.hasOwn(clean.findings[0], 'severity'), false);
+  const withSeverity = compactReviewFindings([makeFinding(1, {severity: 'blocking', evidence: 'first line\nsecond line'})]);
+  assert.equal(withSeverity.findings[0].severity, 'blocking');
+  assert.equal(formatReviewFeedbackBlock({delegationId: 'del-clean', ...withSeverity}), blockNoOmission);
+  assert.equal(formatReviewFeedbackBlock({delegationId: 'del-clean', ...withSeverity, advisoryFindings: 0}), blockNoOmission);
+  const withAdvisoryNote = formatReviewFeedbackBlock({delegationId: 'del-clean', ...withSeverity, advisoryFindings: 2});
+  assert.equal(
+    withAdvisoryNote,
+    blockNoOmission + '\nadvisoryFindings: 2（另有 2 项非阻塞 advisory 已留存审计记录，无需为此返修。）',
+  );
 });
 
 test('domain: normalizePathGateDetail validates structure, preserves filename spaces, and bounds violations', () => {
@@ -606,9 +623,9 @@ test('AC3: push-initial-candidate@v2 and publish-candidate@v2 persist and forwar
   assert.equal(parsedBounded.omittedViolations, 3);
 });
 
-test('AC4: historical v1 and verified-rerun@v2 pins load cleanly, stay byte-for-byte unchanged, and reconcile legacy intents', async t => {
-  // 1. Validate all 4 stages across all 3 manifest generations (all-v1, v1+rerun@v2, latest).
-  for (const manifest of [legacyV1Manifest, legacyRerunV2Manifest, issueDeliveryManifest]) {
+test('AC4: historical v1, verified-rerun@v2, and review@v2 pins load cleanly, stay byte-for-byte unchanged, and reconcile legacy intents', async t => {
+  // 1. Validate all 4 stages across all 4 manifest generations (all-v1, v1+rerun@v2, review@v2, latest review@v3).
+  for (const manifest of [legacyV1Manifest, legacyRerunV2Manifest, legacyReviewV2Manifest, issueDeliveryManifest]) {
     const fixture = await createFixture(t, {manifest});
     for (const stage of ['pre-publish', 'candidate', 'pre-merge', 'feedback']) {
       fixture.activities.validateGateStage({
@@ -729,5 +746,249 @@ test('AC4: historical v1 and verified-rerun@v2 pins load cleanly, stay byte-for-
     verdict: 'pass',
     operationKey: fbIntent.operationKey,
     receipt: {status: 'confirmed', messageId: 'msg_v1_reconciled'},
+  });
+});
+
+test('TD-01a AC2: candidate-review@v3 and merge-review@v3 pass pure advisory, partition mixed findings, and keep merge-candidate aligned', async t => {
+  let mailFallbackFindings = null;
+  let mergeCalled = 0;
+  const mergeSha = 'f'.repeat(40);
+  const fixture = await createFixture(t, {
+    githubMethods: {
+      mergeCandidate: async (_input, _pr, _sha, {beforeWrite}) => {
+        await beforeWrite();
+        mergeCalled++;
+        return {mergeSha};
+      },
+    },
+    collectReviewMail: async (_store, _thread, _input, onReport) => {
+      if (!mailFallbackFindings) return {received: 0, duplicates: 0, rejected: [], unavailable: 0, incomplete: 0};
+      onReport(null, {
+        delegationId: 'del-mail-advisory',
+        sessionId: reviewerSessionId,
+        sha: fixture.sha,
+        checks: [],
+        findings: mailFallbackFindings,
+        dismissed: [],
+      });
+      return {received: 1, duplicates: 0, rejected: [], unavailable: 0, incomplete: 0};
+    },
+  });
+  const {activities, gateContext, putReviewDelegation, sentBodies, orcaHistory, filename} = fixture;
+
+  // 1. Pure advisory findings pass candidate-review@v3 and merge-review@v3 without payload bloat,
+  // while keeping the full reviewReceipt in SQLite for audit.
+  const advisoryOnly = [
+    makeFinding(1, {severity: 'advisory', impact: '风格建议 1'}),
+    makeFinding(2, {severity: 'advisory', impact: '理论边角 2'}),
+  ];
+  putReviewDelegation('del-advisory-only', advisoryOnly);
+  const candidatePass = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-advisory-only'}}},
+  }));
+  assert.equal(candidatePass.verdict, 'pass');
+  assert.equal(candidatePass.receipt, undefined);
+  assert.equal(candidatePass.summary, undefined);
+
+  const mergePass = await activities.evaluateGate(gateContext('merge-review', {
+    pr: 42,
+    review: {operationId: 'del-advisory-only'},
+  }));
+  assert.equal(mergePass.verdict, 'pass');
+  assert.equal(mergePass.receipt, undefined);
+  assert.equal(mergePass.summary, undefined);
+
+  // merge-candidate pre-write recheck follows merge-review@v3 severity semantics and allows pure advisory merge.
+  const mergeCtx = gateContext('merge-candidate', {
+    pr: 42,
+    round: 1,
+    review: {operationId: 'del-advisory-only'},
+    approval: {decisionId: 'dec-1'},
+    verification: {runId: 1, attempt: 1, baseSha},
+  });
+  const mergeIntent = await activities.ensureGateIntent(mergeCtx);
+  const merged = await activities.dispatchGateOnce(mergeCtx, mergeIntent.operationKey);
+  assert.equal(merged.verdict, 'pass');
+  assert.deepEqual(merged.receipt, {mergeSha});
+  assert.equal(mergeCalled, 1);
+
+  const store = openProjectStore(filename, {readOnly: true});
+  try {
+    const saved = store.issueDelegations(threadId).find(item => item.operationId === 'del-advisory-only');
+    assert.equal(saved.reviewReceipt.conclusion.findings.length, 2);
+    assert.deepEqual(saved.reviewReceipt.conclusion.findings.map(item => item.severity), ['advisory', 'advisory']);
+  } finally {
+    store.close();
+  }
+
+  // 2. 4330 outage mail-fallback path also passes pure advisory on v3.
+  putReviewDelegation('del-mail-advisory', [], {completed: false});
+  mailFallbackFindings = [makeFinding(9, {severity: 'advisory'})];
+  const mailPass = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-mail-advisory'}}},
+  }));
+  assert.equal(mailPass.verdict, 'pass');
+  assert.equal(mailPass.receipt, undefined);
+  mailFallbackFindings = null;
+
+  // 3. Mixed blocking + legacy (no severity) + advisory findings:
+  // only blocking + legacy go into summary and receipt; advisory count is attached and rendered cleanly.
+  const mixed = [
+    makeFinding(1, {severity: 'advisory', impact: '不应打回的建议'}),
+    makeFinding(2, {severity: 'blocking', impact: '真实功能缺陷'}),
+    makeFinding(3, {impact: '历史无 severity 兜底为 blocking'}),
+    makeFinding(4, {severity: 'advisory', impact: '第二条非阻塞建议'}),
+  ];
+  putReviewDelegation('del-mixed-v3', mixed);
+  const mixedReject = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-mixed-v3'}}},
+  }));
+  assert.equal(mixedReject.verdict, 'reject-to-author');
+  assert.equal(mixedReject.reason, 'review-findings');
+  assert.equal(mixedReject.receipt.kind, 'review');
+  assert.equal(mixedReject.receipt.totalFindings, 2);
+  assert.equal(mixedReject.receipt.omittedFindings, 0);
+  assert.equal(mixedReject.receipt.advisoryFindings, 2);
+  assert.deepEqual(mixedReject.receipt.findings.map(item => item.path), ['src/file-2.mjs', 'src/file-3.mjs']);
+  assert.equal(mixedReject.receipt.findings[0].severity, 'blocking');
+  assert.equal(Object.hasOwn(mixedReject.receipt.findings[1], 'severity'), false);
+  assert.match(mixedReject.summary, /真实功能缺陷/);
+  assert.match(mixedReject.summary, /历史无 severity 兜底为 blocking/);
+  assert.doesNotMatch(mixedReject.summary, /不应打回的建议|第二条非阻塞建议/);
+
+  const mixedFbCtx = gateContext('author-feedback', {pr: null, round: 1, feedback: mixedReject});
+  const mixedFbIntent = await activities.ensureGateIntent(mixedFbCtx);
+  assert.equal((await activities.dispatchGateOnce(mixedFbCtx, mixedFbIntent.operationKey)).verdict, 'pass');
+  assert.equal(sentBodies.length, 1);
+  assert.match(sentBodies[0], /findings \(2\/2\):/);
+  assert.match(sentBodies[0], /src\/file-2\.mjs:12/);
+  assert.match(sentBodies[0], /src\/file-3\.mjs:13/);
+  assert.doesNotMatch(sentBodies[0], /src\/file-1\.mjs|src\/file-4\.mjs/);
+  assert.match(sentBodies[0], /advisoryFindings: 2（另有 2 项非阻塞 advisory 已留存审计记录，无需为此返修。）/);
+
+  // 4. Blocking-only rejection on v3 omits advisoryFindings so the feedback body has zero extra noise.
+  putReviewDelegation('del-blocking-only-v3', [makeFinding(5, {severity: 'blocking'})]);
+  const blockingReject = await activities.evaluateGate(gateContext('merge-review', {
+    pr: 42,
+    review: {operationId: 'del-blocking-only-v3'},
+  }));
+  assert.equal(blockingReject.verdict, 'reject-to-author');
+  assert.equal(Object.hasOwn(blockingReject.receipt, 'advisoryFindings'), false);
+  const blockingFbCtx = gateContext('author-feedback', {pr: 42, round: 2, feedback: blockingReject});
+  const blockingFbIntent = await activities.ensureGateIntent(blockingFbCtx);
+  assert.equal((await activities.dispatchGateOnce(blockingFbCtx, blockingFbIntent.operationKey)).verdict, 'pass');
+  assert.doesNotMatch(sentBodies[1], /advisoryFindings:/);
+  assert.equal(orcaHistory.length, 0);
+});
+
+test('TD-01a AC3: legacy v1 and v2 review pins reject advisory-only findings and reconcile legacy v2 feedback byte-for-byte', async t => {
+  const advisoryOnly = [makeFinding(1, {severity: 'advisory', impact: '仅建议发现'})];
+
+  // Legacy v1 rejects advisory-only findings with flat summary and no receipt; merge-candidate beforeWrite blocks too.
+  const v1 = await createFixture(t, {
+    manifest: legacyV1Manifest,
+    githubMethods: {
+      mergeCandidate: async (_input, _pr, _sha, {beforeWrite}) => {
+        await beforeWrite();
+        assert.fail('legacy v1 merge-candidate must not pass pure advisory review');
+      },
+    },
+  });
+  v1.putReviewDelegation('del-advisory-v1', advisoryOnly);
+  const v1Candidate = await v1.activities.evaluateGate(v1.gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-advisory-v1'}}},
+  }));
+  assert.equal(v1Candidate.verdict, 'reject-to-author');
+  assert.equal(v1Candidate.summary, 'src/file-1.mjs:11 仅建议发现');
+  assert.equal(v1Candidate.receipt, undefined);
+  const v1Merge = await v1.activities.evaluateGate(v1.gateContext('merge-review', {
+    pr: 42,
+    review: {operationId: 'del-advisory-v1'},
+  }));
+  assert.equal(v1Merge.verdict, 'reject-to-author');
+  assert.equal(v1Merge.receipt, undefined);
+  const v1MergeWriteCtx = v1.gateContext('merge-candidate', {
+    pr: 42,
+    round: 1,
+    review: {operationId: 'del-advisory-v1'},
+    approval: {decisionId: 'dec-v1'},
+    verification: {runId: 1, attempt: 1, baseSha},
+  });
+  const v1MergeWriteIntent = await v1.activities.ensureGateIntent(v1MergeWriteCtx);
+  const v1MergeWriteOutcome = await v1.activities.dispatchGateOnce(v1MergeWriteCtx, v1MergeWriteIntent.operationKey);
+  assert.equal(v1MergeWriteOutcome.verdict, 'block-for-human');
+  assert.equal(v1MergeWriteOutcome.reason, 'review-changed-before-merge');
+
+  // Legacy v2 rejects advisory-only findings with full findings receipt (no advisoryFindings field),
+  // blocks merge-candidate beforeWrite, and reconciles a pre-existing v2 feedback intent byte-for-byte.
+  const v2 = await createFixture(t, {
+    manifest: legacyReviewV2Manifest,
+    githubMethods: {
+      mergeCandidate: async (_input, _pr, _sha, {beforeWrite}) => {
+        await beforeWrite();
+        assert.fail('legacy v2 merge-candidate must not pass pure advisory review');
+      },
+    },
+    orcaSend: () => { throw new Error('response lost after delivery'); },
+  });
+  v2.putReviewDelegation('del-advisory-v2', advisoryOnly);
+  const v2Candidate = await v2.activities.evaluateGate(v2.gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-advisory-v2'}}},
+  }));
+  assert.equal(v2Candidate.verdict, 'reject-to-author');
+  assert.equal(v2Candidate.receipt.kind, 'review');
+  assert.equal(v2Candidate.receipt.findings.length, 1);
+  assert.equal(Object.hasOwn(v2Candidate.receipt, 'advisoryFindings'), false);
+
+  const v2Merge = await v2.activities.evaluateGate(v2.gateContext('merge-review', {
+    pr: 42,
+    review: {operationId: 'del-advisory-v2'},
+  }));
+  assert.equal(v2Merge.verdict, 'reject-to-author');
+  assert.equal(v2Merge.receipt.findings.length, 1);
+  assert.equal(Object.hasOwn(v2Merge.receipt, 'advisoryFindings'), false);
+
+  const v2MergeWriteCtx = v2.gateContext('merge-candidate', {
+    pr: 42,
+    round: 1,
+    review: {operationId: 'del-advisory-v2'},
+    approval: {decisionId: 'dec-v2'},
+    verification: {runId: 1, attempt: 1, baseSha},
+  });
+  const v2MergeWriteIntent = await v2.activities.ensureGateIntent(v2MergeWriteCtx);
+  const v2MergeWriteOutcome = await v2.activities.dispatchGateOnce(v2MergeWriteCtx, v2MergeWriteIntent.operationKey);
+  assert.equal(v2MergeWriteOutcome.verdict, 'block-for-human');
+  assert.equal(v2MergeWriteOutcome.reason, 'review-changed-before-merge');
+
+  const v2FbCtx = v2.gateContext('author-feedback', {pr: null, round: 1, feedback: v2Candidate});
+  const v2FbIntent = await v2.activities.ensureGateIntent(v2FbCtx);
+  const expectedV2Body = [
+    `workflowId: ${threadId}`,
+    `key: ${v2FbIntent.operationKey}`,
+    `sha: ${v2.sha}`,
+    'checkUrl: ',
+    'summary: src/file-1.mjs:11 仅建议发现',
+    '',
+    'reviewFeedback:',
+    'delegationId: del-advisory-v2',
+    'findings (1/1):',
+    '1. src/file-1.mjs:11 (candidate)',
+    '  trigger: trigger condition 1',
+    '  impact: 仅建议发现',
+    '  evidence: evidence trace 1',
+    '  counterevidence: counterevidence check 1',
+    '',
+    '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：',
+    `XIESHU_CANDIDATE ${threadId} <完整SHA>`,
+    '不要推送远端，也不要自行创建 PR。',
+  ].join('\n');
+  const lost = await v2.activities.dispatchGateOnce(v2FbCtx, v2FbIntent.operationKey);
+  assert.equal(lost.verdict, 'reconcile-required');
+  assert.equal(v2.sentBodies[0], expectedV2Body);
+  v2.orcaHistory.push({kind: 'message', role: 'user', text: expectedV2Body, messageId: 'msg_v2_reconciled'});
+  assert.deepEqual(await v2.activities.reconcileGateByOriginalKey(v2FbCtx, v2FbIntent.operationKey), {
+    verdict: 'pass',
+    operationKey: v2FbIntent.operationKey,
+    receipt: {status: 'confirmed', messageId: 'msg_v2_reconciled'},
   });
 });

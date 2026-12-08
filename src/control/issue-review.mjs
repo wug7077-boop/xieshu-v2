@@ -1,7 +1,6 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { COMMUNICATION_SCHEMA_VERSION } from '../domain/communication.mjs';
-import { isDeepStrictEqual } from 'node:util';
-import { communicationError } from '../domain/communication.mjs';
+import { COMMUNICATION_SCHEMA_VERSION, communicationError } from '../domain/communication.mjs';
+import { partitionReviewFindings, sameReviewConclusion } from '../domain/issue-review.mjs';
 import { isIssueReviewEnabled } from './flow-plugins.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { openProjectStore } from './project-store.mjs';
@@ -80,14 +79,21 @@ export function recordIssueReview(store, threadId, delegation, conclusion, mail,
       throw communicationError(403, 'review-owner-mismatch', 'Reviewer 与原审查委托或独立会话身份不符');
     }
     if (current.reviewReceipt) {
-      if (!isDeepStrictEqual(current.reviewReceipt.conclusion, conclusion)) {
+      if (!sameReviewConclusion(current.reviewReceipt.conclusion, conclusion)) {
         throw communicationError(409, 'review-conclusion-conflict', '原委托已有结论，请沿该回执核对');
       }
       return {duplicate: true};
     }
     const {runId, taskId, dispatchId} = current.assignee;
     const receivedAt = now();
-    const review = {delegationId: current.operationId, sha: conclusion.sha, findings: conclusion.findings.length};
+    const {blocking, advisory} = partitionReviewFindings(conclusion.findings);
+    const review = {
+      delegationId: current.operationId,
+      sha: conclusion.sha,
+      findings: conclusion.findings.length,
+      blockingFindings: blocking.length,
+      advisoryFindings: advisory.length,
+    };
     store.appendCommunicationEvent({schemaVersion: COMMUNICATION_SCHEMA_VERSION, eventId: randomUUID(),
       threadId, sequence: store.communicationLastSequence(threadId) + 1, type: 'review.reported', at: receivedAt,
       actor: {role: 'worker', session: conclusion.sessionId},

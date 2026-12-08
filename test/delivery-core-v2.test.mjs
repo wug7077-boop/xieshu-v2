@@ -45,6 +45,11 @@ test('validates the ordered manifest, exact target, and six-state results in the
   }
   const review = {sha: target.sha, selectedSha: target.sha, enabled: true, status: 'completed'};
   assert.equal(evaluateReviewFeedback(target, {...review, findings: [{}]}).verdict, 'reject-to-author');
+  assert.equal(evaluateReviewFeedback(target, {...review, findings: [{severity: 'advisory'}]}).verdict, 'pass');
+  assert.equal(evaluateReviewFeedback(target, {...review, findings: [{severity: 'advisory'}, {severity: 'advisory'}]}).verdict, 'pass');
+  assert.equal(evaluateReviewFeedback(target, {...review, findings: [{severity: 'advisory'}, {severity: 'blocking'}]}).verdict, 'reject-to-author');
+  assert.equal(evaluateReviewFeedback(target, {...review, findings: [{severity: 'advisory'}, {}]}).verdict, 'reject-to-author');
+  assert.equal(evaluateReviewFeedback(target, {...review, findings: [{severity: 'advisory'}]}, {respectSeverity: false}).verdict, 'reject-to-author');
   assert.equal(evaluateReviewFeedback(target, review).verdict, 'pass');
   assert.equal(evaluateReviewFeedback(target, {...review, selectedSha: 'wrong'}).verdict, 'wait');
 });

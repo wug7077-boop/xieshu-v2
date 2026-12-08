@@ -126,7 +126,7 @@ export function gateFailureVerdict(error, fallback) {
   return fallback;
 }
 
-export function evaluateReviewFeedback(target, review) {
+export function evaluateReviewFeedback(target, review, {respectSeverity = true} = {}) {
   if (!validGateTarget(target)) return {verdict: 'block-for-human', reason: 'invalid-review-binding'};
   if (review === undefined) return {verdict: 'read-unavailable'};
   if (review === null) return {verdict: 'pass'};
@@ -135,7 +135,9 @@ export function evaluateReviewFeedback(target, review) {
   }
   if (!review.enabled) return {verdict: 'block-for-human', reason: 'review-disabled'};
   if (review.status !== 'completed') return {verdict: 'wait', reason: 'review-pending'};
-  if (review.findings?.length) return {verdict: 'reject-to-author', reason: 'review-findings'};
+  const findings = Array.isArray(review.findings) ? review.findings : [];
+  const rejected = respectSeverity ? findings.some(item => item?.severity !== 'advisory') : findings.length > 0;
+  if (rejected) return {verdict: 'reject-to-author', reason: 'review-findings'};
   return {verdict: 'pass'};
 }
 

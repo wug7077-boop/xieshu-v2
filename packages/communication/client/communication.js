@@ -371,8 +371,12 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
   } else if (event.type === 'claim-overdue') {
     renderWakeAlert(item, event);
   } else if (event.type === 'review.reported') {
+    const {delegationId, sha, findings, blockingFindings, advisoryFindings} = event.review;
+    const breakdown = Number.isSafeInteger(blockingFindings) && blockingFindings >= 0 &&
+      Number.isSafeInteger(advisoryFindings) && advisoryFindings >= 0
+      ? `（阻塞 ${blockingFindings} / 建议 ${advisoryFindings}）` : '';
     item.append(element('h3', 'delivery-title', '独立审查结论已到达'),
-      element('p', 'text', `委托 ${event.review.delegationId} · 候选 ${event.review.sha} · ${event.review.findings} 项发现`));
+      element('p', 'text', `委托 ${delegationId} · 候选 ${sha} · ${findings} 项发现${breakdown}`));
   } else if (event.type === 'delivery.changed') {
     item.append(element('h3', 'delivery-title', '交付状态更新'),
       element('p', 'text', [event.delivery.phase, event.delivery.sha].filter(Boolean).join(' · ')));

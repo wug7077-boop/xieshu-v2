@@ -657,3 +657,40 @@ test('观察者按 threadId 选择并只保存点击的同工单实例', async (
   await page.settle();
   assert.equal(new URLSearchParams(page.context.location.search).get('thread'), THREAD);
 });
+
+test('独立审查结论兼容渲染新分项严重度计数与历史事件', async () => {
+  const shaA = 'a'.repeat(40);
+  const shaB = 'b'.repeat(40);
+  const events = [
+    {
+      sequence: 1,
+      type: 'review.reported',
+      at: AT,
+      actor: {role: 'worker', session: 'reviewer-legacy'},
+      review: {delegationId: 'del-legacy', sha: shaA, findings: 2},
+    },
+    {
+      sequence: 2,
+      type: 'review.reported',
+      at: AT,
+      actor: {role: 'worker', session: 'reviewer-v3'},
+      review: {delegationId: 'del-v3', sha: shaB, findings: 3, blockingFindings: 1, advisoryFindings: 2},
+    },
+  ];
+  const summary = thread({lastSequence: 2, openRequests: 0});
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})),
+    listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({
+      body: {thread: summary, channel: 'workbench', requests: [], references: {}, investigations: [], events},
+    })],
+  ], {search: `?thread=${THREAD}`});
+  assert.equal(
+    page.node('event-1').querySelector('p.text').textContent,
+    `委托 del-legacy · 候选 ${shaA} · 2 项发现`,
+  );
+  assert.equal(
+    page.node('event-2').querySelector('p.text').textContent,
+    `委托 del-v3 · 候选 ${shaB} · 3 项发现（阻塞 1 / 建议 2）`,
+  );
+});

@@ -20,7 +20,16 @@ import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
 import { candidateCountFromMessage } from '../src/domain/issue-delegation.mjs';
-import { REVIEW_REPORT_SUBJECT, REVIEW_WORKSPACE_ROLE } from '../src/domain/issue-review.mjs';
+import {
+  DEFAULT_REVIEW_FINDING_SEVERITY,
+  REVIEW_FINDING_SEVERITIES,
+  REVIEW_REPORT_SUBJECT,
+  REVIEW_WORKSPACE_ROLE,
+  isBlockingReviewFinding,
+  partitionReviewFindings,
+  reviewFindingSeverity,
+  sameReviewConclusion,
+} from '../src/domain/issue-review.mjs';
 import { WORKER_REPORT_SUBJECT } from '../src/domain/issue-worker-report.mjs';
 import { bindPathPolicy } from '../src/domain/path-policy.mjs';
 import { projectDigest } from '../src/domain/project.mjs';
@@ -1063,7 +1072,7 @@ test('#112 AC1–AC4: only the original main session receives the full review of
   const originalReceipt = readA.delegations.find(item => item.operationId === reviewA.operationId).reviewReceipt;
   assert.equal(originalReceipt.conclusion.sha, shaA);
   assert.equal(originalReceipt.conclusion.delegationId, reviewA.operationId);
-  assert.deepEqual(originalReceipt.conclusion.findings, [finding]);
+  assert.deepEqual(originalReceipt.conclusion.findings, [{...finding, severity: 'blocking'}]);
   assert.deepEqual(originalReceipt.conclusion.dismissed, [dismissed]);
   assert.equal(originalReceipt.source.dispatchId, reviewA.assignee.dispatchId);
   await fails(f.user.delegations(f.id), 'scope-denied');
@@ -1353,4 +1362,116 @@ test('#124: 候选委托随 writer claim 登记任务绑定，源仓里的项目
   }
   await assert.rejects(f.git(a.worktree.path, 'commit', '-m', 'outside the delegated scope'), /超出该任务的允许范围/);
   await f.git(review.worktree.path, 'commit', '-m', 'review tree is not managed');
+});
+
+test('TD-01a AC1/AC4: review severity contract, threat-model brief, legacy idempotency, and review.reported breakdown', async t => {
+  assert.deepEqual(REVIEW_FINDING_SEVERITIES, ['blocking', 'advisory']);
+  assert.equal(DEFAULT_REVIEW_FINDING_SEVERITY, 'blocking');
+  assert.equal(reviewFindingSeverity({severity: 'advisory'}), 'advisory');
+  assert.equal(reviewFindingSeverity({severity: 'blocking'}), 'blocking');
+  assert.equal(reviewFindingSeverity({}), 'blocking');
+  assert.equal(reviewFindingSeverity(null), 'blocking');
+  assert.equal(isBlockingReviewFinding({severity: 'advisory'}), false);
+  assert.equal(isBlockingReviewFinding({severity: 'blocking'}), true);
+  assert.equal(isBlockingReviewFinding({}), true);
+
+  const sampleBlocking = {path: 'src/main.mjs', line: 1, side: 'candidate', trigger: 't1', impact: 'i1', evidence: 'e1', counterevidence: 'c1'};
+  const sampleAdvisory = {path: 'src/main.mjs', line: 2, side: 'candidate', severity: 'advisory', trigger: 't2', impact: 'i2', evidence: 'e2', counterevidence: 'c2'};
+  const partitioned = partitionReviewFindings([sampleBlocking, sampleAdvisory]);
+  assert.deepEqual(partitioned, {blocking: [sampleBlocking], advisory: [sampleAdvisory]});
+  assert.deepEqual(partitionReviewFindings(null), {blocking: [], advisory: []});
+
+  assert.equal(sameReviewConclusion(
+    {delegationId: 'd1', findings: [sampleBlocking]},
+    {delegationId: 'd1', findings: [{...sampleBlocking, severity: 'blocking'}]},
+  ), true);
+  assert.equal(sameReviewConclusion(
+    {delegationId: 'd1', findings: [sampleBlocking]},
+    {delegationId: 'd1', findings: [{...sampleBlocking, severity: 'advisory'}]},
+  ), false);
+
+  const f = await fixture(t);
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review severity target');
+  const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const review = await f.main.delegate(f.id, {key: 'review-severity', kind: 'review', objective: '核对严重度分级与威胁模型', sha});
+  assert.equal(review.status, 'assigned');
+  const brief = f.state.starts.find(start => start.sessionId === review.assignee.sessionId).brief;
+  assert.match(brief, /blocking.*真实运行路径可达的功能错误/u);
+  assert.match(brief, /advisory.*内部受信任 SQLite 字段/u);
+  assert.match(brief, /禁止为此强制要求叠加防御性代码/u);
+  assert.match(brief, /severity: "blocking" \| "advisory"（省略默认 "blocking"）/u);
+
+  const checks = [{criterion: 'AC1', result: '已核对', evidence: '固定提交回读'}];
+  const sendReview = (record, findings) => {
+    const {runId, taskId, dispatchId, sessionId} = record.assignee;
+    const sequence = f.state.mail.length + 1;
+    const id = 'review-severity-mail-' + sequence;
+    f.state.mail.push({id, sequence, run_id: runId, to_handle: 'run:' + runId,
+      from_handle: 'orca_session_id:' + sessionId, type: 'worker_done', subject: REVIEW_REPORT_SUBJECT,
+      payload: JSON.stringify({taskId, dispatchId, outcome: 'succeeded'}),
+      body: JSON.stringify({delegationId: record.operationId, sessionId, sha: record.scope.baseSha, checks, findings, dismissed: []})});
+    return f.main.collectWorkerReports(f.id, {messageId: id});
+  };
+
+  for (const badSeverity of ['warning', '', null, 'BLOCKING', 42]) {
+    await assert.rejects(sendReview(review, [{...sampleBlocking, severity: badSeverity}]), {
+      status: 400,
+      code: 'invalid-review-severity',
+      message: '审查发现严重度须为 blocking 或 advisory',
+    });
+  }
+
+  // Simulate legacy SQLite receipt saved without `severity` on its finding: redelivering the same conclusion
+  // normalized with default `severity: 'blocking'` must be idempotent (duplicate: true), not 409.
+  const stored = f.store.issueDelegations(f.id).find(item => item.operationId === review.operationId);
+  f.store.putIssueDelegation({
+    ...stored,
+    reviewReceipt: {
+      conclusion: {
+        delegationId: review.operationId,
+        sessionId: review.assignee.sessionId,
+        sha,
+        checks,
+        findings: [sampleBlocking],
+        dismissed: [],
+      },
+      source: {
+        messageId: 'legacy-msg-1',
+        runId: review.assignee.runId,
+        taskId: review.assignee.taskId,
+        dispatchId: review.assignee.dispatchId,
+      },
+      receivedAt: '2026-12-01T00:00:00.000Z',
+    },
+  });
+  assert.equal((await sendReview(review, [sampleBlocking])).duplicates, 1);
+  assert.equal((await sendReview(review, [{...sampleBlocking, severity: 'blocking'}])).duplicates, 1);
+  await assert.rejects(sendReview(review, [{...sampleBlocking, severity: 'advisory'}]), {
+    status: 409,
+    code: 'review-conclusion-conflict',
+  });
+
+  // Fresh review recording mixed findings persists normalized severities and review.reported breakdown counts.
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review mixed target');
+  const mixedSha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const mixedReview = await f.main.delegate(f.id, {key: 'review-mixed', kind: 'review', objective: '核对混合严重度计数', sha: mixedSha});
+  const mixedFindings = [
+    sampleBlocking,
+    {...sampleBlocking, line: 4, severity: 'blocking', impact: '显式阻塞'},
+    sampleAdvisory,
+  ];
+  assert.equal((await sendReview(mixedReview, mixedFindings)).received, 1);
+  assert.equal((await sendReview(mixedReview, mixedFindings)).duplicates, 1);
+  const savedMixed = f.store.issueDelegations(f.id).find(item => item.operationId === mixedReview.operationId);
+  assert.deepEqual(savedMixed.reviewReceipt.conclusion.findings.map(item => item.severity), ['blocking', 'blocking', 'advisory']);
+  const reported = (await f.user.view(f.id)).events.find(event =>
+    event.type === 'review.reported' && event.review.delegationId === mixedReview.operationId);
+  assert.deepEqual(reported.review, {
+    delegationId: mixedReview.operationId,
+    sha: mixedSha,
+    findings: 3,
+    blockingFindings: 2,
+    advisoryFindings: 1,
+  });
 });
