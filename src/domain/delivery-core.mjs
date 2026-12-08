@@ -18,6 +18,83 @@ export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
 export const MIN_MAX_REVIEW_ROUNDS = 1;
 export const MAX_MAX_REVIEW_ROUNDS = 20;
 export const REVIEW_RISK_REASON_LIMIT = 1000;
+export const INITIAL_READ_UNAVAILABLE_DELAY_MS = 5_000;
+export const MAX_READ_UNAVAILABLE_DELAY_MS = 60_000;
+export const HISTORY_BUDGET_MAX_EVENTS = 35_000;
+export const HISTORY_BUDGET_MAX_BYTES = 35_000_000;
+
+const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+function compactActivityReceipt(receipt) {
+  if (!isPlainObject(receipt)) return receipt;
+  const compact = {};
+  if (Object.hasOwn(receipt, 'ok')) compact.ok = receipt.ok;
+  if (Object.hasOwn(receipt, 'role')) compact.role = receipt.role;
+  if (Object.hasOwn(receipt, 'writer')) {
+    const writer = receipt.writer;
+    if (isPlainObject(writer)) {
+      const compactWriter = {};
+      if (Object.hasOwn(writer, 'status')) compactWriter.status = writer.status;
+      if (Object.hasOwn(writer, 'holder')) compactWriter.holder = writer.holder;
+      compact.writer = compactWriter;
+    } else {
+      compact.writer = writer;
+    }
+  }
+  if (isPlainObject(receipt.result)) {
+    const result = {};
+    const rawTree = receipt.result.worktree;
+    if (isPlainObject(rawTree)) {
+      const worktree = {};
+      if (rawTree.path !== undefined) worktree.path = rawTree.path;
+      if (rawTree.branch !== undefined) worktree.branch = rawTree.branch;
+      if (isPlainObject(rawTree.identity) && rawTree.identity.key !== undefined) {
+        worktree.identity = {key: rawTree.identity.key};
+      }
+      if (Object.keys(worktree).length > 0) result.worktree = worktree;
+    }
+    const sessionId = receipt.result.launch?.outcome?.sessionId;
+    if (sessionId !== undefined) {
+      result.launch = {outcome: {sessionId}};
+    }
+    if (Object.keys(result).length > 0) compact.result = result;
+  }
+  return compact;
+}
+
+/** Trim bulky workspace prompt and launch metadata before passing task to periodic Activities. */
+export function compactActivityTask(task) {
+  if (!task) return undefined;
+  const plan = isPlainObject(task.plan)
+    ? {
+        operationId: task.plan.operationId,
+        ...(Object.hasOwn(task.plan, 'enableGitHooks') ? {enableGitHooks: task.plan.enableGitHooks} : {}),
+      }
+    : undefined;
+  return {
+    input: task.input,
+    ...(Object.hasOwn(task, 'receipt') ? {receipt: compactActivityReceipt(task.receipt)} : {}),
+    ...(plan !== undefined ? {plan} : {}),
+  };
+}
+
+/** Exponential backoff for read-unavailable retries (5s -> 10s -> 20s -> 40s -> 60s). */
+export function nextReadUnavailableDelayMs(
+  currentDelayMs,
+  {initialMs = INITIAL_READ_UNAVAILABLE_DELAY_MS, maxMs = MAX_READ_UNAVAILABLE_DELAY_MS} = {},
+) {
+  const current = typeof currentDelayMs === 'number' && !Number.isNaN(currentDelayMs) ? currentDelayMs : initialMs;
+  return Math.min(Math.max(current, initialMs) * 2, maxMs);
+}
+
+/** Decide when an in-flight Run should stop timer retries and wait passively for recheck. */
+export function isHistoryBudgetNearLimit(
+  info,
+  {maxEvents = HISTORY_BUDGET_MAX_EVENTS, maxBytes = HISTORY_BUDGET_MAX_BYTES} = {},
+) {
+  const {historyLength = 0, historySize = 0, continueAsNewSuggested = false} = info ?? {};
+  return Boolean(continueAsNewSuggested) || historyLength >= maxEvents || historySize >= maxBytes;
+}
 
 export function isValidMaxReviewRounds(value) {
   return Number.isSafeInteger(value) && value >= MIN_MAX_REVIEW_ROUNDS && value <= MAX_MAX_REVIEW_ROUNDS;
