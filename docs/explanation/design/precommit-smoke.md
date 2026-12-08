@@ -20,9 +20,11 @@ npm run project -- git-hooks uninstall owner/repo
 
 `status` 只读；`install` 与 `uninstall` 只改动源仓公共目录，同一源仓上的并发操作由目录锁串行。项目须处于接单状态才能安装，暂停后仍可查询与卸载。安装写入 `<源仓 Git 公共目录>/xieshu-v2/git-hooks/`：两个钩子脚本、检查器闭包与 `push-token`，并把 `core.hooksPath` 设为该目录的绝对路径。卸载只在取值仍指向协枢目录时移除它，再删除钩子文件、令牌与空目录；目录里只剩 writer claims 库时保留该库。
 
-状态取 `pass / missing / drifted / conflict / disabled`，另给出源仓目录、`core.hooksPath` 的当前取值、逐文件内容比对结果，以及令牌是否存在（不回显内容）。`conflict` 表示源仓已有外部 hook、外部 `core.hooksPath`、协枢目录里有非协枢文件，或令牌不是普通文件，附具体原因。`drifted` 表示已接管但目录或文件缺失、内容与当前版本不符、令牌缺失或权限不是 `0600`。开关停用且尚未安装时为 `disabled`。
+状态取 `pass / missing / drifted / conflict / disabled`，卸载保留时返回 `retained`。状态回读给出源仓目录、`core.hooksPath` 的当前取值、逐文件内容比对结果，以及令牌是否存在（不回显内容）。`conflict` 表示源仓已有外部 hook、外部 `core.hooksPath`、协枢目录里有非协枢文件，或令牌不是普通文件，附具体原因。`drifted` 表示已接管但目录或文件缺失、内容与当前版本不符、令牌缺失或权限不是 `0600`。开关停用且尚未安装时为 `disabled`。
 
-安装与生效由仓级流程插件 `project-git-hooks` 控制，默认启用。注入健康把它列为一条仓级条目：缺失或需恢复时补装，项目卸载时连同已写入的钩子一并移除；源仓有外部 hook 冲突时保留原状并告警。开关在建树计划里固定：停用后新派工登记的 claim 不带任务绑定，提交与直推不拦，由发布门禁兜底；已登记的绑定在钩子卸载前仍然生效。
+在 `legacy`、`shadow` 阶段，安装需求沿用仓和容器的 `project-git-hooks` 流程插件开关。在 `cutover-frozen`、`retired` 阶段，安装需求使用 `gitHooks.installationRequested`。活跃项目的活跃可写容器按覆盖、声明、项目有效值的顺序取值，无容器的活跃项目使用项目有效值。只读验收容器不要求补装 Git Hook。配置入口见[配置读取与修改](../../../README.md#容器配置工作台与本地-cli)。
+
+项目卸载撤销项目层需求。其他显式容器需求、在途实例或 writer claim 会保留共享安装，结果为 `retained`。最后一个需求退出且源仓空闲时按安装指纹卸载。源仓有外部 hook 冲突时保留原状并告警。派工沿用建树计划中固定的开关和既有绑定。
 
 门禁管理页在「项目规则」视图顶部提供同一组入口：「刷新状态」「安装或恢复」「卸载」，卡片列出源仓、钩子目录与 `core.hooksPath` 的当前取值。页面经同源 JSON 调用 `api/git-hooks`，请求体只接受仓库、动作与显式确认；令牌内容不出现在页面与接口响应里。
 

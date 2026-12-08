@@ -179,8 +179,10 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
   };
   const leftBehind = error => { if (!['ENOENT', 'ENOTEMPTY', 'ENOTDIR'].includes(error.code)) throw error; };
   try {
+    const uninstallMarker = path.join(lock, 'uninstall');
+    const resumeRemoval = recoverStaleLock && action === 'uninstall' && existsSync(uninstallMarker);
     if (recoverStaleLock) await rm(staged, { force: true });
-    if (action === 'uninstall') await writeFile(path.join(lock, 'uninstall'), '', {flag: 'wx', mode: 0o600});
+    if (action === 'uninstall' && !resumeRemoval) await writeFile(uninstallMarker, '', {flag: 'wx', mode: 0o600});
     const before = await observe(git, repoPath, common, directory);
     const receiptPath = path.join(common, 'xieshu-v2', receiptName);
     for (const dir of ['', ...directories]) {
@@ -214,8 +216,13 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
       const onlyConfig = !occupied?.isDirectory() && before.files.every(file => file.status === 'missing');
       let saved;
       try { saved = JSON.parse(receipt); } catch { /* Missing or damaged owner receipt. */ }
+      // After a known interrupted removal the remaining files must still match
+      // the version authenticated by the saved installation fingerprint.
+      const matchesRemaining = resumeRemoval &&
+        saved?.manifestSha256 === fingerprint(directory, before.files.map(file => [file.path, file.sha256])).manifestSha256 &&
+        before.files.every(file => file.actualSha256 === undefined || file.actualSha256 === file.sha256);
       if (saved?.hooksPath !== directory || !/^[a-f0-9]{64}$/.test(saved?.manifestSha256) ||
-          !onlyConfig && saved.manifestSha256 !== actual.manifestSha256) {
+          !onlyConfig && saved.manifestSha256 !== actual.manifestSha256 && !matchesRemaining) {
         return {...before, status: 'conflict', reason: '安装指纹无法核实，保留现有 Git Hook'};
       }
       if (before.configured.includes(directory)) {
@@ -297,7 +304,7 @@ export async function projectGitHooks(action, registration, { run = command, ena
         status = {...await observe(git, repoPath, common, directory), ...await inspectDemand(),
           status: 'retained', reason: '仍有在途任务'};
       } else {
-        status = await change(action, git, repoPath, common, directory, false, inspectDemand);
+        status = await change(action, git, repoPath, common, directory, Boolean(leaseId && recoverStaleLock), inspectDemand);
       }
     } finally {
       try { if (acquired?.leaseId) store.releaseInjectionLease(acquired.leaseId); }
@@ -309,5 +316,5 @@ export async function projectGitHooks(action, registration, { run = command, ena
   }
   return { repository, enabled: pluginEnabled, ...status, ...retention,
     // 开关停用后不再安装，新派工也不登记任务绑定；已写入的绑定在钩子卸载前仍然生效。
-    ...(!pluginEnabled && !status.installation.managed && { status: 'disabled', reason: '项目级 Git 钩子开关已停用' }) };
+    ...(!pluginEnabled && !status.installation.managed && !(recoverStaleLock && status.status === 'retained') && { status: 'disabled', reason: '项目级 Git 钩子开关已停用' }) };
 }

@@ -336,15 +336,16 @@ async function gitHookItems(project, source, {settings, run, uninstall, blocked,
     return [planned({...item, status: 'retained', reason, demanders: current.demanders, blockers: current.blockers}, 'skip', reason)];
   }
   const safeguard = blocked ?? (current.installation.conflict && !(uninstall && current.fingerprint) ? current.reason : null);
-  // 项目卸载时连同已写入的钩子一并移除；其余情况补装或恢复到当前版本。
-  const change = uninstall ? current.installation.managed && 'remove'
+  const recoverWithoutDemand = recovering && authoritative && !installGitHookDemand;
+  const remove = uninstall || recoverWithoutDemand;
+  const change = remove ? (current.installation.managed || recoverWithoutDemand) && 'remove'
     : (authoritative && !installGitHookDemand) || (current.status === 'pass' && !recovering) ? null : 'install';
   return [change && !safeguard ? planned(item, change, current.reason, async () => {
     const on = withStore(settings.filename, true, store => store.readSnapshot(() =>
       isConfigAuthoritative(store.configAuthorityPhase()) ? undefined : pluginEnabled(store, project.profile.repository, gitHooksPlugin)));
     const latest = await projectGitHooks('status', project, {run, enabled: on, filename: settings.filename});
-    if (latest.installation.conflict && !(uninstall && latest.fingerprint)) throw new Error(latest.reason);
-    return projectGitHooks(uninstall ? 'uninstall' : 'install', project, {run, enabled: on, filename: settings.filename, recoverStaleLock: recovering, leaseId});
+    if (latest.installation.conflict && !recoverWithoutDemand && !(uninstall && latest.fingerprint)) throw new Error(latest.reason);
+    return projectGitHooks(remove ? 'uninstall' : 'install', project, {run, enabled: on, filename: settings.filename, recoverStaleLock: recovering, leaseId});
   }) : planned(item, 'skip', safeguard ?? current.reason)];
 }
 
@@ -495,14 +496,18 @@ function present(plan, action, uninstall) {
 
 function recoveryVerified(report, results, readback, user) {
   if (report.expired || report.blockers.length || results.some(row => row.status === 'failed')) return false;
-  // The Git install also cleans the old lock, even if core.hooksPath already looks correct.
-  if (!user && !results.some(row => row.id === 'git-hooks' && row.status === 'applied')) return false;
+  // Repository recovery always checks the old Git lock. Without demand it can finish
+  // removal, or verify the installation retained for a different project.
+  const git = results.find(row => row.id === 'git-hooks');
+  if (!user && git?.status !== 'applied' &&
+      !(git?.change === 'remove' && git.status === 'retained' && !git.blockers.length)) return false;
   // User trust and remote CI are observations outside the installer's control.
   const applied = new Set(results.map(row => row.id));
   const required = readback.items.filter(item => applied.has(item.id) || (user
     ? item.scope === 'user' && item.id !== 'user-codex-hook-trust'
     : item.id === 'git-hooks' || pluginIds.includes(item.id)));
-  return required.every(item => (item.configurationStatus ?? item.status) === 'pass');
+  return required.every(item => (item.configurationStatus ?? item.status) === 'pass' ||
+    (item.id === 'git-hooks' && git?.change === 'remove' && git.status === 'applied' && item.status === 'disabled'));
 }
 
 /** The status, planning and mutation paths project the same inventory. */
