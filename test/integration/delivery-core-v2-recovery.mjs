@@ -1427,6 +1427,218 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           },
         }),
       });
+
+      const waitProcessed = (handle, label, predicate) => until(label, async () => {
+        const {events} = await handle.fetchHistory();
+        const trigger = events.find(predicate);
+        if (!trigger) return false;
+        return events.some(event =>
+          event.workflowTaskCompletedEventAttributes && Number(event.eventId) > Number(trigger.eventId));
+      });
+
+      // (g) T1a: recheckIssueWorktree arriving while monitorTarget's watchDeliveryTarget is in flight (before failure)
+      // must NOT be swallowed under history budget pressure; monitorTarget retries immediately without pausing or timers.
+      const inFlight61 = Promise.withResolvers();
+      const releaseFail61 = Promise.withResolvers();
+      let monitorCalls61 = 0;
+      await runBudgetCase(61, entries, monitorProviders, async ({handle, runId, threadId}) => {
+        try {
+          await inFlight61.promise;
+          await handle.signal('recheckIssueWorktree');
+          await waitProcessed(handle, 'T1a monitor recheck processed before activity failure',
+            event => event.workflowExecutionSignaledEventAttributes?.signalName === 'recheckIssueWorktree');
+          releaseFail61.resolve();
+          const ready = await phase(handle, 'awaiting-approval', initial.reportId);
+          assert.equal(ready.runId, runId);
+          await handle.executeUpdate('approve', {args: [approval]});
+          const merged = await handle.result();
+          assert.equal(merged.phase, 'merged');
+          assert.equal(merged.mergeSha, mergeSha);
+          assert.ok(monitorCalls61 >= 2);
+          assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'candidate.watch-paused').length, 0);
+          assert.equal((await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes).length, 0);
+        } finally {
+          releaseFail61.resolve();
+        }
+      }, {
+        prepared: false,
+        extra: (_activities, {sourceSession}) => ({
+          planIssueWorkspace: () => ({operationId: 'td02-t1a-61'}),
+          launchIssueWorkspace: () => ({status: 'bound',
+            binding: {input: {sessionId: sourceSession, branch: target.branch, baseSha: target.baseSha}, receipt: {}}}),
+          bindDeliveryCore: () => ({sessionId: sourceSession}),
+          async watchDeliveryTarget(_task, prior) {
+            monitorCalls61 += 1;
+            if (monitorCalls61 === 1) {
+              inFlight61.resolve();
+              await releaseFail61.promise;
+              throw new Error('in-flight-monitor-outage-61');
+            }
+            const read = () => ({...initial, pr: prior?.pr ?? null});
+            await watchForChange(read, prior, {intervalMs: 15});
+            return read();
+          },
+        }),
+      });
+
+      // (h) T1b: recheckIssueWorktree arriving while waitForSliceRepair's watchDeliveryTarget is in flight (before failure)
+      // must NOT be swallowed under history budget pressure; waitForSliceRepair retries immediately without pausing or timers.
+      const sliceTarget62 = {...target, pr: null, reportId: 'slice:62:1'};
+      const repairSha62 = 'a'.repeat(39) + '2';
+      const inFlight62 = Promise.withResolvers();
+      const releaseFail62 = Promise.withResolvers();
+      let repairCalls62 = 0;
+      const sliceProviders62 = Object.fromEntries(sliceEntries.map(gate => {
+        if (gate.kind === 'readonly') {
+          return [gate.id, {
+            ...gate,
+            evaluate(context) {
+              if (gate.id === 'candidate-verification' && context.target.sha === sliceTarget62.sha) {
+                return {...evidence(context, 'reject-to-author'), reason: 'ci-failed'};
+              }
+              return evidence(context);
+            },
+          }];
+        }
+        return [gate.id, {
+          ...gate, provider: gate.id,
+          dispatch(key, context) {
+            if (gate.id === 'publish-candidate') return applied({pr, head: context.target.sha});
+            if (gate.id === 'merge-candidate') return applied({mergeSha});
+            return applied({operationId: key});
+          },
+          reconcile: assert.fail,
+        }];
+      }));
+      await runBudgetCase(62, sliceEntries, sliceProviders62, async ({handle, runId, threadId}) => {
+        try {
+          await phase(handle, 'awaiting-repair-candidate', sliceTarget62.reportId);
+          await inFlight62.promise;
+          await handle.signal('recheckIssueWorktree');
+          await waitProcessed(handle, 'T1b slice repair recheck processed before activity failure',
+            event => event.workflowExecutionSignaledEventAttributes?.signalName === 'recheckIssueWorktree');
+          releaseFail62.resolve();
+          const ready = await phase(handle, 'awaiting-approval', 'slice:62:2');
+          assert.equal(ready.target.sha, repairSha62);
+          await handle.executeUpdate('approve', {args: [{...approval, sha: repairSha62}]});
+          const merged = await handle.result();
+          assert.equal(merged.phase, 'merged');
+          assert.equal(merged.mergeSha, mergeSha);
+          assert.equal(repairCalls62, 2);
+          assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'candidate.watch-paused').length, 0);
+          assert.equal((await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes).length, 0);
+        } finally {
+          releaseFail62.resolve();
+        }
+      }, {
+        prepared: false,
+        slice: true,
+        inputOverrides: {target: sliceTarget62, sliceDelivery: {mode: 'split'}, maxRepairs: 1},
+        extra: () => ({
+          async watchDeliveryTarget(_task, prior) {
+            repairCalls62 += 1;
+            if (repairCalls62 === 1) {
+              inFlight62.resolve();
+              await releaseFail62.promise;
+              throw new Error('in-flight-slice-outage-62');
+            }
+            return {...sliceTarget62, pr: prior.pr, sha: repairSha62, reportId: 'slice:62:2'};
+          },
+        }),
+      });
+
+      // (i) T2a: cancelling workflow after monitorTarget's candidate.watch-paused has committed sequence N to SQLite
+      // (receipt still in flight) must let the non-cancellable transition finish and write delivery.cancelled at N + 1.
+      const pausedCommitted63 = Promise.withResolvers();
+      const releasePausedReceipt63 = Promise.withResolvers();
+      await runBudgetCase(63, entries, monitorProviders, async ({handle, runId, threadId}) => {
+        try {
+          const pausedSeq = await pausedCommitted63.promise;
+          await handle.cancel();
+          await waitProcessed(handle, 'T2a monitor cancel processed while watch-paused receipt is in flight',
+            event => Boolean(event.workflowExecutionCancelRequestedEventAttributes));
+          releasePausedReceipt63.resolve();
+          await assert.rejects(handle.result());
+          assert.equal((await handle.describe()).status.name, 'CANCELLED');
+          const {events} = await handle.fetchHistory();
+          assert.equal(events.filter(event => event.workflowTaskFailedEventAttributes).length, 0);
+          assert.equal(events.filter(event =>
+            event.activityTaskFailedEventAttributes?.failure?.applicationFailureInfo?.type === 'DeliveryTransitionConflict').length, 0);
+          const rows = store.transitionEvents(threadId, runId);
+          assert.deepEqual(rows.map(row => row.sequence), Array.from({length: rows.length}, (_, index) => index + 1));
+          const pausedRow = rows.find(row => row.kind === 'candidate.watch-paused');
+          assert.equal(pausedRow?.sequence, pausedSeq);
+          assert.equal(rows.at(-1)?.kind, 'delivery.cancelled');
+          assert.equal(rows.at(-1)?.sequence, pausedSeq + 1);
+        } finally {
+          releasePausedReceipt63.resolve();
+        }
+      }, {
+        prepared: false,
+        extra: (activities, {sourceSession}) => ({
+          planIssueWorkspace: () => ({operationId: 'td02-t2a-63'}),
+          launchIssueWorkspace: () => ({status: 'bound',
+            binding: {input: {sessionId: sourceSession, branch: target.branch, baseSha: target.baseSha}, receipt: {}}}),
+          bindDeliveryCore: () => ({sessionId: sourceSession}),
+          async watchDeliveryTarget() {
+            throw new Error('t2a-monitor-outage-63');
+          },
+          async publishTransitionEvent(event, ...args) {
+            const receipt = await activities.publishTransitionEvent(event, ...args);
+            if (event.kind === 'candidate.watch-paused') {
+              pausedCommitted63.resolve(receipt.sequence);
+              await releasePausedReceipt63.promise;
+            }
+            return receipt;
+          },
+        }),
+      });
+
+      // (j) T2b: cancelling slice workflow after waitForSliceRepair's candidate.watch-paused has committed sequence N
+      // to SQLite (receipt still in flight) must let the transition finish and write delivery.cancelled at N + 1.
+      const sliceTarget64 = {...target, pr: null, reportId: 'slice:64:1'};
+      const pausedCommitted64 = Promise.withResolvers();
+      const releasePausedReceipt64 = Promise.withResolvers();
+      await runBudgetCase(64, sliceEntries, sliceProviders62, async ({handle, runId, threadId}) => {
+        try {
+          const pausedSeq = await pausedCommitted64.promise;
+          await handle.cancel();
+          await waitProcessed(handle, 'T2b slice cancel processed while watch-paused receipt is in flight',
+            event => Boolean(event.workflowExecutionCancelRequestedEventAttributes));
+          releasePausedReceipt64.resolve();
+          await assert.rejects(handle.result());
+          assert.equal((await handle.describe()).status.name, 'CANCELLED');
+          const {events} = await handle.fetchHistory();
+          assert.equal(events.filter(event => event.workflowTaskFailedEventAttributes).length, 0);
+          assert.equal(events.filter(event =>
+            event.activityTaskFailedEventAttributes?.failure?.applicationFailureInfo?.type === 'DeliveryTransitionConflict').length, 0);
+          const rows = store.transitionEvents(threadId, runId);
+          assert.deepEqual(rows.map(row => row.sequence), Array.from({length: rows.length}, (_, index) => index + 1));
+          const pausedRow = rows.find(row => row.kind === 'candidate.watch-paused');
+          assert.equal(pausedRow?.sequence, pausedSeq);
+          assert.equal(rows.at(-1)?.kind, 'delivery.cancelled');
+          assert.equal(rows.at(-1)?.sequence, pausedSeq + 1);
+        } finally {
+          releasePausedReceipt64.resolve();
+        }
+      }, {
+        prepared: false,
+        slice: true,
+        inputOverrides: {target: sliceTarget64, sliceDelivery: {mode: 'split'}, maxRepairs: 1},
+        extra: activities => ({
+          async watchDeliveryTarget() {
+            throw new Error('t2b-slice-outage-64');
+          },
+          async publishTransitionEvent(event, ...args) {
+            const receipt = await activities.publishTransitionEvent(event, ...args);
+            if (event.kind === 'candidate.watch-paused') {
+              pausedCommitted64.resolve(receipt.sequence);
+              await releasePausedReceipt64.promise;
+            }
+            return receipt;
+          },
+        }),
+      });
     } finally {
       await budgetNative?.close();
       await budgetConn?.close();
@@ -1671,5 +1883,5 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   const td02Failed = td02Results.find(result => result.status === 'rejected');
   if (td02Failed) throw td02Failed.reason;
 
-  console.log('deliveryCoreV2 #328+: 25 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start & TD-02 compaction/backoff/history-budget/slice-repair convergence)');
+  console.log('deliveryCoreV2 #328+: 29 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start & TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence)');
 }

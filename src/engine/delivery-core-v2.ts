@@ -370,6 +370,16 @@ export async function deliveryCoreV2(input: Input) {
     }
   }
 
+  function backgroundTransition(
+    watchScope: CancellationScope,
+    kind: string,
+    patch: Partial<State>,
+    stillCurrent: () => boolean,
+  ) {
+    return CancellationScope.nonCancellable(() =>
+      transition(kind, patch, undefined, () => !watchScope.consideredCancelled && stillCurrent()));
+  }
+
   async function monitorTarget(bound: Task, scope: CancellationScope) {
     try {
       await scope.run(async () => {
@@ -377,20 +387,23 @@ export async function deliveryCoreV2(input: Input) {
         let errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
         let monitorPaused = false;
         for (;;) {
+          const checked = rechecks;
           let sampled: Candidate | null;
           try {
             sampled = await watches.watchDeliveryTarget(bound, lastSampled);
           } catch {
             if (scope.consideredCancelled) return;
             if (patched('delivery-core-v2-monitor-backoff-v1')) {
-              const checked = rechecks;
+              if (rechecks !== checked) {
+                errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+                continue;
+              }
               if (isHistoryBudgetNearLimit(workflowInfo())) {
-                const paused = await transition('candidate.watch-paused',
+                const paused = await backgroundTransition(scope, 'candidate.watch-paused',
                   {verdict: 'read-unavailable', reason: 'history-budget-paused'},
-                  undefined,
                   () => state.phase === 'discovering-candidate' &&
-                    (state.verdict !== 'read-unavailable' || state.reason !== 'history-budget-paused') &&
-                    !scope.consideredCancelled);
+                    (state.verdict !== 'read-unavailable' || state.reason !== 'history-budget-paused'));
+                if (scope.consideredCancelled) return;
                 if (paused) monitorPaused = true;
                 if (rechecks === checked) await condition(() => rechecks !== checked);
                 errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
@@ -413,13 +426,12 @@ export async function deliveryCoreV2(input: Input) {
           }
           if (monitorPaused) {
             monitorPaused = false;
-            await transition('candidate.watch-resumed',
+            await backgroundTransition(scope, 'candidate.watch-resumed',
               {verdict: undefined, reason: undefined},
-              undefined,
               () => state.phase === 'discovering-candidate' &&
                 state.verdict === 'read-unavailable' &&
-                state.reason === 'history-budget-paused' &&
-                !scope.consideredCancelled);
+                state.reason === 'history-budget-paused');
+            if (scope.consideredCancelled) return;
           }
           if (!sampled) await sleep('5 seconds');
         }
@@ -430,19 +442,19 @@ export async function deliveryCoreV2(input: Input) {
   }
 
   async function waitForSliceRepair(target: Candidate) {
+    const watchScope = CancellationScope.current();
     let errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
     let repairPaused = false;
-    const isCancelled = () => CancellationScope.current().consideredCancelled;
     const publishPaused = async () => {
-      const paused = await transition('candidate.watch-paused',
+      const paused = await backgroundTransition(watchScope, 'candidate.watch-paused',
         {verdict: 'read-unavailable', reason: 'history-budget-paused'},
-        undefined,
         () => state.phase === 'awaiting-repair-candidate' &&
-          (state.verdict !== 'read-unavailable' || state.reason !== 'history-budget-paused') &&
-          !isCancelled());
+          (state.verdict !== 'read-unavailable' || state.reason !== 'history-budget-paused'));
+      if (watchScope.consideredCancelled) await condition(() => false);
       if (paused) repairPaused = true;
     };
     for (;;) {
+      const checked = rechecks;
       let sampled: Candidate | null;
       let readFailed = false;
       try {
@@ -456,13 +468,12 @@ export async function deliveryCoreV2(input: Input) {
         errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
         if (repairPaused) {
           repairPaused = false;
-          await transition('candidate.watch-resumed',
+          await backgroundTransition(watchScope, 'candidate.watch-resumed',
             {verdict: 'wait', reason: undefined},
-            undefined,
             () => state.phase === 'awaiting-repair-candidate' &&
               state.verdict === 'read-unavailable' &&
-              state.reason === 'history-budget-paused' &&
-              !isCancelled());
+              state.reason === 'history-budget-paused');
+          if (watchScope.consideredCancelled) await condition(() => false);
         }
         if (sampled && sampled.sha !== target.sha && sampled.reportId) {
           const selected = revision;
@@ -473,7 +484,10 @@ export async function deliveryCoreV2(input: Input) {
         continue;
       }
       if (patched('delivery-core-v2-slice-repair-backoff-v1')) {
-        const checked = rechecks;
+        if (rechecks !== checked) {
+          errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+          continue;
+        }
         if (isHistoryBudgetNearLimit(workflowInfo())) {
           if (state.phase === 'awaiting-repair-candidate') {
             await publishPaused();
