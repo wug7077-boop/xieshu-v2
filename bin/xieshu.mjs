@@ -50,10 +50,21 @@ async function registeredFromDirectory() {
   } finally { store.close(); }
 }
 
-function run(script, args, env = process.env) {
+async function invocationCwd(repository) {
+  const cwd = process.cwd();
+  const inherited = process.env.INIT_CWD && path.resolve(cwd, process.env.INIT_CWD);
+  if (!inherited || inherited === cwd) return cwd;
+  try {
+    const origin = await command('git', ['remote', 'get-url', 'origin'], inherited, {timeout: 5000});
+    if (parseGitHubRemote(origin) === repository.toLowerCase()) return inherited;
+  } catch { /* The inherited directory no longer supplies a readable origin. */ }
+  return cwd;
+}
+
+function run(script, args, env = {...process.env, INIT_CWD: process.cwd()}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(root, 'bin', script), ...args], {
-      cwd: root, stdio: 'inherit', env: {...env, INIT_CWD: env.INIT_CWD || process.cwd()},
+      cwd: root, stdio: 'inherit', env,
     });
     child.once('error', reject);
     child.once('exit', (code, signal) => {
@@ -62,6 +73,10 @@ function run(script, args, env = process.env) {
       else resolve(code);
     });
   });
+}
+
+async function runProject(repository, args) {
+  return run('project.mjs', args, {...process.env, INIT_CWD: await invocationCwd(repository)});
 }
 
 async function runTask(repository, issue) {
@@ -82,7 +97,7 @@ async function runTask(repository, issue) {
     throw new Error('未配置项目的 Temporal 地址，请由操作员运行 npm run project -- temporal-address ' +
       repository + ' <主机:端口>，或为本次开工设置 TEMPORAL_ADDRESS');
   }
-  const env = {...process.env, TEMPORAL_ADDRESS: address};
+  const env = {...process.env, TEMPORAL_ADDRESS: address, INIT_CWD: await invocationCwd(repository)};
   const profile = (await command(process.execPath, [path.join(root, 'bin/project.mjs'), 'profile', repository], root)).trim();
   if (!path.isAbsolute(profile)) throw new Error('控制端未返回登记项目的清单绝对路径');
   if (process.platform !== 'linux') return run('run-task.mjs', ['--issue', issue, profile], env);
@@ -111,11 +126,13 @@ async function main([action, ...args]) {
     return run('project.mjs', [action, await registeredFromDirectory(), args[0]]);
   }
   if (action === 'issue-readback' && args.length === 1 && issueNumber(args[0])) {
-    return run('project.mjs', [action, await registeredFromDirectory(), args[0]]);
+    const repository = await registeredFromDirectory();
+    return runProject(repository, [action, repository, args[0]]);
   }
   if (action === 'issue-approve' && args.length === 3 && issueNumber(args[0]) &&
       /^[a-f0-9]{64}$/.test(args[1]) && args[2]) {
-    return run('project.mjs', [action, await registeredFromDirectory(), args[0], args[1], args[2]]);
+    const repository = await registeredFromDirectory();
+    return runProject(repository, [action, repository, args[0], args[1], args[2]]);
   }
   if (action === 'communication') {
     const [operation, issue, ...flags] = args;
@@ -123,7 +140,7 @@ async function main([action, ...args]) {
     if (!communicationActions.includes(operation) || !issueNumber(issue)) throw new Error(usage);
     const repository = await registeredFromDirectory();
     const { communicationCommand } = await import('../src/control/communication-cli.mjs');
-    const result = await communicationCommand([operation, repository, ...flags], {issue});
+    const result = await communicationCommand([operation, repository, ...flags], {issue, cwd: await invocationCwd(repository)});
     if (result !== undefined) console.log(JSON.stringify(result, null, 2));
     return;
   }
@@ -146,17 +163,18 @@ async function main([action, ...args]) {
   if (action === 'clarification') {
     const [operation, topic, argument, revision] = args;
     if (!topic || topic.startsWith('-')) throw new Error(usage);
-    const projectArgs = [action, operation, await registeredFromDirectory(), topic];
-    if (clarificationReads.includes(operation) && args.length === 2) return run('project.mjs', projectArgs);
+    const repository = await registeredFromDirectory();
+    const projectArgs = [action, operation, repository, topic];
+    if (clarificationReads.includes(operation) && args.length === 2) return runProject(repository, projectArgs);
     if (clarificationInputs.includes(operation) && args.length === 3) {
-      return run('project.mjs', [...projectArgs, argument === '-' ? argument : path.resolve(argument)]);
+      return runProject(repository, [...projectArgs, argument === '-' ? argument : path.resolve(argument)]);
     }
     if (clarificationDecisions.includes(operation) && args.length === 3 && argument && !argument.startsWith('-')) {
-      return run('project.mjs', [...projectArgs, argument]);
+      return runProject(repository, [...projectArgs, argument]);
     }
     if (operation === 'approve' && args.length === 4 && /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(argument) &&
         /^[a-f0-9]{64}$/.test(revision)) {
-      return run('project.mjs', [...projectArgs, argument, revision]);
+      return runProject(repository, [...projectArgs, argument, revision]);
     }
   }
   throw new Error(usage);

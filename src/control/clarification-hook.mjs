@@ -276,7 +276,7 @@ export async function runClarificationHook({
 
   const fallbackCwd = typeof parsed.workspaceCwd === 'string' && parsed.workspaceCwd ? path.resolve(parsed.workspaceCwd) : undefined;
   const workspace = await findHookWorktree(parsed.workspaceCandidates) ?? await findHookWorktree([fallbackCwd]);
-  if (workspace?.ambiguous) return skip('ambiguous-workspace');
+  if (workspace?.failure) return skip(workspace.failure);
   const gitFacts = workspace && readGitFacts(workspace.top);
   const repository = gitFacts ? parseGitHubRemote(gitFacts.remoteUrl) : null;
   const storePath = gitFacts && repository

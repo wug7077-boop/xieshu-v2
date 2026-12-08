@@ -851,6 +851,13 @@ test('user clarification hooks resolve the same checkout separately for Antigrav
     cwd: configDir, env, encoding: 'utf8', input: JSON.stringify(payload),
   }));
   const agyPayload = {hookEventName: 'PreInvocation', cwd: homeDir, workspacePaths: [homeDir, repoDir]};
+  mkdirSync(path.join(repoDir, 'bin'));
+  symlinkSync(hookCli, path.join(repoDir, 'bin', 'clarification-hook.mjs'));
+  mkdirSync(path.join(repoDir, '.agents'));
+  writeFileSync(path.join(repoDir, '.agents', 'hooks.json'), readFileSync(path.join(root, '.agents', 'hooks.json')));
+  const repoCommand = JSON.parse(readFileSync(path.join(repoDir, '.agents', 'hooks.json'), 'utf8'))
+    ['xieshu-clarification'].PreInvocation[0].command;
+  assert.deepEqual(invoke(repoCommand, agyPayload), {});
   assert.deepEqual(invoke(agyCommand, {...agyPayload, workspacePaths: [repoDir, otherRepo]}), {});
   assert.match(JSON.stringify(invoke(agyCommand, agyPayload)), /agy-topic/);
   const claudeOutput = invoke(claudeCommand, {hook_event_name: 'UserPromptSubmit', cwd: repoDir});

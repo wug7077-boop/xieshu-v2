@@ -870,6 +870,14 @@ test('user communication hooks re-read working chat identity at SessionStart, Pr
   manageCommunicationHooks('install', undefined, {user: true, homeDir: home, statePath, env, agents: ['antigravity', 'claude']});
   const agyHooks = JSON.parse(await readFile(path.join(config, 'hooks.json')))['xieshu-communication'];
   const claudeHooks = JSON.parse(await readFile(path.join(home, '.claude', 'settings.json'))).hooks;
+  await mkdir(path.join(tree, 'bin'));
+  await symlink(fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url)),
+    path.join(tree, 'bin', 'communication-hook.mjs'));
+  manageCommunicationHooks('install', tree, {agents: ['antigravity'], env});
+  const repoHooks = JSON.parse(await readFile(path.join(tree, '.agents', 'hooks.json')))['xieshu-communication'];
+  assert.deepEqual(await command(['-c', repoHooks.SessionStart[0].command], env, JSON.stringify({
+    hookEventName: 'SessionStart', workspacePaths: [tree], conversationId: 'agy-native',
+  }), {program: '/bin/sh', cwd: config}), {});
   const fire = (event, extra = {}) => command(['-c', agyHooks[event][0].command], env, JSON.stringify({
     hookEventName: event, workspacePaths: [home, tree], conversationId: 'agy-native', invocationNum: 0, ...extra,
   }), {program: '/bin/sh', cwd: config});

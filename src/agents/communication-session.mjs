@@ -15,8 +15,20 @@ async function gitRoot(read, cwd) {
 
 async function hookGitCheckout(cwd) {
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return undefined;
-  try { return {cwd, top: await gitRoot(readSessionCommand(command), cwd)}; }
-  catch { return undefined; }
+  try {
+    const top = await gitRoot((program, args, directory) => command(program, args, directory, {
+      timeout: 2200, environment: {...process.env, LC_ALL: 'C'},
+    }), cwd);
+    return {cwd, top};
+  } catch (error) {
+    const message = error.stderr?.trimEnd();
+    const knownNonCheckout = error.code === 128 && (
+      message === 'fatal: not a git repository (or any of the parent directories): .git' ||
+      message === 'fatal: this operation must be run in a work tree' ||
+      /^fatal: not a git repository \(or any parent up to mount point .+\)\r?\nStopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.$/.test(message)
+    );
+    return knownNonCheckout ? undefined : {failure: 'workspace-unavailable'};
+  }
 }
 
 export async function findHookWorktree([cwd, ...workspacePaths]) {
@@ -27,7 +39,8 @@ export async function findHookWorktree([cwd, ...workspacePaths]) {
   for (const candidate of new Set(workspacePaths)) {
     const checkout = await hookGitCheckout(candidate);
     if (!checkout) continue;
-    if (match && match.top !== checkout.top) return {ambiguous: true};
+    if (checkout.failure) return checkout;
+    if (match && match.top !== checkout.top) return {failure: 'ambiguous-workspace'};
     match ??= checkout;
   }
   return match;

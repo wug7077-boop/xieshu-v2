@@ -49,7 +49,14 @@ test('xieshu clarification uses the calling linked worktree even when project.mj
   await setFlowPluginEnabled('requirement-clarification', true, {filename, repository});
   const nested = path.join(tree, 'nested');
   mkdirSync(nested);
-  assert.equal(json(['clarification', 'start', 'origin-probe'], {cwd: nested}).sessionId, session);
+  const foreign = path.join(home, 'foreign');
+  git(home, 'init', '-q', foreign);
+  git(foreign, 'remote', 'add', 'origin', 'https://github.com/example/foreign.git');
+  fixture.setAgents([workingChat(tree, 'claude', session), workingChat(source, 'claude', other),
+    workingChat(foreign, 'claude', 'ddddcccc-2222-4222-8222-222222222222')]);
+  assert.equal(json(['clarification', 'start', 'origin-probe'], {
+    cwd: nested, environment: {...env, INIT_CWD: foreign},
+  }).sessionId, session);
   assert.equal(json(['clarification', 'start', 'origin-probe'], {cwd: source, environment: {...env, INIT_CWD: nested}}).sessionId, session);
 
   const input = path.join(home, 'preview.json');
