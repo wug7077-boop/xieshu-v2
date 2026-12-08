@@ -1,14 +1,20 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { claimContinuation, evaluateGateAdmission, evaluateReviewFeedback, evaluateSeparatedGateStage,
-  finishContinuation, gateFailureVerdict, parseGateManifest, transitionEvent, validateReviewRiskAcceptance } from '../src/domain/delivery-core.mjs';
+import { Context } from '@temporalio/activity';
+import { bindDeliveryWriter } from '../src/agents/delivery-writer-binding.mjs';
+import { openWriterClaims } from '../src/agents/writer-claims.mjs';
+import { claimContinuation, compactActivityTask, evaluateGateAdmission, evaluateReviewFeedback, evaluateSeparatedGateStage,
+  finishContinuation, gateFailureVerdict, isHistoryBudgetNearLimit, nextReadUnavailableDelayMs, parseGateManifest,
+  transitionEvent, validateReviewRiskAcceptance } from '../src/domain/delivery-core.mjs';
 import { consumeDeliveryTransitions, DELIVERY_TRANSITION_CONSUMER } from '../src/control/delivery-transition-consumer.mjs';
 import { observeDeliveryTermination } from '../src/control/delivery-terminal.mjs';
 import { resolveLiveCoordinatorHandle } from '../src/control/controller-wake-client.mjs';
+import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../src/control/issue-delivery-core.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 
@@ -282,4 +288,453 @@ test('TD-01b AC3 & AC4: validateReviewRiskAcceptance enforces exact target and s
     acceptedDecision: null,
   });
   assert.equal(Object.hasOwn(brokenSnapshot.delivery.reviewCircuitBreaker, 'findings'), false);
+});
+
+test('TD-02 AC2 & AC3: nextReadUnavailableDelayMs and isHistoryBudgetNearLimit cover boundaries and defaults', () => {
+  const sequence = [];
+  let delay = 5_000;
+  for (let i = 0; i < 6; i++) {
+    sequence.push(delay);
+    delay = nextReadUnavailableDelayMs(delay);
+  }
+  assert.deepEqual(sequence, [5_000, 10_000, 20_000, 40_000, 60_000, 60_000]);
+  assert.equal(nextReadUnavailableDelayMs(0), 10_000);
+  assert.equal(nextReadUnavailableDelayMs(-500), 10_000);
+  assert.equal(nextReadUnavailableDelayMs(undefined), 10_000);
+  assert.equal(nextReadUnavailableDelayMs(Number.NaN), 10_000);
+  assert.equal(nextReadUnavailableDelayMs(Number.POSITIVE_INFINITY), 60_000);
+  assert.equal(nextReadUnavailableDelayMs(1_000, {initialMs: 1_000, maxMs: 5_000}), 2_000);
+  assert.equal(nextReadUnavailableDelayMs(3_000, {initialMs: 1_000, maxMs: 5_000}), 5_000);
+
+  assert.equal(isHistoryBudgetNearLimit(), false);
+  assert.equal(isHistoryBudgetNearLimit(null), false);
+  assert.equal(isHistoryBudgetNearLimit({}), false);
+  assert.equal(isHistoryBudgetNearLimit({historyLength: 34_999, historySize: 34_999_999, continueAsNewSuggested: false}), false);
+  assert.equal(isHistoryBudgetNearLimit({continueAsNewSuggested: true}), true);
+  assert.equal(isHistoryBudgetNearLimit({historyLength: 35_000}), true);
+  assert.equal(isHistoryBudgetNearLimit({historyLength: 35_001}), true);
+  assert.equal(isHistoryBudgetNearLimit({historySize: 35_000_000}), true);
+  assert.equal(isHistoryBudgetNearLimit({historySize: 35_000_001}), true);
+  assert.equal(isHistoryBudgetNearLimit({historyLength: 99, historySize: 999}, {maxEvents: 100, maxBytes: 1_000}), false);
+  assert.equal(isHistoryBudgetNearLimit({historyLength: 100}, {maxEvents: 100, maxBytes: 1_000}), true);
+  assert.equal(isHistoryBudgetNearLimit({historySize: 1_000}, {maxEvents: 100, maxBytes: 1_000}), true);
+});
+
+test('TD-02 AC1: compactActivityTask shrinks >25 KB task to <1.5 KB while preserving writer semantics and issueDeliveryCoreActivities compatibility', async t => {
+  assert.equal(compactActivityTask(undefined), undefined);
+  assert.equal(compactActivityTask(null), undefined);
+  assert.equal(compactActivityTask(false), undefined);
+  assert.equal(compactActivityTask(''), undefined);
+
+  const scratch = mkdtempSync(path.join(tmpdir(), 'xieshu-td02-compact-'));
+  t.after(() => rmSync(scratch, {recursive: true, force: true}));
+  const tree = path.join(scratch, 'repo');
+  const stateRoot = path.join(scratch, 'state');
+  mkdirSync(tree, {recursive: true});
+  mkdirSync(stateRoot, {recursive: true});
+  const git = (...args) => execFileSync('git', args, {cwd: tree, encoding: 'utf8'}).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Test User');
+  git('config', 'user.email', 'test@example.com');
+  writeFileSync(path.join(tree, 'README.md'), 'init\n');
+  git('add', 'README.md');
+  git('commit', '-m', 'init');
+  const baseSha = git('rev-parse', 'HEAD');
+  const issue = 358;
+  const threadId = issueTaskId(repository, issue);
+  const branch = 'xieshu/' + threadId;
+  git('checkout', '-b', branch);
+  writeFileSync(path.join(tree, 'work.txt'), 'candidate\n');
+  git('add', 'work.txt');
+  git('commit', '-m', 'candidate');
+  const sha = git('rev-parse', 'HEAD');
+  const realTree = realpathSync(tree);
+  const gitDir = git('rev-parse', '--path-format=absolute', '--absolute-git-dir');
+  const workspaceIdentity = 'wt2:td02-compact';
+  const profileDigest = '1'.repeat(64);
+  const pathPolicyDigest = '2'.repeat(64);
+  const operationId = 'op-td02-1';
+  const scopeDigest = '3'.repeat(64);
+
+  const filename = path.join(scratch, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'ci', allowedPaths: ['work.txt']};
+  const workflowId = threadId + '-intake';
+  store.put({profile, state: 'active', onboardPlan: 'original'});
+  store.putOperation(repository, {
+    id: workflowId, workflowId, runId, engineVersion: 'v2',
+    type: 'issueTaskIntake', state: 'reserved', onboardPlan: 'original',
+  });
+  store.putCommunicationThread({
+    threadId, issue, repository, sessionId,
+    continuation: {intakeRunId: runId, sessionId, workspaceIdentity},
+  });
+  store.putFlowPlugin({id: 'issue-review', scope: 'repository:' + repository.toLowerCase(), enabled: true});
+  store.close();
+
+  const claims = await openWriterClaims(realTree, {registryFilename: filename});
+  let confirmedWriter;
+  try {
+    const claim = {repository, workspaceIdentity, gitDir, workflowId: threadId, sliceId: 'delivery', operationId, scopeDigest};
+    claims.acquire(claim);
+    claims.beginLaunch(claim);
+    confirmedWriter = {...claims.confirmLaunch(claim, sessionId), confirmationSource: 'orca-launch-receipt'};
+  } finally {
+    claims.close();
+  }
+
+  const taskInput = {
+    verifyForMerge: true,
+    workflowId: threadId,
+    repository,
+    baseBranch: 'main',
+    profileDigest,
+    issue,
+    pathPolicyDigest,
+    pathMode: 'general',
+    branch,
+    baseSha,
+    workspaceIdentity,
+    sessionId,
+  };
+  const bulkyPrompt = 'BRIEF_BODY_' + 'x'.repeat(25_000);
+  const fullTask = {
+    input: taskInput,
+    plan: {
+      writerProtocol: 1,
+      repository,
+      issue,
+      workflowId: threadId,
+      operationId,
+      repoId: 'repo-1',
+      repoPath: '/srv/orca/source/example',
+      displayName: '#358 TD-02',
+      enableGitHooks: true,
+      branch,
+      baseRef: 'refs/remotes/origin/main',
+      baseSha,
+      allowedPaths: ['src/**', 'test/**'],
+      issueCard: {title: 'TD-02', body: 'y'.repeat(2_000)},
+      prompt: bulkyPrompt,
+    },
+    receipt: {
+      ok: true,
+      writer: confirmedWriter,
+      recovery: {source: 'orca-launch-receipt', operationId, observedHead: baseSha, plannedHead: baseSha},
+      result: {
+        worktree: {
+          id: 'wt-1',
+          repoId: 'repo-1',
+          projectId: 'github:' + repository,
+          path: realTree,
+          branch: 'refs/heads/' + branch,
+          head: baseSha,
+          comment: 'xieshu:intake:' + operationId,
+          displayName: '#358 TD-02',
+          identity: {key: workspaceIdentity, kind: 'worktree-v2', extra: 'z'.repeat(1_000)},
+        },
+        launch: {
+          worktreeId: 'wt-1',
+          operationId: 'native-op-1',
+          outcome: {kind: 'structured', sessionId, metadata: 'm'.repeat(1_000)},
+          prompt: {outcome: 'journaled', text: bulkyPrompt},
+        },
+        naming: {status: 'confirmed', displayName: '#358 TD-02', detail: 'n'.repeat(1_000)},
+      },
+    },
+  };
+
+  const fullSize = Buffer.byteLength(JSON.stringify(fullTask), 'utf8');
+  const compact = compactActivityTask(fullTask);
+  const compactJson = JSON.stringify(compact);
+  const compactSize = Buffer.byteLength(compactJson, 'utf8');
+  assert.ok(fullSize > 25_000, `expected bulky task > 25KB, got ${fullSize}`);
+  assert.ok(compactSize < 1_500, `expected compact task < 1.5KB, got ${compactSize}`);
+  assert.ok(!compactJson.includes('BRIEF_BODY_'));
+  assert.deepEqual(compact.input, taskInput);
+  assert.deepEqual(compact.plan, {operationId, enableGitHooks: true});
+  assert.equal(compact.receipt.ok, true);
+  assert.equal(Object.hasOwn(compact.receipt, 'role'), false);
+  assert.equal(Object.hasOwn(compact.receipt, 'recovery'), false);
+  assert.deepEqual(Object.keys(compact.receipt.writer).sort(), ['holder', 'status']);
+  assert.deepEqual(compact.receipt.result, {
+    worktree: {path: realTree, branch: 'refs/heads/' + branch, identity: {key: workspaceIdentity}},
+    launch: {outcome: {sessionId}},
+  });
+
+  // Strict Object.hasOwn(receipt, 'writer') & minimal fixture handling.
+  const withoutWriter = compactActivityTask({
+    input: taskInput,
+    plan: {operationId},
+    receipt: {result: {worktree: {path: realTree, branch: 'refs/heads/' + branch, identity: {key: workspaceIdentity}}}},
+  });
+  assert.equal(Object.hasOwn(withoutWriter.receipt, 'writer'), false);
+  assert.equal(Object.hasOwn(withoutWriter.receipt, 'ok'), false);
+  assert.equal(Object.hasOwn(withoutWriter.plan, 'enableGitHooks'), false);
+  assert.deepEqual(withoutWriter.receipt.result, {
+    worktree: {path: realTree, branch: 'refs/heads/' + branch, identity: {key: workspaceIdentity}},
+  });
+
+  const nullWriter = compactActivityTask({input: taskInput, receipt: {writer: null}});
+  assert.equal(Object.hasOwn(nullWriter.receipt, 'writer'), true);
+  assert.equal(nullWriter.receipt.writer, null);
+  assert.equal(nullWriter.plan, undefined);
+  await assert.rejects(bindDeliveryWriter(realTree, taskInput, nullWriter.receipt), /写入权/);
+
+  const readOnly = compactActivityTask({input: taskInput, receipt: {role: 'read-only-acceptance'}});
+  assert.equal(readOnly.receipt.role, 'read-only-acceptance');
+  await assert.rejects(bindDeliveryWriter(realTree, taskInput, readOnly.receipt), /只读/);
+
+  const launchOnly = compactActivityTask({input: taskInput, receipt: {result: {launch: {outcome: {sessionId}}}}});
+  assert.deepEqual(launchOnly.receipt.result, {launch: {outcome: {sessionId}}});
+
+  // Real issueDeliveryCoreActivities integration against compacted task.
+  const controller = new AbortController();
+  t.mock.method(Context, 'current', () => ({
+    info: {workflowExecution: {workflowId, runId}},
+    heartbeat: () => {},
+    cancellationSignal: controller.signal,
+  }));
+  let capturedRegistration;
+  let capturedFeedback;
+  let capturedGithubArgs;
+  let remoteBase = baseSha;
+  const activities = issueDeliveryCoreActivities({
+    request: {
+      workflowId: threadId, repository, issue, stateRoot,
+      profileDigest, pathPolicyDigest, gateManifest: issueDeliveryManifest,
+    },
+    project: profile,
+    managed: {},
+    filename,
+    runId,
+    attachIssueConversation: async () => {},
+    advanceReview: async (_store, reg) => {
+      capturedRegistration = reg;
+      return {status: 'assigned', operationId: 'rev-op-1'};
+    },
+    sendAuthorFeedback: async (_input, payload) => {
+      capturedFeedback = payload;
+      return {messageId: 'msg-fb-1'};
+    },
+    resolveCoordinator: async () => 'term_coord_1',
+    githubApi: async () => ({commit: {sha: remoteBase}}),
+    githubFactory: resolve => {
+      capturedGithubArgs = resolve();
+      return {
+        confirmCreatedPublication: async () => ({status: 'confirmed', pr: 7, head: sha, remoteHead: sha}),
+      };
+    },
+  });
+
+  // bindDeliveryCore exercises taskPath() + bindDeliveryWriter().
+  assert.deepEqual(await activities.bindDeliveryCore(compact), {sessionId});
+
+  // candidate-base exercises taskPath().
+  const gate = id => issueDeliveryManifest.entries.find(entry => entry.id === id);
+  const baseTarget = {repository, pr: 7, branch, sha, baseSha, policyDigest: pathPolicyDigest};
+  const baseOutcome = await activities.evaluateGate({
+    instanceId: runId, stage: 'pre-publish', round: 1, target: baseTarget,
+    manifestDigest: issueDeliveryManifest.manifestDigest, gate: gate('candidate-base'), task: compact,
+  });
+  assert.equal(baseOutcome.verdict, 'pass');
+
+  // publication-readback exercises githubFor() + taskPath().
+  const pubOutcome = await activities.evaluateGate({
+    instanceId: runId, stage: 'candidate', round: 1, target: baseTarget,
+    manifestDigest: issueDeliveryManifest.manifestDigest, gate: gate('publication-readback'), task: compact,
+  });
+  assert.equal(pubOutcome.verdict, 'pass');
+  assert.equal(capturedGithubArgs.worktreePath, realTree);
+  assert.equal(capturedGithubArgs.workspaceIdentity, workspaceIdentity);
+
+  // review-dispatch exercises registration() + enableHooks + assertMayWrite().
+  const reviewCtx = {
+    instanceId: runId, stage: 'pre-publish', round: 1, target: {...baseTarget, pr: null},
+    manifestDigest: issueDeliveryManifest.manifestDigest, gate: gate('review-dispatch'), task: compact,
+  };
+  const reviewIntent = await activities.ensureGateIntent(reviewCtx);
+  const reviewDispatched = await activities.dispatchGateOnce(reviewCtx, reviewIntent.operationKey);
+  assert.equal(reviewDispatched.verdict, 'pass');
+  assert.equal(capturedRegistration.enableHooks, true);
+  assert.deepEqual(capturedRegistration.binding, taskInput);
+
+  // author-feedback exercises taskPath() + bindDeliveryWriter() + feedbackFor().
+  remoteBase = '9'.repeat(40);
+  const fbCtx = {
+    instanceId: runId, stage: 'feedback', round: 2, target: {...baseTarget, baseSha: remoteBase},
+    manifestDigest: issueDeliveryManifest.manifestDigest, gate: gate('author-feedback'), task: compact,
+    feedback: {verdict: 'reject-to-author', reason: 'candidate-must-sync-base'},
+  };
+  const fbIntent = await activities.ensureGateIntent(fbCtx);
+  const fbDispatched = await activities.dispatchGateOnce(fbCtx, fbIntent.operationKey);
+  assert.equal(fbDispatched.verdict, 'pass');
+  assert.equal(capturedFeedback.baseDrift.baseSha, baseSha);
+  assert.equal(capturedFeedback.baseDrift.remoteBaseSha, remoteBase);
+  remoteBase = baseSha;
+
+  // watchDeliveryTarget exercises taskPath() + readCandidate() with compacted task.
+  const watchTask = {
+    ...compact,
+    input: {
+      ...compact.input,
+      commandRunner: async (exe, args, options) => {
+        if (exe === 'git') {
+          if (args[0] === 'remote') return {stdout: `git@github.com:${repository}.git\n`};
+          return {stdout: execFileSync(exe, args, {...options, encoding: 'utf8'})};
+        }
+        if (args[0] === 'worktree' && args[1] === 'show') {
+          return JSON.stringify({ok: true, result: {worktree: {
+            id: 'wt-1', identity: {key: workspaceIdentity}, repoId: 'repo-1',
+            projectId: 'github:' + repository, path: realTree, branch: 'refs/heads/' + branch, head: sha,
+          }}});
+        }
+        if (args[0] === 'agent' && args[1] === 'list') {
+          return JSON.stringify({ok: true, result: {truncated: false, agents: [{orcaSessionId: sessionId, worktreeId: 'wt-1', state: 'done'}]}});
+        }
+        if (args[0] === 'agent' && args[1] === 'show') {
+          return JSON.stringify({ok: true, result: {orcaSessionId: sessionId, places: [{worktreeId: 'wt-1', state: 'done'}]}});
+        }
+        if (args[0] === 'agent' && args[1] === 'read') {
+          return JSON.stringify({ok: true, result: {orcaSessionId: sessionId, state: 'done', entries: [
+            {id: 'e1', kind: 'message', role: 'assistant', text: `done\nXIESHU_CANDIDATE ${threadId} ${sha}`},
+          ]}});
+        }
+        throw new Error(`unexpected command: ${exe} ${args.join(' ')}`);
+      },
+    },
+  };
+  const sampled = await activities.watchDeliveryTarget(watchTask, undefined);
+  assert.equal(sampled.sha, sha);
+  assert.equal(sampled.branch, branch);
+});
+
+test('TD-02 B1: issueDeliveryCoreActivities.watchDeliveryTarget returns null when idle and propagates first-poll and follow-up read failures', async t => {
+  const scratch = mkdtempSync(path.join(tmpdir(), 'xieshu-td02-b1-'));
+  t.after(() => rmSync(scratch, {recursive: true, force: true}));
+  const tree = path.join(scratch, 'repo');
+  const stateRoot = path.join(scratch, 'state');
+  mkdirSync(tree, {recursive: true});
+  mkdirSync(stateRoot, {recursive: true});
+  const git = (...args) => execFileSync('git', args, {cwd: tree, encoding: 'utf8'}).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Test User');
+  git('config', 'user.email', 'test@example.com');
+  writeFileSync(path.join(tree, 'README.md'), 'init\n');
+  git('add', 'README.md');
+  git('commit', '-m', 'init');
+  const baseSha = git('rev-parse', 'HEAD');
+  const issue = 359;
+  const threadId = issueTaskId(repository, issue);
+  const workflowId = threadId + '-intake';
+  const branch = 'xieshu/' + threadId;
+  git('checkout', '-b', branch);
+  writeFileSync(path.join(tree, 'work.txt'), 'candidate\n');
+  git('add', 'work.txt');
+  git('commit', '-m', 'candidate');
+  const sha = git('rev-parse', 'HEAD');
+  const realTree = realpathSync(tree);
+  const workspaceIdentity = 'wt2:td02-b1';
+  const profileDigest = '4'.repeat(64);
+  const pathPolicyDigest = '5'.repeat(64);
+  const filename = path.join(scratch, 'registry.sqlite');
+  const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'ci', allowedPaths: ['work.txt']};
+  const store = openProjectStore(filename);
+  store.put({profile, state: 'active', onboardPlan: 'original'});
+  store.close();
+
+  const controller = new AbortController();
+  t.mock.method(Context, 'current', () => ({
+    info: {workflowExecution: {workflowId, runId}},
+    heartbeat: () => {},
+    cancellationSignal: controller.signal,
+  }));
+
+  let orcaEntries = [];
+  const commandRunner = async (exe, args, options) => {
+    if (exe === 'git') {
+      if (args[0] === 'remote') return {stdout: `git@github.com:${repository}.git\n`};
+      return {stdout: execFileSync(exe, args, {...options, encoding: 'utf8'})};
+    }
+    if (args[0] === 'worktree' && args[1] === 'show') {
+      return JSON.stringify({ok: true, result: {worktree: {
+        id: 'wt-b1', identity: {key: workspaceIdentity}, repoId: 'repo-b1',
+        projectId: 'github:' + repository, path: realTree, branch: 'refs/heads/' + branch, head: sha,
+      }}});
+    }
+    if (args[0] === 'agent' && args[1] === 'list') {
+      return JSON.stringify({ok: true, result: {truncated: false, agents: [{orcaSessionId: sessionId, worktreeId: 'wt-b1', state: 'done'}]}});
+    }
+    if (args[0] === 'agent' && args[1] === 'show') {
+      return JSON.stringify({ok: true, result: {orcaSessionId: sessionId, places: [{worktreeId: 'wt-b1', state: 'done'}]}});
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      return JSON.stringify({ok: true, result: {orcaSessionId: sessionId, state: 'done', entries: orcaEntries}});
+    }
+    throw new Error(`unexpected command: ${exe} ${args.join(' ')}`);
+  };
+
+  let githubCalls = 0;
+  let githubHandler = async () => ({commit: {sha: baseSha}});
+  const activities = issueDeliveryCoreActivities({
+    request: {
+      workflowId: threadId, repository, issue, stateRoot,
+      profileDigest, pathPolicyDigest, gateManifest: issueDeliveryManifest,
+    },
+    project: profile,
+    managed: {},
+    filename,
+    runId,
+    githubApi: async (...args) => {
+      githubCalls += 1;
+      return githubHandler(...args);
+    },
+  });
+
+  const task = compactActivityTask({
+    input: {
+      workflowId: threadId, repository, issue, branch, baseSha,
+      workspaceIdentity, sessionId, profileDigest, pathPolicyDigest,
+      commandRunner,
+    },
+    receipt: {
+      result: {
+        worktree: {path: realTree, branch: 'refs/heads/' + branch, identity: {key: workspaceIdentity}},
+        launch: {outcome: {sessionId}},
+      },
+    },
+    plan: {operationId: 'op-b1'},
+  });
+
+  // (1) Normal idle poll with no candidate and no prior returns null when the watch slice expires.
+  let nowTick = 0;
+  const dateMock = t.mock.method(Date, 'now', () => (nowTick++ === 0 ? 1_000 : 10 * 60_000));
+  try {
+    assert.equal(await activities.watchDeliveryTarget(task, undefined), null);
+    assert.equal(githubCalls, 0);
+  } finally {
+    dateMock.mock.restore();
+  }
+
+  // (2) First-poll currentBase() network failure rejects instead of returning null.
+  orcaEntries = [{id: 'e1', kind: 'message', role: 'assistant', text: `done\nXIESHU_CANDIDATE ${threadId} ${sha}`}];
+  githubHandler = async () => { throw new Error('ENETUNREACH first-poll'); };
+  await assert.rejects(
+    activities.watchDeliveryTarget(task, undefined),
+    /ENETUNREACH first-poll/,
+  );
+
+  // (3) First poll matches prior (populates latest), second poll throws -> rejects instead of returning stale latest.
+  const prior = {repository, pr: null, branch, sha, reportId: 'e1', baseSha, policyDigest: pathPolicyDigest};
+  let followUpAttempt = 0;
+  githubHandler = async () => {
+    followUpAttempt += 1;
+    if (followUpAttempt === 1) return {commit: {sha: baseSha}};
+    throw new Error('ENETUNREACH second-poll');
+  };
+  await assert.rejects(
+    activities.watchDeliveryTarget(task, prior),
+    /ENETUNREACH second-poll/,
+  );
+  assert.equal(followUpAttempt, 2);
 });
