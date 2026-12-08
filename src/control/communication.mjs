@@ -648,6 +648,7 @@ export function communicationService(store, {
         agentFor(thread, actor);
         const system = {...actor, role: 'control'};
         return command(thread, system, operationKey, 'agent.stopped', content, () => {
+          writableThread(thread);
           const {events, driveState, agentStopped} = readThread(thread);
           if (agentStopped) return receipt(events.find(event => event.sequence === agentStopped.sequence), true);
           if (driveState.state !== 'RUNNABLE' || driveState.fingerprint !== content.fingerprint) {

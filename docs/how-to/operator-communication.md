@@ -250,6 +250,7 @@ npm run project -- issue-approve <owner/repo> <Issue 编号> <审阅的预览版
 - 卡上列出调查目标、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。「调查详情」链接随 `@xieshu-v2/investigations` 装配，打开后可只读回看该决定的整版草稿。若独立的 `communication` profile 中没有链接，用 `npm run workbench -- --profile communication --flow-plugins` 或主工作台重新打开原对话。核对后点「批准调查」提交。
 - 控制端核对当前入口、对话与决定的绑定和当前预览，按调查业务入口的校验同时登记批准、绑定会话的待办和操作键。沟通服务自动唤醒原会话，由它在调查预览固定的原生 Run 中派发。批准、等待绑定会话、派发待核对、已派发和调查结果都作为回执事件关联到原审批卡；后续问题引用该决定时也回到这张卡，用户在同一条对话里答复。
 - 双击、刷新或回执不明后再次点击都沿同一决定和对话办理，最多批准一次、派发一次。派发待核对时卡上出现「核对派发状态」；主 Agent 也可沿原决定运行 `clarification status`。
+- 事项释放后，待派发的旧调查停止唤醒，首次派发返回 `409 thread-released`。已受理的派发沿原决定回读收尾。
 - 更换预览，或草稿重新保存、主题结项、需要重新澄清后，旧卡显示失效，不能再批准，对它的过期答复不受理。同一决定在所属对话只有一张卡。
 
 ## 供扩展接续用户决定
@@ -491,7 +492,7 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 | 线程全貌 | `GET /threads/{thread}`。`channel` 是全局管控，`entry` 是本事项入口；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号 |
 | 按游标补读 | `GET /threads/{thread}/events?after=<游标>`，同时返回当前入口和 `driveState` |
 | 读取 Stop 所需事实 | 原主会话用 `GET /active-thread` 取当前绑定线程、待办及 `driveState` |
-| 申报与汇报停止 | 原主会话在仍活跃的事项用 `POST /threads/{thread}/pause` 传 `{operationKey, reason}`。Hook 用 `POST /threads/{thread}/agent-stops` 传 `{operationKey, fingerprint, reason}`，控制端按当前投影写入报告 |
+| 申报与汇报停止 | 原主会话在仍活跃的事项用 `POST /threads/{thread}/pause` 传 `{operationKey, reason}`。Hook 用 `POST /threads/{thread}/agent-stops` 传 `{operationKey, fingerprint, reason}`。已释放事项的新停止报告返回 `409 thread-released`，原报告可沿同键回读 |
 | 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?, draftItem?, delivery?}`。用户指定 `draftItem` 时，`replyTo` 为草稿事件序号。主 Agent 的 `delivery` 可带 `receipts: [{kind, url}]`，种类为 `merge` 或 `deployment` |
 | 提出待答问题 | `POST /threads/{thread}/input-requests`，正文 `{operationKey, kind, question, options?, target?, decisionKey?}` |
 | 回读用户决定 | `GET /threads/{thread}/decisions?key=<decisionKey>`，同时返回 `channel` 与 `entry` |

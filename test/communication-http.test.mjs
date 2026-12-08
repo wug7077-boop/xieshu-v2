@@ -260,6 +260,17 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.match(conflict.reason, /communication read/);
   assert.match(conflict.reason, new RegExp(`communication ack.*--sequence ${changedSequence}\\b`));
   assert.match(conflict.reason, new RegExp(`communication message.*--reply-to ${changedSequence}\\b`));
+
+  service.reportStop = report;
+  db.putOperation(repository, {id: threadId + '-intake', type: 'issueTaskIntake', state: 'done'});
+  service.bind({repository, issue: 8, session});
+  assert.ok(db.communicationThread(threadId).releasedAt);
+  const historical = await events();
+  assert.equal(historical.driveState.state, 'RUNNABLE');
+  await assert.rejects(agent.reportStop(threadId, {...key, operationKey: 'released-stop',
+    fingerprint: historical.driveState.fingerprint}), {status: 409, code: 'thread-released'});
+  assert.equal((await agent.reportStop(threadId, key)).eventId, stopped.eventId);
+  assert.equal((await events()).lastSequence, historical.lastSequence);
 });
 
 test('a native Stop keeps its original thread, including an upgraded in-flight turn', async t => {
