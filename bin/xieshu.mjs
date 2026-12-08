@@ -87,9 +87,14 @@ async function runTask(repository, issue) {
   if (!path.isAbsolute(profile)) throw new Error('控制端未返回登记项目的清单绝对路径');
   if (process.platform !== 'linux') return run('run-task.mjs', ['--issue', issue, profile], env);
   const { startIssueController } = await import('../src/control/issue-controller.mjs');
-  console.log(JSON.stringify(await startIssueController({
+  const receipt = await startIssueController({
     repository, issue: Number(issue), root, profile, registry, reservation, env,
-  })));
+  });
+  const {status, occupiedByThreadId, reason} = receipt.starterContinuation;
+  if (status !== 'eligible') {
+    console.warn(`工单 #${issue} 自动续办告警 [${status}]：${reason}${occupiedByThreadId ? `（${occupiedByThreadId}）` : ''}`);
+  }
+  console.log(JSON.stringify(receipt));
 }
 
 async function main([action, ...args]) {

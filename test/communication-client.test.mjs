@@ -67,6 +67,33 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   assert.equal(messageStatus(), '任务主 Agent 已读');
 });
 
+test('已释放但未合并的事项在管控开启和停用时均显示只读提示', async () => {
+  let channel = 'workbench';
+  let posted = false;
+  const summary = thread({releasedAt: AT, lastSequence: 1});
+  const oldMessage = {sequence: 1, type: 'message.recorded', at: AT, actor: agent,
+    message: {text: '已完成的历史记录', replyTo: null, references: []}};
+  const page = await openPage([
+    service(() => ({channel})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel, entry: channel,
+      requests: [], references: {}, investigations: [], events: [oldMessage]}})],
+    [new RegExp(`^api/threads/${THREAD}/messages$`), () => { posted = true; return {body: {sequence: 2}}; }],
+  ], {search: `?thread=${THREAD}`});
+  for (const entry of ['workbench', 'main-agent']) {
+    channel = entry;
+    await page.tick();
+    assert.equal(page.node('channel-notice').hidden, false);
+    assert.equal(page.node('channel-notice').textContent, '本事项已释放主会话，历史仍可查看，留言已关闭。');
+    assert.equal(page.node('message-text').disabled, true);
+    assert.equal(page.node('send').disabled, true);
+    assert.match(page.node('timeline').textContent, /已完成的历史记录/);
+    page.node('message-text').value = '新增留言';
+    await page.node('composer').fire('submit');
+    await page.settle();
+  }
+  assert.equal(posted, false);
+});
+
 test('任务对话高亮异常停止，展示待办与恢复后的消息和当前状态', async () => {
   let driveState = {state: 'RUNNABLE', reason: '有待办'};
   let agentStopped = {sequence: 1, reason: 'block-limit', at: AT};

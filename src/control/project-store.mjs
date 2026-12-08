@@ -3,6 +3,7 @@ import { mkdirSync, realpathSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 export { projectStorePath } from '../agents/project-registry.mjs';
+import { projectCommunication } from '../domain/communication.mjs';
 import { mergeGuardFloor } from '../domain/guard-floor.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { parseProject, singlePrContainerConfig } from '../domain/project.mjs';
@@ -26,6 +27,11 @@ const terminalDeliveryEvent = `json_extract(data, '$.type') = 'delivery.changed'
   json_extract(data, '$.delivery.phase') IN ('merged','closed','cancelled')
   OR (json_extract(data, '$.delivery.state') = 'ended' AND json_extract(data, '$.delivery.phase')
     IN ('failed','FAILED','timed_out','TIMED_OUT','CANCELLED','TERMINATED')))`;
+
+const threadReleaseTime = "json_extract(data,'$.releasedAt')";
+// A generated column keeps four-value writes from older processes valid.
+const communicationThreadColumns = `thread_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
+  session_id TEXT NOT NULL, data TEXT NOT NULL, released_at TEXT GENERATED ALWAYS AS (${threadReleaseTime}) STORED`;
 
 const registrySchema = `
     CREATE TABLE IF NOT EXISTS projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL);
@@ -55,8 +61,9 @@ const registrySchema = `
     CREATE TABLE IF NOT EXISTS communication_grants(digest TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS communication_delivery_reservations(thread_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
       issue INTEGER NOT NULL);
-    CREATE TABLE IF NOT EXISTS communication_threads(thread_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
-      session_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS communication_threads(${communicationThreadColumns});
+    CREATE UNIQUE INDEX IF NOT EXISTS communication_threads_active_session
+      ON communication_threads(session_id) WHERE released_at IS NULL;
     CREATE TABLE IF NOT EXISTS thread_drive_snapshots(thread_id TEXT PRIMARY KEY, data TEXT NOT NULL, updated_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS communication_events(thread_id TEXT NOT NULL, sequence INTEGER NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread_id,sequence),
@@ -1238,12 +1245,31 @@ function staleBusinessTriggers(db) {
     }));
 }
 
+function communicationThreadsHaveReleaseColumn(db) {
+  return Boolean(db.prepare("SELECT 1 FROM pragma_table_xinfo('communication_threads') WHERE name='released_at'").get());
+}
+
+function migrateCommunicationThreads(db) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='communication_threads'").get() ||
+      communicationThreadsHaveReleaseColumn(db)) return;
+  // Other stream triggers refer to this table by name. Keep their references
+  // while replacing the table, then reinstall the triggers owned by it from registryDDL.
+  db.exec(`CREATE TABLE communication_threads_new(${communicationThreadColumns});
+    INSERT INTO communication_threads_new(rowid,thread_id,repository,session_id,data)
+      SELECT rowid,thread_id,repository,session_id,data FROM communication_threads;
+    DROP TABLE communication_threads;
+    PRAGMA legacy_alter_table = ON;
+    ALTER TABLE communication_threads_new RENAME TO communication_threads;
+    PRAGMA legacy_alter_table = OFF;`);
+}
+
 function migrateRegistry(db) {
   if (!registryNeedsSchema(db) && !staleBusinessTriggers(db).length && !identityBackfill(db)) return;
   atomicWrite(db, () => {
     const stale = staleBusinessTriggers(db);
     if (stale.length || registryNeedsSchema(db)) {
       for (const name of stale) db.exec('DROP TRIGGER ' + name);
+      migrateCommunicationThreads(db);
       db.exec(registryDDL);
     }
     identityBackfill(db, true);
@@ -1297,6 +1323,41 @@ function projectStoreForConnection(db, readOnly) {
     if (readOnly && !hasTable('communication_events')) return 0;
     return db.prepare('SELECT COALESCE(MAX(sequence), 0) AS sequence FROM communication_events WHERE thread_id=?')
       .get(threadId).sequence;
+  }
+  function hasOpenRequests(store, threadId) {
+    return projectCommunication(store.communicationEvents(threadId)).requests.some(request => request.state === 'open');
+  }
+  function terminalThread(store, thread) {
+    if (thread.mergedDelivery) return true;
+    const {threadId, repository, instanceId, containerId, continuation} = thread;
+    const intake = thread.issue && store.operation(repository, threadId + '-intake');
+    if (store.latestTerminalDeliveryObservation(threadId, continuation?.intakeRunId ?? intake?.runId) ||
+        store.operation(repository, threadId)?.state === 'done' || intake?.state === 'done') return true;
+    if (readOnly && !hasTable('instances')) return false;
+    const projectId = thread.projectId ?? store.projectIdentity(repository)?.projectId;
+    return Boolean(projectId && (instanceId ? store.instance(projectId, containerId, instanceId)
+      : store.instanceByLegacyThreadId(projectId, threadId))?.state === 'closed');
+  }
+  function releasableThread(store, thread) {
+    return terminalThread(store, thread) && !hasOpenRequests(store, thread.threadId);
+  }
+  function releaseThread(store, thread, releasedAt) {
+    if (!thread || thread.releasedAt || !releasableThread(store, thread)) return;
+    db.prepare(`UPDATE communication_threads SET data=json_set(data,'$.releasedAt',?) WHERE thread_id=?`)
+      .run(releasedAt, thread.threadId);
+  }
+  function otherAgentScope(store, session, {repository, threadId}) {
+    if (readOnly && !hasTable('communication_grants')) return null;
+    const scopes = db.prepare(`SELECT DISTINCT lower(json_extract(scope.value, '$.repository')) AS repository,
+        json_extract(scope.value, '$.threadId') AS threadId
+      FROM communication_grants AS g, json_each(g.data, '$.scopes') AS scope
+      WHERE json_extract(g.data, '$.role')='agent' AND json_extract(g.data, '$.session')=?
+        AND (repository IS NOT ? OR threadId IS NOT ?)
+      ORDER BY repository, threadId`).all(session, repositoryKey(repository), threadId);
+    return scopes.find(scope => {
+      const thread = store.communicationThread(scope.threadId);
+      return thread?.repository !== scope.repository || (!thread.releasedAt && !releasableThread(store, thread));
+    }) ?? null;
   }
   const readonlyProjects = `SELECT DISTINCT repository FROM resource_bindings JOIN project_identities USING(project_id)
     WHERE resource_kind='readonly-workspace' AND state='active'`;
@@ -1565,7 +1626,19 @@ function projectStoreForConnection(db, readOnly) {
     },
     communicationThreadBySession(sessionId) {
       if (readOnly && !hasTable('communication_threads')) return null;
-      return decode(db.prepare('SELECT data FROM communication_threads WHERE session_id=?').get(sessionId));
+      const releasedAt = !readOnly || communicationThreadsHaveReleaseColumn(db)
+        ? 'released_at' : threadReleaseTime;
+      return decode(db.prepare(`SELECT data FROM communication_threads WHERE session_id=? AND ${releasedAt} IS NULL`).get(sessionId));
+    },
+    communicationSessionBlocker(sessionId, subject) {
+      const thread = this.communicationThreadBySession(sessionId);
+      if (thread && (thread.threadId !== subject.threadId || thread.repository !== repositoryKey(subject.repository)) &&
+          !releasableThread(this, thread)) return {threadId: thread.threadId, reason: 'session-bound'};
+      const scope = otherAgentScope(this, sessionId, subject);
+      return scope && {threadId: scope.threadId, reason: 'agent-scope'};
+    },
+    releaseCompletedSessionThread(sessionId, releasedAt) {
+      return atomic(() => releaseThread(this, this.communicationThreadBySession(sessionId), releasedAt));
     },
     communicationThreads(repo) {
       if (readOnly && !hasTable('communication_threads')) return [];
@@ -1577,8 +1650,8 @@ function projectStoreForConnection(db, readOnly) {
         const repository = repositoryKey(thread.repository);
         const prior = db.prepare('SELECT repository, data FROM communication_threads WHERE thread_id=?').get(thread.threadId);
         if (prior && prior.repository !== repository) throw new TypeError('Thread belongs to another repository');
+        const previous = decode(prior);
         if (prior) {
-          const previous = decode(prior);
           if (['projectId', 'containerId', 'instanceId'].some(key => previous[key] !== thread[key])) {
             throw lifecycleConflict('线程已绑定其他作用域');
           }
@@ -1592,9 +1665,11 @@ function projectStoreForConnection(db, readOnly) {
             }
           }
         }
+        const releasedAt = previous?.releasedAt ?? thread.releasedAt ??
+          (thread.mergedDelivery && !hasOpenRequests(this, thread.threadId) ? new Date().toISOString() : null);
         db.prepare(`INSERT INTO communication_threads VALUES(?,?,?,?) ON CONFLICT(thread_id) DO UPDATE
           SET session_id=excluded.session_id, data=excluded.data`)
-          .run(thread.threadId, repository, thread.sessionId, JSON.stringify(thread));
+          .run(thread.threadId, repository, thread.sessionId, JSON.stringify(releasedAt ? {...thread, releasedAt} : thread));
         if (prior) return;
         if (thread.instanceId == null) {
           // Resolve the legacy subject exactly as backfill does, including a
@@ -1659,12 +1734,8 @@ function projectStoreForConnection(db, readOnly) {
       db.prepare('INSERT INTO communication_delivery_reservations(thread_id, repository, issue) VALUES(?,?,?)')
         .run(threadId, repository, issue);
     },
-    hasOtherAgentScope(session, {repository, threadId}) {
-      if (readOnly && !hasTable('communication_grants')) return false;
-      return Boolean(db.prepare(`SELECT 1 FROM communication_grants AS g, json_each(g.data, '$.scopes') AS scope
-        WHERE json_extract(g.data, '$.role')='agent' AND json_extract(g.data, '$.session')=?
-          AND (lower(json_extract(scope.value, '$.repository')) IS NOT ? OR json_extract(scope.value, '$.threadId') IS NOT ?)
-        LIMIT 1`).get(session, repositoryKey(repository), threadId));
+    hasOtherAgentScope(session, subject) {
+      return Boolean(otherAgentScope(this, session, subject));
     },
     communicationGrant(key) {
       return decode(db.prepare('SELECT data FROM communication_grants WHERE digest=?').get(key));
@@ -1681,7 +1752,11 @@ function projectStoreForConnection(db, readOnly) {
       const write = () => {
         db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
           .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
-        wakeForEvent(this, this.communicationThread(event.threadId), event);
+        const thread = this.communicationThread(event.threadId);
+        wakeForEvent(this, thread, event);
+        if (['delivery.changed', 'input.resolved', 'input.closed'].includes(event.type)) {
+          releaseThread(this, thread, new Date().toISOString());
+        }
       };
       if (db.isTransaction) write();
       else this.transaction(write);

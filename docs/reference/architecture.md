@@ -126,6 +126,10 @@ Temporal 默认地址保存在本机项目登记中，供首次开工读取。�
 
 受管项目普通开工时，原登记优先沿用任务对话中已绑定的主会话。登记固定可核对的本仓 Orca 结构化发起会话及其工作树身份。建树规划在源仓验证通过后、冻结简报前，通过 SQLite 写事务回读已有绑定或抢占空闲的发起会话。同一会话并发开工时，后占工单由其交付会话在派发接入时承接。开工提示按实际授权分支生成：线程已绑定原主会话时不要求交付 Worker 访问任务对话，进展资料经收尾报告由原主会话或控制端转述。接入 Activity 在派发回执确认后绑定任务对话。原 `deliveryCoreV2` Run 继续发现候选、执行门禁并生成续办待办。同一操作重试沿原预留和回执办理。已固定的发起会话暂不可达时，原登记等待接入恢复。缺少可接续的独立主会话时，任务对话沿原接入规则工作，交付状态给出续办未登记原因。
 
+登记库用 `communication_threads_active_session` 部分唯一索引约束 `released_at IS NULL` 的会话绑定。`released_at` 由线程数据里的 `releasedAt` 生成，兼容旧进程的四列写入。控制端确认终态且无待答请求时释放占位。新绑定或授权也可在同一写事务内释放满足条件的旧线程，保留原会话 ID、历史事件和读取授权。已释放线程的新增普通交互返回 `409 thread-released`，原主会话仍可补录带 `delivery.receipts` 的交付结果。旧库首次可写打开时在事务内迁移线程表和变更流触发器，迁移前后均支持只读冷打开。
+
+`xieshu task` 启动回执的 `starterContinuation` 依据原登记或控制单元冻结的发起会话与只读登记库快照计算。`status` 为 `eligible`、`occupied` 或 `missing`，其余字段提供 `starterSessionId`、`occupiedByThreadId` 和 `reason`。非 `eligible` 时 CLI 在 stderr 提示原因。
+
 普通工单的待办由 `deliveryCoreV2` 跃迁生成。父单计划由操作端显式登记，`issueCoordination` 复用 `issueContinuation` 办理登记、认领、回传和结项。父单用指定子工单的原交付 Run ID 回读终态及合并 SHA，子 Run 结束后仍由父单登记办理。
 
 控制端只读回读存量的 V1 交付终态、已保存的续办结果和委托。V2 终态与跃迁游标按原 Run 核对。 [原 Run 裁决](#52-版本隔离与原-run-裁决)

@@ -8,6 +8,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { WorkflowNotFoundError } from '@temporalio/client';
 import { machineCredential } from '../src/control/communication-access.mjs';
+import { communicationService } from '../src/control/communication.mjs';
 import { issueControllerLocation, issueControllerStarter, startIssueController,
   validateControllerTemporalAddress } from '../src/control/issue-controller.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
@@ -302,6 +303,10 @@ test('registered task installs an independent persistent controller before reach
   const receipt = JSON.parse(result.stdout);
   assert.equal(receipt.unit, 'xieshu-' + workflowId + '.service');
   assert.equal(receipt.workflowId, workflowId);
+  assert.deepEqual(receipt.starterContinuation, {status: 'missing', starterSessionId: null, occupiedByThreadId: null,
+    reason: '原登记或控制服务未固定可用于自动续办的 Orca 发起会话'});
+  assert.equal(result.stderr.split('\n').filter(line => line.includes('自动续办告警')).length, 1);
+  assert.match(result.stderr, /\[missing\].*发起会话/);
   const spec = readFileSync(f.unit, 'utf8');
   assert.match(spec, /\[Unit\][^[]*\nStartLimitIntervalSec=600\nStartLimitBurst=6\n/);
   assert.match(spec, /\[Service\][^[]*\nRestart=on-failure\nRestartSec=10s\nRestartSteps=4\nRestartMaxDelaySec=120s\nRestartPreventExitStatus=78\n/);
@@ -310,6 +315,44 @@ test('registered task installs an independent persistent controller before reach
   assert.doesNotMatch(spec, /fixture-token|ORCA_AGENT_SESSION_SPAWN_TOKEN/);
   assert.doesNotMatch(spec, /XIESHU_DELIVERY_ENGINE/);
   assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
+});
+
+test('the startup receipt reports the frozen starter and reassesses its slot on reentry', linux, async t => {
+  const f = fixture(t);
+  const starter = {sessionId: '00000000-0000-4000-8000-000000000042', workspaceIdentity: 'first-worktree'};
+  const other = {sessionId: '00000000-0000-4000-8000-000000000043', workspaceIdentity: 'other-worktree'};
+  const store = openProjectStore(f.projectState);
+  t.after(() => store.close());
+  const old = communicationService(store).bind({repository, issue: 41, session: starter.sessionId});
+  const occupied = {status: 'occupied', starterSessionId: starter.sessionId, occupiedByThreadId: old.threadId,
+    reason: '发起会话仍绑定其他活跃事项'};
+  const first = await startIssueController({repository, issue: 42, root: f.root, profile: f.profile, registry: f.projectState,
+    env: {...f.env, XIESHU_MANUAL_CONTINUATION: '0'}}, {locateStarter: async () => starter});
+  assert.deepEqual(first.starterContinuation, occupied);
+  const rerun = () => f.run({ORCA_AGENT_SESSION_ID: other.sessionId});
+  const repeated = rerun();
+  assert.equal(repeated.status, 0, repeated.stderr);
+  assert.deepEqual(JSON.parse(repeated.stdout).starterContinuation, occupied);
+  const warnings = repeated.stderr.split('\n').filter(line => line.includes('自动续办告警'));
+  assert.equal(warnings.length, 1);
+  assert.ok(warnings[0].includes('[occupied]') && warnings[0].includes(old.threadId));
+
+  store.putOperation(repository, {id: old.threadId, state: 'done'});
+  const available = rerun();
+  assert.equal(available.status, 0, available.stderr);
+  assert.deepEqual(JSON.parse(available.stdout).starterContinuation, {status: 'eligible', starterSessionId: starter.sessionId,
+    occupiedByThreadId: null, reason: null});
+  assert.doesNotMatch(available.stderr, /自动续办告警/);
+  assert.deepEqual(store.communicationThread(old.threadId), old);
+  assert.equal(store.communicationThreadBySession(starter.sessionId).threadId, old.threadId);
+
+  const id = workflowId + '-intake';
+  store.putOperation(repository, {id, workflowId: id, type: 'issueTaskIntake', engineVersion: 'v2', state: 'reserved',
+    intakeRequest: {startupContinuation: {starter: other}}});
+  const frozen = rerun();
+  assert.equal(frozen.status, 0, frozen.stderr);
+  assert.deepEqual(JSON.parse(frozen.stdout).starterContinuation, {status: 'eligible', starterSessionId: other.sessionId,
+    occupiedByThreadId: null, reason: null});
 });
 
 test('controller address validation accepts hosts with or without an explicit port', () => {

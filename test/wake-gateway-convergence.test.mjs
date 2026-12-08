@@ -194,9 +194,9 @@ test('historical terminal delivery drives both automatic filters and idle delive
   const observe = (operationKey, state, phase) => f.service.recordControllerObservation(f.threadId, {
     intakeRunId, operationKey, delivery: {runId: 'delivery-run', state, phase},
   }, controller);
+  const ordinary = f.service.message(f.threadId, {operationKey: 'old-work', text: '旧待办'}, user);
   const notice = observe('terminal-observation', 'ended', 'TIMED_OUT');
   observe('late-active-observation', 'active', 'checking-ci');
-  const ordinary = f.service.message(f.threadId, {operationKey: 'old-work', text: '旧待办'}, user);
   f.target.state = 'idle';
   const reads = [];
   const service = communicationService(f.store, {monotonicNow: f.now, async run(_program, args) {

@@ -17,7 +17,7 @@ import {
   requestStage,
 } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
+import { digest, grantAccess, machineCredential, permits } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { recordDriveTerminal } from '../src/control/communication-drive.mjs';
 import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
@@ -66,7 +66,71 @@ test('readonly threads tolerate legacy registries and project confirmed independ
   recordDriveTerminal(filename, {repository: REPO, threadId}, result);
   assert.equal(reader.events(threadId).driveState.state, 'TERMINAL');
   assert.equal(reader.view(threadId).thread.mergedDelivery.mergeSha, result.mergeSha);
-  assert.equal(reader.threads({session: SESSION_A})[0].driveState.phase, 'merged');
+  assert.deepEqual(reader.threads({session: SESSION_A}), []);
+  assert.equal(reader.threads({repository: REPO})[0].driveState.phase, 'merged');
+});
+
+test('a writable open upgrades the legacy session index while retaining rows, triggers and cold reads', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-release-migration-'));
+  t.after(() => rm(temp, {recursive: true, force: true}));
+  const file = path.join(temp, 'registry.sqlite');
+  const original = openProjectStore(file);
+  original.put({profile: {repository: REPO}, state: 'active'});
+  const app = communicationService(original);
+  const oldThread = app.bind({repository: REPO, task: 'old', session: SESSION_A});
+  const message = app.message(oldThread.threadId, {operationKey: 'history', text: '原记录'}, agent(SESSION_A));
+  original.putOperation(REPO, {id: oldThread.threadId, state: 'done'});
+  original.close();
+
+  const legacy = new DatabaseSync(file);
+  const triggers = legacy.prepare("SELECT sql FROM sqlite_schema WHERE type='trigger' AND tbl_name='communication_threads'").all();
+  legacy.exec(`CREATE TABLE legacy_threads(thread_id TEXT PRIMARY KEY, repository TEXT NOT NULL,
+    session_id TEXT NOT NULL UNIQUE, data TEXT NOT NULL);
+    INSERT INTO legacy_threads(rowid,thread_id,repository,session_id,data)
+      SELECT rowid,thread_id,repository,session_id,data FROM communication_threads;
+    DROP TABLE communication_threads;
+    PRAGMA legacy_alter_table=ON;
+    ALTER TABLE legacy_threads RENAME TO communication_threads;
+    PRAGMA legacy_alter_table=OFF;`);
+  for (const {sql} of triggers) legacy.exec(sql);
+  const changes = db => db.prepare('SELECT * FROM change_stream ORDER BY change_seq').all();
+  const history = changes(legacy);
+  legacy.close();
+
+  const cold = openProjectStore(file, {readOnly: true});
+  assert.deepEqual(cold.communicationThreadBySession(SESSION_A), oldThread);
+  assert.equal(cold.communicationEvent(oldThread.threadId, message.sequence).eventId, message.eventId);
+  cold.close();
+
+  const upgraded = openProjectStore(file);
+  assert.equal(upgraded.foreignKeysEnabled(), true);
+  assert.deepEqual(upgraded.foreignKeyCheck(), []);
+  const next = communicationService(upgraded).bind({repository: REPO, issue: 20, session: SESSION_A});
+  upgraded.close();
+  openProjectStore(file).close();
+
+  const reopened = openProjectStore(file, {readOnly: true});
+  const released = reopened.communicationThread(oldThread.threadId);
+  assert.equal(released.sessionId, SESSION_A);
+  assert.ok(released.releasedAt);
+  assert.deepEqual(reopened.communicationThreadBySession(SESSION_A), next);
+  assert.equal(reopened.communicationEvent(oldThread.threadId, message.sequence).eventId, message.eventId);
+  reopened.close();
+
+  const raw = new DatabaseSync(file);
+  t.after(() => raw.close());
+  assert.equal(raw.prepare('PRAGMA journal_mode').get().journal_mode, 'delete');
+  const unique = raw.prepare("PRAGMA index_list('communication_threads')").all().filter(index => index.origin !== 'pk');
+  assert.deepEqual(unique.map(index => [index.name, index.unique, index.partial]), [['communication_threads_active_session', 1, 1]]);
+  const rows = changes(raw);
+  assert.deepEqual(rows.slice(0, history.length), history);
+  assert.deepEqual(rows.slice(history.length).filter(row => row.entity_kind === 'thread').map(row => [row.event_type, row.thread_id]),
+    [['thread.updated', oldThread.threadId], ['thread.bound', next.threadId]]);
+  assert.deepEqual({...raw.prepare('SELECT session_id, released_at FROM communication_threads WHERE thread_id=?').get(oldThread.threadId)},
+    {session_id: SESSION_A, released_at: released.releasedAt});
+  const legacyInsert = raw.prepare('INSERT INTO communication_threads VALUES(?,?,?,?)');
+  assert.throws(() => legacyInsert.run('another', REPO, SESSION_A, '{}'),
+    /UNIQUE constraint failed: communication_threads.session_id/);
 });
 
 test('a verified V1 terminal result binds the original intake reservation in the same transaction', async t => {
@@ -180,13 +244,96 @@ test('verified merge closes new user messages and preserves prior receipts and h
   const reopenedService = communicationService(store);
   const view = reopenedService.view(threadId, workbench());
   assert.deepEqual(view.thread.mergedDelivery, merged);
+  assert.ok(view.thread.releasedAt);
+  assert.equal(store.communicationThreadBySession(SESSION_A), null);
   assert.equal(view.events.length, 2);
   assert.throws(() => reopenedService.message(threadId, {operationKey: 'new', text: '新留言'}, workbench()),
-    {status: 409, code: 'delivery-merged'});
+    {status: 409, code: 'thread-released'});
   assert.throws(() => reopenedService.message(threadId, {operationKey: 'another', text: '原会话留言'}, mainAgent()),
-    {status: 409, code: 'delivery-merged'});
+    {status: 409, code: 'thread-released'});
   assert.deepEqual(reopenedService.message(threadId, old, workbench()), {...first, duplicate: true});
   assert.equal(reopenedService.view(threadId, workbench()).events.length, 2);
+});
+
+test('reserving the next issue releases a completed intake and keeps its original credential and history', async t => {
+  const {service, store, filename} = await fixture(t);
+  const options = {api: 'http://127.0.0.1:4330', env: {XIESHU_COMMUNICATION_HOME: path.dirname(filename)}};
+  const launch = {repository: REPO, issue: 7, session: SESSION_B, coordinatorSession: SESSION_A, runId: 'first'};
+  const first = service.bindLaunchedIssue(launch, options);
+  const originalAgent = agent(SESSION_A);
+  const note = {operationKey: 'before-release', text: '已经发出的进展'};
+  const recorded = service.message(first.threadId, note, originalAgent);
+  const credential = machineCredential('agent', SESSION_A, options.env);
+  const intakeId = first.threadId + '-intake';
+  store.putOperation(REPO, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake', state: 'done'});
+  const workflowId = issueTaskId(REPO, 8);
+  assert.equal(service.reserveLaunchOwner({repository: REPO, issue: 8, workflowId}, SESSION_A), SESSION_A);
+  assert.equal(service.bindLaunchedIssue({...launch, issue: 8, runId: 'next'}, options).sessionId, SESSION_A);
+  const grant = store.communicationGrant(digest(credential.token));
+  assert.ok(permits(grant, REPO, first.threadId));
+  assert.ok(permits(grant, REPO, workflowId));
+  assert.deepEqual(machineCredential('agent', SESSION_A, options.env), credential);
+
+  const history = service.view(first.threadId, originalAgent);
+  assert.equal(history.thread.sessionId, SESSION_A);
+  assert.ok(history.thread.releasedAt);
+  assert.deepEqual(history.events.map(event => event.eventId), [first.eventId, recorded.eventId]);
+  assert.deepEqual(service.message(first.threadId, note, originalAgent), {...recorded, duplicate: true});
+  const released = {status: 409, code: 'thread-released'};
+  for (const actor of [originalAgent, workbench(), mainAgent(), {role: 'source'}]) {
+    assert.throws(() => service.message(first.threadId, {operationKey: 'new', text: '普通留言'}, actor), released);
+  }
+  assert.throws(() => service.submitDraft({repository: REPO, issue: 7, operationKey: 'draft', expectedVersion: null,
+    draft: {title: '新草稿', goal: '说明变更'}}, originalAgent), released);
+  assert.throws(() => service.request(first.threadId, {operationKey: 'ask', kind: 'clarification', question: '继续吗？'}, originalAgent), released);
+  assert.throws(() => service.message(first.threadId, {operationKey: 'empty', text: '空回执', delivery: {receipts: []}}, originalAgent), released);
+  const result = {receipts: [{kind: 'deployment', url: 'https://github.com/acme/demo/deployments/17'}]};
+  assert.deepEqual(service.message(first.threadId, {operationKey: 'result', text: '补录部署', delivery: result}, originalAgent).message.delivery, result);
+  assert.equal(store.communicationThread(first.threadId).releasedAt, history.thread.releasedAt);
+  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, workflowId);
+});
+
+test('a grant can release a closed instance before the new issue binds', async t => {
+  const {service, store, filename} = await fixture(t);
+  const old = service.bind({repository: REPO, task: 'closed-instance', session: SESSION_A});
+  const {projectId} = store.projectIdentity(REPO);
+  const instance = store.instanceByLegacyThreadId(projectId, old.threadId);
+  store.putInstance({...instance, state: 'closed'});
+  const threadId = issueTaskId(REPO, 8);
+  grantAccess(store, {role: 'agent', repository: REPO, threadId, issue: 8, session: SESSION_A,
+    api: 'http://127.0.0.1:4330', env: {XIESHU_COMMUNICATION_HOME: path.dirname(filename)}});
+  assert.ok(store.communicationThread(old.threadId).releasedAt);
+  assert.equal(store.communicationThreadBySession(SESSION_A), null);
+  assert.throws(() => service.bind({repository: REPO, issue: 9, session: SESSION_A}), {status: 409, code: 'session-bound'});
+  assert.equal(service.bind({repository: REPO, issue: 8, session: SESSION_A}).threadId, threadId);
+});
+
+test('terminal observations keep a session occupied until its last open request is answered', async t => {
+  const {service, store, finalized} = await fixture(t);
+  const {threadId} = service.bind({repository: REPO, issue: 7, session: SESSION_A});
+  finalized(threadId);
+  const intakeRunId = 'original-run';
+  const intakeId = threadId + '-intake';
+  store.putOperation(REPO, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake', state: 'reserved', runId: intakeRunId});
+  const {request: {requestId}} = service.request(threadId, {operationKey: 'ask', kind: 'clarification', question: '是否重试？'}, agent(SESSION_A));
+  const observation = {operationKey: 'terminal', intakeRunId, delivery: {state: 'ended', phase: 'TIMED_OUT'}};
+  const controller = {role: 'controller'};
+  const terminal = service.recordControllerObservation(threadId, observation, controller);
+  assert.equal(store.communicationThread(threadId).releasedAt, undefined);
+  assert.equal(service.reserveLaunchOwner({repository: REPO, issue: 8, workflowId: issueTaskId(REPO, 8)}, SESSION_A), null);
+  assert.throws(() => service.bind({repository: REPO, issue: 9, session: SESSION_A}), {status: 409, code: 'session-bound'});
+
+  const answer = {operationKey: 'answer', answer: {text: '稍后重试'}};
+  const confirmed = service.answer(threadId, requestId, answer, workbench());
+  const {releasedAt} = store.communicationThread(threadId);
+  assert.ok(releasedAt);
+  assert.equal(store.communicationThreadBySession(SESSION_A), null);
+  assert.deepEqual(service.answer(threadId, requestId, answer, workbench()), {...confirmed, duplicate: true});
+  assert.throws(() => service.answer(threadId, requestId, {...answer, operationKey: 'different'}, workbench()),
+    {status: 409, code: 'thread-released'});
+  assert.deepEqual(service.recordControllerObservation(threadId, observation, controller), {...terminal, duplicate: true});
+  assert.equal(store.communicationThread(threadId).releasedAt, releasedAt);
+  assert.equal(service.bind({repository: REPO, issue: 9, session: SESSION_A}).sessionId, SESSION_A);
 });
 
 test('binds an issue and its delivery task to one thread and keeps one subject per main session', async t => {

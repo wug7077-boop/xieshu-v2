@@ -537,11 +537,13 @@ function renderService() {
   // 管控已开启而本事项尚未定稿：留言和答复仍由任务主 Agent 会话受理，调查审批卡照常办理。
   const beforeFinal = on && service?.entry === 'main-agent';
   const merged = mergeReceipt(view?.thread);
+  const released = Boolean(view?.thread?.releasedAt);
   channelPill.textContent = !service ? '控制端未启动' : on ? '工作台管控已开启' : '工作台管控已停用';
   channelPill.className = 'pill ' + (!service ? '' : on ? 'is-enabled' : 'is-wait');
-  channelNotice.hidden = !merged && on && !beforeFinal;
+  channelNotice.hidden = !merged && !released && on && !beforeFinal;
   channelNotice.textContent = merged
     ? '本事项已合并，历史仍可查看，留言已关闭。'
+    : released ? '本事项已释放主会话，历史仍可查看，留言已关闭。'
     : !service
     ? '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve'
     : beforeFinal
@@ -552,8 +554,10 @@ function renderService() {
 
 // 留言只在本事项由工作台受理且已选中事项时可用；提交期间保持锁定。
 function renderComposer() {
+  const merged = mergeReceipt(view?.thread);
+  const released = Boolean(view?.thread?.releasedAt);
   const disabled = sendingMessage || service?.entry !== 'workbench' ||
-    view?.thread.threadId !== threadId || Boolean(mergeReceipt(view?.thread));
+    view?.thread.threadId !== threadId || Boolean(merged) || released;
   messageText.disabled = sendButton.disabled = disabled;
   cancelProposal.disabled = sendingMessage;
   byId('draft-proposal').hidden = !proposal;
