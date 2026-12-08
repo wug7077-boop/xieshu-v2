@@ -144,8 +144,10 @@ function planMigration(source, inspection, targets) {
     for (const {containerId, businessType} of containers) {
       const id = key(projectId, containerId);
       const previous = previousContainers.get(id);
-      plans.containers.set(id, planned(previous, {projectId, containerId},
-        input => previous ? parseContainerOverrides(businessType, input) : input));
+      plans.containers.set(id, {
+        businessType,
+        ...planned(previous, {projectId, containerId}, input => previous ? parseContainerOverrides(businessType, input) : input),
+      });
     }
   }
 
@@ -159,6 +161,10 @@ function planMigration(source, inspection, targets) {
     const row = inspection.flowPlugins.rows[index];
     const {id, scope, kind, repository, containerId} = row;
     const location = {id, scope};
+    const field = mapping.get(id);
+    const projectId = projectByRepo.get(repository)?.projectId;
+    const container = kind === 'container' ? plans.containers.get(key(projectId, containerId)) : undefined;
+    const unsupportedField = field && container && !containerConfigContract(container.businessType)?.fields.includes(field);
     let record;
     try { record = JSON.parse(raw.data); } catch { /* Classified below. */ }
 
@@ -174,12 +180,17 @@ function planMigration(source, inspection, targets) {
         conflicts.push({...location, reason: 'invalid-retired-plugin'});
         classification = 'conflict';
       }
-    } else if (row.unclassified || row.unconsumedOverride ||
-        (!mapping.has(id) && id !== 'agent-pretool-guard' && id !== 'delivery-verification')) {
+    } else if (row.unclassified || (row.unconsumedOverride && !unsupportedField) ||
+        (!field && id !== 'agent-pretool-guard' && id !== 'delivery-verification')) {
       unclassified.push(location);
       classification = 'unclassified';
     } else if (!validPluginRecord(record, location, id === 'issue-review' ? ['agent', 'model', 'effort'] : [])) {
       conflicts.push({...location, reason: 'invalid-plugin-payload'});
+      classification = 'conflict';
+    } else if (unsupportedField) {
+      conflicts.push({...location, reason: 'unsupported-container-override', projectId, containerId,
+        businessType: container.businessType, field, resolution: 'manual-cleanup-before-cutover',
+        message: '该遗留容器覆盖不在 C0 允许字段内，须在切权前人工清理'});
       classification = 'conflict';
     } else if (id === 'agent-pretool-guard') {
       classification = record.enabled || disabled.get(scope)?.projectState === 'paused' ? 'pretool-A' : 'pretool-B';
@@ -188,17 +199,16 @@ function planMigration(source, inspection, targets) {
     } else if (id === 'delivery-verification') {
       classification = 'mandatory-external';
     } else {
-      const project = projectByRepo.get(repository);
       const target = kind === 'global' ? plans.global : kind === 'repository'
-        ? plans.projects.get(project?.projectId) : plans.containers.get(key(project?.projectId, containerId));
+        ? plans.projects.get(projectId) : container;
       classification = 'mapped';
       // A removed project or tombstoned container can still own persisted settings.
-      if (!target || kind !== 'global' && !project?.projectId) {
+      if (!target || kind !== 'global' && !projectId) {
         conflicts.push({...location, reason: 'missing-config-owner'});
         classification = 'conflict';
       } else {
         const value = id === 'workbench-control' ? (record.enabled ? 'workbench' : 'main-agent') : record.enabled;
-        if (!setField(target.next, mapping.get(id), value)) {
+        if (!setField(target.next, field, value)) {
           conflicts.push({...location, reason: 'existing-shadow-override'});
           classification = 'conflict';
         }

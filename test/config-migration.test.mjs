@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { listAgentProfiles, setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { inspectConfig } from '../src/control/config-inspect.mjs';
+import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { shadowMigrateConfig } from '../src/control/config-migration.mjs';
 import { containerConfigMigrationKey, containerPluginScope, openProjectStore } from '../src/control/project-store.mjs';
 
@@ -411,4 +412,34 @@ test('shadow review backfill preserves the existing profile API and explicit edi
   await setAgentProfile({role: 'review', repository: main, agent: 'claude'}, {filename, now});
   assert.equal((await review()).effective.source, 'repository');
   assert.equal((await review()).effective.agent, 'claude');
+});
+
+test('a legacy acceptance Git Hook override is a contract conflict during planning', async t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  const projectId = add(main);
+  store.putContainer({projectId, containerId: 'acceptance', businessType: 'acceptance', name: 'acceptance'});
+  const scope = containerPluginScope(main, 'acceptance');
+  assert.equal((await setFlowPluginEnabled('project-git-hooks', false, {
+    repository: main, containerId: 'acceptance', filename,
+  })).enabled, false);
+  plugin('workbench-control', false);
+  assert.deepEqual(store.gitHookDemand(main).demanders.map(row => row.containerId), [containerId]);
+  store.close();
+
+  const before = readFileSync(filename);
+  const dryRun = shadowMigrateConfig(filename, {apply: false});
+  assert.equal(dryRun.status, 'blocked');
+  assert.equal(dryRun.unclassifiedCount, 0);
+  assert.deepEqual(dryRun.rows.find(row => row.scope === scope), {id: 'project-git-hooks', scope, classification: 'conflict'});
+  assert.deepEqual(dryRun.conflicts.filter(row => row.scope === scope), [{
+    id: 'project-git-hooks', scope, reason: 'unsupported-container-override',
+    projectId, containerId: 'acceptance', businessType: 'acceptance', field: 'gitHooks.installationRequested',
+    resolution: 'manual-cleanup-before-cutover', message: '该遗留容器覆盖不在 C0 允许字段内，须在切权前人工清理',
+  }]);
+  assert.deepEqual(shadowMigrateConfig(filename, {now: () => assert.fail('规划阻断后不应进入写入')}), dryRun);
+  assert.deepEqual(readFileSync(filename), before);
+  const after = snapshot(read);
+  assert.equal(after.global_config.length, 0);
+  assert.equal(after.container_config_overrides.length, 0);
+  assert.equal(after.config_migrations.length, 0);
 });
