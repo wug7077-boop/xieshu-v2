@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { isDeepStrictEqual } from 'node:util';
-import { singlePrContainerConfig } from '../domain/project.mjs';
 import { isAgentAllowedForRole, isAgentEffortAllowedForRole, isAgentModelId, resolveAgentProfile }
   from '../platform/contracts/agent-profiles.mjs';
 import { containerConfigContract, parseContainerOverrides, resolveContainerConfig }
@@ -89,8 +88,9 @@ function compareContainerFloor(context, floor, project, overrides) {
     if (allow && !same([...allow].sort(), before.allow)) override.allow = allow;
     const nodes = stored.mandatoryNodes.filter(x => !before.mandatoryNodes.includes(x));
     if (nodes.length) override.nodes = Object.fromEntries(nodes.map(node => [node, true]));
-    if (Object.keys(override).length && !setField(overrides, 'guardFloor', override)) {
-      return {conflict: 'existing-shadow-override'};
+    if (Object.keys(override).length) {
+      const {guardFloor} = parseContainerOverrides(context.businessType, {schemaVersion: 1, guardFloor: override});
+      if (!setField(overrides, 'guardFloor', guardFloor)) return {conflict: 'existing-shadow-override'};
     }
   }
   const migrated = resolve({overrides});
@@ -190,7 +190,8 @@ function planMigration(source, inspection, targets) {
       const target = kind === 'global' ? plans.global : kind === 'repository'
         ? plans.projects.get(project?.projectId) : plans.containers.get(key(project?.projectId, containerId));
       classification = 'mapped';
-      if (!target || kind !== 'global' && (!project?.projectId || row.orphanScope)) {
+      // A removed project or tombstoned container can still own persisted settings.
+      if (!target || kind !== 'global' && !project?.projectId) {
         conflicts.push({...location, reason: 'missing-config-owner'});
         classification = 'conflict';
       } else {
@@ -256,6 +257,7 @@ function planMigration(source, inspection, targets) {
       const scope = key(repository, containerId);
       const id = key(projectId, containerId);
       const floor = floors.get(id);
+      if (floor.status === 'conflict') continue;
       const overrides = plans.containers.get(id).next;
       if (!containerConfigContract(businessType)) {
         conflicts.push({scope, reason: 'unsupported-container-type', businessType});
@@ -263,15 +265,13 @@ function planMigration(source, inspection, targets) {
       }
       const context = {
         businessType, projectConfig,
-        declared: containerId === 'single-pr-default' ? singlePrContainerConfig(project.profile) : project.profile.containers?.[containerId],
+        declared: floor.declared === null ? undefined : {guardFloor: floor.declared},
         projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
       };
       guarded({scope}, () => {
-        if (floor.status !== 'conflict') {
-          const values = compareContainerFloor(context, floor, project, overrides);
-          if (values.conflict) conflicts.push({scope, reason: values.conflict});
-          else compare(scope, 'effectivePathFloor', values.before ?? null, values.after ?? null);
-        }
+        const values = compareContainerFloor(context, floor, project, overrides);
+        if (values.conflict) conflicts.push({scope, reason: values.conflict});
+        else compare(scope, 'effectivePathFloor', values.before ?? null, values.after ?? null);
         const result = resolveContainerConfig({...context, overrides: parseContainerOverrides(businessType, overrides)});
         const enabled = configValue(result.values, mapping.get('project-git-hooks')) ?? resolved.gitHooks.installationRequested;
         const demandsHook = state === 'active' && containerState === 'active' && enabled;

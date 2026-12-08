@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -51,7 +51,7 @@ test('CLI dry run and two shadow commits reconcile all ten plugins, archived row
   const historical = add(paused, 'paused');
   const record = store.container(primary, containerId);
   store.putContainer({...record, config: {...record.config, guardFloor: {
-    ...declaration, deny: [...declaration.deny, 'restricted/'], allow: ['docs/a'], nodes: {'extra-check': true},
+    ...declaration, deny: ['restricted/', ...declaration.deny, 'restricted/'], allow: ['docs/a'], nodes: {'extra-check': true},
   }}});
   plugin('orca-issue-display-name', false);
   plugin('workbench-control', false);
@@ -299,4 +299,72 @@ test('a Git Hook demand read becoming unavailable after preflight invalidates th
   assert.equal(result.conflicts.at(-1).reason, 'snapshot-changed');
   assert.equal(snapshot(read).config_migrations.length, 0);
   assert.equal(shadowMigrateConfig(filename, {apply: false}).status, 'blocked');
+});
+
+test('removed projects and tombstoned containers retain mappable settings while their owners exist', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  const removed = add(main, 'removed');
+  const active = add(aligned);
+  plugin('issue-review', false, main);
+  const scope = containerPluginScope(aligned, containerId);
+  plugin('project-git-hooks', false, aligned, {scope});
+  store.close();
+  read(db => db.prepare("UPDATE containers SET state='tombstone' WHERE project_id=? AND container_id=?")
+    .run(active, containerId));
+
+  const before = snapshot(read);
+  const result = shadowMigrateConfig(filename);
+  assert.equal(result.status, 'ok', JSON.stringify(result.conflicts));
+  assert.equal(result.unexplainedDifferenceCount, 0);
+  assert.ok(result.rows.some(row => row.scope === scope && row.classification === 'mapped'));
+  assert.deepEqual(result.checks.find(row => row.field === 'project-git-hooks.demand' && row.scope === aligned),
+    {scope: aligned, field: 'project-git-hooks.demand', before: false, after: false});
+  const applied = snapshot(read);
+  assert.deepEqual(applied.flow_plugins, before.flow_plugins);
+  assert.deepEqual(applied.projects, before.projects);
+  assert.deepEqual(applied.containers, before.containers);
+  const shadow = openProjectStore(filename, {readOnly: true});
+  try {
+    assert.equal(shadow.projectConfig(removed).document.review.dispatchEnabled, false);
+    assert.equal(shadow.containerConfigOverride(active, containerId).document.gitHooks.installationRequested, false);
+  } finally { shadow.close(); }
+  assert.equal(shadowMigrateConfig(filename).changed, false);
+  assert.deepEqual(snapshot(read), applied);
+});
+
+test('known settings still block when their project or default container owner is absent', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  const projectId = add(main);
+  plugin('issue-review', false, 'acme/missing');
+  const scope = containerPluginScope(main, containerId);
+  plugin('project-git-hooks', false, main, {scope});
+  store.close();
+  read(db => db.prepare('DELETE FROM containers WHERE project_id=?').run(projectId));
+  const before = readFileSync(filename);
+  const result = shadowMigrateConfig(filename);
+  assert.equal(result.status, 'blocked');
+  for (const missing of ['repository:acme/missing', scope]) {
+    assert.ok(result.conflicts.some(row => row.scope === missing && row.reason === 'missing-config-owner'));
+  }
+  assert.deepEqual(readFileSync(filename), before);
+});
+
+test('CLI reports an invalid legacy single-PR profile as a structured conflict', t => {
+  const {filename, store, add, read} = registry(t);
+  const projectId = add(main);
+  store.close();
+  read(db => db.prepare("UPDATE projects SET data=json_set(data, '$.profile.workflow', 1) WHERE repository=?").run(main));
+  const before = readFileSync(filename);
+  for (const flags of [['--dry-run'], []]) {
+    const cli = spawnSync(process.execPath, ['bin/project.mjs', 'config', 'shadow-migrate', '--state', filename, ...flags],
+      {encoding: 'utf8'});
+    assert.equal(cli.status, 1);
+    assert.ok(cli.stdout, cli.stderr);
+    const result = JSON.parse(cli.stdout);
+    assert.equal(result.status, 'blocked');
+    assert.equal(result.changed, false);
+    assert.ok(result.conflicts.some(row => row.projectId === projectId && row.containerId === containerId &&
+      row.reason === 'invalid-floor-or-declaration'));
+    assert.deepEqual(readFileSync(filename), before);
+  }
 });
