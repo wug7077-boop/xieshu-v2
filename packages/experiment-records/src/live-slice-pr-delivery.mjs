@@ -15,7 +15,7 @@ const parentId = /^slice-pr-[a-f\d]{32}$/;
 const childId = /^(slice-pr-[a-f\d]{32})-(1|2|combined)$/;
 const phases = new Set(['preparing-integration', 'integration-blocked', 'delivering', 'merged', 'needs-attention']);
 const corePhases = new Set(['registered', 'discovering-candidate', 'evaluating-gates', 'publishing', 'confirming-created-pr',
-  'checking-ci', 'awaiting-approval', 'rechecking-for-merge', 'sending-feedback', 'awaiting-repair-candidate',
+  'checking-ci', 'awaiting-approval', 'awaiting-review-risk-decision', 'rechecking-for-merge', 'sending-feedback', 'awaiting-repair-candidate',
   'reconciliation-required', 'merged']);
 
 function matches(regex, value) {

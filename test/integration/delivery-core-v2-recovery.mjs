@@ -1,15 +1,20 @@
 import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { watchForChange } from '../../src/control/activity-watch.mjs';
 import { consumeDeliveryTransitions } from '../../src/control/delivery-transition-consumer.mjs';
 import { issueDeliveryManifest } from '../../src/control/issue-delivery-core.mjs';
 
+const execFileAsync = promisify(execFile);
+const deliveryCli = fileURLToPath(new URL('../../bin/delivery.mjs', import.meta.url));
 const pr = 41;
 const mergeSha = 'c'.repeat(40);
 const applied = receipt => ({status: 'applied', receipt});
 const evidence = ({gate, target}, verdict = 'pass') => ({...target, verdict, evidenceId: gate.id});
 
-export async function runDeliveryCoreRecoveryScenarios({run, target, until, store}) {
+export async function runDeliveryCoreRecoveryScenarios({run, target, until, store, address}) {
   const initial = {...target, reportId: 'entry:39'};
   const approval = {repository: target.repository, pr, sha: target.sha, decisionId: 'original-approval'};
   const entries = issueDeliveryManifest.entries;
@@ -19,7 +24,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   });
 
   function runIssue(issue, body, {reads = {}, watches = {}, effects = {}, observeTransition, terminal,
-    manifestEntries = entries} = {}) {
+    manifestEntries = entries, inputOverrides = {}} = {}) {
     let sampled = initial;
     const watchCalls = [];
     const writes = [];
@@ -58,7 +63,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           await observeTransition?.(event);
           return activities.publishTransitionEvent(event, ...args);
         },
-      }), terminal, false);
+      }), terminal, false, inputOverrides);
 
     async function observe(change) {
       const next = watchCalls.length;
@@ -400,5 +405,337 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       },
     },
   }});
-  console.log('deliveryCoreV2 #328+: 12 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape)');
+  // TD-01b Scenario 1: Default 3-round review circuit breaker -> repairHistory -> CLI accept-review-risk -> full pre-publish/pre-merge -> merged.
+  const cbSha1 = initial.sha;
+  const cbSha2 = '1'.repeat(40);
+  const cbSha3 = '2'.repeat(40);
+  const baseReads = [];
+  const candidateReviewContexts = [];
+  const mergeReviewContexts = [];
+  const feedbackContexts = [];
+  const blockingFinding = {
+    path: 'src/core.mjs',
+    line: 42,
+    side: 'candidate',
+    severity: 'blocking',
+    trigger: 'null input',
+    impact: 'throws TypeError',
+    evidence: 'direct dereference',
+    counterevidence: 'no caller guard',
+  };
+  await runIssue(42, async ({handle, workflowId, threadId, service, writes, observe}) => {
+    await until('round 1 feedback sent', () => feedbackContexts.length === 1);
+    assert.deepEqual(feedbackContexts[0].repairHistory, []);
+    assert.deepEqual(feedbackContexts[0].repeat, {repeatCount: 0, consecutiveSame: false, priorRounds: []});
+
+    await observe({sha: cbSha2, reportId: 'entry:cb-2'});
+    await until('round 2 feedback sent with repairHistory + repeat', () => feedbackContexts.length === 2);
+    assert.equal(feedbackContexts[1].repairHistory.length, 1);
+    assert.equal(feedbackContexts[1].repairHistory[0].sha, cbSha1);
+    assert.equal(feedbackContexts[1].repairHistory[0].gateId, 'candidate-review');
+    assert.deepEqual(feedbackContexts[1].repeat, {repeatCount: 1, consecutiveSame: true, priorRounds: [1]});
+
+    await observe({sha: cbSha3, reportId: 'entry:cb-3'});
+    const broken = await phase(handle, 'awaiting-review-risk-decision', 'entry:cb-3');
+    assert.equal(broken.verdict, 'block-for-human');
+    assert.equal(broken.reason, 'review-round-limit-reached');
+    assert.equal(feedbackContexts.length, 2, 'circuit break must NOT dispatch redundant author-feedback');
+    assert.equal(gateCalls(writes, 'author-feedback').length, 2);
+    assert.equal(broken.reviewCircuitBreaker.roundCount, 3);
+    assert.equal(broken.reviewCircuitBreaker.maxRounds, 3);
+    assert.equal(broken.reviewCircuitBreaker.sha, cbSha3);
+    assert.equal(broken.reviewCircuitBreaker.totalFindings, 1);
+    assert.equal(broken.reviewCircuitBreaker.advisoryFindings, 1);
+    assert.equal(broken.reviewCircuitBreaker.acceptedDecision, null);
+    assert.ok(broken.reviewCircuitBreaker.delegationId);
+
+    // Continuation ready item + compact thread_drive_snapshots projection + mainAgentDrive.
+    const cont = await handle.query('continuationState');
+    assert.equal(cont.items.filter(item => item.ready).length, 1);
+    consumeDeliveryTransitions(store);
+    const snap = store.threadDriveSnapshot(threadId);
+    assert.equal(snap.delivery.phase, 'awaiting-review-risk-decision');
+    assert.deepEqual(snap.delivery.reviewCircuitBreaker, {
+      roundCount: 3, maxRounds: 3, sha: cbSha3, totalFindings: 1, acceptedDecision: null,
+    });
+    assert.equal(Object.hasOwn(snap.delivery.reviewCircuitBreaker, 'findings'), false);
+    const {sessionId: threadSession} = store.communicationThread(threadId);
+    assert.equal(service.drive(threadId, {role: 'agent', session: threadSession}).driveState.state, 'RUNNABLE');
+
+    // Run real bin/delivery.mjs accept-review-risk CLI: reject invalid payloads, accept valid, idempotent replay, reject conflicting decisionId.
+    const runDeliveryCli = (...args) => execFileAsync(process.execPath, [deliveryCli, ...args], {
+      env: {...process.env, TEMPORAL_ADDRESS: address},
+    });
+    const riskDecision = {
+      repository: target.repository,
+      sha: cbSha3,
+      decisionId: 'risk-dec-42',
+      reason: '维护者已核对影响范围并决定按风险接受放行',
+    };
+    for (const bad of [
+      {...riskDecision, sha: cbSha2},
+      {...riskDecision, repository: 'other/repo'},
+      {...riskDecision, reason: '   '},
+    ]) {
+      await assert.rejects(
+        runDeliveryCli('accept-review-risk', workflowId, JSON.stringify(bad)),
+        error => error.code === 1 && /Review risk acceptance rejected/.test(error.stderr),
+      );
+    }
+    const acceptedOut = JSON.parse((await runDeliveryCli('accept-review-risk', workflowId, JSON.stringify(riskDecision))).stdout);
+    assert.deepEqual(acceptedOut, {workflowId, result: {status: 'accepted', sha: cbSha3, decisionId: 'risk-dec-42'}});
+    // Same decisionId is idempotent.
+    const replayOut = JSON.parse((await runDeliveryCli('accept-review-risk', workflowId, JSON.stringify(riskDecision))).stdout);
+    assert.deepEqual(replayOut, acceptedOut);
+    // Different decisionId on same candidate is rejected.
+    await assert.rejects(
+      runDeliveryCli('accept-review-risk', workflowId, JSON.stringify({...riskDecision, decisionId: 'risk-dec-conflict'})),
+      error => error.code === 1 && /Review risk acceptance rejected/.test(error.stderr),
+    );
+
+    const awaitingApproval = await phase(handle, 'awaiting-approval', 'entry:cb-3');
+    assert.equal(awaitingApproval.pr, pr);
+    assert.equal(awaitingApproval.reviewCircuitBreaker.acceptedDecision.decisionId, 'risk-dec-42');
+    // pre-publish re-ran candidate-base, reused review-dispatch (1 dispatch for cbSha3), and executed push + publish normally.
+    assert.ok(baseReads.filter(sha => sha === cbSha3).length >= 2);
+    assert.equal(gateCalls(writes, 'review-dispatch').filter(({context}) => context.target.sha === cbSha3).length, 1);
+    assert.equal(gateCalls(writes, 'push-initial-candidate').filter(({context}) => context.target.sha === cbSha3).length, 1);
+    assert.equal(gateCalls(writes, 'publish-candidate').filter(({context}) => context.target.sha === cbSha3).length, 1);
+    const passedCandidateReview = candidateReviewContexts.at(-1);
+    assert.deepEqual(passedCandidateReview.reviewRiskAcceptance, {
+      sha: cbSha3,
+      delegationId: broken.reviewCircuitBreaker.delegationId,
+      decisionId: 'risk-dec-42',
+      reason: riskDecision.reason,
+    });
+
+    await handle.executeUpdate('approve', {args: [{...approval, sha: cbSha3}]});
+    const merged = await handle.result();
+    assert.equal(merged.phase, 'merged');
+    assert.equal(merged.mergeSha, mergeSha);
+    assert.deepEqual(mergeReviewContexts.at(-1).reviewRiskAcceptance, passedCandidateReview.reviewRiskAcceptance);
+    assert.deepEqual(gateCalls(writes, 'merge-candidate')[0].context.reviewRiskAcceptance, passedCandidateReview.reviewRiskAcceptance);
+  }, {
+    reads: {
+      'candidate-base'(context) {
+        baseReads.push(context.target.sha);
+        return evidence(context);
+      },
+      'candidate-review'(context) {
+        candidateReviewContexts.push(context);
+        const delegationId = context.stageOutcomes['review-dispatch']?.receipt?.operationId;
+        if (context.reviewRiskAcceptance?.sha === context.target.sha &&
+            context.reviewRiskAcceptance.delegationId === delegationId &&
+            context.reviewRiskAcceptance.decisionId === 'risk-dec-42') {
+          return {
+            ...evidence(context, 'pass'),
+            receipt: {kind: 'review-risk-accepted', delegationId, sha: context.target.sha, decisionId: 'risk-dec-42'},
+          };
+        }
+        return {
+          ...evidence(context, 'reject-to-author'),
+          reason: 'review-findings',
+          summary: 'src/core.mjs:42 throws TypeError',
+          receipt: {
+            kind: 'review',
+            delegationId,
+            sha: context.target.sha,
+            findings: [blockingFinding],
+            totalFindings: 1,
+            omittedFindings: 0,
+            advisoryFindings: 1,
+          },
+        };
+      },
+      'merge-review'(context) {
+        mergeReviewContexts.push(context);
+        assert.equal(context.reviewRiskAcceptance?.sha, cbSha3);
+        assert.equal(context.reviewRiskAcceptance?.decisionId, 'risk-dec-42');
+        return evidence(context, 'pass');
+      },
+    },
+    effects: {
+      'author-feedback': {
+        dispatch(_key, context) {
+          feedbackContexts.push(context);
+          return applied({status: 'confirmed', messageId: 'msg-cb-' + feedbackContexts.length});
+        },
+      },
+    },
+  });
+
+  // TD-01b Scenario 2: Custom maxReviewRounds=2 -> new failing SHA during wait immediately re-breaks (no infinite loop) -> clean SHA clears breaker & merges without risk acceptance.
+  const s2Sha2 = '3'.repeat(40);
+  const s2Sha3 = '4'.repeat(40);
+  const s2Sha4 = '5'.repeat(40);
+  const s2MergeContexts = [];
+  await runIssue(43, async ({handle, writes, observe}) => {
+    await until('scenario 2 round 1 feedback', () => gateCalls(writes, 'author-feedback').length === 1);
+    await observe({sha: s2Sha2, reportId: 'entry:s2-2'});
+    const firstBreak = await phase(handle, 'awaiting-review-risk-decision', 'entry:s2-2');
+    assert.equal(firstBreak.reviewCircuitBreaker.roundCount, 2);
+    assert.equal(firstBreak.reviewCircuitBreaker.maxRounds, 2);
+
+    // Author pushes s2Sha3 that still fails review -> immediately re-breaks without sending author-feedback.
+    await observe({sha: s2Sha3, reportId: 'entry:s2-3'});
+    const secondBreak = await phase(handle, 'awaiting-review-risk-decision', 'entry:s2-3');
+    assert.equal(secondBreak.reviewCircuitBreaker.roundCount, 3);
+    assert.equal(secondBreak.reviewCircuitBreaker.sha, s2Sha3);
+    assert.equal(gateCalls(writes, 'author-feedback').length, 1);
+
+    // Risk acceptance for superseded sha2 is rejected.
+    await assert.rejects(
+      handle.executeUpdate('acceptReviewRisk', {args: [{repository: target.repository, sha: s2Sha2, decisionId: 'stale', reason: 'old sha'}]}),
+      error => error?.cause?.type === 'InvalidReviewRiskAcceptance',
+    );
+
+    // Author pushes clean s2Sha4 -> clears reviewCircuitBreaker, passes without any risk acceptance, and merges.
+    await observe({sha: s2Sha4, reportId: 'entry:s2-4'});
+    const cleanApproval = await phase(handle, 'awaiting-approval', 'entry:s2-4');
+    assert.equal(cleanApproval.reviewCircuitBreaker, undefined);
+    await handle.executeUpdate('approve', {args: [{...approval, sha: s2Sha4}]});
+    const result = await handle.result();
+    assert.equal(result.phase, 'merged');
+    assert.equal(s2MergeContexts.at(-1).reviewRiskAcceptance, undefined);
+    assert.equal(gateCalls(writes, 'merge-candidate')[0].context.reviewRiskAcceptance, undefined);
+  }, {
+    inputOverrides: {maxReviewRounds: 2},
+    reads: {
+      'candidate-review'(context) {
+        if (context.target.sha === s2Sha4) return evidence(context, 'pass');
+        return {
+          ...evidence(context, 'reject-to-author'),
+          reason: 'review-findings',
+          summary: 'still failing',
+          receipt: {
+            kind: 'review',
+            delegationId: context.stageOutcomes['review-dispatch']?.receipt?.operationId,
+            sha: context.target.sha,
+            findings: [blockingFinding],
+            totalFindings: 1,
+            omittedFindings: 0,
+          },
+        };
+      },
+      'merge-review'(context) {
+        s2MergeContexts.push(context);
+        return evidence(context, 'pass');
+      },
+    },
+  });
+
+  // TD-01b Scenario 3: New SHA pushed AFTER acceptReviewRisk automatically invalidates the prior risk acceptance.
+  const s3Sha1 = initial.sha;
+  const s3Sha2 = '6'.repeat(40);
+  const s3CiWaiting = Promise.withResolvers();
+  const s3SeenAcceptances = [];
+  await runIssue(44, async ({handle, writes, observe}) => {
+    await phase(handle, 'awaiting-review-risk-decision', initial.reportId);
+    await handle.executeUpdate('acceptReviewRisk', {args: [{
+      repository: target.repository, sha: s3Sha1, decisionId: 'risk-s3-1', reason: 'accept sha1',
+    }]});
+    await s3CiWaiting.promise;
+    // Before merge, author submits a new SHA s3Sha2 -> risk acceptance for s3Sha1 must NOT carry over to s3Sha2!
+    await observe({sha: s3Sha2, reportId: 'entry:s3-2'});
+    const ready = await phase(handle, 'awaiting-approval', 'entry:s3-2');
+    assert.equal(ready.reviewCircuitBreaker, undefined);
+    await handle.executeUpdate('approve', {args: [{...approval, sha: s3Sha2}]});
+    const merged = await handle.result();
+    assert.equal(merged.phase, 'merged');
+    assert.deepEqual(
+      s3SeenAcceptances.filter(item => item.sha === s3Sha2).map(item => item.acceptance),
+      [undefined, undefined],
+    );
+    assert.equal(gateCalls(writes, 'merge-candidate')[0].context.reviewRiskAcceptance, undefined);
+  }, {
+    inputOverrides: {maxReviewRounds: 1},
+    reads: {
+      'candidate-review'(context) {
+        s3SeenAcceptances.push({gate: 'candidate-review', sha: context.target.sha, acceptance: context.reviewRiskAcceptance});
+        if (context.target.sha === s3Sha2 || context.reviewRiskAcceptance?.sha === s3Sha1) return evidence(context, 'pass');
+        return {
+          ...evidence(context, 'reject-to-author'),
+          reason: 'review-findings',
+          receipt: {
+            kind: 'review',
+            delegationId: context.stageOutcomes['review-dispatch']?.receipt?.operationId,
+            sha: context.target.sha,
+            findings: [blockingFinding],
+            totalFindings: 1,
+            omittedFindings: 0,
+          },
+        };
+      },
+      'candidate-verification'(context) {
+        if (context.target.sha === s3Sha1) {
+          s3CiWaiting.resolve();
+          return evidence(context, 'wait');
+        }
+        return evidence(context, 'pass');
+      },
+      'merge-review'(context) {
+        s3SeenAcceptances.push({gate: 'merge-review', sha: context.target.sha, acceptance: context.reviewRiskAcceptance});
+        return evidence(context, 'pass');
+      },
+    },
+    watches: {
+      'candidate-verification': async context => {
+        await delay(30_000, undefined, {signal: context.cancellationSignal});
+        return evidence(context, 'wait');
+      },
+    },
+  });
+
+  // TD-01b B1 regression: pre-upgrade reservation pinned to candidate-review@v3 / merge-review@v3
+  // (with maxReviewRounds omitted) cold-starting on upgraded code must stay on legacy repair behavior
+  // after 3 consecutive review rejections instead of deadlocking in an un-acceptably circuit-broken state.
+  const legacyV3Entries = entries.map(entry =>
+    ['candidate-review', 'merge-review'].includes(entry.id)
+      ? {...entry, implementationVersion: 'v3', paramsDigest: 'legacy-v3-' + entry.id}
+      : entry.id === 'author-feedback'
+        ? {...entry, implementationVersion: 'v2', paramsDigest: 'legacy-v2-' + entry.id}
+        : entry,
+  );
+  const b1Shas = [initial.sha, '7'.repeat(40), '8'.repeat(40), '9'.repeat(40)];
+  await runIssue(45, async ({handle, writes, observe}) => {
+    await until('legacy round 1 feedback', () => gateCalls(writes, 'author-feedback').length === 1);
+    assert.equal(gateCalls(writes, 'author-feedback')[0].context.repairHistory, undefined);
+    await observe({sha: b1Shas[1], reportId: 'entry:b1-2'});
+    await until('legacy round 2 feedback', () => gateCalls(writes, 'author-feedback').length === 2);
+    await observe({sha: b1Shas[2], reportId: 'entry:b1-3'});
+    await until('legacy round 3 feedback without circuit breaker deadlock', () => gateCalls(writes, 'author-feedback').length === 3);
+    const afterThird = await handle.query('state');
+    assert.notEqual(afterThird.phase, 'awaiting-review-risk-decision');
+    assert.equal(afterThird.reviewCircuitBreaker, undefined);
+
+    await observe({sha: b1Shas[3], reportId: 'entry:b1-4'});
+    await phase(handle, 'awaiting-approval', 'entry:b1-4');
+    await handle.executeUpdate('approve', {args: [{...approval, sha: b1Shas[3]}]});
+    const merged = await handle.result();
+    assert.equal(merged.phase, 'merged');
+    assert.equal(merged.sha, b1Shas[3]);
+    assert.equal(gateCalls(writes, 'author-feedback').length, 3);
+  }, {
+    manifestEntries: legacyV3Entries,
+    reads: {
+      'candidate-review'(context) {
+        if (context.target.sha === b1Shas[3]) return evidence(context, 'pass');
+        return {
+          ...evidence(context, 'reject-to-author'),
+          reason: 'review-findings',
+          summary: 'legacy v3 finding',
+          receipt: {
+            kind: 'review',
+            delegationId: context.stageOutcomes['review-dispatch']?.receipt?.operationId,
+            sha: context.target.sha,
+            findings: [blockingFinding],
+            totalFindings: 1,
+            omittedFindings: 0,
+          },
+        };
+      },
+    },
+  });
+
+  console.log('deliveryCoreV2 #328+: 16 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance & legacy v3 cold-start)');
 }

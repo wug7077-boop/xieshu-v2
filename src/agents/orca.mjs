@@ -5,7 +5,7 @@ import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { formatReviewFeedbackBlock } from '../domain/author-feedback.mjs';
+import { formatRepairHistoryBlock, formatReviewFeedbackBlock } from '../domain/author-feedback.mjs';
 import { parseCandidateMarker } from '../domain/candidate-marker.mjs';
 import { checkFeedbackWriter } from './delivery-writer-binding.mjs';
 import { orcaTerminalEnvironment, terminalHandleFormat } from './native-orca.mjs';
@@ -112,7 +112,12 @@ function operationId(workflowId, key) {
 }
 
 function messageBody(input, receipt, runtime) {
-  const reviewBlock = receipt.reviewFeedback ? formatReviewFeedbackBlock(receipt.reviewFeedback) : '';
+  const reviewBlock = receipt.reviewFeedback
+    ? formatReviewFeedbackBlock(receipt.reviewFeedback, { wellFormed: runtime.wellFormedFeedback !== false })
+    : '';
+  const repairHistoryBlock = Array.isArray(receipt.repairHistory) && receipt.repairHistory.length > 0
+    ? formatRepairHistoryBlock(receipt.repairHistory, receipt.repeat)
+    : '';
   const prePublish = (receipt.pathGate || receipt.baseDrift || Boolean(reviewBlock)) && receipt.pr == null;
   const prompt = receipt.baseDrift
     ? '请根据以上反馈在当前工作树同步最新目标分支（rebase 或 merge），处理冲突并重新完成验证。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：'
@@ -127,6 +132,7 @@ function messageBody(input, receipt, runtime) {
     `checkUrl: ${receipt.checkUrl ?? ''}`,
     `summary: ${receipt.summary ?? ''}`,
     ...(reviewBlock ? ['', reviewBlock] : []),
+    ...(repairHistoryBlock ? ['', repairHistoryBlock] : []),
     '',
     prompt,
     ...(runtime.instructions ?? []),

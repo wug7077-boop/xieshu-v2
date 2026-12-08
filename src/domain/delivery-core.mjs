@@ -10,6 +10,51 @@ export const GATE_VERDICTS = Object.freeze([
 
 const text = value => typeof value === 'string' && value.length > 0 && value === value.trim();
 const digest = value => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(value))));
+const SHA40 = /^[a-f0-9]{40}$/;
+const SINGLE_LINE_ID = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
+const UNSAFE_REASON_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
+
+export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
+export const MIN_MAX_REVIEW_ROUNDS = 1;
+export const MAX_MAX_REVIEW_ROUNDS = 20;
+export const REVIEW_RISK_REASON_LIMIT = 1000;
+
+export function isValidMaxReviewRounds(value) {
+  return Number.isSafeInteger(value) && value >= MIN_MAX_REVIEW_ROUNDS && value <= MAX_MAX_REVIEW_ROUNDS;
+}
+
+/** Validate a maintainer's review-risk acceptance decision against the pinned circuit-broken candidate. */
+export function validateReviewRiskAcceptance(decision, expected) {
+  if (!decision || typeof decision !== 'object' || Array.isArray(decision)) {
+    return {valid: false, reason: '风险接受决定须为 JSON 对象'};
+  }
+  if (!expected || typeof expected !== 'object' || !text(expected.repository) || !SHA40.test(expected.sha ?? '')) {
+    return {valid: false, reason: '缺少有效的熔断目标绑定'};
+  }
+  const {repository, sha, decisionId, reason} = decision;
+  if (typeof repository !== 'string' || repository !== expected.repository) {
+    return {valid: false, reason: '风险接受决定须匹配原仓库'};
+  }
+  if (typeof sha !== 'string' || !SHA40.test(sha) || sha !== expected.sha) {
+    return {valid: false, reason: '风险接受决定须匹配当前熔断候选的完整 40 位 SHA'};
+  }
+  if (!text(decisionId) || !SINGLE_LINE_ID.test(decisionId)) {
+    return {valid: false, reason: '决定 ID 须为 128 字符以内的非空单行标识'};
+  }
+  if (typeof reason !== 'string' || !reason.trim() || reason.length > REVIEW_RISK_REASON_LIMIT ||
+      UNSAFE_REASON_CONTROL.test(reason) || (typeof reason.isWellFormed === 'function' && !reason.isWellFormed())) {
+    return {valid: false, reason: `风险接受理由须为不超过 ${REVIEW_RISK_REASON_LIMIT} 字符的非空安全文本`};
+  }
+  return {
+    valid: true,
+    decision: {
+      repository,
+      sha,
+      decisionId,
+      reason: reason.trim(),
+    },
+  };
+}
 
 /** Pin the declared order and hash a canonical projection of each entry. */
 export function parseGateManifest(entries) {

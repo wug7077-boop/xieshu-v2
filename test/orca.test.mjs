@@ -866,4 +866,35 @@ test('renders reviewFeedback block for pre-publish and pre-merge while reconcili
   await assert.rejects(sendFeedback(legacyTarget, legacyReceipt), /response lost/);
   assert.equal(legacyBody, expectedLegacyBody);
   assert.deepEqual(await reconcileFeedback(legacyTarget, legacyReceipt), { status: 'confirmed', messageId: 'msg_legacy_v1' });
+
+  // Empty repairHistory keeps body byte-for-byte identical; non-empty appends compact repairHistory block & repeat warning.
+  const repairDir = path.join(root, 'repair-memory-receipts');
+  process.env.V2_RECEIPT_DIR = repairDir;
+  const repairBodies = [];
+  const repairTarget = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      repairBodies.push(args[args.indexOf('--body') + 1]);
+      return JSON.stringify({ result: { message: { id: `msg_rm_${repairBodies.length}` } } });
+    }
+    return fixture(exe, args, options);
+  });
+  await sendFeedback(repairTarget, {
+    key: 'rm-empty', sha: head, pr: null, checkUrl: null, summary: 'src/core.mjs:42 throws TypeError',
+    repairHistory: [], repeat: { repeatCount: 0, consecutiveSame: false, priorRounds: [] },
+  });
+  assert.equal(repairBodies[0], expectedLegacyBody.replace('legacy-v1-key', 'rm-empty'));
+
+  await sendFeedback(repairTarget, {
+    key: 'rm-repeat', sha: head, pr: null, checkUrl: null, summary: 'src/core.mjs:42 throws TypeError',
+    reviewFeedback,
+    repairHistory: [{
+      round: 1, sha: '1'.repeat(40), stage: 'pre-publish', gateId: 'candidate-review',
+      reason: 'review-findings', fingerprint: '0123456789abcdef', highlights: ['src/core.mjs:42 throws TypeError'],
+    }],
+    repeat: { repeatCount: 1, consecutiveSame: true, priorRounds: [1] },
+  });
+  assert.match(repairBodies[1], /repairHistory \(1\):/);
+  assert.match(repairBodies[1], /round 1 \[pre-publish\/candidate-review\] 111111111111 review-findings/);
+  assert.match(repairBodies[1], /repeatWarning:/);
+  assert.match(repairBodies[1], /XIESHU_BLOCKED/);
 });

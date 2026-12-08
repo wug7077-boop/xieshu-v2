@@ -2,7 +2,14 @@ import { mergeGuardFloor } from '../domain/guard-floor.mjs';
 import { guardFloorViolation } from '../domain/path-policy.mjs';
 import { existsSync } from 'node:fs';
 import { listRoleAgentModels, prepareAgentProfileMutation, resolveRoleAgentProfile } from './agent-profiles.mjs';
-import { DEFAULT_ISSUE_REVIEW_AGENT, isIssueReviewAgent, isIssueReviewModelId } from '../domain/issue-review.mjs';
+import {
+  DEFAULT_ISSUE_REVIEW_AGENT,
+  DEFAULT_MAX_REVIEW_ROUNDS,
+  isIssueReviewAgent,
+  isIssueReviewModelId,
+  isValidMaxReviewRounds,
+  normalizeMaxReviewRounds,
+} from '../domain/issue-review.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import { containerPluginScope, openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
 
@@ -157,7 +164,17 @@ function reviewSettings({ agent, model, effort }) {
   return { agent, model, ...(effort && { effort }) };
 }
 
-function projectPluginState(entry, stored, scope, settings = { agent: DEFAULT_ISSUE_REVIEW_AGENT, model: null }) {
+function isConcreteRepositoryScope(scope) {
+  return typeof scope === 'string' && scope.startsWith(`${REPOSITORY_SCOPE}:`);
+}
+
+function projectPluginState(
+  entry,
+  stored,
+  scope,
+  settings = { agent: DEFAULT_ISSUE_REVIEW_AGENT, model: null },
+  reviewPolicy,
+) {
   return {
     id: entry.id,
     name: entry.name,
@@ -170,6 +187,7 @@ function projectPluginState(entry, stored, scope, settings = { agent: DEFAULT_IS
     mandatory: entry.mandatory === true,
     updatedAt: stored?.updatedAt ?? null,
     ...(entry.id === ISSUE_REVIEW && { settings }),
+    ...(entry.id === ISSUE_REVIEW && isConcreteRepositoryScope(scope) && reviewPolicy && { reviewPolicy }),
   };
 }
 
@@ -203,6 +221,7 @@ export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE, reposito
   const storePath = filename ?? await projectStorePath({ required: false });
   const storedById = new Map();
   let review = repository === undefined ? undefined : issueReviewSettings(null, repository);
+  let reviewPolicy = repository === undefined ? undefined : issueReviewMaxRounds(null, repository);
   if (storePath && existsSync(storePath)) {
     const store = openProjectStore(storePath, { readOnly: true });
     try {
@@ -212,7 +231,10 @@ export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE, reposito
         const row = store.flowPlugin(entry.id, targetScope);
         if (row) storedById.set(entry.id, row);
       }
-      if (repository !== undefined) review = issueReviewSettings(store, repository);
+      if (repository !== undefined) {
+        review = issueReviewSettings(store, repository);
+        reviewPolicy = issueReviewMaxRounds(store, repository);
+      }
     } finally {
       store.close();
     }
@@ -224,6 +246,7 @@ export async function listFlowPlugins({ filename, scope = GLOBAL_SCOPE, reposito
       storedById.get(entry.id),
       pluginScope(entry, repository),
       entry.id === ISSUE_REVIEW ? review : undefined,
+      entry.id === ISSUE_REVIEW ? reviewPolicy : undefined,
     )),
   };
 }
@@ -273,7 +296,13 @@ export function prepareFlowPluginState(
     }
     const record = {...store.flowPlugin(entry.id, targetScope), id: entry.id, scope: targetScope, enabled, updatedAt: now()};
     store.putFlowPlugin(record);
-    return projectPluginState(entry, record, targetScope, id === ISSUE_REVIEW ? issueReviewSettings(store, repository) : undefined);
+    return projectPluginState(
+      entry,
+      record,
+      targetScope,
+      id === ISSUE_REVIEW ? issueReviewSettings(store, repository) : undefined,
+      id === ISSUE_REVIEW && isConcreteRepositoryScope(targetScope) ? issueReviewMaxRounds(store, repository) : undefined,
+    );
   };
 }
 
@@ -296,19 +325,54 @@ export async function listIssueReviewModels({ filename, repository, agent = DEFA
 }
 
 export function prepareIssueReviewSettings(
-  { agent, model, effort },
+  { agent, model, effort, maxReviewRounds },
   { repository, now = () => new Date().toISOString() } = {},
 ) {
   const scope = repositoryScope(repository);
-  if (agent === undefined && model === undefined && effort === undefined) throw invalidPlugin('至少设置审查 Agent、模型或思维强度');
+  const hasProfileFields = agent !== undefined || model !== undefined || effort !== undefined;
+  const hasRounds = maxReviewRounds !== undefined;
+  if (!hasProfileFields && !hasRounds) {
+    throw invalidPlugin('至少设置审查 Agent、模型、思维强度或停损轮次上限');
+  }
+  let nextRounds;
+  if (hasRounds) {
+    nextRounds = maxReviewRounds === null || maxReviewRounds === 'default'
+      ? null
+      : normalizeMaxReviewRounds(maxReviewRounds);
+  }
   if (agent !== undefined && !isIssueReviewAgent(agent)) throw invalidPlugin('审查 Agent 须为 claude、codex 或 antigravity');
   const value = typeof model === 'string' ? model.trim() : model;
   if (value !== undefined && value !== '' && !isIssueReviewModelId(value)) throw invalidPlugin('模型须为 128 字符以内的模型 ID，留空使用 Orca 默认模型');
   const entry = catalogById.get(ISSUE_REVIEW);
-  const apply = prepareAgentProfileMutation({ role: 'review', scope, repository, agent, model: value, effort }, { now });
+  const apply = hasProfileFields
+    ? prepareAgentProfileMutation({ role: 'review', scope, repository, agent, model: value, effort }, { now })
+    : null;
   return store => {
-    const { effective } = apply(store);
-    return projectPluginState(entry, store.flowPlugin(entry.id, scope), scope, reviewSettings(effective));
+    let effective;
+    if (apply) {
+      ({ effective } = apply(store));
+    } else {
+      const project = store.get(repository);
+      if (!project || project.state === 'removed') {
+        throw Object.assign(new Error('目标仓库必须已登记'), { status: 422, code: 'repository-not-registered' });
+      }
+      effective = issueReviewSettings(store, repository);
+    }
+    let stored = store.flowPlugin(entry.id, scope);
+    if (hasRounds) {
+      const { maxReviewRounds: _prevRounds, ...rest } = stored ?? {};
+      const record = {
+        ...rest,
+        id: entry.id,
+        scope,
+        enabled: stored ? Boolean(stored.enabled) : entry.defaultEnabled,
+        updatedAt: stored?.updatedAt && apply ? stored.updatedAt : now(),
+        ...(nextRounds !== null && { maxReviewRounds: nextRounds }),
+      };
+      store.putFlowPlugin(record);
+      stored = record;
+    }
+    return projectPluginState(entry, stored, scope, reviewSettings(effective), issueReviewMaxRounds(store, repository));
   };
 }
 
@@ -342,6 +406,14 @@ export function isIssueReviewEnabled(store, repository) {
 export function issueReviewSettings(store, repository) {
   repositoryScope(repository);
   return reviewSettings(resolveRoleAgentProfile(store, 'review', { repository }));
+}
+
+export function issueReviewMaxRounds(store, repository) {
+  const scope = repositoryScope(repository);
+  const stored = store?.flowPlugin?.(ISSUE_REVIEW, scope)?.maxReviewRounds;
+  return isValidMaxReviewRounds(stored)
+    ? { maxReviewRounds: stored, source: 'explicit' }
+    : { maxReviewRounds: DEFAULT_MAX_REVIEW_ROUNDS, source: 'default' };
 }
 
 export function isWorktreeDisplayNameEnabled(store) {

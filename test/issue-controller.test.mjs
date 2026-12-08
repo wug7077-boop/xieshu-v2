@@ -852,7 +852,7 @@ test('foreground CLIs reject retired forms before opening a Temporal connection'
     assert.equal(retired.stdout, '');
     assert.match(retired.stderr, new RegExp(`V1 交付子命令 ${args[0]} 已退场.*deliveryCoreV2.*get 与 approve`));
   }
-  for (const args of [['get', 'fixture-run'], ['approve', 'fixture-run', '{}']]) {
+  for (const args of [['get', 'fixture-run'], ['approve', 'fixture-run', '{}'], ['accept-review-risk', 'fixture-run', '{}']]) {
     const active = run('delivery.mjs', args);
     assert.equal(active.status, 1);
     assert.match(active.stderr, /Set TEMPORAL_ADDRESS/);

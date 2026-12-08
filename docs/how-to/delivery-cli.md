@@ -28,7 +28,7 @@ Orca 1.4.290 起，后台派工和派审默认使用 4330 的专属 Orca 发件�
 
 普通单 PR 工单要求项目已接入本地登记库，由 `deliveryCoreV2` 办理。已登记的 V2 工单沿原 Run 恢复。旧交付引擎已退场，原登记和试验归档供回读。后续交付由操作员另开工单。[交付引擎退场决定](../adr/0002-retire-v1-delivery-engine.md)
 
-v2 开工回执的 `registration` 是 `npm run delivery -- get` 和 `npm run delivery -- approve` 使用的登记 Workflow ID，形如 `<任务 ID>-intake`。`xieshu approval-path` 返回批准文件路径，文件内的 `workflowId` 填任务 ID 本身（无 `-intake` 后缀）。`approve` 回执确认接单，最终合并提交从该 Run 的状态读取。[原 Run 裁决](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
+v2 开工回执的 `registration` 是 `npm run delivery -- get`、`npm run delivery -- approve` 与 `npm run delivery -- accept-review-risk` 使用的登记 Workflow ID，形如 `<任务 ID>-intake`。`xieshu approval-path` 返回批准文件路径，文件内的 `workflowId` 填任务 ID 本身（无 `-intake` 后缀）。`approve` 回执确认接单，最终合并提交从该 Run 的状态读取。[原 Run 裁决](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
 
 新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。Worker 委托树、澄清主题树和文档治理树同样命名，分别用本次委托已确认的角色、主题标题和治理任务。设置失败时 CLI 记录告警并继续开工，待补状态及原因记入登记库；存量树的归属回读与补名见[工作树盘点与补名](workbenches.md#工作树盘点与补名)。
 
@@ -75,9 +75,11 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 ### 查看与批准单 PR 交付
 
-交付管理命令保留 `get` 与 `approve`。原 V1 手动信号 `event candidate|ci` 和 `stop-base-sync`、`reconcile-feedback`、`reconcile-publication`、`reconcile-merge` 已退场。V2 自动发现候选、观察 CI 并沿原操作键对账。[退场决定](../adr/0002-retire-v1-delivery-engine.md)
+交付管理命令保留 `get`、`approve` 与 `accept-review-risk`。原 V1 手动信号 `event candidate|ci` 和 `stop-base-sync`、`reconcile-feedback`、`reconcile-publication`、`reconcile-merge` 已退场。V2 自动发现候选、观察 CI 并沿原操作键对账。[退场决定](../adr/0002-retire-v1-delivery-engine.md)
 
 用 `npm run delivery -- get <任务 ID>-intake` 查看原 Run。首次推送、创建 PR、返修反馈、重测和合并均先保存门禁意图。外部回执不明时，原 Run 沿原门禁操作键核对并继续等待。用状态的 `stage`、`gateId`、`verdict`、`reason` 和 `target` 定位实际等待原因和受影响的仓库、PR、分支及候选。
+
+普通单 PR 工单默认启用 3 轮发布前审查停损熔断，可按已登记仓库通过 `npm run project -- flow-plugins configure issue-review --repository <owner/repo> --max-review-rounds <1-20|default>` 调整（仅对之后新登记的工单冻结生效，不影响在途 Run）。前 `maxReviewRounds - 1` 次发布前审查打回通过 `author-feedback@v3` 附带紧凑历史失败记忆与重复失败软停损引导返回原会话；达到第 `maxReviewRounds` 轮时原 Run 停止自动返修并进入 `phase: "awaiting-review-risk-decision"`（`reason: "review-round-limit-reached"`）。若维护者核对未清阻塞发现后确认按风险接受放行，提交 `npm run delivery -- accept-review-risk <任务 ID>-intake '{"repository":"owner/repo","sha":"<完整40位SHA>","decisionId":"<单行决定ID>","reason":"<风险接受理由>"}'`（同 `decisionId` 幂等，换 SHA 自动失效）。放行后原 Run 在同一候选上重新执行 `pre-publish`（`candidate-base`、`push-initial-candidate`、`publish-candidate` 照常执行，`candidate-review@v4` 核验放行决定）并在后续 `pre-merge` 的 `merge-review@v4` 与合并前复核中一致认可。
 
 收到对仓库、PR、完整 SHA 的明确决定后，由操作员运行 `xieshu approval-path <工单号>` 回读原登记的批准文件位置。文件包含 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`，其中 `workflowId` 填任务 ID。用 `npm run delivery -- approve <任务 ID>-intake '<决定 JSON>'` 提交 `repository`、`pr`、`sha`、`decisionId`，沿用开工回执中的 `TEMPORAL_ADDRESS`。收到 `accepted` 后，原 Run 继续重测、复核及合并。用 `get` 查最终 `phase: "merged"` 与 `mergeSha`。[分离式门禁与原 Run](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
 

@@ -29,6 +29,7 @@ const phaseNames = Object.freeze({
   publishing: '发布候选',
   'checking-ci': '等待 CI',
   'awaiting-approval': '等待批准',
+  'awaiting-review-risk-decision': '审查超限待人工裁决',
   'rechecking-for-merge': '合并前复核',
   merging: '正在合并',
   merged: '已合并',
