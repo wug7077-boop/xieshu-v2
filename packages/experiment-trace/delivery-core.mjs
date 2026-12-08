@@ -65,10 +65,33 @@ export function deliveryCoreActivityRow(start, schedule, event) {
   if (activity === 'publishTransitionEvent' && context?.epoch === start.originalExecutionRunId &&
       context.stream === request.workflowId && Number.isSafeInteger(context.sequence) && context.sequence > 0 &&
       context.sequence === result?.sequence && context.sequence === context.payload?.state?.publishedSequence) {
-    const {phase, pr, sha, verdict} = context.payload.state;
+    const {phase, pr, sha, verdict, reason, reviewCircuitBreaker} = context.payload.state;
     if (context.kind === 'delivery.approved' && phase === 'rechecking-for-merge') {
       return row(event, 'approval', '记录候选批准', 'engine', 'approved', {},
         {pr: prNumber(pr) ? pr : undefined, candidateSha: safeSha(sha)}, '原 Run 持久化批准并进入合并前重测。', [schedule]);
+    }
+    if (context.kind === 'delivery.review-circuit-broken' && phase === 'awaiting-review-risk-decision') {
+      return row(event, 'review-circuit-breaker', '发布前审查停损熔断', 'engine', 'block-for-human', {},
+        fields({
+          phase,
+          verdict: verdicts.has(verdict) ? verdict : undefined,
+          reason: reason === 'review-round-limit-reached' ? reason : undefined,
+          candidateSha: safeSha(sha),
+          roundCount: Number.isSafeInteger(reviewCircuitBreaker?.roundCount) ? reviewCircuitBreaker.roundCount : undefined,
+          maxRounds: Number.isSafeInteger(reviewCircuitBreaker?.maxRounds) ? reviewCircuitBreaker.maxRounds : undefined,
+          totalFindings: Number.isSafeInteger(reviewCircuitBreaker?.totalFindings) ? reviewCircuitBreaker.totalFindings : undefined,
+        }),
+        '发布前独立审查打回已达上限，原 Run 暂停自动返修并转人工裁决。', [schedule]);
+    }
+    if (context.kind === 'delivery.review-risk-accepted' && phase === 'publishing') {
+      return row(event, 'review-risk-acceptance', '记录审查风险接受放行', 'engine', 'accepted', {},
+        fields({
+          phase,
+          candidateSha: safeSha(sha),
+          decisionId: typeof reviewCircuitBreaker?.acceptedDecision?.decisionId === 'string'
+            ? reviewCircuitBreaker.acceptedDecision.decisionId : undefined,
+        }),
+        '维护者已提交匹配固定候选的风险接受决定，原 Run 重新执行发布前门禁。', [schedule]);
     }
     return {...row(event, 'delivery-transition', '持久化交付状态', 'engine', 'recorded', {},
       fields({phase: /^[a-z-]{1,60}$/.test(phase) ? phase : undefined, verdict: verdicts.has(verdict) ? verdict : undefined,

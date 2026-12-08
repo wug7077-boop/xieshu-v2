@@ -13,17 +13,29 @@ import {
   isIssueRevisionAdmissionEnabled,
   isFlowPluginEnabled,
   isProjectGitHooksEnabled,
+  issueReviewMaxRounds,
   listFlowPlugins,
   setFlowPluginEnabled,
   setIssueReviewSettings,
   listIssueReviewModels,
   issueReviewSettings,
 } from '../src/control/flow-plugins.mjs';
+import { resetAgentProfile, setAgentProfile } from '../src/control/agent-profiles.mjs';
+import { inspectConfig } from '../src/control/config-inspect.mjs';
+import {
+  DEFAULT_MAX_REVIEW_ROUNDS,
+  MIN_MAX_REVIEW_ROUNDS,
+  MAX_MAX_REVIEW_ROUNDS,
+  isValidMaxReviewRounds,
+  normalizeMaxReviewRounds,
+} from '../src/domain/issue-review.mjs';
 import { containerPluginScope, openProjectStore } from '../src/control/project-store.mjs';
 import { readHookRegistry } from '../src/control/hook-registry-read.mjs';
 import { readPreToolGuardCoverage, runPreToolGuardHook } from '../src/control/pretool-guard-hook.mjs';
-import { resolveIssueWorktreePlan } from '../src/control/run-issue-task.mjs';
+import { registerIssueTask, resolveIssueWorktreePlan } from '../src/control/run-issue-task.mjs';
 import { planIssueWorktree } from '../src/agents/issue-worktree.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { projectDigest } from '../src/domain/project.mjs';
 
 const exec = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -577,4 +589,180 @@ test('issue-review settings default legacy records, validate agents and models, 
   assert.deepEqual(retained.settings, { agent: 'codex', model: 'codex-fast' });
   const switchedAgain = await setIssueReviewSettings({ agent: 'antigravity' }, { filename: statePath, repository: 'acme/one' });
   assert.deepEqual(switchedAgain.settings, { agent: 'antigravity', model: null });
+});
+
+test('TD-01b AC1: issue-review maxReviewRounds defaults to 3, validates 1..20, resets via default/null, keeps plugin.settings intact, and freezes per new issue', async t => {
+  assert.equal(DEFAULT_MAX_REVIEW_ROUNDS, 3);
+  assert.equal(MIN_MAX_REVIEW_ROUNDS, 1);
+  assert.equal(MAX_MAX_REVIEW_ROUNDS, 20);
+  for (const valid of [1, 3, 20]) {
+    assert.equal(isValidMaxReviewRounds(valid), true);
+    assert.equal(normalizeMaxReviewRounds(valid), valid);
+  }
+  for (const invalid of [0, -1, 21, 1.5, '3', NaN, Infinity, null, undefined]) {
+    assert.equal(isValidMaxReviewRounds(invalid), false);
+    assert.throws(() => normalizeMaxReviewRounds(invalid), { status: 422, code: 'invalid-review-rounds' });
+  }
+
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-review-rounds-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const statePath = path.join(dir, 'registry.sqlite');
+  const repository = 'acme/breaker';
+  const otherRepo = 'acme/default-repo';
+  const profile = {
+    repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['src/app.mjs'],
+  };
+  const store = openProjectStore(statePath);
+  store.put({ profile, state: 'active', onboardPlan: 'plan-1', workflowBlob: 'a'.repeat(40), repositoryId: 101 });
+  store.put({ profile: { ...profile, repository: otherRepo }, state: 'active', onboardPlan: 'plan-2', workflowBlob: 'b'.repeat(40), repositoryId: 102 });
+  assert.deepEqual(issueReviewMaxRounds(store, repository), { maxReviewRounds: 3, source: 'default' });
+  store.close();
+
+  // Global listFlowPlugins without repository omits reviewPolicy; repo-scoped list includes default reviewPolicy.
+  const globalList = await listFlowPlugins({ filename: statePath });
+  assert.equal(Object.hasOwn(globalList.plugins.find(item => item.id === 'issue-review'), 'reviewPolicy'), false);
+  const repoList = await listFlowPlugins({ filename: statePath, repository });
+  const initialPlugin = repoList.plugins.find(item => item.id === 'issue-review');
+  assert.deepEqual(initialPlugin.settings, { agent: 'claude', model: null });
+  assert.deepEqual(initialPlugin.reviewPolicy, { maxReviewRounds: 3, source: 'default' });
+
+  // Configure maxReviewRounds alone via CLI and verify plugin.settings stays clean & reviewPolicy updates.
+  const env = { ...process.env, XIESHU_PROJECT_STATE: statePath };
+  const cli = async (...args) => JSON.parse((await exec(process.execPath, [projectCli, ...args], { cwd: root, env })).stdout);
+  const configured = await cli('flow-plugins', 'configure', 'issue-review', '--repository', repository, '--max-review-rounds', '5');
+  assert.deepEqual(configured.settings, { agent: 'claude', model: null });
+  assert.deepEqual(configured.reviewPolicy, { maxReviewRounds: 5, source: 'explicit' });
+  assert.equal(configured.enabled, true);
+
+  // Agent/model changes, profile resets, and plugin toggles preserve maxReviewRounds; inspectConfig stays clean.
+  await setAgentProfile({ repository, role: 'review', agent: 'codex', model: 'codex-fast' }, { filename: statePath });
+  const afterAgent = (await listFlowPlugins({ filename: statePath, repository })).plugins.find(item => item.id === 'issue-review');
+  assert.deepEqual(afterAgent.settings, { agent: 'codex', model: 'codex-fast' });
+  assert.deepEqual(afterAgent.reviewPolicy, { maxReviewRounds: 5, source: 'explicit' });
+
+  await resetAgentProfile({ repository, role: 'review' }, { filename: statePath });
+  await setFlowPluginEnabled('issue-review', false, { filename: statePath, repository });
+  await setFlowPluginEnabled('issue-review', true, { filename: statePath, repository });
+  const afterReset = (await listFlowPlugins({ filename: statePath, repository })).plugins.find(item => item.id === 'issue-review');
+  assert.deepEqual(afterReset.settings, { agent: 'claude', model: null });
+  assert.deepEqual(afterReset.reviewPolicy, { maxReviewRounds: 5, source: 'explicit' });
+  const inspected = inspectConfig(statePath);
+  assert.equal(inspected.status, 'ok');
+  assert.equal(inspected.flowPlugins.unclassifiedCount, 0);
+  assert.equal(inspected.issueReview.find(row => row.scope === 'repository:' + repository)?.status, 'enabled-only');
+
+  // Combined CLI configuration & invalid CLI rejections.
+  const combined = await cli('flow-plugins', 'configure', 'issue-review', '--repository', repository,
+    '--agent', 'codex', '--model', 'codex-pro', '--max-review-rounds', '7');
+  assert.deepEqual(combined.settings, { agent: 'codex', model: 'codex-pro' });
+  assert.deepEqual(combined.reviewPolicy, { maxReviewRounds: 7, source: 'explicit' });
+  for (const bad of ['0', '21', '3.5', 'abc', '']) {
+    await assert.rejects(
+      exec(process.execPath, [projectCli, 'flow-plugins', 'configure', 'issue-review', '--repository', repository, '--max-review-rounds', bad], { cwd: root, env }),
+      /停损轮次/,
+    );
+  }
+  await assert.rejects(
+    setIssueReviewSettings({ maxReviewRounds: 4 }, { filename: statePath, repository: 'acme/unregistered' }),
+    { status: 422, code: 'repository-not-registered' },
+  );
+
+  // Freezing maxReviewRounds on new ordinary issue registration without mutating prior reservations.
+  const startedArgs = [];
+  const fakeClient = (runs = new Map()) => ({
+    workflow: {
+      getHandle(id, runId) {
+        return {
+          async describe() {
+            const entry = runs.get(id);
+            if (!entry) {
+              const err = new Error('Workflow not found');
+              err.name = 'WorkflowNotFoundError';
+              const { WorkflowNotFoundError } = await import('@temporalio/client');
+              throw new WorkflowNotFoundError('not found', id, runId);
+            }
+            return { runId: entry.runId, type: entry.type, status: { name: 'RUNNING' } };
+          },
+          async fetchHistory() {
+            const entry = runs.get(id);
+            return {
+              events: [{
+                workflowExecutionStartedEventAttributes: {
+                  workflowType: { name: entry.type },
+                  originalExecutionRunId: entry.runId,
+                  taskQueue: { name: entry.taskQueue },
+                  input: { payloads: [{ data: Buffer.from(JSON.stringify(entry.request)) }] },
+                },
+              }],
+            };
+          },
+        };
+      },
+      async start(type, { workflowId, taskQueue, args }) {
+        const runId = 'run-' + workflowId;
+        startedArgs.push({ type, workflowId, request: args[0] });
+        runs.set(workflowId, { runId, type, taskQueue, request: args[0] });
+        return { firstExecutionRunId: runId };
+      },
+    },
+  });
+  const runs = new Map();
+  const client = fakeClient(runs);
+  const makeBinding = issue => ({
+    workflowId: issueTaskId(repository, issue),
+    issue,
+    repository,
+    baseBranch: 'main',
+    profileDigest: projectDigest(profile),
+    controllerHost: 'test-host',
+    stateRoot: dir,
+  });
+  const registerOpts = {
+    filename: statePath,
+    address: '127.0.0.1:7233',
+    health: async () => ({ checks: [] }),
+    readIssue: async (_proj, issue) => ({ observed: { title: `Issue ${issue}` } }),
+  };
+
+  // Issue 1 freezes explicit maxReviewRounds=7.
+  const first = await registerIssueTask(client, makeBinding(1), profile, registerOpts);
+  assert.equal(first.request.maxReviewRounds, 7);
+
+  // Reset repository back to default via CLI -> new issue 2 freezes default 3, while issue 1 keeps 7.
+  const reset = await cli('flow-plugins', 'configure', 'issue-review', '--repository', repository, '--max-review-rounds', 'default');
+  assert.deepEqual(reset.reviewPolicy, { maxReviewRounds: 3, source: 'default' });
+  assert.deepEqual(reset.settings, { agent: 'codex', model: 'codex-pro' });
+
+  const second = await registerIssueTask(client, makeBinding(2), profile, registerOpts);
+  assert.equal(second.request.maxReviewRounds, 3);
+  const resumedFirst = await registerIssueTask(client, makeBinding(1), profile, registerOpts);
+  assert.equal(resumedFirst.resumed, true);
+  assert.equal(resumedFirst.request.maxReviewRounds, 7);
+
+  // Pre-TD-01b reservation without maxReviewRounds continues cleanly without mismatch.
+  const legacyBinding = makeBinding(3);
+  const legacyWorkflowId = legacyBinding.workflowId + '-intake';
+  const legacyReq = {
+    ...legacyBinding,
+    engineVersion: 'v2',
+    gateManifest: first.request.gateManifest,
+    issueTitle: 'Legacy Issue 3',
+    bindTaskConversation: true,
+    pathPolicyDigest: 'f'.repeat(64),
+    pathMode: 'open',
+  };
+  const legacyDb = openProjectStore(statePath);
+  legacyDb.putOperation(repository, {
+    id: legacyWorkflowId, workflowId: legacyWorkflowId, type: 'issueTaskIntake', engineVersion: 'v2',
+    repository, address: '127.0.0.1:7233', profileDigest: legacyBinding.profileDigest, onboardPlan: 'plan-1',
+    state: 'reserved', managed: { pathPolicy: { digest: 'f'.repeat(64), mode: 'open' } }, intakeRequest: legacyReq,
+  });
+  legacyDb.close();
+  const legacyStarted = await registerIssueTask(client, legacyBinding, profile, registerOpts);
+  assert.equal(Object.hasOwn(legacyStarted.request, 'maxReviewRounds'), false);
+
+  // Coordination-only workflow does NOT receive maxReviewRounds.
+  const coord = await registerIssueTask(client, { ...makeBinding(4), coordinationOnly: true }, profile, registerOpts);
+  assert.equal(coord.workflowType, 'issueCoordination');
+  assert.equal(Object.hasOwn(coord.request, 'maxReviewRounds'), false);
 });

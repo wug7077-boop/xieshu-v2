@@ -34,10 +34,20 @@ function projectTransition(store, thread, event) {
     const mergedDelivery = {pr: target.pr, sha: target.sha, mergeSha};
     if (!thread.mergedDelivery) store.putCommunicationThread({...thread, mergedDelivery});
   }
+  const reviewCircuitBreaker = state.reviewCircuitBreaker && typeof state.reviewCircuitBreaker === 'object'
+    ? {
+        roundCount: state.reviewCircuitBreaker.roundCount,
+        maxRounds: state.reviewCircuitBreaker.maxRounds,
+        sha: state.reviewCircuitBreaker.sha,
+        totalFindings: state.reviewCircuitBreaker.totalFindings,
+        acceptedDecision: state.reviewCircuitBreaker.acceptedDecision ?? null,
+      }
+    : undefined;
   // The existing snapshot trigger writes the corresponding change_stream row in this transaction.
   store.putThreadDriveSnapshot(thread.threadId, {engineVersion: 'v2', intakeRunId: event.runId, revision: event.sequence,
     observedAt: Date.parse(event.recordedAt), terminal, ready,
-    delivery: {state: terminal ? 'ended' : 'active', phase, verdict, runId: event.runId, pr: target?.pr, sha: target?.sha},
+    delivery: {state: terminal ? 'ended' : 'active', phase, verdict, runId: event.runId, pr: target?.pr, sha: target?.sha,
+      ...(reviewCircuitBreaker && {reviewCircuitBreaker})},
     tracking: {mode: continuation.mode, items: continuation.items.filter(item => item.claim || item.result)
       .map(({id, claim, result, disposition}) => ({id, claim, disposition, ...((result || disposition) && {result: true})}))},
   });

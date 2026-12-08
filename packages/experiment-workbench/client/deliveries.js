@@ -71,6 +71,16 @@ const fieldNames = {
   success: "执行成功",
   updateName: "Update 名称",
   workflowTaskTimeout: "Workflow 任务超时",
+  reason: "原因",
+  reviewCircuitBreaker: "审查停损熔断",
+  roundCount: "审查打回轮次",
+  maxRounds: "审查轮次上限",
+  totalFindings: "阻塞发现总数",
+  omittedFindings: "按预算省略发现数",
+  advisoryFindings: "非阻塞建议数",
+  delegationId: "审查委托 ID",
+  acceptedDecision: "已接受风险决定",
+  acceptedAt: "风险接受时间",
 };
 const sourceNames = {
   temporal: "Temporal",
@@ -100,6 +110,7 @@ const phaseNames = {
   publishing: "发布候选",
   "checking-ci": "等待 CI",
   "awaiting-approval": "等待批准",
+  "awaiting-review-risk-decision": "审查超限待人工裁决",
   "rechecking-for-merge": "合并前复核",
   merging: "正在合并",
   merged: "已合并",
@@ -370,6 +381,33 @@ function renderRecord() {
     githubLink(pr, "PR #" + String(pr).split("/").at(-1)),
   );
   addFact(delivery, "候选 SHA", factWithEvent(candidateSha, evidence.candidate));
+  const circuitBreaker = record.reviewCircuitBreaker;
+  if (circuitBreaker && typeof circuitBreaker === "object") {
+    const rounds = [circuitBreaker.roundCount, circuitBreaker.maxRounds].every((n) => Number.isSafeInteger(n))
+      ? `第 ${circuitBreaker.roundCount}/${circuitBreaker.maxRounds} 轮`
+      : "已触发";
+    addFact(delivery, "审查停损熔断", rounds + (record.reason === "review-round-limit-reached" ? " · 审查打回达上限" : ""));
+    addFact(delivery, "熔断候选 SHA", circuitBreaker.sha);
+    if (Number.isSafeInteger(circuitBreaker.totalFindings)) {
+      const countText = `${circuitBreaker.totalFindings} 项` +
+        (Number.isSafeInteger(circuitBreaker.omittedFindings) && circuitBreaker.omittedFindings > 0
+          ? `（已省略 ${circuitBreaker.omittedFindings} 项）` : "") +
+        (Number.isSafeInteger(circuitBreaker.advisoryFindings) && circuitBreaker.advisoryFindings > 0
+          ? ` · 另有 ${circuitBreaker.advisoryFindings} 项建议` : "");
+      addFact(delivery, "未清阻塞发现", countText);
+    }
+    addFact(delivery, "未清阻塞摘要", circuitBreaker.summary);
+    const accepted = circuitBreaker.acceptedDecision;
+    addFact(
+      delivery,
+      "已接受风险决定",
+      accepted && typeof accepted === "object"
+        ? [accepted.decisionId, accepted.reason, accepted.acceptedAt].filter(Boolean).join(" · ")
+        : "尚未放行（等待维护者裁决）",
+    );
+  } else if (record.reason === "review-round-limit-reached") {
+    addFact(delivery, "审查停损熔断", "发布前审查打回已达上限，等待维护者裁决");
+  }
   const verification = record.gateEvidence?.verification;
   if (verification?.candidate) {
     addVerification(delivery, "候选验证", verification.candidate);
@@ -668,6 +706,8 @@ function revealRow(link) {
 
 function factValue(key, value, filters) {
   if (key === "verificationStage" && value === "candidate") return "候选验证";
+  if (key === "reason" && value === "review-round-limit-reached")
+    return "发布前审查打回已达上限（review-round-limit-reached）";
   if (key === "checkUrl" || key === "verificationLog" || key === "url" || key === "ci")
     return githubLink(value) || String(value ?? "未记录");
   if (/^(?:[a-zA-Z]+EventId|eventId)$/.test(key)) {

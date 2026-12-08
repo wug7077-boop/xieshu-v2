@@ -11,9 +11,14 @@ import { reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
 import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../src/control/issue-delivery-core.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import {
+  analyzeRepairRepeat,
+  appendRepairHistory,
+  buildRepairMemoryEntry,
   compactReviewFindings,
   DEFAULT_PATH_GATE_LIMITS,
+  DEFAULT_REPAIR_MEMORY_LIMIT,
   DEFAULT_REVIEW_FINDING_LIMITS,
+  formatRepairHistoryBlock,
   formatReviewFeedbackBlock,
   formatReviewSummary,
   normalizePathGateDetail,
@@ -48,7 +53,13 @@ const legacyRerunV2Manifest = parseGateManifest(
   legacyV1Manifest.entries.map(entry => entry.id === 'verified-rerun' ? pinAt(entry, 'v2') : entry),
 );
 const legacyReviewV2Manifest = parseGateManifest(
-  issueDeliveryManifest.entries.map(entry => ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v2') : entry),
+  issueDeliveryManifest.entries.map(entry =>
+    ['candidate-review', 'merge-review', 'author-feedback'].includes(entry.id) ? pinAt(entry, 'v2') : entry),
+);
+const legacyReviewV3Manifest = parseGateManifest(
+  issueDeliveryManifest.entries.map(entry =>
+    ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v3')
+      : entry.id === 'author-feedback' ? pinAt(entry, 'v2') : entry),
 );
 
 function git(args, cwd) {
@@ -625,8 +636,8 @@ test('AC3: push-initial-candidate@v2 and publish-candidate@v2 persist and forwar
 });
 
 test('AC4: historical v1, verified-rerun@v2, and review@v2 pins load cleanly, stay byte-for-byte unchanged, and reconcile legacy intents', async t => {
-  // 1. Validate all 4 stages across all 4 manifest generations (all-v1, v1+rerun@v2, review@v2, latest review@v3).
-  for (const manifest of [legacyV1Manifest, legacyRerunV2Manifest, legacyReviewV2Manifest, issueDeliveryManifest]) {
+  // 1. Validate all 4 stages across all 5 manifest generations (all-v1, v1+rerun@v2, review@v2, review@v3, latest review@v4+feedback@v3).
+  for (const manifest of [legacyV1Manifest, legacyRerunV2Manifest, legacyReviewV2Manifest, legacyReviewV3Manifest, issueDeliveryManifest]) {
     const fixture = await createFixture(t, {manifest});
     for (const stage of ['pre-publish', 'candidate', 'pre-merge', 'feedback']) {
       fixture.activities.validateGateStage({
@@ -1108,4 +1119,275 @@ test('TD-01a B1 race: concurrent SQLite authoritative blocking receipt overrides
   assert.deepEqual(outcome.receipt.findings.map(item => item.path), ['src/file-2.mjs']);
   assert.match(outcome.summary, /已落库权威阻塞发现/);
   assert.doesNotMatch(outcome.summary, /过时邮箱首封仅建议/);
+});
+
+test('TD-01b AC2: domain repair memory builds bounded entries, tracks repeat fingerprints, and renders soft-stop guidance', () => {
+  assert.equal(DEFAULT_REPAIR_MEMORY_LIMIT, 5);
+  assert.equal(formatRepairHistoryBlock([]), '');
+  assert.equal(formatRepairHistoryBlock(null), '');
+
+  const sha1 = 'a'.repeat(40);
+  const sha2 = 'b'.repeat(40);
+  const emojiImpact = 'x'.repeat(155) + '😀' + 'y'.repeat(30);
+  const reviewOutcome1 = {
+    verdict: 'reject-to-author',
+    reason: 'review-findings',
+    receipt: {
+      kind: 'review',
+      delegationId: 'del-1',
+      sha: sha1,
+      findings: [
+        makeFinding(1, { path: 'src/a.mjs', line: 10, impact: emojiImpact }),
+        makeFinding(2, { path: 'src/b.mjs', line: 20, impact: 'second defect' }),
+        makeFinding(3, { path: 'src/c.mjs', line: 30, impact: 'third defect' }),
+        makeFinding(4, { path: 'src/d.mjs', line: 40, impact: 'fourth truncated' }),
+      ],
+    },
+  };
+  const entry1 = buildRepairMemoryEntry({ round: 1, sha: sha1, stage: 'pre-publish', gateId: 'candidate-review', outcome: reviewOutcome1 });
+  assert.equal(entry1.round, 1);
+  assert.equal(entry1.sha, sha1);
+  assert.equal(entry1.stage, 'pre-publish');
+  assert.equal(entry1.gateId, 'candidate-review');
+  assert.equal(entry1.reason, 'review-findings');
+  assert.equal(entry1.highlights.length, 3);
+  assert.equal(entry1.highlights[0].isWellFormed(), true);
+  assert.ok(entry1.highlights[0].length <= 160);
+  assert.match(entry1.fingerprint, /^[a-f0-9]{16}$/);
+
+  // Same finding on a new commit SHA and shifted line number yields the exact same fingerprint.
+  const entry2Same = buildRepairMemoryEntry({
+    round: 2,
+    sha: sha2,
+    stage: 'pre-publish',
+    gateId: 'candidate-review',
+    outcome: {
+      ...reviewOutcome1,
+      receipt: {
+        ...reviewOutcome1.receipt,
+        delegationId: 'del-2',
+        sha: sha2,
+        findings: reviewOutcome1.receipt.findings.map(item => ({ ...item, line: item.line + 5 })),
+      },
+    },
+  });
+  assert.equal(entry2Same.fingerprint, entry1.fingerprint);
+
+  // Verification failures with different checkUrl share the same fingerprint.
+  const ci1 = buildRepairMemoryEntry({
+    round: 1, sha: sha1, stage: 'candidate', gateId: 'candidate-verification',
+    outcome: { verdict: 'reject-to-author', reason: 'unit-test-failed', receipt: { kind: 'verification', checkUrl: 'https://github.com/a/b/actions/runs/1' } },
+  });
+  const ci2 = buildRepairMemoryEntry({
+    round: 2, sha: sha2, stage: 'candidate', gateId: 'candidate-verification',
+    outcome: { verdict: 'reject-to-author', reason: 'unit-test-failed', receipt: { kind: 'verification', checkUrl: 'https://github.com/a/b/actions/runs/2' } },
+  });
+  assert.equal(ci1.fingerprint, ci2.fingerprint);
+
+  // Path-gate violations produce deterministic highlights and fingerprints.
+  const pg = buildRepairMemoryEntry({
+    round: 3, sha: sha2, stage: 'pre-publish', gateId: 'push-initial-candidate',
+    outcome: {
+      verdict: 'reject-to-author',
+      reason: '敏感路径拒绝',
+      receipt: { kind: 'path-gate', pathGate: { violations: [{ path: '.github/workflows/ci.yml', rule: 'platform.github-workflows' }] } },
+    },
+  });
+  assert.deepEqual(pg.highlights, ['platform.github-workflows: .github/workflows/ci.yml']);
+  assert.notEqual(pg.fingerprint, entry1.fingerprint);
+
+  // Sliding window preserves latest 5 entries without mutating input array.
+  let history = [];
+  for (let i = 1; i <= 7; i++) {
+    history = appendRepairHistory(history, { ...entry1, round: i, fingerprint: `fp-${i}` });
+  }
+  assert.deepEqual(history.map(item => item.round), [3, 4, 5, 6, 7]);
+
+  // Repeat analysis: consecutive vs non-consecutive.
+  assert.deepEqual(analyzeRepairRepeat([], entry1), { repeatCount: 0, consecutiveSame: false, priorRounds: [] });
+  const consecutive = analyzeRepairRepeat([entry1], entry2Same);
+  assert.deepEqual(consecutive, { repeatCount: 1, consecutiveSame: true, priorRounds: [1] });
+  const singleNonConsecutive = analyzeRepairRepeat([entry1, pg], entry2Same);
+  assert.deepEqual(singleNonConsecutive, { repeatCount: 1, consecutiveSame: false, priorRounds: [1] });
+  const doubleNonConsecutive = analyzeRepairRepeat([entry1, pg, entry2Same, { ...pg, round: 4 }], { ...entry2Same, round: 5 });
+  assert.deepEqual(doubleNonConsecutive, { repeatCount: 2, consecutiveSame: false, priorRounds: [1, 2] });
+
+  // Format block: non-repeated omits soft-stop; consecutive or repeatCount>=2 emits XIESHU_BLOCKED soft-stop guidance.
+  const plainBlock = formatRepairHistoryBlock([entry1], { repeatCount: 0, consecutiveSame: false, priorRounds: [] });
+  assert.match(plainBlock, /repairHistory \(1\):/);
+  assert.doesNotMatch(plainBlock, /XIESHU_BLOCKED|repeatWarning/);
+
+  const consecutiveBlock = formatRepairHistoryBlock([entry1], consecutive);
+  assert.match(consecutiveBlock, /repeatWarning:/);
+  assert.match(consecutiveBlock, /XIESHU_BLOCKED/);
+
+  const doubleBlock = formatRepairHistoryBlock([entry1, pg, entry2Same, { ...pg, round: 4 }], doubleNonConsecutive);
+  assert.match(doubleBlock, /repeatWarning:.*1、2/);
+  assert.match(doubleBlock, /XIESHU_BLOCKED/);
+});
+
+test('TD-01b AC3 & AC4: v4 review gates honor verified reviewRiskAcceptance across pre-publish, pre-merge, and beforeWrite while v3/v2/v1 ignore it; author-feedback@v3 forwards repairHistory and v2 stays byte-identical', async t => {
+  const mergeSha = 'e'.repeat(40);
+  let mergeCalls = 0;
+  const fixture = await createFixture(t, {
+    githubMethods: {
+      mergeCandidate: async (_input, _pr, _sha, { beforeWrite }) => {
+        await beforeWrite();
+        mergeCalls++;
+        return { mergeSha };
+      },
+    },
+    orcaSend: () => { throw new Error('response lost after delivery'); },
+  });
+  const { activities, gateContext, putReviewDelegation, sentBodies, orcaHistory, sha, filename } = fixture;
+
+  const mixed = [
+    makeFinding(1, { severity: 'blocking', impact: 'blocking defect' }),
+    makeFinding(2, { severity: 'advisory', impact: 'advisory note' }),
+  ];
+  putReviewDelegation('del-risk-v4', mixed);
+
+  const validAcceptance = {
+    sha,
+    delegationId: 'del-risk-v4',
+    decisionId: 'risk-dec-42',
+    reason: '维护者已评估影响并批准风险放行',
+  };
+
+  // 1. Valid reviewRiskAcceptance passes candidate-review@v4, merge-review@v4, and merge-candidate.beforeWrite.
+  const prePublishPass = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: { 'review-dispatch': { verdict: 'pass', receipt: { operationId: 'del-risk-v4' } } },
+    reviewRiskAcceptance: validAcceptance,
+  }));
+  assert.equal(prePublishPass.verdict, 'pass');
+  assert.deepEqual(prePublishPass.receipt, {
+    kind: 'review-risk-accepted',
+    delegationId: 'del-risk-v4',
+    sha,
+    decisionId: 'risk-dec-42',
+    reason: '维护者已评估影响并批准风险放行',
+    blockingFindings: 1,
+    advisoryFindings: 1,
+  });
+
+  const preMergePass = await activities.evaluateGate(gateContext('merge-review', {
+    pr: 42,
+    review: { operationId: 'del-risk-v4' },
+    reviewRiskAcceptance: validAcceptance,
+  }));
+  assert.deepEqual(preMergePass.receipt, prePublishPass.receipt);
+
+  const mergeCtx = gateContext('merge-candidate', {
+    pr: 42,
+    round: 1,
+    review: { operationId: 'del-risk-v4' },
+    reviewRiskAcceptance: validAcceptance,
+    approval: { decisionId: 'dec-merge-1' },
+    verification: { runId: 1, attempt: 1, baseSha },
+  });
+  const mergeIntent = await activities.ensureGateIntent(mergeCtx);
+  const merged = await activities.dispatchGateOnce(mergeCtx, mergeIntent.operationKey);
+  assert.equal(merged.verdict, 'pass');
+  assert.deepEqual(merged.receipt, { mergeSha });
+  assert.equal(mergeCalls, 1);
+
+  // 2. Mismatched sha, delegationId, empty reason, pending review, or disabled plugin NEVER bypass review.
+  for (const bad of [
+    { ...validAcceptance, sha: '0'.repeat(40) },
+    { ...validAcceptance, delegationId: 'del-other' },
+    { ...validAcceptance, decisionId: 'bad\nid' },
+    { ...validAcceptance, reason: '   ' },
+  ]) {
+    const rejected = await activities.evaluateGate(gateContext('candidate-review', {
+      stageOutcomes: { 'review-dispatch': { verdict: 'pass', receipt: { operationId: 'del-risk-v4' } } },
+      reviewRiskAcceptance: bad,
+    }));
+    assert.equal(rejected.verdict, 'reject-to-author');
+  }
+  putReviewDelegation('del-pending-v4', [], { completed: false });
+  const pendingWait = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: { 'review-dispatch': { verdict: 'pass', receipt: { operationId: 'del-pending-v4' } } },
+    reviewRiskAcceptance: { ...validAcceptance, delegationId: 'del-pending-v4' },
+  }));
+  assert.equal(pendingWait.verdict, 'wait');
+
+  const db = openProjectStore(filename);
+  db.putFlowPlugin({ id: 'issue-review', scope: 'repository:' + repository.toLowerCase(), enabled: false });
+  db.close();
+  const disabledBlock = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: { 'review-dispatch': { verdict: 'pass', receipt: { operationId: 'del-risk-v4' } } },
+    reviewRiskAcceptance: validAcceptance,
+  }));
+  assert.equal(disabledBlock.verdict, 'block-for-human');
+  assert.equal(disabledBlock.reason, 'review-disabled');
+  const dbRestore = openProjectStore(filename);
+  dbRestore.putFlowPlugin({ id: 'issue-review', scope: 'repository:' + repository.toLowerCase(), enabled: true });
+  dbRestore.close();
+
+  // 3. author-feedback@v3 attaches repairHistory + repeatWarning and reconciles deterministically.
+  const rejectOutcome = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: { 'review-dispatch': { verdict: 'pass', receipt: { operationId: 'del-risk-v4' } } },
+  }));
+  assert.equal(rejectOutcome.verdict, 'reject-to-author');
+  const entry = buildRepairMemoryEntry({ round: 1, sha, stage: 'pre-publish', gateId: 'candidate-review', outcome: rejectOutcome });
+  const fbCtx = gateContext('author-feedback', {
+    pr: null,
+    round: 2,
+    feedback: rejectOutcome,
+    repairHistory: [entry],
+    repeat: { repeatCount: 1, consecutiveSame: true, priorRounds: [1] },
+  });
+  const fbIntent = await activities.ensureGateIntent(fbCtx);
+  const lost = await activities.dispatchGateOnce(fbCtx, fbIntent.operationKey);
+  assert.equal(lost.verdict, 'reconcile-required');
+  assert.match(sentBodies[0], /repairHistory \(1\):/);
+  assert.match(sentBodies[0], /repeatWarning:/);
+  assert.match(sentBodies[0], /XIESHU_BLOCKED/);
+  orcaHistory.push({ kind: 'message', role: 'user', text: sentBodies[0], messageId: 'msg_v3_reconciled' });
+  assert.deepEqual(await activities.reconcileGateByOriginalKey(fbCtx, fbIntent.operationKey), {
+    verdict: 'pass',
+    operationKey: fbIntent.operationKey,
+    receipt: { status: 'confirmed', messageId: 'msg_v3_reconciled' },
+  });
+
+  // 4. Legacy v3 manifest ignores reviewRiskAcceptance AND author-feedback@v2 ignores repairHistory (byte-identical to v2).
+  const v3 = await createFixture(t, {
+    manifest: legacyReviewV3Manifest,
+    githubMethods: {
+      mergeCandidate: async (_input, _pr, _sha, { beforeWrite }) => {
+        await beforeWrite();
+        assert.fail('legacy v3 merge-candidate must NOT honor reviewRiskAcceptance');
+      },
+    },
+  });
+  v3.putReviewDelegation('del-legacy-v3', [makeFinding(1, { severity: 'blocking', impact: 'legacy v3 block' })]);
+  const v3Risk = { ...validAcceptance, sha: v3.sha, delegationId: 'del-legacy-v3' };
+  const v3Reject = await v3.activities.evaluateGate(v3.gateContext('candidate-review', {
+    stageOutcomes: { 'review-dispatch': { verdict: 'pass', receipt: { operationId: 'del-legacy-v3' } } },
+    reviewRiskAcceptance: v3Risk,
+  }));
+  assert.equal(v3Reject.verdict, 'reject-to-author');
+  const v3MergeWriteCtx = v3.gateContext('merge-candidate', {
+    pr: 42,
+    round: 1,
+    review: { operationId: 'del-legacy-v3' },
+    reviewRiskAcceptance: v3Risk,
+    approval: { decisionId: 'dec-v3' },
+    verification: { runId: 1, attempt: 1, baseSha },
+  });
+  const v3MergeIntent = await v3.activities.ensureGateIntent(v3MergeWriteCtx);
+  const v3MergeOutcome = await v3.activities.dispatchGateOnce(v3MergeWriteCtx, v3MergeIntent.operationKey);
+  assert.equal(v3MergeOutcome.verdict, 'block-for-human');
+  assert.equal(v3MergeOutcome.reason, 'review-changed-before-merge');
+
+  const v2FbCtx = v3.gateContext('author-feedback', {
+    pr: null,
+    round: 2,
+    feedback: v3Reject,
+    repairHistory: [entry],
+    repeat: { repeatCount: 1, consecutiveSame: true, priorRounds: [1] },
+  });
+  const v2FbIntent = await v3.activities.ensureGateIntent(v2FbCtx);
+  assert.equal((await v3.activities.dispatchGateOnce(v2FbCtx, v2FbIntent.operationKey)).verdict, 'pass');
+  assert.doesNotMatch(v3.sentBodies[0], /repairHistory|repeatWarning/);
 });

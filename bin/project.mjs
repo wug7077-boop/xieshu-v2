@@ -71,7 +71,7 @@ const usage = `项目管理
   npm run --silent project -- config shadow-migrate [--state <path>] [--dry-run]
   npm run project -- flow-plugins list [--repository <owner/repo>]
   npm run project -- flow-plugins models issue-review --repository <owner/repo> [--agent claude|codex|antigravity]
-  npm run project -- flow-plugins configure issue-review --repository <owner/repo> [--agent claude|codex|antigravity] [--model <模型 ID，空串使用默认>] [--effort <档位>]
+  npm run project -- flow-plugins configure issue-review --repository <owner/repo> [--agent claude|codex|antigravity] [--model <模型 ID，空串使用默认>] [--effort <档位>] [--max-review-rounds <1-20|default>]
   npm run project -- agents catalog|list [--repository <owner/repo>]
   npm run project -- agents models --agent <claude|codex|antigravity> [--repository <owner/repo>] [--role <角色>] [--refresh]
   npm run project -- agents configure <角色> [--repository <owner/repo>] [--agent <类型>] [--model <模型 ID>] [--effort <档位>]
@@ -97,6 +97,7 @@ const {positionals, values} = communication || config ? {positionals: [], values
   'recover-stale-lease': {type: 'boolean'},
   'plan-id': {type: 'string'}, 'workflow-blob': {type: 'string'}, apply: {type: 'boolean'},
   model: {type: 'string'}, agent: {type: 'string'}, effort: {type: 'string'}, role: {type: 'string'}, refresh: {type: 'boolean'},
+  'max-review-rounds': {type: 'string'},
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
@@ -448,13 +449,17 @@ try {
     if (values.repository !== undefined && !isValidRepository(values.repository)) {
       throw new Error('--repository 须为有效的 owner/repo');
     }
-    const {agent, model, effort, repository} = values;
+    const {agent, model, effort, repository, 'max-review-rounds': rawMaxReviewRounds} = values;
+    const maxReviewRounds = rawMaxReviewRounds === undefined ? undefined
+      : rawMaxReviewRounds.trim() === 'default' ? 'default'
+      : /^-?\d+$/.test(rawMaxReviewRounds.trim()) ? Number(rawMaxReviewRounds.trim())
+      : rawMaxReviewRounds.trim();
     const reviewCommand = positionals.length === 3 && third === ISSUE_REVIEW && repository;
-    if (target === 'configure' && reviewCommand && [agent, model, effort].some(value => value !== undefined)) {
-      print(await setIssueReviewSettings({agent, model, effort}, {repository}));
-    } else if (target === 'models' && reviewCommand && model === undefined && effort === undefined) {
+    if (target === 'configure' && reviewCommand && [agent, model, effort, maxReviewRounds].some(value => value !== undefined)) {
+      print(await setIssueReviewSettings({agent, model, effort, maxReviewRounds}, {repository}));
+    } else if (target === 'models' && reviewCommand && model === undefined && effort === undefined && maxReviewRounds === undefined) {
       print(await listIssueReviewModels({repository, agent}));
-    } else if ([agent, model, effort].some(value => value !== undefined)) throw new Error(usage);
+    } else if ([agent, model, effort, maxReviewRounds].some(value => value !== undefined)) throw new Error(usage);
     else if (target === 'list' && positionals.length === 2) {
       print(await listFlowPlugins({ repository: values.repository }));
     } else if ((target === 'enable' || target === 'disable') && positionals.length === 3 && third) {

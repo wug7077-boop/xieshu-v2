@@ -7,7 +7,7 @@ const retiredCommands = new Set([
 ]);
 
 function usage() {
-  throw new Error('用法：npm run delivery -- get <workflowId> | approve <workflowId> <JSON>');
+  throw new Error('用法：npm run delivery -- get <workflowId> | approve <workflowId> <JSON> | accept-review-risk <workflowId> <JSON>');
 }
 
 function parseJson(text, label) {
@@ -33,7 +33,7 @@ async function withClient(run) {
 async function main(argv) {
   const [command, ...args] = argv;
   if (retiredCommands.has(command)) {
-    throw new Error(`V1 交付子命令 ${command} 已退场。原 singlePrWorkflow 和 autoSinglePr 的手动信号与核对 Update 已退场，deliveryCoreV2 自动发现候选、观察 CI 并沿原键对账。当前仅支持 get 与 approve，可用 npm run task -- --issue <工单号> 开工。`);
+    throw new Error(`V1 交付子命令 ${command} 已退场。原 singlePrWorkflow 和 autoSinglePr 的手动信号与核对 Update 已退场，deliveryCoreV2 自动发现候选、观察 CI 并沿原键对账。当前仅支持 get 与 approve 及 accept-review-risk，可用 npm run task -- --issue <工单号> 开工。`);
   }
   if (command === 'get' && args.length === 1) {
     const [workflowId] = args;
@@ -53,14 +53,26 @@ async function main(argv) {
       return { workflowId, result: await handle.executeUpdate('approve', { args: [approval] }) };
     });
   }
+  if (command === 'accept-review-risk' && args.length === 2) {
+    const [workflowId, json] = args;
+    const decision = parseJson(json, 'ReviewRiskAcceptance');
+    return withClient(async (client) => {
+      const handle = client.workflow.getHandle(workflowId);
+      return { workflowId, result: await handle.executeUpdate('acceptReviewRisk', { args: [decision] }) };
+    });
+  }
   usage();
 }
 
 main(process.argv.slice(2)).then((result) => {
   if (result !== undefined) process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
 }).catch((error) => {
-  const message = error?.cause?.type === 'InvalidApproval' ? 'Approval does not exactly match the current candidate'
-    : error instanceof Error ? error.message : 'Command failed';
+  const failureType = error?.cause?.type ?? error?.type;
+  const message = failureType === 'InvalidApproval'
+    ? 'Approval does not exactly match the current candidate'
+    : failureType === 'InvalidReviewRiskAcceptance'
+      ? `Review risk acceptance rejected: ${error?.cause?.message ?? error?.message ?? 'decision does not match the circuit-broken candidate'}`
+      : error instanceof Error ? error.message : 'Command failed';
   process.stderr.write(`${message}\n`);
   process.exitCode = 1;
 });

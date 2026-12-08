@@ -388,6 +388,8 @@ export function createLiveDeliverySource({
         events: index.events,
         phase,
         ...(core && state?.verdict && {verdict: state.verdict}),
+        ...(core && state?.reason && {reason: state.reason}),
+        ...(core && state?.reviewCircuitBreaker && {reviewCircuitBreaker: state.reviewCircuitBreaker}),
         queryStatus,
         evidenceSource: 'live',
         evidenceEvents: {

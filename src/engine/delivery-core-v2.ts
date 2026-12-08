@@ -3,8 +3,13 @@ import {
   currentUpdateInfo, defineQuery, defineSignal, defineUpdate, isCancellation, patched, proxyActivities, setHandler, sleep, workflowInfo,
 } from '@temporalio/workflow';
 import {
-  claimContinuation, continuationReplay, deliveryWorkItemId, evaluateGateAdmission, evaluateSeparatedGateStage, finishContinuation,
-  gateFailureVerdict, isGateEvidenceValid, normalizeGateOutcome, sameGateTarget, transitionEvent, validGateTarget,
+  analyzeRepairRepeat, appendRepairHistory, boundFeedbackText, buildRepairMemoryEntry, compactReviewFindings,
+  DEFAULT_REVIEW_SUMMARY_LIMIT, formatReviewSummary,
+} from '../domain/author-feedback.mjs';
+import {
+  claimContinuation, continuationReplay, DEFAULT_MAX_REVIEW_ROUNDS, deliveryWorkItemId, evaluateGateAdmission,
+  evaluateSeparatedGateStage, finishContinuation, gateFailureVerdict, isGateEvidenceValid, isValidMaxReviewRounds,
+  normalizeGateOutcome, sameGateTarget, transitionEvent, validateReviewRiskAcceptance, validGateTarget,
 } from '../domain/delivery-core.mjs';
 
 type Verdict = 'pass' | 'wait' | 'reject-to-author' | 'block-for-human' | 'read-unavailable' | 'reconcile-required';
@@ -12,12 +17,36 @@ type Target = {repository: string; pr: number | null; branch: string; sha: strin
 type Candidate = Target & {reportId?: string};
 type Gate = {timing: string; id: string; kind: 'readonly' | 'side-effect'; implementationVersion: string; paramsDigest: string};
 type Manifest = {entries: Gate[]; manifestDigest: string};
-type Outcome = {verdict: Verdict; operationKey?: string; reason?: string; receipt?: unknown; evidenceId?: string; retryableRead?: boolean};
+type Outcome = {verdict: Verdict; operationKey?: string; reason?: string; summary?: string; receipt?: unknown; evidenceId?: string; retryableRead?: boolean};
 type Task = {input: {sessionId: string; branch: string; baseSha: string}; receipt: object; plan: Plan};
 type Plan = {operationId: string};
 type Workspace = {status: 'bound'; binding: Omit<Task, 'plan'>} |
   {status: 'pending'; nativeOperationId?: string; reason: string};
 type Approval = {repository: string; pr: number; sha: string; decisionId: string};
+type ReviewRiskDecision = {repository: string; sha: string; decisionId: string; reason: string};
+type ReviewRiskAcceptance = {sha: string; delegationId: string | null; decisionId: string; reason: string};
+type ReviewCircuitBreakerState = {
+  roundCount: number;
+  maxRounds: number;
+  sha: string;
+  delegationId: string | null;
+  findings: unknown[];
+  totalFindings: number;
+  omittedFindings: number;
+  advisoryFindings: number;
+  summary: string;
+  acceptedDecision: {decisionId: string; reason: string; acceptedAt: string} | null;
+};
+type RepairMemoryEntry = {
+  round: number;
+  sha: string;
+  stage: string;
+  gateId: string;
+  reason: string;
+  fingerprint: string;
+  highlights: string[];
+};
+type RepairRepeatAnalysis = {repeatCount: number; consecutiveSame: boolean; priorRounds: number[]};
 type Command = {id: string; sessionId: string; commandKey: string; operationKey?: string; sequence?: number; outcome?: string};
 type Claim = {operationKey: string; at: string; answerSequence?: number};
 type Result = {sequence: number; eventId: string; at: string; operationKey: string; sessionId: string; outcome: string};
@@ -27,12 +56,14 @@ type Response = {status: string; claim?: Claim; item?: Item; result?: Result; re
 type FinishJournal = {updateId: string; commandKey: string; response: Response};
 type Input = {engineVersion: 'v2'; workflowId: string; repository: string; issue?: number; baseBranch: string;
   gateManifest: Manifest; target?: Candidate; sessionId?: string; coordinationOnly?: boolean;
-  sliceDelivery?: {mode: 'split' | 'combined'}; maxRepairs?: number};
+  sliceDelivery?: {mode: 'split' | 'combined'}; maxRepairs?: number; maxReviewRounds?: number};
 type GateContext = {instanceId: string; stage: string; round: number; target: Candidate; manifestDigest: string;
-  gate: Gate; task?: Task; approval?: Approval; verification?: unknown; previousPublication?: Candidate; feedback?: Outcome; stageOutcomes?: Record<string, Outcome>; review?: unknown};
+  gate: Gate; task?: Task; approval?: Approval; verification?: unknown; previousPublication?: Candidate; feedback?: Outcome;
+  stageOutcomes?: Record<string, Outcome>; review?: unknown; repairHistory?: RepairMemoryEntry[];
+  repeat?: RepairRepeatAnalysis; reviewRiskAcceptance?: ReviewRiskAcceptance};
 type State = {engineVersion: 'v2'; phase: string; publishedSequence: number; target?: Candidate; stage?: string;
   gateId?: string; verdict?: Verdict; reason?: string; publicationConfirmed?: boolean; mergeSha?: string; pr?: number | null; sha?: string;
-  reportId?: string; attempt?: number};
+  reportId?: string; attempt?: number; reviewCircuitBreaker?: ReviewCircuitBreakerState};
 type Activities = {
   planIssueWorkspace(input: Input): Promise<Plan>;
   launchIssueWorkspace(plan: Plan): Promise<Workspace>;
@@ -65,6 +96,7 @@ const continuationQuery = defineQuery('continuationState');
 const targetChanged = defineSignal<[Candidate]>('deliveryTargetChanged');
 const recheck = defineSignal('recheckIssueWorktree');
 const approve = defineUpdate<{status: 'accepted'; pr: number; sha: string}, [Approval]>('approve');
+const acceptReviewRisk = defineUpdate<{status: 'accepted'; sha: string; decisionId: string}, [ReviewRiskDecision]>('acceptReviewRisk');
 const claimUpdate = defineUpdate<Response, [Command]>('claimContinuation');
 const finishUpdate = defineUpdate<Response, [Command]>('finishContinuation');
 
@@ -93,16 +125,19 @@ export async function deliveryCoreV2(input: Input) {
   const concurrentSliceRepair = slicePublication && input.sliceDelivery?.mode === 'split' && input.maxRepairs === 1 &&
     patched('delivery-core-v2-slice-feedback-watch-v1');
   const preparedOnly = !!input.target && !slicePublication;
+  const reviewCircuitBreaker = !slicePublication && !preparedOnly && patched('delivery-core-v2-review-circuit-breaker-v1');
   // Check canonical order and digest even when an Issue has yet to produce a candidate.
   const startupTarget = input.target ?? {repository: input.repository, pr: null, branch: input.baseBranch,
     sha: 'unselected', baseSha: 'unselected', policyDigest: 'unselected'};
   if (input.engineVersion !== 'v2' || !input.workflowId ||
+      (input.maxReviewRounds !== undefined && !isValidMaxReviewRounds(input.maxReviewRounds)) ||
       (input.target && (input.target.repository !== input.repository || !SHA.test(input.target.sha) || !SHA.test(input.target.baseSha))) ||
       (!input.target && workflowId !== input.workflowId + '-intake') ||
       (slicePublication && (workflowId !== input.workflowId || input.target?.pr !== null || !input.target.reportId)) ||
       evaluateGateAdmission(manifest, startupTarget).verdict !== 'pass') {
     throw ApplicationFailure.nonRetryable('交付核缺少有效启动绑定或有序门禁清单', 'DeliveryCoreAdmissionRejected');
   }
+  const maxReviewRounds = input.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
 
   let state: State = {engineVersion: 'v2', phase: 'registered', publishedSequence: 0};
   let continuation: Continuation = {runId, mode: 'unregistered', items: []};
@@ -114,6 +149,10 @@ export async function deliveryCoreV2(input: Input) {
   let watching: CancellationScope | undefined;
   let task: Task | undefined;
   let accepted: {revision: number; decision: Approval} | undefined;
+  let reviewRiskAccepted: {revision: number; sha: string; delegationId: string | null; decision: ReviewRiskDecision} | undefined;
+  let reviewRejectionCount = 0;
+  let lastCountedReviewKey: string | undefined;
+  let repairHistory: RepairMemoryEntry[] = [];
   let published: Candidate | undefined;
   let queue = Promise.resolve();
   let plan: Plan | undefined;
@@ -237,6 +276,50 @@ export async function deliveryCoreV2(input: Input) {
       accepted = {revision: version, decision};
     }
     return {status: 'accepted' as const, pr: target.pr, sha: target.sha};
+  }));
+
+  setHandler(acceptReviewRisk, (decision: ReviewRiskDecision) => exclusive(async () => {
+    const target = state.target;
+    if (!reviewCircuitBreaker || !target) {
+      throw ApplicationFailure.nonRetryable('风险接受决定须对应当前熔断候选', 'InvalidReviewRiskAcceptance');
+    }
+    const validated = validateReviewRiskAcceptance(decision, {repository: target.repository, sha: target.sha});
+    if (!validated.valid || !validated.decision) {
+      throw ApplicationFailure.nonRetryable(validated.reason ?? '风险接受决定无效', 'InvalidReviewRiskAcceptance');
+    }
+    const normalized = validated.decision;
+    if (reviewRiskAccepted?.revision === revision && reviewRiskAccepted.sha === target.sha && desired?.sha === target.sha) {
+      if (reviewRiskAccepted.decision.decisionId === normalized.decisionId) {
+        return {status: 'accepted' as const, sha: target.sha, decisionId: normalized.decisionId};
+      }
+      throw ApplicationFailure.nonRetryable('当前候选已有原始风险接受决定', 'InvalidReviewRiskAcceptance');
+    }
+    if (state.phase !== 'awaiting-review-risk-decision' || !sameCandidate(target, desired) ||
+        !state.reviewCircuitBreaker || state.reviewCircuitBreaker.sha !== target.sha) {
+      throw ApplicationFailure.nonRetryable('风险接受决定须对应当前处于审查停损待人工裁决状态的候选', 'InvalidReviewRiskAcceptance');
+    }
+    const version = revision;
+    const acceptedDecision = {
+      decisionId: normalized.decisionId,
+      reason: normalized.reason,
+      acceptedAt: new Date().toISOString(),
+    };
+    const nextBreaker: ReviewCircuitBreakerState = {
+      ...state.reviewCircuitBreaker,
+      acceptedDecision,
+    };
+    const delegationId = state.reviewCircuitBreaker.delegationId ?? null;
+    await persist('delivery.review-risk-accepted', {
+      phase: 'publishing',
+      verdict: undefined,
+      reason: undefined,
+      reviewCircuitBreaker: nextBreaker,
+    }, {
+      ...continuation,
+      items: continuation.items.filter(item => item.claim || item.result).map(item => ({...item, ready: false})),
+    });
+    reviewRiskAccepted = {revision: version, sha: target.sha, delegationId, decision: normalized};
+    return {status: 'accepted' as const, sha: target.sha, decisionId: normalized.decisionId};
   }));
 
   async function openWorkspace() {
@@ -561,6 +644,93 @@ export async function deliveryCoreV2(input: Input) {
     return close('reconciliation-required', {verdict: 'block-for-human', reason: outcome?.reason});
   }
 
+  function rejectedGateId(result: {outcome?: Outcome; outcomes?: Record<string, Outcome>} | undefined, fallback: string) {
+    if (result?.outcomes) {
+      for (const [id, outcome] of Object.entries(result.outcomes)) {
+        if (outcome?.verdict === 'reject-to-author') return id;
+      }
+    }
+    return state.gateId ?? fallback;
+  }
+
+  function isCandidateReviewRejection(result: {outcome?: Outcome; outcomes?: Record<string, Outcome>} | undefined) {
+    return result?.outcome?.verdict === 'reject-to-author' && (
+      result.outcome.reason === 'review-findings' ||
+      result.outcomes?.['candidate-review']?.verdict === 'reject-to-author'
+    );
+  }
+
+  function buildCircuitBreakerState(
+    result: {outcome?: Outcome; outcomes?: Record<string, Outcome>},
+    sha: string,
+    roundCount: number,
+    maxRounds: number,
+  ): ReviewCircuitBreakerState {
+    const reviewOutcome = result.outcomes?.['candidate-review'] ?? result.outcome;
+    const receipt = reviewOutcome?.receipt && typeof reviewOutcome.receipt === 'object'
+      ? reviewOutcome.receipt as Record<string, unknown>
+      : null;
+    const dispatchReceipt = result.outcomes?.['review-dispatch']?.receipt;
+    const dispatchOpId = dispatchReceipt && typeof dispatchReceipt === 'object' &&
+      typeof (dispatchReceipt as {operationId?: unknown}).operationId === 'string' &&
+      (dispatchReceipt as {operationId: string}).operationId
+      ? (dispatchReceipt as {operationId: string}).operationId
+      : null;
+    const delegationId = (typeof receipt?.delegationId === 'string' && receipt.delegationId ? receipt.delegationId : null) ?? dispatchOpId;
+    const compacted = compactReviewFindings(Array.isArray(receipt?.findings) ? receipt.findings : []);
+    const totalFindings = typeof receipt?.totalFindings === 'number' && Number.isSafeInteger(receipt.totalFindings) &&
+      receipt.totalFindings >= compacted.findings.length
+      ? receipt.totalFindings
+      : compacted.totalFindings;
+    const omittedFindings = typeof receipt?.omittedFindings === 'number' && Number.isSafeInteger(receipt.omittedFindings) &&
+      receipt.omittedFindings >= 0
+      ? Math.max(receipt.omittedFindings, totalFindings - compacted.findings.length)
+      : Math.max(0, totalFindings - compacted.findings.length);
+    const advisoryFindings = typeof receipt?.advisoryFindings === 'number' && Number.isSafeInteger(receipt.advisoryFindings) &&
+      receipt.advisoryFindings > 0
+      ? receipt.advisoryFindings
+      : 0;
+    const rawSummary = typeof reviewOutcome?.summary === 'string' ? reviewOutcome.summary.trim() : '';
+    const summary = rawSummary
+      ? boundFeedbackText(rawSummary, DEFAULT_REVIEW_SUMMARY_LIMIT)
+      : formatReviewSummary({...compacted, totalFindings, omittedFindings});
+    return {
+      roundCount,
+      maxRounds,
+      sha,
+      delegationId,
+      findings: compacted.findings,
+      totalFindings,
+      omittedFindings,
+      advisoryFindings,
+      summary,
+      acceptedDecision: null,
+    };
+  }
+
+  async function sendRejectionFeedback(
+    stage: string,
+    target: Candidate,
+    version: number,
+    result: {outcome?: Outcome; outcomes?: Record<string, Outcome>},
+  ) {
+    const failure = result.outcome!;
+    if (!reviewCircuitBreaker) {
+      return await evaluateStage('feedback', target, version, version, {feedback: failure});
+    }
+    const gateId = rejectedGateId(result, stage);
+    const currentEntry = buildRepairMemoryEntry({round: version, sha: target.sha, stage, gateId, outcome: failure});
+    const previousFailures = [...repairHistory];
+    const repeat = analyzeRepairRepeat(previousFailures, currentEntry);
+    const feedback = await evaluateStage('feedback', target, version, version, {
+      feedback: failure,
+      repairHistory: previousFailures,
+      repeat,
+    });
+    repairHistory = appendRepairHistory(repairHistory, currentEntry);
+    return feedback;
+  }
+
   const monitorScope = new CancellationScope();
   let monitor: Promise<void> | undefined;
   try {
@@ -583,7 +753,8 @@ export async function deliveryCoreV2(input: Input) {
       await transition('delivery.target-selected', {target, pr: target.pr, sha: target.sha,
         ...(slicePublication && {attempt: version}),
         reportId: target.reportId, phase: input.target || target.reportId ? 'evaluating-gates' : 'discovering-candidate',
-        stage: undefined, gateId: undefined, verdict: undefined, reason: undefined, publicationConfirmed: undefined}, null);
+        stage: undefined, gateId: undefined, verdict: undefined, reason: undefined, publicationConfirmed: undefined,
+        ...(reviewCircuitBreaker && state.reviewCircuitBreaker && {reviewCircuitBreaker: undefined})}, null);
       if (!input.target && !target.reportId) continue;
       if (preparedOnly) {
         let rejected = false;
@@ -597,16 +768,71 @@ export async function deliveryCoreV2(input: Input) {
         continue;
       }
 
-      const publish = await evaluateStage('pre-publish', target, version, version);
-      const pr = confirmedPublicationPr(publish?.outcomes?.['publish-candidate'] ??
+      let activeRiskAcceptance: ReviewRiskAcceptance | undefined;
+      let publish = await evaluateStage('pre-publish', target, version, version);
+      let pr = confirmedPublicationPr(publish?.outcomes?.['publish-candidate'] ??
         publish?.staleEffects?.get('publish-candidate'), target);
       if (pr) recordPublication(target, pr, version);
       if (version !== revision) continue;
       if (slicePublication && (publish?.outcome?.verdict === 'block-for-human' || publish?.outcome?.verdict === 'reject-to-author')) {
         return await blocked(publish.outcome);
       }
+      if (reviewCircuitBreaker && isCandidateReviewRejection(publish)) {
+        const reviewKey = JSON.stringify([target.sha, target.reportId ?? null]);
+        if (reviewKey !== lastCountedReviewKey) {
+          reviewRejectionCount++;
+          lastCountedReviewKey = reviewKey;
+        }
+        if (reviewRejectionCount >= maxReviewRounds) {
+          const currentEntry = buildRepairMemoryEntry({
+            round: version, sha: target.sha, stage: 'pre-publish', gateId: 'candidate-review', outcome: publish!.outcome!,
+          });
+          repairHistory = appendRepairHistory(repairHistory, currentEntry);
+          const breaker = buildCircuitBreakerState(publish!, target.sha, reviewRejectionCount, maxReviewRounds);
+          const work = itemFor('pre-publish', 'candidate-review', version, 'review-round-limit-reached',
+            `发布前独立审查已连续打回 ${reviewRejectionCount}/${maxReviewRounds} 轮（候选 ${target.sha}），等待维护者决定风险接受放行或退回拆单`);
+          const entered = await transition('delivery.review-circuit-broken', {
+            phase: 'awaiting-review-risk-decision',
+            stage: 'pre-publish',
+            gateId: 'candidate-review',
+            verdict: 'block-for-human',
+            reason: 'review-round-limit-reached',
+            reviewCircuitBreaker: breaker,
+          }, work, () => revision === version);
+          if (!entered) continue;
+          await condition(() =>
+            (reviewRiskAccepted?.revision === version && reviewRiskAccepted.sha === target.sha) ||
+            revision !== version,
+          );
+          if (revision !== version) continue;
+          activeRiskAcceptance = {
+            sha: target.sha,
+            delegationId: reviewRiskAccepted!.delegationId,
+            decisionId: reviewRiskAccepted!.decision.decisionId,
+            reason: reviewRiskAccepted!.decision.reason,
+          };
+          publish = await evaluateStage('pre-publish', target, version, version, {reviewRiskAcceptance: activeRiskAcceptance});
+          pr = confirmedPublicationPr(publish?.outcomes?.['publish-candidate'] ??
+            publish?.staleEffects?.get('publish-candidate'), target);
+          if (pr) recordPublication(target, pr, version);
+          if (version !== revision) continue;
+          if (isCandidateReviewRejection(publish)) {
+            const checked = rechecks;
+            await transition('delivery.review-risk-not-honored', {
+              phase: 'awaiting-review-risk-decision',
+              stage: 'pre-publish',
+              gateId: 'candidate-review',
+              verdict: 'block-for-human',
+              reason: 'review-risk-acceptance-not-honored',
+            }, itemFor('pre-publish', 'candidate-review', version, 'review-risk-acceptance-not-honored', '审查门禁未放行已登记的风险接受决定，请人工核对'),
+            () => revision === version);
+            await condition(() => revision !== version || rechecks !== checked);
+            continue;
+          }
+        }
+      }
       if (publish?.outcome?.verdict === 'reject-to-author') {
-        await evaluateStage('feedback', target, version, version, {feedback: publish.outcome});
+        await sendRejectionFeedback('pre-publish', target, version, publish);
         continue;
       }
       if (!published || published.sha !== target.sha) {
@@ -627,7 +853,7 @@ export async function deliveryCoreV2(input: Input) {
           if (blockedResult) return blockedResult;
           continue;
         }
-        const feedback = await evaluateStage('feedback', candidate, version, version, {feedback: checks.outcome});
+        const feedback = await sendRejectionFeedback('candidate', candidate, version, checks);
         if (slicePublication) {
           if (feedback?.outcome?.verdict !== 'pass') return await blocked(feedback?.outcome ?? checks.outcome);
           await transition('delivery.awaiting-repair', {phase: 'awaiting-repair-candidate', verdict: 'wait'}, null);
@@ -641,16 +867,20 @@ export async function deliveryCoreV2(input: Input) {
           itemFor('approval', 'decision', version, 'awaiting-approval', '请核对固定候选并等待人工合并批准'));
       await condition(() => accepted?.revision === version || revision !== version);
       if (revision !== version) continue;
+      const mergeRiskAcceptance = reviewCircuitBreaker && activeRiskAcceptance && activeRiskAcceptance.sha === candidate.sha
+        ? activeRiskAcceptance
+        : undefined;
       const merge = await evaluateStage('pre-merge', candidate, version, version,
         {approval: accepted!.decision, verification: checks?.outcomes?.['candidate-verification']?.receipt,
-          review: publish?.outcomes?.['review-dispatch']?.receipt});
+          review: publish?.outcomes?.['review-dispatch']?.receipt,
+          ...(mergeRiskAcceptance && {reviewRiskAcceptance: mergeRiskAcceptance})});
       const mergeSha = confirmedMergeSha(merge?.outcomes?.['merge-candidate'] ?? merge?.staleEffects?.get('merge-candidate'));
       if (mergeSha) return await close('merged', {target: candidate, mergeSha});
       if (slicePublication && (merge?.outcome?.verdict === 'block-for-human' || merge?.outcome?.verdict === 'reject-to-author')) {
         return await blocked(merge.outcome);
       }
       if (version === revision && merge?.outcome?.verdict === 'reject-to-author') {
-        await evaluateStage('feedback', candidate, version, version, {feedback: merge.outcome});
+        await sendRejectionFeedback('pre-merge', candidate, version, merge);
       }
     }
   } catch (error) {

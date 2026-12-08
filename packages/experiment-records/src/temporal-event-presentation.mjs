@@ -155,6 +155,7 @@ export function describeTemporalEvents(index, indexOnly) {
         break;
       case 'WORKFLOW_EXECUTION_UPDATE_ACCEPTED':
         if (fields.update === 'reconcileMerge') return present('已接受', '接受合并回执核对请求', MERGE);
+        if (fields.update === 'acceptReviewRisk') return present('已接受', '接受指定 SHA 的审查风险放行决定', CHECK);
         if (fields.update === 'approve') {
           const indexedDecision = indexOnly && fields.decisionId && fields.decisionId === index.decisionId;
           const sha = fields.candidateSha ?? (indexedDecision ? index.candidateSha : null);
@@ -189,6 +190,8 @@ export function describeTemporalEvents(index, indexOnly) {
           return present('已完成', '批准请求完成', MERGE);
         if (fields.update === 'approve' && fields.status === 'accepted')
           return present('已接受', '批准已登记，进入合并前复核', CHECK);
+        if (fields.update === 'acceptReviewRisk' && fields.status === 'accepted')
+          return present('已接受', '审查风险接受决定已登记，重新执行发布前门禁', CHECK);
         break;
       case 'WORKFLOW_EXECUTION_COMPLETED':
         if (fields.phase === 'merged') return present('已合并', '工作流返回 merged', MERGE);

@@ -6,7 +6,7 @@ import { bindDeliveryWriter, checkFeedbackWriter } from '../agents/delivery-writ
 import { command } from '../agents/native-orca.mjs';
 import { readCandidate, reconcileFeedback, sendFeedback } from '../agents/orca.mjs';
 import { compactReviewFindings, formatReviewSummary, normalizePathGateDetail } from '../domain/author-feedback.mjs';
-import { evaluateReviewFeedback, parseGateManifest } from '../domain/delivery-core.mjs';
+import { evaluateReviewFeedback, parseGateManifest, validateReviewRiskAcceptance } from '../domain/delivery-core.mjs';
 import { partitionReviewFindings } from '../domain/issue-review.mjs';
 import { taskApprovalFile } from '../domain/issue-task.mjs';
 import { api } from '../github/api.mjs';
@@ -61,7 +61,19 @@ const upgradedReviewSeverityPins = [
   upgrade('candidate-review', 'v3'),
   upgrade('merge-review', 'v3'),
 ];
-const latestById = new Map([...upgradedEvidencePins, ...upgradedReviewSeverityPins].map(gate => [gate.id, gate]));
+// Circuit-breaker & repair-memory pins:
+// - candidate-review@v4 / merge-review@v4 honor verified reviewRiskAcceptance bound to sha + delegationId.
+// - author-feedback@v3 forwards bounded repairHistory and repeat analysis while keeping v1/v2 byte-identical.
+const upgradedReviewCircuitBreakerPins = [
+  upgrade('candidate-review', 'v4'),
+  upgrade('merge-review', 'v4'),
+  upgrade('author-feedback', 'v3'),
+];
+const latestById = new Map([
+  ...upgradedEvidencePins,
+  ...upgradedReviewSeverityPins,
+  ...upgradedReviewCircuitBreakerPins,
+].map(gate => [gate.id, gate]));
 export const issueDeliveryManifest = parseGateManifest(firstManifest.entries.map(gate =>
   latestById.get(gate.id) ?? gate));
 const implementationPins = [
@@ -69,6 +81,7 @@ const implementationPins = [
   upgradedRerunV2,
   ...upgradedEvidencePins,
   ...upgradedReviewSeverityPins,
+  ...upgradedReviewCircuitBreakerPins,
 ];
 
 const applied = receipt => ({status: 'applied', receipt});
@@ -174,14 +187,16 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
   }
 
   const reviewRespectsSeverity = version => !['v1', 'v2'].includes(version);
-  const candidateReviewRespectsSeverity = reviewRespectsSeverity(
-    request.gateManifest?.entries?.find(entry => entry.id === 'candidate-review')?.implementationVersion,
-  );
-  const mergeReviewRespectsSeverity = reviewRespectsSeverity(
-    request.gateManifest?.entries?.find(entry => entry.id === 'merge-review')?.implementationVersion,
-  );
+  const reviewHonorsRiskAcceptance = version => typeof version === 'string' && !['v1', 'v2', 'v3'].includes(version);
+  const candidateReviewVersion =
+    request.gateManifest?.entries?.find(entry => entry.id === 'candidate-review')?.implementationVersion;
+  const mergeReviewVersion =
+    request.gateManifest?.entries?.find(entry => entry.id === 'merge-review')?.implementationVersion;
+  const candidateReviewRespectsSeverity = reviewRespectsSeverity(candidateReviewVersion);
+  const mergeReviewRespectsSeverity = reviewRespectsSeverity(mergeReviewVersion);
+  const mergeReviewHonorsRiskAcceptance = reviewHonorsRiskAcceptance(mergeReviewVersion);
 
-  async function reviewFeedback(context, operationId, {structured = false, respectSeverity = false} = {}) {
+  async function reviewFeedback(context, operationId, {structured = false, respectSeverity = false, honorRiskAcceptance = false} = {}) {
     const {target} = context;
     const store = openProjectStore(filename, {readOnly: true});
     try {
@@ -218,6 +233,32 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         }
       }
       const evaluation = evaluateReviewFeedback(target, {...review, findings: conclusion?.findings}, {respectSeverity});
+      if (honorRiskAcceptance && evaluation.verdict === 'reject-to-author' && review.status === 'completed') {
+        const acceptance = context.reviewRiskAcceptance;
+        if (acceptance && typeof acceptance === 'object' && acceptance.delegationId === record.operationId) {
+          const validated = validateReviewRiskAcceptance(
+            {repository: target.repository, sha: acceptance.sha, decisionId: acceptance.decisionId, reason: acceptance.reason},
+            {repository: target.repository, sha: target.sha},
+          );
+          if (validated.valid) {
+            const {blocking, advisory} = respectSeverity
+              ? partitionReviewFindings(conclusion?.findings)
+              : {blocking: conclusion?.findings ?? [], advisory: []};
+            return {
+              verdict: 'pass',
+              receipt: {
+                kind: 'review-risk-accepted',
+                delegationId: record.operationId,
+                sha: target.sha,
+                decisionId: validated.decision.decisionId,
+                reason: validated.decision.reason,
+                blockingFindings: blocking.length,
+                advisoryFindings: advisory.length,
+              },
+            };
+          }
+        }
+      }
       if (!structured) {
         return {...evaluation,
           ...(evaluation.verdict === 'reject-to-author' && conclusion?.findings?.length &&
@@ -295,10 +336,12 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     'candidate-review': context => reviewFeedback(context, context.stageOutcomes['review-dispatch']?.receipt?.operationId, {
       structured: context.gate.implementationVersion !== 'v1',
       respectSeverity: reviewRespectsSeverity(context.gate.implementationVersion),
+      honorRiskAcceptance: reviewHonorsRiskAcceptance(context.gate.implementationVersion),
     }),
     'merge-review': context => reviewFeedback(context, context.review?.operationId, {
       structured: context.gate.implementationVersion !== 'v1',
       respectSeverity: reviewRespectsSeverity(context.gate.implementationVersion),
+      honorRiskAcceptance: reviewHonorsRiskAcceptance(context.gate.implementationVersion),
     }),
     async 'publication-readback'(context) {
       const {target, task} = context;
@@ -405,7 +448,10 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         const {task, target, approval, verification} = context;
         const receipt = await githubFor(context).mergeCandidate({...task.input, approval, verification}, target.pr, target.sha,
           {beforeWrite: async () => {
-            if ((await reviewFeedback(context, context.review?.operationId, {respectSeverity: mergeReviewRespectsSeverity})).verdict !== 'pass') {
+            if ((await reviewFeedback(context, context.review?.operationId, {
+              respectSeverity: mergeReviewRespectsSeverity,
+              honorRiskAcceptance: mergeReviewHonorsRiskAcceptance,
+            })).verdict !== 'pass') {
               throw Object.assign(new Error('合并前审查证据已变化'), {conflictReason: 'review-changed-before-merge'});
             }
           }});
@@ -437,7 +483,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     },
   };
 
-  function feedbackFor(key, {target, feedback, task, round, gate}) {
+  function feedbackFor(key, {target, feedback, task, round, gate, repairHistory, repeat}) {
     const reason = feedback?.reason;
     const base = {key, sha: target.sha, pr: target.pr, checkUrl: null, summary: feedback?.summary ?? reason ?? '候选门禁拒绝',
       ...(reason === 'candidate-must-sync-base' && {baseDrift: {sha: target.sha, baseSha: task.input.baseSha,
@@ -447,11 +493,14 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     const checkUrl = receipt?.kind === 'verification' ? (receipt.checkUrl ?? null) : null;
     const pathGate = receipt?.kind === 'path-gate' ? receipt.pathGate : undefined;
     const reviewFeedback = receipt?.kind === 'review' ? receipt : undefined;
+    const includeRepairMemory = !['v1', 'v2'].includes(gate?.implementationVersion);
     return {
       ...base,
       checkUrl,
       ...(pathGate ? {pathGate} : {}),
       ...(reviewFeedback ? {reviewFeedback} : {}),
+      ...(includeRepairMemory && Array.isArray(repairHistory) && repairHistory.length > 0 ? {repairHistory} : {}),
+      ...(includeRepairMemory && repeat && typeof repeat === 'object' ? {repeat} : {}),
     };
   }
 
