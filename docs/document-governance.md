@@ -11,6 +11,7 @@
 | 跨任务说明与调研、明确拒绝的提案 | `docs/explanation/`、`.out-of-scope/` | 跨任务资料按原落点维护。明确拒绝的功能按概念归档，附决定、理由及重议条件。 |
 | 当前进度和验收基线 | [实施进度](other/progress.md) | 阶段变化时更新当前进度。验收后追加结论及原始证据链接，保留历史验收。 |
 | 场景覆盖和流程债 | [产品流程清单](reference/product-flows.md) | 维护[场景和待开发项登记](reference/product-flows.json)，依据试验归档生成 Markdown。 |
+| 平台与流程技术债 | [技术债登记](reference/technical-debt.md) | 确认暂缓排期的平台/流程技术债时登记，附实证出处、代码落点并链接主追踪 GitHub Issue。 |
 | 已结档的提案和试点 | [历史](history/) | 结档时保留当时的版本、结论和证据，注明现行入口。 |
 | 运行与交付证据 | GitHub、Temporal、试验归档和本地 `.xieshu/reports/` | 由对应动作生成，按[工作台入口](../README.md#试验可视化工作台)回读。 |
 
