@@ -215,3 +215,35 @@ test('a delayed save preserves a newer edit and submits it against the confirmed
   await new Promise(setImmediate);
   assert.match(elements.get('notice').textContent, /^配置已保存/);
 });
+
+test('repository configuration changes refresh a mixed-case repository selection', async () => {
+  const picker = {value: 'Acme/Repo'};
+  const node = {replaceChildren() {}, addEventListener() {}};
+  const requests = [];
+  const callbacks = [];
+  const script = await readFile(new URL('../packages/container-config/client/container-config.js', import.meta.url), 'utf8');
+  const events = runInNewContext(script + '\nevents;', {
+    document: {getElementById: id => id === 'repository' ? {...node, ...picker} : node},
+    URLSearchParams,
+    EventSource: class extends EventTarget {},
+    fetch: url => {
+      requests.push(url);
+      return new Promise(() => {});
+    },
+    clearTimeout() {},
+    setTimeout: callback => callbacks.push(callback),
+  });
+  assert.deepEqual([...requests].sort(), ['./api/config/global', './api/service']);
+  events.dispatchEvent(new MessageEvent('change', {data: JSON.stringify({
+    entityKind: 'project-config', repository: 'acme/other',
+  })}));
+  assert.equal(callbacks.length, 0);
+  for (const entityKind of ['project-config', 'container-config']) {
+    events.dispatchEvent(new MessageEvent('change', {data: JSON.stringify({
+      entityKind, repository: 'acme/repo',
+    })}));
+    assert.equal(callbacks.length, 1);
+    callbacks.shift()();
+  }
+  assert.equal(requests.filter(url => url === './api/service').length, 3);
+});

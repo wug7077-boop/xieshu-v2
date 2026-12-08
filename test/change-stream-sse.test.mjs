@@ -290,6 +290,10 @@ test('shadow review backfills stay out of subscribed deltas and snapshots', {tim
     const row = verb === 'DELETE' ? 'OLD' : 'NEW';
     const name = 'stream_agent_profiles_' + verb;
     f.sql.exec(`DROP TRIGGER stream_project_config_${verb};
+      CREATE TRIGGER stream_project_config_${verb} AFTER ${verb} ON project_config BEGIN
+        INSERT INTO change_stream(repository,entity_kind,event_type,data)
+        VALUES('${repo}','project-config','project-config.fixture','{}');
+      END;
       DROP TRIGGER ${name};
       CREATE TRIGGER ${name} AFTER ${verb} ON agent_profiles BEGIN
         INSERT INTO change_stream(repository,entity_kind,event_type,data)
@@ -304,10 +308,7 @@ test('shadow review backfills stay out of subscribed deltas and snapshots', {tim
   const migration = shadowMigrateConfig(f.env.XIESHU_PROJECT_STATE);
   assert.equal(migration.status, 'ok', JSON.stringify(migration.conflicts));
   assert.equal(f.sql.prepare("SELECT COUNT(*) AS count FROM agent_profiles WHERE role='review'").get().count, 1);
-  const projected = await delta.next();
-  assert.equal(projected.data.entityKind, 'project-config');
-  assert.deepEqual(projected.data.data.changedSections, ['review']);
-  assert.equal(f.seq(), cursor + 1);
+  assert.equal(f.seq(), cursor);
   f.writer.pruneChanges(1);
   const snapshot = await subscribe(url, token);
   t.after(() => snapshot.close());
@@ -325,6 +326,7 @@ test('shadow review backfills stay out of subscribed deltas and snapshots', {tim
 
 test('config subscriptions recover authorized metadata and filter deltas after a container is removed', {timeout: 10000}, async t => {
   const f = await fixture(t);
+  f.writer.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
   const url = f.server.url + '/v1/events';
   f.credential('operator');
   f.credential('operator', undefined, undefined, otherRepo);

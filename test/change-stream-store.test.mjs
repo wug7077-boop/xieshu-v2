@@ -135,6 +135,7 @@ test('config triggers install on an existing registry and preserve captured owne
   const {projectId} = store.save({profile: {repository}, state: 'active'});
   const containerId = 'config-fixture';
   store.putContainer({projectId, containerId, businessType: 'single-pr', name: containerId});
+  store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
   const before = store.readChanges();
   for (const table of ['global_config', 'project_config', 'container_config_overrides']) {
     for (const verb of ['INSERT', 'UPDATE', 'DELETE']) sql.exec(`DROP TRIGGER stream_${table}_${verb}`);

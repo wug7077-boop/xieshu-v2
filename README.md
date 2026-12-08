@@ -243,7 +243,7 @@ npm run --silent project -- config unset --repository owner/repo --expected-revi
 
 在宿主机用 `npm run --silent project -- config inspect [--state <path>]` 盘点配置切权前的登记库。省略路径时沿用 `XIESHU_PROJECT_STATE` 或默认登记库。JSON 报告来自同一次只读事务，包含配置行分布、审查设置双源差异、容器护栏声明、三条读路的有效值和在途计数。缺表旧库按现存表报告。文件缺失时返回 `status: "missing"`。登记库使用 DELETE 日志模式，意外遇到需要 WAL 侧文件的库时返回 `status: "unreadable"`，保留原库现场。
 
-使用 `npm run --silent project -- config shadow-migrate --state <副本路径> --dry-run` 先检查影子迁移方案。移除 `--dry-run` 后在提供的登记库副本写入影子配置与缺失的审查角色配置。省略 `--state` 时，普通演练使用默认库的一次性 SQLite 一致性副本，`--dry-run` 则直接只读分析默认库。回填的审查角色行仅用于影子对账。现有 Agent Profiles 入口仍显示原审查配置及其来源，订阅快照和增量也排除影子回填。对同一副本再次运行，应得到 `changed: false`。迁移堵塞时 JSON 报告列出未分类行、冲突和有效值差异，CLI 返回非零状态。旧容器覆盖若超出其 C0 白名单，例如只读验收容器的 Git Hook 开关，演练会报告 `unsupported-container-override` 并保留原库，须在切权前人工清理该行。普通可写开库会补表并运行既有身份回填，可能更新项目身份、容器声明和实例登记。需要保留原始证据时，先用只读盘点或 `--dry-run`，或直接制作一致性备份再演练。普通开库不会执行影子迁移或切权，运行时继续读取旧配置。
+使用 `npm run --silent project -- config shadow-migrate --state <副本路径> --dry-run` 先检查影子迁移方案。移除 `--dry-run` 后在提供的登记库副本写入影子配置与缺失的审查角色配置。省略 `--state` 时，普通演练使用默认库的一次性 SQLite 一致性副本，`--dry-run` 则直接只读分析默认库。回填的审查角色行仅用于影子对账。现有 Agent Profiles 入口仍显示原审查配置及其来源，订阅快照和增量也排除影子审查角色。影子配置回填不增加订阅事件或推进水位。对同一副本再次运行，应得到 `changed: false`。迁移堵塞时 JSON 报告列出未分类行、冲突和有效值差异，CLI 返回非零状态。旧容器覆盖若超出其 C0 白名单，例如只读验收容器的 Git Hook 开关，演练会报告 `unsupported-container-override` 并保留原库，须在切权前人工清理该行。普通可写开库会补表并运行既有身份回填，可能更新项目身份、容器声明和实例登记。需要保留原始证据时，先用只读盘点或 `--dry-run`，或直接制作一致性备份再演练。普通开库不会执行影子迁移或切权，运行时继续读取旧配置。
 
 `flowPlugins.unclassifiedCount` 按行统计无法映射到现行配置的记录，涵盖未知 ID、无法解析为对象的配置、未知作用域、非规范作用域和目录作用域不匹配。孤立作用域与未消费的容器覆盖各有单独计数。审查设置扫描把只存启停状态的旧行标为 `enabled-only`，便于核对重置后保留的开关。
 

@@ -310,7 +310,7 @@ events.addEventListener('snapshot', invalidate);
 events.addEventListener('change', event => {
   const change = JSON.parse(event.data);
   if (relevantEvents.has(change.entityKind) &&
-      (change.repository === 'global' || change.repository === repository.value || change.entityKind === 'project')) invalidate();
+      (change.repository === 'global' || change.repository === repository.value.toLowerCase() || change.entityKind === 'project')) invalidate();
 });
 events.addEventListener('open', invalidate);
 void load();

@@ -257,6 +257,9 @@ const agentProfileStreamSource = {
   },
 };
 
+const configStreamWhen = `EXISTS (SELECT 1 FROM config_migrations WHERE migration_key='${containerConfigMigrationKey}'
+  AND phase IN ('cutover-frozen','retired'))`;
+
 function configStreamSource({sections, ...source}) {
   // Allowlist section names too, so a direct database writer cannot publish arbitrary text as metadata.
   const sectionNames = [...new Set(sections)].sort().map(section => `'${section}'`).join(',');
@@ -268,7 +271,7 @@ function configStreamSource({sections, ...source}) {
     'revision',src.revision,'updatedAt',src.updated_at,'changedSections',json(
       (SELECT json_group_array(value) FROM json_each(json_array(${sectionNames}))
         WHERE (${sectionValue}) IS NOT ${previous})))`;
-  return {...source, data: data('NULL'),
+  return {...source, when: configStreamWhen, data: data('NULL'),
     updated: {data: data("(OLD.config_json -> ('$.' || value))")}};
 }
 
@@ -323,13 +326,13 @@ const streamSources = [
 
 function streamTriggers(source) {
   return ['INSERT', 'UPDATE', 'DELETE'].map(verb => {
-    const {table, kind, repository, thread, project, container, instance, data} =
+    const {table, kind, repository, thread, project, container, instance, data, when} =
       verb === 'UPDATE' ? {...source, ...source.updated} : source;
     const type = {INSERT: source.inserted ?? `'${kind}.created'`, UPDATE: source.updated?.eventType ?? `'${kind}.updated'`, DELETE: `'${kind}.deleted'`}[verb];
     const values = [repository, thread, project, container, instance, `'${kind}'`, type, data].map(v => v ?? 'NULL').join(',');
     // A legacy orphan has no authorizable owner. Its repair can subsequently emit a scoped row.
     return `
-      CREATE TRIGGER IF NOT EXISTS stream_${table}_${verb} AFTER ${verb} ON ${table}
+      CREATE TRIGGER IF NOT EXISTS stream_${table}_${verb} AFTER ${verb} ON ${table}${when ? ' WHEN ' + when : ''}
       BEGIN
         INSERT INTO change_stream(repository,thread_id,project_id,container_id,instance_id,entity_kind,event_type,data)
         SELECT ${values} WHERE ${repository} IS NOT NULL;
@@ -1317,11 +1320,14 @@ function staleStreamTriggers(db, table, marker) {
   });
 }
 
+const staleConfigStreamTriggers = db => configStreamSources.flatMap(source => staleStreamTriggers(db, source.table, configStreamWhen));
+
 function staleRegistryTriggers(db) {
   return [
     ...staleStreamTriggers(db, 'instances', "'businessType'"),
     ...staleStreamTriggers(db, 'communication_threads', '$.businessType'),
     ...staleStreamTriggers(db, 'agent_profiles', shadowReviewProfileGuard),
+    ...staleConfigStreamTriggers(db),
   ];
 }
 
@@ -1381,8 +1387,11 @@ export function shadowConfigStore(db) {
   if (!db.isTransaction) throw new Error('影子配置初始化需要在事务内执行');
   db.exec(configSchema + agentProfilesSchema);
   // Shadow rehearsal may open an existing registry without running migrateRegistry.
-  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='change_stream'").get()) {
-    db.exec(configStreamSources.map(streamTriggers).join(''));
+  for (const source of configStreamSources) {
+    const stale = staleStreamTriggers(db, source.table, configStreamWhen);
+    if (!stale.length) continue;
+    for (const name of stale) db.exec('DROP TRIGGER ' + name);
+    db.exec(streamTriggers(source));
   }
   const stale = staleStreamTriggers(db, 'agent_profiles', shadowReviewProfileGuard);
   if (stale.length) {

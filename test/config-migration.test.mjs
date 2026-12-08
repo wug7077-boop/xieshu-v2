@@ -102,6 +102,7 @@ test('CLI dry run and two shadow commits reconcile all ten plugins, archived row
   assert.deepEqual(applied.flow_plugins, before.flow_plugins);
   assert.deepEqual(applied.projects, before.projects);
   assert.deepEqual(applied.containers, before.containers);
+  assert.deepEqual(applied.change_stream, before.change_stream);
 
   const reader = openProjectStore(filename, {readOnly: true});
   try {
