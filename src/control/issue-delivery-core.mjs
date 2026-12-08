@@ -571,16 +571,22 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     async watchDeliveryTarget(task, prior) {
       checkRun();
       const tree = taskPath(task);
-      let latest;
+      let latest, failed;
       await watchForChange(async () => {
-        const candidate = await readCandidate(task.input, task.input.baseSha, tree);
-        if (!candidate && !prior) return null;
-        const sha = candidate?.sha ?? (await command('git', ['rev-parse', 'HEAD'], tree)).trim();
-        const reportId = candidate?.reportId ?? (sha === prior?.sha ? prior.reportId : undefined);
-        latest = {repository: request.repository, pr: prior?.pr ?? null, branch: task.input.branch,
-          sha, reportId, baseSha: await currentBase(), policyDigest};
-        return latest;
+        try {
+          const candidate = await readCandidate(task.input, task.input.baseSha, tree);
+          if (!candidate && !prior) return null;
+          const sha = candidate?.sha ?? (await command('git', ['rev-parse', 'HEAD'], tree)).trim();
+          const reportId = candidate?.reportId ?? (sha === prior?.sha ? prior.reportId : undefined);
+          latest = {repository: request.repository, pr: prior?.pr ?? null, branch: task.input.branch,
+            sha, reportId, baseSha: await currentBase(), policyDigest};
+          return latest;
+        } catch (error) {
+          failed = error;
+          throw error;
+        }
       }, prior, {intervalMs: CANDIDATE_INTERVAL_MS});
+      if (failed) throw failed;
       return latest ?? null;
     },
   };

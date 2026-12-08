@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { execFile, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -12,7 +15,8 @@ import { watchForChange } from '../../src/control/activity-watch.mjs';
 import { communicationService } from '../../src/control/communication.mjs';
 import { deliveryCoreActivities } from '../../src/control/delivery-core-activities.mjs';
 import { consumeDeliveryTransitions } from '../../src/control/delivery-transition-consumer.mjs';
-import { issueDeliveryManifest } from '../../src/control/issue-delivery-core.mjs';
+import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../../src/control/issue-delivery-core.mjs';
+import { sliceDeliveryManifest } from '../../src/control/slice-pr-activities.mjs';
 import { parseGateManifest } from '../../src/domain/delivery-core.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
 
@@ -23,7 +27,7 @@ const mergeSha = 'c'.repeat(40);
 const applied = receipt => ({status: 'applied', receipt});
 const evidence = ({gate, target}, verdict = 'pass') => ({...target, verdict, evidenceId: gate.id});
 
-export async function runDeliveryCoreRecoveryScenarios({run, target, until, store, address, workflowBundle, openPort, filename, repository}) {
+export async function runDeliveryCoreRecoveryScenarios({run, target, until, store, address, workflowBundle, openPort, filename, repository, client, native}) {
   const initial = {...target, reportId: 'entry:39'};
   const approval = {repository: target.repository, pr, sha: target.sha, decisionId: 'original-approval'};
   const entries = issueDeliveryManifest.entries;
@@ -1069,24 +1073,26 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       budgetNative = await NativeConnection.connect({address: budgetAddress});
       const budgetClient = new Client({connection: budgetConn});
 
-      async function runBudgetCase(issue, gateEntries, providers, body, {prepared = true, extra = () => ({})} = {}) {
+      async function runBudgetCase(issue, gateEntries, providers, body, {prepared = true, slice = false, inputOverrides = {}, extra = () => ({})} = {}) {
         const manifest = parseGateManifest(gateEntries);
-        const threadId = issueTaskId(repository, issue);
-        const workflowId = threadId + '-intake';
+        const threadId = slice ? 'slice-td02-budget-' + issue : issueTaskId(repository, issue);
+        const workflowId = slice ? threadId : threadId + '-intake';
         const sourceSession = '11111111-1111-4111-8111-1111111111' + issue;
         const taskQueue = 'xieshu-v2-' + workflowId;
         const started = await budgetClient.workflow.start('deliveryCoreV2', {workflowId, taskQueue, args: [
           {engineVersion: 'v2', workflowId: threadId, issue, repository, baseBranch: 'main', gateManifest: manifest,
-            ...(prepared && {target, sessionId: sourceSession})},
+            ...(prepared && {target, sessionId: sourceSession}), ...inputOverrides},
         ]});
         const runId = started.firstExecutionRunId;
         const handle = budgetClient.workflow.getHandle(workflowId, runId);
-        store.putOperation(repository, {type: 'issueTaskIntake', id: workflowId, workflowId, runId, engineVersion: 'v2',
-          address: budgetAddress, onboardPlan: 'fixture-onboard', state: 'reserved'});
-        const service = communicationService(store);
-        service.bind({repository, issue, session: sourceSession});
-        const thread = store.communicationThread(threadId);
-        store.putCommunicationThread({...thread, continuation: {intakeRunId: runId, sessionId: thread.sessionId}});
+        if (!slice) {
+          store.putOperation(repository, {type: 'issueTaskIntake', id: workflowId, workflowId, runId, engineVersion: 'v2',
+            address: budgetAddress, onboardPlan: 'fixture-onboard', state: 'reserved'});
+          const service = communicationService(store);
+          service.bind({repository, issue, session: sourceSession});
+          const thread = store.communicationThread(threadId);
+          store.putCommunicationThread({...thread, continuation: {intakeRunId: runId, sessionId: thread.sessionId}});
+        }
         const activities = deliveryCoreActivities({filename, workflowId, runId, threadId, repository, manifest, providers: Object.values(providers)});
         const worker = await Worker.create({
           connection: budgetNative, taskQueue, workflowBundle, maxHeartbeatThrottleInterval: '1 second',
@@ -1176,8 +1182,9 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
         assert.equal(reconcileCalls, 2);
       });
 
-      // (d) monitorTarget stops scheduling error timers when near history budget and resumes on recheck.
-      let monitorPass = false;
+      // (d) B2: monitorTarget publishes candidate.watch-paused in discovering-candidate, stops error timers,
+      // and clears verdict/reason via candidate.watch-resumed when watch recovers returning null.
+      let monitorMode56 = 'error';
       let monitorCalls = 0;
       const monitorProviders = Object.fromEntries(entries.map(gate => [gate.id, gate.kind === 'readonly'
         ? {...gate, evaluate: evidence}
@@ -1186,13 +1193,40 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           if (gate.id === 'merge-candidate') return applied({mergeSha});
           return applied({operationId: key});
         }, reconcile: assert.fail}]));
-      await runBudgetCase(56, entries, monitorProviders, async ({handle, runId}) => {
-        await until('monitor error observed', () => monitorCalls === 1);
+      await runBudgetCase(56, entries, monitorProviders, async ({handle, runId, threadId}) => {
+        const paused = await until('monitor discovering-candidate history-budget-paused', async () => {
+          const state = await handle.query('state');
+          return state.phase === 'discovering-candidate' &&
+            state.verdict === 'read-unavailable' &&
+            state.reason === 'history-budget-paused' && state;
+        });
+        assert.equal(paused.runId, runId);
         await delay(400);
         assert.equal(monitorCalls, 1, 'monitorTarget must not retry on a timer while near history budget');
         assert.equal((await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes).length, 0);
-        monitorPass = true;
+        const pausedEvents = store.transitionEvents(threadId, runId).filter(row => row.kind === 'candidate.watch-paused');
+        assert.equal(pausedEvents.length, 1);
+        assert.equal(pausedEvents[0].payload.state.phase, 'discovering-candidate');
+        assert.equal(pausedEvents[0].payload.state.verdict, 'read-unavailable');
+        assert.equal(pausedEvents[0].payload.state.reason, 'history-budget-paused');
+
+        // Recover with null -> clears verdict/reason without spawning extra error retry timers.
+        monitorMode56 = 'idle';
         await handle.signal('recheckIssueWorktree');
+        const resumed = await until('monitor candidate.watch-resumed cleared verdict/reason', async () => {
+          const state = await handle.query('state');
+          return state.phase === 'discovering-candidate' && state.verdict === undefined && state.reason === undefined && state;
+        });
+        assert.equal(resumed.runId, runId);
+        assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'candidate.watch-resumed').length, 1);
+        const timersAfterIdle = (await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes);
+        assert.ok(timersAfterIdle.length <= 1, `expected at most the single 5s idle sleep timer, got ${timersAfterIdle.length}`);
+        if (timersAfterIdle.length === 1) {
+          assert.equal(Number(timersAfterIdle[0].timerStartedEventAttributes.startToFireTimeout.seconds), 5);
+        }
+
+        // Next poll returns a valid candidate and completes on the original Run.
+        monitorMode56 = 'candidate';
         const ready = await phase(handle, 'awaiting-approval', initial.reportId);
         assert.equal(ready.runId, runId);
         await handle.executeUpdate('approve', {args: [approval]});
@@ -1208,10 +1242,188 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           bindDeliveryCore: () => ({sessionId: sourceSession}),
           async watchDeliveryTarget(_task, prior) {
             monitorCalls += 1;
-            if (!monitorPass) throw new Error('budget-monitor-outage');
+            if (monitorMode56 === 'error') throw new Error('budget-monitor-outage');
+            if (monitorMode56 === 'idle') return null;
             const read = () => ({...initial, pr: prior?.pr ?? null});
             await watchForChange(read, prior, {intervalMs: 15});
             return read();
+          },
+        }),
+      });
+
+      // (e) B2: when foreground is already past discovering-candidate (checking-ci), monitorTarget history-budget pause
+      // must NOT overwrite the foreground gate's verdict/reason or emit candidate.watch-paused.
+      let ci57Pass = false;
+      let monitor57Pass = false;
+      let monitor57Calls = 0;
+      const inCheckingCi57 = Promise.withResolvers();
+      const providers57 = Object.fromEntries(entries.map(gate => {
+        if (gate.id === 'candidate-verification') {
+          return [gate.id, {
+            ...gate,
+            evaluate(context) {
+              if (ci57Pass) return evidence(context, 'pass');
+              return {...evidence(context, 'wait'), reason: 'ci-pending'};
+            },
+            async watch(context) {
+              inCheckingCi57.resolve();
+              await delay(30_000, undefined, {signal: context.cancellationSignal});
+              return {...evidence(context, 'wait'), reason: 'ci-pending'};
+            },
+          }];
+        }
+        return [gate.id, gate.kind === 'readonly'
+          ? {...gate, evaluate: evidence}
+          : {...gate, provider: gate.id, dispatch: (key, context) => {
+            if (gate.id === 'publish-candidate') return applied({pr, head: context.target.sha});
+            if (gate.id === 'merge-candidate') return applied({mergeSha});
+            return applied({operationId: key});
+          }, reconcile: assert.fail}];
+      }));
+      await runBudgetCase(57, entries, providers57, async ({handle, runId, threadId}) => {
+        await inCheckingCi57.promise;
+        await until('foreground waiting in checking-ci', async () => {
+          const state = await handle.query('state');
+          return state.phase === 'checking-ci' && state.verdict === 'wait' && state.reason === 'ci-pending';
+        });
+        await until('monitor error during checking-ci', () => monitor57Calls === 2);
+        await delay(400);
+        assert.equal(monitor57Calls, 2);
+        assert.equal((await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes).length, 0);
+        const fg = await handle.query('state');
+        assert.equal(fg.phase, 'checking-ci');
+        assert.equal(fg.verdict, 'wait');
+        assert.equal(fg.reason, 'ci-pending');
+        assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'candidate.watch-paused').length, 0);
+        ci57Pass = true;
+        monitor57Pass = true;
+        await handle.signal('recheckIssueWorktree');
+        await phase(handle, 'awaiting-approval', initial.reportId);
+        await handle.executeUpdate('approve', {args: [approval]});
+        const merged = await handle.result();
+        assert.equal(merged.phase, 'merged');
+        assert.equal(merged.mergeSha, mergeSha);
+      }, {
+        prepared: false,
+        extra: (_activities, {sourceSession}) => ({
+          planIssueWorkspace: () => ({operationId: 'td02-budget-monitor-57'}),
+          launchIssueWorkspace: () => ({status: 'bound',
+            binding: {input: {sessionId: sourceSession, branch: target.branch, baseSha: target.baseSha}, receipt: {}}}),
+          bindDeliveryCore: () => ({sessionId: sourceSession}),
+          async watchDeliveryTarget(_task, prior) {
+            monitor57Calls += 1;
+            if (monitor57Calls === 1) return {...initial, pr: null};
+            await inCheckingCi57.promise;
+            if (!monitor57Pass) throw new Error('budget-monitor-outage-during-ci');
+            const read = () => ({...initial, pr: prior?.pr ?? null});
+            await watchForChange(read, prior, {intervalMs: 15});
+            return read();
+          },
+        }),
+      });
+
+      // (f) B3: waitForSliceRepair under suggestContinueAsNew does NOT overwrite concurrent sending-feedback,
+      // publishes candidate.watch-paused once entering awaiting-repair-candidate, clears to verdict: 'wait' on recovery,
+      // and accepts a valid repair candidate to merge on the original Run.
+      const sliceEntries = sliceDeliveryManifest(1).entries;
+      const sliceTarget59 = {...target, pr: null, reportId: 'slice:59:1'};
+      const repairSha59 = 'e'.repeat(40);
+      const feedbackInReconcile59 = Promise.withResolvers();
+      const releaseFeedback59 = Promise.withResolvers();
+      let repairCalls59 = 0;
+      let repairMode59 = 'error';
+      const sliceProviders59 = Object.fromEntries(sliceEntries.map(gate => {
+        if (gate.kind === 'readonly') {
+          return [gate.id, {
+            ...gate,
+            evaluate(context) {
+              if (gate.id === 'candidate-verification' && context.target.sha === sliceTarget59.sha) {
+                return {...evidence(context, 'reject-to-author'), reason: 'ci-failed'};
+              }
+              return evidence(context);
+            },
+          }];
+        }
+        if (gate.id === 'author-feedback') {
+          return [gate.id, {
+            ...gate, provider: gate.id,
+            dispatch: () => ({status: 'pending'}),
+            async reconcile() {
+              feedbackInReconcile59.resolve();
+              await releaseFeedback59.promise;
+              return applied({messageId: 'fb-59'});
+            },
+          }];
+        }
+        return [gate.id, {
+          ...gate, provider: gate.id,
+          dispatch(key, context) {
+            if (gate.id === 'publish-candidate') return applied({pr, head: context.target.sha});
+            if (gate.id === 'merge-candidate') return applied({mergeSha});
+            return applied({operationId: key});
+          },
+          reconcile: assert.fail,
+        }];
+      }));
+      await runBudgetCase(59, sliceEntries, sliceProviders59, async ({handle, runId, threadId}) => {
+        try {
+          await feedbackInReconcile59.promise;
+          await until('slice repair watch failed during sending-feedback', () => repairCalls59 === 1);
+          await delay(300);
+          const duringFeedback = await handle.query('state');
+          assert.equal(duringFeedback.phase, 'sending-feedback');
+          assert.equal(duringFeedback.verdict, 'reconcile-required');
+          assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'candidate.watch-paused').length, 0);
+          assert.equal((await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes).length, 0);
+
+          releaseFeedback59.resolve();
+          const paused = await until('slice repair watch paused after entering awaiting-repair-candidate', async () => {
+            const state = await handle.query('state');
+            return state.phase === 'awaiting-repair-candidate' &&
+              state.verdict === 'read-unavailable' &&
+              state.reason === 'history-budget-paused' && state;
+          });
+          assert.equal(paused.runId, runId);
+          await delay(300);
+          assert.equal(repairCalls59, 1, 'waitForSliceRepair must not re-invoke watchDeliveryTarget while paused');
+          assert.equal((await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes).length, 0);
+          assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'candidate.watch-paused').length, 1);
+
+          // Recheck with null return clears status back to verdict: 'wait', reason: undefined.
+          repairMode59 = 'idle';
+          await handle.signal('recheckIssueWorktree');
+          const resumed = await until('slice repair candidate.watch-resumed', async () => {
+            const state = await handle.query('state');
+            return state.phase === 'awaiting-repair-candidate' && state.verdict === 'wait' && state.reason === undefined && state;
+          });
+          assert.equal(resumed.runId, runId);
+          assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'candidate.watch-resumed').length, 1);
+
+          // Deliver valid repair candidate after the 5s idle sleep and merge on original Run.
+          repairMode59 = 'candidate';
+          const ready = await phase(handle, 'awaiting-approval', 'slice:59:2');
+          assert.equal(ready.target.sha, repairSha59);
+          await handle.executeUpdate('approve', {args: [{...approval, sha: repairSha59}]});
+          const merged = await handle.result();
+          assert.equal(merged.phase, 'merged');
+          assert.equal(merged.mergeSha, mergeSha);
+          assert.equal(merged.target.sha, repairSha59);
+        } finally {
+          releaseFeedback59.resolve();
+        }
+      }, {
+        prepared: false,
+        slice: true,
+        inputOverrides: {target: sliceTarget59, sliceDelivery: {mode: 'split'}, maxRepairs: 1},
+        extra: () => ({
+          async watchDeliveryTarget(_task, prior) {
+            repairCalls59 += 1;
+            if (repairMode59 === 'error') {
+              await feedbackInReconcile59.promise;
+              throw new Error('slice-repair-outage-59');
+            }
+            if (repairMode59 === 'idle') return null;
+            return {...sliceTarget59, pr: prior.pr, sha: repairSha59, reportId: 'slice:59:2'};
           },
         }),
       });
@@ -1223,15 +1435,241 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     }
   };
 
+  // B1 integration: real issueDeliveryCoreActivities().watchDeliveryTarget propagates githubApi outage to monitorTarget
+  // -> 5s -> 10s -> 20s exponential backoff -> recheck resets to 5s -> recovery resets to 5s.
+  const td02RealWatchBackoffScenario = async () => {
+    const scratch = await mkdtemp(path.join(tmpdir(), 'xieshu-td02-b1-int-'));
+    try {
+      const tree = path.join(scratch, 'repo');
+      const stateRoot = path.join(scratch, 'state');
+      await mkdir(tree, {recursive: true});
+      await mkdir(stateRoot, {recursive: true});
+      const git = (...args) => execFileSync('git', args, {cwd: tree, encoding: 'utf8'}).trim();
+      git('init', '-b', 'main');
+      git('config', 'user.name', 'Test User');
+      git('config', 'user.email', 'test@example.com');
+      await writeFile(path.join(tree, 'sum.mjs'), 'export const a = 1;\n');
+      git('add', 'sum.mjs');
+      git('commit', '-m', 'init');
+      const realBaseSha = git('rev-parse', 'HEAD');
+      git('checkout', '-b', target.branch);
+      await writeFile(path.join(tree, 'sum.mjs'), 'export const a = 2;\n');
+      git('add', 'sum.mjs');
+      git('commit', '-m', 'candidate');
+      const realCandidateSha = git('rev-parse', 'HEAD');
+      const realTree = await realpath(tree);
+      const workspaceIdentity = 'wt2:td02-b1-60';
+      const profileDigest = 'b'.repeat(64);
+      const pathPolicyDigest = 'c'.repeat(64);
+      let githubAttempts = 0;
+      let githubOnline = false;
+      const providers = Object.fromEntries(entries.map(gate => [gate.id, gate.kind === 'readonly'
+        ? {...gate, evaluate: evidence}
+        : {...gate, provider: gate.id, dispatch: (key, context) => {
+          if (gate.id === 'publish-candidate') return applied({pr, head: context.target.sha});
+          if (gate.id === 'merge-candidate') return applied({mergeSha});
+          return applied({operationId: key});
+        }, reconcile: assert.fail}]));
+      await run(60, entries, providers, async ({handle}) => {
+        for (const [index, seconds] of [5, 10, 20].entries()) {
+          const timer = await until('td02 B1 real watch backoff timer ' + index, async () =>
+            (await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes)[index],
+            30_000);
+          assert.equal(Number(timer.timerStartedEventAttributes.startToFireTimeout.seconds), seconds);
+        }
+        // Recheck resets backoff back to 5s.
+        await handle.signal('recheckIssueWorktree');
+        const recheckReset = await until('td02 B1 recheck reset timer', async () =>
+          (await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes)[3],
+          15_000);
+        assert.equal(Number(recheckReset.timerStartedEventAttributes.startToFireTimeout.seconds), 5);
+        // Let the 5s timer fire naturally (advancing errorDelayMs to 10s), then let githubApi recover once so real
+        // watchDeliveryTarget delivers candidate (resetting errorDelayMs back to 5s), then fail again -> 5s timer (not 10s).
+        githubOnline = true;
+        const ready = await phase(handle, 'awaiting-approval', 'e60');
+        assert.equal(ready.target.sha, realCandidateSha);
+        const afterRecovery = await until('td02 B1 post-recovery backoff timer', async () =>
+          (await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes)[4],
+          20_000);
+        assert.equal(Number(afterRecovery.timerStartedEventAttributes.startToFireTimeout.seconds), 5);
+        assert.ok(githubAttempts >= 6);
+        await handle.cancel();
+        await assert.rejects(handle.result());
+        const {events} = await handle.fetchHistory();
+        assert.equal(events.filter(event => event.workflowTaskFailedEventAttributes).length, 0);
+      }, (_activities, {threadId, runId, sourceSession}) => {
+        const commandRunner = async (exe, args, options) => {
+          if (exe === 'git') {
+            if (args[0] === 'remote') return {stdout: `git@github.com:${repository}.git\n`};
+            return {stdout: execFileSync(exe, args, {...options, encoding: 'utf8'})};
+          }
+          if (args[0] === 'worktree' && args[1] === 'show') {
+            return JSON.stringify({ok: true, result: {worktree: {
+              id: 'wt-60', identity: {key: workspaceIdentity}, repoId: 'repo-60',
+              projectId: 'github:' + repository, path: realTree, branch: 'refs/heads/' + target.branch, head: realCandidateSha,
+            }}});
+          }
+          if (args[0] === 'agent' && args[1] === 'list') {
+            return JSON.stringify({ok: true, result: {truncated: false, agents: [{orcaSessionId: sourceSession, worktreeId: 'wt-60', state: 'done'}]}});
+          }
+          if (args[0] === 'agent' && args[1] === 'show') {
+            return JSON.stringify({ok: true, result: {orcaSessionId: sourceSession, places: [{worktreeId: 'wt-60', state: 'done'}]}});
+          }
+          if (args[0] === 'agent' && args[1] === 'read') {
+            return JSON.stringify({ok: true, result: {orcaSessionId: sourceSession, state: 'done', entries: [
+              {id: 'e60', kind: 'message', role: 'assistant', text: `ready\nXIESHU_CANDIDATE ${threadId} ${realCandidateSha}`},
+            ]}});
+          }
+          throw new Error(`unexpected command: ${exe} ${args.join(' ')}`);
+        };
+        const production = issueDeliveryCoreActivities({
+          request: {
+            workflowId: threadId, repository, issue: 60, stateRoot,
+            profileDigest, pathPolicyDigest, gateManifest: issueDeliveryManifest,
+          },
+          project: {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'test', allowedPaths: ['sum.mjs']},
+          managed: {},
+          filename,
+          runId,
+          githubApi: async () => {
+            githubAttempts += 1;
+            if (githubOnline) {
+              githubOnline = false;
+              return {commit: {sha: realBaseSha}};
+            }
+            throw new Error('ENETUNREACH simulated github outage #' + githubAttempts);
+          },
+        });
+        return {
+          planIssueWorkspace: () => ({operationId: 'td02-b1-plan-60'}),
+          launchIssueWorkspace: () => ({
+            status: 'bound',
+            binding: {
+              input: {
+                workflowId: threadId, repository, issue: 60, profileDigest, pathPolicyDigest,
+                sessionId: sourceSession, branch: target.branch, baseSha: realBaseSha, workspaceIdentity,
+              },
+              receipt: {
+                result: {
+                  worktree: {path: realTree, branch: 'refs/heads/' + target.branch, identity: {key: workspaceIdentity}},
+                  launch: {outcome: {sessionId: sourceSession}},
+                },
+              },
+            },
+          }),
+          bindDeliveryCore: () => ({sessionId: sourceSession}),
+          watchDeliveryTarget: (taskArg, prior) =>
+            production.watchDeliveryTarget({...taskArg, input: {...taskArg.input, commandRunner}}, prior),
+        };
+      }, 'CANCELED', false, {}, 60_000);
+    } finally {
+      await rm(scratch, {recursive: true, force: true});
+    }
+  };
+
+  // B3 integration: split-slice waitForSliceRepair backs off 5s -> 10s -> 20s on read errors,
+  // resets to 5s on recheckIssueWorktree, and completes merge once a valid repair candidate arrives.
+  const td02SliceRepairBackoffScenario = async () => {
+    const manifest = sliceDeliveryManifest(1);
+    const sliceWorkflowId = 'slice-td02-backoff-58';
+    const taskQueue = 'xieshu-v2-' + sliceWorkflowId;
+    const sliceTarget58 = {...target, pr: null, reportId: 'slice:58:1'};
+    const repairSha58 = 'd'.repeat(40);
+    let repairReady = false;
+    let repairWatchCalls = 0;
+    const started = await client.workflow.start('deliveryCoreV2', {
+      workflowId: sliceWorkflowId,
+      taskQueue,
+      args: [{
+        engineVersion: 'v2', workflowId: sliceWorkflowId, issue: 58, repository, baseBranch: 'main',
+        gateManifest: manifest, target: sliceTarget58, sliceDelivery: {mode: 'split'}, maxRepairs: 1,
+      }],
+    });
+    const runId = started.firstExecutionRunId;
+    const handle = client.workflow.getHandle(sliceWorkflowId, runId);
+    const providers = manifest.entries.map(gate => {
+      if (gate.kind === 'readonly') {
+        return {
+          ...gate,
+          evaluate(context) {
+            if (gate.id === 'candidate-verification' && context.target.sha === sliceTarget58.sha) {
+              return {...evidence(context, 'reject-to-author'), reason: 'ci-failed'};
+            }
+            return evidence(context);
+          },
+        };
+      }
+      return {
+        ...gate, provider: gate.id,
+        dispatch(key, context) {
+          if (gate.id === 'publish-candidate') return applied({pr, head: context.target.sha});
+          if (gate.id === 'merge-candidate') return applied({mergeSha});
+          return applied({operationId: key});
+        },
+        reconcile: assert.fail,
+      };
+    });
+    const activities = deliveryCoreActivities({filename, workflowId: sliceWorkflowId, runId, threadId: sliceWorkflowId, repository, manifest, providers});
+    const worker = await Worker.create({
+      connection: native, taskQueue, workflowBundle, maxHeartbeatThrottleInterval: '1 second',
+      activities: {
+        ...activities,
+        async watchDeliveryTarget(_task, prior) {
+          repairWatchCalls += 1;
+          if (!repairReady) throw new Error('slice-repair-read-failure #' + repairWatchCalls);
+          return {...sliceTarget58, pr: prior.pr, sha: repairSha58, reportId: 'slice:58:2'};
+        },
+      },
+    });
+    const timeout = Promise.withResolvers();
+    const timer = setTimeout(() => timeout.reject(new Error('Case timed out: slice-58')), 60_000);
+    try {
+      await worker.runUntil(() => Promise.race([(async () => {
+        for (const [index, seconds] of [5, 10, 20].entries()) {
+          const startedTimer = await until('td02 B3 slice repair backoff timer ' + index, async () =>
+            (await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes)[index],
+            30_000);
+          assert.equal(Number(startedTimer.timerStartedEventAttributes.startToFireTimeout.seconds), seconds);
+        }
+        await handle.signal('recheckIssueWorktree');
+        const resetTimer = await until('td02 B3 slice repair reset timer', async () =>
+          (await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes)[3],
+          15_000);
+        assert.equal(Number(resetTimer.timerStartedEventAttributes.startToFireTimeout.seconds), 5);
+        repairReady = true;
+        await handle.signal('recheckIssueWorktree');
+        const ready = await phase(handle, 'awaiting-approval', 'slice:58:2');
+        assert.equal(ready.target.sha, repairSha58);
+        await handle.executeUpdate('approve', {args: [{...approval, sha: repairSha58}]});
+        const merged = await handle.result();
+        assert.equal(merged.phase, 'merged');
+        assert.equal(merged.mergeSha, mergeSha);
+        assert.equal(merged.target.sha, repairSha58);
+        const rawHistory = await handle.fetchHistory();
+        assert.equal(rawHistory.events.filter(event => event.timerFiredEventAttributes).length, 2);
+        assert.equal(rawHistory.events.filter(event => event.timerCanceledEventAttributes).length, 2);
+        assert.ok(rawHistory.events.some(event => {
+          const marker = event.markerRecordedEventAttributes;
+          return marker?.markerName === 'core_patch' &&
+            JSON.parse(Buffer.from(marker.details['patch-data'].payloads[0].data).toString('utf8')).id === 'delivery-core-v2-slice-repair-backoff-v1';
+        }));
+      })(), timeout.promise]), {promiseCompletionTimeout: '5s'});
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
   const td02Results = await Promise.allSettled([
     td02CompactScenario(),
     td02ReadonlyBackoffScenario(),
     td02SideEffectBackoffScenario(),
     td02MonitorBackoffScenario(),
+    td02RealWatchBackoffScenario(),
+    td02SliceRepairBackoffScenario(),
     td02HistoryBudgetPauseScenario(),
   ]);
   const td02Failed = td02Results.find(result => result.status === 'rejected');
   if (td02Failed) throw td02Failed.reason;
 
-  console.log('deliveryCoreV2 #328+: 21 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start & TD-02 compaction/backoff/history-budget convergence)');
+  console.log('deliveryCoreV2 #328+: 25 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start & TD-02 compaction/backoff/history-budget/slice-repair convergence)');
 }

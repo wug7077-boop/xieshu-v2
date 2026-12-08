@@ -608,3 +608,133 @@ test('TD-02 AC1: compactActivityTask shrinks >25 KB task to <1.5 KB while preser
   assert.equal(sampled.sha, sha);
   assert.equal(sampled.branch, branch);
 });
+
+test('TD-02 B1: issueDeliveryCoreActivities.watchDeliveryTarget returns null when idle and propagates first-poll and follow-up read failures', async t => {
+  const scratch = mkdtempSync(path.join(tmpdir(), 'xieshu-td02-b1-'));
+  t.after(() => rmSync(scratch, {recursive: true, force: true}));
+  const tree = path.join(scratch, 'repo');
+  const stateRoot = path.join(scratch, 'state');
+  mkdirSync(tree, {recursive: true});
+  mkdirSync(stateRoot, {recursive: true});
+  const git = (...args) => execFileSync('git', args, {cwd: tree, encoding: 'utf8'}).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Test User');
+  git('config', 'user.email', 'test@example.com');
+  writeFileSync(path.join(tree, 'README.md'), 'init\n');
+  git('add', 'README.md');
+  git('commit', '-m', 'init');
+  const baseSha = git('rev-parse', 'HEAD');
+  const issue = 359;
+  const threadId = issueTaskId(repository, issue);
+  const workflowId = threadId + '-intake';
+  const branch = 'xieshu/' + threadId;
+  git('checkout', '-b', branch);
+  writeFileSync(path.join(tree, 'work.txt'), 'candidate\n');
+  git('add', 'work.txt');
+  git('commit', '-m', 'candidate');
+  const sha = git('rev-parse', 'HEAD');
+  const realTree = realpathSync(tree);
+  const workspaceIdentity = 'wt2:td02-b1';
+  const profileDigest = '4'.repeat(64);
+  const pathPolicyDigest = '5'.repeat(64);
+  const filename = path.join(scratch, 'registry.sqlite');
+  const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'ci', allowedPaths: ['work.txt']};
+  const store = openProjectStore(filename);
+  store.put({profile, state: 'active', onboardPlan: 'original'});
+  store.close();
+
+  const controller = new AbortController();
+  t.mock.method(Context, 'current', () => ({
+    info: {workflowExecution: {workflowId, runId}},
+    heartbeat: () => {},
+    cancellationSignal: controller.signal,
+  }));
+
+  let orcaEntries = [];
+  const commandRunner = async (exe, args, options) => {
+    if (exe === 'git') {
+      if (args[0] === 'remote') return {stdout: `git@github.com:${repository}.git\n`};
+      return {stdout: execFileSync(exe, args, {...options, encoding: 'utf8'})};
+    }
+    if (args[0] === 'worktree' && args[1] === 'show') {
+      return JSON.stringify({ok: true, result: {worktree: {
+        id: 'wt-b1', identity: {key: workspaceIdentity}, repoId: 'repo-b1',
+        projectId: 'github:' + repository, path: realTree, branch: 'refs/heads/' + branch, head: sha,
+      }}});
+    }
+    if (args[0] === 'agent' && args[1] === 'list') {
+      return JSON.stringify({ok: true, result: {truncated: false, agents: [{orcaSessionId: sessionId, worktreeId: 'wt-b1', state: 'done'}]}});
+    }
+    if (args[0] === 'agent' && args[1] === 'show') {
+      return JSON.stringify({ok: true, result: {orcaSessionId: sessionId, places: [{worktreeId: 'wt-b1', state: 'done'}]}});
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      return JSON.stringify({ok: true, result: {orcaSessionId: sessionId, state: 'done', entries: orcaEntries}});
+    }
+    throw new Error(`unexpected command: ${exe} ${args.join(' ')}`);
+  };
+
+  let githubCalls = 0;
+  let githubHandler = async () => ({commit: {sha: baseSha}});
+  const activities = issueDeliveryCoreActivities({
+    request: {
+      workflowId: threadId, repository, issue, stateRoot,
+      profileDigest, pathPolicyDigest, gateManifest: issueDeliveryManifest,
+    },
+    project: profile,
+    managed: {},
+    filename,
+    runId,
+    githubApi: async (...args) => {
+      githubCalls += 1;
+      return githubHandler(...args);
+    },
+  });
+
+  const task = compactActivityTask({
+    input: {
+      workflowId: threadId, repository, issue, branch, baseSha,
+      workspaceIdentity, sessionId, profileDigest, pathPolicyDigest,
+      commandRunner,
+    },
+    receipt: {
+      result: {
+        worktree: {path: realTree, branch: 'refs/heads/' + branch, identity: {key: workspaceIdentity}},
+        launch: {outcome: {sessionId}},
+      },
+    },
+    plan: {operationId: 'op-b1'},
+  });
+
+  // (1) Normal idle poll with no candidate and no prior returns null when the watch slice expires.
+  let nowTick = 0;
+  const dateMock = t.mock.method(Date, 'now', () => (nowTick++ === 0 ? 1_000 : 10 * 60_000));
+  try {
+    assert.equal(await activities.watchDeliveryTarget(task, undefined), null);
+    assert.equal(githubCalls, 0);
+  } finally {
+    dateMock.mock.restore();
+  }
+
+  // (2) First-poll currentBase() network failure rejects instead of returning null.
+  orcaEntries = [{id: 'e1', kind: 'message', role: 'assistant', text: `done\nXIESHU_CANDIDATE ${threadId} ${sha}`}];
+  githubHandler = async () => { throw new Error('ENETUNREACH first-poll'); };
+  await assert.rejects(
+    activities.watchDeliveryTarget(task, undefined),
+    /ENETUNREACH first-poll/,
+  );
+
+  // (3) First poll matches prior (populates latest), second poll throws -> rejects instead of returning stale latest.
+  const prior = {repository, pr: null, branch, sha, reportId: 'e1', baseSha, policyDigest: pathPolicyDigest};
+  let followUpAttempt = 0;
+  githubHandler = async () => {
+    followUpAttempt += 1;
+    if (followUpAttempt === 1) return {commit: {sha: baseSha}};
+    throw new Error('ENETUNREACH second-poll');
+  };
+  await assert.rejects(
+    activities.watchDeliveryTarget(task, prior),
+    /ENETUNREACH second-poll/,
+  );
+  assert.equal(followUpAttempt, 2);
+});

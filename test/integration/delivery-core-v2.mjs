@@ -588,7 +588,7 @@ try {
       assert.equal((await handle.result()).phase, 'closed');
     });
 
-  await runDeliveryCoreRecoveryScenarios({run, target, until, store, address, workflowBundle, openPort, filename, repository});
+  await runDeliveryCoreRecoveryScenarios({run, target, until, store, address, workflowBundle, openPort, filename, repository, client, native});
   console.log('deliveryCoreV2: original Runs passed manifest coexistence, target drift, original-key recovery and offline continuation');
 } finally {
   await connection?.close();
