@@ -72,7 +72,7 @@ function currentTask(store, threadId, actor, intake, binding) {
   return {thread, profile: project.profile, policy: policy ?? bindWorktreeScope(repository, workflowId, project.profile.allowedPaths)};
 }
 
-function authorizedScope(request, binding, policy, { diffBaseSha = binding.baseSha } = {}) {
+function authorizedScope(request, binding, policy, { diffBaseSha = binding.baseSha, respectSeverity = true } = {}) {
   const strict = policy.mode === 'strict' || Boolean(policy.allowlist);
   const paths = request.paths ?? (strict ? policy.allowlist : null);
   const outside = strict && paths.filter(path => !policy.allowlist.includes(path));
@@ -84,7 +84,9 @@ function authorizedScope(request, binding, policy, { diffBaseSha = binding.baseS
   const {mode = 'full', source} = request.review ?? {};
   return {kind: request.kind, objective: request.objective, paths, baseSha: request.sha ?? binding.baseSha,
     ...(request.kind === 'review' && {review: {mode, diffBaseSha,
-      ...(binding.sessionId && {executorSessionId: binding.sessionId}), ...(source && {source})}})};
+      ...(binding.sessionId && {executorSessionId: binding.sessionId}),
+      ...(source && {source}),
+      ...(respectSeverity === false && {respectSeverity: false})}})};
 }
 
 function sameWork(left, right) {
@@ -396,7 +398,9 @@ async function delegateOne(ctx, request, scope, slot, selection) {
       const pinned = deliveryIssueReview(records, owner, scope.baseSha);
       if (pinned && pinned.status !== 'withdrawn') return pinned;
       if (proposed?.scope.baseSha === scope.baseSha && proposed.status !== 'withdrawn' &&
-          proposed.scope.review.diffBaseSha === scope.review.diffBaseSha && isDeepStrictEqual(proposed.scope.paths, scope.paths)) {
+          proposed.scope.review.diffBaseSha === scope.review.diffBaseSha &&
+          (proposed.scope.review.respectSeverity ?? true) === (scope.review.respectSeverity ?? true) &&
+          isDeepStrictEqual(proposed.scope.paths, scope.paths)) {
         const {agent, model, effort} = assigneeProfile();
         if (proposed.agent === agent && (proposed.model ?? null) === model && (proposed.effort ?? null) === effort) return proposed;
       }
@@ -551,7 +555,8 @@ async function verifiedReviewDiffBase(run, treePath, baseSha, candidateSha, diff
 }
 
 /** Verify new review assignments against the delivery handoff and collect mail for an existing assignment. */
-export async function advanceDeliveryCandidateReview(store, registration, candidate, {run = command, observe = readCandidate, operationKey, beforeReviewLaunch} = {}) {
+export async function advanceDeliveryCandidateReview(store, registration, candidate,
+  {run = command, observe = readCandidate, operationKey, beforeReviewLaunch, respectSeverity = true} = {}) {
   const {binding, orcaCallerSessionId} = registration;
   const actor = {role: 'agent', session: store.communicationThread(binding.workflowId)?.sessionId};
   // Orca verifies the inherited caller identity independently of the Issue conversation owner.
@@ -578,7 +583,7 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
     const request = normalizeIssueDelegation({key: 'delivery-review-' + observed.sha, kind: 'review', sha: observed.sha,
       objective: '核对交付候选的验收条件、代码差异、相关调用者和测试证据，报告可定位的缺陷及影响。',
       review: {required: true, source: '交付会话已交卷'}});
-    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy, {diffBaseSha}));
+    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy, {diffBaseSha, respectSeverity}));
   }
   if (record.status === 'assigned' && !record.reviewReceipt) {
     await collectIssueWorkerMail(store, ctx.thread, {}, (delegation, conclusion, mail) =>

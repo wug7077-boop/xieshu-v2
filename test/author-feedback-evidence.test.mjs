@@ -68,7 +68,7 @@ function makeFinding(index, overrides = {}) {
   };
 }
 
-async function createFixture(t, {manifest = issueDeliveryManifest, githubMethods = {}, orcaSend = null, collectReviewMail = null} = {}) {
+async function createFixture(t, {manifest = issueDeliveryManifest, githubMethods = {}, orcaSend = null, collectReviewMail = null, advanceReview = undefined} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xs-feedback-evidence-'));
   t.after(() => rm(root, {recursive: true, force: true}));
   const tree = path.join(root, 'worktree');
@@ -164,6 +164,7 @@ async function createFixture(t, {manifest = issueDeliveryManifest, githubMethods
     githubApi: async () => ({commit: {sha: baseSha}}),
     githubFactory: () => githubMethods,
     collectReviewMail: collectReviewMail ?? (async () => ({received: 0, duplicates: 0, rejected: [], unavailable: 0, incomplete: 0})),
+    ...(advanceReview && {advanceReview}),
   });
 
   function gateContext(gateId, {pr = null, round = 1, ...extras} = {}) {
@@ -281,7 +282,7 @@ test('domain: compactReviewFindings and formatReviewFeedbackBlock enforce determ
   const withAdvisoryNote = formatReviewFeedbackBlock({delegationId: 'del-clean', ...withSeverity, advisoryFindings: 2});
   assert.equal(
     withAdvisoryNote,
-    blockNoOmission + '\nadvisoryFindings: 2（另有 2 项非阻塞 advisory 已留存审计记录，无需为此返修。）',
+    blockNoOmission + '\nadvisoryFindings: 2（另有 2 项非阻塞 advisory 保留在原审查委托结论中，无需为此返修。）',
   );
 });
 
@@ -776,8 +777,8 @@ test('TD-01a AC2: candidate-review@v3 and merge-review@v3 pass pure advisory, pa
   });
   const {activities, gateContext, putReviewDelegation, sentBodies, orcaHistory, filename} = fixture;
 
-  // 1. Pure advisory findings pass candidate-review@v3 and merge-review@v3 without payload bloat,
-  // while keeping the full reviewReceipt in SQLite for audit.
+  // 1. Pure advisory findings pass candidate-review@v3 and merge-review@v3 with lightweight audit receipt
+  // (persistedInStore: true when already in SQLite), while zero-finding passes omit receipt entirely.
   const advisoryOnly = [
     makeFinding(1, {severity: 'advisory', impact: '风格建议 1'}),
     makeFinding(2, {severity: 'advisory', impact: '理论边角 2'}),
@@ -787,7 +788,13 @@ test('TD-01a AC2: candidate-review@v3 and merge-review@v3 pass pure advisory, pa
     stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-advisory-only'}}},
   }));
   assert.equal(candidatePass.verdict, 'pass');
-  assert.equal(candidatePass.receipt, undefined);
+  assert.deepEqual(candidatePass.receipt, {
+    kind: 'review',
+    delegationId: 'del-advisory-only',
+    sha: fixture.sha,
+    advisoryFindings: 2,
+    persistedInStore: true,
+  });
   assert.equal(candidatePass.summary, undefined);
 
   const mergePass = await activities.evaluateGate(gateContext('merge-review', {
@@ -795,8 +802,23 @@ test('TD-01a AC2: candidate-review@v3 and merge-review@v3 pass pure advisory, pa
     review: {operationId: 'del-advisory-only'},
   }));
   assert.equal(mergePass.verdict, 'pass');
-  assert.equal(mergePass.receipt, undefined);
+  assert.deepEqual(mergePass.receipt, {
+    kind: 'review',
+    delegationId: 'del-advisory-only',
+    sha: fixture.sha,
+    advisoryFindings: 2,
+    persistedInStore: true,
+  });
   assert.equal(mergePass.summary, undefined);
+
+  // Zero-finding pass on v3 emits no receipt.
+  putReviewDelegation('del-zero-v3', []);
+  const zeroPass = await activities.evaluateGate(gateContext('candidate-review', {
+    stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-zero-v3'}}},
+  }));
+  assert.equal(zeroPass.verdict, 'pass');
+  assert.equal(zeroPass.receipt, undefined);
+  assert.equal(zeroPass.summary, undefined);
 
   // merge-candidate pre-write recheck follows merge-review@v3 severity semantics and allows pure advisory merge.
   const mergeCtx = gateContext('merge-candidate', {
@@ -821,14 +843,43 @@ test('TD-01a AC2: candidate-review@v3 and merge-review@v3 pass pure advisory, pa
     store.close();
   }
 
-  // 2. 4330 outage mail-fallback path also passes pure advisory on v3.
+  // 2. 4330 outage mail-fallback path passes pure advisory on v3 without writing SQLite,
+  // recording lightweight audit receipt with persistedInStore: false.
   putReviewDelegation('del-mail-advisory', [], {completed: false});
   mailFallbackFindings = [makeFinding(9, {severity: 'advisory'})];
   const mailPass = await activities.evaluateGate(gateContext('candidate-review', {
     stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: 'del-mail-advisory'}}},
   }));
   assert.equal(mailPass.verdict, 'pass');
-  assert.equal(mailPass.receipt, undefined);
+  assert.deepEqual(mailPass.receipt, {
+    kind: 'review',
+    delegationId: 'del-mail-advisory',
+    sha: fixture.sha,
+    advisoryFindings: 1,
+    persistedInStore: false,
+  });
+  assert.equal(mailPass.summary, undefined);
+
+  const mailMergePass = await activities.evaluateGate(gateContext('merge-review', {
+    pr: 42,
+    review: {operationId: 'del-mail-advisory'},
+  }));
+  assert.equal(mailMergePass.verdict, 'pass');
+  assert.deepEqual(mailMergePass.receipt, {
+    kind: 'review',
+    delegationId: 'del-mail-advisory',
+    sha: fixture.sha,
+    advisoryFindings: 1,
+    persistedInStore: false,
+  });
+
+  const storeAfterMailFallback = openProjectStore(filename, {readOnly: true});
+  try {
+    const untouched = storeAfterMailFallback.issueDelegations(threadId).find(item => item.operationId === 'del-mail-advisory');
+    assert.equal(untouched.reviewReceipt, undefined, 'readonly review gate must never write SQLite on 4330 fallback');
+  } finally {
+    storeAfterMailFallback.close();
+  }
   mailFallbackFindings = null;
 
   // 3. Mixed blocking + legacy (no severity) + advisory findings:
@@ -864,7 +915,7 @@ test('TD-01a AC2: candidate-review@v3 and merge-review@v3 pass pure advisory, pa
   assert.match(sentBodies[0], /src\/file-2\.mjs:12/);
   assert.match(sentBodies[0], /src\/file-3\.mjs:13/);
   assert.doesNotMatch(sentBodies[0], /src\/file-1\.mjs|src\/file-4\.mjs/);
-  assert.match(sentBodies[0], /advisoryFindings: 2（另有 2 项非阻塞 advisory 已留存审计记录，无需为此返修。）/);
+  assert.match(sentBodies[0], /advisoryFindings: 2（另有 2 项非阻塞 advisory 保留在原审查委托结论中，无需为此返修。）/);
 
   // 4. Blocking-only rejection on v3 omits advisoryFindings so the feedback body has zero extra noise.
   putReviewDelegation('del-blocking-only-v3', [makeFinding(5, {severity: 'blocking'})]);
@@ -991,4 +1042,27 @@ test('TD-01a AC3: legacy v1 and v2 review pins reject advisory-only findings and
     operationKey: v2FbIntent.operationKey,
     receipt: {status: 'confirmed', messageId: 'msg_v2_reconciled'},
   });
+});
+
+test('TD-01a B2: review-dispatch passes pinned candidate-review severity mode to advanceDeliveryCandidateReview', async t => {
+  for (const [label, manifest, expectedRespectSeverity] of [
+    ['legacy v1', legacyV1Manifest, false],
+    ['legacy v2', legacyReviewV2Manifest, false],
+    ['latest v3', issueDeliveryManifest, true],
+  ]) {
+    const calls = [];
+    const fx = await createFixture(t, {
+      manifest,
+      advanceReview: async (_store, _registration, _candidate, options) => {
+        calls.push(options);
+        return {status: 'assigned', operationId: `op-${label}`};
+      },
+    });
+    const ctx = fx.gateContext('review-dispatch', {pr: null, round: 1});
+    const intent = await fx.activities.ensureGateIntent(ctx);
+    const outcome = await fx.activities.dispatchGateOnce(ctx, intent.operationKey);
+    assert.equal(outcome.verdict, 'pass');
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].respectSeverity, expectedRespectSeverity, `${label} must pass respectSeverity=${expectedRespectSeverity}`);
+  }
 });

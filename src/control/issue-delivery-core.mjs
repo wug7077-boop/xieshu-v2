@@ -103,7 +103,8 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
   sendAuthorFeedback = sendFeedback, reconcileAuthorFeedback = reconcileFeedback,
   resolveCoordinator = resolveLiveCoordinatorHandle,
   githubFactory = githubActivitiesFor, githubApi = api,
-  collectReviewMail = collectIssueWorkerMail} = {}) {
+  collectReviewMail = collectIssueWorkerMail,
+  advanceReview = advanceDeliveryCandidateReview} = {}) {
   const threadId = request.workflowId;
   const workflowId = threadId + '-intake';
   const policyDigest = request.pathPolicyDigest ?? request.profileDigest;
@@ -173,6 +174,9 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
   }
 
   const reviewRespectsSeverity = version => !['v1', 'v2'].includes(version);
+  const candidateReviewRespectsSeverity = reviewRespectsSeverity(
+    request.gateManifest?.entries?.find(entry => entry.id === 'candidate-review')?.implementationVersion,
+  );
   const mergeReviewRespectsSeverity = reviewRespectsSeverity(
     request.gateManifest?.entries?.find(entry => entry.id === 'merge-review')?.implementationVersion,
   );
@@ -189,7 +193,8 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
       if (!record?.assignee || record.scope.baseSha !== target.sha || record.scope.review?.diffBaseSha !== target.baseSha ||
           !independentReviewer(records, record, record.assignee.sessionId)) return {verdict: 'wait', reason: 'review-target-changed'};
       let review = issueReviewStatus(store, records, record, target.sha);
-      let conclusion = review.status === 'completed' ? record.reviewReceipt.conclusion : undefined;
+      let persistedInStore = review.status === 'completed';
+      let conclusion = persistedInStore ? record.reviewReceipt.conclusion : undefined;
       if (review.status !== 'completed') {
         // A 4330 outage must not hide a valid report in the original Orca Run inbox.
         const receipt = await collectReviewMail(store, thread, {}, (_assignment, observed) => {
@@ -200,11 +205,13 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         if (conclusion) {
           const latestThread = store.communicationThread(threadId);
           const latestRecords = store.issueDelegations(threadId);
+          const latestRecord = latestRecords.find(latest => latest.status !== 'withdrawn' && sameReportAssignment(latest, record));
           if (latestThread?.sessionId !== thread.sessionId ||
-              !latestRecords.some(latest => latest.status !== 'withdrawn' && sameReportAssignment(latest, record)) ||
+              !latestRecord ||
               !independentReviewer(latestRecords, record, record.assignee.sessionId)) {
             return {verdict: 'wait', reason: 'review-target-changed'};
           }
+          persistedInStore = issueReviewStatus(store, latestRecords, latestRecord, target.sha).status === 'completed';
           review = {...review, status: 'completed'};
         }
       }
@@ -214,10 +221,25 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
           ...(evaluation.verdict === 'reject-to-author' && conclusion?.findings?.length &&
             {summary: conclusion.findings.map(f => f.path + ':' + f.line + ' ' + f.impact).join('\n')})};
       }
-      if (evaluation.verdict !== 'reject-to-author') return evaluation;
       const {blocking, advisory} = respectSeverity
         ? partitionReviewFindings(conclusion?.findings)
         : {blocking: conclusion?.findings ?? [], advisory: []};
+      if (evaluation.verdict === 'pass') {
+        if (respectSeverity && advisory.length > 0) {
+          return {
+            ...evaluation,
+            receipt: {
+              kind: 'review',
+              delegationId: record.operationId,
+              sha: target.sha,
+              advisoryFindings: advisory.length,
+              persistedInStore,
+            },
+          };
+        }
+        return evaluation;
+      }
+      if (evaluation.verdict !== 'reject-to-author') return evaluation;
       const compacted = compactReviewFindings(blocking);
       return {
         ...evaluation,
@@ -300,9 +322,9 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
   const effects = {
     'review-dispatch': {
       async dispatch(key, context) {
-        const result = await withAsyncStore(store => advanceDeliveryCandidateReview(store, registration(context.task),
+        const result = await withAsyncStore(store => advanceReview(store, registration(context.task),
           {sha: context.target.sha, reportId: context.target.reportId, diffBaseSha: context.target.baseSha},
-          {operationKey: key, async beforeReviewLaunch() {
+          {operationKey: key, respectSeverity: candidateReviewRespectsSeverity, async beforeReviewLaunch() {
             let hold;
             try { hold = await assertMayWrite(context); }
             catch (error) { hold = rejected('read-unavailable', error.message); }

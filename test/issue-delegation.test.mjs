@@ -1475,3 +1475,40 @@ test('TD-01a AC1/AC4: review severity contract, threat-model brief, legacy idemp
     advisoryFindings: 1,
   });
 });
+
+test('TD-01a B2: legacy v1/v2 Runs dispatch strict-findings brief while v3 Runs dispatch blocking/advisory brief', async t => {
+  const f = await fixture(t, {background: true});
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'legacy strict candidate');
+  const legacySha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const legacyHandoff = {sha: legacySha, reportId: 'report-legacy-v2'};
+  const legacyResult = await advanceDeliveryCandidateReview(f.store, f.registration, legacyHandoff, {
+    run: f.run,
+    observe: async () => legacyHandoff,
+    operationKey: 'gate-review-dispatch-legacy',
+    respectSeverity: false,
+  });
+  assert.equal(legacyResult.status, 'assigned');
+  const legacyRecord = f.store.issueDelegations(f.id).find(item => item.operationId === legacyResult.operationId);
+  assert.equal(legacyRecord.scope.review.respectSeverity, false);
+  assert.match(legacyRecord.brief, /本单沿用历史门禁口径：任何写入 findings 的发现都会阻断发布并退回作者返修/u);
+  assert.doesNotMatch(legacyRecord.brief, /advisory/i);
+  assert.doesNotMatch(legacyRecord.brief, /severity/i);
+
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'v3 severity candidate');
+  const v3Sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const v3Handoff = {sha: v3Sha, reportId: 'report-v3'};
+  const v3Result = await advanceDeliveryCandidateReview(f.store, f.registration, v3Handoff, {
+    run: f.run,
+    observe: async () => v3Handoff,
+    operationKey: 'gate-review-dispatch-v3',
+    respectSeverity: true,
+  });
+  assert.equal(v3Result.status, 'assigned');
+  const v3Record = f.store.issueDelegations(f.id).find(item => item.operationId === v3Result.operationId);
+  assert.equal(Object.hasOwn(v3Record.scope.review, 'respectSeverity'), false);
+  assert.match(v3Record.brief, /blocking.*真实运行路径可达的功能错误/u);
+  assert.match(v3Record.brief, /advisory.*但不阻断发布/u);
+  assert.match(v3Record.brief, /severity: "blocking" \| "advisory"（省略默认 "blocking"）/u);
+});

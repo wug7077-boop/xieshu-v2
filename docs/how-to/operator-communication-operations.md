@@ -94,6 +94,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `investigation-rejected`（409） | 调查控制端拒绝了这次批准，例如工作树绑定漂移、草稿或固定对象变化、另有调查待核对。原因随响应返回，恢复后沿同一决定重试 |
 | `worker-mail-incomplete`（503） | 原生只读窗口尚不能覆盖目标邮件。已保存的报告可直接从登记库回读 |
 | `invalid-review-text`（400） | 审查结论文本为空或超过字段上限。响应带字段名、上限和当前长度，压缩后沿同一委托重投 |
+| `invalid-review-severity`（400） | 审查发现的 `severity` 非法，合法值仅为 `blocking` 或 `advisory`（省略默认 `blocking`）。修正后沿同一委托重投 |
 | `review-conclusion-required`（422） | 审查交卷须是带原委托和候选 SHA 的结构化结论；原派发结束后可用同一委托的 `status` 补交 |
 | `review-conclusion-recorded`（409） | 原审查委托已有结论，不能再撤回或改交另一版；沿原回执核对 |
 | `delegation-action-unsupported`（422） | 撤回只用于审查委托；其他委托沿原派发办理 |

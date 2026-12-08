@@ -141,7 +141,7 @@ export function formatReviewFeedbackBlock(reviewFeedback) {
     lines.push(`omittedFindings: ${omittedFindings}（共 ${totalFindings} 项，已展示 ${findings.length} 项，其余 ${omittedFindings} 项按预算省略）`);
   }
   if (advisoryFindings > 0) {
-    lines.push(`advisoryFindings: ${advisoryFindings}（另有 ${advisoryFindings} 项非阻塞 advisory 已留存审计记录，无需为此返修。）`);
+    lines.push(`advisoryFindings: ${advisoryFindings}（另有 ${advisoryFindings} 项非阻塞 advisory 保留在原审查委托结论中，无需为此返修。）`);
   }
   return lines.join('\n');
 }
