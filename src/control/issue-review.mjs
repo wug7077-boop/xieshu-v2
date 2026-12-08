@@ -25,9 +25,9 @@ export function independentReviewer(delegations, review, sessionId) {
     !delegations.some(record => record.scope.kind !== 'review' && record.assignee?.sessionId.toLowerCase() === identity);
 }
 
-export function issueReviewStatus(store, delegations, review, candidateSha = review.scope.baseSha) {
+export function issueReviewStatus(store, delegations, review, candidateSha = review.scope.baseSha, containerId) {
   const {operationId, repository, scope, reviewRequired = false, reviewReceipt, assignee} = review;
-  const enabled = isIssueReviewEnabled(store, repository);
+  const enabled = isIssueReviewEnabled(store, repository, containerId);
   const {conclusion, source} = reviewReceipt ?? {};
   const valid = assignee && source && conclusion?.sha === scope.baseSha && conclusion.delegationId === operationId &&
     conclusion.sessionId === assignee.sessionId && source.runId === assignee.runId &&
@@ -47,16 +47,17 @@ export function readRequiredIssueReview(input, sha, {filename, runId, automatic 
       ? {runId, mainSessionId: thread.sessionId} : null;
     const records = owner ? store.issueDelegations(input.workflowId) : [];
     const delivery = owner && sha ? deliveryIssueReview(records, owner, sha) : null;
+    const containerId = thread?.containerId ?? input.containerId;
     if (automatic && sha) {
       if (delivery && delivery.status !== 'withdrawn') {
-        return {...issueReviewStatus(store, records, delivery, sha), automatic: true, assigned: Boolean(delivery.assignee)};
+        return {...issueReviewStatus(store, records, delivery, sha, containerId), automatic: true, assigned: Boolean(delivery.assignee)};
       }
-      const enabled = isIssueReviewEnabled(store, input.repository);
+      const enabled = isIssueReviewEnabled(store, input.repository, containerId);
       return {automatic: true, required: true, enabled, status: 'awaiting-review',
         reason: enabled ? 'missing-conclusion' : 'disabled', sha, selectedSha: sha, operationId: null, assigned: false};
     }
     const review = delivery ?? (owner && currentIssueReview(records.filter(record => !record.deliveryReview), owner));
-    return review?.reviewRequired ? issueReviewStatus(store, records, review, sha) : null;
+    return review?.reviewRequired ? issueReviewStatus(store, records, review, sha, containerId) : null;
   } finally {
     store.close();
   }

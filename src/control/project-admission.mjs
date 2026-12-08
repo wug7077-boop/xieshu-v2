@@ -110,7 +110,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     }
     if (!intake || previous.intakeRequest) return previous;
     function checkLegacyRecovery() {
-      if (isIssueRevisionAdmissionEnabled(store, repository)) {
+      if (isIssueRevisionAdmissionEnabled(store, repository, previous.containerId ?? operation.containerId)) {
         throw new Error('旧预留待核对：原操作缺少启动快照，也未找到对应 Workflow Run。请按原操作键核对启动回执');
       }
     }
@@ -147,7 +147,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     }
     const initialMode = issueModeFor(profile, current);
     const firstIssue = operation.type === 'issueTaskIntake' && !acceptance && !existingIntake;
-    const revisionEnabled = firstIssue && isIssueRevisionAdmissionEnabled(store, repository);
+    const revisionEnabled = firstIssue && isIssueRevisionAdmissionEnabled(store, repository, operation.containerId);
     let request;
     try {
       request = intake && await intake(acceptance ? 'off' : 'required', {newManaged: true});
@@ -165,7 +165,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       if (intake && !acceptance && initialMode !== issueModeFor(profile, updated)) {
         throw new Error('工单准入设置已变化，请重新开工');
       }
-      if (firstIssue && revisionEnabled !== isIssueRevisionAdmissionEnabled(store, repository)) {
+      if (firstIssue && revisionEnabled !== isIssueRevisionAdmissionEnabled(store, repository, operation.containerId)) {
         throw new Error('工单定稿核对设置已变化，请重新开工');
       }
       if (revisionEnabled) assertApprovedIssueCard(store, repository, request?.issue, request?.issueCard);
@@ -233,7 +233,8 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
     const {registered, prior} = readIssueIntakeRegistration(filename, project.repository, id, binding.workflowId);
     const input = await selectBinding?.({prior}) ?? binding;
     const v2 = input.engineVersion === 'v2';
-    const operation = {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(binding),
+    const operation = {id, workflowId: id, type: 'issueTaskIntake',
+      ...(input.containerId && {containerId: input.containerId}), ...acceptanceScope(binding),
       ...(v2 && {engineVersion: 'v2'})};
     const reservation = registered && await reserveProjectTask(project, operation, {...options, filename,
       intake: (mode, context) => prepare(input, mode, context)});

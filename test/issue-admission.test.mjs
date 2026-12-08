@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { previewIssue, readIssueForIntake } from '../src/control/issue-admission.mjs';
+import { reserveIssueIntake } from '../src/control/project-admission.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
 
 const repository = 'example/target';
 const number = 17;
@@ -69,4 +75,43 @@ test('Issue preview and required intake share the task card contract', async t =
     await assert.rejects(intake(request), {message: '关联目标不是 open issue'});
     assert.equal(request.mock.callCount(), 3);
   });
+});
+
+test('authoritative Issue admission uses the container override before readback and rechecks it at reservation', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'xieshu-authoritative-admission-'));
+  t.after(() => rm(root, {recursive: true, force: true}));
+  const filename = join(root, 'registry.sqlite');
+  const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'ci', allowedPaths: ['src/export.mjs']};
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.save({profile, state: 'active', onboardPlan: 'admission-fixture', workflowBlob: blob});
+  const containerId = 'single-pr-default';
+  const requireApproval = enabled => store.putContainerConfigOverride(projectId, containerId,
+    {set: {'admission.requireApprovedRevision': enabled}},
+    {expectedRevision: store.containerConfigOverride(projectId, containerId).revision});
+  const phase = phase => store.putConfigMigration({migrationKey: 'container-config-v1', phase});
+  const request = issueRequest(t);
+  const reserve = (id, readIssue = (project, issue, options) => readIssueForIntake(project, issue, {...options, request})) =>
+    reserveIssueIntake(profile, {workflowId: id, issue: number, repository}, {
+      filename, readIssue, health: async () => ({checks: []}),
+    });
+
+  requireApproval(true);
+  phase('shadow');
+  assert.equal((await reserve('shadow-admission')).request.issueTitle, 'Fixed plan');
+  phase('cutover-frozen');
+  const db = new DatabaseSync(filename);
+  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+  await assert.rejects(reserve('authoritative-admission'), /缺少批准/);
+  assert.equal(store.operation(repository, 'authoritative-admission-intake'), null);
+
+  await assert.rejects(reserve('authoritative-admission', async (project, issue, options) => {
+    const observation = await readIssueForIntake(project, issue, {...options, request});
+    requireApproval(false);
+    return observation;
+  }), /工单定稿核对设置已变化/);
+  assert.equal(store.operation(repository, 'authoritative-admission-intake'), null);
+  phase('retired');
+  assert.equal((await reserve('authoritative-admission')).request.issueTitle, 'Fixed plan');
+  assert.equal(store.operation(repository, 'authoritative-admission-intake').state, 'reserved');
 });

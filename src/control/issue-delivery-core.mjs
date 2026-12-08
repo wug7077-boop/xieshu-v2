@@ -202,12 +202,15 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     try {
       const thread = store.communicationThread(threadId);
       const records = store.issueDelegations(threadId);
-      if (!isIssueReviewEnabled(store, target.repository)) return {verdict: 'block-for-human', reason: 'review-disabled'};
+      const containerId = thread?.containerId ?? request.containerId;
+      if (!isIssueReviewEnabled(store, target.repository, containerId)) {
+        return {verdict: 'block-for-human', reason: 'review-disabled'};
+      }
       const record = records.find(record => record.operationId === operationId &&
         record.owner.runId === runId && record.owner.mainSessionId === thread?.sessionId);
       if (!record?.assignee || record.scope.baseSha !== target.sha || record.scope.review?.diffBaseSha !== target.baseSha ||
           !independentReviewer(records, record, record.assignee.sessionId)) return {verdict: 'wait', reason: 'review-target-changed'};
-      let review = issueReviewStatus(store, records, record, target.sha);
+      let review = issueReviewStatus(store, records, record, target.sha, containerId);
       let persistedInStore = review.status === 'completed';
       let conclusion = persistedInStore ? record.reviewReceipt.conclusion : undefined;
       if (review.status !== 'completed') {
@@ -226,7 +229,8 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
               !independentReviewer(latestRecords, record, record.assignee.sessionId)) {
             return {verdict: 'wait', reason: 'review-target-changed'};
           }
-          const latestReview = issueReviewStatus(store, latestRecords, latestRecord, target.sha);
+          const latestReview = issueReviewStatus(store, latestRecords, latestRecord, target.sha,
+            latestThread.containerId ?? request.containerId);
           persistedInStore = latestReview.status === 'completed';
           if (persistedInStore) conclusion = latestRecord.reviewReceipt.conclusion;
           review = persistedInStore ? latestReview : {...review, status: 'completed'};
@@ -330,8 +334,11 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         if ([1, 128].includes(error.code)) return {verdict: 'reject-to-author', reason: 'candidate-must-sync-base'};
         throw error;
       }
-      return withStore(store => isIssueReviewEnabled(store, target.repository) ? {verdict: 'pass'} :
-        {verdict: 'wait', reason: 'review-disabled'}, {readOnly: true});
+      return withStore(store => {
+        const containerId = store.communicationThread(threadId)?.containerId ?? request.containerId;
+        return isIssueReviewEnabled(store, target.repository, containerId) ? {verdict: 'pass'} :
+          {verdict: 'wait', reason: 'review-disabled'};
+      }, {readOnly: true});
     },
     'candidate-review': context => reviewFeedback(context, context.stageOutcomes['review-dispatch']?.receipt?.operationId, {
       structured: context.gate.implementationVersion !== 'v1',

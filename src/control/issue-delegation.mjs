@@ -15,7 +15,8 @@ import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs'
 import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
-import { isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { isDualCandidateEnabled, isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { isConfigAuthoritative } from './config-authority.mjs';
 import { delegationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { currentIssueReview, deliveryIssueReview, independentReviewer, issueReviewStatus, recordIssueReview } from './issue-review.mjs';
 import { collectIssueWorkerMail } from './issue-worker-mail.mjs';
@@ -48,7 +49,7 @@ export function issueDelegationReadback(store, threadId, actor) {
     const {dualPlan, selections, ...round} = record;
     return dualPlan ? {...round, dualCandidate: dualCandidateReadback(record, records, events)} : round;
   }),
-    ...(selected && {review: issueReviewStatus(store, records, selected)})};
+    ...(selected && {review: issueReviewStatus(store, records, selected, undefined, thread.containerId)})};
 }
 
 function currentTask(store, threadId, actor, intake, binding) {
@@ -199,7 +200,7 @@ async function fulfillDelegation(ctx, record) {
   function authorize() {
     ctx.authorize();
     if (review) {
-      check(isIssueReviewEnabled(store, record.repository), '本仓候选审查已停用，沿原委托待审');
+      check(isIssueReviewEnabled(store, record.repository, ctx.containerId), '本仓候选审查已停用，沿原委托待审');
       const latest = current();
       check(latest.status !== 'withdrawn', '原审查委托已撤回');
       if (review.mode === 'full' && !latest.deliveryReview) {
@@ -432,6 +433,11 @@ async function delegateOne(ctx, request, scope, slot, selection) {
       throw communicationError(409, 'delegation-conflict', '原委托键已绑定候选轮次，请沿原轮次核对');
     }
     const records = store.issueDelegations(threadId);
+    if (slot === 'B' && isConfigAuthoritative(store.configAuthorityPhase()) &&
+        !records.some(item => item.round === request.round && item.slot === 'B' && isDeepStrictEqual(item.owner, owner)) &&
+        !isDualCandidateEnabled(store, ctx.binding.repository, ctx.containerId)) {
+      return {status: 'extension-unavailable'};
+    }
     const proposed = fullReview && currentIssueReview(records, owner);
     let settings;
     const assigneeProfile = () => settings ??= resolveRoleAgentProfile(store, scope.review ? 'review' : 'worker', {
@@ -493,11 +499,14 @@ async function delegateOne(ctx, request, scope, slot, selection) {
         store.issueDelegations(threadId).some(item => item.deliveryGateKey === ctx.deliveryGateKey)) throw error;
     return {status: 'read-unavailable', reason: 'review-reservation-unavailable'};
   }
+  if (record.status === 'extension-unavailable') return record;
   if (record.scope.review?.mode === 'full' && !deliveryReview &&
       currentIssueReview(store.issueDelegations(threadId), owner)?.operationId !== record.operationId) {
     return {...view(record), status: 'review-superseded'};
   }
-  if (record.scope.review && !isIssueReviewEnabled(store, record.repository)) return {...view(record), status: 'review-disabled'};
+  if (record.scope.review && !isIssueReviewEnabled(store, record.repository, ctx.containerId)) {
+    return {...view(record), status: 'review-disabled'};
+  }
   return record.assignee ? view(record) : fulfillDelegation(ctx, record);
 }
 
@@ -508,6 +517,7 @@ function delegationContext(store, {intake, binding, runId, enableHooks, orcaCall
   // 显示名开关在本次委托固定：之后的启停只影响新的委托。
   let parent;
   return {store, thread, owner, profile, policy, binding, run, authorize, enableHooks, issueCard: intake.issueCard,
+    containerId: thread.containerId ?? intake.containerId ?? binding.containerId,
     orcaCallerSessionId, orcaCoordinatorHandle, resolveCoordinatorHandle,
     enableDisplayName: isWorktreeDisplayNameEnabled(store), parent: () => parent ??= delegationParent(profile, binding, run)};
 }
@@ -563,7 +573,7 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
   const coordinatorSessionId = sessionIdFormat.test(orcaCallerSessionId ?? '') ? orcaCallerSessionId
     : registration.resolveCoordinatorHandle ? undefined : actor.session;
   const ctx = {...delegationContext(store, registration, actor, run), deliveryReview: true, coordinatorSessionId, deliveryGateKey: operationKey, beforeReviewLaunch};
-  if (!isIssueReviewEnabled(store, binding.repository)) return {status: 'review-disabled'};
+  if (!isIssueReviewEnabled(store, binding.repository, ctx.containerId)) return {status: 'review-disabled'};
   const records = store.issueDelegations(ctx.thread.threadId);
   let record = operationKey ? records.find(item => item.deliveryGateKey === operationKey && isDeepStrictEqual(item.owner, ctx.owner))
     : deliveryIssueReview(records, ctx.owner, candidate?.sha);

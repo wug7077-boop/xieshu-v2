@@ -6,6 +6,7 @@ import {
   isAgentModelId,
   isManagedAgent,
 } from '../platform/contracts/agent-profiles.mjs';
+import { isValidMaxReviewRounds, MAX_MAX_REVIEW_ROUNDS, MIN_MAX_REVIEW_ROUNDS } from '../platform/contracts/platform-settings.mjs';
 
 export const ISSUE_REVIEW_AGENTS = MANAGED_AGENT_IDS;
 export const DEFAULT_ISSUE_REVIEW_AGENT = DEFAULT_AGENT;
@@ -21,13 +22,8 @@ export const REVIEW_TEXT_LIMIT = 1000;
 export const REVIEW_LIST_LIMIT = 30;
 export const REVIEW_FINDING_SEVERITIES = Object.freeze(['blocking', 'advisory']);
 export const DEFAULT_REVIEW_FINDING_SEVERITY = 'blocking';
-export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
-export const MIN_MAX_REVIEW_ROUNDS = 1;
-export const MAX_MAX_REVIEW_ROUNDS = 20;
-
-export function isValidMaxReviewRounds(value) {
-  return Number.isSafeInteger(value) && value >= MIN_MAX_REVIEW_ROUNDS && value <= MAX_MAX_REVIEW_ROUNDS;
-}
+export { DEFAULT_MAX_REVIEW_ROUNDS, isValidMaxReviewRounds, MAX_MAX_REVIEW_ROUNDS, MIN_MAX_REVIEW_ROUNDS }
+  from '../platform/contracts/platform-settings.mjs';
 
 export function normalizeMaxReviewRounds(value) {
   if (!isValidMaxReviewRounds(value)) {

@@ -16,6 +16,7 @@ import {
   resolveAgentProfile,
   scopeKind,
 } from '../platform/contracts/agent-profiles.mjs';
+import { isConfigAuthoritative } from './config-authority.mjs';
 import { openProjectStore, projectStorePath, repositoryKey } from './project-store.mjs';
 
 const REVIEW_PLUGIN = 'issue-review';
@@ -90,7 +91,7 @@ export async function listRoleAgentModels({
 }
 
 function legacyReviewOverride(store, repository) {
-  if (!repository) return null;
+  if (!repository || isConfigAuthoritative(store?.configAuthorityPhase?.())) return null;
   const scope = repoScope(repository);
   const stored = store?.flowPlugin?.(REVIEW_PLUGIN, scope);
   if (!stored || !reviewFields.some(field => Object.hasOwn(stored, field))) return null;
@@ -213,7 +214,9 @@ export function prepareAgentProfileMutation(
       });
       store.putAgentProfile(override);
     }
-    if (mirror) mirrorReviewProfile(store, targetScope, override, now);
+    if (mirror && !isConfigAuthoritative(store.configAuthorityPhase?.())) {
+      mirrorReviewProfile(store, targetScope, override, now);
+    }
     return { role, scope: targetScope, override, effective: resolve() };
   };
 }

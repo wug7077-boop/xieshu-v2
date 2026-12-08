@@ -6,10 +6,14 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { listAgentProfiles, setAgentProfile } from '../src/control/agent-profiles.mjs';
+import { grantAccess } from '../src/control/communication-access.mjs';
+import { listenCommunication } from '../src/control/communication-http.mjs';
+import { communicationService } from '../src/control/communication.mjs';
 import { inspectConfig } from '../src/control/config-inspect.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
-import { shadowMigrateConfig } from '../src/control/config-migration.mjs';
+import { issueReviewMaxRounds, setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { cutoverConfig, shadowMigrateConfig, verifyCutoverConfig } from '../src/control/config-migration.mjs';
 import { containerConfigMigrationKey, containerPluginScope, openProjectStore } from '../src/control/project-store.mjs';
+import { workbenchCommands } from '../src/control/workbench-commands.mjs';
 
 const main = 'acme/primary';
 const aligned = 'acme/aligned';
@@ -45,6 +49,242 @@ function snapshot(read) {
       [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all()]),
   ));
 }
+
+function archiveTriggers(read) {
+  return read(db => db.prepare("SELECT name FROM sqlite_schema WHERE type='trigger' AND tbl_name='flow_plugins' ORDER BY name")
+    .all().map(row => row.name));
+}
+
+const triggerNames = prefix => ['DELETE', 'INSERT', 'UPDATE'].map(operation => prefix + '_flow_plugins_' + operation);
+
+test('online legacy reads followed by offline cutover, process restart and read-only verification', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  const projectId = add(main, 'active', declaration);
+  plugin('issue-review', true, main, {agent: 'codex', model: 'test-model', maxReviewRounds: 7});
+  plugin('issue-review', false, aligned, {agent: 'claude'});
+  const alignedId = add(aligned);
+  const original = store.container(projectId, containerId);
+  store.putContainer({...original, config: {...original.config, guardFloor: {
+    ...declaration, deny: [...declaration.deny, 'restricted/'], allow: ['docs/a'],
+  }}});
+  assert.deepEqual(issueReviewMaxRounds(store, main), {maxReviewRounds: 7, source: 'explicit'});
+  store.close();
+  assert.equal(shadowMigrateConfig(filename, {now}).status, 'ok');
+  assert.ok(snapshot(read).agent_profiles.every(row => JSON.parse(row.data).shadowMigration === containerConfigMigrationKey));
+  const legacy = openProjectStore(filename);
+  legacy.putFlowPlugin({id: 'orca-issue-display-name', scope: 'global', enabled: false, updatedAt: now()});
+  legacy.close();
+  const archived = snapshot(read).flow_plugins;
+
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath,
+    ['bin/project.mjs', 'config', ...args, '--state', filename, '--json'], {encoding: 'utf8'}));
+  const bytes = readFileSync(filename);
+  const preflight = cli('cutover');
+  assert.equal(preflight.status, 'ready', JSON.stringify(preflight.conflicts));
+  assert.equal(preflight.phase, 'shadow');
+  assert.equal(preflight.changed, false);
+  assert.deepEqual(readFileSync(filename), bytes);
+
+  const cutover = cli('cutover', '--apply');
+  assert.equal(cutover.status, 'ok', JSON.stringify(cutover.conflicts));
+  assert.equal(cutover.phase, 'cutover-frozen');
+  assert.equal(cutover.changed, true);
+  assert.equal(cutover.summary.migratedFloors, 1);
+  assert.equal(cutover.summary.promotedReviewProfiles, 2);
+  assert.equal(cutover.summary.totalRows, archived.length);
+  assert.deepEqual(archiveTriggers(read), triggerNames('freeze'));
+  assert.deepEqual(snapshot(read).flow_plugins, archived);
+
+  // The cutover child process has exited. Force registry initialization on restart.
+  read(db => db.exec('DROP INDEX change_stream_repository_seq'));
+  const reopened = openProjectStore(filename);
+  t.after(() => reopened.close());
+  assert.equal(reopened.configAuthorityPhase(), 'cutover-frozen');
+  assert.equal(reopened.agentProfile('repository:' + main, 'review').model, 'test-model');
+  assert.equal(reopened.agentProfile('repository:' + aligned, 'review').agent, 'claude');
+  assert.deepEqual(reopened.container(projectId, containerId).config.guardFloor, declaration);
+  assert.deepEqual(reopened.containerConfigOverride(projectId, containerId).document.guardFloor.allow, ['docs/a']);
+  assert.deepEqual(reopened.projectConfig(alignedId).document.review, {dispatchEnabled: false});
+  assert.equal(reopened.globalConfig().document.orca.worktreeDisplayName, false);
+  assert.deepEqual(archiveTriggers(read), triggerNames('freeze'));
+  assert.deepEqual(issueReviewMaxRounds(reopened, main), {maxReviewRounds: 7, source: 'explicit'});
+  const committed = readFileSync(filename);
+  const verified = cli('verify-cutover');
+  assert.equal(verified.status, 'ok', JSON.stringify(verified.conflicts));
+  assert.deepEqual(verified.integrityCheck, ['ok']);
+  assert.deepEqual(verified.foreignKeyViolations, []);
+  assert.deepEqual(verified.shadowProfiles, []);
+  assert.deepEqual(verified.freezeTriggers.sort(), triggerNames('freeze'));
+  assert.deepEqual(verified.streamTriggers, []);
+  assert.equal(verified.journalMode, 'delete');
+  assert.equal(verified.sourceDigest, cutover.sourceDigest);
+  assert.equal(cli('cutover', '--apply').changed, false);
+  assert.deepEqual(readFileSync(filename), committed);
+  assert.deepEqual(readdirSync(path.dirname(filename)), ['registry.sqlite']);
+});
+
+test('a precommit error rolls back final deltas, profile promotion, freeze DDL and the phase', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('issue-review', true, main, {agent: 'codex', model: 'reviewer'});
+  store.close();
+  assert.equal(shadowMigrateConfig(filename, {now}).status, 'ok');
+  read(db => {
+    db.exec(`
+      INSERT INTO flow_plugins VALUES('orca-issue-display-name','global','{"enabled":false}');
+      CREATE TRIGGER reject_cutover BEFORE UPDATE OF phase ON config_migrations
+      WHEN NEW.phase='cutover-frozen' BEGIN SELECT RAISE(ABORT, 'injected-precommit-failure'); END
+    `);
+  });
+  const before = snapshot(read);
+  const result = cutoverConfig(filename, {apply: true, now});
+  assert.equal(result.status, 'blocked', JSON.stringify(result.conflicts));
+  assert.ok(result.conflicts.some(row => row.message === 'injected-precommit-failure'));
+  assert.deepEqual(snapshot(read), before);
+  assert.deepEqual(archiveTriggers(read), triggerNames('stream'));
+
+  const reopened = openProjectStore(filename);
+  t.after(() => reopened.close());
+  assert.equal(reopened.configAuthorityPhase(), 'shadow');
+  assert.equal(reopened.flowPlugin('orca-issue-display-name').enabled, false);
+  read(db => {
+    assert.equal(db.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  });
+});
+
+test('frozen legacy writes through SQLite, executeCommand, CLI adapter and HTTP preserve archive and history', async t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  const scope = 'repository:' + main;
+  plugin('issue-review', true, main, {agent: 'codex', model: 'reviewer'});
+  assert.equal(cutoverConfig(filename, {apply: true, now}).status, 'ok');
+  t.after(() => store.close());
+  const control = await listenCommunication(communicationService(store), {port: 0, workbenchCommands: workbenchCommands(store)});
+  t.after(() => control.close());
+  const {file} = grantAccess(store, {
+    repository: main, role: 'workbench', api: control.url,
+    env: {XIESHU_COMMUNICATION_HOME: path.dirname(filename)},
+  });
+  const {token} = JSON.parse(readFileSync(file, 'utf8'));
+  const before = snapshot(read);
+  const receiptCount = () => read(db => db.prepare('SELECT COUNT(*) AS total FROM command_receipts').get().total);
+  const previousReceipts = receiptCount();
+  const digest = verifyCutoverConfig(filename).sourceDigest;
+  const oldWrite = () => store.putFlowPlugin({id: 'issue-review', enabled: false, scope, updatedAt: now()});
+  assert.throws(oldWrite, /flow_plugins_frozen/);
+  assert.throws(() => store.executeCommand({
+    scopeKey: scope, actorScope: 'fixture', operationKey: 'legacy-plugin', commandType: 'flow-plugins/state', payload: {},
+  }, () => {
+    store.putAgentProfile({scope, role: 'review', agent: 'claude', updatedAt: now()});
+    oldWrite();
+  }), /flow_plugins_frozen/);
+  await assert.rejects(setFlowPluginEnabled('issue-review', false, {filename, repository: main}), /flow_plugins_frozen/);
+  read(db => {
+    for (const sql of [
+      "INSERT INTO flow_plugins VALUES('new-plugin', 'global', '{}')",
+      "UPDATE flow_plugins SET data='{}' WHERE id='issue-review'",
+      "DELETE FROM flow_plugins WHERE id='issue-review'",
+    ]) assert.throws(() => db.exec(sql), /flow_plugins_frozen/);
+  });
+  const result = await fetch(control.url + '/v1/flow-plugins/configure', {
+    method: 'POST',
+    headers: {authorization: 'Bearer ' + token, 'content-type': 'application/json'},
+    body: JSON.stringify({repository: main, id: 'issue-review', model: 'legacy-http', operationKey: 'legacy-http'}),
+  });
+  assert.equal(result.status, 500, await result.text());
+  assert.equal(receiptCount(), previousReceipts);
+  assert.deepEqual(snapshot(read), before);
+  assert.equal(verifyCutoverConfig(filename).sourceDigest, digest);
+});
+
+test('verification and repeated cutover reject a replaced freeze trigger and archive drift', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('issue-review', true, main);
+  store.close();
+  assert.equal(cutoverConfig(filename, {apply: true, now}).status, 'ok');
+  read(db => db.exec(`
+    DROP TRIGGER freeze_flow_plugins_UPDATE;
+    UPDATE flow_plugins SET data='{"enabled":false}';
+    CREATE TRIGGER freeze_flow_plugins_UPDATE BEFORE UPDATE ON flow_plugins BEGIN SELECT 1; END
+  `));
+  const bytes = readFileSync(filename);
+  for (const result of [verifyCutoverConfig(filename), cutoverConfig(filename, {apply: true})]) {
+    assert.equal(result.status, 'blocked');
+    assert.equal(result.changed, false);
+    assert.deepEqual(result.conflicts.map(row => row.reason), ['incorrect-freeze-trigger', 'flow-plugins-archive-drift']);
+  }
+  assert.deepEqual(readFileSync(filename), bytes);
+});
+
+test('cutover rejects malformed source keys and noncanonical shadow profile scopes without writing', t => {
+  const {filename, store, add, read} = registry(t);
+  add(main);
+  store.putAgentProfile({scope: 'repository:bad', role: 'review', agent: 'codex', shadowMigration: containerConfigMigrationKey});
+  store.close();
+  const before = readFileSync(filename);
+  for (const apply of [false, true]) {
+    const report = cutoverConfig(filename, {apply});
+    assert.equal(report.status, 'blocked');
+    assert.ok(report.conflicts.some(row => row.reason === 'invalid-agent-profile' && row.scope === 'repository:bad'));
+  }
+  assert.deepEqual(readFileSync(filename), before);
+
+  const corrupt = path.join(path.dirname(filename), 'malformed.sqlite');
+  const db = new DatabaseSync(corrupt);
+  try {
+    db.exec('CREATE TABLE projects(repository TEXT PRIMARY KEY, data TEXT NOT NULL)');
+    db.prepare("INSERT INTO projects VALUES(X'61',?)").run(JSON.stringify({profile: {repository: main, baseBranch: 'main'}, state: 'active'}));
+  } finally { db.close(); }
+  const corruptBefore = readFileSync(corrupt);
+  const report = cutoverConfig(corrupt, {apply: true});
+  assert.equal(report.status, 'blocked');
+  assert.equal(report.conflicts[0].reason, 'cutover-preflight-failed');
+  assert.deepEqual(readFileSync(corrupt), corruptBefore);
+  assert.equal(read(db => db.prepare('SELECT count(*) AS n FROM config_migrations').get().n), 0);
+});
+
+test('cutover preflight blocks active PreTool branch B and rechecks source and targets under the write lock', t => {
+  const {filename, store, add, plugin, read} = registry(t);
+  add(main);
+  plugin('agent-pretool-guard', false, main);
+  const before = readFileSync(filename);
+  const blocked = cutoverConfig(filename, {apply: true, now});
+  assert.equal(blocked.status, 'blocked');
+  assert.equal(blocked.pretoolBranch, 'B');
+  assert.deepEqual(readFileSync(filename), before);
+
+  plugin('agent-pretool-guard', true, main);
+  for (const mutate of [
+    () => plugin('agent-stop-guard', false, main),
+    () => store.putGlobalConfig({set: {'orca.worktreeDisplayName': false}}, {expectedRevision: 0, updatedAt: now()}),
+  ]) {
+    const result = cutoverConfig(filename, {apply: true, now: () => {
+      mutate();
+      return now();
+    }});
+    assert.equal(result.status, 'blocked');
+    assert.deepEqual(result.conflicts, [{reason: 'snapshot-changed'}]);
+    assert.equal(store.configAuthorityPhase(), 'legacy');
+    assert.deepEqual(archiveTriggers(read), triggerNames('stream'));
+  }
+  store.close();
+});
+
+test('cutover on a registry initially without an archive verifies its recorded absence', t => {
+  const {filename, store, add, read} = registry(t);
+  add(main);
+  store.close();
+  read(db => db.exec('DROP TABLE flow_plugins; DROP TABLE config_migrations'));
+  const cutover = cutoverConfig(filename, {apply: true, now});
+  assert.equal(cutover.status, 'ok', JSON.stringify(cutover.conflicts));
+  assert.equal(cutover.summary.archivePresent, false);
+  const verified = verifyCutoverConfig(filename);
+  assert.equal(verified.status, 'ok', JSON.stringify(verified.conflicts));
+  assert.deepEqual(verified.freezeTriggers, []);
+  assert.equal(verified.sourceDigest, cutover.sourceDigest);
+});
 
 test('CLI dry run and two shadow commits reconcile all ten plugins, archived rows, reviews and Floors', t => {
   const {filename, store, add, plugin, read} = registry(t);

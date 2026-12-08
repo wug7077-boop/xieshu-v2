@@ -108,10 +108,10 @@ function readIssueReservation(filename, repository, id) {
   finally { store.close(); }
 }
 
-function readIssueReviewMaxRounds(filename, repository) {
+function readIssueReviewMaxRounds(filename, repository, containerId) {
   if (!filename || !existsSync(filename)) return DEFAULT_MAX_REVIEW_ROUNDS;
   const store = openProjectStore(filename, {readOnly: true});
-  try { return issueReviewMaxRounds(store, repository).maxReviewRounds; }
+  try { return issueReviewMaxRounds(store, repository, containerId).maxReviewRounds; }
   finally { store.close(); }
 }
 
@@ -172,7 +172,7 @@ export async function registerIssueTask(client, binding, project, options = {}) 
         if (binding.coordinationOnly || binding.acceptance) return binding;
         const maxReviewRounds = prior?.intakeRequest
           ? prior.intakeRequest.maxReviewRounds
-          : readIssueReviewMaxRounds(filename, project.repository);
+          : readIssueReviewMaxRounds(filename, project.repository, binding.containerId);
         return {...binding, engineVersion: DEFAULT_DELIVERY_ENGINE,
           gateManifest: prior?.intakeRequest?.gateManifest ?? (await import('./issue-delivery-core.mjs')).issueDeliveryManifest,
           ...(maxReviewRounds !== undefined && {maxReviewRounds})};
@@ -335,10 +335,11 @@ export async function resolveIssueWorktreePlan(request, project, pathPolicy, {
   taskConversation,
 } = {}) {
   const issueTitle = await readTitle(request.repository, request.issue, {verifyRepository: true});
-  const enableDisplayName = await pluginEnabled('orca-issue-display-name');
+  const enableDisplayName = await pluginEnabled('orca-issue-display-name', stateFile ? {filename: stateFile} : undefined);
   // 钩子开关在建树计划里固定：之后的启停只影响新登记的工单。
   const enableGitHooks = request.acceptance !== 'read-only' &&
-    await pluginEnabled('project-git-hooks', {repository: request.repository, containerId: 'single-pr-default'});
+    await pluginEnabled('project-git-hooks', {filename: stateFile, repository: request.repository,
+      containerId: request.containerId ?? 'single-pr-default'});
   let agentProfile;
   if (stateFile && existsSync(stateFile)) {
     const store = openProjectStore(stateFile, {readOnly: true});

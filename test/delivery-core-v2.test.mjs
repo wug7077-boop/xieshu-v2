@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { Context } from '@temporalio/activity';
 import { bindDeliveryWriter } from '../src/agents/delivery-writer-binding.mjs';
@@ -533,11 +534,30 @@ test('TD-02 AC1: compactActivityTask shrinks >25 KB task to <1.5 KB while preser
   // candidate-base exercises taskPath().
   const gate = id => issueDeliveryManifest.entries.find(entry => entry.id === id);
   const baseTarget = {repository, pr: 7, branch, sha, baseSha, policyDigest: pathPolicyDigest};
-  const baseOutcome = await activities.evaluateGate({
+  const evaluateBase = () => activities.evaluateGate({
     instanceId: runId, stage: 'pre-publish', round: 1, target: baseTarget,
     manifestDigest: issueDeliveryManifest.manifestDigest, gate: gate('candidate-base'), task: compact,
   });
-  assert.equal(baseOutcome.verdict, 'pass');
+  assert.equal((await evaluateBase()).verdict, 'pass');
+  const configureReview = openProjectStore(filename);
+  try {
+    const {projectId} = configureReview.projectIdentity(repository);
+    const setReview = (enabled, expectedRevision) => configureReview.putContainerConfigOverride(projectId, 'single-pr-default',
+      {set: {'review.dispatchEnabled': enabled}}, {expectedRevision});
+    setReview(false, 0);
+    configureReview.putConfigMigration({migrationKey: 'container-config-v1', phase: 'shadow'});
+    assert.equal((await evaluateBase()).verdict, 'pass');
+    configureReview.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
+    const db = new DatabaseSync(filename);
+    try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+    const blocked = await evaluateBase();
+    assert.deepEqual([blocked.verdict, blocked.reason], ['wait', 'review-disabled']);
+    setReview(true, 1);
+    configureReview.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+    assert.equal((await evaluateBase()).verdict, 'pass');
+  } finally {
+    configureReview.close();
+  }
 
   // publication-readback exercises githubFor() + taskPath().
   const pubOutcome = await activities.evaluateGate({

@@ -87,6 +87,18 @@ npm run --silent project -- config unset --repository owner/repo --expected-revi
 
 项目 Git Hook 条目的 `defaultContainerSwitch` 按 `single-pr-default` 键显示工作树绑定所读到的开关及来源，旧项目也会显示这项读数。`facade` 对应普通单工单交付、切片和未注入登记库的治理读路，`governance` 对应注入登记库后的治理读路。候选审查条目的 `reviewDispatch` 显示实际派审开关，`facade` 保留配置门面的显示值。
 
+### 维护窗口切权与验收
+
+先在登记库的一致性副本演练。对宿主库执行时，操作员在维护窗口停止登记库的全部写入，并保留切权前的一致性备份。第一条命令只读预检。核对冲突、未分类记录和未解释差异后，第二条命令执行放行点一。
+
+```sh
+npm run --silent project -- config cutover --state <登记库路径> --json
+npm run --silent project -- config cutover --state <登记库路径> --apply --json
+npm run --silent project -- config verify-cutover --state <登记库路径> --json
+```
+
+第三条命令是放行点二。在恢复服务前确认 `status: "ok"`，验收会核对阶段、数据库完整性与外键、归档摘要、冻结触发器及有效配置。冻结后用三层配置修改执行策略，用 Agent 配置修改审查角色。单 PR 容器可覆盖项目级 `review.maxReviewRounds`，默认 3，支持 1 至 20。
+
 ### 受管项目注入
 
 在「项目接入」选择已验收的仓库，展开「协枢注入健康」核对项目防护、共享底座与只读接入项。缺失、漂移和冲突进入「需关注」，仓库的接单状态继续单独显示。「一键注入」和「一键卸载」先展示变更、跳过原因及等价 CLI，确认后显示执行回执和回读结果。项目卸载保留共享底座。通过页首「管理本机共享底座」可单独注入或卸载，预览列出仍需底座的仓库与原因。

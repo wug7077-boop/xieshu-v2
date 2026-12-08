@@ -1,5 +1,12 @@
 export const GLOBAL_CONFIG_SCHEMA_VERSION = 1;
 export const PROJECT_CONFIG_SCHEMA_VERSION = 1;
+export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
+export const MIN_MAX_REVIEW_ROUNDS = 1;
+export const MAX_MAX_REVIEW_ROUNDS = 20;
+
+export function isValidMaxReviewRounds(value) {
+  return Number.isSafeInteger(value) && value >= MIN_MAX_REVIEW_ROUNDS && value <= MAX_MAX_REVIEW_ROUNDS;
+}
 
 const globalDefaults = {
   'orca.worktreeDisplayName': true,
@@ -12,6 +19,7 @@ const projectDefaults = {
   'admission.requireApprovedRevision': false,
   'candidates.dualCandidate': false,
   'review.dispatchEnabled': true,
+  'review.maxReviewRounds': DEFAULT_MAX_REVIEW_ROUNDS,
 };
 
 const globalSchema = {
@@ -28,7 +36,7 @@ const globalSchema = {
 const projectSchema = {
   version: PROJECT_CONFIG_SCHEMA_VERSION,
   code: 'invalid-project-config',
-  fields: Object.fromEntries(Object.keys(projectDefaults).map(path => [path, booleanConfigField])),
+  fields: Object.fromEntries(Object.keys(projectDefaults).map(path => [path, projectConfigField(path)])),
 };
 
 export const DEFAULT_GLOBAL_CONFIG = freezeDefaults(Object.entries(globalDefaults));
@@ -95,6 +103,15 @@ export function configArray(value, code, label) {
 
 export function booleanConfigField(value, fail) {
   if (typeof value !== 'boolean') fail('须为布尔值');
+  return value;
+}
+
+export function projectConfigField(path) {
+  return path === 'review.maxReviewRounds' ? reviewRoundsConfigField : booleanConfigField;
+}
+
+function reviewRoundsConfigField(value, fail) {
+  if (!isValidMaxReviewRounds(value)) fail(`须为 ${MIN_MAX_REVIEW_ROUNDS} 至 ${MAX_MAX_REVIEW_ROUNDS} 的安全整数`);
   return value;
 }
 

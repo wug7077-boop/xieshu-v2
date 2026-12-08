@@ -1393,7 +1393,10 @@ test('configuration HTTP checks scopes and atomically applies optimistic idempot
   assert.equal(override.body.source['review.dispatchEnabled'], 'container');
   assert.deepEqual(override.body.effectivePathFloor.allow, ['src/a']);
 
-  store.save({...store.get(repository), pathAllowlist: {enabled: true, paths: ['src/b']}});
+  const incompatible = {...store.get(repository), pathAllowlist: {enabled: true, paths: ['src/b']}};
+  assert.throws(() => store.save(incompatible), {code: 'config-child-conflict'});
+  // Reproduce a conflicting path policy left by a writer that did not validate children.
+  db.prepare('UPDATE projects SET data=? WHERE repository=?').run(JSON.stringify(incompatible), repository);
   const beforeConflict = streamCount();
   const receipts = db.prepare('SELECT count(*) AS n FROM command_receipts');
   const beforeReceipts = receipts.get().n;

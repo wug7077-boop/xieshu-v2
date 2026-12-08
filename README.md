@@ -48,7 +48,7 @@ GitHub 的直接合并 API 只接收候选 SHA。要在托管端也挡住最后�
 | 任务 | 指南入口 |
 |---|---|
 | 单 PR 自动交付、只读验收、工作树交接、双切片收集/发布与迭代试验 | [交付 CLI 与迭代试验操作指南](docs/how-to/delivery-cli.md) |
-| 项目接入、巡检、工单准入、暂停/卸载、容器配置、影子迁移、受管注入与文档治理 | [项目接入、注入与文档治理操作指南](docs/how-to/project-onboarding.md) |
+| 项目接入、巡检、工单准入、暂停/卸载、容器配置、影子迁移与切权验收、受管注入与文档治理 | [项目接入、注入与文档治理操作指南](docs/how-to/project-onboarding.md) |
 | 门禁管理、试验可视化与真实交付、工作树盘点、门禁诊断、任务对话、Agent 配置与观察者工作台 | [工作台使用与运维指南](docs/how-to/workbenches.md) |
 | 任务对话往返、委托、Worker 报告、独立审查、自动续办、IM 连接器与排障 | [任务对话操作指南](docs/how-to/operator-communication.md) |
 | 需求澄清 A 与 A→B 调查 | [需求澄清操作指南](docs/how-to/requirement-clarification.md) |

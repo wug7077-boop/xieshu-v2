@@ -13,12 +13,14 @@ import {
   isIssueRevisionAdmissionEnabled,
   isFlowPluginEnabled,
   isProjectGitHooksEnabled,
+  isRequirementClarificationEnabled,
   issueReviewMaxRounds,
   listFlowPlugins,
   setFlowPluginEnabled,
   setIssueReviewSettings,
   listIssueReviewModels,
   issueReviewSettings,
+  operatorInteractionChannel,
 } from '../src/control/flow-plugins.mjs';
 import { resetAgentProfile, setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { inspectConfig } from '../src/control/config-inspect.mjs';
@@ -481,6 +483,36 @@ test('resolveIssueWorktreePlan reads live flow plugin state for new runs without
   assert.equal(firstPlan.enableGitHooks, true);
   await setFlowPluginEnabled('project-git-hooks', true, { filename: statePath, repository: 'acme/demo' });
   assert.equal((await resolveIssueWorktreePlan(request, project, undefined, deps)).enableGitHooks, true);
+
+  const authority = openProjectStore(statePath);
+  try {
+    const {projectId} = authority.projectIdentity(project.repository);
+    authority.putGlobalConfig({set: {'orca.worktreeDisplayName': false, 'interaction.operatorChannel': 'main-agent'}},
+      {expectedRevision: 0});
+    authority.putProjectConfig(projectId, {set: {'clarification.enabled': true, 'guards.stop.enabled': false}},
+      {expectedRevision: 0});
+    authority.putContainer({projectId, containerId: 'single-pr-default', name: 'default', businessType: 'single-pr'});
+    authority.putContainerConfigOverride(projectId, 'single-pr-default', {set: {'gitHooks.installationRequested': false}},
+      {expectedRevision: 0});
+    authority.putContainer({projectId, containerId: 'acceptance', name: 'Acceptance', businessType: 'acceptance'});
+    authority.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
+    const db = new DatabaseSync(statePath);
+    try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+    const frozenPlan = await resolveIssueWorktreePlan(request, project, undefined, {...deps, stateFile: statePath});
+    assert.equal(frozenPlan.displayName, undefined);
+    assert.equal(frozenPlan.enableGitHooks, false);
+    assert.equal(isProjectGitHooksEnabled(authority, project.repository, 'single-pr-default'), false);
+    assert.equal(operatorInteractionChannel(authority), 'main-agent');
+    assert.equal(isRequirementClarificationEnabled(authority, project.repository), true);
+    const options = {filename: statePath, repository: project.repository};
+    assert.equal(await isFlowPluginEnabled('agent-stop-guard', options), false);
+    assert.equal(await isFlowPluginEnabled('agent-pretool-guard', options), true);
+    assert.equal(await isFlowPluginEnabled('delivery-verification', options), true);
+    assert.equal(await isFlowPluginEnabled('project-git-hooks', {...options, containerId: 'acceptance'}), false);
+    assert.equal((await listFlowPlugins(options)).plugins.find(item => item.id === 'workbench-control').enabled, false);
+  } finally {
+    authority.close();
+  }
 });
 
 test('project CLI flow-plugins subcommand lists and toggles persisted plugin state', async t => {
@@ -765,4 +797,20 @@ test('TD-01b AC1: issue-review maxReviewRounds defaults to 3, validates 1..20, r
   const coord = await registerIssueTask(client, { ...makeBinding(4), coordinationOnly: true }, profile, registerOpts);
   assert.equal(coord.workflowType, 'issueCoordination');
   assert.equal(Object.hasOwn(coord.request, 'maxReviewRounds'), false);
+
+  const currentDb = openProjectStore(statePath);
+  try {
+    const {projectId} = currentDb.projectIdentity(repository);
+    currentDb.putProjectConfig(projectId, {set: {'review.maxReviewRounds': 8}}, {expectedRevision: 0});
+    currentDb.putContainerConfigOverride(projectId, 'single-pr-default', {set: {'review.maxReviewRounds': 9}},
+      {expectedRevision: 0});
+    currentDb.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+    const db = new DatabaseSync(statePath);
+    try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+    const current = await registerIssueTask(client, makeBinding(5), profile, registerOpts);
+    assert.equal(current.request.maxReviewRounds, 9);
+    assert.equal((await registerIssueTask(client, makeBinding(1), profile, registerOpts)).request.maxReviewRounds, 7);
+  } finally {
+    currentDb.close();
+  }
 });
