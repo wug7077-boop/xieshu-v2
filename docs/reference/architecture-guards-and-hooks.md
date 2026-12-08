@@ -1,0 +1,45 @@
+# 强制护栏、共享 Git 钩子与运行时 Hook
+
+本页是协枢 V2 护栏下界（Floor）、工作树角色权限、L1 共享 Git 钩子、Agent Stop / PreTool / 通信 Hook 及门禁诊断的单一真相主落点；总览与静态导入检查见[三层职责和迁移边界](architecture.md)。
+
+## 强制护栏与工作树角色
+
+平台和项目分别给出护栏下界（Floor）。拒绝集取并，严格允许集取交。容器的 `guardFloor` 可省略 `deny`、`allow`、`nodes` 继承下界；显式给出的拒绝清单必须包含所有继承项，严格允许清单必须是非空子集。交付、切片和治理在工具调用、提交、推送、交付验证阶段分别固定 `pretool-r1-r4`、`path-policy`、`block-direct-push`、`delivery-verification`。放宽覆盖或关闭适用的强制节点返回 HTTP 422，错误码为 `guard-floor-violation`。普通工单、切片收集和文档治理在准入时固定同一容器的有效路径下界。切片绑定再与本切片的允许路径取交，治理绑定也受固定下界约束。已识别受管绑定的策略缺失或摘要损坏时，Git 提交、推送与工具调用拒绝执行。[领域规则](../../src/domain/guard-floor.mjs)
+
+| 工作树 | 身份与权限 |
+|---|---|
+| 交付、切片、治理 | 在源仓的 `writer-claims.sqlite` 登记 writer。切片和治理将固定 Floor 写入 `writer_bindings` 供共享钩子核对，并按它检查候选实际改动和提交历史（含子模块路径）。切片沿用登记时的简报以匹配原写权操作摘要。治理脚本的暂存路径也受固定 Floor 限制。 |
+| 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，同一事务在源仓 `readonly_workspaces` 写入 Git 私有目录摘要。只允许有 PreToolUse 护栏的 Claude 和 Codex 启动验收。Git Hook 拒绝提交和推送，PreTool 拒绝编辑及 `git diff/log/show --output` 等写入，writer 申请在资源侧被拒绝。调用 Orca 前先持久化 `awaitingReceipt` 和稳定操作键，结案或取消后确认 Orca 工作树无附着会话再释放两端登记。 |
+| 澄清 | 保存草稿、固定调查版本和记录调查事实均按独立传入的主题校验提交路径，仅能提交 `.scratch/<topic>/` 内的文件。PreTool 和 Stop 继续跳过澄清分支。 |
+
+## L1 共享 Git 钩子
+
+安装面按源仓实际的 Git 公共目录归并。每个活跃容器继承仓级 `project-git-hooks` 设置，也可独立设置安装需求；无容器的旧项目按项目计。卸载计划按登记库重算需求者，实际卸载在公共目录锁内再次核对。从取得卸载租约到物理卸载结束，仓级和容器级启用请求返回冲突。其余需求者、在途实例或活跃 writer 仍在时返回 `retained`、需求者清单和阻断原因。最后一个需求方退出后，按安装时记录的 manifest SHA-256 与托管路径核对文件，只撤销对应的本地 Git 配置值；用户的外部路径及默认 hooks 目录中的文件保留。[安装与卸载](../../src/control/project-git-hooks.mjs)
+
+项目级 Git 钩子由仓级流程插件 `project-git-hooks` 控制，在源仓 Git 公共目录安装自包含的 `pre-commit` 与 `pre-push`、检查器闭包与 `0600` 放行令牌，`core.hooksPath` 取该目录的绝对路径；源仓已有外部 hook 或外部 `core.hooksPath` 时拒绝安装。钩子只读源仓公共目录的 `writer-claims.sqlite`，按 Git 管理目录指纹找活跃且带任务绑定的 claim（`delivery` / `slice` / `governance`），其余检出直接放行。`pre-commit` 核对严格白名单、敏感路径提示、行尾空白与冲突标记；`pre-push` 拒绝受管树直推，只认平台经环境变量传入的与 `push-token` 一致的值。claims 库只读打开，忙时等 10 秒，仍不可读时拒绝并提示重试。两条规则均为客户端尽早拦截（可用 `--no-verify` 跳过），平台发布阻断与合并门禁不依赖它们。[钩子检查器](../../src/agents/git-hook-check.mjs) · [设计与复测](../explanation/design/precommit-smoke.md) · [门禁管理装配](dsh-plugins-catalog.md#门禁管理)
+
+## Agent 运行时 Stop 自检
+
+Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束前执行。领域模块核对干净度、建树基准和候选末行的任务 ID 与完整 HEAD SHA，按 Claude Code、Codex CLI 或 Antigravity 协议给出放行或续办结果。用户级调用先只读检查同 Agent 仓级配置，发现已启用受管 Stop 条目时让位（Codex 另核对项目/处理器信任与同库一致）。控制端从源仓 `writer-claims.sqlite` 按 Git 管理目录指纹匹配活跃持有者；主树、澄清分支、未绑定树、插件停用或登记库缺失时放行；需要自检但状态库不可读时暂缓交卷。
+
+前提失效时，执行会话可在末行写 `XIESHU_BLOCKED <expectedId> <具体原因>`。自检在 Git 私有目录的 `0600` 会话文件中按 HEAD、porcelain 状态与交卷末行 SHA-256 指纹保存连续阻断次数；累计两次不同指纹阻断后第三次放行并向 stderr 输出结构化告警，合规交卷或报告阻塞清零。单次调用 P95 < 200ms 在负载可控的运行器（CI 或 `XIESHU_STOP_GUARD_LATENCY=1`）测量。[领域判定](../../src/domain/stop-guard-hook.mjs) · [运行时采集和安装](../../src/control/stop-guard-hook.mjs) · [开关与安装](dsh-plugins-catalog.md#流程插件)
+
+## 工具执行前护栏（PreToolUse）
+
+工具执行前护栏按仓级插件 `agent-pretool-guard` 生效，由 Claude Code（`Bash|Read|Write|Edit|NotebookEdit`）和 Codex CLI（`Bash|apply_patch`）的用户级 `PreToolUse` 调用。领域层零 I/O：按 Shell 词法切分命令，展开 `sh -c`/`bash -c` 与命令替换（嵌套超过 32 层按拒绝输出），识别四类规则：
+- **R1**：绕过项目级 Git 钩子（提交 `-n`、`--no-verify` 及其唯一前缀缩写、`-c core.hooksPath=...` 与配置写入；保留推送 `-n/--dry-run`）；
+- **R2**：读写项目凭据与改写控制面状态；
+- **R3**：直接托管端写操作（`gh pr/issue/release` 写子命令与 `gh api` 有效写方法）；
+- **R4**：工作树外敏感路径写入与用户 Agent 配置目录写入。
+
+引号内文本、只读查询、临时夹具与本树正常开发静默透传；`sudo`、`eval`、`xargs`、Git 别名、here-doc 喂给解释器及未枚举写方式不在一期范围。拒绝输出 `exit 0` 与 `hookSpecificOutput.permissionDecision="deny"`，其余一律输出 `{}`（绝不返回强制 allow）。
+
+控制端只读核对 `writer-claims.sqlite` 活跃任务绑定（`delivery`/`slice`/`governance`）、origin、项目登记和开关；读锁超时分别为写者库 2 秒、登记库 5.5 秒。已登记且启用但写者库或登记库不可读时，Stop 返回 `block`、PreTool 按 `guard-state-unavailable` 拒绝、澄清 Hook 跳过注入。延迟复取可设 `XIESHU_PRETOOL_LATENCY_REPORT` 后运行 `node --test test/pretool-guard-hook.test.mjs`。[领域判定](../../src/domain/pretool-guard-hook.mjs) · [控制端入口](../../src/control/pretool-guard-hook.mjs) · [验收](../../test/pretool-guard-hook.test.mjs)
+
+## 任务通信 Hook
+
+任务通信 Hook 在写入本地轮次或访问控制端前按工作树核对当前 Agent 与事件。三端在原生会话本地回执保存启动投递摘要，首请求摘要相同时去重，Stop 清除回执。Antigravity 通过 `PreInvocation` 接收上下文、`Stop` 按同一推进态守门；执行 `schedule` 前通信 Hook 读取绑定主会话的等待对象，只剩等 Worker/审查回信时拒绝调度并提示结束本轮。已启用的仓级受管命令可执行（判断便携命令是否在启动 shell 目录下定位到实际检出与脚本，仅有载荷工作树目录仍由用户级处理；Codex 另须获信任）时用户级调用让位。工作树不可用时，显式 Orca 会话 ID 或终端回执仍可核验原会话与机器凭据并完成投递、归档与停止守门；按工作树查找会话须具备有效 Git 检出。`SessionEnd`、`Interrupt` 和 `StopFailure` 宿主时限为 3 秒，已有显式会话 ID 或终端句柄时直接核验，仓级交接按需探测工作树（总预算 1 秒）；常规 Stop 按解析出的工作树核对已确认的交付 Writer。[通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
+
+## 门禁诊断
+
+门禁诊断插件通过固定的只读控制端命令 `gate-diagnose` 读取同一份项目登记、Orca 工作树和原交付 Workflow 历史。诊断不持有安装状态，卸载不改变工作树。内置 provider 覆盖交卷自检、敏感路径与路径范围三个门禁（提交前检查由项目级 Git 钩子执行，诊断不覆盖）。未启用严格白名单的工单把路径范围检查报告为按本单配置关闭，不计入总状态。发布阶段证据只来自原交付 Run 的 `pushInitialCandidate` 与 `publishCandidate` 活动。隔离冒烟在子进程中复用生产入口与替身。交卷前的 `agent-stop-guard` provider 在可信控制端只读核对项目开关、三端两作用域 Hook 安装与当前树任务身份，诊断、门禁管理和项目接入页共用该判定。[诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)

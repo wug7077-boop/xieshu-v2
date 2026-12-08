@@ -1,4 +1,4 @@
-<!-- 从已归档的试验清单与 docs/reference/product-flows.json 自动生成 -->
+<!-- 从已归档的试验清单与 docs/reference/product-flows.json 自动生成，请勿手改 -->
 # 协枢 V2 产品流程与待开发项
 
 依据主线提交 `13485e01018c8a5fd4b37d000af0215b83644f2e` 的试验记录，15 个主编号、16 个可执行场景均通过。[本轮归档][archive] · [自动更新的最新版][latest]
