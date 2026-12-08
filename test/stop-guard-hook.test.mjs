@@ -136,6 +136,9 @@ test('a confirmed delivery writer keeps candidate Stop checks even with a runnab
   const input = payload(f, '交付 Worker 尚未交卷');
   assert.equal(cli(f, input).output.decision, 'block');
   assert.deepEqual((await runCommunicationHook({agent: 'codex', eventName: 'Stop', payload: input, env})).output, {});
+  const antigravityInput = {hookEventName: 'Stop', conversationId: 'writer', terminationReason: 'NO_TOOL_CALL',
+    cwd: f.dir, workspacePaths: [f.tree]};
+  assert.deepEqual((await runCommunicationHook({agent: 'antigravity', eventName: 'Stop', payload: antigravityInput, env})).output, {});
   const head = f.commit();
   assert.deepEqual(cli(f, payload(f, candidate(workflowId, head))).output, {});
   await f.release();

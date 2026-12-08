@@ -3,19 +3,21 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import http from 'node:http';
-import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { communicationSession } from '../src/agents/communication-session.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { workbenchCommands } from '../src/control/workbench-commands.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
-import { runCommunicationHook } from '../src/control/communication-hook.mjs';
+import { manageCommunicationHooks, runCommunicationHook } from '../src/control/communication-hook.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { communicationError, communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { containerConfigMigrationKey, openProjectStore } from '../src/control/project-store.mjs';
+import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
 
 const repository = 'acme/demo';
 const session = '11111111-1111-4111-8111-111111111111';
@@ -213,6 +215,13 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.deepEqual(legacy.prepare('SELECT native, event FROM native_stop_wakes').all().map(row => ({...row})),
     [{native: 'drive-native', event: 'old-event'}]);
 
+  await add('会话退出前尚有工作台待办');
+  const missingWorkspace = {cwd: path.join(tree, 'removed'), reason: 'other'};
+  assert.deepEqual(await fire('SessionEnd', missingWorkspace, 'claude', other), {});
+  assert.match((await fire('SessionEnd', missingWorkspace, 'claude')).systemMessage, /已在「任务对话」/);
+  assert.equal((await view()).events.at(-1).stoppage.reason, 'native-exit');
+  await agent.confirmRead(threadId, (await events()).lastSequence);
+
   if (process.env.XIESHU_TEST_STOP_P95 === '1') {
     async function sample(expected) {
       const durations = [];
@@ -346,6 +355,66 @@ test('a native Stop keeps its original thread, including an upgraded in-flight t
   }
 });
 
+test('SessionEnd with an explicit session reports within the host deadline despite slow Git discovery', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-ending-deadline-'));
+  const checkout = path.join(home, 'checkout');
+  execFileSync('git', ['init', '-q', checkout]);
+  const tools = path.join(home, 'tools');
+  await mkdir(tools);
+  const gitCalls = path.join(home, 'git-calls');
+  await writeFile(path.join(tools, 'git'), `#!/bin/sh
+printf '%s\\n' "$*" >> "$XIESHU_TEST_GIT_CALLS"
+case " $* " in
+  *" rev-parse --show-toplevel "*) exec sleep 5 ;;
+esac
+exit 1
+`, {mode: 0o700});
+  const env = {HOME: home, PATH: tools + path.delimiter + process.env.PATH, XIESHU_COMMUNICATION_HOME: home,
+    XIESHU_TEST_GIT_CALLS: gitCalls};
+  const statePath = path.join(home, 'registry.sqlite');
+  const db = openProjectStore(statePath);
+  db.put({state: 'active', profile: {repository}});
+  const service = communicationService(db);
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  const [dispatch] = listening.server.listeners('request');
+  listening.server.removeListener('request', dispatch);
+  listening.server.on('request', (request, response) => {
+    if (request.url !== '/v1/active-thread') return dispatch(request, response);
+    setTimeout(() => { if (!response.destroyed) dispatch(request, response); }, 900);
+  });
+  const hook = fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url));
+  for (const [scope, issue, sessionId] of [['directory', 7, session], ['user', 8, other]]) {
+    await t.test(scope, async t => {
+      const user = scope === 'user';
+      const target = user ? undefined : checkout;
+      const options = {user, agents: ['codex'], homeDir: home, statePath, env};
+      manageCommunicationHooks('install', target, options);
+      t.after(() => manageCommunicationHooks('uninstall', target, options));
+      const {hooks} = JSON.parse(await readFile(path.join(user ? home : checkout, '.codex/hooks.json'), 'utf8'));
+      const [handler] = hooks.SessionEnd[0].hooks;
+      assert.equal(handler.timeout, 3);
+      const {threadId} = service.bind({repository, issue, session: sessionId});
+      db.putCommunicationThread({...service.binding(threadId), finalization: {decisionId: 'fixture'}});
+      grantAccess(db, {role: 'agent', session: sessionId, repository, threadId, api: listening.url, env});
+      service.message(threadId, {operationKey: 'pending', text: '退出前尚有待办'}, {role: 'user', entry: 'workbench'});
+      await writeFile(gitCalls, '');
+      const child = spawn(process.execPath, [hook, '--agent', 'codex', '--scope', scope], {
+        cwd: checkout, env: {...env, ORCA_AGENT_SESSION_ID: sessionId}, timeout: handler.timeout * 1000,
+        stdio: ['pipe', 'ignore', 'ignore'],
+      });
+      const exited = once(child, 'exit');
+      child.stdin.end(JSON.stringify({hook_event_name: 'SessionEnd', session_id: 'native-end', cwd: checkout}));
+      const [code, signal] = await exited;
+      const report = service.view(threadId).events.at(-1);
+      assert.equal(report.type, 'agent.stopped', `Hook 退出状态 ${signal ?? code}`);
+      assert.equal(report.stoppage.reason, 'native-exit');
+      assert.equal(code, 0);
+      assert.equal(await readFile(gitCalls, 'utf8'), user ? 'rev-parse --show-toplevel\n' : '');
+    });
+  }
+});
+
 test('workbench native turns finish and keep the Stop guard active', async t => {
   for (const {agent, subject} of [
     {agent: 'codex', subject: {task: 'workbench-native'}},
@@ -384,13 +453,14 @@ test('workbench native turns finish and keep the Stop guard active', async t => 
       for (const index of [1, 2, 3]) {
         const turnId = agent === 'codex' ? 'turn-' + index : null;
         const identity = turnId ? {turn_id: turnId} : {};
+        const cwd = index === 2 ? path.join(home, 'removed-checkout') : home;
         if (index === 2) {
-          const start = await hook('SessionStart', identity);
-          assert.match(start.output.hookSpecificOutput.additionalContext, /待处理留言 1/);
+          const start = await hook('SessionStart', {...identity, cwd});
+          assert.match(start.output.hookSpecificOutput?.additionalContext ?? '', /待处理留言 1/);
         }
         const {sequence} = await workbench.message(threadId, {operationKey: 'workbench-' + index, text: '待处理留言 ' + index});
         sequences.push(sequence);
-        const submit = await hook('UserPromptSubmit', {...identity, prompt: '真人输入 ' + index});
+        const submit = await hook('UserPromptSubmit', {...identity, cwd, prompt: '真人输入 ' + index});
         assert.equal(submit.delivery?.channel, 'workbench');
         if (index === 2) assert.match(submit.output.hookSpecificOutput.additionalContext, /待处理留言 2/);
         journal ??= new DatabaseSync(file + '.turns.sqlite', {readOnly: true});
@@ -516,9 +586,10 @@ test('structured UUID or unique native Orca terminal and pane receipts identify 
   const env = {ORCA_TERMINAL_HANDLE:'term_abc',ORCA_WORKTREE_ID:'repo-id::/fixture'};
   assert.equal(await communicationSession({...env,ORCA_AGENT_SESSION_ID:session},() => assert.fail('structured session should not query terminals')),session);
   assert.equal(await communicationSession({}),undefined);
+  await assert.rejects(communicationSession({ORCA_WORKTREE_ID:env.ORCA_WORKTREE_ID}), /无法.*识别/);
   const terminal = {worktreeId:env.ORCA_WORKTREE_ID,tabId:'t-7',leafId:'p-2'};
   const row = {kind:'terminal',worktreeId:terminal.worktreeId,paneKey:'t-7:p-2',orcaSessionId:session};
-  const lookup = (detail,agents,truncated=false) => communicationSession(env,async (_bin,args) => {
+  const lookup = (detail,agents,truncated=false) => communicationSession({...env,ORCA_STRUCTURED_SESSION:'1'},async (_bin,args) => {
     const commands = args.slice(0,-3);
     if (commands[0] === 'terminal') {
       assert.deepEqual(commands,['terminal','show','--terminal',env.ORCA_TERMINAL_HANDLE]);
@@ -619,6 +690,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   delete env.ORCA_AGENT_SESSION_ID;
   delete env.ORCA_TERMINAL_HANDLE;
   delete env.ORCA_WORKTREE_ID;
+  delete env.ORCA_STRUCTURED_SESSION;
   t.after(() => rm(home,{recursive:true,force:true}));
   const db = openProjectStore(state);
   db.put({state:'active',profile:{repository}});
@@ -786,8 +858,9 @@ console.log(JSON.stringify({ok:true,result}));
   assert.equal((await web.answer(id,q.request.requestId,body)).duplicate,true);
   await refused(web.message(id,{operationKey:'after',text:'旧入口'}),409);
   await assert.rejects(web.approveInvestigation(id,approval),{status:409,code:'channel-changed'});
-  await runHook('UserPromptSubmit',{turn_id:'t1',prompt:'普通消息'});
-  await runHook('UserPromptSubmit',{turn_id:'t1',prompt:'普通消息'});
+  const missingCheckout = {cwd: path.join(home, 'removed-checkout'), turn_id: 't1'};
+  await runHook('UserPromptSubmit', {...missingCheckout, prompt: '普通消息'});
+  await runHook('UserPromptSubmit', {...missingCheckout, prompt: '普通消息'});
   const stop = {turn_id:'t1',last_assistant_message:'已记录该消息'};
   await runHook('Stop',stop); await runHook('Stop',stop);
   const q2 = await agent.request(id,{kind:'choice',options:['C','D'],operationKey:'q2',question:'继续？'});
@@ -928,6 +1001,83 @@ console.log(JSON.stringify({ok:true,result}));
   await refused(agent.threads({session})); await refused(agent.view(id));
 });
 
+test('user communication hooks re-read working chat identity at SessionStart, PreInvocation and Stop', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-user-hook-'));
+  const config = path.join(home, '.gemini', 'config');
+  const tree = path.join(home, 'external-repo');
+  await mkdir(config, {recursive: true});
+  execFileSync('git', ['init', '-q', tree]);
+  const statePath = path.join(home, 'registry.sqlite');
+  const db = openProjectStore(statePath);
+  db.put({state: 'active', profile: {repository}});
+  const service = communicationService(db);
+  const {threadId: agyThread} = service.bind({repository, issue: 7, session});
+  const {threadId: claudeThread} = service.bind({repository, issue: 8, session: other});
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  const fixture = structuredSessionFixture(home);
+  const env = {...fixture.env, XIESHU_COMMUNICATION_HOME: home};
+  for (const [id, threadId] of [[session, agyThread], [other, claudeThread]]) {
+    grantAccess(db, {role: 'agent', session: id, repository, threadId, api: listening.url, env});
+  }
+  manageCommunicationHooks('install', undefined, {user: true, homeDir: home, statePath, env, agents: ['antigravity', 'claude']});
+  const agyHooks = JSON.parse(await readFile(path.join(config, 'hooks.json')))['xieshu-communication'];
+  const claudeHooks = JSON.parse(await readFile(path.join(home, '.claude', 'settings.json'))).hooks;
+  await mkdir(path.join(tree, 'bin'));
+  await symlink(fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url)),
+    path.join(tree, 'bin', 'communication-hook.mjs'));
+  manageCommunicationHooks('install', tree, {agents: ['antigravity'], env});
+  const repoHooks = JSON.parse(await readFile(path.join(tree, '.agents', 'hooks.json')))['xieshu-communication'];
+  assert.deepEqual(await command(['-c', repoHooks.SessionStart[0].command], env, JSON.stringify({
+    hookEventName: 'SessionStart', workspacePaths: [tree], conversationId: 'agy-native',
+  }), {program: '/bin/sh', cwd: config}), {});
+  const fire = (event, extra = {}) => command(['-c', agyHooks[event][0].command], env, JSON.stringify({
+    hookEventName: event, workspacePaths: [home, tree], conversationId: 'agy-native', invocationNum: 0, ...extra,
+  }), {program: '/bin/sh', cwd: config});
+  const mail = (thread, operationKey, text) => service.message(thread, {operationKey, text}, {role: 'user', entry: 'main-agent'});
+  mail(agyThread, 'agy-start', 'Antigravity 启动事项');
+  mail(claudeThread, 'claude-start', 'Claude 启动事项');
+  const agy = workingChat(tree, 'antigravity', session);
+  const claude = workingChat(tree, 'claude', other);
+  const irrelevant = [{...agy, worktreeId: 'folder:fixture'}, {...agy, hostId: 'remote'}];
+  fixture.setAgents([agy, claude, ...irrelevant]);
+  const otherTree = path.join(home, 'other-repo');
+  execFileSync('git', ['init', '-q', otherTree]);
+  assert.deepEqual(await fire('SessionStart', {workspacePaths: [tree, otherTree]}), {});
+  const incompleteNested = path.join(tree, 'incomplete');
+  await mkdir(path.join(incompleteNested, '.git'), {recursive: true});
+  assert.deepEqual(await fire('SessionStart', {cwd: incompleteNested, workspacePaths: [tree, otherTree]}), {});
+  const start = await fire('SessionStart');
+  assert.match(JSON.stringify(start), /Antigravity 启动事项/);
+  assert.doesNotMatch(JSON.stringify(start), /Claude 启动事项/);
+  const claudeStart = await command(['-c', claudeHooks.SessionStart[0].hooks[0].command], env, JSON.stringify({
+    hook_event_name: 'SessionStart', cwd: tree, workspacePaths: [otherTree, tree], session_id: 'claude-native',
+  }), {program: '/bin/sh', cwd: config});
+  assert.match(JSON.stringify(claudeStart), /Claude 启动事项/);
+  assert.doesNotMatch(JSON.stringify(claudeStart), /Antigravity 启动事项/);
+
+  mail(agyThread, 'agy-next', 'Antigravity 新事项');
+  fixture.setAgents([{...agy, state: 'done'}, claude, ...irrelevant]);
+  assert.deepEqual(await fire('PreInvocation', {cwd: tree, workspacePaths: [tree]}), {});
+  fixture.setAgents([agy, claude, ...irrelevant]);
+  assert.match(JSON.stringify(await fire('PreInvocation', {cwd: tree, workspacePaths: [tree]})), /Antigravity 新事项/);
+  const stop = {terminationReason: 'NO_TOOL_CALL', cwd: home};
+  fixture.setAgents([agy, {...agy, orcaSessionId: other}, claude, ...irrelevant]);
+  assert.deepEqual(await fire('Stop', stop), {});
+  fixture.setAgents([agy, claude, ...irrelevant]);
+  assert.deepEqual(await fire('Stop', {...stop, cwd: path.join(tree, 'removed')}), {});
+  const output = await fire('Stop', stop);
+  assert.equal(output.decision, 'continue');
+  assert.match(output.reason, /Antigravity 新事项/);
+
+  const project = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
+  const view = await command([project, 'communication', 'show', repository, '--issue', '7'],
+    {...env, INIT_CWD: tree, ORCA_SHARED_TOOL_PROCESS_PROVIDER: 'antigravity'}, undefined, {cwd: config});
+  assert.equal(view.thread.threadId, agyThread);
+  const top = await realpath(tree);
+  assert.deepEqual(fixture.lookups(), Array(7).fill(top));
+});
+
 async function antigravityFixture(t, workbench) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'communication-antigravity-'));
   const db = openProjectStore(path.join(home, 'registry.sqlite'));
@@ -953,7 +1103,7 @@ async function antigravityFixture(t, workbench) {
     content: '<USER_REQUEST>\n' + text + '\n</USER_REQUEST>'});
   const assistantStep = (index, text) => step({type: 'PLANNER_RESPONSE', step_index: index, source: 'MODEL',
     status: 'DONE', content: text});
-  return {db, service, threadId, client, prompt, fire, userStep, assistantStep};
+  return {home, db, service, threadId, client, prompt, fire, userStep, assistantStep};
 }
 
 test('Antigravity workbench startup skips unchanged context for a human turn and resumes after Stop', async t => {
@@ -972,13 +1122,15 @@ test('Antigravity workbench startup skips unchanged context for a human turn and
 });
 
 test('Antigravity 真实配置入口按回合核收沟通，内部回信不归档为真人输入', async t => {
-  const {service, threadId, client, prompt, fire, userStep, assistantStep} = await antigravityFixture(t, false);
+  const {home, service, threadId, client, prompt, fire, userStep, assistantStep} = await antigravityFixture(t, false);
+  const workspacePaths = ['repo', 'other-repo'].map(name => path.join(home, name));
+  for (const directory of workspacePaths) execFileSync('git', ['init', '-q', directory]);
   service.message(threadId, {operationKey: 'earlier', text: '先前的未读留言'}, {role: 'user', entry: 'main-agent'});
-  assert.match(JSON.stringify(await fire('SessionStart')), /先前的未读留言/);
+  assert.match(JSON.stringify(await fire('SessionStart', {workspacePaths})), /先前的未读留言/);
   assert.deepEqual(await fire('PreInvocation'), {});
   await userStep(0, prompt);
   await fire('SessionStart');
-  assert.match(JSON.stringify(await fire('PreInvocation')), /请核对本单进度/, '归档首条真人输入后摘要已变化');
+  assert.match(JSON.stringify(await fire('PreInvocation', {workspacePaths})), /请核对本单进度/, '归档首条真人输入后摘要已变化');
   assert.deepEqual(await fire('PreInvocation', {invocationNum: 1}), {});
   const work = await fire('Stop', {terminationReason: 'NO_TOOL_CALL'});
   assert.equal(work.decision, 'continue');

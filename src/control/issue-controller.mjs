@@ -296,8 +296,10 @@ function starterDiagnostic(store, subject, starter) {
 }
 
 /** Start or recover the same managed Issue controller through the host's user service manager. */
-export async function startIssueController({repository, issue, root, profile, registry, reservation, env = process.env}, {
-  run = command, locateStarter = repo => resolveIssueContinuationStarter(repo, issueContinuationOrca()),
+export async function startIssueController({
+  repository, issue, root, profile, registry, reservation, env = process.env, cwd = env.INIT_CWD || process.cwd(),
+}, {
+  run = command, locateStarter = repo => resolveIssueContinuationStarter(repo, issueContinuationOrca(), {env, cwd}),
 } = {}) {
   validateDeliveryEngine(env.XIESHU_DELIVERY_ENGINE);
   assertIssueDeliveryAvailable(reservation);

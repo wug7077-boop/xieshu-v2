@@ -168,7 +168,7 @@ async function serve(values) {
 }
 
 // 沟通命令行是控制端 HTTP 接口的客户端；serve 启动该接口，其余子命令经同一版本接口收发。
-export async function communicationCommand(argv, { env = process.env, issue } = {}) {
+export async function communicationCommand(argv, { env = process.env, issue, cwd = env.INIT_CWD || process.cwd() } = {}) {
   let positionals;
   let values;
   try {
@@ -225,7 +225,7 @@ export async function communicationCommand(argv, { env = process.env, issue } = 
   const reader = ['decision', 'worker-reports'].includes(action) && values.role === 'reader';
   const operator = ['re-nudge', 'continuation-register', 'continuation-mode'].includes(action) ||
     (action === 'continuation' && values.role === 'operator');
-  const session = binding ? values.session : reader || operator ? undefined : await communicationSession(env);
+  const session = binding ? values.session : reader || operator ? undefined : await communicationSession(env, undefined, {cwd});
   if (!binding && values.session !== undefined) throw Error('当前办理会话由原生运行时识别');
   const role = reader ? 'reader' : !binding && session ? 'agent' : 'operator';
   const credential = role === 'operator'

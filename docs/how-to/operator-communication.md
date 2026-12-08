@@ -414,6 +414,10 @@ npm run project -- communication show owner/repo --issue 81 --after 0
 
 安装或更新 Hook 用 `communication install-hooks <工作树>`。可在独立登记库中通过 `test/communication-http.test.mjs` 回读实际 Stop、暂停和异常回执，观察任务对话页的头部与时间线，另用 `test/integration/issue-continuation.mjs` 从固定工单 Run 启动原 Worker 核对续办。 [控制端与状态投影](../reference/architecture.md#主-agent-的合法交接点)
 
+当 Orca 设置 `ORCA_STRUCTURED_SESSION=1` 且未提供会话 ID 或终端句柄时，协枢按目标工作树的规范 Git 根目录查询 Orca。仅当本机有唯一匹配的 `working` 聊天会话且其 ID 有效时，才使用该会话。远端宿主、历史会话和文件夹会话不参与匹配。单行路径收到 `ENOENT` 或 `ENOTDIR` 时跳过该行。其他查询错误、列表截断或结果不唯一时，协枢无法确认主会话。
+
+跨仓执行 `xieshu` 时，以调用目录的 GitHub origin 选择登记项目。继承的 `INIT_CWD` 属于同一 GitHub 仓时沿用该目录，其他情况使用调用目录。用户级 Hook 优先使用载荷 `cwd` 所属的有效 Git 检出。Git 越过内嵌 `.git` 标记后返回外层仓库时，工作树归属视为未知。仅当 `cwd` 缺失或确定在 Git 检出外时，才从 `workspacePaths` 收集去重后的规范 Git 根目录。确认恰有一个根目录时采用该目录。出现多个根目录、工作树归属未知或 Git 探测失败时，停止按工作树查找会话。沟通 Hook 仍可用显式 Orca 会话 ID 或终端回执确认原会话，并凭机器凭据投递任务上下文、归档原生主会话输入和处理停止事件。Provider 优先取非空的 `ORCA_SHARED_TOOL_PROCESS_PROVIDER`，其次取 Hook 的 `--agent`，例如 `antigravity` 或 `claude`。两处均未给出提示时，工作树上的所有 Provider 一起参与唯一性检查。
+
 ## 观察者核对
 
 在「观察者情报」选择已绑定原主会话的仓库与 Issue，保存 Orca 返回的类型。原主会话可从工单工作树或同仓主树承接。一次性核对用本机的 Codex 或 Claude 登录运行，只输入本单任务卡或草稿、未结事项和原业务回执。页面在 4328 的 `/xieshu/observer/`，单独启动用 `npm run workbench -- --profile observer`。工作台与 `communication serve` 使用同一 `XIESHU_COMMUNICATION_API` 和已有工作台凭据。

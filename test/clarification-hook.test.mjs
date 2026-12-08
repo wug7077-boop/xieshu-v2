@@ -14,6 +14,7 @@ import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { createOversizedClarificationScanner } from '../src/domain/clarification-hook.mjs';
 import { withExclusiveLock } from './fixtures/hook-db-lock.mjs';
+import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const hookCli = path.join(root, 'bin/clarification-hook.mjs');
@@ -821,6 +822,57 @@ test('manageClarificationHooks and project CLI install, inspect, and cleanly uni
   const agyAfter = JSON.parse(readFileSync(path.join(repoDir, '.agents', 'hooks.json'), 'utf8'));
   assert.equal(agyAfter['xieshu-clarification'], undefined);
   assert.ok(agyAfter['custom-linter']);
+});
+
+test('user clarification hooks resolve the same checkout separately for Antigravity and Claude', async t => {
+  const {temp, repoDir, statePath, repository} = setupRepoFixture(t);
+  const claude = '55555555-5555-4555-8555-555555555555';
+  const homeDir = path.join(temp, 'home');
+  const configDir = path.join(homeDir, '.gemini', 'config');
+  mkdirSync(configDir, {recursive: true});
+  const {env, setAgents, lookups} = structuredSessionFixture(homeDir);
+  const otherRepo = path.join(temp, 'other-repo');
+  git(temp, 'init', '-q', otherRepo);
+  const agy = workingChat(repoDir, 'antigravity', NATIVE);
+  setAgents([agy, workingChat(repoDir, 'claude', claude), {...agy, worktreeId: 'folder:fixture'}]);
+  const store = openProjectStore(statePath);
+  try {
+    store.put({profile: {repository, baseBranch: 'main'}, state: 'active'});
+    store.putClarificationTopic({repository, topic: 'agy-topic', sessionId: NATIVE});
+    store.putClarificationTopic({repository, topic: 'claude-topic', sessionId: claude});
+  } finally { store.close(); }
+  await setFlowPluginEnabled('requirement-clarification', true, {filename: statePath, repository});
+  const {agents} = manageClarificationHooks('install', undefined, {user: true, homeDir, statePath, env});
+  const config = agent => JSON.parse(readFileSync(agents[agent].configPath, 'utf8'));
+  assert.equal(path.dirname(agents.antigravity.configPath), configDir);
+  const agyCommand = config('antigravity')['xieshu-clarification'].PreInvocation[0].command;
+  const claudeCommand = config('claude').hooks.UserPromptSubmit[0].hooks[0].command;
+  const invoke = (command, payload) => {
+    const stdinPath = path.join(temp, 'hook-stdin.json');
+    writeFileSync(stdinPath, JSON.stringify(payload));
+    const fd = fs.openSync(stdinPath, 'r');
+    try {
+      return JSON.parse(execFileSync('sh', ['-c', command], {
+        cwd: configDir, env, encoding: 'utf8', stdio: [fd, 'pipe', 'pipe'],
+      }));
+    } finally { fs.closeSync(fd); }
+  };
+  const agyPayload = {hookEventName: 'PreInvocation', cwd: homeDir, workspacePaths: [homeDir, repoDir]};
+  mkdirSync(path.join(repoDir, 'bin'));
+  symlinkSync(hookCli, path.join(repoDir, 'bin', 'clarification-hook.mjs'));
+  mkdirSync(path.join(repoDir, '.agents'));
+  writeFileSync(path.join(repoDir, '.agents', 'hooks.json'), readFileSync(path.join(root, '.agents', 'hooks.json')));
+  const repoCommand = JSON.parse(readFileSync(path.join(repoDir, '.agents', 'hooks.json'), 'utf8'))
+    ['xieshu-clarification'].PreInvocation[0].command;
+  assert.deepEqual(invoke(repoCommand, agyPayload), {});
+  assert.deepEqual(invoke(agyCommand, {...agyPayload, workspacePaths: [repoDir, otherRepo]}), {});
+  assert.match(JSON.stringify(invoke(agyCommand, agyPayload)), /agy-topic/);
+  const claudeOutput = invoke(claudeCommand, {hook_event_name: 'UserPromptSubmit', cwd: repoDir});
+  assert.match(JSON.stringify(claudeOutput), /claude-topic/);
+  assert.doesNotMatch(JSON.stringify(claudeOutput), /agy-topic/);
+  setAgents([agy, {...agy, orcaSessionId: claude}, workingChat(repoDir, 'claude', claude)]);
+  assert.deepEqual(invoke(agyCommand, agyPayload), {});
+  assert.deepEqual(lookups(), [fs.realpathSync(repoDir), fs.realpathSync(repoDir), fs.realpathSync(repoDir)]);
 });
 
 test('three user hook commands cover external repositories and yield only to runnable repository hooks', async t => {

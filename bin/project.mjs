@@ -23,7 +23,9 @@ import { ISSUE_REVIEW, listFlowPlugins, listIssueReviewModels, setFlowPluginEnab
 import { agentCatalog, listAgentProfiles, listRoleAgentModels, resetAgentProfile, setAgentProfile } from '../src/control/agent-profiles.mjs';
 
 // 定稿与回读带上当前原生会话：只有该会话绑定的任务对话才随定稿回执切换入口。识别不出会话时定稿照常办理。
-const currentSession = () => communicationSession().catch(() => undefined);
+const currentSession = () => communicationSession(process.env, undefined, {
+  cwd: process.env.INIT_CWD || process.cwd(),
+}).catch(() => undefined);
 
 const usage = `项目管理
   npm run project -- plan onboard <profile.json> [--node-version 24] [--control-repo <owner/repo> --control-branch <branch>]
