@@ -103,6 +103,22 @@ test('rejects flow-plugins importing control-plane or agent implementations dire
   assert.match(result.output, /packages\/flow-plugins\/src\/controller\.mjs:1\b/);
 });
 
+test('isolates container config from control implementations and the CI page', async t => {
+  const root = await createProject(t, {
+    'packages/container-config/package.json': JSON.stringify({exports: './src/index.mjs'}),
+    'packages/container-config/src/index.mjs': 'export {};\n',
+    'packages/container-config/src/controller.mjs': "import '../../../src/control/config.mjs';\n",
+    'packages/ci-panorama/src/index.mjs': "import '../../container-config/src/index.mjs';\n",
+    'src/control/config.mjs': 'export {};\n',
+    'bin/project.mjs': "import '../packages/container-config/src/index.mjs';\n",
+  });
+
+  const result = check(root);
+  expectViolation(result, 'packages/container-config/src/controller.mjs', 1, 'project-tools-use-controller-command');
+  expectViolation(result, 'packages/ci-panorama/src/index.mjs', 1, 'ci-panorama-read-only');
+  expectViolation(result, 'bin/project.mjs', 1, 'backend-no-workbench');
+});
+
 test('rejects read-only pages importing delivery and CLI code or using server dependencies in the browser', async t => {
   const root = await createProject(t, {
     'packages/investigations/src/controller.mjs': "import '../../../src/control/investigation-release.mjs';\n",

@@ -9,10 +9,11 @@ import { issueTaskId } from '../domain/issue-task.mjs';
 import { parseProject, singlePrContainerConfig } from '../domain/project.mjs';
 
 import {
-  applyGlobalConfigPatch, applyProjectConfigPatch, configError, parseGlobalConfig, parseProjectConfig,
+  applyGlobalConfigPatch, applyProjectConfigPatch, configError, DEFAULT_GLOBAL_CONFIG, DEFAULT_PROJECT_CONFIG,
+  parseGlobalConfig, parseProjectConfig,
 } from '../platform/contracts/platform-settings.mjs';
 import {
-  applyContainerOverridePatch, parseContainerOverrides, validateParentChangeImpact,
+  applyContainerOverridePatch, CONTAINER_CONFIG_REGISTRY, parseContainerOverrides, validateParentChangeImpact,
 } from '../platform/contracts/container-config.mjs';
 import { wakeForEvent } from './wake-outbox.mjs';
 
@@ -256,6 +257,32 @@ const agentProfileStreamSource = {
   },
 };
 
+function configStreamSource({sections, ...source}) {
+  // Allowlist section names too, so a direct database writer cannot publish arbitrary text as metadata.
+  const sectionNames = [...new Set(sections)].sort().map(section => `'${section}'`).join(',');
+  const sectionValue = "src.config_json -> ('$.' || value)";
+  const repository = `'repository',${source.repository}`;
+  const identity = [repository, source.project && `'projectId',${source.project}`,
+    source.container && `'containerId',${source.container}`].filter(Boolean).join(',');
+  const data = previous => `json_object(${identity},'schemaVersion',src.schema_version,
+    'revision',src.revision,'updatedAt',src.updated_at,'changedSections',json(
+      (SELECT json_group_array(value) FROM json_each(json_array(${sectionNames}))
+        WHERE (${sectionValue}) IS NOT ${previous})))`;
+  return {...source, data: data('NULL'),
+    updated: {data: data("(OLD.config_json -> ('$.' || value))")}};
+}
+
+const configStreamSources = [
+  configStreamSource({table: 'global_config', list: 'globalConfigs', kind: 'global-config',
+    repository: "'global'", sections: Object.keys(DEFAULT_GLOBAL_CONFIG)}),
+  configStreamSource({table: 'project_config', list: 'projectConfigs', kind: 'project-config',
+    repository: projectOwner, project: 'src.project_id', sections: Object.keys(DEFAULT_PROJECT_CONFIG)}),
+  configStreamSource({table: 'container_config_overrides', list: 'containerConfigs', kind: 'container-config',
+    repository: projectOwner, project: 'src.project_id', container: 'src.container_id',
+    sections: Object.values(CONTAINER_CONFIG_REGISTRY).flatMap(definition =>
+      definition.fields.map(field => field.split('.')[0]))}),
+];
+
 const streamSources = [
   {table: 'projects', list: 'projects', kind: 'project', repository: 'src.repository',
     project: projectIdentity,
@@ -264,6 +291,7 @@ const streamSources = [
     repository: "CASE WHEN src.scope='global' THEN 'global' WHEN src.scope LIKE 'repository:%' THEN substr(src.scope,12) END",
     data: "json_object('id',src.id,'scope',src.scope,'enabled',src.data->'$.enabled','updatedAt',json_extract(src.data,'$.updatedAt'))"},
   agentProfileStreamSource,
+  ...configStreamSources,
   {table: 'containers', list: 'containers', kind: 'container', repository: projectOwner,
     project: 'src.project_id', container: 'src.container_id',
     data: "json_object('projectId',src.project_id,'containerId',src.container_id,'businessType',src.business_type," +
@@ -1351,6 +1379,9 @@ export function shadowConfigStore(db) {
   if (!db.isTransaction) throw new Error('影子配置初始化需要在事务内执行');
   db.exec(configSchema + agentProfilesSchema);
   // Shadow rehearsal may open an existing registry without running migrateRegistry.
+  if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='change_stream'").get()) {
+    db.exec(configStreamSources.map(streamTriggers).join(''));
+  }
   const stale = staleStreamTriggers(db, 'agent_profiles', shadowReviewProfileGuard);
   if (stale.length) {
     for (const name of stale) db.exec('DROP TRIGGER ' + name);
@@ -1386,10 +1417,12 @@ function configStore(db, atomic, hasTable) {
     JOIN projects p USING(repository) ${id === undefined ? '' : 'WHERE i.project_id=?'}`).all(...(id === undefined ? [] : [id]));
   function validateChildren(owner, projectConfig, proposed) {
     const {profile, pathPolicy, pathAllowlist} = JSON.parse(owner.data);
-    const containers = db.prepare('SELECT container_id, business_type FROM containers WHERE project_id=?')
-      .all(owner.project_id).map(({container_id: containerId, business_type: businessType}) => ({
+    const authoritative = ['cutover-frozen', 'retired'].includes(configMigration(containerConfigMigrationKey)?.phase);
+    const containers = db.prepare('SELECT container_id, business_type, config_json FROM containers WHERE project_id=?')
+      .all(owner.project_id).map(({container_id: containerId, business_type: businessType, config_json}) => ({
         containerId, businessType,
-        declared: containerId === defaultContainerId ? singlePrContainerConfig(profile) : profile.containers?.[containerId],
+        declared: authoritative ? JSON.parse(config_json)
+          : containerId === defaultContainerId ? singlePrContainerConfig(profile) : profile.containers?.[containerId],
         overrides: proposed?.containerId === containerId ? proposed.document
           : container.read(owner.project_id, containerId).document,
       })).filter(child => proposed ? child.containerId === proposed.containerId : Object.keys(child.overrides).length > 1);

@@ -1,0 +1,3 @@
+- insert:
+    - id: xieshu-v2-container-config
+      name: '@xieshu-v2/container-config'

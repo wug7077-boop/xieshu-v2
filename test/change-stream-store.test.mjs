@@ -129,3 +129,59 @@ test('an existing two-column project writer publishes only committed changes on 
   sql.exec('ROLLBACK');
   assert.deepEqual(store.readChanges({afterSeq: created.watermark}).events, []);
 });
+
+test('config triggers install on an existing registry and preserve captured ownership after deletion', t => {
+  const {filename, store, sql} = database(t);
+  const {projectId} = store.save({profile: {repository}, state: 'active'});
+  const containerId = 'config-fixture';
+  store.putContainer({projectId, containerId, businessType: 'single-pr', name: containerId});
+  const before = store.readChanges();
+  for (const table of ['global_config', 'project_config', 'container_config_overrides']) {
+    for (const verb of ['INSERT', 'UPDATE', 'DELETE']) sql.exec(`DROP TRIGGER stream_${table}_${verb}`);
+  }
+  const upgraded = openProjectStore(filename);
+  t.after(() => upgraded.close());
+  const updatedAt = '2026-11-01T00:00:00.000Z';
+  const first = {expectedRevision: 0, updatedAt};
+  const globalPatch = {set: {'orca.worktreeDisplayName': false, 'interaction.operatorChannel': 'main-agent'}};
+  const projectPatch = {set: {'review.dispatchEnabled': false}};
+  const containerPatch = {set: {guardFloor: {deny: ['.github/workflows/', 'private/fixture-sentinel']}}};
+  upgraded.putGlobalConfig(globalPatch, first);
+  upgraded.putProjectConfig(projectId, projectPatch, first);
+  upgraded.putContainerConfigOverride(projectId, containerId, containerPatch, first);
+  const all = upgraded.readChanges();
+  assert.deepEqual(all.events.slice(0, before.events.length), before.events);
+  const metadata = {schemaVersion: 1, revision: 1, updatedAt};
+  const globalEvent = {repository: 'global', ...metadata, changedSections: ['interaction', 'orca']};
+  const projectEvent = {repository, projectId, ...metadata, changedSections: ['review']};
+  const containerEvent = {repository, projectId, containerId, ...metadata, changedSections: ['guardFloor']};
+  function eventView({entityKind, repository, projectId, containerId, threadId, eventType, data}) {
+    return [entityKind, repository, projectId, containerId, threadId, eventType, data];
+  }
+  assert.deepEqual(all.events.slice(before.events.length).map(eventView), [
+    ['global-config', 'global', null, null, null, 'global-config.created', globalEvent],
+    ['project-config', repository, projectId, null, null, 'project-config.created', projectEvent],
+    ['container-config', repository, projectId, containerId, null, 'container-config.created', containerEvent],
+  ]);
+
+  const current = {expectedRevision: 1, updatedAt};
+  assert.equal(upgraded.putGlobalConfig(globalPatch, current).changed, false);
+  assert.equal(upgraded.putProjectConfig(projectId, projectPatch, current).changed, false);
+  assert.equal(upgraded.putContainerConfigOverride(projectId, containerId, containerPatch, current).changed, false);
+  assert.deepEqual(upgraded.readChanges({afterSeq: all.watermark}), {kind: 'delta', watermark: all.watermark, events: []});
+  upgraded.putGlobalConfig({unset: ['interaction']}, current);
+  const updated = upgraded.readChanges({afterSeq: all.watermark});
+  assert.deepEqual(updated.events.map(eventView), [
+    ['global-config', 'global', null, null, null, 'global-config.updated',
+      {...globalEvent, revision: 2, changedSections: ['interaction']}],
+  ]);
+
+  assert.equal(upgraded.deleteContainer(projectId, containerId), 1);
+  assert.equal(upgraded.container(projectId, containerId), null);
+  const permitted = upgraded.readChanges({afterSeq: before.watermark, permits: repo => repo === repository});
+  assert.deepEqual(permitted.events.filter(event => event.entityKind === 'container-config').map(eventView), [
+    ['container-config', repository, projectId, containerId, null, 'container-config.created', containerEvent],
+    ['container-config', repository, projectId, containerId, null, 'container-config.deleted', containerEvent],
+  ]);
+  assert.deepEqual(upgraded.readChanges({afterSeq: before.watermark, permits: repo => repo === 'acme/foreign'}).events, []);
+});

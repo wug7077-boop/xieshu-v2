@@ -1,4 +1,4 @@
-import { authenticate, actorFor, permits, digest } from './communication-access.mjs';
+import { authenticate, actorFor, permits, permitsGlobalConfig, digest } from './communication-access.mjs';
 import { once } from 'node:events';
 import { createServer, request } from 'node:http';
 import {
@@ -24,6 +24,9 @@ const WORKBENCH_COMMAND_FIELDS = {
   'flow-plugins/state': ['id', 'enabled', 'repository', 'operationKey'],
   'flow-plugins/configure': ['id', 'repository', 'agent', 'model', 'effort', 'operationKey'],
   'agents/profiles': ['scope', 'repository', 'role', 'agent', 'model', 'effort', 'reset', 'operationKey'],
+  'config/global': ['operationKey', 'expectedRevision', 'set', 'unset'],
+  'config/project': ['repository', 'operationKey', 'expectedRevision', 'set', 'unset'],
+  'config/container': ['repository', 'containerId', 'operationKey', 'expectedRevision', 'set', 'unset'],
   'projects/pause': ['repository', 'operationKey'],
   'projects/path-allowlist': ['repository', 'enabled', 'paths', 'operationKey'],
 };
@@ -129,7 +132,9 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
         const current = authenticate(req.headers, service.grant);
         authorizeScope(current);
         return (repo, id, kind) => {
-          if (kind === 'agent-profile' && !['workbench', 'operator'].includes(current.role)) return false;
+          if (kind === 'global-config') return (!repository || repository === 'global') && !threadId && permitsGlobalConfig(current);
+          if (['agent-profile', 'project-config', 'container-config'].includes(kind) &&
+              !['workbench', 'operator'].includes(current.role)) return false;
           if (repo === 'global') return !repository && !threadId && permitsGlobalPlugins(current, service);
           return permits(current, repo, id) && service.isRegistered(repo) &&
             (current.role !== 'agent' || Boolean(id && binding(id)?.sessionId === current.session));
@@ -231,14 +236,17 @@ export function createCommunicationServer(service, {
       const controlCommand = resource + '/' + threadId;
       if (parts.length === 3 && Object.hasOwn(WORKBENCH_COMMAND_FIELDS, controlCommand)) {
         if (!['workbench', 'operator'].includes(grant.role) || entry !== undefined) denied();
-        if (method !== 'POST') throw methodNotAllowed('POST');
-        onlyQuery(query, []);
+        const config = resource === 'config';
+        if (method !== 'POST' && !(config && read)) throw methodNotAllowed(config ? 'GET, HEAD, POST' : 'POST');
+        const targetFields = threadId === 'global' ? [] : threadId === 'project' ? ['repository']
+          : ['repository', 'containerId'];
+        onlyQuery(query, config && read ? targetFields : []);
         const allowlist = controlCommand === 'projects/path-allowlist';
-        const body = onlyFields(await readJson(req, allowlist ? PATH_ALLOWLIST_BODY_LIMIT : BODY_LIMIT),
+        const body = config && read ? query : onlyFields(await readJson(req, allowlist ? PATH_ALLOWLIST_BODY_LIMIT : BODY_LIMIT),
           WORKBENCH_COMMAND_FIELDS[controlCommand], '工作台控制命令');
         const profile = controlCommand === 'agents/profiles';
-        if (profile || body.operationKey !== undefined) validateOperationKey(body.operationKey, allowlist ? 512 : undefined);
-        const global = (profile || controlCommand === 'flow-plugins/state') && body.repository === undefined;
+        if (profile || !config && body.operationKey !== undefined) validateOperationKey(body.operationKey, allowlist ? 512 : undefined);
+        const global = controlCommand === 'config/global' || (profile || controlCommand === 'flow-plugins/state') && body.repository === undefined;
         if (!global) body.repository = communicationRepository(body.repository);
         if (controlCommand === 'flow-plugins/state' && (typeof body.id !== 'string' || typeof body.enabled !== 'boolean')) {
           throw communicationError(400, 'invalid-body', '插件启停需要插件 ID 和布尔值 enabled');
@@ -257,12 +265,12 @@ export function createCommunicationServer(service, {
           const current = authenticate(req.headers, service.grant);
           if (current.id !== grant.id || current.role !== grant.role) denied();
           if (global) {
-            if (!permitsGlobalPlugins(current, service)) denied();
+            if (config ? !permitsGlobalConfig(current) : !permitsGlobalPlugins(current, service)) denied();
           } else if (!permits(current, body.repository) || !service.isRegistered(body.repository)) denied();
         }
         authorize();
         if (!workbenchCommands) throw communicationError(503, 'command-unavailable', '工作台控制命令未装配');
-        return send(200, await workbenchCommands(controlCommand, body, grant, authorize));
+        return send(200, await workbenchCommands(controlCommand, body, grant, authorize, {read}));
       }
       if (resource === 'events' && parts.length === 2) {
         if (!read) throw methodNotAllowed('GET, HEAD');

@@ -152,6 +152,12 @@ Worker 报告由控制端在原主会话取件时从原 Orca Run 邮箱核对并
 
 验收可运行 `npm run workbench -- --profile agent-profiles --dump-config`、`npm run workbench -- --profile observer --agent-profiles --dump-config` 与 `node --test test/agent-profiles.test.mjs test/workbench-navigation.test.mjs`。用隔离宿主确认两个范围的角色卡和回读来源，核对只读角色可选项、模型刷新、自定义 ID、强度联动、保存、恢复继承及卸载后的路由。
 
+### 容器配置
+
+`@xieshu-v2/container-config` 通过本机 `webServer` 挂载 `/xieshu/config/` 并登记导航。独立 profile 为 `container-config`，也可用 `--container-config` 与其他页面组合。`observe` 与 `experiment` 默认装配。页面从当前导航读取「Agent 配置」入口，单独装配时显示办理说明。旧「流程插件」页可继续管理旧权威配置。 [插件入口](../../packages/container-config/src/index.mjs) · [独立 profile](../../profiles/dsh/container-config.json)
+
+宿主使用 `@xieshu-v2/daemon-client` 和已有的 `XIESHU_COMMUNICATION_API`、`XIESHU_WORKBENCH_CREDENTIAL` 代理仓库列表、三层配置和 SSE。保存请求通过本机同源 JSON 校验后发送到 4330。页面按容器呈现编排、护栏、项目澄清与平台偏好，显示解析后的只读 Floor。旧权威阶段显示只读状态。收到配置变更或快照时重读当前视图，卸载时撤下路由与导航并终止代理连接。
+
 ### 观察者情报
 
 `@xieshu-v2/issue-observer` 在 `/xieshu/observer/` 挂载页面，随 `observe` 和 `experiment` profile 装配，也可用 `--profile observer` 独立装配。插件共用 `@xieshu-v2/workbench-shell/control-page` 页面壳，并通过 `@xieshu-v2/daemon-client` 使用本机认证代理；它不依赖 `@xieshu-v2/communication`。页面提供仓库、已绑定 Issue、观察者配置和核对记录的读回，以及同源的配置保存。关闭页面或卸载插件后，配置和既有历史仍由沟通控制端保存，原主会话继续沿原入口办理。
@@ -198,6 +204,9 @@ npm run workbench -- --profile experiment --dump-config
 npm run workbench -- --profile project-admin --dump-config
 npm run workbench -- --profile precommit --dump-config
 npm run workbench -- --profile flow-plugins --dump-config
+npm run workbench -- --profile container-config --dump-config
+npm run workbench -- --profile observer --container-config --dump-config
+node --test test/container-config-host.test.mjs test/workbench-navigation.test.mjs
 npm run workbench -- --profile communication --flow-plugins --dump-config
 npm run workbench -- --profile communication --dump-config
 npm run workbench -- --profile observer --dump-config

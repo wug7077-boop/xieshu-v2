@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { Context } from '@deepseek-ai/cordis';
+import WebServer from '@deepseek-ai/dsh-host-webserver';
+import * as containerConfig from '@xieshu-v2/container-config';
+import * as flowPlugins from '@xieshu-v2/flow-plugins';
+import { grantAccess } from '../src/control/communication-access.mjs';
+import { listenCommunication } from '../src/control/communication-http.mjs';
+import { communicationService } from '../src/control/communication.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { workbenchCommands } from '../src/control/workbench-commands.mjs';
+
+const repository = 'owner/config-fixture';
+const containerId = 'single-pr-default';
+const mount = '/xieshu/config/';
+
+test('container config DSH bundle reads, writes and streams via its same-origin routes', {timeout: 15_000}, async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'xieshu-config-host-'));
+  const store = openProjectStore(path.join(home, 'registry.sqlite'));
+  store.save({state: 'active', profile: {repository, baseBranch: 'main', workflow: 'ci.yml',
+    job: 'checks', allowedPaths: ['src']}});
+  const control = await listenCommunication(communicationService(store), {
+    port: 0, pollIntervalMs: 10, workbenchCommands: workbenchCommands(store),
+  });
+  const env = { XIESHU_COMMUNICATION_HOME: home };
+  const { file: credentialFile } = grantAccess(store, {role: 'workbench', repository, api: control.url, env});
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await control.close();
+    store.close();
+    await rm(home, {recursive: true, force: true});
+  });
+  await ctx.plugin(WebServer, {host: '127.0.0.1', port: 0});
+  const origin = ctx.webServer.getOrigin();
+  const page = origin + mount;
+  const options = {api: control.url, credentialFile};
+  assert.equal((await fetch(page)).status, 404);
+  const fiber = await ctx.plugin(containerConfig, options);
+  const response = await fetch(page);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get('content-security-policy'), /default-src 'self'/);
+  const html = await response.text();
+  for (const heading of ['容器编排策略', '容器与项目护栏', '项目澄清与平台偏好', '强制 Floor']) {
+    assert.ok(html.includes('<h2>' + heading + '</h2>'));
+  }
+  assert.doesNotMatch(html, /reviewModelForm|href="\/xieshu\/agents\/"/);
+  for (const asset of ['container-config.js', 'container-config.css', 'shell.css']) {
+    assert.equal((await fetch(page + asset)).status, 200);
+  }
+  assert.equal((await fetch(page + 'api/review-models')).status, 404);
+  assert.equal((await fetch(page + 'api/agents/profiles')).status, 404);
+  assert.equal((await fetch(page + 'api/config/global')).status, 403);
+  assert.equal((await fetch(page + 'api/service', {headers: {Origin: 'http://example.invalid'}})).status, 403);
+  assert.equal((await fetch(page + 'api/events', {headers: {Origin: 'http://example.invalid'}})).status, 403);
+
+  const project = await (await fetch(page + 'api/config/project?repository=' + repository)).json();
+  assert.equal(project.authorityPhase, 'legacy');
+  assert.equal(project.writable, false);
+  assert.deepEqual(project.containers.map(row => row.containerId), [containerId]);
+  const query = new URLSearchParams({repository, containerId});
+  const containerRoute = page + 'api/config/container';
+  async function patch(headers) {
+    const response = await fetch(containerRoute, {
+      method: 'POST',
+      headers: {'content-type': 'application/json', ...headers},
+      body: JSON.stringify({repository, containerId, expectedRevision: 0, operationKey: 'host-write',
+        set: {'review.dispatchEnabled': false}}),
+    });
+    return {status: response.status, body: await response.json()};
+  }
+  assert.equal((await patch()).status, 403);
+  assert.equal((await patch({Origin: 'http://example.invalid'})).status, 403);
+  const denied = await patch({Origin: origin});
+  assert.equal(denied.status, 409);
+  assert.equal(denied.body.code, 'config-authority-legacy');
+
+  store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
+  const cursor = store.readChanges().watermark;
+  const stream = await fetch(page + 'api/events', {
+    headers: {'last-event-id': String(cursor)}, signal: AbortSignal.timeout(5000),
+  });
+  assert.equal(stream.status, 200);
+  assert.match(stream.headers.get('content-type'), /^text\/event-stream/);
+  const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
+  const write = await patch({Origin: origin});
+  assert.equal(write.status, 200);
+  assert.equal(write.body.revision, 1);
+  assert.equal(write.body.effective.review.dispatchEnabled, false);
+  const readBack = await (await fetch(containerRoute + '?' + query)).json();
+  assert.equal(readBack.overrides.review.dispatchEnabled, false);
+  let frames = '';
+  while (!frames.includes('\n\n')) frames += (await reader.read()).value;
+  assert.match(frames, /event: change/);
+  assert.match(frames, /"entityKind":"container-config"/);
+  assert.match(frames, /"repository":"owner\/config-fixture"/);
+
+  await ctx.plugin(flowPlugins, {repository: process.cwd(), ...options});
+  const legacyPage = await fetch(origin + '/xieshu/flow-plugins/', {redirect: 'manual'});
+  assert.equal(legacyPage.status, 200);
+  assert.match(await legacyPage.text(), /<h1>流程插件<\/h1>/);
+  await fiber.dispose();
+  // Disposing the plugin releases a waiting stream reader without waiting for the control end.
+  await reader.read().catch(() => {});
+  assert.equal((await fetch(page)).status, 404);
+  await ctx.plugin(containerConfig, options);
+  assert.equal((await fetch(page)).status, 200);
+  assert.equal((await (await fetch(containerRoute + '?' + query)).json()).revision, 1);
+});

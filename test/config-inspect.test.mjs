@@ -13,7 +13,7 @@ import {
   isFlowPluginEnabled, isIssueReviewEnabled, isProjectGitHooksEnabled, listFlowPlugins,
 } from '../src/control/flow-plugins.mjs';
 import { readHookRegistry } from '../src/control/hook-registry-read.mjs';
-import { containerPluginScope, openProjectStore, singlePrPathFloor } from '../src/control/project-store.mjs';
+import { containerConfigMigrationKey, containerPluginScope, openProjectStore, singlePrPathFloor } from '../src/control/project-store.mjs';
 import { sliceClaimBinding } from '../src/control/run-slices.mjs';
 
 const cli = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
@@ -67,6 +67,59 @@ test('missing and empty paths produce JSON without creating a database; --state 
   await assert.rejects(exec(process.execPath, [cli, '--repository', 'acme/legacy', 'config', 'inspect'],
     { env: { ...process.env, XIESHU_PROJECT_STATE: filename } }), { code: 1 });
   assert.deepEqual(await readdir(dir), []);
+});
+
+test('local configuration CLI reads and patches the registry without a workbench or controller', async t => {
+  const { dir, filename } = await tempRegistry(t);
+  const repository = 'acme/standalone-config';
+  const containerId = 'single-pr-default';
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.save({state: 'active', profile: {repository, baseBranch: 'main',
+    workflow: 'ci.yml', job: 'checks', allowedPaths: ['src']}});
+  const env = {...process.env, XIESHU_PROJECT_STATE: path.join(dir, 'unused.sqlite'),
+    XIESHU_COMMUNICATION_HOME: path.join(dir, 'no-credentials')};
+  const invoke = (...args) => exec('npm', ['run', '--silent', 'project', '--', 'config', ...args,
+    '--state', filename, '--json'], {env});
+  const config = async (...args) => JSON.parse((await invoke(...args)).stdout);
+  const project = ['--repository', repository];
+  const container = [...project, '--container', containerId];
+  const globalSet = ['set', '--global', 'interaction.operatorChannel=main-agent',
+    '--expected-revision', '0', '--operation-key', 'local-global'];
+  const projectSet = ['set', ...project, '{"review":{"dispatchEnabled":false}}',
+    '--expected-revision', '0', '--operation-key', 'local-project'];
+  const containerSet = ['set', ...container, 'candidates.dualCandidate=true',
+    '--expected-revision', '0', '--operation-key', 'local-container'];
+  const rejectConfig = (args, expected) => assert.rejects(invoke(...args), error => {
+    assert.equal(error.code, 1);
+    assert.match(error.stdout + error.stderr, expected);
+    return true;
+  });
+
+  const legacy = await config('show', ...container);
+  assert.equal(legacy.authorityPhase, 'legacy');
+  assert.equal(legacy.writable, false);
+  assert.equal(legacy.projectId, projectId);
+  await rejectConfig(globalSet, /config-authority-legacy/);
+  assert.equal(store.globalConfig().revision, 0);
+
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
+  const global = await config(...globalSet);
+  assert.equal(global.effective.interaction.operatorChannel, 'main-agent');
+  assert.deepEqual(await config(...globalSet), global);
+  const settings = await config(...projectSet);
+  assert.equal(settings.effective.review.dispatchEnabled, false);
+  const override = await config(...containerSet);
+  assert.equal(override.effective.candidates.dualCandidate, true);
+  assert.equal(override.effective.review.dispatchEnabled, false);
+  assert.equal(override.source['review.dispatchEnabled'], 'project');
+  await rejectConfig([...containerSet.slice(0, -1), 'local-stale'], /revision-conflict/);
+  const clear = await config('unset', ...container, 'candidates.dualCandidate',
+    '--expected-revision', '1', '--operation-key', 'local-unset');
+  assert.equal(clear.revision, 2);
+  assert.equal(clear.effective.candidates.dualCandidate, false);
+  assert.deepEqual(store.containerConfigOverride(projectId, containerId).document, {schemaVersion: 1});
+  assert.equal((await config('show', ...container)).revision, 2);
 });
 
 test('a cold 0555 legacy directory stays byte-for-byte unchanged through both inspection entry points', async t => {

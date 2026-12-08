@@ -1,0 +1,118 @@
+import { createHash } from 'node:crypto';
+import { communicationError, communicationRepository, validateOperationKey } from '../domain/communication.mjs';
+import { containerConfigContract, resolveContainerConfig } from '../platform/contracts/container-config.mjs';
+import {
+  DEFAULT_GLOBAL_CONFIG, DEFAULT_PROJECT_CONFIG, configError, resolveGlobalConfig, resolveProjectConfig,
+} from '../platform/contracts/platform-settings.mjs';
+import { containerConfigMigrationKey } from './project-store.mjs';
+
+function authority(store) {
+  const authorityPhase = store.configMigration(containerConfigMigrationKey)?.phase ?? 'legacy';
+  return {authorityPhase, writable: ['cutover-frozen', 'retired'].includes(authorityPhase)};
+}
+
+function configTarget(store, scope, {repository, containerId}) {
+  if (scope === 'global' && repository === undefined && containerId === undefined) {
+    return {
+      current: store.globalConfig,
+      put: store.putGlobalConfig,
+      view(document) {
+        const {values: effective, sources: source} = resolveGlobalConfig(document);
+        return {declared: DEFAULT_GLOBAL_CONFIG, effective, source, mandatoryNodes: []};
+      },
+    };
+  }
+  if (!(scope === 'project' && containerId === undefined ||
+      scope === 'container' && typeof containerId === 'string' && containerId.trim())) {
+    throw communicationError(400, 'invalid-config-scope', '配置范围与仓库、容器参数不匹配');
+  }
+  repository = communicationRepository(repository);
+  const project = store.get(repository);
+  const identity = project && project.state !== 'removed' && store.projectIdentity(repository);
+  if (!identity) throw communicationError(404, 'config-project-not-found', '配置所属项目不存在');
+  const {projectId} = identity;
+  if (scope === 'project') {
+    return {
+      current: () => store.projectConfig(projectId),
+      put: (patch, options) => store.putProjectConfig(projectId, patch, options),
+      view(document) {
+        const {values: effective, sources: source} = resolveProjectConfig(document);
+        const containers = store.containers(projectId)
+          .filter(row => row.state !== 'tombstone' && containerConfigContract(row.businessType))
+          .map(({containerId, businessType, name}) => ({containerId, businessType, name}));
+        return {repository, projectId, declared: DEFAULT_PROJECT_CONFIG, effective, source, mandatoryNodes: [], containers};
+      },
+    };
+  }
+  const container = store.container(projectId, containerId);
+  if (!container || container.state === 'tombstone') {
+    throw communicationError(404, 'config-container-not-found', '配置所属容器不存在');
+  }
+  const {businessType, config: declared} = container;
+  return {
+    current: () => store.containerConfigOverride(projectId, containerId),
+    put: (patch, options) => store.putContainerConfigOverride(projectId, containerId, patch, options),
+    view(document) {
+      const {values, sources, guardFloor, effectivePathFloor} = resolveContainerConfig({
+        businessType, declared, overrides: document, projectConfig: store.projectConfig(projectId).document,
+        projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
+      });
+      const effective = {...values, guardFloor: guardFloor.effective};
+      const source = {...sources, guardFloor: guardFloor.overrides ? 'container'
+        : guardFloor.declared ? 'declared' : 'platform/project'};
+      return {repository, projectId, containerId, businessType, declared, effective, source,
+        mandatoryNodes: guardFloor.mandatoryNodes, effectivePathFloor: effectivePathFloor ?? null};
+    },
+  };
+}
+
+function configView(scope, target, phase, {document, revision}) {
+  const view = target.view(document);
+  const effectiveRevision = createHash('sha256').update(JSON.stringify({
+    values: view.effective, source: view.source, mandatoryNodes: view.mandatoryNodes, pathFloor: view.effectivePathFloor,
+  })).digest('hex');
+  return {...phase, scope, ...view, overrides: document, revision, effectiveRevision};
+}
+
+export function readContainerConfig(store, scope, input = {}, authorize) {
+  return store.readSnapshot(() => {
+    authorize?.();
+    const phase = authority(store);
+    const target = configTarget(store, scope, input);
+    return configView(scope, target, phase, target.current());
+  });
+}
+
+export function writeContainerConfig(store, scope, {operationKey, expectedRevision, repository, containerId, ...patch},
+  {actorScope = 'local-cli', authorize} = {}) {
+  let phase;
+  return store.executeCommand({
+    scopeKey: 'container-config', actorScope, operationKey, commandType: 'config/' + scope,
+    payload: {repository, containerId, expectedRevision, ...patch},
+  }, () => {
+    const target = configTarget(store, scope, {repository, containerId});
+    try {
+      const result = target.put(patch, {expectedRevision});
+      return {...configView(scope, target, phase, result), changed: result.changed};
+    } catch (error) {
+      if (error.code === 'config-revision-conflict') error.code = 'revision-conflict';
+      throw error;
+    }
+  }, {beforeMatch() {
+    authorize?.();
+    phase = authority(store);
+    if (!phase.writable) {
+      throw communicationError(409, 'config-authority-legacy', '当前阶段由旧配置提供权威，新配置只读', phase);
+    }
+    validateOperationKey(operationKey);
+    if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0) {
+      throw configError('invalid-config-revision', 'expectedRevision 须为非负安全整数');
+    }
+    if (!Object.hasOwn(patch, 'set') && !Object.hasOwn(patch, 'unset')) {
+      throw configError('invalid-config-patch', '配置修改需要 set 或 unset');
+    }
+    if (Object.keys(patch).some(key => key !== 'set' && key !== 'unset')) {
+      throw configError('invalid-config-patch', '配置补丁仅支持 set 和 unset');
+    }
+  }});
+}

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>容器配置 · 协枢工作台</title>
+  <link rel="stylesheet" href="./shell.css">
+  <link rel="stylesheet" href="./container-config.css">
+  <script type="module" src="./container-config.js"></script>
+</head>
+<body>
+<!-- workbench-navigation:container-config -->
+<main class="wb-main config">
+  <header class="config-heading">
+    <h1>容器配置</h1>
+    <div class="target">
+      <label>仓库 <select id="repository" disabled></select></label>
+      <label>容器 <select id="container" disabled></select></label>
+      <button type="button" class="btn" id="reload">重新读取</button>
+    </div>
+  </header>
+  <p id="status" class="feedback" role="status">正在加载配置…</p>
+  <p id="notice" class="feedback" role="status" hidden></p>
+  <div class="config-grid">
+    <section class="card">
+      <h2>容器编排策略</h2>
+      <div id="container-orchestration"></div>
+      <div id="project-orchestration"></div>
+      <p class="agents-note"><!-- agent-profiles-link --></p>
+    </section>
+    <section class="card">
+      <h2>容器与项目护栏</h2>
+      <div id="container-guards"></div>
+      <div id="project-guards"></div>
+    </section>
+    <section class="card">
+      <h2>项目澄清与平台偏好</h2>
+      <div id="project-clarification"></div>
+      <div id="global-preferences"></div>
+    </section>
+    <section class="card">
+      <h2>强制 Floor</h2>
+      <div id="floor"></div>
+    </section>
+  </div>
+</main>
+</body>
+</html>

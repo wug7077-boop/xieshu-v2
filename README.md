@@ -224,6 +224,23 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 工作台经服务端请求 4330 保存流程插件启停（`POST /v1/flow-plugins/state`）、候选审查设置（`POST /v1/flow-plugins/configure`）、Agent 配置（`POST /v1/agents/profiles`）、项目暂停（`POST /v1/projects/pause`）和路径白名单（`POST /v1/projects/path-allowlist`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。[工作台写入与凭据](docs/reference/dsh-plugins.md#工作台普通配置写入)
 
+### 容器配置工作台与本地 CLI
+
+用 `npm run workbench -- --profile container-config` 打开 <http://127.0.0.1:4328/xieshu/config/>。随 `observe` 和 `experiment` 装配时也可从左侧导航进入，其他 profile 可加 `--container-config`。在容器页查看编排策略、容器与项目护栏、项目澄清、平台偏好和只读 Floor。Agent 模型在「Agent 配置」办理。过渡期间继续在 `/xieshu/flow-plugins/` 修改运行时使用的旧配置。
+
+本地 CLI 直连控制端登记库，在 4328 和 4330 均关闭时仍可用。用 `--state <path>` 指定登记库，`--json` 输出紧凑 JSON。
+
+```sh
+npm run --silent project -- config show --global --json
+npm run --silent project -- config show --repository owner/repo --container single-pr-default --json
+npm run --silent project -- config set --repository owner/repo --expected-revision 0 --operation-key clarification-1 clarification.enabled=true
+npm run --silent project -- config unset --repository owner/repo --expected-revision 1 --operation-key clarification-2 clarification.enabled
+```
+
+`legacy` 与 `shadow` 阶段的三层视图只读，修改返回 `config-authority-legacy`。上述写入示例适用于 `cutover-frozen` 和 `retired`。显式设置 `false` 会保存覆盖，`unset` 恢复继承。写入前读取当前 `revision`，重试同一载荷时沿用操作键。使用工作台管理全局偏好时，操作员可执行 `npm run project -- communication grant global --role workbench` 授权宿主凭据。仓级授权仍按目标仓库办理。 [DSH 配置代理](docs/reference/dsh-plugins.md#容器配置)
+
+### 配置盘点与影子迁移
+
 在宿主机用 `npm run --silent project -- config inspect [--state <path>]` 盘点配置切权前的登记库。省略路径时沿用 `XIESHU_PROJECT_STATE` 或默认登记库。JSON 报告来自同一次只读事务，包含配置行分布、审查设置双源差异、容器护栏声明、三条读路的有效值和在途计数。缺表旧库按现存表报告。文件缺失时返回 `status: "missing"`。登记库使用 DELETE 日志模式，意外遇到需要 WAL 侧文件的库时返回 `status: "unreadable"`，保留原库现场。
 
 使用 `npm run --silent project -- config shadow-migrate --state <副本路径> --dry-run` 先检查影子迁移方案。移除 `--dry-run` 后在提供的登记库副本写入影子配置与缺失的审查角色配置。省略 `--state` 时，普通演练使用默认库的一次性 SQLite 一致性副本，`--dry-run` 则直接只读分析默认库。回填的审查角色行仅用于影子对账。现有 Agent Profiles 入口仍显示原审查配置及其来源，订阅快照和增量也排除影子回填。对同一副本再次运行，应得到 `changed: false`。迁移堵塞时 JSON 报告列出未分类行、冲突和有效值差异，CLI 返回非零状态。旧容器覆盖若超出其 C0 白名单，例如只读验收容器的 Git Hook 开关，演练会报告 `unsupported-container-override` 并保留原库，须在切权前人工清理该行。普通可写开库会补表并运行既有身份回填，可能更新项目身份、容器声明和实例登记。需要保留原始证据时，先用只读盘点或 `--dry-run`，或直接制作一致性备份再演练。普通开库不会执行影子迁移或切权，运行时继续读取旧配置。

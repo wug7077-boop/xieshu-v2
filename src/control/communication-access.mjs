@@ -25,8 +25,12 @@ export function grantAccess(store, { role, repository, threadId, issue, session,
 
 function writeGrant(store, { role, repository, threadId, issue, session, api, env }) {
   if (!['operator','workbench','agent','reader','source','controller'].includes(role)) throw Error('未知接入角色');
-  const project = store.get(repository);
-  if (!project || project.state === 'removed') deny();
+  if (repository === 'global') {
+    if (!['operator', 'workbench'].includes(role) || threadId || issue || session) deny();
+  } else {
+    const project = store.get(repository);
+    if (!project || project.state === 'removed') deny();
+  }
   const bound = threadId && store.communicationThread(threadId);
   if (role === 'agent') {
     session = normalizeSessionId(session);
@@ -72,6 +76,11 @@ export function authenticate(headers, lookup) {
 
 export function permits(grant, repository, threadId) {
   return grant.scopes.some(s => s.repository === repository && (!s.threadId || s.threadId === threadId));
+}
+
+export function permitsGlobalConfig(grant) {
+  return ['operator', 'workbench'].includes(grant.role) &&
+    grant.scopes.some(scope => scope.repository === 'global' && !scope.threadId);
 }
 
 export function actorFor(grant, entry, action) {
