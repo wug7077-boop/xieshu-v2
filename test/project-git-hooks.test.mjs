@@ -1067,3 +1067,41 @@ test('Git Hook CLI refusal points to the authoritative installation setting afte
   assert.match(cli.stderr, /gitHooks\.installationRequested/);
   assert.doesNotMatch(cli.stderr, /先启用 project-git-hooks/);
 });
+
+test('Git Hook CLI reports active acceptance instances as retained before idle disablement', async t => {
+  const tree = await fixture(t);
+  const filename = path.join(tree.root, 'authority.sqlite');
+  const store = openProjectStore(filename);
+  const {projectId} = store.save(registration);
+  store.putContainer({projectId, containerId: 'acceptance', name: 'acceptance', businessType: 'acceptance'});
+  store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+  store.putInstance({projectId, containerId: 'acceptance', instanceId: 'accepting'});
+  store.close();
+
+  const binary = path.join(tree.root, 'orca-fixture');
+  await writeFile(binary, `#!/usr/bin/env node
+const repo = ${JSON.stringify(tree.repos[0])};
+console.log(JSON.stringify(process.argv[2] === 'repo' ? {ok: true, result: {repos: [repo]}} : {ok: false}));
+`, {mode: 0o700});
+  const cli = () => spawnSync(process.execPath, [control + 'bin/project.mjs', 'git-hooks', 'uninstall', repository], {
+    cwd: control,
+    env: {...smokeGitEnv(), ORCA_CLI_COMMAND: binary, XIESHU_PROJECT_STATE: filename},
+    encoding: 'utf8',
+  });
+  const retained = cli();
+  assert.equal(retained.status, 0, retained.stdout + retained.stderr);
+  const retainedReport = JSON.parse(retained.stdout);
+  assert.equal(retainedReport.status, 'retained');
+  assert.match(retainedReport.reason, /在途实例/);
+  assert.match(retainedReport.blockers.join(), /在途实例/);
+
+  const closed = openProjectStore(filename);
+  try { closed.putInstance({projectId, containerId: 'acceptance', instanceId: 'accepting', state: 'closed'}); }
+  finally { closed.close(); }
+  const idle = cli();
+  assert.equal(idle.status, 0, idle.stdout + idle.stderr);
+  const idleReport = JSON.parse(idle.stdout);
+  assert.equal(idleReport.status, 'disabled');
+  assert.doesNotMatch(idleReport.reason, /在途实例/);
+  await absent(path.join(tree.common, 'xieshu-v2'));
+});

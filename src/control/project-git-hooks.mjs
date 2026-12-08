@@ -370,8 +370,9 @@ export async function projectGitHooks(action, registration, { run = command, ena
     status = action === 'status' ? await observe(git, repoPath, common, directory) :
       await change(action, git, repoPath, common, directory, recoverStaleLock === true, inspectDemand);
   }
-  const recoveryStatus = recoverStaleLock && ['retained', 'conflict'].includes(status.status);
+  const preserveStatus = (authoritative && status.status === 'retained') ||
+    (recoverStaleLock && ['retained', 'conflict'].includes(status.status));
   return { repository, enabled: pluginEnabled, ...status, ...retention,
     // 开关停用后不再安装，新派工也不登记任务绑定；已写入的绑定在钩子卸载前仍然生效。
-    ...(!pluginEnabled && !status.installation.managed && !recoveryStatus && { status: 'disabled', reason: '项目级 Git 钩子开关已停用' }) };
+    ...(!pluginEnabled && !status.installation.managed && !preserveStatus && { status: 'disabled', reason: '项目级 Git 钩子开关已停用' }) };
 }
