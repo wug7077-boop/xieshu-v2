@@ -1663,6 +1663,17 @@ function projectStoreForConnection(db, readOnly) {
     releaseCompletedSessionThread(sessionId, releasedAt) {
       return atomic(() => releaseThread(this, this.communicationThreadBySession(sessionId), releasedAt));
     },
+    communicationMergeSha(thread) {
+      if (transitionSha.test(thread.mergedDelivery?.mergeSha)) return thread.mergedDelivery.mergeSha;
+      const {threadId, repository, continuation} = thread;
+      const intake = thread.issue && this.operation(repository, threadId + '-intake');
+      const event = originalV2Transition(this, thread, intake);
+      if (event?.payload.state?.phase === 'merged' && terminalTransition(event)) return event.payload.state.mergeSha;
+      const observation = this.latestTerminalDeliveryObservation(threadId, continuation?.intakeRunId ?? intake?.runId);
+      if (observation?.actor?.role === 'control' && observation.delivery.phase === 'merged' &&
+          transitionSha.test(observation.delivery.mergeSha)) return observation.delivery.mergeSha;
+      return null;
+    },
     hasPendingContinuationResult(thread, operationKey, replyTo) {
       const continuation = thread.continuation && originalV2Transition(this, thread)?.payload.continuation;
       if (!continuation || continuation.sessionId !== thread.sessionId) return false;

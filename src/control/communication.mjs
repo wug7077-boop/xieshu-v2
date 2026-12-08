@@ -233,9 +233,15 @@ export function communicationService(store, {
     if (actor?.role === 'agent') agentFor(thread, actor);
   }
 
-  function writableThread(thread, {actor, operationKey, replyTo} = {}) {
+  function writableThread(thread, {actor, operationKey, replyTo, receipts} = {}) {
     if (!thread.releasedAt) return;
-    if (actor?.role === 'agent' && store.hasPendingContinuationResult(thread, operationKey, replyTo)) return;
+    if (receipts?.length) {
+      const sha = store.communicationMergeSha(thread);
+      const repositoryUrl = `https://github.com/${thread.repository}`;
+      const commitPath = `/commit/${sha}`;
+      if (sha && receipts.every(({kind, url}) => kind === 'merge' && url.endsWith(commitPath) &&
+          url.slice(0, -commitPath.length).toLowerCase() === repositoryUrl)) return;
+    } else if (actor?.role === 'agent' && store.hasPendingContinuationResult(thread, operationKey, replyTo)) return;
     throw communicationError(409, 'thread-released', '本事项已释放主会话，历史仍可查看，留言已关闭。');
   }
 
@@ -845,7 +851,7 @@ export function communicationService(store, {
           throw communicationError(403, 'user-entry-required', '草稿修改提议须由当前用户入口提交');
         }
         return command(thread, actor, operationKey, 'message.recorded', content, () => {
-          if (!content.delivery?.receipts.length) writableThread(thread, {actor, operationKey, replyTo: content.replyTo});
+          writableThread(thread, {actor, operationKey, replyTo: content.replyTo, receipts: content.delivery?.receipts});
           if (actor.role === 'user' && thread.mergedDelivery) {
             throw communicationError(409, 'delivery-merged', '本事项已合并，历史仍可查看，留言已关闭');
           }

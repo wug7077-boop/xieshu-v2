@@ -265,11 +265,12 @@ test('reserving the next issue releases a completed intake and keeps its origina
   const launch = {repository: REPO, issue: 7, session: SESSION_B, coordinatorSession: SESSION_A, runId: 'first'};
   const first = service.bindLaunchedIssue(launch, options);
   const originalAgent = agent(SESSION_A);
-  const note = {operationKey: 'before-release', text: '已经发出的进展'};
+  const deployment = {kind: 'deployment', url: 'https://github.com/acme/demo/deployments/17'};
+  const note = {operationKey: 'before-release', text: '已经发出的进展', delivery: {receipts: [deployment]}};
   const recorded = service.message(first.threadId, note, originalAgent);
   const credential = machineCredential('agent', SESSION_A, options.env);
   const intakeId = first.threadId + '-intake';
-  store.putOperation(REPO, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake', state: 'done'});
+  store.putOperation(REPO, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake', state: 'done', runId: launch.runId});
   const workflowId = issueTaskId(REPO, 8);
   assert.equal(service.reserveLaunchOwner({repository: REPO, issue: 8, workflowId}, SESSION_A), SESSION_A);
   assert.equal(service.bindLaunchedIssue({...launch, issue: 8, runId: 'next'}, options).sessionId, SESSION_A);
@@ -291,8 +292,21 @@ test('reserving the next issue releases a completed intake and keeps its origina
     draft: {title: '新草稿', goal: '说明变更'}}, originalAgent), released);
   assert.throws(() => service.request(first.threadId, {operationKey: 'ask', kind: 'clarification', question: '继续吗？'}, originalAgent), released);
   assert.throws(() => service.message(first.threadId, {operationKey: 'empty', text: '空回执', delivery: {receipts: []}}, originalAgent), released);
-  const result = {receipts: [{kind: 'deployment', url: 'https://github.com/acme/demo/deployments/17'}]};
-  assert.deepEqual(service.message(first.threadId, {operationKey: 'result', text: '补录部署', delivery: result}, originalAgent).message.delivery, result);
+  const mergeSha = 'a'.repeat(40);
+  const merge = {kind: 'merge', url: `https://github.com/Acme/Demo/commit/${mergeSha}`};
+  const send = receipts => service.message(first.threadId, {operationKey: 'late-result', text: '补录交付', delivery: {receipts}}, originalAgent);
+  assert.throws(() => send([{kind: 'deployment', url: 'https://example.invalid/'}]), released);
+  assert.throws(() => send([merge]), released);
+  const observation = service.recordControllerObservation(first.threadId, {intakeRunId: launch.runId, operationKey: 'merged',
+    delivery: {state: 'ended', phase: 'merged', pr: 3, sha: 'b'.repeat(40), mergeSha}}, {role: 'controller'});
+  assert.throws(() => send([{kind: 'merge', url: `https://github.com/acme/other/commit/${mergeSha}`}]), released);
+  assert.throws(() => send([{kind: 'merge', url: `https://github.com/${REPO}/commit/${'c'.repeat(40)}`}]), released);
+  assert.throws(() => send([deployment]), released);
+  assert.throws(() => send([merge, deployment]), released);
+  const result = send([merge]);
+  assert.equal(result.sequence, observation.sequence + 1);
+  assert.deepEqual(result.message.delivery, {receipts: [merge]});
+  assert.deepEqual(send([merge]), {...result, duplicate: true});
   assert.equal(store.communicationThread(first.threadId).releasedAt, history.thread.releasedAt);
   assert.equal(store.communicationThreadBySession(SESSION_A).threadId, workflowId);
 });
@@ -419,8 +433,14 @@ test('a V2 merge receipt frees the main session before the communication project
   assert.equal(store.hasDeliveryReservation(next), false);
   assert.ok(store.communicationThread(threadId).releasedAt);
   assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
+  const merge = {receipts: [{kind: 'merge', url: `https://github.com/${REPO}/commit/${'b'.repeat(40)}`}]};
+  const result = {operationKey: 'merge-result', text: '补录合并', delivery: merge};
+  const recorded = service.message(threadId, result, agent(SESSION_A));
+  assert.deepEqual(recorded.message.delivery, merge);
   assert.equal(consumeDeliveryTransitions(store), 2);
   assert.deepEqual(store.communicationThread(threadId).mergedDelivery, {pr: 3, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)});
+  assert.deepEqual(service.message(threadId, result, agent(SESSION_A)), {...recorded, duplicate: true});
+  assert.deepEqual(service.message(threadId, {...result, operationKey: 'after-projection'}, agent(SESSION_A)).message.delivery, merge);
   assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
 });
 
@@ -461,6 +481,9 @@ test('a released V2 thread still accepts original claim results during Run closu
   assert.throws(() => service.message(threadId, {...message, operationKey: 'ordinary'}, owner), released);
   assert.throws(() => service.message(threadId, message, workbench()), released);
   assert.throws(() => service.request(threadId, {operationKey: review.claim.operationKey, kind: 'clarification', question: '继续吗？'}, owner), released);
+  assert.throws(() => service.message(threadId, {...message, delivery: {receipts: [
+    {kind: 'deployment', url: 'https://example.invalid/'},
+  ]}}, owner), released);
   const recorded = service.message(threadId, message, owner);
   assert.throws(() => service.submitDraft({...draft, replyTo: answer.sequence}, owner), released);
   service.confirmRead(threadId, answer.sequence, owner);
