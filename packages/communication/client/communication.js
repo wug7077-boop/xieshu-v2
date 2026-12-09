@@ -24,6 +24,7 @@ const detailsPage = document.querySelector('a[href="/xieshu/investigations/"]')
 const workerStates = {checkpoint: '阶段进展', needs_input: '待输入', stuck: '受阻', done: 'Worker 已交卷'};
 const noticeLabels = {'user-decision': '需要用户决定', 'commitment-at-risk': '原交付承诺受影响', 'issue-ready': '整单可交付'};
 const driveLabels = {RUNNABLE: '推进中', WAITING_EXTERNAL: '等待外部', WAITING_HUMAN: '待用户交接', TERMINAL: '已结束'};
+const deliveryWaitLabels = {'merge-approval': '待合并批准', 'review-risk-decision': '待审查裁决'};
 const stopReasons = {'block-limit': '连续阻断达到上限', 'native-exit': '主会话退出', interrupted: '原生回合中断', 'api-error': '原生 API 调用失败'};
 let service;
 let threads = [];
@@ -59,6 +60,8 @@ function showFeedback(message = '', status) {
 const subjectOf = thread => thread.issue === null ? thread.repository + ' 任务 ' + thread.task : thread.repository + '#' + thread.issue;
 const readOnly = thread => thread?.capabilities?.includes('read-only-workspace');
 const mergeReceipt = thread => thread?.capabilities?.includes('pr-merge') === false ? null : thread?.mergedDelivery;
+const deliveryWaitLabel = drive => drive?.state === 'WAITING_HUMAN' && Object.hasOwn(deliveryWaitLabels, drive.waiting?.kind)
+  ? deliveryWaitLabels[drive.waiting.kind] : '';
 const capabilityLabels = {'read-only-workspace': '只读工作树', 'communication-thread': '任务对话', 'acceptance-report': '验收报告',
   'pr-merge': 'PR 合并', 'code-write': '代码派工', 'writer-claim': '工作树写入权'};
 const timeOf = value => new Date(value).toLocaleString('zh-CN', {hour12: false});
@@ -477,6 +480,30 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
   return item;
 }
 
+function renderDeliveryWait(drive, thread, {waiting, reason}, label) {
+  const {kind, pr, sha} = waiting;
+  drive.append(element('strong', 'pill is-wait', label));
+  if (kind === 'merge-approval' && Number.isSafeInteger(pr) && pr > 0) {
+    const pull = element('a', '', 'PR #' + pr);
+    pull.href = 'https://github.com/' + thread.repository + '/pull/' + pr;
+    pull.target = '_blank';
+    pull.rel = 'noopener noreferrer';
+    drive.append(pull);
+  }
+  if (sha) {
+    const candidate = element('span', 'hint', '候选 SHA ');
+    candidate.append(element('code', 'reference', sha));
+    drive.append(candidate);
+  }
+  if (kind === 'merge-approval') {
+    const delivery = element('a', '', '真实交付');
+    delivery.href = '/xieshu/experiments/deliveries?' + new URLSearchParams({repo: thread.repository, delivery: thread.threadId});
+    drive.append(delivery);
+  } else {
+    drive.append(element('span', 'hint', reason));
+  }
+}
+
 // 只有事件、读点或入口变化时才重建时间线；重建前收起未提交的草稿，重建后放回原处。
 function renderThread() {
   section.hidden = !view;
@@ -498,12 +525,16 @@ function renderThread() {
   }
   const drive = byId('thread-drive');
   const driveLabel = driveLabels[driveState?.state];
-  const driveSignature = JSON.stringify([thread.threadId, driveLabel, driveState?.reason, agentStopped]);
+  const driveSignature = JSON.stringify([thread.threadId, driveLabel, driveState?.reason, driveState?.waiting, agentStopped]);
   if (driveSignature !== renderedDrive) {
     renderedDrive = driveSignature;
+    const waitingLabel = !agentStopped && deliveryWaitLabel(driveState);
+    drive.className = waitingLabel ? 'thread-drive feedback' : 'thread-drive';
     drive.hidden = !driveLabel;
     drive.replaceChildren();
-    if (driveLabel) {
+    if (waitingLabel) {
+      renderDeliveryWait(drive, thread, driveState, waitingLabel);
+    } else if (driveLabel) {
       const tone = agentStopped ? 'is-stopped' : driveState.state.startsWith('WAITING') ? 'is-wait' : 'is-enabled';
       drive.append(element('span', 'pill ' + tone, agentStopped ? '异常已停止' : driveLabel),
         agentStopped ? pointer(agentStopped.sequence, stopReasons[agentStopped.reason] ?? '停止报告')
@@ -580,6 +611,8 @@ function renderThreads() {
     const state = element('span', 'thread-state');
     if (readOnly(thread)) state.append(element('span', 'pill', '只读验收'));
     if (thread.agentStopped) state.append(element('span', 'pill is-stopped', '异常已停止'));
+    const waitingLabel = deliveryWaitLabel(thread.driveState);
+    if (waitingLabel) state.append(element('span', 'pill is-wait', waitingLabel));
     if (thread.openRequests) state.append(element('span', 'pill is-wait', thread.openRequests + ' 项待答'));
     if (thread.unread) state.append(element('span', 'count', thread.unread + ' 条待主 Agent 读取'));
     state.append(element('span', 'hint', timeOf(thread.updatedAt)));
