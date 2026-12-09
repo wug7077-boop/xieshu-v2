@@ -101,14 +101,15 @@ if (args[0] === 'agent' && args[1] === 'models') {
   calls.push(args);
   fs.writeFileSync(${JSON.stringify(callsFile)}, JSON.stringify(calls));
   const worktree = flag('--worktree');
-  if (worktree === 'path:/missing') {
+  if (worktree === 'path:/missing' || worktree === 'identity:wt2:local:missing') {
     console.log(JSON.stringify({ ok: false, error: { code: 'selector_not_found', message: 'selector_not_found' } }));
     process.exit(1);
   }
   const agent = flag('--agent');
+  const suffix = worktree === 'identity:wt2:local:demo' ? '-id-model' : '-model';
   console.log(JSON.stringify({
     ok: true,
-    result: { agent, origin: agent === 'antigravity' ? 'live-session' : 'probe', models: [{ id: agent + '-model', label: agent }] },
+    result: { agent, origin: agent === 'antigravity' ? 'live-session' : 'probe', models: [{ id: agent + suffix, label: agent }] },
   }));
   process.exit(0);
 }
@@ -123,7 +124,20 @@ process.exit(2);
       models: [{ id: agent + '-model', label: agent }],
     });
   }
-  // An unregistered repository cannot borrow another repository's worktreeIdentity or worktreePath.
+  // Standalone worktreeIdentity forwards identity:<key> and returns unavailable when missing.
+  assert.deepEqual(await readOrcaAgentModels(undefined, 'codex', { env, worktreeIdentity: 'wt2:local:demo' }), {
+    source: 'orca',
+    models: [{ id: 'codex-id-model', label: 'codex' }],
+  });
+  assert.deepEqual(await readOrcaAgentModels(undefined, 'codex', { env, worktreeIdentity: 'wt2:local:missing' }), {
+    source: 'unavailable',
+    models: [],
+  });
+  // Combining repository (registered or unregistered) with worktreeIdentity, or using another repo's worktreePath, returns unavailable without calling agent models.
+  assert.deepEqual(await readOrcaAgentModels('acme/demo', 'codex', { env, worktreeIdentity: 'wt2:local:demo' }), {
+    source: 'unavailable',
+    models: [],
+  });
   assert.deepEqual(await readOrcaAgentModels('acme/unregistered', 'codex', { env, worktreeIdentity: 'wt2:local:demo' }), {
     source: 'unavailable',
     models: [],
@@ -150,6 +164,8 @@ process.exit(2);
     ['agent', 'models', '--agent', 'claude', '--worktree', 'path:' + source, '--json', '--environment', 'local'],
     ['agent', 'models', '--agent', 'codex', '--worktree', 'path:' + source, '--json', '--environment', 'local'],
     ['agent', 'models', '--agent', 'antigravity', '--worktree', 'path:' + source, '--json', '--environment', 'local'],
+    ['agent', 'models', '--agent', 'codex', '--worktree', 'identity:wt2:local:demo', '--json', '--environment', 'local'],
+    ['agent', 'models', '--agent', 'codex', '--worktree', 'identity:wt2:local:missing', '--json', '--environment', 'local'],
     ['agent', 'models', '--agent', 'claude', '--worktree', 'path:/missing', '--json', '--environment', 'local'],
   ]);
 });

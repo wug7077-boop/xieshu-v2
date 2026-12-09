@@ -207,15 +207,22 @@ test('Orca discovery normalizes installed agents and model metadata, caches succ
   const repoACodex = await readOrcaModelCatalog(repository, 'codex', { run: scopedRun, cache: shared });
   const wtA = await readOrcaModelCatalog(undefined, 'claude', { run: scopedRun, worktreePath: '/wt-a', cache: shared });
   const wtB = await readOrcaModelCatalog(undefined, 'claude', { run: scopedRun, worktreePath: '/wt-b', cache: shared });
+  const idA = await readOrcaModelCatalog(undefined, 'claude', { run: scopedRun, worktreeIdentity: 'wt2:local:a', cache: shared });
+  const idA2 = await readOrcaModelCatalog(undefined, 'claude', { run: scopedRun, worktreeIdentity: 'wt2:local:a', cache: shared });
+  const idB = await readOrcaModelCatalog(undefined, 'claude', { run: scopedRun, worktreeIdentity: 'wt2:local:b', cache: shared });
+  const host = await readOrcaModelCatalog(undefined, 'claude', { run: scopedRun, cache: shared });
   const altCli = await readOrcaModelCatalog(undefined, 'claude', {
     run: scopedRun, worktreePath: '/wt-a', env: { ORCA_CLI_COMMAND: '/alt/orca' }, cache: shared,
   });
   assert.deepEqual(repoA2, repoA1);
+  assert.deepEqual(idA2, idA);
   assert.notEqual(repoB.models[0].id, repoA1.models[0].id);
   assert.notEqual(repoACodex.models[0].id, repoA1.models[0].id);
   assert.notEqual(wtB.models[0].id, wtA.models[0].id);
+  assert.notEqual(idB.models[0].id, idA.models[0].id);
+  assert.notEqual(host.models[0].id, idA.models[0].id);
   assert.notEqual(altCli.models[0].id, wtA.models[0].id);
-  assert.equal(scopedProbes, 6);
+  assert.equal(scopedProbes, 9);
 
   const provider = { listInstalledAgents() { throw Error('offline'); }, listModels() { throw Error('offline'); } };
   assert.ok((await agentCatalog({ provider })).agents.every(item => item.installed === null));
@@ -273,7 +280,16 @@ test('Orca model discovery returns unavailable on invalid inputs, selector error
   let invoked = 0;
   const failIfCalled = async () => { invoked++; throw Error('should not invoke'); };
   assert.deepEqual(await readOrcaModelCatalog(undefined, 'unmanaged', { run: failIfCalled }), unavailable('unmanaged'));
+  assert.deepEqual(await readOrcaModelCatalog('', 'claude', { run: failIfCalled }), unavailable());
   assert.deepEqual(await readOrcaModelCatalog(undefined, 'claude', { worktreePath: 'relative/path', run: failIfCalled }), unavailable());
+  assert.deepEqual(await readOrcaModelCatalog(undefined, 'claude', { worktreePath: '', run: failIfCalled }), unavailable());
+  assert.deepEqual(await readOrcaModelCatalog(undefined, 'claude', { worktreeIdentity: '', run: failIfCalled }), unavailable());
+  assert.deepEqual(await readOrcaModelCatalog(undefined, 'claude', { worktreeIdentity: 'bad id', run: failIfCalled }), unavailable());
+  assert.deepEqual(await readOrcaModelCatalog(repository, 'codex', { worktreeIdentity: 'wt2:local:other', run: failIfCalled }), unavailable('codex'));
+  assert.deepEqual(await readOrcaModelCatalog(otherRepository, 'codex', { worktreeIdentity: 'wt2:local:repo-a', run: failIfCalled }), unavailable('codex'));
+  assert.deepEqual(await readOrcaModelCatalog(undefined, 'codex', { worktreeIdentity: 'wt2:local:a', worktreePath: '/repo-a', run: failIfCalled }), unavailable('codex'));
+  assert.equal((await readInstalledOrcaAgents({ repository: otherRepository, worktreeIdentity: 'wt2:local:repo-a', run: failIfCalled })).status, 'unavailable');
+  assert.equal((await readInstalledOrcaAgents({ worktreeIdentity: 'wt2:local:a', worktreePath: '/repo-a', run: failIfCalled })).status, 'unavailable');
   assert.equal(invoked, 0);
 
   // Unmatched repository must not fall back to another repository or host catalog, even when extra worktree selectors are passed.
@@ -287,11 +303,8 @@ test('Orca model discovery returns unavailable on invalid inputs, selector error
     assert.fail('must not query models when repository is unmatched: ' + program + ' ' + args.join(' '));
   };
   assert.deepEqual(await readOrcaModelCatalog(otherRepository, 'claude', { run: missingRepoRun }), unavailable());
-  assert.deepEqual(await readOrcaModelCatalog(otherRepository, 'codex', { worktreeIdentity: 'wt2:local:repo-a', run: missingRepoRun }), unavailable('codex'));
   assert.deepEqual(await readOrcaModelCatalog(otherRepository, 'codex', { worktreePath: '/repo-a', run: missingRepoRun }), unavailable('codex'));
   assert.deepEqual(await readOrcaModelCatalog(repository, 'codex', { worktreePath: '/repo-b', run: missingRepoRun }), unavailable('codex'));
-  assert.equal((await readInstalledOrcaAgents({ repository: otherRepository, worktreeIdentity: 'wt2:local:repo-a', run: failIfCalled })).status, 'unavailable');
-  assert.equal(invoked, 0);
 
   // Combining repository and worktreePath succeeds only when both verify against the same repository.
   const matchedWorktreeRun = async (program, args, cwd) => {
@@ -306,16 +319,22 @@ test('Orca model discovery returns unavailable on invalid inputs, selector error
   };
   assert.equal((await readOrcaModelCatalog(repository, 'codex', { worktreePath: '/repo-a-wt', run: matchedWorktreeRun })).models[0].id, 'codex-a');
 
-  // selector_not_found (nonzero exit with JSON stdout & zero exit with ok:false)
+  // selector_not_found (nonzero exit with JSON stdout & zero exit with ok:false, for both worktreePath and worktreeIdentity)
   const selectorError = JSON.stringify({ ok: false, error: { code: 'selector_not_found', message: 'selector_not_found' } });
   assert.deepEqual(await readOrcaModelCatalog(undefined, 'claude', {
     worktreePath: '/missing-worktree',
-    run: async () => { throw Object.assign(new Error('exit 1'), { stdout: selectorError, stderr: '' }); },
+    run: async (_program, args) => {
+      assert.deepEqual(args, ['agent', 'models', '--agent', 'claude', '--worktree', 'path:/missing-worktree', '--json', '--environment', 'local']);
+      throw Object.assign(new Error('exit 1'), { stdout: selectorError, stderr: '' });
+    },
   }), unavailable());
-  assert.deepEqual(await readOrcaModelCatalog(undefined, 'claude', {
-    worktreePath: '/missing-worktree',
-    run: async () => selectorError,
-  }), unavailable());
+  assert.deepEqual(await readOrcaModelCatalog(undefined, 'codex', {
+    worktreeIdentity: 'wt2:local:missing',
+    run: async (_program, args) => {
+      assert.deepEqual(args, ['agent', 'models', '--agent', 'codex', '--worktree', 'identity:wt2:local:missing', '--json', '--environment', 'local']);
+      return selectorError;
+    },
+  }), unavailable('codex'));
 
   // Legacy Orca CLI without `agent models` subcommand, CLI timeout, unreachable binary
   const legacyCases = [

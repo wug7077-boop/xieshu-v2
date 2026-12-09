@@ -27,14 +27,18 @@ function scopedRun(run, env, timeout) {
 }
 
 async function resolveWorktreeSelector({ repository, worktreeIdentity, worktreePath, run, env = process.env }) {
-  if (worktreeIdentity !== undefined && worktreeIdentity !== null && worktreeIdentity !== '') {
-    check(!repository, '不能同时指定 repository 与 worktreeIdentity');
-    check(typeof worktreeIdentity === 'string' && !/\s/.test(worktreeIdentity), '工作树标识无效');
+  const hasRepository = repository !== undefined && repository !== null;
+  const hasIdentity = worktreeIdentity !== undefined && worktreeIdentity !== null;
+  const hasPath = worktreePath !== undefined && worktreePath !== null;
+  if (hasIdentity) {
+    check(!hasRepository && !hasPath, '不能同时指定 worktreeIdentity 与 repository 或 worktreePath');
+    check(typeof worktreeIdentity === 'string' && worktreeIdentity.length > 0 && !/[\s\p{C}]/u.test(worktreeIdentity), '工作树标识无效');
     return 'identity:' + worktreeIdentity;
   }
-  if (worktreePath !== undefined && worktreePath !== null && worktreePath !== '') {
-    check(typeof worktreePath === 'string' && path.isAbsolute(worktreePath), '工作树路径须为绝对路径');
-    if (repository) {
+  if (hasPath) {
+    check(typeof worktreePath === 'string' && path.isAbsolute(worktreePath) && !/[\r\n\0]/.test(worktreePath), '工作树路径须为绝对路径');
+    if (hasRepository) {
+      check(typeof repository === 'string' && repository.length > 0, '仓库标识无效');
       const read = scopedRun(run, env, 4000);
       await sourceRepo(repository, read);
       const origin = (await read('git', ['remote', 'get-url', 'origin'], worktreePath)).trim();
@@ -43,7 +47,8 @@ async function resolveWorktreeSelector({ repository, worktreeIdentity, worktreeP
     }
     return 'path:' + worktreePath;
   }
-  if (repository) {
+  if (hasRepository) {
+    check(typeof repository === 'string' && repository.length > 0, '仓库标识无效');
     const source = await sourceRepo(repository, scopedRun(run, env, 4000));
     return 'path:' + source.path;
   }
@@ -93,6 +98,7 @@ export async function readOrcaModelCatalog(
   repository,
   agent = DEFAULT_AGENT,
   {
+    worktreeIdentity,
     worktreePath,
     env = process.env,
     run = command,
@@ -104,11 +110,26 @@ export async function readOrcaModelCatalog(
 ) {
   const unavailable = { agent, source: 'unavailable', models: [], fetchedAt: null };
   if (!isManagedAgent(agent)) return unavailable;
-  if (repository !== undefined && repository !== null && typeof repository !== 'string') return unavailable;
+  if (repository !== undefined && repository !== null && (typeof repository !== 'string' || !repository)) return unavailable;
+  if (
+    worktreeIdentity !== undefined &&
+    worktreeIdentity !== null &&
+    (typeof worktreeIdentity !== 'string' || !worktreeIdentity || /[\s\p{C}]/u.test(worktreeIdentity))
+  ) {
+    return unavailable;
+  }
+  if (
+    worktreePath !== undefined &&
+    worktreePath !== null &&
+    (typeof worktreePath !== 'string' || !path.isAbsolute(worktreePath) || /[\r\n\0]/.test(worktreePath))
+  ) {
+    return unavailable;
+  }
+  if (worktreeIdentity != null && (repository != null || worktreePath != null)) return unavailable;
 
   const cliTarget = `${orcaCli(env)}\0${env?.ORCA_USER_DATA_PATH ?? ''}`;
   const canCache = ttlMs > 0 && now === Date.now && cache;
-  const cacheKey = `${cliTarget}\0${(repository ?? '').toLowerCase()}\0${worktreePath ?? ''}\0${agent}`;
+  const cacheKey = `${cliTarget}\0${(repository ?? '').toLowerCase()}\0${worktreeIdentity ?? ''}\0${worktreePath ?? ''}\0${agent}`;
   let pending;
   if (canCache) {
     const cached = cache.get(cacheKey);
@@ -122,7 +143,7 @@ export async function readOrcaModelCatalog(
   }
 
   try {
-    const worktree = await resolveWorktreeSelector({ repository, worktreePath, run, env });
+    const worktree = await resolveWorktreeSelector({ repository, worktreeIdentity, worktreePath, run, env });
     const args = ['agent', 'models', '--agent', agent, ...(worktree ? ['--worktree', worktree] : [])];
     const { result } = await orca(scopedRun(run, env, MODEL_CATALOG_TIMEOUT_MS), args);
     if (
