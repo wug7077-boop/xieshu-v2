@@ -34,7 +34,7 @@
 
 ## 交给协枢执行
 
-正式方案须使用 Matt Pocock 的 `/to-spec` 发布需求和验收条件。方案确认后，须用 `$mattpocock-skills:implement-spec` 推进实现、测试与评审。`/to-tickets` 发布需要独立跟踪的子工单。同一工单内的并行切片由执行计划记录。
+正式需求经上述需求澄清与定稿前核查确认后，发布到 GitHub Issue 并按[修订、定稿与首次开工核对](#修订定稿与首次开工核对)完成预览与批准，再交由协枢单 PR 自动交付流程办理实现、测试、评审、PR 与合并。需要独立跟踪的拆分工作可使用 GitHub 子工单并维护阻塞依赖（大改动可按需选用外部拆单规程）；同一工单内的并行切片由执行计划记录。
 
 操作员用[现有 Issue 开工入口](../how-to/delivery-cli.md#从已有-github-issue-开工)选择工单。工单状态由 GitHub 持有，交付状态和合并回执从对应 Workflow 与 PR 回读。单工作树实施取证与停报见[任务卡要求](task-card.md)和[#65 单工作树试点](https://github.com/wug7077-boop/xieshu-v2/issues/65)。
 

@@ -25,7 +25,7 @@ const layout = [
   ['docs','项目文档','directory'],
   [governance,'文档治理总图','required'],
   ['docs/agents','技能与交付规则','directory'],
-  [issueGuide,'工单、方案与 Matt 技能','required'],
+  [issueGuide,'工单、方案与交付口径','required'],
   [taskCard,'任务卡要求','required'],
   [triage,'分诊标签','required'],
   [domain,'术语与 ADR 约定','required'],
@@ -106,8 +106,12 @@ function compatibleTemplate(path, text) {
   }
 }
 
-const mattRequirement = '正式方案须使用 Matt Pocock 的 /to-spec 编写并发布到本项目的 tracker。正式方案确认后，须使用 $mattpocock-skills:implement-spec 按工单和依赖推进实现、测试与评审。由协枢管理的登记、派发、PR 和合并沿原交付流程办理。';
 const topicRules = [
+  '每个项目只选一个正式 tracker。主题草稿可以先按 `.scratch/<feature-slug>/` 聚拢，决定实施后在所选 tracker 登记：',
+  '- **GitHub tracker。** 经协枢需求澄清与工单定稿后，将已确认的目标、范围、方案与验收条件发布到 GitHub Issue，并交由协枢单 PR 自动交付流程办理。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。\n' +
+    '- **本地 Markdown tracker。** `spec.md`、`issues/` 和 Wayfinder 资料就是正式任务记录，按 tracker 约定随仓库提交。',
+].join('\n\n');
+const legacyTopicRules = [
   '每个项目只选一个正式 tracker。主题草稿可以先按 `.scratch/<feature-slug>/` 聚拢，决定实施后在所选 tracker 登记：',
   '- **GitHub tracker。** `/to-spec` 把已确认的规格发布到 GitHub Issue。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。\n' +
     '- **本地 Markdown tracker。** `spec.md`、`issues/` 和 Wayfinder 资料就是正式任务记录，按 tracker 约定随仓库提交。',
@@ -118,15 +122,25 @@ const legacyGitHubPlanRule = /独立方案放 `?docs\/explanation\/design\/`?，
 
 function installSharedRules(text, sharedRules) {
   // Only retire verbatim boilerplate emitted by earlier versions.
+  const crlf = text.includes('\r\n') && !text.replaceAll('\r\n','').includes('\n');
   const directoryList = layout.filter(([path])=>path!=='docs' && path!==governance)
     .map(([path,name])=>'- '+path+' · '+name).join('\n');
-  const projectText = text.replace('- .scratch · 本地 tracker\n','- .scratch · 主题草稿或本地 Markdown tracker\n')
+  const legacyDirectoryList = directoryList
+    .replace('- '+issueGuide+' · 工单、方案与交付口径','- '+issueGuide+' · 工单、方案与 Matt 技能');
+  const legacyLocalDirectoryList = legacyDirectoryList
+    .replace('- .scratch · 主题草稿或本地 Markdown tracker','- .scratch · 本地 tracker');
+  const projectText = text.replaceAll('\r\n','\n')
     .replace('## 固定目录\n\n'+directoryList,'')
+    .replace('## 固定目录\n\n'+legacyDirectoryList,'')
+    .replace('## 固定目录\n\n'+legacyLocalDirectoryList,'')
+    .replace('- .scratch · 本地 tracker\n','- .scratch · 主题草稿或本地 Markdown tracker\n')
     .replace('## 主题资料与 tracker\n\n'+topicRules,'').replace(topicRules,'')
+    .replace('## 主题资料与 tracker\n\n'+legacyTopicRules,'').replace(legacyTopicRules,'')
     .replace(legacyTrackerRule,'')
     .replace('固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。','')
     .replace('先更新资料的主记录，再更新链接。历史结档记录提交、PR、检查及必要的 Temporal Run 和事件号。生成文件与生成命令一起迁移。','');
-  return append(projectText, sharedRules+'\n');
+  const updated = append(projectText, sharedRules.replaceAll('\r\n','\n')+'\n');
+  return crlf ? updated.replaceAll('\n','\r\n') : updated;
 }
 
 function defaults(repository, sharedRules) {
@@ -139,14 +153,13 @@ function defaults(repository, sharedRules) {
     ].join('\n'),
     [issueGuide]: [
       '# Issue tracker: GitHub', '',
-      '本页维护可交付工单的结构和方案落点。模板和验收字段变化时同步更新。', '',
+      '本页维护可交付工单的结构、准入口径和方案落点。模板和验收字段变化时同步更新。', '',
       '- 项目工单在 https://github.com/' + repository + '/issues。开工和登记使用同一个 Issue。',
-      '- ' + mattRequirement,
-      '- 用 Problem Statement、Implementation Decisions 和 Testing Decisions 写清目标、范围和验收条件。',
-      '- 短方案写在 Issue 的 Solution 段。'+githubPlanRule,
-      '- Wayfinder 地图用带 wayfinder:map 标签的父 Issue，决策票用子 Issue，真实阻塞关系记录在 tracker。',
-      '- 同一工单并行切片时，用 AC1、AC2 等编号分配验收项。需要独立跟踪的工作才使用子工单。',
-      '- 修改 AGENTS.md 时使用 /agents-md。需要拆独立工单时，可在运行端显式选用 Matt Pocock 的 /to-tickets。', '',
+      '- 需求澄清与工单定稿后，按协枢工单准入要求写清目标、范围、方案与验收条件，经维护者批准后交由协枢单 PR 自动交付流程办理登记、派发、PR 与合并。',
+      '- 用目标（Problem Statement / Goal）、范围（Implementation Decisions / Scope）和验收条件（Testing Decisions / Acceptance Criteria）写清交付边界。',
+      '- 短方案写在 Issue 的方案（Solution）段。'+githubPlanRule,
+      '- 同一工单并行切片时，用 AC1、AC2 等编号分配验收项；需要独立跟踪的工作使用子工单并声明阻塞依赖，大改动可按需选用外部拆单规程。',
+      '- 修改 AGENTS.md 时使用 /agents-md。', '',
     ].join('\n'),
     [taskCard]: [
       '# 任务卡要求', '',
@@ -316,23 +329,20 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
     else if (path !== agents) edit(path,content[path],'缺少固定规则，生成项目内约定。');
   }
   const rules = proposed.get(governance);
+  const normalizedShared = sharedRules.replaceAll('\r\n','\n');
   const normalizedRules = rules?.replaceAll('\r\n','\n');
   const sharedBlocks = normalizedRules?.match(/^<!-- xieshu:governance:(?:start|end) -->$/gm);
-  if (rules && !(sharedBlocks?.length===2 && normalizedRules.includes(sharedRules))) {
+  if (rules && !(sharedBlocks?.length===2 && normalizedRules.includes(normalizedShared))) {
     if (rules.includes('<!-- xieshu:governance:')) {
       conflict(governance,'共用规则与本次派工规范不同。核对差异，将项目细则保留在共用段外，并同步完整共用段。');
     } else {
-      edit(governance,installSharedRules(rules,sharedRules),'保留项目细则并补齐共用治理规范。');
+      edit(governance,installSharedRules(rules,normalizedShared),'保留项目细则并补齐共用治理规范。');
     }
   }
 
   const issueText = proposed.get(issueGuide);
   const tracker = /^# Issue tracker:\s*Local(?: Markdown|-markdown)?\s*$/im.test(issueText ?? '') ? 'local' : 'github';
   if (issueText?.trim()) {
-    const requiredLines = issueText.split('\n').filter(line=>/须|必须|统一|\bmust\b|\brequired\b/i.test(line));
-    if (!['/to-spec','implement-spec'].every(skill=>requiredLines.some(line=>line.includes(skill)))) {
-      edit(issueGuide,append(issueText,'## 正式方案\n\n'+mattRequirement+'\n'),'写清两项 Matt 技能的职责。');
-    }
     if (tracker === 'github') {
       const current = proposed.get(issueGuide);
       const aligned = current.replace(legacyGitHubPlanRule,githubPlanRule);
@@ -385,7 +395,7 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
           ['Issue tracker','Triage labels','Domain docs'].some(label=>
             additions.includes('### '+label) && (entry ?? '').includes('### '+label))) {
         conflict(agents,'现有入口需按 agents-md 整理现有节并补齐链接。');
-      } else edit(agents,text,'加入治理、任务卡和 Matt 配置入口。');
+      } else edit(agents,text,'加入治理、任务卡与工单配置入口。');
     }
   }
 
