@@ -19,6 +19,7 @@ import { openProjectStore } from '../src/control/project-store.mjs';
 import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
+import { issueCard } from '../src/domain/issue-card.mjs';
 import { candidateCountFromMessage } from '../src/domain/issue-delegation.mjs';
 import {
   DEFAULT_REVIEW_FINDING_SEVERITY,
@@ -1703,4 +1704,23 @@ test('#392 AC2: independent review frozenBrief forwards issueCard scope/excluded
   assert.equal((review3.brief.match(/…（内容已截断，完整正文以登记工单为准）/g) ?? []).length, 2);
   assert.equal(review3.brief.includes('\uD83D\n'), false);
   assert.equal(review3.brief.includes('Z'.repeat(50)), false);
+
+  // End-to-end: issueCard parsed from an Issue with fenced Out of Scope paths forwards them into review frozenBrief.
+  const parsedWithFence = issueCard(REPOSITORY, 1, {
+    title: 'Fenced out of scope',
+    body: [
+      '## 目标', '修复审查范围透传',
+      '## 范围', fullCard.scope,
+      '## 验收条件', '- AC1: 保留围栏排除路径',
+      '## Out of Scope', '~~~text', 'src/engine/**', '~~~',
+    ].join('\n'),
+  });
+  assert.equal(parsedWithFence.excluded, '~~~text\nsrc/engine/**\n~~~');
+  f.registration.intake.issueCard = parsedWithFence;
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review fenced excluded');
+  const sha4 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const fencedReview = await f.main.delegate(f.id, {key: 'review-392-fenced', kind: 'review', sha: sha4, objective: '核对围栏排除路径透传'});
+  assert.equal(fencedReview.status, 'assigned');
+  const review4 = f.store.issueDelegations(f.id).find(item => item.operationId === fencedReview.operationId);
+  assert.ok(review4.brief.includes('登记时固定的排除（非目标）：\n> ~~~text\n> src/engine/**\n> ~~~'));
 });

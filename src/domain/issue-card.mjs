@@ -27,11 +27,14 @@ function issueSections(body) {
   for (const line of markdown.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
     const delimiter = /^ {0,3}(~{3,}|\x60{3,})(.*)$/.exec(line);
     if (fence) {
-      if (delimiter?.[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim()) fence = undefined;
+      const closing = delimiter?.[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim();
+      if (closing) fence = undefined;
+      if (current?.key === 'excluded') sections.get('excluded').push({line, fencedDelimiter: closing});
       continue;
     }
-    if (delimiter) {
+    if (delimiter && (delimiter[1][0] === '~' || !delimiter[2].includes('`'))) {
       fence = delimiter[1];
+      if (current?.key === 'excluded') sections.get('excluded').push({line, fencedDelimiter: true});
       continue;
     }
     const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
@@ -46,11 +49,12 @@ function issueSections(body) {
         continue;
       }
     }
-    if (current) sections.get(current.key).push(line);
+    if (current) sections.get(current.key).push({line, fencedDelimiter: false});
   }
-  return Object.fromEntries([...sections].map(([key, lines]) => {
-    const meaningful = lines.some(line => !/^\s*(?:_No response_|(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?)?\s*$/i.test(line));
-    return [key, meaningful ? lines.join('\n').trim() : ''];
+  return Object.fromEntries([...sections].map(([key, entries]) => {
+    const meaningful = entries.some(({line, fencedDelimiter}) =>
+      !fencedDelimiter && !/^\s*(?:_No response_|(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?)?\s*$/i.test(line));
+    return [key, meaningful ? entries.map(({line}) => line).join('\n').trim() : ''];
   }));
 }
 

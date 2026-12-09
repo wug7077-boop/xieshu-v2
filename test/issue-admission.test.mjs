@@ -137,11 +137,28 @@ test('#392 AC1: issueCard parses optional excluded headings and keeps legacy car
     assert.ok(slicedBrief.includes('排除\n- 严禁修改 src/engine/\n- 不改数据库表结构'), heading);
   }
 
-  // Empty or placeholder excluded sections must not add an `excluded` key.
-  for (const blank of ['', '   ', '_No response_', '- [ ] ']) {
+  // Empty or placeholder excluded sections (including empty fences) must not add an `excluded` key.
+  for (const blank of ['', '   ', '_No response_', '- [ ] ', '~~~text\n~~~', '```text\n   \n```', '```\n_No response_\n```']) {
     const card = issueCard(repository, number, {title: 'Blank excluded', body: `${baseBody}\n## 排除\n${blank}`});
     assert.equal(Object.hasOwn(card, 'excluded'), false);
   }
+
+  // Fenced code blocks inside excluded sections retain their paths/content while ignoring pseudo-headings inside the fence.
+  const fencedExcluded = '~~~text\nsrc/engine/**\n~~~';
+  const fencedOnly = issueCard(repository, number, {title: 'Fenced excluded', body: `${baseBody}\n## Out of Scope\n${fencedExcluded}`});
+  assert.equal(fencedOnly.excluded, fencedExcluded);
+  assert.ok(issueCardBrief(fencedOnly).join('\n').includes('排除\n' + fencedExcluded));
+
+  const proseAndFence = '以下路径严禁修改：\n```markdown\n## 目标\n## Out of Scope\nsrc/engine/**\n```';
+  const fencedWithProse = issueCard(repository, number, {title: 'Fenced prose', body: `${baseBody}\n## 排除\n${proseAndFence}`});
+  assert.equal(fencedWithProse.excluded, proseAndFence);
+
+  const inlineBackticks = issueCard(repository, number, {
+    title: 'Inline backtick span',
+    body: '## 目标\n修复解析\n## 范围\n只改解析模块\n## 排除\n```src/engine/``` 不可修改\n## 验收条件\n- AC1: 保留排除段落',
+  });
+  assert.equal(inlineBackticks.excluded, '```src/engine/``` 不可修改');
+  assert.equal(inlineBackticks.acceptance, '- AC1: 保留排除段落');
 
   // Unrelated headings that merely start with 排除 without a delimiter must not be misclassified.
   assert.equal(issueTemplateField('排除故障'), undefined);
