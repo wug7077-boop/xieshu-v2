@@ -114,12 +114,13 @@ function initialPublicationQuery(context) {
   });
 }
 
-async function confirmInitialPull(context, input, sha, pr) {
+async function confirmInitialPull(context, input, sha, pr, { propagateReadError = false } = {}) {
   const binding = initialPublicationBinding(input, sha, context);
   try {
     const pull = await api(context.repository, 'pulls/' + pr);
     return classifyInitialPublicationDetail(pull, binding, pr);
-  } catch {
+  } catch (error) {
+    if (propagateReadError) throw error;
     return {
       status: 'pending', repository: binding.repository, baseBranch: binding.baseBranch,
       branch: binding.branch, pr, head: null, reason: 'pull-read-unavailable',
@@ -368,7 +369,7 @@ async function publicationContext(input, sha, { allowBaseDrift = false } = {}) {
 
 // Only a complete, empty list authorizes first creation. An observed PR stays bound
 // to its number even if GitHub temporarily stops listing it between Activities.
-async function existingInitialPull(context, input, sha, observedPr) {
+async function existingInitialPull(context, input, sha, observedPr, options) {
   const pulls = await listPulls(context.repository, initialPublicationQuery(context));
   if (Array.isArray(pulls) && pulls.length === 0) {
     check(observedPr == null, `此前已见 PR #${observedPr}，列表暂未显示，须核对原 PR`);
@@ -378,7 +379,7 @@ async function existingInitialPull(context, input, sha, observedPr) {
   const listed = classifyInitialPublicationList(pulls, binding);
   check(listed.status !== 'conflict' && listed.pr !== null, '同源 PR 占用或绑定不完整：' + listed.reason);
   check(observedPr == null || observedPr === listed.pr, '同源 PR 编号与推送前所见不符');
-  const confirmed = await confirmInitialPull(context, input, sha, listed.pr);
+  const confirmed = await confirmInitialPull(context, input, sha, listed.pr, options);
   check(confirmed.status === 'confirmed', `无法核实同源 PR #${listed.pr}：${confirmed.reason}`);
   return listed.pr;
 }
@@ -453,30 +454,40 @@ async function createInitialPull(context, input, sha, recordCreatedPr = false) {
 }
 
 export async function publishCandidate(input, sha, repair, prepared) {
-  const context = await publicationContext(input, sha);
-  const { repository, branch, url, git, push } = context;
-  if (prepared !== undefined) {
-    check(repair == null && prepared?.head === sha && (prepared.observedPr == null ||
-      (Number.isSafeInteger(prepared.observedPr) && prepared.observedPr > 0)), '首次推送记录与候选不符');
-    const pr = await existingInitialPull(context, input, sha, prepared.observedPr);
-    check(await remoteBranchHead(git, url, 'refs/heads/' + branch) === sha, '首次推送后远端分支与候选不符');
-    return pr === null ? createInitialPull(context, input, sha, prepared.recordCreatedPr === true) : { pr, head: sha };
-  }
+  let context;
+  let observedPr;
   let pr;
-  if (repair !== undefined) {
-    checkRepair(repair, sha);
-    pr = await readPull(repair.pr, input, context);
-    check(pr.state === 'open' && [repair.previousSha, sha].includes(pr.head.sha), '原 PR 已关闭或出现其他候选');
-    await requireAncestor(git, repair.previousSha, sha);
-  } else {
-    const list = await api(repository, 'pulls?' + initialPublicationQuery(context));
-    check(Array.isArray(list) && list.length <= 1 &&
-      (!list.length || (boundPull(list[0], input, context) && list[0].state === 'open')),
-    '原 PR 已关闭或分支已被占用');
-    pr = list[0];
+  let remote;
+  try {
+    context = await publicationContext(input, sha);
+    const { repository, branch, url, git } = context;
+    if (prepared !== undefined) {
+      check(repair == null && prepared?.head === sha && (prepared.observedPr == null ||
+        (Number.isSafeInteger(prepared.observedPr) && prepared.observedPr > 0)), '首次推送记录与候选不符');
+      observedPr = await existingInitialPull(context, input, sha, prepared.observedPr, { propagateReadError: true });
+    } else if (repair !== undefined) {
+      checkRepair(repair, sha);
+      pr = await readPull(repair.pr, input, context);
+      check(pr.state === 'open' && [repair.previousSha, sha].includes(pr.head.sha), '原 PR 已关闭或出现其他候选');
+      await requireAncestor(git, repair.previousSha, sha);
+    } else {
+      const list = await api(repository, 'pulls?' + initialPublicationQuery(context));
+      check(Array.isArray(list) && list.length <= 1 &&
+        (!list.length || (boundPull(list[0], input, context) && list[0].state === 'open')),
+      '原 PR 已关闭或分支已被占用');
+      pr = list[0];
+    }
+    remote = await remoteBranchHead(git, url, 'refs/heads/' + branch);
+  } catch (error) {
+    throw publicationReadFailure(error);
   }
+  if (prepared !== undefined) {
+    check(remote === sha, '首次推送后远端分支与候选不符');
+    return observedPr === null ? createInitialPull(context, input, sha, prepared.recordCreatedPr === true)
+      : { pr: observedPr, head: sha };
+  }
+  const { branch, url, push } = context;
   const ref = 'refs/heads/' + branch;
-  const remote = await remoteBranchHead(git, url, ref);
   const previousHead = repair?.previousSha ?? pr?.head.sha;
   if (repair && remote === sha && pr.head.sha === sha) return { pr: pr.number, head: sha };
   if (remote !== sha) {
@@ -496,6 +507,7 @@ export async function publishCandidate(input, sha, repair, prepared) {
     try {
       confirmed = await readPull(pr.number, input, context);
     } catch (error) {
+      if (remote === sha) throw publicationReadFailure(error);
       if (!repair || error.conflictReason) throw error;
       throw new RepairPublicationUncertain('暂不能回读已推送的修复候选');
     }
@@ -507,6 +519,11 @@ export async function publishCandidate(input, sha, repair, prepared) {
     check(attempt < 5, message);
     await new Promise(resolve => setTimeout(resolve, attempt * 250));
   }
+}
+
+function publicationReadFailure(error) {
+  if (error.conflictReason || error instanceof ApplicationFailure) return error;
+  return new InitialReadUnavailable('发布候选前未能读取工单、目标分支、PR 或远端候选分支', { cause: error });
 }
 
 /**
