@@ -44,10 +44,12 @@
 | --- | --- |
 | 目标（必填） | `目标`、`Problem Statement`、`Goal` |
 | 范围（必填） | `范围`、`Implementation Decisions`、`Scope` |
+| 排除 / 非目标（可选） | `排除`、`排除（…）`、`非目标`、`Out of Scope`、`Excluded` |
 | 验收条件（必填） | `验收条件`、`Testing Decisions`、`Acceptance Criteria` |
 | 正文短方案 | `方案`、`Solution` |
 | 独立方案链接 | `方案文档`、`Design Document` |
 
+- 独立的非空「排除 / 非目标」段落会写入任务卡的 `excluded` 字段并透传给实施任务卡、观察者摘要与独立审查简报；未填写时省略该键以兼容既有快照，写在「范围」下的子标题（如 `### 排除`）保留在 `scope` 内。
 - 立项前的主题草稿放 `.scratch/<feature-slug>/`；正式 Issue 需要引用长方案时，从「方案文档」段链接该主题 `spec.md` 的完整提交版本（见[固定目录](../document-governance.md#固定目录)）。执行范围与允许路径仍由可信项目清单和操作员确认的切片计划决定。
 - 验收项写成 `- AC1: …` 单行；需随任务卡交给执行者的证据链接或复核命令须写在同一行（双切片简报只带分配到的单行，续行会丢失）。
 - 开启通用格式准入前先跑 `npm run project -- issue-preview <owner/repo> <编号>` 校验为 `ready`，再由操作员运行 `npm run project -- issue-policy <owner/repo> required`；启用后仅约束新登记，已登记任务沿原快照续办。

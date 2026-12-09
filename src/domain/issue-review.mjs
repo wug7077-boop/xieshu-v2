@@ -151,6 +151,9 @@ export function reviewerBrief(record) {
     `用 git --no-replace-objects diff --no-ext-diff --no-textconv ${review.diffBaseSha}...${sha} 读取候选差异，用 git show 在固定提交回读调用者、保护条件和测试。`,
     '已有 PR 时，核对 PR 的实际基准与本次固定 SHA 所对应的差异，记录所用基准。候选更新后继续使用委托指定的 SHA。',
     '逐项对照验收目标和已有证据，写明实际结果及可回读的出处。区分静态核对、引用的测试和亲自执行的验证。',
+    legacyStrictFindings
+      ? '严守范围边界：以本单冻结的「范围 / 排除（非目标）」为红线，仅在工单范围内核对改动与回归，不得对工单显式排除（非目标）的边界项提出要求扩面的阻断 finding。'
+      : '严守范围边界：以本单冻结的「范围 / 排除（非目标）」为红线，仅在工单范围内核对改动与回归，不得对工单显式排除（非目标）的边界项提出要求扩面的 blocking finding。',
     '核对活文档是否随代码同步：改动涉及对外 CLI 用法、模块职责、插件边界或架构约束时，对照本次 diff 确认 `README.md`、`docs/how-to/`、`docs/reference/` 等对应活文档已同步；有漂移的记为具体 finding，path 与 line 锚定引入变化的改动行，impact 写明未同步的文档。`.scratch/` 与 `docs/history/` 是历史过程快照，不要求回头修改，也不作为漂移上报。',
     legacyStrictFindings
       ? '核对活文档防膨胀：若改动在 `AGENTS.md` 或活文档中新增规则、重复已有主落点说明或堆叠长段流程文字，核对其中可机械判定的约束是否应下沉为测试、架构检查或 Hook，重复事实应改为指向主落点的简短链接；确属膨胀或重复的记为 finding。'

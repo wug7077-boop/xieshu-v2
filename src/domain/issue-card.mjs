@@ -6,12 +6,17 @@ const headings = new Map([
   ['验收条件', 'acceptance'], ['testing decisions', 'acceptance'], ['acceptance criteria', 'acceptance'],
   ['方案', 'solution'], ['solution', 'solution'],
   ['方案文档', 'document'], ['design document', 'document'],
+  ['排除', 'excluded'], ['排除项', 'excluded'], ['排除范围', 'excluded'], ['排除边界', 'excluded'],
+  ['非目标', 'excluded'], ['out of scope', 'excluded'], ['excluded', 'excluded'],
 ]);
+const excludedHeading = /^(?:排除(?:项|范围|边界)?|非目标|out of scope|excluded)[\s（(:：/—–-]/;
 const required = [['goal', '目标'], ['scope', '范围'], ['acceptance', '验收条件']];
 export const acceptanceId = /^AC[1-9]\d*$/;
 
 export function issueTemplateField(label) {
-  return typeof label === 'string' ? headings.get(label.trim().toLowerCase()) : undefined;
+  if (typeof label !== 'string') return undefined;
+  const normalized = label.trim().toLowerCase();
+  return headings.get(normalized) ?? (excludedHeading.test(normalized) ? 'excluded' : undefined);
 }
 
 function issueSections(body) {
@@ -22,28 +27,34 @@ function issueSections(body) {
   for (const line of markdown.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
     const delimiter = /^ {0,3}(~{3,}|\x60{3,})(.*)$/.exec(line);
     if (fence) {
-      if (delimiter?.[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim()) fence = undefined;
+      const closing = delimiter?.[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim();
+      if (closing) fence = undefined;
+      if (current?.key === 'excluded') sections.get('excluded').push({line, fencedDelimiter: closing});
       continue;
     }
-    if (delimiter) {
+    if (delimiter && (delimiter[1][0] === '~' || !delimiter[2].includes('`'))) {
       fence = delimiter[1];
+      if (current?.key === 'excluded') sections.get('excluded').push({line, fencedDelimiter: true});
       continue;
     }
     const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
     if (heading) {
-      const key = headings.get(heading[2].toLowerCase());
-      if (key || !current || heading[1].length <= current.level) {
-        current = key ? {key, level: heading[1].length} : undefined;
+      const level = heading[1].length;
+      const candidate = issueTemplateField(heading[2]);
+      const key = current && level > current.level && (candidate === 'excluded' || current.key === 'excluded') ? undefined : candidate;
+      if (key || !current || level <= current.level) {
+        current = key ? {key, level} : undefined;
         if (current && sections.has(key)) throw new Error('工单包含重复的段落：' + heading[2]);
         if (current) sections.set(key, []);
         continue;
       }
     }
-    if (current) sections.get(current.key).push(line);
+    if (current) sections.get(current.key).push({line, fencedDelimiter: false});
   }
-  return Object.fromEntries([...sections].map(([key, lines]) => {
-    const meaningful = lines.some(line => !/^\s*(?:_No response_|(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?)?\s*$/i.test(line));
-    return [key, meaningful ? lines.join('\n').trim() : ''];
+  return Object.fromEntries([...sections].map(([key, entries]) => {
+    const meaningful = entries.some(({line, fencedDelimiter}) =>
+      !fencedDelimiter && !/^\s*(?:_No response_|(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?)?\s*$/i.test(line));
+    return [key, meaningful ? entries.map(({line}) => line).join('\n').trim() : ''];
   }));
 }
 
@@ -85,6 +96,7 @@ export function issueCard(repository, number, issue) {
     const sections = issueSections(issue.body);
     for (const [key] of required) fields[key] = sections[key] || null;
     fields.solution = sections.solution || null;
+    if (sections.excluded) fields.excluded = sections.excluded;
     if (!Object.hasOwn(sections, 'document')) fields.document = null;
     const missing = required.filter(([key]) => !sections[key]).map(([, label]) => label);
     fields.acceptanceItems = acceptanceItems(sections.acceptance ?? '');
@@ -116,7 +128,9 @@ export function issueCardBrief(card, acceptanceIds, introduction = '以下为登
     '工单版本 ' + card.revision,
     ...(card.document ? ['独立方案 ' + card.document.url] : []),
     '目标\n' + card.goal,
-    ...(acceptanceIds ? [] : ['范围\n' + card.scope, ...(card.solution ? ['方案\n' + card.solution] : [])]),
+    ...(acceptanceIds ? [] : ['范围\n' + card.scope]),
+    ...(card.excluded ? ['排除\n' + card.excluded] : []),
+    ...(acceptanceIds || !card.solution ? [] : ['方案\n' + card.solution]),
     '验收条件\n' + items,
   ];
 }
