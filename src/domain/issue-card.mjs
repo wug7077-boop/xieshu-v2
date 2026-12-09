@@ -41,7 +41,7 @@ function issueSections(body) {
     if (heading) {
       const level = heading[1].length;
       const candidate = issueTemplateField(heading[2]);
-      const key = candidate === 'excluded' && current && level > current.level ? undefined : candidate;
+      const key = current && level > current.level && (candidate === 'excluded' || current.key === 'excluded') ? undefined : candidate;
       if (key || !current || level <= current.level) {
         current = key ? {key, level} : undefined;
         if (current && sections.has(key)) throw new Error('工单包含重复的段落：' + heading[2]);

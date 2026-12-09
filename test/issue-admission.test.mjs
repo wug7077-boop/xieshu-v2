@@ -175,6 +175,35 @@ test('#392 AC1: issueCard parses optional excluded headings and keeps legacy car
   assert.equal(Object.hasOwn(nestedCard, 'excluded'), false);
   assert.match(nestedCard.scope, /### 排除（禁碰边界）\n- 不碰 src\/engine\//);
 
+  // Deeper subheadings inside ## 排除 (even when matching known field names like ### 方案 / ### 范围 / ### 方案文档) stay in excluded.
+  const nestedInExcluded = issueCard(repository, number, {
+    title: 'Nested subheadings under excluded',
+    body: [
+      baseBody,
+      '## 排除',
+      '### 方案',
+      '迁移数据库',
+      '### 范围',
+      '不改引擎',
+      '### 方案文档',
+      'https://example.invalid/not-a-plan',
+    ].join('\n'),
+  });
+  assert.equal(Object.hasOwn(nestedInExcluded, 'solution'), false);
+  assert.equal(Object.hasOwn(nestedInExcluded, 'document'), false);
+  assert.equal(nestedInExcluded.excluded, '### 方案\n迁移数据库\n### 范围\n不改引擎\n### 方案文档\nhttps://example.invalid/not-a-plan');
+  const nestedInExcludedBrief = issueCardBrief(nestedInExcluded).join('\n');
+  assert.ok(nestedInExcludedBrief.includes('排除\n### 方案\n迁移数据库'));
+  assert.equal(nestedInExcludedBrief.includes('\n方案\n迁移数据库'), false);
+
+  // A sibling-level ## 方案 after ## 排除 still starts the real solution section.
+  const excludedThenSolution = issueCard(repository, number, {
+    title: 'Excluded then sibling solution',
+    body: `${baseBody}\n## 排除\n### 方案\n迁移数据库\n## 方案\n只改解析器`,
+  });
+  assert.equal(excludedThenSolution.excluded, '### 方案\n迁移数据库');
+  assert.equal(excludedThenSolution.solution, '只改解析器');
+
   assert.throws(
     () => issueCard(repository, number, {title: 'Duplicate excluded', body: `${baseBody}\n## 排除\n- A\n## Out of Scope\n- B`}),
     /工单包含重复的段落/,

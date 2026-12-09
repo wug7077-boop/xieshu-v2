@@ -1723,4 +1723,24 @@ test('#392 AC2: independent review frozenBrief forwards issueCard scope/excluded
   assert.equal(fencedReview.status, 'assigned');
   const review4 = f.store.issueDelegations(f.id).find(item => item.operationId === fencedReview.operationId);
   assert.ok(review4.brief.includes('登记时固定的排除（非目标）：\n> ~~~text\n> src/engine/**\n> ~~~'));
+
+  // End-to-end: ### 方案 nested inside ## 排除 stays in excluded (never hijacks solution) and reaches review frozenBrief.
+  const parsedNestedSubheading = issueCard(REPOSITORY, 1, {
+    title: 'Nested subheading under excluded',
+    body: [
+      '## 目标', '修复审查范围透传',
+      '## 范围', fullCard.scope,
+      '## 验收条件', '- AC1: 保留排除子标题',
+      '## 排除', '### 方案', '迁移数据库',
+    ].join('\n'),
+  });
+  assert.equal(Object.hasOwn(parsedNestedSubheading, 'solution'), false);
+  assert.equal(parsedNestedSubheading.excluded, '### 方案\n迁移数据库');
+  f.registration.intake.issueCard = parsedNestedSubheading;
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review nested excluded subheading');
+  const sha5 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const nestedSubReview = await f.main.delegate(f.id, {key: 'review-392-nested-sub', kind: 'review', sha: sha5, objective: '核对排除下子标题透传'});
+  assert.equal(nestedSubReview.status, 'assigned');
+  const review5 = f.store.issueDelegations(f.id).find(item => item.operationId === nestedSubReview.operationId);
+  assert.ok(review5.brief.includes('登记时固定的排除（非目标）：\n> ### 方案\n> 迁移数据库'));
 });
