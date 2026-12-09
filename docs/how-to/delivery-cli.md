@@ -83,7 +83,11 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 普通单 PR 工单默认启用 3 轮发布前审查停损熔断。在「容器配置」的项目和单 PR 容器编排区设置 `review.maxReviewRounds`，也可用 `project config set` 写入整数或用 `project config unset` 恢复继承。每个新登记的 Run 固定本次有效轮次。前 `maxReviewRounds - 1` 次发布前审查打回通过 `author-feedback@v3` 附带紧凑历史失败记忆与重复失败软停损引导返回原会话；达到第 `maxReviewRounds` 轮时原 Run 停止自动返修并进入 `phase: "awaiting-review-risk-decision"`（`reason: "review-round-limit-reached"`）。若维护者核对未清阻塞发现后确认按风险接受放行，提交 `npm run delivery -- accept-review-risk <任务 ID>-intake '{"repository":"owner/repo","sha":"<完整40位SHA>","decisionId":"<单行决定ID>","reason":"<风险接受理由>"}'`（同 `decisionId` 幂等，换 SHA 自动失效）。放行后原 Run 在同一候选上重新执行 `pre-publish`（`candidate-base`、`push-initial-candidate`、`publish-candidate` 照常执行，`candidate-review@v4` 核验放行决定）并在后续 `pre-merge` 的 `merge-review@v4` 与合并前复核中一致认可。
 
-收到对仓库、PR、完整 SHA 的明确决定后，由操作员运行 `xieshu approval-path <工单号>` 回读原登记的批准文件位置。文件包含 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`，其中 `workflowId` 填任务 ID。用 `npm run delivery -- approve <任务 ID>-intake '<决定 JSON>'` 提交 `repository`、`pr`、`sha`、`decisionId`，沿用开工回执中的 `TEMPORAL_ADDRESS`。收到 `accepted` 后，原 Run 继续重测、复核及合并。用 `get` 查最终 `phase: "merged"` 与 `mergeSha`。[分离式门禁与原 Run](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
+收到对仓库、PR、完整 SHA 的明确决定后，由操作员运行 `xieshu approval-path <工单号>` 回读原登记的批准文件位置并保存原件。文件包含 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`，其中 `workflowId` 填任务 ID。用 `npm run delivery -- approve <任务 ID>-intake '<决定 JSON>'` 提交 `repository`、`pr`、`sha`、`decisionId` 和 `source`，沿用开工回执中的 `TEMPORAL_ADDRESS`。
+
+CLI 依次使用命令末尾的 `--approval-file <路径>`、环境变量 `PILOT_APPROVAL_FILE` 或原登记的受管单 PR 状态目录定位批准文件。定位到文件路径后，CLI 先只读核对上述七项绑定，PR 编号须为 JSON 数字。文件缺失、不可读、JSON 无效或字段失配时，命令在连接 Temporal 前以非零状态退出，并提示预期文件路径和 JSON 结构。操作员核对并保存原件后可重试命令。
+
+收到 `accepted` 后，原 Run 继续重测、复核及合并。运行端在重测前再次核对批准原件，即使 CLI 无法解析本地路径也需要此项证据。原件暂不可用时，门禁保留原操作键等待重试，恢复原件后可继续。原件与批准绑定冲突时门禁阻断。用 `get` 查最终 `phase: "merged"` 与 `mergeSha`。[分离式门禁与原 Run](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
 
 在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。全量入口执行四套回归：独立只读验收、父单协调与唤醒网关、V2 交付核（含恢复场景）、工单及切片发布入口。测试启动隔离 Temporal，使用临时 SQLite、Git 工作树和 Orca、GitHub 响应夹具。正式迭代试验另按 16 个固定场景对照基线与候选。[迭代试验](#每次迭代的流程试验)
 
@@ -127,7 +131,7 @@ npm run task -- --publish-slices <父任务ID> <收集RunID> combined <项目清
 - `split` 用原来的切片分支和已验收 SHA 各发一个 PR。两条交付分别等待各自的 CI 和人工决定。
 - `combined` 在一棵独立、干净且没有执行会话的 Orca 工作树整合两个候选。这棵树从要交付的目标分支基线开出。整合保留两个原候选作为 Git 祖先，PR 正文记录两份来源。若 Git 给出冲突，父任务显示冲突路径。目标分支仍受 GitHub 交付门禁保护。
 
-同一个收集 Run 的发布方式和初始候选在首次启动后固定。新 V2 发布进程中断时可以用原命令接回。旧 V1（`autoSinglePr`）切片发布已停止接回，历史可在工作台只读回看。启动结果列出发布父 Workflow `slicePrDelivery` 和各 `deliveryCoreV2` 子交付的 ID。用 `npm run delivery -- get <Workflow ID>` 查父发布或子交付。每个子 Run 在自己的状态目录保存门禁意图、跃迁及人工决定，可以在 4330 未运行时独立推进。批准前写入该目录的 `approval.json`，再提交对应子交付的 `approve`，仓库、PR 和完整候选 SHA 必须匹配。收到 `accepted` 后，子 Run 先请求并核对合并前重测，再执行合并。所有子 Run 合并后，父 Run 才返回合并完成。
+同一个收集 Run 的发布方式和初始候选在首次启动后固定。新 V2 发布进程中断时可以用原命令接回。旧 V1（`autoSinglePr`）切片发布已停止接回，历史可在工作台只读回看。启动结果列出发布父 Workflow `slicePrDelivery` 和各 `deliveryCoreV2` 子交付的 ID。用 `npm run delivery -- get <Workflow ID>` 查父发布或子交付。每个子 Run 在自己的状态目录保存门禁意图、跃迁及人工决定，可以在 4330 未运行时独立推进。批准前写入该目录的 `approval.json`，文件的 `workflowId` 填子交付 ID。用 `approve <子交付 ID> '<决定 JSON>' --approval-file <路径>` 提交批准，CLI 按[单 PR 批准](#查看与批准单-pr-交付)所述核对原件。收到 `accepted` 后，子 Run 先请求并核对合并前重测，再执行合并。所有子 Run 合并后，父 Run 才返回合并完成。
 
 分开发布时，如果原收集回执保存了切片允许路径，子 Run 支持一次 CI 返修。失败反馈发回原 Orca 会话，候选回报继续使用原切片标记。修复提交须包含失败 SHA 和当前目标分支的历史，并且相对目标分支只改该切片允许的路径。子 Run 更新原 PR，检查通过后等待对新 SHA 的批准。第二次 CI 失败、合成候选的 CI 失败，以及缺少切片路径证据时的 CI 失败，均保留失败证据并转人工处理。工作台同时提供历史 V1 切片交付的只读回读。
 
