@@ -276,8 +276,9 @@ test('Orca model discovery returns unavailable on invalid inputs, selector error
   assert.deepEqual(await readOrcaModelCatalog(undefined, 'claude', { worktreePath: 'relative/path', run: failIfCalled }), unavailable());
   assert.equal(invoked, 0);
 
-  // Unmatched repository must not fall back to another repository or host catalog.
-  const missingRepoRun = async (program, args) => {
+  // Unmatched repository must not fall back to another repository or host catalog, even when extra worktree selectors are passed.
+  const missingRepoRun = async (program, args, cwd) => {
+    if (program === 'git') return 'https://github.com/' + (cwd === '/repo-a' ? repository : otherRepository) + '.git';
     if (args[0] === 'repo' && args[1] === 'list') {
       return envelope({
         repos: [{ id: 'a', kind: 'git', path: '/repo-a', gitRemoteIdentity: { remoteName: 'origin', canonicalKey: 'github.com/' + repository } }],
@@ -286,6 +287,24 @@ test('Orca model discovery returns unavailable on invalid inputs, selector error
     assert.fail('must not query models when repository is unmatched: ' + program + ' ' + args.join(' '));
   };
   assert.deepEqual(await readOrcaModelCatalog(otherRepository, 'claude', { run: missingRepoRun }), unavailable());
+  assert.deepEqual(await readOrcaModelCatalog(otherRepository, 'codex', { worktreeIdentity: 'wt2:local:repo-a', run: missingRepoRun }), unavailable('codex'));
+  assert.deepEqual(await readOrcaModelCatalog(otherRepository, 'codex', { worktreePath: '/repo-a', run: missingRepoRun }), unavailable('codex'));
+  assert.deepEqual(await readOrcaModelCatalog(repository, 'codex', { worktreePath: '/repo-b', run: missingRepoRun }), unavailable('codex'));
+  assert.equal((await readInstalledOrcaAgents({ repository: otherRepository, worktreeIdentity: 'wt2:local:repo-a', run: failIfCalled })).status, 'unavailable');
+  assert.equal(invoked, 0);
+
+  // Combining repository and worktreePath succeeds only when both verify against the same repository.
+  const matchedWorktreeRun = async (program, args, cwd) => {
+    if (program === 'git') return 'https://github.com/' + repository + '.git';
+    if (args[0] === 'repo' && args[1] === 'list') {
+      return envelope({
+        repos: [{ id: 'a', kind: 'git', path: '/repo-a', gitRemoteIdentity: { remoteName: 'origin', canonicalKey: 'github.com/' + repository } }],
+      });
+    }
+    assert.deepEqual(args, ['agent', 'models', '--agent', 'codex', '--worktree', 'path:/repo-a-wt', '--json', '--environment', 'local']);
+    return envelope({ agent: 'codex', origin: 'probe', models: [{ id: 'codex-a' }] });
+  };
+  assert.equal((await readOrcaModelCatalog(repository, 'codex', { worktreePath: '/repo-a-wt', run: matchedWorktreeRun })).models[0].id, 'codex-a');
 
   // selector_not_found (nonzero exit with JSON stdout & zero exit with ok:false)
   const selectorError = JSON.stringify({ ok: false, error: { code: 'selector_not_found', message: 'selector_not_found' } });

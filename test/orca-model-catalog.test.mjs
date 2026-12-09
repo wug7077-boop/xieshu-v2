@@ -123,6 +123,23 @@ process.exit(2);
       models: [{ id: agent + '-model', label: agent }],
     });
   }
+  // An unregistered repository cannot borrow another repository's worktreeIdentity or worktreePath.
+  assert.deepEqual(await readOrcaAgentModels('acme/unregistered', 'codex', { env, worktreeIdentity: 'wt2:local:demo' }), {
+    source: 'unavailable',
+    models: [],
+  });
+  assert.deepEqual(await readOrcaAgentModels('acme/unregistered', 'codex', { env, worktreePath: source }), {
+    source: 'unavailable',
+    models: [],
+  });
+  // A foreign worktreePath belonging to another repository is rejected even when the requested repository is registered.
+  const foreignSource = path.join(temp, 'foreign');
+  await exec('git', ['init', '--quiet', foreignSource]);
+  await exec('git', ['remote', 'add', 'origin', 'https://github.com/acme/foreign.git'], { cwd: foreignSource });
+  assert.deepEqual(await readOrcaAgentModels('acme/demo', 'codex', { env, worktreePath: foreignSource }), {
+    source: 'unavailable',
+    models: [],
+  });
   assert.deepEqual(await readOrcaAgentModels(undefined, 'claude', { env, worktreePath: '/missing' }), {
     source: 'unavailable',
     models: [],

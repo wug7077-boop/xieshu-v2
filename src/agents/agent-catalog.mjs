@@ -28,11 +28,19 @@ function scopedRun(run, env, timeout) {
 
 async function resolveWorktreeSelector({ repository, worktreeIdentity, worktreePath, run, env = process.env }) {
   if (worktreeIdentity !== undefined && worktreeIdentity !== null && worktreeIdentity !== '') {
+    check(!repository, '不能同时指定 repository 与 worktreeIdentity');
     check(typeof worktreeIdentity === 'string' && !/\s/.test(worktreeIdentity), '工作树标识无效');
     return 'identity:' + worktreeIdentity;
   }
   if (worktreePath !== undefined && worktreePath !== null && worktreePath !== '') {
     check(typeof worktreePath === 'string' && path.isAbsolute(worktreePath), '工作树路径须为绝对路径');
+    if (repository) {
+      const read = scopedRun(run, env, 4000);
+      await sourceRepo(repository, read);
+      const origin = (await read('git', ['remote', 'get-url', 'origin'], worktreePath)).trim();
+      const match = /^(?:https?:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/(?:[^/@]+@)?github\.com\/|(?:git@)?github\.com:)([^/?#]+\/[^/?#]+?)(?:\.git)?$/i.exec(origin);
+      check(match?.[1].toLowerCase() === repository.toLowerCase(), '工作树与目标仓库的 Git origin 不一致');
+    }
     return 'path:' + worktreePath;
   }
   if (repository) {
@@ -85,7 +93,6 @@ export async function readOrcaModelCatalog(
   repository,
   agent = DEFAULT_AGENT,
   {
-    worktreeIdentity,
     worktreePath,
     env = process.env,
     run = command,
@@ -101,7 +108,7 @@ export async function readOrcaModelCatalog(
 
   const cliTarget = `${orcaCli(env)}\0${env?.ORCA_USER_DATA_PATH ?? ''}`;
   const canCache = ttlMs > 0 && now === Date.now && cache;
-  const cacheKey = `${cliTarget}\0${(repository ?? '').toLowerCase()}\0${worktreeIdentity ?? ''}\0${worktreePath ?? ''}\0${agent}`;
+  const cacheKey = `${cliTarget}\0${(repository ?? '').toLowerCase()}\0${worktreePath ?? ''}\0${agent}`;
   let pending;
   if (canCache) {
     const cached = cache.get(cacheKey);
@@ -115,7 +122,7 @@ export async function readOrcaModelCatalog(
   }
 
   try {
-    const worktree = await resolveWorktreeSelector({ repository, worktreeIdentity, worktreePath, run, env });
+    const worktree = await resolveWorktreeSelector({ repository, worktreePath, run, env });
     const args = ['agent', 'models', '--agent', agent, ...(worktree ? ['--worktree', worktree] : [])];
     const { result } = await orca(scopedRun(run, env, MODEL_CATALOG_TIMEOUT_MS), args);
     if (
