@@ -77,7 +77,7 @@ function showGovernancePrompt(repository, report) {
     '将以下协枢共用规则完整同步到目标仓 docs/document-governance.md，保留项目细则，登记实际资料入口和更新时机。',
     report?.sharedRules ?? defaultGovernanceRules,
     '按已确认的迁移清单迁移文档。处理冲突时只改清单涉及的资料，保留有追溯价值的来源，更新现行引用。',
-    '无对应落点的旧文档放入 docs/other/。按已有工单约定保留 /to-spec 与 $mattpocock-skills:implement-spec 要求。',
+    '无对应落点的旧文档放入 docs/other/。沿用协枢原生工单准入与交付约定，保留项目既有工单说明，不强行删改维护者自留文案。',
     '需要整理 AGENTS.md 时使用 /agents-md。迁移提交后，从协枢 V2 仓库运行 npm run project -- governance-local <工作树根目录> 复核。',
     '汇报实际改动路径、引用核对结果和仍需维护者决定的问题。', '',
     '冲突清单', ...(conflicts?.length ? conflicts : [report ? '无' : '[文档检查后填入]']), '',
