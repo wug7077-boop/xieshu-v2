@@ -699,6 +699,10 @@ export async function requestVerificationRerun(input, approval, pr, sha, verific
   check(validMergeApproval(input, approval) && approval.repository === context.repository &&
     approval.pr === pr && approval.sha === sha, '人工决定与仓库、PR 或 SHA 不匹配');
   const approvalEvidence = await persistedMergeApproval(input, approval);
+  if (approvalEvidence === 'pending') {
+    throw ApplicationFailure.nonRetryable('原始批准文件 approval.json 暂不可用，尚未发送 GitHub 重测请求',
+      'VerificationRerunReadUnavailable');
+  }
   check(approvalEvidence === 'confirmed', '原始用户决定未确认');
   try {
     const initialRun = await verifyRunBinding(input, context, pr, sha, verification);
