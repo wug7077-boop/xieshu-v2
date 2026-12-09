@@ -35,6 +35,27 @@ test('pushes H2 once, then reads only the original PR until its head catches up'
   assert.equal((await git(f.repo, 'ls-remote', 'origin', 'refs/heads/' + f.input.branch)).split('\t')[0], f.candidateSha);
 });
 
+test('repair PR read failure before push permits retrying the original publication', async t => {
+  const f = await setup(t, { responses: [{ unavailable: true }, 'previous', 'candidate'] });
+  await assert.rejects(f.invoke('publishCandidate'), { type: 'InitialReadUnavailable' });
+  assert.deepEqual((await f.calls()).git, []);
+  assert.equal(await f.remoteHead(), f.previousSha);
+  assert.deepEqual(await f.invoke('publishCandidate'), { pr: f.pr, head: f.candidateSha });
+  assert.equal((await f.calls()).git.length, 1);
+});
+
+test('lost repair push reply requires read-only reconciliation of the applied ref', async t => {
+  const f = await setup(t, { responses: ['previous', 'candidate'],
+    configureTransport: ({ env, candidateSha }) => { env.LOSE_PUSH_REPLY_SHA = candidateSha; } });
+  await assert.rejects(f.invoke('publishCandidate'), { type: 'RepairPublicationUncertain' });
+  assert.deepEqual(await f.invoke('reconcilePublication'), {
+    status: 'confirmed', pr: f.pr, head: f.candidateSha, remoteHead: f.candidateSha,
+  });
+  const calls = await f.calls();
+  assert.equal(calls.git.length, 1);
+  assert.ok(calls.github.every(args => args.endsWith('/pulls/5') && !args.includes('--method')));
+});
+
 test('受管工作树的返修候选由平台凭令牌放行，推送命令行保持不变', async t => {
   let managed;
   const f = await setup(t, { responses: ['previous', 'candidate'],
