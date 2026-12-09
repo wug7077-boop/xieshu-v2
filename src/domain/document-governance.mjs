@@ -122,13 +122,14 @@ const legacyGitHubPlanRule = /独立方案放 `?docs\/explanation\/design\/`?，
 
 function installSharedRules(text, sharedRules) {
   // Only retire verbatim boilerplate emitted by earlier versions.
+  const crlf = text.includes('\r\n') && !text.replaceAll('\r\n','').includes('\n');
   const directoryList = layout.filter(([path])=>path!=='docs' && path!==governance)
     .map(([path,name])=>'- '+path+' · '+name).join('\n');
   const legacyDirectoryList = directoryList
     .replace('- '+issueGuide+' · 工单、方案与交付口径','- '+issueGuide+' · 工单、方案与 Matt 技能');
   const legacyLocalDirectoryList = legacyDirectoryList
     .replace('- .scratch · 主题草稿或本地 Markdown tracker','- .scratch · 本地 tracker');
-  const projectText = text
+  const projectText = text.replaceAll('\r\n','\n')
     .replace('## 固定目录\n\n'+directoryList,'')
     .replace('## 固定目录\n\n'+legacyDirectoryList,'')
     .replace('## 固定目录\n\n'+legacyLocalDirectoryList,'')
@@ -138,7 +139,8 @@ function installSharedRules(text, sharedRules) {
     .replace(legacyTrackerRule,'')
     .replace('固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。','')
     .replace('先更新资料的主记录，再更新链接。历史结档记录提交、PR、检查及必要的 Temporal Run 和事件号。生成文件与生成命令一起迁移。','');
-  return append(projectText, sharedRules+'\n');
+  const updated = append(projectText, sharedRules.replaceAll('\r\n','\n')+'\n');
+  return crlf ? updated.replaceAll('\n','\r\n') : updated;
 }
 
 function defaults(repository, sharedRules) {
@@ -327,13 +329,14 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
     else if (path !== agents) edit(path,content[path],'缺少固定规则，生成项目内约定。');
   }
   const rules = proposed.get(governance);
+  const normalizedShared = sharedRules.replaceAll('\r\n','\n');
   const normalizedRules = rules?.replaceAll('\r\n','\n');
   const sharedBlocks = normalizedRules?.match(/^<!-- xieshu:governance:(?:start|end) -->$/gm);
-  if (rules && !(sharedBlocks?.length===2 && normalizedRules.includes(sharedRules))) {
+  if (rules && !(sharedBlocks?.length===2 && normalizedRules.includes(normalizedShared))) {
     if (rules.includes('<!-- xieshu:governance:')) {
       conflict(governance,'共用规则与本次派工规范不同。核对差异，将项目细则保留在共用段外，并同步完整共用段。');
     } else {
-      edit(governance,installSharedRules(rules,sharedRules),'保留项目细则并补齐共用治理规范。');
+      edit(governance,installSharedRules(rules,normalizedShared),'保留项目细则并补齐共用治理规范。');
     }
   }
 
