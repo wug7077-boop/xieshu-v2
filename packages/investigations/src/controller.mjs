@@ -4,9 +4,8 @@ export function investigationsController(config) {
   const { run, dispose } = projectCommands(config);
 
   async function channel() {
-    const { plugins } = await run(['flow-plugins', 'list']);
-    const control = plugins.find(plugin => plugin.id === 'workbench-control');
-    return { channel: control?.enabled === false ? 'main-agent' : 'workbench' };
+    const { effective } = await run(['config', 'show', '--global', '--json']);
+    return { channel: effective.interaction.operatorChannel };
   }
 
   function investigation(action, body) {

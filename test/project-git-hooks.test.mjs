@@ -11,7 +11,7 @@ import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { startWorkspaceWriter, writerWorkspace } from '../src/agents/workspace-writer.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { bindPathPolicy, bindWorktreeScope, parsePathPolicy } from '../src/domain/path-policy.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { putSetting, setSetting } from './fixtures/config-settings.mjs';
 import { governanceActivities } from '../src/control/governance-activities.mjs';
 import { smokeFixture, smokeGitEnv } from '../src/control/gate-smoke.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
@@ -31,6 +31,7 @@ let stateRoot;
 before(async () => {
   stateRoot = await mkdtemp(path.join(await realpath(os.tmpdir()), 'xieshu-project-hooks-state-'));
   process.env.XIESHU_PROJECT_STATE = path.join(stateRoot, 'registry.sqlite');
+  await register();
 });
 after(() => rm(stateRoot, { recursive: true, force: true }));
 
@@ -554,11 +555,11 @@ test('开关停用或项目暂停时拒绝安装；停用不移除已安装的�
   const tree = await fixture(t);
   const { target, hooks, run } = tree;
   await register();
-  t.after(() => setFlowPluginEnabled('project-git-hooks', true, { repository }));
-  const toggle = enabled => setFlowPluginEnabled('project-git-hooks', enabled, { repository });
+  t.after(() => setSetting('gitHooks.installationRequested', true, { repository }));
+  const toggle = enabled => setSetting('gitHooks.installationRequested', enabled, { repository });
   await toggle(false);
   const disabled = await hooks('install').then(() => null, error => error);
-  assert.deepEqual([disabled.reason, disabled.message], ['plugin-disabled', '项目级 Git 钩子开关已停用，请先启用 project-git-hooks']);
+  assert.deepEqual([disabled.reason, disabled.message], ['plugin-disabled', '项目级 Git 钩子没有安装需求，请核对项目或可写容器的 gitHooks.installationRequested']);
   const status = await hooks('status');
   assert.deepEqual([status.status, status.enabled, status.reason], ['disabled', false, '项目级 Git 钩子开关已停用']);
   await toggle(true);
@@ -611,21 +612,21 @@ test('派工把任务绑定交给写入者：治理派工带绑定，手工启�
     binding: { role: 'governance', baseSha: base, pathPolicy: bindWorktreeScope(repository, id) } }]);
   // 开关停用时治理派工不带绑定：治理树与其他检出一致。
   await register();
-  t.after(() => setFlowPluginEnabled('project-git-hooks', true, { repository }));
-  await setFlowPluginEnabled('project-git-hooks', false, { repository });
+  t.after(() => setSetting('gitHooks.installationRequested', true, { repository }));
+  await setSetting('gitHooks.installationRequested', false, { repository });
   await governanceActivities({ run, writer }).launchGovernanceClaude(governance, workspace);
   assert.equal(owners[1].binding, undefined);
-  await setFlowPluginEnabled('project-git-hooks', true, { repository });
+  await setSetting('gitHooks.installationRequested', true, { repository });
   // 注入了登记库时开关读那一份：治理 Worker 的登记库可以不是环境变量指向的默认登记。
   const filename = path.join(stateRoot, 'governance.sqlite');
   const other = openProjectStore(filename);
   try { other.put(registration); } finally { other.close(); }
-  await setFlowPluginEnabled('project-git-hooks', false, { repository, filename });
+  await setSetting('gitHooks.installationRequested', false, { repository, filename });
   const injected = openProjectStore(filename, { readOnly: true });
   t.after(() => injected.close());
   await governanceActivities({ run, writer, store: injected }).launchGovernanceClaude(governance, workspace);
   assert.equal(owners.at(-1).binding, undefined);
-  await setFlowPluginEnabled('project-git-hooks', true, { repository, filename });
+  await setSetting('gitHooks.installationRequested', true, { repository, filename });
   await governanceActivities({ run, writer, store: injected }).launchGovernanceClaude(governance, workspace);
   assert.deepEqual(owners.at(-1).binding, owners[0].binding);
   const {admitProjectTask} = await import('../src/control/project-admission.mjs');
@@ -636,10 +637,9 @@ test('派工把任务绑定交给写入者：治理派工带绑定，手工启�
     allowedPaths: ['docs/a', 'docs/b', 'private']};
   const registry = openProjectStore(filename);
   const {projectId} = registry.put({...registration, profile});
-  const container = registry.container(projectId, 'single-pr-default');
-  registry.putContainer({...container, config: {...container.config, guardFloor: floor}});
+  registry.putContainerConfigOverride(projectId, 'single-pr-default', {set: {guardFloor: floor}}, {expectedRevision: 0});
   registry.close();
-  await setFlowPluginEnabled('project-git-hooks', false, {repository, containerId: 'single-pr-default', filename});
+  await setSetting('gitHooks.installationRequested', false, {repository, containerId: 'single-pr-default', filename});
   for (const type of ['documentGovernance', 'parallelSliceCollection']) {
     const request = {id: type, workflowId: type, type};
     const managed = await admitProjectTask(profile, request, {filename, health: async () => ({checks: []})});
@@ -856,7 +856,7 @@ test('不同登记仓库解析到同一 Git 公共目录时共用钩子，停用
   t.after(() => store.close());
   const {projectId} = store.put({state: 'active', profile: {repository: alias}});
   store.put(registration);
-  store.putContainer({projectId, containerId: 'audit', name: 'audit', businessType: 'audit'});
+  store.putContainer({projectId, containerId: 'audit', name: 'audit', businessType: 'single-pr'});
   const scope = {projectId, containerId: 'audit', instanceId: 'one'};
   store.putInstance(scope);
   // Two linked checkouts with distinct worktree-local origins.
@@ -871,7 +871,7 @@ test('不同登记仓库解析到同一 Git 公共目录时共用钩子，停用
   const retained = await hooks('uninstall');
   assert.equal(retained.status, 'retained');
   assert.deepEqual(retained.demanders, [{repository: alias, containerId: 'audit'}]);
-  store.putFlowPlugin({id: 'project-git-hooks', scope: 'repository:' + alias, enabled: false});
+  putSetting(store, 'gitHooks.installationRequested', false, {repository: alias});
   assert.deepEqual((await hooks('uninstall')).blockers, [alias + ' 仍有在途实例']);
   store.putInstance({...scope, state: 'closed'});
   assert.equal((await hooks('uninstall')).status, 'missing');
@@ -884,14 +884,14 @@ test('删除同仓一个活跃容器后继续保留钩子，最后一个停用�
   const store = openProjectStore(filename);
   t.after(() => store.close());
   const {projectId} = store.put(registration);
-  for (const id of ['a', 'b']) store.putContainer({projectId, containerId: id, businessType: 'audit', name: id});
+  for (const id of ['a', 'b']) store.putContainer({projectId, containerId: id, businessType: 'single-pr', name: id});
   const hooks = action => tree.hooks(action, {filename});
   const installed = await hooks('install');
   store.deleteContainer(projectId, 'a');
   assert.deepEqual((await hooks('uninstall')).demanders, [{repository, containerId: 'b'}]);
   assert.equal(ok(git(tree.main, 'config', '--get', 'core.hooksPath')), installed.hooksPath);
   store.putContainer({projectId, containerId: 'b', state: 'paused'});
-  assert.equal((await hooks('uninstall')).status, 'missing');
+  assert.equal((await hooks('uninstall')).status, 'disabled');
 });
 
 test('最后一个需求退出时，新 writer 不能抢入已核对的卸载窗口', async t => {
@@ -920,7 +920,8 @@ test('只读身份与损坏策略在已安装 Git 钩子和 PreTool 入口失效
   t.after(() => store.close());
   const {projectId} = store.put(registration);
   const scope = {projectId, containerId: 'accept', instanceId: 'review'};
-  store.putContainer({...scope, businessType: 'test', name: 'review'});
+  store.putContainer({projectId, containerId: 'writer', businessType: 'standalone-task', name: 'writer'});
+  store.putContainer({...scope, businessType: 'acceptance', name: 'review'});
   store.putInstance(scope);
   const bindingId = 'review';
   store.reserveReadonlyWorkspace({...scope, bindingId, operationKey: bindingId, workspaceIdentity: 'accept', gitDir: tree.target.gitDir});
@@ -975,14 +976,14 @@ test('卸载最近一次需求扫描后到撤销配置之间，仓级和容器�
   const {projectId} = store.put(registration);
   const alias = 'acme/shared-alias';
   store.put({state: 'active', profile: {repository: alias}});
-  store.putContainer({projectId, containerId: 'audit', name: 'audit', businessType: 'audit'});
+  store.putContainer({projectId, containerId: 'audit', name: 'audit', businessType: 'single-pr'});
   await tree.hooks('install', {filename});
-  for (const repo of [repository, alias]) await setFlowPluginEnabled('project-git-hooks', false, {filename, repository: repo});
+  for (const repo of [repository, alias]) await setSetting('gitHooks.installationRequested', false, {filename, repository: repo});
   let interleavings = 0;
   const run = async (program, args, cwd) => {
     if (args.includes('--unset-all')) {
       for (const scope of [{repository}, {repository: alias}, {repository, containerId: 'audit'}]) {
-        await assert.rejects(setFlowPluginEnabled('project-git-hooks', true, {filename, ...scope}), {status: 409, code: 'uninstall-active'});
+        await assert.rejects(setSetting('gitHooks.installationRequested', true, {filename, ...scope}), {status: 409, code: 'uninstall-active'});
         interleavings++;
       }
     }
@@ -990,12 +991,12 @@ test('卸载最近一次需求扫描后到撤销配置之间，仓级和容器�
   };
   await tree.hooks('uninstall', {filename, run});
   assert.equal(interleavings, 3);
-  await setFlowPluginEnabled('project-git-hooks', true, {filename, repository, containerId: 'audit'});
+  await setSetting('gitHooks.installationRequested', true, {filename, repository, containerId: 'audit'});
   const restored = await tree.hooks('install', {filename});
   assert.equal(restored.status, 'pass');
   await rm(path.join(restored.hooksPath, 'pre-commit'));
   assert.equal((await tree.hooks('install', {filename})).status, 'pass');
-  assert.equal(store.flowPlugin('project-git-hooks', 'repository:' + repository).enabled, false);
+  assert.equal(store.projectConfig(projectId).document.gitHooks.installationRequested, false);
 });
 
 test('Git Hook installation in new authority follows writer declarations and preserves busy acceptance', async t => {
@@ -1009,15 +1010,11 @@ test('Git Hook installation in new authority follows writer declarations and pre
   const migration = phase => store.putConfigMigration({migrationKey: 'container-config-v1', phase});
   const demand = options => store.gitHookDemand(repository, options).demanders.map(row => row.containerId);
   const hooks = (action, options) => tree.hooks(action, {filename, ...options});
-  store.putFlowPlugin({id: 'project-git-hooks', scope: 'repository:' + repository, enabled: false});
   store.putProjectConfig(projectId, {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 0});
   add('acceptance', 'acceptance');
   add('writer-a', 'single-pr', {gitHooks: {installationRequested: true}});
   add('writer-b', 'standalone-task');
   store.putContainerConfigOverride(projectId, 'writer-b', {set: {'gitHooks.installationRequested': true}}, {expectedRevision: 0});
-  migration('shadow');
-  assert.deepEqual(demand(), []);
-  await assert.rejects(hooks('install'), {reason: 'plugin-disabled'});
   migration('cutover-frozen');
   assert.deepEqual(demand(), ['writer-a', 'writer-b']);
   assert.deepEqual(demand({withdrawProject: true}), ['writer-a', 'writer-b']);
@@ -1028,7 +1025,7 @@ test('Git Hook installation in new authority follows writer declarations and pre
   assert.deepEqual(retained.demanders, [{repository, containerId: 'writer-a'}]);
   migration('retired');
   const db = new DatabaseSync(filename);
-  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+  try { db.exec('DROP TABLE IF EXISTS flow_plugins'); } finally { db.close(); }
   store.putContainerConfigOverride(projectId, 'writer-a', {set: {'gitHooks.installationRequested': false}}, {expectedRevision: 0});
   store.putInstance({projectId, containerId: 'acceptance', instanceId: 'accepting'});
   assert.deepEqual(demand(), []);
@@ -1058,7 +1055,7 @@ test('Git Hook CLI refusal points to the authoritative installation setting afte
   store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
   store.close();
   const db = new DatabaseSync(filename);
-  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+  try { db.exec('DROP TABLE IF EXISTS flow_plugins'); } finally { db.close(); }
 
   const cli = spawnSync(process.execPath, ['bin/project.mjs', 'git-hooks', 'install', repository], {
     cwd: control, env: {...smokeGitEnv(), XIESHU_PROJECT_STATE: filename}, encoding: 'utf8',

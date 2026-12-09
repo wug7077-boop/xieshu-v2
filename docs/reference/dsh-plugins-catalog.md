@@ -16,27 +16,12 @@
 - 页面以所选交付 Run 为主对象，由同一份规则索引驱动「交付检查」（按提交前/推送前/合并前展示原 Run 执行证据，无证据不标通过）与「项目规则」（展示源仓「项目级 Git 钩子」卡片与项目路径白名单表单）。诊断页面由独立 `gate-diagnostics` 插件提供。
 - `api/gate-context` 回读当前配置与固定策略；`api/gate-allowlist`（唯一白名单写入口，同源 JSON 显式确认）转发至 `POST /v1/projects/path-allowlist`；`api/git-hooks` 的 GET/POST 回读或执行控制端 `git-hooks install|uninstall`；`api/gate-deliveries` / `api/gate-run` / `api/gate-trees` 消费宿主可选 `deliveryRecords` 与工作树指纹比对。停用插件只撤路由与导航，已安装的源仓 Git 钩子不受影响。[门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [L1 共享 Git 钩子](architecture-guards-and-hooks.md#l1-共享-git-钩子) · [设计与复测](../explanation/design/precommit-smoke.md)
 
-## 流程插件
-
-独立的 `@xieshu-v2/flow-plugins` bundle 注入本机 `webServer`，依赖 `@xieshu-v2/workbench-shell`、`@xieshu-v2/project-console` 与 `@xieshu-v2/daemon-client`，在 `/xieshu/flow-plugins/` 提供流程插件配置页与 API（支持 `--profile flow-plugins` 独立装配）。
-
-- 宿主配置可信控制树绝对 `repository` 路径与共享 `statePath`。写接口在 `legacy` / `shadow` 阶段经回环同源 JSON 校验转至 4330 的 `POST /v1/flow-plugins/state`（启停）或 `POST /v1/flow-plugins/configure`（候选审查设置）。切权后旧写入被冻结，启停使用三层配置，Agent 配置使用 Agent Profiles API，审查停损轮次可在「容器配置」的项目和容器编排区设置，也可通过配置 CLI/API 写入。[流程插件管理](../../packages/flow-plugins/src/index.mjs) · [独立 profile](../../profiles/dsh/flow-plugins.json) · [流程插件目录](../../src/control/flow-plugins.mjs)
-- **目录内核心插件与主落点**：
-  - `交付验证`：所有仓库常驻启用，停用请求报错；[触发与证据](../../README.md#交付验证)。
-  - `orca-issue-display-name`：默认启用（全局作用域），控制四类协枢工作树自动显示名；[命名规则](architecture-onboarding.md#工作树显示名与盘点)。
-  - `issue-review`：按仓默认开启，支持 Claude（默认）/ Codex / Antigravity、Orca 模型目录查询（Linux 默认读 `/opt/Orca/resources/app.asar.unpacked/out/cli/runtime/client.js`，可用 `XIESHU_ORCA_RUNTIME_CLIENT` 覆盖）与自定义模型 ID；切换 Agent 清空模型与强度，切换模型清空强度，每笔派审固定快照；[审查操作](../how-to/operator-communication-delegation.md#候选独立审查)。
-  - `issue-revision-admission`：仓级定稿修订准入，DSH 只管理开关不持有决定；命令以 [`bin/project.mjs`](../../bin/project.mjs) 为准，[工单定稿核对](../agents/issue-tracker.md#修订定稿与首次开工核对)。
-  - `requirement-clarification`：旧权威阶段的仓级需求澄清与 A→B 调查开关。切权后，本地 Hook 与控制端读取项目配置 `clarification.enabled` 和全局 `interaction.operatorChannel`。Hook 注入、审批卡与结项核对见[需求澄清操作指南](../how-to/requirement-clarification.md)。
-  - `project-git-hooks`、`agent-stop-guard`：旧权威阶段的兼容开关；切权后项目注入与 Hook 分别使用 C0 `gitHooks.installationRequested` 和 `guards.stop.enabled` 配置，详细语义见[强制护栏与运行时 Hook](architecture-guards-and-hooks.md)。
-  - `agent-pretool-guard`：旧权威阶段控制 PreTool 护栏；切权后受管写角色的 `pretool-r1-r4` 为不可停用的平台 Floor。项目注入将其呈现为只读条目，空闲时不阻止卸载用户级 Hook。
-
 ## 工作树与调查详情
 
-`@xieshu-v2/worktrees` 与 `@xieshu-v2/investigations` 各自注入回环 `webServer`（`observe`、`experiment` 与 `--profile flow-plugins` 默认装配，支持独立装卸）。
+`@xieshu-v2/worktrees` 与 `@xieshu-v2/investigations` 各自注入回环 `webServer`（`observe` 和 `experiment` 默认装配，支持独立装卸）。
 
 - 「工作树」的 `GET/HEAD /xieshu/worktrees/api/worktrees` 经 `worktree-inventory` 只读盘点（不接受查询参数，写方法返回 405），显示来源、绑定与命名待补状态；改名由 CLI `worktree-name backfill --apply` / `retry` 办理。
 - 「调查详情」提供 `GET /xieshu/investigations/api/{repositories,channel}` 与同源 JSON `POST /xieshu/investigations/api/investigations/{list,review}` 只读回读；批准接口返回 403，审批沿任务对话或原主会话办理。
-- 两包各自注册旧地址 `/xieshu/flow-plugins/{worktrees,investigations}` 的 GET/HEAD 307 跳转（保留原始查询串），卸载时同步释放。
 
 ## 任务对话
 
@@ -57,7 +42,8 @@
 
 `@xieshu-v2/container-config` 挂载 `/xieshu/config/` 并登记导航（`observe`/`experiment` 默认装配，支持 `--profile container-config` 或 `--container-config`）。[插件入口](../../packages/container-config/src/index.mjs) · [独立 profile](../../profiles/dsh/container-config.json)
 
-- 通过 `@xieshu-v2/daemon-client` 代理仓库列表、三层配置与 SSE；按容器呈现编排、护栏、项目澄清、平台偏好与只读 Floor，旧权威阶段呈只读状态，卸载释放路由与代理。4330 暂不可用时 SSE 返回可重试短流，浏览器沿 `Last-Event-ID` 重连并在游标落后时按授权快照重读。
+- 通过 `@xieshu-v2/daemon-client` 代理仓库列表、三层配置与 SSE；按容器呈现编排、护栏、项目澄清、平台偏好与只读 Floor，卸载释放路由与代理。4330 暂不可用时 SSE 返回可重试短流，浏览器沿 `Last-Event-ID` 重连并在游标落后时按授权快照重读。
+- 执行配置包括默认启用的 `orca.worktreeDisplayName` 与 `review.dispatchEnabled`、定稿准入 `admission.requireApprovedRevision`、澄清 `clarification.enabled`、项目 Git Hook `gitHooks.installationRequested` 和 Stop `guards.stop.enabled`。审查停损轮次由项目或单 PR 容器的 `review.maxReviewRounds` 管理，审查 Agent 在「Agent 配置」办理。受管写角色的 `pretool-r1-r4` 是只读平台 Floor。[三层配置与本地 CLI](../how-to/project-onboarding.md#容器配置工作台与本地-cli)
 - 使用「平台偏好」需先在操作端执行 `npm run project -- communication grant global --role workbench`。[工作台授权步骤](../how-to/operator-communication.md#走通一次往返)
 
 ## 观察者情报

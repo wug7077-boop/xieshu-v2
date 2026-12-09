@@ -1,6 +1,6 @@
 # 需求澄清：A 与 A→B
 
-本指南介绍 `requirement-clarification`。A 维护需求草稿。操作员在当前管控入口批准整版后，B 在独立 Orca 工作树按固定草稿、代码基准和获准执行方式调查，再将证据交回 A。本地会话 Hook 的启用和路由提示按登记库的配置权威阶段读取。此能力不替代既有 A→D/EF/O 流程，旧流程及入口保持原样。
+本指南介绍 `requirement-clarification`。A 维护需求草稿。操作员在当前管控入口批准整版后，B 在独立 Orca 工作树按固定草稿、代码基准和获准执行方式调查，再将证据交回 A。本地会话 Hook 从控制端登记库读取项目配置与全局偏好。此能力不替代既有 A→D/EF/O 流程，旧流程及入口保持原样。
 
 ## 启用与权限
 
@@ -8,28 +8,18 @@
 
 ```sh
 export XIESHU_PROJECT_STATE=/secure/control/state/projects.sqlite
-npm run --silent project -- flow-plugins enable requirement-clarification --repository owner/repo
 ```
 
-目标仓须先登记。用 `npm run --silent project -- config show --global --json` 查看 `authorityPhase`。上面的启用命令适用于 `legacy`、`shadow` 的本地 Hook，也用于仍读取旧插件的控制端入口。
-
-在 `cutover-frozen`、`retired` 阶段，按以下示例启用本地 Hook，并为它选择要提示的管控入口。分别用 `config show --repository owner/repo --json` 和 `config show --global --json` 回读当前 `revision`，替换示例中的修订号。每次不同的修改使用新的操作键。
+目标仓须先登记。按以下示例启用本地 Hook，并选择管控入口。分别用 `config show --repository owner/repo --json` 和 `config show --global --json` 回读当前 `revision`，替换示例中的修订号。每次不同的修改使用新的操作键。
 
 ```sh
 npm run --silent project -- config set --repository owner/repo --expected-revision 0 --operation-key clarify-hook-1 clarification.enabled=true
 npm run --silent project -- config set --global --expected-revision 0 --operation-key clarify-channel-1 interaction.operatorChannel=main-agent
 ```
 
-`interaction.operatorChannel` 取 `workbench` 或 `main-agent`，默认是 `workbench`。切权后，审批入口和本地 Hook 提示共用这个全局配置。
+`interaction.operatorChannel` 取 `workbench` 或 `main-agent`，默认是 `workbench`。审批入口和本地 Hook 提示共用这个全局配置。
 
-在 `legacy` / `shadow` 阶段可通过流程插件入口修改旧配置。进入 `cutover-frozen` / `retired` 后，旧写入口由冻结触发器拒绝，改用全局偏好 `interaction.operatorChannel` 设置审批入口。开启时预览在所属任务的「任务对话」里生成审批卡，操作员在卡上直接批准，系统自动唤醒绑定的任务会话，由它在原 Run 派发，「调查详情」只用于回读。停用时操作员直接在主 Agent 会话确认，主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换后立即应用到尚未批准的预览。
-
-在 `legacy` / `shadow` 阶段，也可让主 Agent 从可信控制端切换。
-
-```sh
-npm run --silent project -- flow-plugins disable workbench-control
-npm run --silent project -- flow-plugins enable workbench-control
-```
+选择 `workbench` 时，预览在所属任务的「任务对话」里生成审批卡。操作员在卡上批准，系统自动唤醒绑定的任务会话，由它在原 Run 派发。「调查详情」用于回读。选择 `main-agent` 时，操作员在主 Agent 会话确认，由主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换立即应用到尚未批准的预览。
 
 部署时将工作台限制为本机回环地址，控制树、登记库和审批入口由受托操作员控制。工作台管控开启时，能够访问本机审批接口的进程也能请求批准。
 
@@ -150,7 +140,7 @@ npm run --silent project -- clarification preview "$REPO" "$TOPIC" preview.json
 
 `preview` 返回 `approvalChannel`、`threadId` 和 `previewSequence`。批准入口按该调查自己的对话绑定选择，两种渠道按相同的决定 ID 和预览版本记录批准：
 
-- `workbench`。主题已关联任务对话（当前任务主会话已绑定的对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话）且工作台管控开启时，审批卡进入该对话。卡上列出调查目标、执行方式、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。操作员可用卡上的「调查详情」回读整版草稿，核对后点「批准调查」或「批准宿主权限实跑」。这个链接随 `@xieshu-v2/investigations` 装配。使用 `npm run workbench` 启动主工作台即可看到该链接。如果当前使用独立的 `communication` profile，需用 `npm run workbench -- --profile communication --flow-plugins` 启动并重新打开原对话，再从卡片进入 `/xieshu/investigations/`。批准同时登记待办。绑定会话空闲后自动收到办理通知，用自己的身份在预览固定的原 Run 领取调查。批准、等待会话、已派发及调查结果都回到这张卡，后续问题也在同一条对话里答复。同一决定只有一张卡，双击或回执不明后的重试仍沿同一决定，最多派发一次。
+- `workbench`。主题已关联任务对话（当前任务主会话已绑定的对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话）且工作台管控开启时，审批卡进入该对话。卡上列出调查目标、执行方式、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。操作员可用卡上的「调查详情」回读整版草稿，核对后点「批准调查」或「批准宿主权限实跑」。这个链接随 `@xieshu-v2/investigations` 装配。使用 `npm run workbench` 启动主工作台即可看到该链接。如果当前使用独立的 `communication` profile，用主工作台 `npm run workbench` 重新打开原对话，再从卡片进入 `/xieshu/investigations/`。批准同时登记待办。绑定会话空闲后自动收到办理通知，用自己的身份在预览固定的原 Run 领取调查。批准、等待会话、已派发及调查结果都回到这张卡，后续问题也在同一条对话里答复。同一决定只有一张卡，双击或回执不明后的重试仍沿同一决定，最多派发一次。
 - `main-agent`。主题尚未绑定对话（或管控已停用）时，主 Agent 在当前会话回读整版，固定的版本和范围与预览完全一致。用户明确同意这一版后，主 Agent 用以下命令记录，再在当前会话反馈并用原决定 ID 派发。这条渠道只适用于该主题的调查批准，用户全程可留在主 Agent 会话。
 
 ```sh

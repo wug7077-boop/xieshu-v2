@@ -21,8 +21,6 @@ const DRAIN_LIMIT = 1_048_576;
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
 const REQUEST_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const WORKBENCH_COMMAND_FIELDS = {
-  'flow-plugins/state': ['id', 'enabled', 'repository', 'operationKey'],
-  'flow-plugins/configure': ['id', 'repository', 'agent', 'model', 'effort', 'operationKey'],
   'agents/profiles': ['scope', 'repository', 'role', 'agent', 'model', 'effort', 'reset', 'operationKey'],
   'config/global': ['operationKey', 'expectedRevision', 'set', 'unset'],
   'config/project': ['repository', 'operationKey', 'expectedRevision', 'set', 'unset'],
@@ -79,7 +77,7 @@ function eventCursor(value) {
   return Number(value);
 }
 
-function permitsGlobalPlugins(grant, service) {
+function permitsAllRegisteredProjects(grant, service) {
   if (!['operator', 'workbench'].includes(grant.role)) return false;
   const registeredRepos = service.service().repositories;
   return registeredRepos.length > 0 && registeredRepos.every(repo => permits(grant, repo.toLowerCase()));
@@ -135,7 +133,7 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
           if (kind === 'global-config') return (!repository || repository === 'global') && !threadId && permitsGlobalConfig(current);
           if (['agent-profile', 'project-config', 'container-config'].includes(kind) &&
               !['workbench', 'operator'].includes(current.role)) return false;
-          if (repo === 'global') return !repository && !threadId && permitsGlobalPlugins(current, service);
+          if (repo === 'global') return !repository && !threadId && permitsAllRegisteredProjects(current, service);
           return permits(current, repo, id) && service.isRegistered(repo) &&
             (current.role !== 'agent' || Boolean(id && binding(id)?.sessionId === current.session));
         };
@@ -227,7 +225,7 @@ export function createCommunicationServer(service, {
           throw communicationError(400, 'invalid-query', '刷新模型目录需要 refresh=1');
         }
         const repository = query.repository === undefined ? undefined : communicationRepository(query.repository);
-        if (repository === undefined ? !permitsGlobalPlugins(grant, service)
+        if (repository === undefined ? !permitsAllRegisteredProjects(grant, service)
           : !permits(grant, repository) || !service.isRegistered(repository)) denied();
         const handler = agentProfiles?.[threadId];
         if (!handler) throw communicationError(503, 'command-unavailable', 'Agent 配置查询未装配');
@@ -246,18 +244,8 @@ export function createCommunicationServer(service, {
           WORKBENCH_COMMAND_FIELDS[controlCommand], '工作台控制命令');
         const profile = controlCommand === 'agents/profiles';
         if (profile || !config && body.operationKey !== undefined) validateOperationKey(body.operationKey, allowlist ? 512 : undefined);
-        const global = controlCommand === 'config/global' || (profile || controlCommand === 'flow-plugins/state') && body.repository === undefined;
+        const global = controlCommand === 'config/global' || profile && body.repository === undefined;
         if (!global) body.repository = communicationRepository(body.repository);
-        if (controlCommand === 'flow-plugins/state' && (typeof body.id !== 'string' || typeof body.enabled !== 'boolean')) {
-          throw communicationError(400, 'invalid-body', '插件启停需要插件 ID 和布尔值 enabled');
-        }
-        if (controlCommand === 'flow-plugins/configure' && (body.id !== 'issue-review' ||
-            (body.agent === undefined && body.model === undefined && body.effort === undefined) ||
-            (body.agent !== undefined && typeof body.agent !== 'string') ||
-            (body.model !== undefined && typeof body.model !== 'string') ||
-            (body.effort !== undefined && typeof body.effort !== 'string'))) {
-          throw communicationError(400, 'invalid-body', '候选独立审查配置需要审查 Agent、模型或思维强度文本');
-        }
         if (allowlist && (typeof body.enabled !== 'boolean' || typeof body.paths !== 'string')) {
           throw communicationError(400, 'invalid-body', '路径白名单需要布尔值 enabled 和路径文本');
         }
@@ -265,7 +253,7 @@ export function createCommunicationServer(service, {
           const current = authenticate(req.headers, service.grant);
           if (current.id !== grant.id || current.role !== grant.role) denied();
           if (global) {
-            if (config ? !permitsGlobalConfig(current) : !permitsGlobalPlugins(current, service)) denied();
+            if (config ? !permitsGlobalConfig(current) : !permitsAllRegisteredProjects(current, service)) denied();
           } else if (!permits(current, body.repository) || !service.isRegistered(body.repository)) denied();
         }
         authorize();

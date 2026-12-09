@@ -4,11 +4,9 @@ import { access, chmod, lstat, mkdir, readFile, readdir, readlink, realpath, ren
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command, sourceRepo } from '../agents/native-orca.mjs';
-import { isConfigAuthoritative } from './config-authority.mjs';
 import { listActiveWriters } from '../agents/writer-claims.mjs';
 import { openProjectStore, ownerIsDead, projectStorePath } from './project-store.mjs';
 
-const plugin = 'project-git-hooks';
 const projectStates = ['active', 'paused'];
 const conflictReason = '检测到已有 hook 或 core.hooksPath，无法接管';
 const control = fileURLToPath(new URL('../../', import.meta.url));
@@ -306,33 +304,21 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
  * 项目级 Git 钩子：在源仓 Git 公共目录安装一套自包含的 pre-commit 与 pre-push，core.hooksPath 以绝对路径指向它。
  * 钩子只拦带任务绑定的受管任务树；status 只读，install 与 uninstall 只改动源仓公共目录。
  */
-export async function projectGitHooks(action, registration, { run = command, enabled, filename, leaseId, previewUninstall = false, recoverStaleLock = false } = {}) {
+export async function projectGitHooks(action, registration, { run = command, filename, leaseId, previewUninstall = false, recoverStaleLock = false } = {}) {
   if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('未知项目级 Git 钩子操作');
   if (!registration || !projectStates.includes(registration.state)) throw new Error('需要已验收的接入项目');
   const { repository } = registration.profile;
   filename ??= await projectStorePath();
-  let pluginEnabled = enabled;
-  let authoritative = false;
+  let installationRequested = true;
   if (existsSync(filename)) {
     const store = openProjectStore(filename, {readOnly: true});
     try {
-      pluginEnabled = store.readSnapshot(() => {
-        authoritative = isConfigAuthoritative(store.configAuthorityPhase());
-        if (authoritative) return Boolean(store.get(repository) && store.gitHookDemand(repository).demanders.length);
-        const setting = enabled === undefined || enabled === null
-          ? store.flowPlugin(plugin, 'repository:' + repository.toLowerCase()) : null;
-        const configured = enabled ?? (setting ? Boolean(setting.enabled) : true);
-        return configured || Boolean(store.get(repository) && store.gitHookDemand(repository).demanders.length);
-      });
+      installationRequested = store.readSnapshot(() => Boolean(store.get(repository) && store.gitHookDemand(repository).demanders.length));
     } finally { store.close(); }
-  } else {
-    pluginEnabled ??= true;
   }
   if (action === 'install' && registration.state !== 'active') throw new Error('项目已暂停，无法安装项目级 Git 钩子');
-  if (action === 'install' && !pluginEnabled) {
-    const message = authoritative
-      ? '项目级 Git 钩子没有安装需求，请核对项目或可写容器的 gitHooks.installationRequested'
-      : '项目级 Git 钩子开关已停用，请先启用 ' + plugin;
+  if (action === 'install' && !installationRequested) {
+    const message = '项目级 Git 钩子没有安装需求，请核对项目或可写容器的 gitHooks.installationRequested';
     throw Object.assign(new Error(message), {reason: 'plugin-disabled'});
   }
   const git = gitReader(run);
@@ -370,9 +356,9 @@ export async function projectGitHooks(action, registration, { run = command, ena
     status = action === 'status' ? await observe(git, repoPath, common, directory) :
       await change(action, git, repoPath, common, directory, recoverStaleLock === true, inspectDemand);
   }
-  const preserveStatus = (authoritative && status.status === 'retained') ||
+  const preserveStatus = status.status === 'retained' ||
     (recoverStaleLock && ['retained', 'conflict'].includes(status.status));
-  return { repository, enabled: pluginEnabled, ...status, ...retention,
+  return { repository, enabled: installationRequested, ...status, ...retention,
     // 开关停用后不再安装，新派工也不登记任务绑定；已写入的绑定在钩子卸载前仍然生效。
-    ...(!pluginEnabled && !status.installation.managed && !preserveStatus && { status: 'disabled', reason: '项目级 Git 钩子开关已停用' }) };
+    ...(!installationRequested && !status.installation.managed && !preserveStatus && { status: 'disabled', reason: '项目级 Git 钩子开关已停用' }) };
 }

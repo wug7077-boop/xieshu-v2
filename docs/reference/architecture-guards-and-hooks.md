@@ -14,7 +14,7 @@
 
 ## L1 共享 Git 钩子
 
-安装面按源仓实际的 Git 公共目录归并。旧权威阶段中活跃容器继承仓级 `project-git-hooks` 设置，也可单独覆盖。切权后，活跃项目中支持 `gitHooks.installationRequested` 的活跃可写容器按覆盖、容器声明、项目有效值的顺序计算需求。只读 `acceptance` 容器的在途实例仍阻止卸载。无容器的活跃项目使用项目有效值。卸载预览可撤销项目默认，同时保留显式仍启用的容器需求。卸载计划按登记库重算需求者，实际卸载在公共目录锁内再次核对；从取得卸载租约到物理卸载结束，仓级或容器级写入若会重新启用 Git Hook 需求则返回 `409 uninstall-active`。其余需求者、在途实例或活跃 writer 仍在时返回 `retained`、需求者清单和阻断原因。最后一个需求方退出后，按安装时记录的 manifest SHA-256 与托管路径核对文件，只撤销对应的本地 Git 配置值；用户的外部路径及默认 hooks 目录中的文件保留。卸载在删除前按安装回执核验并保存逐文件摘要。恢复时再次核对回执和剩余文件，核验或回读完成前保持准入阻断。[安装与卸载](../../src/control/project-git-hooks.mjs)
+安装面按源仓实际的 Git 公共目录归并。活跃项目中支持 `gitHooks.installationRequested` 的活跃可写容器按覆盖、容器声明、项目有效值的顺序计算需求。只读 `acceptance` 容器的在途实例仍阻止卸载。无容器的活跃项目使用项目有效值。卸载预览可撤销项目默认，同时保留显式仍启用的容器需求。卸载计划按登记库重算需求者，实际卸载在公共目录锁内再次核对；从取得卸载租约到物理卸载结束，仓级或容器级写入若会重新启用 Git Hook 需求则返回 `409 uninstall-active`。其余需求者、在途实例或活跃 writer 仍在时返回 `retained`、需求者清单和阻断原因。最后一个需求方退出后，按安装时记录的 manifest SHA-256 与托管路径核对文件，只撤销对应的本地 Git 配置值；用户的外部路径及默认 hooks 目录中的文件保留。卸载在删除前按安装回执核验并保存逐文件摘要。恢复时再次核对回执和剩余文件，核验或回读完成前保持准入阻断。[安装与卸载](../../src/control/project-git-hooks.mjs)
 
 控制端在源仓 Git 公共目录安装自包含的 `pre-commit` 与 `pre-push`、检查器闭包与 `0600` 放行令牌，`core.hooksPath` 取该目录的绝对路径；源仓已有外部 hook 或外部 `core.hooksPath` 时拒绝安装。钩子只读源仓公共目录的 `writer-claims.sqlite`，按 Git 管理目录指纹找活跃且带任务绑定的 claim（`delivery` / `slice` / `governance`），其余检出直接放行。`pre-commit` 核对严格白名单、敏感路径提示、行尾空白与冲突标记；`pre-push` 拒绝受管树直推，只认平台经环境变量传入的与 `push-token` 一致的值。claims 库只读打开，忙时等 10 秒，仍不可读时拒绝并提示重试。两条规则均为客户端尽早拦截（可用 `--no-verify` 跳过），平台发布阻断与合并门禁不依赖它们。[钩子检查器](../../src/agents/git-hook-check.mjs) · [设计与复测](../explanation/design/precommit-smoke.md) · [门禁管理装配](dsh-plugins-catalog.md#门禁管理)
 
@@ -22,11 +22,11 @@
 
 Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束前执行。领域模块核对干净度、建树基准和候选末行的任务 ID 与完整 HEAD SHA，按 Claude Code、Codex CLI 或 Antigravity 协议给出放行或续办结果。用户级调用先只读检查同 Agent 仓级配置，发现已启用受管 Stop 条目时让位（Codex 另核对项目/处理器信任与同库一致）。控制端从源仓 `writer-claims.sqlite` 按 Git 管理目录指纹匹配活跃持有者；主树、澄清分支、未绑定树、插件停用或登记库缺失时放行；需要自检但状态库不可读时暂缓交卷。
 
-前提失效时，执行会话可在末行写 `XIESHU_BLOCKED <expectedId> <具体原因>`。自检在 Git 私有目录的 `0600` 会话文件中按 HEAD、porcelain 状态与交卷末行 SHA-256 指纹保存连续阻断次数；累计两次不同指纹阻断后第三次放行并向 stderr 输出结构化告警，合规交卷或报告阻塞清零。单次调用 P95 < 200ms 在负载可控的运行器（CI 或 `XIESHU_STOP_GUARD_LATENCY=1`）测量。[领域判定](../../src/domain/stop-guard-hook.mjs) · [运行时采集和安装](../../src/control/stop-guard-hook.mjs) · [开关与安装](dsh-plugins-catalog.md#流程插件)
+前提失效时，执行会话可在末行写 `XIESHU_BLOCKED <expectedId> <具体原因>`。自检在 Git 私有目录的 `0600` 会话文件中按 HEAD、porcelain 状态与交卷末行 SHA-256 指纹保存连续阻断次数；累计两次不同指纹阻断后第三次放行并向 stderr 输出结构化告警，合规交卷或报告阻塞清零。单次调用 P95 < 200ms 在负载可控的运行器（CI 或 `XIESHU_STOP_GUARD_LATENCY=1`）测量。[领域判定](../../src/domain/stop-guard-hook.mjs) · [运行时采集和安装](../../src/control/stop-guard-hook.mjs) · [开关与安装](../how-to/project-onboarding.md#受管项目注入)
 
 ## 工具执行前护栏（PreToolUse）
 
-旧权威阶段的工具执行前护栏由仓级插件 `agent-pretool-guard` 开关控制；切权后，已登记且未移除项目中的受管 `delivery`、`slice`、`governance` 写角色始终应用只读平台 Floor `pretool-r1-r4`。项目注入将其显示为只读条目（启用时 `pass`，已移除时 `disabled`，均跳过变更），不把该 Floor 当作共享底座引用；空闲时可独立卸载共享用户 Hook。护栏由 Claude Code（`Bash|Read|Write|Edit|NotebookEdit`）和 Codex CLI（`Bash|apply_patch`）的用户级 `PreToolUse` 调用。领域层零 I/O：按 Shell 词法切分命令，展开 `sh -c`/`bash -c` 与命令替换（嵌套超过 32 层按拒绝输出），识别四类规则：
+已登记且未移除项目中的受管 `delivery`、`slice`、`governance` 写角色始终应用只读平台 Floor `pretool-r1-r4`。项目注入将其显示为只读条目（启用时 `pass`，已移除时 `disabled`，均跳过变更），不把该 Floor 当作共享底座引用；空闲时可独立卸载共享用户 Hook。护栏由 Claude Code（`Bash|Read|Write|Edit|NotebookEdit`）和 Codex CLI（`Bash|apply_patch`）的用户级 `PreToolUse` 调用。领域层零 I/O：按 Shell 词法切分命令，展开 `sh -c`/`bash -c` 与命令替换（嵌套超过 32 层按拒绝输出），识别四类规则：
 - **R1**：绕过项目级 Git 钩子（提交 `-n`、`--no-verify` 及其唯一前缀缩写、`-c core.hooksPath=...` 与配置写入；保留推送 `-n/--dry-run`）；
 - **R2**：读写项目凭据与改写控制面状态；
 - **R3**：直接托管端写操作（`gh pr/issue/release` 写子命令与 `gh api` 有效写方法）；

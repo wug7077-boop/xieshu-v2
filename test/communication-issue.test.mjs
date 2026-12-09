@@ -14,7 +14,7 @@ import { grantAccess } from '../src/control/communication-access.mjs';
 import { runCommunicationHook } from '../src/control/communication-hook.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { communicationService } from '../src/control/communication.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 
@@ -74,7 +74,7 @@ test('工单草稿与原主会话经过已授权的两个入口完成修改、�
   const get = async route => (await fetch(api + route)).json();
   const write = (route, method, body) => fetch(api + route, { method, body: JSON.stringify(body),
     headers: { Origin: ctx.webServer.getOrigin(), 'Content-Type': 'application/json' } });
-  const control = enabled => setFlowPluginEnabled('workbench-control', enabled, { filename });
+  const control = enabled => setSetting('interaction.operatorChannel', enabled ? 'workbench' : 'main-agent', { filename });
   const main = (action, extra = [], input) => cli(env, [action, repository, '--issue', String(issue), ...extra], input);
   const hook = (eventName, turn_id, extra) => runCommunicationHook({ agent: 'codex', env, eventName,
     payload: { session_id: 'native-main', turn_id, ...extra } });

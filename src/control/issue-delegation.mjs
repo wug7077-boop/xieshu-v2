@@ -15,8 +15,7 @@ import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs'
 import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
-import { isDualCandidateEnabled, isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
-import { isConfigAuthoritative } from './config-authority.mjs';
+import { isDualCandidateEnabled, isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from './config-read.mjs';
 import { delegationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { currentIssueReview, deliveryIssueReview, independentReviewer, issueReviewStatus, recordIssueReview } from './issue-review.mjs';
 import { collectIssueWorkerMail } from './issue-worker-mail.mjs';
@@ -341,7 +340,7 @@ async function fulfillDelegation(ctx, record) {
       // A local B reservation is not a native dispatch. Recheck the authoritative
       // switch in beginLaunch's reserved branch. A prior attempt goes straight
       // to readback without consulting the current switch.
-      dualCandidateUnavailable = record.slot === 'B' && isConfigAuthoritative(store.configAuthorityPhase()) &&
+      dualCandidateUnavailable = record.slot === 'B' &&
         !isDualCandidateEnabled(store, record.repository, ctx.containerId);
       if (dualCandidateUnavailable) return false;
       const latest = current();
@@ -441,7 +440,7 @@ async function delegateOne(ctx, request, scope, slot, selection) {
       throw communicationError(409, 'delegation-conflict', '原委托键已绑定候选轮次，请沿原轮次核对');
     }
     const records = store.issueDelegations(threadId);
-    if (slot === 'B' && isConfigAuthoritative(store.configAuthorityPhase()) &&
+    if (slot === 'B' &&
         !records.some(item => item.round === request.round && item.slot === 'B' && isDeepStrictEqual(item.owner, owner)) &&
         !isDualCandidateEnabled(store, ctx.binding.repository, ctx.containerId)) {
       return {status: 'extension-unavailable'};

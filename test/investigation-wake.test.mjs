@@ -5,7 +5,7 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 
 const repository = 'acme/demo';
 const threadId = 'task-122';
@@ -21,7 +21,7 @@ async function fixture(t, overrides = {}) {
   const store = openProjectStore(filename);
   t.after(() => store.close());
   store.put({profile: {repository}, state: 'active'});
-  await setFlowPluginEnabled('requirement-clarification', true, {filename, repository});
+  await setSetting('clarification.enabled', true, {filename, repository});
   store.putCommunicationThread({threadId, repository, issue: 12, task: null, sessionId,
     boundAt: '2026-11-28T00:00:00.000Z', readSequence: 2});
   store.putClarificationTopic({repository, topic: 'scope', epoch: 1, tree: {path: root, identity: {key: 'wt2:scope'}},

@@ -1,3 +1,4 @@
+import { putSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHmac } from 'node:crypto';
@@ -457,7 +458,7 @@ async function live4330(t, {repoWide = false} = {}) {
   const sql = new DatabaseSync(registry);
   const service = communicationService(store, {storePath: registry});
   for (const repository of [repo, otherRepo]) store.put({state: 'active', profile: {repository}});
-  store.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: true});
+  putSetting(store, 'interaction.operatorChannel', 'workbench');
   const bind = (repository, task, suffix) => service.bind({repository, task,
     session: '10000000-0000-4000-8000-00000000000' + suffix}).threadId;
   const primary = bind(repo, 'primary', 1);
@@ -533,7 +534,7 @@ test('real 4330 source grant denies privileged routes and coordinates concurrent
     ['POST', thread + '/wakes', {}],
     ['GET', thread + '/continuation'],
     ...['register', 'mode', 'claim', 'result'].map(verb => ['POST', thread + '/continuation/' + verb, {}]),
-    ['POST', '/v1/flow-plugins/state', {}],
+    ['POST', '/v1/config/project', {repository: repo, expectedRevision: 0, operationKey: 'forbidden-config', set: {'clarification.enabled': true}}],
     ['POST', '/v1/projects/pause', {}],
     ['POST', thread + '/messages?drive=1', {operationKey: 'forbidden', text: 'drive'}],
     ['GET', '/v1/threads?repository=' + otherRepo],

@@ -1,6 +1,6 @@
 # 工作台使用与运维指南
 
-本页回答：如何启动和使用协枢 V2 的各类工作台页面（门禁管理、试验可视化与真实交付、工作树盘点与补名、门禁诊断、任务对话、Agent 配置、观察者情报）。项目总览见[README](../../README.md)，插件装配与验收见[DSH 插件开发架构](../reference/dsh-plugins.md)。
+本页回答：如何启动和使用协枢 V2 的各类工作台页面（门禁管理、试验可视化与真实交付、工作树盘点与补名、门禁诊断、任务对话、容器配置、Agent 配置、观察者情报）。项目总览见[README](../../README.md)，插件装配与验收见[DSH 插件开发架构](../reference/dsh-plugins.md)。
 
 ## 门禁管理工作台
 
@@ -72,7 +72,7 @@ npm run workbench -- --profile observe --port 4329 --temporal-address 127.0.0.1:
 
 ```sh
 npm run workbench                                   # 主工作台，导航含「工作树」
-npm run workbench -- --profile flow-plugins         # 启动流程插件、调查详情与工作树页
+npm run workbench -- --profile observe              # 观察工作台，含「工作树」与「调查详情」
 npm run project -- worktree-inventory               # 只读盘点
 npm run project -- worktree-name backfill           # 存量补名试算，不改 Orca
 npm run project -- worktree-name backfill --apply   # 按试算结果补名并记录
@@ -118,7 +118,11 @@ npm run workbench -- --profile communication --port 4329     # 只启动任务�
 
 打开 <http://127.0.0.1:4328/xieshu/communication/>，按仓库选择事项。受管项目的新单工作树工单派发确认后自动接入任务对话，右栏先展示启动事件。原主 Agent 提交首版草稿后，右栏展示版本、已定事项和未决问题。工单定稿回执经原会话确认之前，留言和答复仍由原会话受理。管控开启时可对草稿条目提议修改或在请求卡里答复。提交答复后状态依次变为「答复已保存」「任务主 Agent 已读」「已回传结果」。交付结果可附合并或部署的原始回执。页面可见时每 3 秒刷新，提交结果不明时沿用原操作键重试，不会重复记录。
 
-工作台与原会话分别取得机器授权。会话 Hook 自动取件，原主会话在实际收到后显式确认已读，再关联原答复回传结果。在 `legacy` / `shadow` 阶段，全局 `workbench-control` 决定办理入口。切权后查看「容器配置」的全局偏好 `interaction.operatorChannel`。切换后控制端拒绝此前入口的新提交。工单在定稿回执经原会话确认或开工接入后按全局管控办理，确认时原会话拿到直达该事项的链接。命令行、接口与排障见[操作指南](operator-communication.md)，装配与验收见[任务对话插件](../reference/dsh-plugins-catalog.md#任务对话)。
+工作台与原会话分别取得机器授权。会话 Hook 自动取件，原主会话在实际收到后显式确认已读，再关联原答复回传结果。在「容器配置」查看决定办理入口的全局偏好 `interaction.operatorChannel`。切换后控制端拒绝此前入口的新提交。工单在定稿回执经原会话确认或开工接入后按全局管控办理，确认时原会话拿到直达该事项的链接。命令行、接口与排障见[操作指南](operator-communication.md)，装配与验收见[任务对话插件](../reference/dsh-plugins-catalog.md#任务对话)。
+
+## 容器配置
+
+「容器配置」位于 `/xieshu/config/`，可查看项目与容器编排、护栏、澄清设置及全局偏好。它随 `observe` 和 `experiment` 装配，也可用 `--profile container-config` 单独启动。编辑前让工作台和 4330 使用同一登记库，并配置宿主凭据。[容器配置工作台与本地 CLI](project-onboarding.md#容器配置工作台与本地-cli)
 
 ## Agent 配置
 

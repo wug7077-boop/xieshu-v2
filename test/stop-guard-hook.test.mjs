@@ -10,7 +10,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
-import { listFlowPlugins, setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { manageStopGuardHooks, planStopGuardHooks, runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
@@ -267,13 +267,11 @@ test('CLI silently skips unmanaged trees, disabled plugin, malformed input and m
   git(f.tree, 'branch', '-m', 'xieshu/clarification/research');
   silent(payload(f, ''));
   git(f.tree, 'branch', '-m', 'xieshu/' + workflowId);
-  await setFlowPluginEnabled('agent-stop-guard', false, { filename: f.filename, repository });
+  await setSetting('guards.stop.enabled', false, { filename: f.filename, repository });
   silent(payload(f, ''));
   assert.equal(existsSync(path.join(f.gitDir, 'xieshu-stop-guard')), false);
-  const enabled = await setFlowPluginEnabled('agent-stop-guard', true, { filename: f.filename, repository });
-  assert.equal(enabled.enabled, true);
-  const listed = await listFlowPlugins({ filename: f.filename, repository });
-  assert.equal(listed.plugins.find(row => row.id === 'agent-stop-guard').enabled, true);
+  const enabled = await setSetting('guards.stop.enabled', true, { filename: f.filename, repository });
+  assert.equal(enabled.effective.guards.stop.enabled, true);
   assert.equal(cli(f, payload(f, '')).output.decision, 'block');
 });
 
@@ -318,7 +316,7 @@ test('unreadable claims respect Stop opt-out and still block when both databases
   const claims = path.join(f.source, '.git', 'xieshu-v2', 'writer-claims.sqlite');
   const input = payload(f, 'unfinished');
   const silent = {output: {}, stderr: ''};
-  await setFlowPluginEnabled('agent-stop-guard', false, {filename: f.filename, repository});
+  await setSetting('guards.stop.enabled', false, {filename: f.filename, repository});
   const lock = new DatabaseSync(claims);
   try {
     lock.exec('BEGIN EXCLUSIVE');
@@ -329,7 +327,7 @@ test('unreadable claims respect Stop opt-out and still block when both databases
 
   writeFileSync(claims, 'corrupt claims');
   assert.deepEqual(cli(f, input), silent);
-  await setFlowPluginEnabled('agent-stop-guard', true, {filename: f.filename, repository});
+  await setSetting('guards.stop.enabled', true, {filename: f.filename, repository});
   git(f.source, 'remote', 'remove', 'origin');
   assert.deepEqual(cli(f, input), silent);
   git(f.source, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
@@ -693,7 +691,7 @@ test('交卷前健康只读区分任务绑定、有效安装、插件停用，�
   const broken = await health();
   assert.equal(broken.status, 'invalid');
   assert.match(broken.evidence.binding.detail, /建树基准 SHA 无效/);
-  await setFlowPluginEnabled('agent-stop-guard', false, {filename: f.filename, repository});
+  await setSetting('guards.stop.enabled', false, {filename: f.filename, repository});
   const files = [f.filename,
     ...Object.values(installed.evidence.hooks).flatMap(({agents}) =>
       Object.values(agents).filter(row => row.installed).map(row => row.configPath))];
@@ -707,7 +705,7 @@ test('交卷前健康只读区分任务绑定、有效安装、插件停用，�
   assert.equal(existsSync(path.join(f.gitDir, 'config.worktree')), false);
 });
 
-test('Stop CLI switches from the legacy plugin to the project guard setting', async t => {
+test('Stop CLI reads the project guard setting across archive retirement', async t => {
   const f = fixture(t);
   await f.bind();
   const store = openProjectStore(f.filename);
@@ -715,13 +713,14 @@ test('Stop CLI switches from the legacy plugin to the project guard setting', as
     const {projectId} = store.projectIdentity(repository);
     const migration = phase => store.putConfigMigration({migrationKey: 'container-config-v1', phase});
     store.putProjectConfig(projectId, {set: {'guards.stop.enabled': false}}, {expectedRevision: 0});
-    migration('shadow');
-    assert.equal(cli(f, payload(f, '')).output.decision, 'block');
     migration('cutover-frozen');
+    const db = new DatabaseSync(f.filename);
+    t.after(() => db.close());
+    db.exec(`CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT);
+      INSERT INTO flow_plugins VALUES('agent-stop-guard', 'repository:${repository}', '{"enabled":true}');`);
     assert.deepEqual(cli(f, payload(f, '')).output, {});
     migration('retired');
-    const db = new DatabaseSync(f.filename);
-    try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+    db.exec('DROP TABLE flow_plugins');
     assert.deepEqual(cli(f, payload(f, '')).output, {});
     store.putProjectConfig(projectId, {unset: ['guards.stop.enabled']}, {expectedRevision: 1});
     assert.equal(cli(f, payload(f, '')).output.decision, 'block');

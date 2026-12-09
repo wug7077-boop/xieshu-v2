@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { evaluateManagedWrite, mergeGuardFloor } from '../src/domain/guard-floor.mjs';
 import { bindWorktreeScope, bindPathPolicy, evaluateCommitPaths } from '../src/domain/path-policy.mjs';
-import { prepareFlowPluginState } from '../src/control/flow-plugins.mjs';
 
 const violation = {status: 422, code: 'guard-floor-violation'};
 const platform = {deny: ['hooks'], allow: ['a', 'b', 'c']};
@@ -20,8 +19,6 @@ test('合并独立下界，容器仅可收紧且严格白名单必须非空', ()
     assert.throws(() => merge({nodes: {[node]: false}}), violation);
   }
   assert.deepEqual(mergeGuardFloor({role: 'clarification', stage: 'commit'}).mandatoryNodes, ['clarification-scope']);
-  assert.throws(() => prepareFlowPluginState('delivery-verification', false, {repository: 'acme/demo'}), violation);
-  assert.throws(() => prepareFlowPluginState('agent-pretool-guard', false, {repository: 'acme/demo', containerId: 'a'}), violation);
 });
 
 test('受管固定策略缺失或损坏拒绝写，未受管与完整旧策略保留语义', () => {

@@ -1,3 +1,4 @@
+import { putSetting, setSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -26,7 +27,7 @@ const taskId = issueTaskId(repository, issue);
 const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard', 'agent-pretool-guard'];
 const item = (report, id) => report.items.find(row => row.id === id);
 const gitHook = report => report.items.find(row => row.id === 'git-hooks');
-const storeScope = 'repository:' + repository;
+
 
 test('apply leaves the registry available to independent SQLite writers while external work is pending', async t => {
   const f = await fixture(t);
@@ -139,7 +140,7 @@ async function fixture(t, {linkedSource = false, defaultRegistry = false, source
     store.put(registration);
     if (!acceptanceOnly) store.putOperation(repository, {id: taskId + '-intake', type: 'issueTaskIntake', state: 'done',
       onboardPlan: registration.onboardPlan, managed: {pathPolicy: bindWorktreeScope(repository, taskId)}});
-    store.putFlowPlugin({id: 'issue-revision-admission', scope: storeScope, enabled: true});
+    putSetting(store, 'admission.requireApprovedRevision', true, {repository});
   });
   const snapshot = {checks: [
     {name: '项目接入', status: 'pass', detail: 'fixture onboarded'},
@@ -435,11 +436,12 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.equal(item(blocked.readback, 'hook-launcher').status, 'pass');
   const uninstalled = await injection('apply', {uninstall: true});
   assert.deepEqual(uninstalled.results.filter(row => row.status === 'failed'), []);
-  assert.equal(gitHook(uninstalled.readback).status, 'missing');
+  assert.equal(gitHook(uninstalled.readback).status, 'disabled');
   assert.equal(item(uninstalled.readback, 'cli').status, 'pass');
-  for (const id of pluginIds) assert.equal(item(uninstalled.readback, id).status, 'disabled');
+  for (const id of pluginIds) assert.equal(item(uninstalled.readback, id).status,
+    id === 'agent-pretool-guard' ? 'pass' : 'disabled');
   assert.equal(f.update(store => store.get(repository)).state, 'active');
-  assert.equal(f.update(store => store.flowPlugin('issue-revision-admission', storeScope)).enabled, true);
+  assert.equal(f.update(store => store.projectConfig(store.projectIdentity(repository).projectId)).document.admission.requireApprovedRevision, true);
 
   const referencesBefore = await readFile(filename);
   const userStatus = await injection('status', {user: true});
@@ -2991,14 +2993,13 @@ test('共享卸载区分 shell 的空白分隔符、参数拆分和重定向文�
 
 test('同一安装面的容器需求独立回读，最后一个需求退出后才卸载', async t => {
   const f = await fixture(t);
-  const {setFlowPluginEnabled} = await import('../src/control/flow-plugins.mjs');
   const {projectId} = f.update(store => store.projectIdentity(repository));
-  f.update(store => store.putContainer({projectId, containerId: 'second', businessType: 'test', name: 'second'}));
-  await setFlowPluginEnabled('project-git-hooks', true, {filename: f.filename, repository, containerId: 'second'});
-  await setFlowPluginEnabled('project-git-hooks', false, {filename: f.filename, repository});
+  f.update(store => store.putContainer({projectId, containerId: 'second', businessType: 'single-pr', name: 'second'}));
+  await setSetting('gitHooks.installationRequested', true, {filename: f.filename, repository, containerId: 'second'});
+  await setSetting('gitHooks.installationRequested', false, {filename: f.filename, repository});
   const install = await f.injection('apply');
   assert.equal(gitHook(install.readback).status, 'pass');
-  assert.equal(f.update(store => store.flowPlugin('project-git-hooks', storeScope)).enabled, false);
+  assert.equal(f.update(store => store.projectConfig(projectId)).document.gitHooks.installationRequested, false);
   const installed = (await f.git(f.main, 'config', '--get', 'core.hooksPath')).trim();
   const retained = await f.injection('apply', {uninstall: true});
   assert.deepEqual(gitHook(retained).demanders, [{repository, containerId: 'second'}]);
@@ -3012,19 +3013,16 @@ test('同一安装面的容器需求独立回读，最后一个需求退出后�
 
 test('authoritative injection updates only project config and keeps the writer Floor when uninstalling', async t => {
   const f = await fixture(t);
-  const ids = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard'];
   const floor = 'agent-pretool-guard';
   const item = (report, id) => report.items.find(row => row.id === id);
   const {projectId} = f.update(store => {
-    const identity = store.projectIdentity(repository);
-    for (const id of [...ids, floor]) store.putFlowPlugin({id, scope: storeScope, enabled: false});
-    store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'shadow'});
-    return identity;
+    store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
+    return store.projectIdentity(repository);
   });
-  assert.equal(item(await f.injection('status'), floor).status, 'disabled');
-  f.update(store => store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'}));
   const db = new DatabaseSync(f.filename);
   t.after(() => db.close());
+  db.exec(`CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT);
+    INSERT INTO flow_plugins VALUES('agent-pretool-guard', 'repository:${repository}', '{"enabled":false}');`);
   for (const verb of ['INSERT', 'UPDATE', 'DELETE']) {
     db.exec(`CREATE TRIGGER freeze_${verb} BEFORE ${verb} ON flow_plugins
       BEGIN SELECT RAISE(ABORT, 'flow_plugins frozen'); END`);
@@ -3048,7 +3046,7 @@ test('authoritative injection updates only project config and keeps the writer F
   assert.equal(gitHook(retained).status, 'retained');
   assert.equal(item(retained, floor).change, 'skip');
   assert.deepEqual(f.update(store => store.projectConfig(projectId)).document, {
-    schemaVersion: 1, clarification: {enabled: false}, gitHooks: {installationRequested: false},
+    schemaVersion: 1, admission: {requireApprovedRevision: true}, clarification: {enabled: false}, gitHooks: {installationRequested: false},
     guards: {stop: {enabled: false}},
   });
   const shared = await f.injection('plan', {user: true, uninstall: true});
@@ -3106,7 +3104,7 @@ test('authoritative acceptance-only recovery releases an interrupted uninstall w
   await f.injection('apply');
   const ownerPid = interruptedProjectUninstall(f, {'clarification.enabled': false});
   const db = new DatabaseSync(f.filename);
-  try { db.exec('DROP TABLE flow_plugins'); } finally { db.close(); }
+  try { db.exec('DROP TABLE IF EXISTS flow_plugins'); } finally { db.close(); }
   await assert.rejects(f.injection('apply'), /uninstall-recovery-required/);
   assert.equal(f.update(store => store.uninstallAdmissionBlocker(repository)), 'uninstall-recovery-required');
 

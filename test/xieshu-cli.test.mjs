@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { approveIssue } from '../src/control/issue-approval.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
@@ -46,7 +46,7 @@ function externalWorktree(t, orcaOptions) {
 
 test('xieshu clarification uses the calling linked worktree even when project.mjs runs in the control checkout', async t => {
   const {home, source, tree, fixture, env, filename, run, json} = externalWorktree(t, {runId: 'run_other'});
-  await setFlowPluginEnabled('requirement-clarification', true, {filename, repository});
+  await setSetting('clarification.enabled', true, {filename, repository});
   const nested = path.join(tree, 'nested');
   mkdirSync(nested);
   const foreign = path.join(home, 'foreign');

@@ -1,3 +1,4 @@
+import { putSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -103,7 +104,7 @@ async function createFixture(t, {manifest = issueDeliveryManifest, githubMethods
     threadId, repository, issue, sessionId,
     continuation: {intakeRunId: runId, sessionId, workspaceIdentity},
   });
-  store.putFlowPlugin({id: 'issue-review', scope: 'repository:' + repository.toLowerCase(), enabled: true});
+  putSetting(store, 'review.dispatchEnabled', true, {repository: repository});
   store.close();
 
   const sentBodies = [];
@@ -1312,7 +1313,7 @@ test('TD-01b AC3 & AC4: v4 review gates honor verified reviewRiskAcceptance acro
   assert.equal(pendingWait.verdict, 'wait');
 
   const db = openProjectStore(filename);
-  db.putFlowPlugin({ id: 'issue-review', scope: 'repository:' + repository.toLowerCase(), enabled: false });
+  putSetting(db, 'review.dispatchEnabled', false, {repository: repository});
   db.close();
   const disabledBlock = await activities.evaluateGate(gateContext('candidate-review', {
     stageOutcomes: { 'review-dispatch': { verdict: 'pass', receipt: { operationId: 'del-risk-v4' } } },
@@ -1321,7 +1322,7 @@ test('TD-01b AC3 & AC4: v4 review gates honor verified reviewRiskAcceptance acro
   assert.equal(disabledBlock.verdict, 'block-for-human');
   assert.equal(disabledBlock.reason, 'review-disabled');
   const dbRestore = openProjectStore(filename);
-  dbRestore.putFlowPlugin({ id: 'issue-review', scope: 'repository:' + repository.toLowerCase(), enabled: true });
+  putSetting(dbRestore, 'review.dispatchEnabled', true, {repository: repository});
   dbRestore.close();
 
   // 3. author-feedback@v3 attaches repairHistory + repeatWarning and reconciles deterministically.

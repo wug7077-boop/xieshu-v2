@@ -5,7 +5,7 @@ import { acceptanceDefinition, acceptanceDigest, acceptanceScope, acceptanceSubj
   reserveAcceptanceInstance } from '../business/acceptance/index.mjs';
 import { isReadinessBlocker, projectHealth } from './project-health.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
-import { isIssueRevisionAdmissionEnabled } from './flow-plugins.mjs';
+import { isIssueRevisionAdmissionEnabled } from './config-read.mjs';
 import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approval.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
 import { retiredDeliveryRun } from './delivery-engine.mjs';

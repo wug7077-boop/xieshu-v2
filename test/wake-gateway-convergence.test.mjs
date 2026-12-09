@@ -1,3 +1,4 @@
+import { putSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
@@ -29,7 +30,7 @@ async function fixture(t) {
   let store = openProjectStore(file);
   t.after(async () => { store.close(); await rm(dir, {recursive: true, force: true}); });
   store.put({profile: {repository}, state: 'active'});
-  store.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: true});
+  putSetting(store, 'interaction.operatorChannel', 'workbench');
   const {threadId} = await communicationService(store).bind({repository, issue: 12, session});
   store.putCommunicationThread({...store.communicationThread(threadId),
     finalization: {decisionId: 'finalized', revision: 'a'.repeat(64)}});

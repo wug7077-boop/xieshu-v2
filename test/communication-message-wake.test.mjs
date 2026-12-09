@@ -14,7 +14,7 @@ import { communicationCommand } from '../src/control/communication-cli.mjs';
 import { controllerWakeClient } from '../src/control/controller-wake-client.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { putSetting, setSetting } from './fixtures/config-settings.mjs';
 import { issueContinuationOrca } from '../src/agents/issue-continuation-orca.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { settleWakeItems } from '../src/control/wake-outbox.mjs';
@@ -87,7 +87,7 @@ async function fixture(t) {
   let store = openProjectStore(file);
   t.after(async () => { store.close(); await rm(dir, {recursive: true, force: true}); });
   store.put({profile: {repository}, state: 'active'});
-  store.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: true});
+  putSetting(store, 'interaction.operatorChannel', 'workbench');
   let service = communicationService(store);
   const {threadId} = await service.bind({repository, issue: 12, session});
   store.putCommunicationThread({...store.communicationThread(threadId),
@@ -1204,7 +1204,7 @@ test('one durable batch covers a scoped controller request and concurrent events
   service.answer(threadId, question.request.requestId, {operationKey: 'yes', answer: {text: '确认'}}, user);
   await controller.sync({intakeRunId, operationKey: 'candidate', delivery: {phase: 'checking-ci'}});
   const approvalId = 'demo-decision';
-  await setFlowPluginEnabled('requirement-clarification', true, {filename: f.file, repository});
+  await setSetting('clarification.enabled', true, {filename: f.file, repository});
   store.putClarificationTopic({repository, topic: 'scope', activeDecisionId: approvalId});
   store.putInvestigationDecision({decisionId: approvalId, threadId, revision: 'v1',
     binding: {repository, topic: 'scope', runId: 'demo-investigation', scope: {}},
@@ -1381,7 +1381,7 @@ test('re-nudge after investigation claim rebuilds only the outstanding message a
   const f = await timedWakes(t);
   f.note('message');
   const decisionId = 'claimed-investigation';
-  await setFlowPluginEnabled('requirement-clarification', true, {filename: f.file, repository});
+  await setSetting('clarification.enabled', true, {filename: f.file, repository});
   f.store.putClarificationTopic({repository, topic: 'scope', activeDecisionId: decisionId});
   const decision = {decisionId, threadId: f.threadId, revision: 'v1',
     binding: {repository, topic: 'scope', runId: 'run', scope: {}},
@@ -1521,7 +1521,7 @@ test('a claimed continuation result leaves the independent approved investigatio
   f.gateway.submit(f.threadId, {intakeRunId, operationKey: 'wake-a', itemIds: ['child:a']});
 
   const decisionId = 'investigate-b';
-  await setFlowPluginEnabled('requirement-clarification', true, {filename: f.file, repository});
+  await setSetting('clarification.enabled', true, {filename: f.file, repository});
   f.store.putClarificationTopic({repository, topic: 'scope', activeDecisionId: decisionId});
   f.store.putInvestigationDecision({decisionId, threadId: f.threadId, revision: 'v1',
     binding: {repository, topic: 'scope', runId: intakeRunId, scope: {}},

@@ -176,6 +176,7 @@ test('cold missing config tables read as empty and a writable reopen creates onl
   const tables = ['global_config', 'project_config', 'container_config_overrides', 'config_migrations'];
   raw(filename, db => {
     db.exec(tables.map(table => 'DROP TABLE ' + table).join(';'));
+    db.exec('CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT)');
     db.prepare('INSERT INTO flow_plugins VALUES(?,?,?)')
       .run('orca-issue-display-name', 'global', '{"enabled":false}');
   });
@@ -196,7 +197,7 @@ test('cold missing config tables read as empty and a writable reopen creates onl
     assert.equal(updated.foreignKeysEnabled(), true);
     assert.equal(updated.configMigration('container-config-v1'), null);
     assert.equal(updated.globalConfig().revision, 0);
-    assert.equal(updated.flowPlugin('orca-issue-display-name', 'global').enabled, false);
+    assert.equal(updated.globalConfig().document.orca, undefined);
   } finally { updated.close(); }
   raw(filename, db => {
     assert.equal(mode(db), 'delete');
@@ -221,7 +222,6 @@ test('authoritative local Hook reads from cold 0500 and 0555 directories without
   const store = openProjectStore(filename);
   store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
   store.close();
-  raw(filename, db => db.exec('DROP TABLE flow_plugins'));
   assert.equal(raw(filename, mode, true), 'delete');
   for (const permissions of [0o500, 0o555]) {
     chmodSync(dir, permissions);

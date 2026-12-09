@@ -9,7 +9,6 @@ let view;
 const sources = {
   thread: '本单配置',
   repository: '仓库角色配置',
-  'legacy-flow-plugin': '原审查配置',
   global: '全局角色配置',
   'repository-default': '仓库默认',
   'global-default': '全局默认',

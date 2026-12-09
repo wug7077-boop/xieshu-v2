@@ -20,7 +20,7 @@ import {
   validateOperationKey,
 } from '../domain/communication.mjs';
 import { normalizeWorkerNotice, normalizeWorkerReceipt } from '../domain/issue-worker-report.mjs';
-import { operatorInteractionChannel } from './flow-plugins.mjs';
+import { operatorInteractionChannel } from './config-read.mjs';
 import { approveInvestigationInThread } from './investigation-approval.mjs';
 import { investigationCards, investigationReferable } from './investigation-events.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';

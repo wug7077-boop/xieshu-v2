@@ -8,7 +8,6 @@ import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as containerConfig from '@xieshu-v2/container-config';
-import * as flowPlugins from '@xieshu-v2/flow-plugins';
 import { grantAccess } from '../src/control/communication-access.mjs';
 import { listenCommunication } from '../src/control/communication-http.mjs';
 import { communicationService } from '../src/control/communication.mjs';
@@ -61,8 +60,8 @@ test('container config DSH bundle reads, writes and streams via its same-origin 
   assert.equal((await fetch(page + 'api/events', {headers: {Origin: 'http://example.invalid'}})).status, 403);
 
   const project = await (await fetch(page + 'api/config/project?repository=' + repository)).json();
-  assert.equal(project.authorityPhase, 'legacy');
-  assert.equal(project.writable, false);
+  assert.equal(project.authorityPhase, 'retired');
+  assert.equal(project.writable, true);
   assert.deepEqual(project.containers.map(row => row.containerId), [containerId]);
   const query = new URLSearchParams({repository, containerId});
   const containerRoute = page + 'api/config/container';
@@ -77,11 +76,6 @@ test('container config DSH bundle reads, writes and streams via its same-origin 
   }
   assert.equal((await patch()).status, 403);
   assert.equal((await patch({Origin: 'http://example.invalid'})).status, 403);
-  const denied = await patch({Origin: origin});
-  assert.equal(denied.status, 409);
-  assert.equal(denied.body.code, 'config-authority-legacy');
-
-  store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
   const cursor = store.readChanges().watermark;
   const stream = await fetch(page + 'api/events', {
     headers: {'last-event-id': String(cursor)}, signal: AbortSignal.timeout(5000),
@@ -101,10 +95,6 @@ test('container config DSH bundle reads, writes and streams via its same-origin 
   assert.match(frames, /"entityKind":"container-config"/);
   assert.match(frames, /"repository":"owner\/config-fixture"/);
 
-  await ctx.plugin(flowPlugins, {repository: process.cwd(), ...options});
-  const legacyPage = await fetch(origin + '/xieshu/flow-plugins/', {redirect: 'manual'});
-  assert.equal(legacyPage.status, 200);
-  assert.match(await legacyPage.text(), /<h1>流程插件<\/h1>/);
   await fiber.dispose();
   // Disposing the plugin releases a waiting stream reader without waiting for the control end.
   await reader.read().catch(() => {});

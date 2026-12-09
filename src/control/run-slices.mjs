@@ -15,7 +15,7 @@ import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { parseSlicePlan } from '../domain/slice-plan.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
 import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
-import { isFlowPluginEnabled } from './flow-plugins.mjs';
+import { isProjectGitHooksEnabled, readExecutionConfig } from './config-read.mjs';
 import { readProject } from './read-project.mjs';
 import { noteWorktreeBindings } from './worktree-naming.mjs';
 
@@ -54,7 +54,7 @@ async function prepare(taskId, planPath, profilePath, issue) {
 }
 
 export async function sliceClaimBinding({repository, workflowId}, slice, allowedPaths, floor, filename) {
-  if (!floor && !await isFlowPluginEnabled('project-git-hooks', {repository, containerId: 'single-pr-default', filename})) return undefined;
+  if (!floor && !await readExecutionConfig(filename, store => isProjectGitHooksEnabled(store, repository, 'single-pr-default'))) return undefined;
   return {role: 'slice', baseSha: slice.baseSha,
     pathPolicy: bindWorktreeScope(repository, workflowId + '/' + slice.id, allowedPaths, floor)};
 }

@@ -12,7 +12,7 @@ import { clarification, clarificationReview } from '../src/control/requirement-c
 import { communicationService } from '../src/control/communication.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 import { setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { retryWorktreeName } from '../src/control/worktree-inventory.mjs';
 import { assertApprovedIssueCard } from '../src/control/issue-approval.mjs';
@@ -62,7 +62,7 @@ async function fixture(t) {
     repos.push(repo);
     const store = openProjectStore(filename);
     try { store.put({profile: {repository: name, baseBranch: 'main'}, state: 'active'}); } finally { store.close(); }
-    await setFlowPluginEnabled('requirement-clarification', true, {filename, repository: name});
+    await setSetting('clarification.enabled', true, {filename, repository: name});
     const target = addTree(repo, 'investigator', '', head);
     return {repo, target, head, source};
   }
@@ -147,7 +147,7 @@ async function fixture(t) {
   const preview = {decisionId: 'release-01', runId, targetIdentity: first.target.identity.key, codeBase: first.head};
   const review = (action, input = {}, repository = first.repo.name) =>
     clarificationReview(action, repository, input, {run, filename});
-  const toggle = enabled => setFlowPluginEnabled('workbench-control', enabled, {filename});
+  const toggle = enabled => setSetting('interaction.operatorChannel', enabled ? 'workbench' : 'main-agent', {filename});
   // 工作台批准从任务对话的专用事件动作提交；控制端随即沿原决定接续派发。
   const approveAs = async (actor, {decisionId, revision}, entry = threadId) => {
     const store = openProjectStore(filename);
@@ -227,7 +227,7 @@ test('AC2 an unknown first-save response recovers the reserved tree without a se
 
 test('#123 AC2/AC5: 命名开关停用时跳过；Orca 拒绝时主题照常保存并记下待补原因，续办只补这一棵树', async t => {
   const off = await fixture(t);
-  await setFlowPluginEnabled('orca-issue-display-name', false, {filename: off.filename});
+  await setSetting('orca.worktreeDisplayName', false, {filename: off.filename});
   const skipped = await off.call('save', {expectedVersion: null, draft});
   assert.deepEqual([off.trees.get(skipped.tree.identity).displayName, namingRecords(off).map(({state, reason}) => [state, reason])],
     ['clarification-recover', [['skipped', 'plugin-disabled']]]);
@@ -603,7 +603,7 @@ test('AC6 disabling the one repository switch blocks both entries including an a
   const p = await f.call('preview', f.preview);
   await f.toggle(false);
   await f.confirm(p);
-  await setFlowPluginEnabled('requirement-clarification', false, {filename: f.filename, repository: f.repo.name});
+  await setSetting('clarification.enabled', false, {filename: f.filename, repository: f.repo.name});
   await assert.rejects(f.call('open'), /显式启用/);
   await assert.rejects(f.call('dispatch', p.decisionId), /显式启用/);
   assert.equal(f.state.starts, 0);

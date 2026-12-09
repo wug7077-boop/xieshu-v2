@@ -4,7 +4,7 @@ import { communicationEntry, normalizeSessionId, workbenchThreadUrl } from '../d
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import { previewIssue } from './issue-admission.mjs';
-import { operatorInteractionChannel } from './flow-plugins.mjs';
+import { operatorInteractionChannel } from './config-read.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 function validIssue(repository, number) {

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { clarificationTree } from '../agents/clarification-worktree.mjs';
 import { createClarificationDraft, DEFAULT_GRILLING_GUIDE, extractOpenQuestions, formatClarificationDraft } from '../domain/clarification-draft.mjs';
 import { commitTopicFile, draftPath, readTopicFile, textVersion, writeTopicFile } from './clarification-files.mjs';
-import { isRequirementClarificationEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { isRequirementClarificationEnabled, isWorktreeDisplayNameEnabled } from './config-read.mjs';
 import { clarificationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 
 export function requireFields(input, fields) {

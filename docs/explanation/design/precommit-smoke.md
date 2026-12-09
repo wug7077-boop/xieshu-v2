@@ -22,7 +22,7 @@ npm run project -- git-hooks uninstall owner/repo
 
 状态取 `pass / missing / drifted / conflict / disabled`，卸载保留时返回 `retained`。状态回读给出源仓目录、`core.hooksPath` 的当前取值、逐文件内容比对结果，以及令牌是否存在（不回显内容）。`conflict` 表示源仓已有外部 hook、外部 `core.hooksPath`、协枢目录里有非协枢文件，或令牌不是普通文件，附具体原因。`drifted` 表示已接管但目录或文件缺失、内容与当前版本不符、令牌缺失或权限不是 `0600`。开关停用且尚未安装时为 `disabled`。
 
-在 `legacy`、`shadow` 阶段，安装需求沿用仓和容器的 `project-git-hooks` 流程插件开关。在 `cutover-frozen`、`retired` 阶段，安装需求使用 `gitHooks.installationRequested`。活跃项目的活跃可写容器按覆盖、声明、项目有效值的顺序取值，无容器的活跃项目使用项目有效值。只读验收容器不要求补装 Git Hook。配置入口见[配置读取与修改](../../how-to/project-onboarding.md#容器配置工作台与本地-cli)。
+安装需求使用 `gitHooks.installationRequested`。活跃项目的活跃可写容器按覆盖、声明、项目有效值的顺序取值，无容器的活跃项目使用项目有效值。只读验收容器不要求补装 Git Hook。配置入口见[配置读取与修改](../../how-to/project-onboarding.md#容器配置工作台与本地-cli)。
 
 项目卸载撤销项目层需求。其他显式容器需求、在途实例或 writer claim 会保留共享安装，结果为 `retained`。最后一个需求退出且源仓空闲时按安装指纹卸载。源仓有外部 hook 冲突时保留原状并告警。派工沿用建树计划中固定的开关和既有绑定。
 

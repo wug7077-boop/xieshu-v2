@@ -372,19 +372,17 @@ function normalizeCandidateRecord(record, role, source, scope) {
  * Pure inheritance resolver:
  * 1. thread:<id> role override (observer)
  * 2. repository:<owner/repo> role override
- * 3. legacyRecord (e.g. legacy flow_plugins issue-review row)
- * 4. global role override
- * 5. repository:<owner/repo> default role
- * 6. global default role
- * 7. envAgent (XIESHU_ORCA_AGENT)
- * 8. built-in fallback (DEFAULT_AGENT)
+ * 3. global role override
+ * 4. repository:<owner/repo> default role
+ * 5. global default role
+ * 6. envAgent (XIESHU_ORCA_AGENT)
+ * 7. built-in fallback (DEFAULT_AGENT)
  */
 export function resolveAgentProfile({
   role,
   repository = null,
   threadId = null,
   records = [],
-  legacyRecord = null,
   envAgent = null,
   strictEnv = false,
 } = {}) {
@@ -406,9 +404,6 @@ export function resolveAgentProfile({
   }
   if (repoScope && descriptor.scopes.includes(REPOSITORY_PROFILE_SCOPE)) {
     layers.push([byKey.get(`${repoScope}\0${role}`), 'repository', repoScope]);
-  }
-  if (legacyRecord && repoScope) {
-    layers.push([legacyRecord, 'legacy-flow-plugin', repoScope]);
   }
   layers.push([byKey.get(`${GLOBAL_PROFILE_SCOPE}\0${role}`), 'global', GLOBAL_PROFILE_SCOPE]);
   if (role !== 'default') {

@@ -182,7 +182,7 @@ test('managed plans freeze delivery and acceptance profiles, including for legac
   await configure('delivery', 'codex', 'delivery-model', 'high');
   await configure('acceptance', 'claude', 'accept-model', 'medium');
   const {run, state} = fakeHost();
-  const options = {stateFile: filename, readTitle: () => input.issueTitle, pluginEnabled: () => false,
+  const options = {stateFile: filename, readTitle: () => input.issueTitle, readConfig: () => ({enableDisplayName: false, enableGitHooks: false}),
     planWorktree: args => planIssueWorktree(args, {run})};
   const delivery = await resolveIssueWorktreePlan(input, input, null, options);
   const readonly = await resolveIssueWorktreePlan({...input, acceptance: 'read-only'}, input, null, options);

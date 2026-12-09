@@ -1,3 +1,4 @@
+import { putSetting } from './fixtures/config-settings.mjs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
@@ -14,7 +15,6 @@ import { grantAccess, machineCredential } from '../src/control/communication-acc
 import { communicationService, continuationCommunicationFacts } from '../src/control/communication.mjs';
 import { issueContinuationActivities } from '../src/control/issue-continuation-activities.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { WORKBENCH_CONTROL } from '../src/control/flow-plugins.mjs';
 
 const repository = 'example/continuation';
 const sessionId = randomUUID();
@@ -102,7 +102,7 @@ test('通信事实沿原请求和答复事件，接入前已解决的答复不�
   const store = openProjectStore(':memory:');
   try {
     store.put({ profile: { repository }, state: 'active' });
-    store.putFlowPlugin({ id: WORKBENCH_CONTROL, scope: 'global', enabled: true });
+    putSetting(store, 'interaction.operatorChannel', 'workbench');
     const service = communicationService(store);
     const { threadId } = service.bind({ repository, issue: 105, session: sessionId });
     // 定稿回执经原会话确认后该事项沿全局入口开放，工作台的答复发生在定稿之后。
