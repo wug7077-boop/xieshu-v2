@@ -131,6 +131,32 @@ const approvalWait = (pr, sha) => ({state: 'WAITING_HUMAN', phase: 'awaiting-app
 const reviewRiskWait = sha => ({state: 'WAITING_HUMAN', phase: 'awaiting-review-risk-decision',
   reason: '等待维护者对审查停损候选做风险接受放行或取消拆单', waiting: {kind: 'review-risk-decision', sha}});
 
+test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
+  const sha = 'a'.repeat(40);
+  const mergeSha = 'b'.repeat(40);
+  const events = ['awaiting-approval', 'merged'].map((phase, index) => ({sequence: index + 1,
+    type: 'delivery.changed', at: AT, actor: {role: 'control'},
+    delivery: {phase, pr: 21, sha, ...(phase === 'merged' ? {mergeSha} : {})}}));
+  const summary = thread({lastSequence: 2});
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'workbench',
+      requests: [], references: {}, investigations: [], events}})],
+  ], {search: `?thread=${THREAD}`});
+  for (const [index, label] of ['等待人工合并批准', '已合入主线'].entries()) {
+    const card = page.node('event-' + (index + 1));
+    assert.match(card.textContent, new RegExp(label));
+    assert.match(card.textContent, new RegExp(sha));
+    const links = card.querySelectorAll('a');
+    assert.equal(links[0].textContent, 'PR #21');
+    assert.equal(links[0].href, 'https://github.com/acme/demo/pull/21');
+    if (index === 1) {
+      assert.equal(links[1].textContent, '合并提交 · ' + mergeSha);
+      assert.equal(links[1].href, 'https://github.com/acme/demo/commit/' + mergeSha);
+    }
+  }
+});
+
 test('线程列表只为待人工合并批准与审查停损裁决显示对应徽标', async () => {
   const driveStates = [approvalWait(21, 'a'.repeat(40)), reviewRiskWait('b'.repeat(40)),
     {state: 'WAITING_HUMAN', waiting: {kind: 'idle'}}, {state: 'WAITING_EXTERNAL', waiting: {kind: 'delivery'}},

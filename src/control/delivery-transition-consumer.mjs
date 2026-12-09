@@ -1,16 +1,38 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { COMMUNICATION_SCHEMA_VERSION, SESSION_ID_PATTERN } from '../domain/communication.mjs';
 import { enqueueWake, settleWakeItems } from './wake-outbox.mjs';
 
 export const DELIVERY_TRANSITION_CONSUMER = 'communication-v2';
 
-const validSha = value => /^[a-f0-9]{40}$/.test(value ?? '');
+const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+
+function projectMilestone(store, thread, event, delivery) {
+  const {phase, pr, sha, mergeSha} = delivery;
+  const {threadId, sessionId, continuation} = thread;
+  const key = createHash('sha256').update(JSON.stringify([event.runId, phase, pr, sha, mergeSha])).digest('hex');
+  const operationKey = 'delivery-milestone-' + key;
+  if (store.communicationOperation(threadId, operationKey)) return;
+
+  const reportId = event.payload.state.target.reportId;
+  const executorSessionId = typeof reportId === 'string' ? /^([^#]+)#.+$/.exec(reportId)?.[1] : undefined;
+  const notify = SESSION_ID_PATTERN.test(executorSessionId ?? '') &&
+    continuation?.intakeRunId === event.runId && continuation.sessionId === sessionId &&
+    continuation.workspaceIdentity && executorSessionId.toLowerCase() !== sessionId.toLowerCase();
+  store.appendCommunicationEvent({
+    schemaVersion: COMMUNICATION_SCHEMA_VERSION, eventId: randomUUID(), threadId,
+    sequence: store.communicationLastSequence(threadId) + 1, type: 'delivery.changed', at: event.recordedAt,
+    actor: {role: 'control'}, operationKey, content: {intakeRunId: event.runId, delivery}, delivery,
+    ...(!notify && {timelineOnly: true}),
+  });
+}
 
 function projectTransition(store, thread, event) {
   const {state, continuation} = event.payload;
   const {phase, target, verdict, mergeSha} = state;
   const prior = store.threadDriveSnapshot(thread.threadId);
   const previous = prior?.intakeRunId === event.runId ? prior : null;
-  const ready = continuation.items.filter(item => item.ready && !item.claim && continuation.mode === 'active');
+  const ready = thread.continuation && continuation.mode === 'active'
+    ? continuation.items.filter(item => item.ready && !item.claim) : [];
   const readyIds = new Set(ready.map(item => item.id));
   const earlier = (previous?.ready ?? []).map(item => item.id);
   const removed = earlier.filter(id => !readyIds.has(id));
@@ -30,9 +52,16 @@ function projectTransition(store, thread, event) {
       }
     }
   }
-  if (phase === 'merged' && validSha(target?.sha) && validSha(mergeSha) && Number.isSafeInteger(target.pr) && target.pr > 0) {
-    const mergedDelivery = {pr: target.pr, sha: target.sha, mergeSha};
+  const pr = target?.pr;
+  const sha = target?.sha;
+  const completeCandidate = validSha(sha) && Number.isSafeInteger(pr) && pr > 0;
+  const mergedDelivery = phase === 'merged' && completeCandidate && validSha(mergeSha) ? {pr, sha, mergeSha} : null;
+  if (mergedDelivery) {
     if (!thread.mergedDelivery) store.putCommunicationThread({...thread, mergedDelivery});
+  }
+  if (thread.issue && event.workflowId === thread.threadId + '-intake' && completeCandidate) {
+    if (phase === 'awaiting-approval') projectMilestone(store, thread, event, {state: 'active', phase, pr, sha});
+    if (mergedDelivery) projectMilestone(store, thread, event, {state: 'ended', phase, ...mergedDelivery});
   }
   const reviewCircuitBreaker = state.reviewCircuitBreaker && typeof state.reviewCircuitBreaker === 'object'
     ? {
@@ -74,7 +103,9 @@ export function consumeDeliveryTransitions(store, {limitPerStream = 128} = {}) {
         if (reservation?.engineVersion !== 'v2' || reservation.workflowId !== event.workflowId ||
             reservation.onboardPlan !== project?.onboardPlan || reservation.runId !== event.runId ||
             event.runId !== epoch || stream !== event.threadId || event.engineVersion !== 'v2' ||
-            (thread && (thread.repository !== event.repository.toLowerCase() || thread.continuation?.intakeRunId !== event.runId ||
+            (thread && (thread.repository !== event.repository.toLowerCase() ||
+              (thread.continuation && thread.continuation.intakeRunId !== event.runId) ||
+              (!thread.continuation && (reservation.type !== 'issueTaskIntake' || event.workflowId !== thread.threadId + '-intake')) ||
               (event.payload.continuation.sessionId && thread.sessionId !== event.payload.continuation.sessionId)))) {
           store.putTransitionCursor({...cursor, blockedReason: 'original-v2-run-unconfirmed'});
           return false;

@@ -19,6 +19,7 @@ import { issueContinuationOrca } from '../src/agents/issue-continuation-orca.mjs
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { settleWakeItems } from '../src/control/wake-outbox.mjs';
 import { communicationService, continuationCommunicationFacts } from '../src/control/communication.mjs';
+import { consumeDeliveryTransitions } from '../src/control/delivery-transition-consumer.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const repository = 'example/f17';
@@ -1303,6 +1304,97 @@ function appendNotice(f, type, payload) {
     sequence: f.store.communicationLastSequence(f.threadId) + 1, ...payload};
   f.store.appendCommunicationEvent(event);
   return event;
+}
+
+for (const {name, executor, registered = true, wakes = false} of [
+  {name: 'independent coordinator', executor: '22222222-2222-4222-8222-222222222222', wakes: true},
+  {name: 'delivery executor', executor: session},
+  {name: 'delivery executor without continuation', executor: session, registered: false},
+  {name: 'unconfirmed executor'},
+]) {
+  test(`V2 delivery milestones notify only an independent coordinator (${name})`, async t => {
+    const sent = [];
+    const f = await timedWakes(t, {transport: {
+      senderAvailable: async () => true,
+      locate: async () => ({state: 'idle', workspaceIdentity}),
+      send: async (owner, mail) => { sent.push({owner, mail}); return {messageId: 'msg_' + sent.length}; },
+    }});
+    const command = await agentCommand(t, f);
+    const {store, threadId} = f;
+    const runId = 'original-v2-run';
+    const workflowId = threadId + '-intake';
+    store.putOperation(repository, {id: workflowId, workflowId, runId, type: 'issueTaskIntake', state: 'reserved', engineVersion: 'v2'});
+    if (registered) {
+      const thread = store.communicationThread(threadId);
+      store.putCommunicationThread({...thread, continuation: {intakeRunId: runId, sessionId: session, workspaceIdentity}});
+    }
+    const sha = 'a'.repeat(40);
+    const mergeSha = 'b'.repeat(40);
+    const target = {pr: 17, sha, reportId: executor ? `${executor}#entry:1:${sha}` : 'opaque-orca-message-id'};
+    let sequence = 0;
+    const transition = (phase, extra = {}) => store.appendTransitionEvent({
+      stream: threadId, epoch: runId, workflowId, threadId, runId, repository, engineVersion: 'v2',
+      sequence: ++sequence, kind: 'delivery.' + phase,
+      payload: {state: {phase, target, ...extra}, continuation: {
+        mode: phase === 'merged' ? 'closed' : registered ? 'active' : 'unregistered',
+        items: [], ...(registered && {sessionId: session}),
+      }},
+    });
+    const milestones = () => f.service.view(threadId).events.filter(event => event.type === 'delivery.changed');
+    const checkWake = async (event, count) => {
+      assert.deepEqual(store.pendingWakeOutbox(threadId).map(row => [row.kind, row.sequence, row.sessionId]),
+        wakes ? [['delivery.changed', event.sequence, session]] : []);
+      await f.gateway.poll();
+      await f.gateway.poll();
+      assert.equal(sent.length, wakes ? count : 0);
+      if (wakes) {
+        assert.equal(sent.at(-1).owner, session);
+        assert.match(sent.at(-1).mail.body, new RegExp(`事件 #${event.sequence} delivery:${event.sequence}`));
+        if (event.delivery.phase === 'merged') {
+          assert.equal(store.communicationThreadBySession(session), null);
+          assert.match(sent.at(-1).mail.body, new RegExp(`show.*ack --sequence ${event.sequence}`));
+          assert.equal((await command('show')).events.at(-1).eventId, event.eventId);
+        } else {
+          assert.equal((await command('read')).pending.at(-1).eventId, event.eventId);
+        }
+        await command('ack', '--sequence', String(event.sequence));
+        await f.gateway.poll();
+        assert.deepEqual(store.pendingWakeOutbox(threadId), []);
+      }
+    };
+
+    transition('launching');
+    transition('checking-ci');
+    transition('awaiting-approval');
+    transition('checking-ci');
+    transition('awaiting-approval');
+    assert.equal(consumeDeliveryTransitions(store), 5);
+    assert.equal(consumeDeliveryTransitions(store), 0);
+    assert.deepEqual(milestones().map(({delivery: {phase, pr, sha}}) => ({phase, pr, sha})),
+      [{phase: 'awaiting-approval', pr: 17, sha}]);
+    const [approval] = milestones();
+    assert.deepEqual(f.service.view(threadId).driveState.pending.map(item => item.id),
+      wakes ? ['delivery:' + approval.sequence] : []);
+    if (!wakes) assert.deepEqual((await command('read')).pending, []);
+    await checkWake(approval, 1);
+    const waiting = f.service.view(threadId).driveState;
+    assert.equal(waiting.state, 'WAITING_HUMAN');
+    if (registered) assert.deepEqual(waiting.waiting, {kind: 'merge-approval', pr: 17, sha});
+    assert.deepEqual(waiting.pending, []);
+
+    transition('rechecking-for-merge');
+    transition('merged', {mergeSha});
+    transition('merged', {mergeSha});
+    assert.equal(consumeDeliveryTransitions(store), 3);
+    assert.equal(consumeDeliveryTransitions(store), 0);
+    assert.equal(milestones().length, 2);
+    const [, merged] = milestones();
+    assert.deepEqual(merged.delivery, {state: 'ended', phase: 'merged', pr: 17, sha, mergeSha});
+    await checkWake(merged, 2);
+    const terminal = f.service.view(threadId).driveState;
+    assert.equal(terminal.state, 'TERMINAL');
+    assert.deepEqual(terminal.pending, []);
+  });
 }
 
 test('ack of a newer batched message leaves the worker report overdue until receive-report', async t => {

@@ -350,7 +350,7 @@ function renderWakeAlert(item, event) {
   item.append(button);
 }
 
-function renderEvent(event, requests, references, latestDraftSequence, readSequence) {
+function renderEvent(event, requests, references, latestDraftSequence, readSequence, repository) {
   const internal = event.type === 'worker.reported' || event.type === 'worker.received' || event.type === 'investigation.dispatched';
   const item = element('li', 'event ' + (internal ? 'worker-progress' : event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
   item.id = 'event-' + event.sequence;
@@ -381,8 +381,20 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
     item.append(element('h3', 'delivery-title', '独立审查结论已到达'),
       element('p', 'text', `委托 ${delegationId} · 候选 ${sha} · ${findings} 项发现${breakdown}`));
   } else if (event.type === 'delivery.changed') {
-    item.append(element('h3', 'delivery-title', '交付状态更新'),
-      element('p', 'text', [event.delivery.phase, event.delivery.sha].filter(Boolean).join(' · ')));
+    const {phase, pr, sha, mergeSha} = event.delivery;
+    const labels = {'awaiting-approval': '等待人工合并批准', merged: '已合入主线'};
+    item.append(element('h3', 'delivery-title', '交付状态更新'), element('p', 'text', labels[phase] ?? phase));
+    if (pr) {
+      const link = element('a', '', 'PR #' + pr);
+      link.href = 'https://github.com/' + repository + '/pull/' + pr;
+      item.append(link);
+    }
+    if (sha) item.append(element('p', 'text', '候选 SHA · ' + sha));
+    if (mergeSha) {
+      const link = element('a', '', '合并提交 · ' + mergeSha);
+      link.href = 'https://github.com/' + repository + '/commit/' + mergeSha;
+      item.append(link);
+    }
   } else if (event.type === 'agent.paused') {
     item.append(element('h3', 'delivery-title', '主 Agent 申报阻塞'), element('p', 'text', event.pause.reason));
   } else if (event.type === 'worker.reported') {
@@ -553,7 +565,7 @@ function renderThread() {
     drafts.set(form.dataset.request, form.querySelector('textarea')?.value ?? form.querySelector('input:checked')?.value ?? '');
   }
   const latestDraft = events.findLast(event => event.type === 'draft.submitted');
-  timeline.replaceChildren(...events.map(event => renderEvent(event, requests, references, latestDraft?.sequence, thread.readSequence)));
+  timeline.replaceChildren(...events.map(event => renderEvent(event, requests, references, latestDraft?.sequence, thread.readSequence, thread.repository)));
   for (const form of timeline.querySelectorAll('form[data-request]')) {
     const draft = drafts.get(form.dataset.request) ?? '';
     const textarea = form.querySelector('textarea');
