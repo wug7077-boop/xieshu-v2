@@ -428,6 +428,29 @@ test('cutover on a registry initially without an archive verifies its recorded a
   assert.equal(verified.status, 'ok', JSON.stringify(verified.conflicts));
   assert.deepEqual(verified.freezeTriggers, []);
   assert.equal(verified.sourceDigest, cutover.sourceDigest);
+
+  const cli = (...args) => JSON.parse(execFileSync(process.execPath,
+    ['bin/project.mjs', 'config', 'retire', ...args, '--state', filename, '--json'], {encoding: 'utf8'}));
+  const preflight = cli();
+  assert.equal(preflight.status, 'ready', JSON.stringify(preflight.conflicts));
+  assert.equal(cli('--apply').status, 'ok');
+  assert.equal(cli('--apply').changed, false);
+  assert.equal(archiveSchemaCount(read), 0);
+});
+
+test('retirement still blocks stray freeze triggers and a missing recorded archive', t => {
+  const {filename, store, read} = registry(t);
+  store.close();
+  assert.equal(cutoverConfig(filename, {apply: true, now}).status, 'ok');
+  read(db => db.exec(`CREATE TRIGGER freeze_flow_plugins_stray AFTER INSERT ON projects BEGIN SELECT 1; END`));
+  const stray = retireConfig(filename);
+  assert.equal(stray.status, 'blocked');
+  assert.ok(stray.conflicts.some(row => row.reason === 'incorrect-freeze-trigger'));
+
+  read(db => db.exec('DROP TRIGGER freeze_flow_plugins_stray; DROP TABLE flow_plugins'));
+  const missingArchive = retireConfig(filename);
+  assert.equal(missingArchive.status, 'blocked');
+  assert.ok(missingArchive.conflicts.some(row => row.reason === 'flow-plugins-archive-drift'));
 });
 
 test('CLI dry run and two shadow commits reconcile all ten plugins, archived rows, reviews and Floors', t => {

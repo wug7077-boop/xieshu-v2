@@ -73,7 +73,7 @@ npm run --silent project -- config unset --repository owner/repo --expected-revi
 
 ### 配置盘点与退役
 
-用 `npm run --silent project -- config inspect [--state <path>]` 从同一只读快照盘点配置分布、声明与覆盖、有效读数和在途记录。省略路径时沿用 `XIESHU_PROJECT_STATE` 或默认登记库路径。
+用 `npm run --silent project -- config inspect [--state <path>]` 从同一只读快照查看归档配置、容器声明和在途记录。切权后，盘点中的 `gitHookDemand` 使用当前项目与容器配置。用 `config show` 查看各配置范围的有效值和来源。省略路径时沿用 `XIESHU_PROJECT_STATE` 或默认登记库路径。
 
 升级既有宿主前，确认登记库已完成两个切权放行点并在 `cutover-frozen` 稳定运行，或者已经退役。切权结果与阶段边界见 [ADR-0003](../adr/0003-retire-flow-plugins-for-container-config.md)。新登记库直接初始化为 `retired`。
 

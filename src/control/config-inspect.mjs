@@ -4,8 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { isValidRepository, singlePrContainerConfig } from '../domain/project.mjs';
 import { DEFAULT_ISSUE_REVIEW_AGENT } from '../domain/issue-review.mjs';
 import { isAgentAllowedForRole, resolveAgentProfile } from '../platform/contracts/agent-profiles.mjs';
+import { configAuthorityPhase, isConfigAuthoritative } from './config-authority.mjs';
 import { hookDatabaseMissing } from './hook-registry-read.mjs';
-import { containerConfigMigrationKey, validateContainerFloor } from './project-store.mjs';
+import { containerConfigMigrationKey, projectGitHookDemandReader, validateContainerFloor } from './project-store.mjs';
 
 const GLOBAL_SCOPE = 'global';
 const REPOSITORY_SCOPE = 'repository';
@@ -265,13 +266,13 @@ function gitHookDemandFailure(rows, { repository, scope, state, projectId, conta
     return { enabled: null, source: 'invalid-container-config', scope: containerPluginScope(repository, invalidContainer.container_id) };
   }
   const scopes = [scope, ...containers.map(row => containerPluginScope(repository, row.container_id))];
-  const failed = scopes.find(candidate => unreadableRow(rows.get(rowKey(GIT_HOOKS, candidate))));
+  const failed = scopes.find(candidate => unreadableRow(rows?.get(rowKey(GIT_HOOKS, candidate))));
   return failed ? { enabled: null, source: 'invalid-row', scope: failed }
     : { enabled: null, source: 'unreadable-demand', scope };
 }
 
 function effectiveValues(rows, project, { container } = {}) {
-  const { hooks, repository, scope: repositoryScope, state, demandFailure, demanders } = project;
+  const { hooks, repository, scope: repositoryScope, state, demandFailure, demanders, settings } = project;
   const registered = state !== 'removed' && state !== 'unreadable';
   const containerScope = repositoryScope && container && containerPluginScope(repository, container.container_id);
   return archiveEntries.map(entry => {
@@ -289,7 +290,8 @@ function effectiveValues(rows, project, { container } = {}) {
     if (id === GIT_HOOKS && demandFailure) {
       gitHookDemand = { ...demandFailure, demandsHook: null };
     } else if (id === GIT_HOOKS) {
-      const setting = gitHookSwitch(rows, containerScope, injection);
+      const resolved = settings?.get(container?.container_id ?? null);
+      const setting = resolved ? {...resolved, scope: containerScope ?? scope} : gitHookSwitch(rows, containerScope, injection);
       const demandsHook = container
         ? demanders.some(row => row.containerId === container.container_id)
         : demanders.length > 0;
@@ -342,7 +344,7 @@ function readClarificationContext(db, present) {
   return { invalidTopicRepositories: [...invalidTopicRepositories].sort(), invalidDecisions };
 }
 
-function readGitHookDemand(db, projects, plugins) {
+function readArchivedGitHookDemand(db, projects, plugins) {
   const archived = new Map(plugins.map(row => [rowKey(row.id, row.scope), row.data]));
   const requested = (scope, fallback) => JSON.parse(archived.get(rowKey(GIT_HOOKS, scope)) ?? 'null')?.enabled ?? fallback;
   return projects.filter(({repository}) => canonicalRepositoryScope(repository)).map(({repository, data}) => {
@@ -388,11 +390,23 @@ export function readConfigSource(db) {
     // These projections participate in old-authority reconciliation. Capture them
     // through the same readers in preflight and again under the migration write lock.
     clarificationContext: readClarificationContext(db, present),
-    gitHookDemand: readGitHookDemand(db, projects, plugins),
+    gitHookDemand: readArchivedGitHookDemand(db, projects, plugins),
   };
 }
 
-function readSnapshot(db) {
+function readCurrentGitHookDemand(db, projects) {
+  const read = projectGitHookDemandReader(db);
+  return new Map(projects.filter(({repository}) => canonicalRepositoryScope(repository)).map(({repository}) => {
+    try {
+      return [repository, read(repository)];
+    } catch {
+      // Preserve the rest of the inspection if one project's demand is unreadable.
+      return [repository, null];
+    }
+  }));
+}
+
+function readSnapshot(db, {current} = {}) {
   const schema = db.prepare("SELECT type, name, tbl_name FROM sqlite_schema WHERE type IN ('table', 'trigger') ORDER BY name").all();
   const present = new Set(schema.filter(row => row.type === 'table').map(row => row.name));
   const all = (table, sql) => present.has(table) ? db.prepare(sql).all() : [];
@@ -421,12 +435,14 @@ function readSnapshot(db) {
     triggers: schema.filter(row => row.type === 'trigger' && tables.has(row.tbl_name)).map(row => row.name),
     changeSequence: jsonInteger(allocatedSequence ?? retainedSequence),
     retainedChangeSequence: jsonInteger(retainedSequence),
+    currentDemand: current && isConfigAuthoritative(configAuthorityPhase(db))
+      ? readCurrentGitHookDemand(db, source.projects) : null,
     source, instances, operations, resources, profiles,
   };
 }
 
 function inspectSnapshot({
-  source, instances, operations, resources, profiles, ...meta
+  source, instances, operations, resources, profiles, currentDemand, ...meta
 }) {
   const {projects, identities, containers, plugins, clarificationContext, gitHookDemand} = source;
   const demandersByRepo = new Map(gitHookDemand);
@@ -538,11 +554,12 @@ function inspectSnapshot({
         : clarificationContext.invalidDecisions ? 'investigation_decisions' : null;
       const { hooks, clarificationChannel } = snapshotHooks(rows, scope, projectRecords.get(repository), invalidContext);
       const registeredContainers = containersById.get(projectId) ?? [];
-      const demanders = demandersByRepo.get(repository);
-      const demandFailure = demanders ? null : gitHookDemandFailure(rows, {
+      const effectiveDemand = currentDemand?.get(repository);
+      const demanders = currentDemand ? effectiveDemand?.demanders : demandersByRepo.get(repository);
+      const demandFailure = demanders ? null : gitHookDemandFailure(currentDemand ? null : rows, {
         repository, scope, state, projectId, containers: registeredContainers,
       }, meta.tables);
-      const configRead = { hooks, repository, scope, state, demandFailure, demanders };
+      const configRead = { hooks, repository, scope, state, demandFailure, demanders, settings: effectiveDemand?.settings };
       return {
         repository, projectId, state, ...inflight(repository),
         reviewSettings: reviewSettings(repository, scope),
@@ -562,11 +579,11 @@ function inspectSnapshot({
 
 /** Inspect a registry snapshot without migrations, backfill, or writable SQLite handles. */
 export function inspectConfig(filename, { timeout = 5000 } = {}) {
-  const snapshot = readConfigSnapshot(filename, {timeout});
+  const snapshot = readConfigSnapshot(filename, {timeout, current: true});
   return snapshot.inspection ?? snapshot;
 }
 
-export function readConfigSnapshot(filename, {timeout = 5000, capture} = {}) {
+export function readConfigSnapshot(filename, {timeout = 5000, capture, current = false} = {}) {
   const dbPath = filename ? path.resolve(filename) : null;
   if (hookDatabaseMissing(dbPath)) return { path: dbPath, exists: false, status: 'missing' };
   let db;
@@ -577,7 +594,7 @@ export function readConfigSnapshot(filename, {timeout = 5000, capture} = {}) {
     // Registries use rollback journaling. Exclusive locking prevents SQLite
     // from opening or creating shared-memory sidecars on an unexpected WAL file.
     db.exec('PRAGMA locking_mode=EXCLUSIVE; PRAGMA temp_store=MEMORY; BEGIN');
-    snapshot = readSnapshot(db);
+    snapshot = readSnapshot(db, {current});
     captured = capture?.(db);
   } catch (error) {
     if (!hookDatabaseMissing(dbPath)) {

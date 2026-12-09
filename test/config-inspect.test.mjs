@@ -12,6 +12,7 @@ import { grantAccess } from '../src/control/communication-access.mjs';
 import { listenCommunication } from '../src/control/communication-http.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { inspectConfig } from '../src/control/config-inspect.mjs';
+import { cutoverConfig, retireConfig } from '../src/control/config-migration.mjs';
 import { containerConfigMigrationKey, openProjectStore, singlePrPathFloor } from '../src/control/project-store.mjs';
 import { archivedContainerScope as containerPluginScope, putArchivedSetting, seedConfigArchive } from './fixtures/config-archive.mjs';
 
@@ -1002,4 +1003,50 @@ test('full fixture classifies every row and reports raw floors, dual review sour
   assert.equal(byPlugin(secondary, 'project-git-hooks').gitHookDemand.demandsHook, true);
   assert.equal(byPlugin(primary, 'project-git-hooks').injection.enabled, true);
 
+});
+
+test('configuration inspection reports current Git Hook demand in frozen and retired registries', async t => {
+  const {dir, filename} = await tempRegistry(t);
+  const repository = 'acme/current-demand';
+  const containerId = 'single-pr-default';
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  store.save({state: 'active', profile: {
+    repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a'],
+  }});
+  seedLegacy(filename, seedConfigArchive);
+  putArchivedSetting(filename, {id: 'project-git-hooks', scope: 'repository:' + repository, enabled: true});
+  const cutover = cutoverConfig(filename, {apply: true});
+  assert.equal(cutover.status, 'ok', JSON.stringify(cutover.conflicts));
+
+  const field = 'gitHooks.installationRequested';
+  const set = async (value, revision, ...scope) => {
+    const {stdout} = await exec(process.execPath, [cli, 'config', 'set', '--state', filename,
+      '--repository', repository, ...scope, '--expected-revision', String(revision),
+      '--operation-key', 'hook-demand-' + revision + '-' + scope.length, field + '=' + value]);
+    assert.equal(JSON.parse(stdout).effective.gitHooks.installationRequested, value);
+  };
+  const verify = async (projectEnabled, containerEnabled) => {
+    const before = await fingerprint(dir, filename, {stream: true});
+    const [project] = (await readCli(['--state', filename])).projects;
+    const demand = plugin(project, 'project-git-hooks').gitHookDemand;
+    const [container] = project.containers;
+    const childDemand = plugin(container, 'project-git-hooks').gitHookDemand;
+    assert.equal(demand.demandsHook, store.gitHookDemand(repository).demanders.length !== 0);
+    assert.equal(childDemand.demandsHook, containerEnabled);
+    assert.equal(demand.enabled, projectEnabled);
+    assert.equal(childDemand.enabled, containerEnabled);
+    assert.deepEqual(await fingerprint(dir, filename, {stream: true}), before);
+  };
+
+  await set(false, 1);
+  await verify(false, false);
+  await set(true, 0, '--container', containerId);
+  await verify(false, true);
+  const retired = retireConfig(filename, {apply: true});
+  assert.equal(retired.status, 'ok', JSON.stringify(retired.conflicts));
+  assert.equal(retired.phase, 'retired');
+  await verify(false, true);
+  await set(false, 1, '--container', containerId);
+  await verify(false, false);
 });

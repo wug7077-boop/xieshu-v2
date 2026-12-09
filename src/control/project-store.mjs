@@ -1394,6 +1394,12 @@ export function foreignKeyCheck(filename) {
   finally { store.close(); }
 }
 
+/** Read the current installation demand on the caller's SQLite snapshot. */
+export function projectGitHookDemandReader(db) {
+  const store = projectStoreForConnection(db, true);
+  return repository => store.gitHookDemand(repository, {includeSettings: true});
+}
+
 export function openProjectStore(filename, {readOnly = false, initialize = true} = {}) {
   if (!readOnly && initialize) mkdirSync(path.dirname(filename), {recursive: true, mode: 0o700});
   const db = new DatabaseSync(filename, {timeout: 5000, readOnly});
@@ -1760,7 +1766,7 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
       if (readOnly && !hasTable('resource_bindings')) return false;
       return Boolean(db.prepare(readonlyProjects + ' AND repository=?').get(repositoryKey(repository)));
     },
-    gitHookDemand(repository, {withdrawProject = false, enableProject = false} = {}) {
+    gitHookDemand(repository, {withdrawProject = false, enableProject = false, includeSettings = false} = {}) {
       return this.readSnapshot(() => {
         const key = repositoryKey(repository);
         const project = this.get(key);
@@ -1770,25 +1776,31 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
         // Preview changes to the project value while keeping each container's own intent.
         const projectConfig = withdrawProject || enableProject
           ? {...current, gitHooks: {installationRequested: !withdrawProject}} : current;
-        const enabled = resolveProjectConfig(projectConfig).values.gitHooks.installationRequested;
+        const field = 'gitHooks.installationRequested';
+        const projectView = resolveProjectConfig(projectConfig);
+        const enabled = projectView.values.gitHooks.installationRequested;
         const demanders = [];
+        const settings = includeSettings ? new Map([[null, {enabled, source: projectView.sources[field]}]]) : null;
         let busy = this.operations(key).some(operation => operation.state !== 'done') || this.hasActiveReadonlyWorkspace(key);
         for (const container of containers) {
           const {containerId, businessType, config, state} = container;
           const active = project.state === 'active' && state === 'active';
-          let requested;
-          if (active && containerConfigContract(businessType)?.fields.includes('gitHooks.installationRequested')) {
-            const {values} = resolveContainerConfig({
+          let requested = false;
+          let source = 'unsupported-container';
+          if ((active || settings && state !== 'tombstone') && containerConfigContract(businessType)?.fields.includes(field)) {
+            const {values, sources} = resolveContainerConfig({
               businessType, declared: config, overrides: this.containerConfigOverride(projectId, containerId).document,
               projectConfig, projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
             });
             requested = values.gitHooks.installationRequested;
+            source = sources[field];
           }
+          settings?.set(containerId, {enabled: requested, source});
           if (active && requested) demanders.push({repository: key, containerId});
           busy ||= this.instances(projectId, containerId).some(row => ['active', 'draining'].includes(row.state));
         }
         if (!containers.length && project.state === 'active' && enabled) demanders.push({repository: key});
-        return {repository: key, demanders, busy};
+        return {repository: key, demanders, busy, ...(settings && {settings})};
       });
     },
     agentProfile(scope, role) {

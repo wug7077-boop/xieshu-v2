@@ -734,15 +734,16 @@ function verifyFrozenSnapshot(db, report, {retirement = false} = {}) {
     if (report.streamTriggers.length) conflicts.push({reason: 'legacy-stream-triggers-present'});
     for (const [name, expected] of freezeTriggers) {
       const found = triggerSql.get(name);
-      if (targets.archivePresent ? found !== expected : found || retirement) {
+      if (targets.archivePresent ? found !== expected : found) {
         conflicts.push({reason: 'incorrect-freeze-trigger', name});
       }
     }
     const plugins = targets.archivePresent
       ? db.prepare('SELECT id, scope, data FROM flow_plugins ORDER BY scope, id').all() : [];
     report.sourceDigest = digest(plugins);
-    if (report.sourceDigest !== marker.source_digest || !retirement &&
-        (report.summary?.archivePresent !== targets.archivePresent || report.summary?.totalRows !== plugins.length)) {
+    if (report.sourceDigest !== marker.source_digest ||
+        report.summary?.archivePresent !== targets.archivePresent ||
+        (!retirement && report.summary?.totalRows !== plugins.length)) {
       conflicts.push({reason: 'flow-plugins-archive-drift'});
     }
     if (!retirement && (report.summary?.unclassifiedCount !== 0 || report.summary?.unexplainedDifferenceCount !== 0 ||

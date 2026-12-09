@@ -34,7 +34,7 @@ L0 的角色目录声明可选 Agent、作用域和可用强度。每层配置�
 
 ### 配置退役预检
 
-`project config inspect` 在一条 SQLite 只读连接上固定登记库快照，报告项目声明、容器配置、在途记录、配置门面与 Hook 的有效值。盘点绕过登记库迁移和身份回填。归档中的旧记录可在同快照对照。[控制端盘点](../../src/control/config-inspect.mjs) · [回归夹具](../../test/config-inspect.test.mjs)
+`project config inspect` 在一条 SQLite 只读连接上固定登记库快照，报告项目与容器声明、在途记录和归档配置的历史读数。切权后的 `gitHookDemand` 复用运行时需求计算，与注入使用同一权威配置。用 `project config show` 查阅各配置范围的当前有效值和来源。盘点绕过登记库迁移和身份回填。[控制端盘点](../../src/control/config-inspect.mjs) · [回归夹具](../../test/config-inspect.test.mjs)
 
 本地 Stop、Clarification 与 PreTool Hook 在同一个 SQLite 只读快照解析有效配置。Stop 取项目 `guards.stop.enabled`（默认启用），Clarification 取项目 `clarification.enabled`（默认关闭）与全局 `interaction.operatorChannel`，并读取主题和决定。已登记且未移除项目的受管写角色始终应用 `pretool-r1-r4` 平台 Floor。轻量 Hook 使用 C0 解析器，无需启动 DSH 或控制服务。
 
