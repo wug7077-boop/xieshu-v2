@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import {
   DEFAULT_AGENT,
@@ -7,9 +6,8 @@ import {
 } from '../platform/contracts/agent-profiles.mjs';
 import { check, command, orca, sourceRepo } from './native-orca.mjs';
 
-const require = createRequire(import.meta.url);
-const bundledClient = '/opt/Orca/resources/app.asar.unpacked/out/cli/runtime/client.js';
 const DEFAULT_CACHE_TTL_MS = 20_000;
+const MODEL_CATALOG_TIMEOUT_MS = 10_000;
 const MAX_CACHED_CATALOGS = 128;
 const modelCache = new Map();
 
@@ -17,15 +15,41 @@ export function clearAgentModelCache() {
   modelCache.clear();
 }
 
-function runtimeClientPath(env = process.env) {
-  return env.XIESHU_ORCA_RUNTIME_CLIENT ?? (process.platform === 'linux' ? bundledClient : '');
+function orcaCli(env = process.env) {
+  return env?.ORCA_CLI_COMMAND || (process.platform === 'linux' ? 'orca-ide' : 'orca');
 }
 
-async function resolveWorktreeSelector({ repository, worktreeIdentity, worktreePath, run }) {
-  if (worktreeIdentity) return 'identity:' + worktreeIdentity;
-  if (worktreePath && path.isAbsolute(worktreePath)) return 'path:' + worktreePath;
-  if (repository) {
-    const source = await sourceRepo(repository, (exe, args, cwd) => run(exe, args, cwd, { timeout: 4000 }));
+function scopedRun(run, env, timeout) {
+  return (program, args, cwd) => {
+    const target = env === process.env || program === 'git' ? program : orcaCli(env);
+    return run(target, args, cwd, env === process.env ? { timeout } : { timeout, environment: env });
+  };
+}
+
+async function resolveWorktreeSelector({ repository, worktreeIdentity, worktreePath, run, env = process.env }) {
+  const hasRepository = repository !== undefined && repository !== null;
+  const hasIdentity = worktreeIdentity !== undefined && worktreeIdentity !== null;
+  const hasPath = worktreePath !== undefined && worktreePath !== null;
+  if (hasIdentity) {
+    check(!hasRepository && !hasPath, '不能同时指定 worktreeIdentity 与 repository 或 worktreePath');
+    check(typeof worktreeIdentity === 'string' && worktreeIdentity.length > 0 && !/[\s\p{C}]/u.test(worktreeIdentity), '工作树标识无效');
+    return 'identity:' + worktreeIdentity;
+  }
+  if (hasPath) {
+    check(typeof worktreePath === 'string' && path.isAbsolute(worktreePath) && !/[\r\n\0]/.test(worktreePath), '工作树路径须为绝对路径');
+    if (hasRepository) {
+      check(typeof repository === 'string' && repository.length > 0, '仓库标识无效');
+      const read = scopedRun(run, env, 4000);
+      await sourceRepo(repository, read);
+      const origin = (await read('git', ['remote', 'get-url', 'origin'], worktreePath)).trim();
+      const match = /^(?:https?:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/(?:[^/@]+@)?github\.com\/|(?:git@)?github\.com:)([^/?#]+\/[^/?#]+?)(?:\.git)?$/i.exec(origin);
+      check(match?.[1].toLowerCase() === repository.toLowerCase(), '工作树与目标仓库的 Git origin 不一致');
+    }
+    return 'path:' + worktreePath;
+  }
+  if (hasRepository) {
+    check(typeof repository === 'string' && repository.length > 0, '仓库标识无效');
+    const source = await sourceRepo(repository, scopedRun(run, env, 4000));
     return 'path:' + source.path;
   }
   return null;
@@ -69,28 +93,43 @@ export async function readInstalledOrcaAgents({
   }
 }
 
-/** Query live model + reasoning effort catalog from Orca RuntimeClient. */
+/** Query live model + reasoning effort catalog from the public Orca CLI. */
 export async function readOrcaModelCatalog(
   repository,
   agent = DEFAULT_AGENT,
   {
+    worktreeIdentity,
     worktreePath,
     env = process.env,
     run = command,
     ttlMs = DEFAULT_CACHE_TTL_MS,
     refresh = false,
     now = Date.now,
-    loadRuntimeClient,
-    cache = run === command && env === process.env && !loadRuntimeClient ? modelCache : null,
+    cache = run === command && env === process.env ? modelCache : null,
   } = {},
 ) {
   const unavailable = { agent, source: 'unavailable', models: [], fetchedAt: null };
   if (!isManagedAgent(agent)) return unavailable;
+  if (repository !== undefined && repository !== null && (typeof repository !== 'string' || !repository)) return unavailable;
+  if (
+    worktreeIdentity !== undefined &&
+    worktreeIdentity !== null &&
+    (typeof worktreeIdentity !== 'string' || !worktreeIdentity || /[\s\p{C}]/u.test(worktreeIdentity))
+  ) {
+    return unavailable;
+  }
+  if (
+    worktreePath !== undefined &&
+    worktreePath !== null &&
+    (typeof worktreePath !== 'string' || !path.isAbsolute(worktreePath) || /[\r\n\0]/.test(worktreePath))
+  ) {
+    return unavailable;
+  }
+  if (worktreeIdentity != null && (repository != null || worktreePath != null)) return unavailable;
 
-  const filename = runtimeClientPath(env);
-  if (!loadRuntimeClient && !path.isAbsolute(filename)) return unavailable;
+  const cliTarget = `${orcaCli(env)}\0${env?.ORCA_USER_DATA_PATH ?? ''}`;
   const canCache = ttlMs > 0 && now === Date.now && cache;
-  const cacheKey = `${filename}\0${(repository ?? '').toLowerCase()}\0${worktreePath ?? ''}\0${agent}`;
+  const cacheKey = `${cliTarget}\0${(repository ?? '').toLowerCase()}\0${worktreeIdentity ?? ''}\0${worktreePath ?? ''}\0${agent}`;
   let pending;
   if (canCache) {
     const cached = cache.get(cacheKey);
@@ -104,12 +143,18 @@ export async function readOrcaModelCatalog(
   }
 
   try {
-    const RuntimeClient = loadRuntimeClient ? await loadRuntimeClient() : require(filename).RuntimeClient;
-    const worktree = await resolveWorktreeSelector({ repository, worktreePath, run });
-    const client = new RuntimeClient(undefined, 7000);
-    const params = { agent, waitForListing: true, ...(worktree && { worktree }) };
-    const { result } = await client.call('agentSession.modelCatalog', params, { timeoutMs: 7000 });
-    if (!['probe', 'live-session'].includes(result?.origin) || !Array.isArray(result.models)) return unavailable;
+    const worktree = await resolveWorktreeSelector({ repository, worktreeIdentity, worktreePath, run, env });
+    const args = ['agent', 'models', '--agent', agent, ...(worktree ? ['--worktree', worktree] : [])];
+    const { result } = await orca(scopedRun(run, env, MODEL_CATALOG_TIMEOUT_MS), args);
+    if (
+      !result ||
+      typeof result !== 'object' ||
+      (result.agent !== undefined && result.agent !== agent) ||
+      !['probe', 'live-session'].includes(result.origin) ||
+      !Array.isArray(result.models)
+    ) {
+      return unavailable;
+    }
 
     const choices = new Map();
     for (const row of result.models) {
@@ -118,9 +163,11 @@ export async function readOrcaModelCatalog(
       choices.set(normalized.id, normalized);
     }
     if (!choices.size) return unavailable;
-    const fetchedAt = typeof result.fetchedAt === 'string' || typeof result.fetchedAt === 'number'
-      ? result.fetchedAt
-      : new Date(now()).toISOString();
+    const fetchedAt =
+      (typeof result.fetchedAt === 'string' && result.fetchedAt.trim()) ||
+      (typeof result.fetchedAt === 'number' && Number.isFinite(result.fetchedAt))
+        ? result.fetchedAt
+        : new Date(now()).toISOString();
     const payload = {
       agent,
       source: 'orca',
