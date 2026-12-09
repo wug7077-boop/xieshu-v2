@@ -66,15 +66,21 @@ export function wakeForEvent(store, thread, event) {
   if (type === 'worker.received') return settleWakeItems(store, thread.threadId, ['worker-report:' + event.reception.reportSequence]);
   let itemIds;
   let decisionId;
+  let mail;
   if (type === 'message.recorded' && actor.role === 'user') itemIds = ['user-message:' + sequence];
   if (type === 'input.resolved' && actor.role === 'user') itemIds = ['user-answer:' + sequence, 'reply:' + event.resolution.requestId];
   if (type === 'worker.reported') itemIds = ['worker-report:' + sequence];
   if (type === 'review.reported') itemIds = ['review:' + sequence];
-  if (type === 'delivery.changed') itemIds = ['delivery:' + sequence];
+  if (type === 'delivery.changed' && !event.timelineOnly) {
+    itemIds = ['delivery:' + sequence];
+    if (event.delivery?.phase === 'merged') {
+      mail = {body: `已合入主线。用上方命令的 show 回读原事项，再用 ack --sequence ${sequence} 确认已读。`};
+    }
+  }
   if (type === 'investigation.approved') {
     decisionId = event.investigationApproval.decisionId;
     itemIds = ['investigation:' + decisionId + ':approved'];
   }
   if (itemIds) enqueueWake(store, thread, {operationKey: decisionId ? 'investigation-' + decisionId : 'event-' + event.eventId,
-    kind: type, itemIds, sequence, ...(decisionId && {decisionId})});
+    kind: type, itemIds, sequence, ...(decisionId && {decisionId}), ...(mail && {mail})});
 }

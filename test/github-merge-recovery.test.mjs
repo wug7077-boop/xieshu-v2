@@ -1,7 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
 import { ApplicationFailure } from '@temporalio/activity';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { dispatchOnce, effectBinding, ensureIntent } from '../src/control/separated-gate-executor.mjs';
 import { createMergeFixture } from './integration/merge-fixture.mjs';
+import { createPublicationFixture } from './integration/publication-fixture.mjs';
 
 async function fixtureFor(t, options) {
   const fixture = await createMergeFixture(options);
@@ -129,6 +135,71 @@ test('批准原件不可读时等待，原件与 Workflow 不符时返回冲突'
   assert.equal(conflict.status, 'conflict');
   assert.equal(conflict.reason, 'approval-binding-mismatch');
   assert.equal((await mismatched.calls()).length, 0);
+});
+
+function requestRerun(fixture) {
+  const {input, approval, pr, candidateSha: sha} = fixture;
+  const verification = {repository: input.repository, pr, headSha: sha, headBranch: input.branch,
+    baseBranch: input.baseBranch, baseSha: input.baseSha, testedSha: '7'.repeat(40), workflow: 'pilot.yml',
+    jobName: 'candidate-test', runId: 111, attempt: 1, workflowId: 123};
+  return fixture.invoke('requestVerificationRerun', input, approval, pr, sha, verification);
+}
+
+test('重测前缺少批准原件时沿同一门禁操作键重试，期间无 GitHub 写入', async (t) => {
+  const fixture = await fixtureFor(t, {approvalRecord: 'missing'});
+  const store = openProjectStore(':memory:');
+  t.after(() => store.close());
+  const gate = {id: 'verification-rerun', timing: 'pre-merge', kind: 'side-effect',
+    implementationVersion: 'v1', paramsDigest: '3'.repeat(64)};
+  const {repository, branch, baseSha, workflowId} = fixture.input;
+  const context = {instanceId: workflowId, stage: gate.timing, gate, round: 1,
+    target: {repository, pr: fixture.pr, branch, sha: fixture.candidateSha, baseSha, policyDigest: '4'.repeat(64)}};
+  const provider = {...gate, provider: gate.id, dispatch: () => requestRerun(fixture)};
+  const binding = effectBinding(context, provider);
+  const {operationKey} = ensureIntent(store, binding);
+
+  await assert.rejects(() => requestRerun(fixture), {type: 'VerificationRerunReadUnavailable', nonRetryable: true});
+  assert.deepEqual(await dispatchOnce(store, operationKey, provider, context), {
+    verdict: 'read-unavailable', operationKey, reason: 'verification-rerun-read-unavailable', retryableRead: true,
+  });
+  assert.deepEqual(await fixture.calls(), []);
+
+  await writeFile(path.join(path.dirname(fixture.repo), 'approval.json'), JSON.stringify({
+    action: 'merge', workflowId, ...fixture.approval, source: 'local fixture',
+  }));
+  const restored = ensureIntent(store, binding, {retryReadUnavailable: true});
+  assert.equal(restored.operationKey, operationKey);
+  assert.equal(restored.state, 'intent-recorded');
+  // This GitHub fixture has no verification run response. The resumed dispatch reaches the first preflight GET.
+  await dispatchOnce(store, operationKey, provider, context);
+  const calls = await fixture.calls();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, 'GET');
+  assert.ok(calls[0].endpoint.endsWith('/actions/runs/111'));
+});
+
+test('重测前原件内容冲突时沿原绑定失败路径拒绝，未调用 GitHub', async (t) => {
+  let env;
+  const fixture = await createPublicationFixture({
+    workflowId: 'rerun-approval-conflict',
+    configureTransport({root, env: transport}) {
+      env = transport;
+      env.PILOT_APPROVAL_FILE = path.join(root, 'approval.json');
+      return writeFile(env.PILOT_APPROVAL_FILE, JSON.stringify({action: 'merge', decisionId: 'other-decision'}));
+    },
+  });
+  t.after(() => fixture.cleanup());
+  const {input, pr, candidateSha: sha} = fixture;
+  const approval = {repository: input.repository, pr, sha, decisionId: 'operator-decision'};
+  const moduleUrl = new URL('../src/github/activities.mjs', import.meta.url);
+  // Check the raw Activity error before the fixture's Temporal error serialization.
+  execFileSync(process.execPath, ['--input-type=module', '-e', `
+    import assert from 'node:assert/strict';
+    import { requestVerificationRerun } from ${JSON.stringify(moduleUrl.href)};
+    await assert.rejects(() => requestVerificationRerun(...JSON.parse(process.argv[1])),
+      {conflictReason: 'binding-or-scope'});
+  `, JSON.stringify([input, approval, pr, sha])], {cwd: fixture.repo, env, timeout: 20_000});
+  assert.deepEqual((await fixture.calls()).github, []);
 });
 
 test('回读不依赖 Orca 或当前工作树仍在线', async (t) => {
