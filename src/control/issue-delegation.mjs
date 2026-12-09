@@ -95,6 +95,20 @@ function sameWork(left, right) {
     left.objective.replace(/\s+/gu, ' ') === right.objective.replace(/\s+/gu, ' ');
 }
 
+const REVIEW_CARD_SECTION_LIMIT = 6000;
+
+function quotedCardSection(title, text, limit = REVIEW_CARD_SECTION_LIMIT) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  let content = text;
+  if (content.length > limit) {
+    content = content.slice(0, limit);
+    const last = content.charCodeAt(content.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) content = content.slice(0, -1);
+    content += '\n…（内容已截断，完整正文以登记工单为准）';
+  }
+  return [title, ...content.split('\n').map(line => '> ' + line)];
+}
+
 function frozenBrief(record, issueCard) {
   const {scope, owner, acceptance} = record;
   const details = [
@@ -104,6 +118,12 @@ function frozenBrief(record, issueCard) {
     scope.paths ? '授权范围：' + scope.paths.join('、') + '。' : '在本单目标范围内办理。',
   ];
   if (scope.review?.source) details.push('拟交付版本来源：' + scope.review.source);
+  if (scope.review) {
+    details.push(
+      ...quotedCardSection('登记时固定的工单范围：', issueCard?.scope),
+      ...quotedCardSection('登记时固定的排除（非目标）：', issueCard?.excluded),
+    );
+  }
   if (scope.kind !== 'candidate' && issueCard?.acceptance) {
     details.push('登记时固定的验收条件：', ...issueCard.acceptance.split('\n').map(line => '> ' + line));
   }

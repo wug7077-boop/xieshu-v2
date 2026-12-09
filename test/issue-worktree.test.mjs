@@ -51,6 +51,11 @@ test('candidate launch brief carries the pinned basis, evidence requirements and
     `XIESHU_BLOCKED ${input.workflowId} <具体原因>`, `XIESHU_CANDIDATE ${input.workflowId} <完整SHA>`,
   ]) assert.ok(prompt.includes(part), part);
   assert.doesNotMatch(prompt, /先运行.*测试|完成后运行测试/);
+  assert.equal(prompt.includes('\n排除\n'), false);
+
+  const withExcluded = {...issueCard, excluded: '- 严禁修改 src/engine/\n- 不调整表结构'};
+  const {prompt: excludedPrompt} = await planIssueWorktree({...input, issueCard: withExcluded}, {run});
+  assert.ok(excludedPrompt.includes('排除\n' + withExcluded.excluded));
 });
 
 test('managed launch brief gives the original agent the scoped task conversation commands', async () => {

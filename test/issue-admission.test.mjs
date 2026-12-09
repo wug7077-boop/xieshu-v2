@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import { previewIssue, readIssueForIntake } from '../src/control/issue-admission.mjs';
 import { reserveIssueIntake } from '../src/control/project-admission.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { issueCard, issueCardBrief, issueTemplateField } from '../src/domain/issue-card.mjs';
 
 const repository = 'example/target';
 const number = 17;
@@ -115,4 +116,63 @@ test('authoritative Issue admission uses the container override before readback 
   db.exec('DROP TABLE flow_plugins');
   assert.equal((await reserve('authoritative-admission')).request.issueTitle, 'Fixed plan');
   assert.equal(store.operation(repository, 'authoritative-admission-intake').state, 'reserved');
+});
+
+test('#392 AC1: issueCard parses optional excluded headings and keeps legacy card keys unchanged when absent', async t => {
+  const baseBody = '## 目标\n修复解析\n## 范围\n只改解析模块\n## 验收条件\n- AC1: 保留排除段落';
+  const legacyCard = issueCard(repository, number, {title: 'Legacy issue', body: baseBody});
+  assert.deepEqual(Object.keys(legacyCard), ['url', 'title', 'revision', 'goal', 'scope', 'acceptance', 'acceptanceItems']);
+  assert.equal(Object.hasOwn(legacyCard, 'excluded'), false);
+  assert.equal(issueCardBrief(legacyCard).some(part => part.startsWith('排除\n')), false);
+
+  for (const heading of ['排除', '排除（非目标，严禁顺带修改）', '排除 (Non-Goals)', '非目标', 'Out of Scope', 'Excluded']) {
+    assert.equal(issueTemplateField(heading), 'excluded', heading);
+    const body = `${baseBody}\n## ${heading}\n- 严禁修改 src/engine/\n- 不改数据库表结构`;
+    const card = issueCard(repository, number, {title: 'With excluded', body});
+    assert.equal(card.excluded, '- 严禁修改 src/engine/\n- 不改数据库表结构', heading);
+    const brief = issueCardBrief(card).join('\n');
+    assert.ok(brief.includes('范围\n只改解析模块'), heading);
+    assert.ok(brief.includes('排除\n- 严禁修改 src/engine/\n- 不改数据库表结构'), heading);
+    const slicedBrief = issueCardBrief(card, ['AC1']).join('\n');
+    assert.ok(slicedBrief.includes('排除\n- 严禁修改 src/engine/\n- 不改数据库表结构'), heading);
+  }
+
+  // Empty or placeholder excluded sections must not add an `excluded` key.
+  for (const blank of ['', '   ', '_No response_', '- [ ] ']) {
+    const card = issueCard(repository, number, {title: 'Blank excluded', body: `${baseBody}\n## 排除\n${blank}`});
+    assert.equal(Object.hasOwn(card, 'excluded'), false);
+  }
+
+  // Unrelated headings that merely start with 排除 without a delimiter must not be misclassified.
+  assert.equal(issueTemplateField('排除故障'), undefined);
+  const troubleshooting = issueCard(repository, number, {title: 'Troubleshooting', body: `${baseBody}\n## 排除故障\n- 检查日志`});
+  assert.equal(Object.hasOwn(troubleshooting, 'excluded'), false);
+
+  // Nested ### 排除 under ## 范围 stays inside scope for backward compatibility and never collides with top-level ## 排除.
+  const nestedBody = [
+    '## 目标', '保持兼容',
+    '## 范围', '### 纳入（允许路径）', '- src/a.mjs', '### 排除（禁碰边界）', '- 不碰 src/engine/',
+    '## 验收条件', '- AC1: 兼容子标题',
+  ].join('\n');
+  const nestedCard = issueCard(repository, number, {title: 'Nested scope', body: nestedBody});
+  assert.equal(Object.hasOwn(nestedCard, 'excluded'), false);
+  assert.match(nestedCard.scope, /### 排除（禁碰边界）\n- 不碰 src\/engine\//);
+
+  assert.throws(
+    () => issueCard(repository, number, {title: 'Duplicate excluded', body: `${baseBody}\n## 排除\n- A\n## Out of Scope\n- B`}),
+    /工单包含重复的段落/,
+  );
+
+  // End-to-end admission preview + intake pins excluded identically.
+  const excludedBody = `${baseBody}\n## 排除（非目标，严禁顺带修改）\n- 严禁修改 src/engine/`;
+  const request = t.mock.fn(async (repo, endpoint) => {
+    assert.equal(repo, repository);
+    assert.equal(endpoint, `issues/${number}`);
+    return {number, state: 'open', title: 'Excluded intake', html_url: `https://github.com/${repository}/issues/${number}`, body: excludedBody};
+  });
+  const preview = await previewIssue(repository, number, {request});
+  const {card} = await intake(request);
+  assert.equal(preview.status, 'ready');
+  assert.deepEqual(preview.card, card);
+  assert.equal(card.excluded, '- 严禁修改 src/engine/');
 });

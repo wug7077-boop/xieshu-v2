@@ -14,6 +14,7 @@ import {runCommunicationHook} from '../src/control/communication-hook.mjs';
 import {communicationClient, listenCommunication} from '../src/control/communication-http.mjs';
 import {communicationService} from '../src/control/communication.mjs';
 import {issueObserver} from '../src/control/issue-observer.mjs';
+import {observerLedger} from '../src/domain/issue-observer.mjs';
 import {resetAgentProfile, setAgentProfile} from '../src/control/agent-profiles.mjs';
 import {openProjectStore} from '../src/control/project-store.mjs';
 
@@ -381,4 +382,31 @@ test('observer inherits global and repository defaults, freezes scheduled models
   assert.equal((await f.read()).config.agent.id, 'claude');
   await resetAgentProfile({scope, repository, role: 'observer'}, env);
   assert.equal((await f.read()).config.agent.id, 'codex');
+});
+
+test('#392 AC1: observerLedger and issueObserver preserve optional issueCard.excluded without adding keys when absent', async t => {
+  const thread = {threadId: 'issue-9-fixture', repository, issue, readSequence: 0};
+  const baseCard = {revision: 'a'.repeat(64), goal: '保持兼容', scope: '解析模块', acceptance: '- AC1: 通过', solution: '最小修改'};
+  const withoutExcluded = observerLedger(thread, [], baseCard);
+  assert.equal(Object.hasOwn(withoutExcluded.agreement, 'excluded'), false);
+
+  const longExcluded = '严禁修改 src/engine/；' + 'x'.repeat(6500);
+  const withExcluded = observerLedger(thread, [], {...baseCard, excluded: longExcluded});
+  assert.equal(withExcluded.agreement.excluded.length, 6000);
+  assert.ok(withExcluded.agreement.excluded.startsWith('严禁修改 src/engine/；'));
+
+  const f = await fixture(t);
+  await f.mountPage();
+  assert.equal((await f.save({enabled: true, agentId: 'codex'})).status, 200);
+  f.store.putOperation(repository, {
+    id: f.id + '-intake', workflowId: f.id + '-intake', type: 'issueTaskIntake', state: 'reserved',
+    intakeRequest: {
+      workflowId: f.id, repository, issue,
+      issueCard: {...baseCard, excluded: '- 严禁修改 src/engine/'},
+    },
+  });
+  const resumed = await f.main.resumeObservation(f.id, 'excluded-check');
+  await f.waitFor(resumed.observation.id);
+  assert.equal(f.state.launches.at(-1).input.agreement.source, 'issue-card');
+  assert.equal(f.state.launches.at(-1).input.agreement.excluded, '- 严禁修改 src/engine/');
 });

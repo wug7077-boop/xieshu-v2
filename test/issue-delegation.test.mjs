@@ -1630,3 +1630,77 @@ test('TD-01a B2: legacy v1/v2 Runs dispatch strict-findings brief while v3 Runs 
   assert.match(v3Record.brief, /advisory.*但不阻断发布/u);
   assert.match(v3Record.brief, /severity: "blocking" \| "advisory"（省略默认 "blocking"）/u);
 });
+
+test('#392 AC2: independent review frozenBrief forwards issueCard scope/excluded and enforces non-expansion red line', async t => {
+  const f = await fixture(t, {background: true});
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  const fullCard = {
+    scope: '仅修改 src/domain/issue-card.mjs 与 src/control/issue-delegation.mjs',
+    excluded: '- 严禁修改 src/engine/\n- 不改数据库表结构',
+    acceptance,
+  };
+  f.registration.intake.issueCard = fullCard;
+
+  // Non-review delegation does not inject review-only scope/excluded sections.
+  const testDelegation = await f.main.delegate(f.id, worker);
+  assert.equal(testDelegation.status, 'assigned');
+  const testBrief = f.store.issueDelegations(f.id).find(item => item.operationId === testDelegation.operationId).brief;
+  assert.equal(testBrief.includes('登记时固定的工单范围：'), false);
+  assert.equal(testBrief.includes('登记时固定的排除（非目标）：'), false);
+
+  // Delivery review (v3) includes frozen scope, excluded, acceptance, and non-expansion blocking red-line rule.
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review with scope and excluded');
+  const sha1 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const handoff1 = {sha: sha1, reportId: 'report-392-1'};
+  const assigned1 = await advanceDeliveryCandidateReview(f.store, f.registration, handoff1, {
+    run: f.run,
+    observe: async () => handoff1,
+    operationKey: 'gate-review-392-full',
+  });
+  assert.equal(assigned1.status, 'assigned');
+  const review1 = f.store.issueDelegations(f.id).find(item => item.operationId === assigned1.operationId);
+  assert.ok(review1.brief.includes('登记时固定的工单范围：\n> ' + fullCard.scope));
+  assert.ok(review1.brief.includes('登记时固定的排除（非目标）：\n> - 严禁修改 src/engine/\n> - 不改数据库表结构'));
+  assert.ok(review1.brief.includes('登记时固定的验收条件：\n> AC1 核对固定基线\n> AC2 回报测试证据'));
+  assert.match(review1.brief, /严守范围边界：以本单冻结的「范围 \/ 排除（非目标）」为红线.*不得对工单显式排除（非目标）的边界项提出要求扩面的 blocking finding/u);
+
+  // Legacy strict-findings review keeps the red-line rule without introducing advisory/severity wording.
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'legacy review with scope and excluded');
+  const shaLegacy = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const handoffLegacy = {sha: shaLegacy, reportId: 'report-392-legacy'};
+  const assignedLegacy = await advanceDeliveryCandidateReview(f.store, f.registration, handoffLegacy, {
+    run: f.run,
+    observe: async () => handoffLegacy,
+    operationKey: 'gate-review-392-legacy',
+    respectSeverity: false,
+  });
+  assert.equal(assignedLegacy.status, 'assigned');
+  const legacyReview = f.store.issueDelegations(f.id).find(item => item.operationId === assignedLegacy.operationId);
+  assert.ok(legacyReview.brief.includes('登记时固定的工单范围：\n> ' + fullCard.scope));
+  assert.ok(legacyReview.brief.includes('登记时固定的排除（非目标）：\n> - 严禁修改 src/engine/'));
+  assert.match(legacyReview.brief, /严守范围边界：以本单冻结的「范围 \/ 排除（非目标）」为红线.*阻断 finding/u);
+  assert.doesNotMatch(legacyReview.brief, /advisory/i);
+  assert.doesNotMatch(legacyReview.brief, /severity/i);
+
+  // Card without excluded still forwards scope and omits the excluded header cleanly.
+  f.registration.intake.issueCard = {scope: fullCard.scope, acceptance};
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review scope only');
+  const sha2 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const scopeOnly = await f.main.delegate(f.id, {key: 'review-392-scope-only', kind: 'review', sha: sha2, objective: '仅核对范围透传'});
+  assert.equal(scopeOnly.status, 'assigned');
+  const review2 = f.store.issueDelegations(f.id).find(item => item.operationId === scopeOnly.operationId);
+  assert.ok(review2.brief.includes('登记时固定的工单范围：\n> ' + fullCard.scope));
+  assert.equal(review2.brief.includes('登记时固定的排除（非目标）：'), false);
+
+  // Oversized scope/excluded sections are clipped safely without splitting UTF-16 surrogate pairs.
+  const oversized = 'A'.repeat(5999) + '😀' + 'Z'.repeat(50);
+  f.registration.intake.issueCard = {scope: oversized, excluded: oversized, acceptance};
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review oversized sections');
+  const sha3 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const clipped = await f.main.delegate(f.id, {key: 'review-392-clipped', kind: 'review', sha: sha3, objective: '核对超长截断'});
+  assert.equal(clipped.status, 'assigned');
+  const review3 = f.store.issueDelegations(f.id).find(item => item.operationId === clipped.operationId);
+  assert.equal((review3.brief.match(/…（内容已截断，完整正文以登记工单为准）/g) ?? []).length, 2);
+  assert.equal(review3.brief.includes('\uD83D\n'), false);
+  assert.equal(review3.brief.includes('Z'.repeat(50)), false);
+});

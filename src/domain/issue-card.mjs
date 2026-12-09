@@ -6,12 +6,17 @@ const headings = new Map([
   ['验收条件', 'acceptance'], ['testing decisions', 'acceptance'], ['acceptance criteria', 'acceptance'],
   ['方案', 'solution'], ['solution', 'solution'],
   ['方案文档', 'document'], ['design document', 'document'],
+  ['排除', 'excluded'], ['排除项', 'excluded'], ['排除范围', 'excluded'], ['排除边界', 'excluded'],
+  ['非目标', 'excluded'], ['out of scope', 'excluded'], ['excluded', 'excluded'],
 ]);
+const excludedHeading = /^(?:排除(?:项|范围|边界)?|非目标|out of scope|excluded)[\s（(:：/—–-]/;
 const required = [['goal', '目标'], ['scope', '范围'], ['acceptance', '验收条件']];
 export const acceptanceId = /^AC[1-9]\d*$/;
 
 export function issueTemplateField(label) {
-  return typeof label === 'string' ? headings.get(label.trim().toLowerCase()) : undefined;
+  if (typeof label !== 'string') return undefined;
+  const normalized = label.trim().toLowerCase();
+  return headings.get(normalized) ?? (excludedHeading.test(normalized) ? 'excluded' : undefined);
 }
 
 function issueSections(body) {
@@ -31,9 +36,11 @@ function issueSections(body) {
     }
     const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
     if (heading) {
-      const key = headings.get(heading[2].toLowerCase());
-      if (key || !current || heading[1].length <= current.level) {
-        current = key ? {key, level: heading[1].length} : undefined;
+      const level = heading[1].length;
+      const candidate = issueTemplateField(heading[2]);
+      const key = candidate === 'excluded' && current && level > current.level ? undefined : candidate;
+      if (key || !current || level <= current.level) {
+        current = key ? {key, level} : undefined;
         if (current && sections.has(key)) throw new Error('工单包含重复的段落：' + heading[2]);
         if (current) sections.set(key, []);
         continue;
@@ -85,6 +92,7 @@ export function issueCard(repository, number, issue) {
     const sections = issueSections(issue.body);
     for (const [key] of required) fields[key] = sections[key] || null;
     fields.solution = sections.solution || null;
+    if (sections.excluded) fields.excluded = sections.excluded;
     if (!Object.hasOwn(sections, 'document')) fields.document = null;
     const missing = required.filter(([key]) => !sections[key]).map(([, label]) => label);
     fields.acceptanceItems = acceptanceItems(sections.acceptance ?? '');
@@ -116,7 +124,9 @@ export function issueCardBrief(card, acceptanceIds, introduction = '以下为登
     '工单版本 ' + card.revision,
     ...(card.document ? ['独立方案 ' + card.document.url] : []),
     '目标\n' + card.goal,
-    ...(acceptanceIds ? [] : ['范围\n' + card.scope, ...(card.solution ? ['方案\n' + card.solution] : [])]),
+    ...(acceptanceIds ? [] : ['范围\n' + card.scope]),
+    ...(card.excluded ? ['排除\n' + card.excluded] : []),
+    ...(acceptanceIds || !card.solution ? [] : ['方案\n' + card.solution]),
     '验收条件\n' + items,
   ];
 }
