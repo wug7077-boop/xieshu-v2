@@ -143,6 +143,6 @@ npm run project -- governance-local /path/to/worktree
 
 第一条命令只读。维护者确认计划后，用第二条在目标提交的干净独立工作树执行迁移、改写可识别的 Markdown 引用和生成缺失规则。执行前重验项目、基线和计划 ID。计划有冲突时，从面板复制 Agent 任务，核对重名文件、复杂链接和生成入口。第三条读取工作树已提交的 HEAD，适用于迁移 PR 合并前复核。合并之后再核对主线目录。
 
-项目的规则放在 `docs/document-governance.md`，任务卡、工单、分诊和领域规则放在 `docs/agents/`。无对应落点的旧文档迁入 `docs/other/`。需求经协枢需求澄清与工单定稿写入所选 tracker，经工单预览与维护者批准后交由协枢单 PR 自动交付流程办理登记、派发、PR 与合并。工作台可核对 GitHub 模板或本地 `.scratch/` 布局，同时保留既有仓库已有的工单说明文案。[目录与维护规则](../document-governance.md)
+项目的规则放在 `docs/document-governance.md`，任务卡、工单、分诊和领域规则放在 `docs/agents/`。无对应落点的旧文档迁入 `docs/other/`。工作台可核对 GitHub 模板或本地 `.scratch/` 布局，同时保留既有仓库已有的工单说明文案。采用 GitHub tracker 时，需求经协枢需求澄清与工单定稿发布为 GitHub Issue，按工单预览与维护者批准后沿既有 GitHub Issue 单 PR 自动交付流程办理登记、派发、PR 与合并；采用本地 Markdown tracker 时，任务记录随仓库维护在 `.scratch/`，不经由 GitHub Issue 预览与登记入口。[目录与维护规则](../document-governance.md)
 
 在「项目接入」可以搜索仓库、按状态筛选。项目详情列出当前步骤、目标分支与基线、可信清单摘要、精确路径、管理 PR 与候选 SHA，以及验证和运行依赖证据。「巡检筛选结果」刷新当前筛选中各页仍受管的项目。页面支持逐仓库确认接入、停用接单、生成并提交卸载计划，及输入开放 PR 编号和完整 SHA 验收接入。管理 PR 由维护者在 GitHub 合并，页面随后可核对回执。页面操作与上述 CLI 共用同一份状态。

@@ -111,6 +111,11 @@ const topicRules = [
   '- **GitHub tracker。** 经协枢需求澄清与工单定稿后，将已确认的目标、范围、方案与验收条件发布到 GitHub Issue，并交由协枢单 PR 自动交付流程办理。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。\n' +
     '- **本地 Markdown tracker。** `spec.md`、`issues/` 和 Wayfinder 资料就是正式任务记录，按 tracker 约定随仓库提交。',
 ].join('\n\n');
+const legacyTopicRules = [
+  '每个项目只选一个正式 tracker。主题草稿可以先按 `.scratch/<feature-slug>/` 聚拢，决定实施后在所选 tracker 登记：',
+  '- **GitHub tracker。** `/to-spec` 把已确认的规格发布到 GitHub Issue。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。\n' +
+    '- **本地 Markdown tracker。** `spec.md`、`issues/` 和 Wayfinder 资料就是正式任务记录，按 tracker 约定随仓库提交。',
+].join('\n\n');
 const legacyTrackerRule = '每个项目使用一个 tracker。GitHub 项目把方案、任务票和 Wayfinder 地图存入 Issue；本地 Markdown 项目把任务资料随仓库提交到 .scratch/。';
 const githubPlanRule = '需要引用长方案时，在 Design Document 段贴 .scratch/<feature-slug>/spec.md 的本仓完整提交永久链接。';
 const legacyGitHubPlanRule = /独立方案放 `?docs\/explanation\/design\/`?，从 Issue 的 Design Document 段引用本仓文件的完整提交永久链接。/g;
@@ -119,9 +124,17 @@ function installSharedRules(text, sharedRules) {
   // Only retire verbatim boilerplate emitted by earlier versions.
   const directoryList = layout.filter(([path])=>path!=='docs' && path!==governance)
     .map(([path,name])=>'- '+path+' · '+name).join('\n');
-  const projectText = text.replace('- .scratch · 本地 tracker\n','- .scratch · 主题草稿或本地 Markdown tracker\n')
+  const legacyDirectoryList = directoryList
+    .replace('- '+issueGuide+' · 工单、方案与交付口径','- '+issueGuide+' · 工单、方案与 Matt 技能');
+  const legacyLocalDirectoryList = legacyDirectoryList
+    .replace('- .scratch · 主题草稿或本地 Markdown tracker','- .scratch · 本地 tracker');
+  const projectText = text
     .replace('## 固定目录\n\n'+directoryList,'')
+    .replace('## 固定目录\n\n'+legacyDirectoryList,'')
+    .replace('## 固定目录\n\n'+legacyLocalDirectoryList,'')
+    .replace('- .scratch · 本地 tracker\n','- .scratch · 主题草稿或本地 Markdown tracker\n')
     .replace('## 主题资料与 tracker\n\n'+topicRules,'').replace(topicRules,'')
+    .replace('## 主题资料与 tracker\n\n'+legacyTopicRules,'').replace(legacyTopicRules,'')
     .replace(legacyTrackerRule,'')
     .replace('固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。','')
     .replace('先更新资料的主记录，再更新链接。历史结档记录提交、PR、检查及必要的 Temporal Run 和事件号。生成文件与生成命令一起迁移。','');
