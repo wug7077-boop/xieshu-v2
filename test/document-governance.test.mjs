@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { runInNewContext } from 'node:vm';
 import { readDocumentGovernance, applyDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
 import { governanceTask } from '../src/control/governance-dispatch.mjs';
 import { governanceActivities } from '../src/control/governance-activities.mjs';
@@ -67,6 +68,8 @@ test('dispatch and candidate inspection use the shared rules from the confirmed 
   const preview=planning.report.changes.find(change=>change.path===rules).preview;
   assert.ok(preview.includes(task.sharedRules));
   assert.ok(task.prompt.includes(task.sharedRules));
+  assert.ok(!task.sharedRules.includes('/to-spec') && !task.sharedRules.includes('implement-spec'));
+  assert.ok(!task.prompt.includes('/to-spec') && !task.prompt.includes('implement-spec'));
   await file(rules,preview.replace('### 证据引用','### 本地补充'));
   commit();
   const drift=await readLocalDocumentGovernance(repo,task.sharedRules);
@@ -195,7 +198,9 @@ test('fixed layout migrates existing files and links in a checked separate workt
   assert.ok(report.changes.some(change=>change.path==='docs/other/legacy-governance.json'));
   assert.ok(!report.changes.some(change=>change.from==='licenses/SeedThree.txt'));
   const guide=report.changes.find(change=>change.path==='docs/agents/issue-tracker.md').preview;
-  assert.ok(guide.includes('/to-spec') && guide.includes('$mattpocock-skills:implement-spec'));
+  assert.ok(!guide.includes('/to-spec') && !guide.includes('implement-spec'));
+  assert.match(guide,/需求澄清/);
+  assert.match(guide,/单 PR 自动交付/);
   assert.ok(guide.includes('.scratch/<feature-slug>/spec.md'));
   await assert.rejects(applyDocumentGovernance(project,repo,report.id,options),/干净独立分支/);
   const checkout=path.join(root,'migration');
@@ -259,7 +264,8 @@ test('migration blocks collisions and incompatible templates without overwriting
   assert.ok(report.resources.some(entry=>entry.path.endsWith('legacy.md')&&entry.preview.includes('自定义需求')));
   assert.ok(!report.changes.some(change=>change.from==='GOVERNANCE.md'||change.path.startsWith('.github/ISSUE_TEMPLATE/')));
   const guide=report.changes.find(change=>change.path==='docs/agents/issue-tracker.md');
-  assert.ok(guide.preview.includes('$mattpocock-skills:implement-spec'));
+  assert.ok(guide.preview.includes('## 长方案落点') && guide.preview.includes('.scratch/<feature-slug>/spec.md'));
+  assert.ok(!guide.preview.includes('## 正式方案') && !guide.preview.includes('$mattpocock-skills:implement-spec'));
   assert.ok(patch.includes('+正式方案须使用 /to-spec。'));
   for (const file of ['GOVERNANCE.md','docs/document-governance.md','README.md','.github/ISSUE_TEMPLATE/legacy.md']) {
     assert.ok(report.dispatchPaths.includes(file),file);
@@ -285,6 +291,85 @@ test('local Markdown tracker keeps task documents in .scratch and skips the GitH
   assert.ok(report.resources.some(node=>node.path==='.github/ISSUE_TEMPLATE'&&node.status==='inapplicable'));
   assert.ok(!report.changes.some(change=>change.path.startsWith('.github/ISSUE_TEMPLATE')||change.from.startsWith('.scratch')));
   assert.ok(report.changes.some(change=>change.path==='docs/agents/issue-tracker.md'&&change.preview.includes('.scratch/<effort>/map.md')));
+  const localGuide=report.changes.find(change=>change.path==='docs/agents/issue-tracker.md');
+  assert.ok(!localGuide.preview.includes('## 正式方案') && !localGuide.preview.includes('/to-spec') && !localGuide.preview.includes('implement-spec'));
+});
+
+test('governance inspection, defaults, dispatch and client prompts do not require /to-spec or implement-spec', async t=>{
+  await t.test('existing GitHub issue-tracker without Matt skills receives no forced formal-plan section', async t=>{
+    const {file,commit,options}=await fixture(t);
+    const guide='docs/agents/issue-tracker.md';
+    await file('README.md','# 项目\n');
+    await file(guide,[
+      '# Issue tracker: GitHub','',
+      '- 项目工单由 GitHub Issues 持有，需求澄清与工单定稿后交由协枢单 PR 自动交付。',
+      '- 需要引用长方案时，在 Design Document 段贴 .scratch/<feature-slug>/spec.md 的本仓完整提交永久链接。','',
+    ].join('\n'));
+    commit();
+    const {report}=await readDocumentGovernance(project,options);
+    assert.equal(report.changes.find(change=>change.path===guide),undefined);
+  });
+
+  await t.test('existing GitHub issue-tracker missing long-plan rule only appends long-plan guidance', async t=>{
+    const {file,commit,options}=await fixture(t);
+    const guide='docs/agents/issue-tracker.md';
+    await file('README.md','# 项目\n');
+    await file(guide,'# Issue tracker: GitHub\n\n- 需求澄清与工单定稿后进入单 PR 自动交付。\n');
+    commit();
+    const {report}=await readDocumentGovernance(project,options);
+    const change=report.changes.find(change=>change.path===guide);
+    assert.equal(change?.action,'update');
+    assert.ok(change.preview.includes('## 长方案落点'));
+    assert.ok(!change.preview.includes('## 正式方案'));
+    assert.ok(!change.preview.includes('/to-spec') && !change.preview.includes('implement-spec'));
+  });
+
+  await t.test('existing GitHub issue-tracker with legacy maintainer wording is preserved without forced edits', async t=>{
+    const {file,commit,options}=await fixture(t);
+    const guide='docs/agents/issue-tracker.md';
+    await file('README.md','# 项目\n');
+    await file(guide,[
+      '# Issue tracker: GitHub','',
+      '- 历史仓库维护者自留说明：继续沿用 /to-spec 习惯。',
+      '- 需要引用长方案时，在 Design Document 段贴 .scratch/<feature-slug>/spec.md 的本仓完整提交永久链接。','',
+    ].join('\n'));
+    commit();
+    const {report}=await readDocumentGovernance(project,options);
+    assert.equal(report.changes.find(change=>change.path===guide),undefined);
+  });
+
+  await t.test('fresh template, dispatch prompt, client governance prompt and shared rules omit Matt requirements', async t=>{
+    const {file,commit,options}=await fixture(t);
+    await file('README.md','# 项目\n');
+    commit();
+    const planning=await readDocumentGovernance(project,options);
+    const freshGuide=planning.report.changes.find(change=>change.path==='docs/agents/issue-tracker.md').preview;
+    assert.ok(!freshGuide.includes('/to-spec') && !freshGuide.includes('$mattpocock-skills:implement-spec') && !freshGuide.includes('implement-spec'));
+
+    const task=governanceTask(project,planning,'governance-no-matt');
+    assert.ok(!task.prompt.includes('/to-spec') && !task.prompt.includes('$mattpocock-skills:implement-spec') && !task.prompt.includes('implement-spec'));
+
+    const rulesAsset=await readFile(new URL('../packages/document-governance/client/governance-rules.txt',import.meta.url),'utf8');
+    assert.ok(!rulesAsset.includes('/to-spec') && !rulesAsset.includes('$mattpocock-skills:implement-spec') && !rulesAsset.includes('implement-spec'));
+
+    const nodes=new Map();
+    const element=()=>({children:[],textContent:'',append(child){this.children.push(child);},replaceChildren(){this.children=[];}});
+    const select=selector=>{
+      if (!nodes.has(selector)) nodes.set(selector,element());
+      return nodes.get(selector);
+    };
+    select('#governance-prompt').textContent=rulesAsset.trimEnd();
+    const page={
+      document:{createElement:element,querySelector:select},
+      fetch:async()=>({ok:true,json:async()=>[]}),
+    };
+    const clientSource=new URL('../packages/document-governance/client/governance.js',import.meta.url);
+    runInNewContext(await readFile(clientSource,'utf8'),page);
+    page.showGovernancePrompt(repository,planning.report);
+    const clientPrompt=select('#governance-prompt').textContent;
+    assert.ok(clientPrompt.includes(planning.report.sharedRules));
+    assert.ok(!clientPrompt.includes('/to-spec') && !clientPrompt.includes('$mattpocock-skills:implement-spec') && !clientPrompt.includes('implement-spec'));
+  });
 });
 
 test('a governance candidate records changes outside the plan and still rejects unsupported file types', async t=>{

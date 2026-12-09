@@ -32,7 +32,7 @@ export function governanceTask(project, planning, id) {
     report.sharedRules,
     '处理下面列出的治理冲突及引用，计划路径 '+JSON.stringify(allowedPaths)+'。',
     '更新引用确需改动计划外的文档时可以修改，计划外改动会连同差异记录给维护者审阅。',
-    '缺少落点的旧文档归入 docs/other/，按项目要求保留 /to-spec、implement-spec 及相关治理约定。',
+    '缺少落点的旧文档归入 docs/other/，按协枢工单与文档治理约定核对并保留项目已有的工单说明，不强行删改维护者自留文案。',
     '核对内容和相对链接，把本次治理改动提交到当前本地分支。不要推送、创建 PR、修改 GitHub 或开发文件。',
     '冲突清单 '+JSON.stringify(report.checks.map(({path,from,detail})=>({path,from,detail}))),
     '核对暂存和最终变更路径。确认无未提交改动后，在最终答复末行输出 XIESHU_CANDIDATE '+id+' <完整SHA>。',

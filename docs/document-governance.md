@@ -47,17 +47,17 @@
 /
 ├── AGENTS.md                          Agent 入口，技能三节指向 docs/agents/
 ├── README.md                          项目目标、边界与用法
-├── GLOSSARY.md                        Matt 术语表，一词一义，按需创建
-├── .out-of-scope/                     Matt 拒绝提案档案，一概念一文件，按需写入
+├── GLOSSARY.md                        项目术语表，一词一义，按需创建
+├── .out-of-scope/                     明确拒绝的提案档案，一概念一文件，按需写入
 ├── .github/ISSUE_TEMPLATE/            GitHub tracker 的工单模板
 ├── docs/
 │   ├── document-governance.md         全景图与资料维护规则
-│   ├── agents/                        Matt 技能配置与协枢交付约定
+│   ├── agents/                        Agent 规则与协枢交付约定
 │   │   ├── issue-tracker.md           tracker 选择与方案登记方式
 │   │   ├── task-card.md               协枢开工简报与执行证据
 │   │   ├── triage-labels.md           分诊角色与标签映射
 │   │   └── domain.md                  术语与 ADR 布局及维护约定
-│   ├── adr/                           Matt 长期决策，按需写入 NNNN-主题.md
+│   ├── adr/                           长期决策，按需写入 NNNN-主题.md
 │   ├── tutorials/                     带读者完成一次学习目标
 │   ├── how-to/                        完成具体工作的步骤
 │   ├── reference/                     接口、约束与登记表
@@ -82,7 +82,7 @@
 
 每个项目只选一个正式 tracker。主题草稿可以先按 `.scratch/<feature-slug>/` 聚拢，决定实施后在所选 tracker 登记：
 
-- **GitHub tracker。** `/to-spec` 把已确认的规格发布到 GitHub Issue。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。
+- **GitHub tracker。** 经协枢需求澄清与工单定稿后，将已确认的目标、范围、方案与验收条件发布到 GitHub Issue，并交由协枢单 PR 自动交付流程办理。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。
 - **本地 Markdown tracker。** `spec.md`、`issues/` 和 Wayfinder 资料就是正式任务记录，按 tracker 约定随仓库提交。
 
 固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。

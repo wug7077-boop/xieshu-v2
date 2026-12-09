@@ -25,7 +25,7 @@ const layout = [
   ['docs','项目文档','directory'],
   [governance,'文档治理总图','required'],
   ['docs/agents','技能与交付规则','directory'],
-  [issueGuide,'工单、方案与 Matt 技能','required'],
+  [issueGuide,'工单、方案与交付口径','required'],
   [taskCard,'任务卡要求','required'],
   [triage,'分诊标签','required'],
   [domain,'术语与 ADR 约定','required'],
@@ -106,10 +106,9 @@ function compatibleTemplate(path, text) {
   }
 }
 
-const mattRequirement = '正式方案须使用 Matt Pocock 的 /to-spec 编写并发布到本项目的 tracker。正式方案确认后，须使用 $mattpocock-skills:implement-spec 按工单和依赖推进实现、测试与评审。由协枢管理的登记、派发、PR 和合并沿原交付流程办理。';
 const topicRules = [
   '每个项目只选一个正式 tracker。主题草稿可以先按 `.scratch/<feature-slug>/` 聚拢，决定实施后在所选 tracker 登记：',
-  '- **GitHub tracker。** `/to-spec` 把已确认的规格发布到 GitHub Issue。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。\n' +
+  '- **GitHub tracker。** 经协枢需求澄清与工单定稿后，将已确认的目标、范围、方案与验收条件发布到 GitHub Issue，并交由协枢单 PR 自动交付流程办理。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。\n' +
     '- **本地 Markdown tracker。** `spec.md`、`issues/` 和 Wayfinder 资料就是正式任务记录，按 tracker 约定随仓库提交。',
 ].join('\n\n');
 const legacyTrackerRule = '每个项目使用一个 tracker。GitHub 项目把方案、任务票和 Wayfinder 地图存入 Issue；本地 Markdown 项目把任务资料随仓库提交到 .scratch/。';
@@ -139,14 +138,13 @@ function defaults(repository, sharedRules) {
     ].join('\n'),
     [issueGuide]: [
       '# Issue tracker: GitHub', '',
-      '本页维护可交付工单的结构和方案落点。模板和验收字段变化时同步更新。', '',
+      '本页维护可交付工单的结构、准入口径和方案落点。模板和验收字段变化时同步更新。', '',
       '- 项目工单在 https://github.com/' + repository + '/issues。开工和登记使用同一个 Issue。',
-      '- ' + mattRequirement,
-      '- 用 Problem Statement、Implementation Decisions 和 Testing Decisions 写清目标、范围和验收条件。',
-      '- 短方案写在 Issue 的 Solution 段。'+githubPlanRule,
-      '- Wayfinder 地图用带 wayfinder:map 标签的父 Issue，决策票用子 Issue，真实阻塞关系记录在 tracker。',
-      '- 同一工单并行切片时，用 AC1、AC2 等编号分配验收项。需要独立跟踪的工作才使用子工单。',
-      '- 修改 AGENTS.md 时使用 /agents-md。需要拆独立工单时，可在运行端显式选用 Matt Pocock 的 /to-tickets。', '',
+      '- 需求澄清与工单定稿后，按协枢工单准入要求写清目标、范围、方案与验收条件，经维护者批准后交由协枢单 PR 自动交付流程办理登记、派发、PR 与合并。',
+      '- 用目标（Problem Statement / Goal）、范围（Implementation Decisions / Scope）和验收条件（Testing Decisions / Acceptance Criteria）写清交付边界。',
+      '- 短方案写在 Issue 的方案（Solution）段。'+githubPlanRule,
+      '- 同一工单并行切片时，用 AC1、AC2 等编号分配验收项；需要独立跟踪的工作使用子工单并声明阻塞依赖，大改动可按需选用外部拆单规程。',
+      '- 修改 AGENTS.md 时使用 /agents-md。', '',
     ].join('\n'),
     [taskCard]: [
       '# 任务卡要求', '',
@@ -329,10 +327,6 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
   const issueText = proposed.get(issueGuide);
   const tracker = /^# Issue tracker:\s*Local(?: Markdown|-markdown)?\s*$/im.test(issueText ?? '') ? 'local' : 'github';
   if (issueText?.trim()) {
-    const requiredLines = issueText.split('\n').filter(line=>/须|必须|统一|\bmust\b|\brequired\b/i.test(line));
-    if (!['/to-spec','implement-spec'].every(skill=>requiredLines.some(line=>line.includes(skill)))) {
-      edit(issueGuide,append(issueText,'## 正式方案\n\n'+mattRequirement+'\n'),'写清两项 Matt 技能的职责。');
-    }
     if (tracker === 'github') {
       const current = proposed.get(issueGuide);
       const aligned = current.replace(legacyGitHubPlanRule,githubPlanRule);
@@ -385,7 +379,7 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
           ['Issue tracker','Triage labels','Domain docs'].some(label=>
             additions.includes('### '+label) && (entry ?? '').includes('### '+label))) {
         conflict(agents,'现有入口需按 agents-md 整理现有节并补齐链接。');
-      } else edit(agents,text,'加入治理、任务卡和 Matt 配置入口。');
+      } else edit(agents,text,'加入治理、任务卡与工单配置入口。');
     }
   }
 
