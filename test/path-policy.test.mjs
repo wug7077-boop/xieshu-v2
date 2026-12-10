@@ -2,12 +2,57 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { planIssueWorktree } from '../src/agents/issue-worktree.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { bindPathPolicy, bindWorktreeScope, evaluateCommitPaths, matchesPathPolicyBinding, parsePathPolicy, sensitivePaths } from '../src/domain/path-policy.mjs';
+import { bindPathPolicy, bindWorktreeScope, evaluateCommitPaths, matchesPathPolicyBinding, parsePathPolicy,
+  parseScopeExtensions, sensitivePaths, validateScopeExtension } from '../src/domain/path-policy.mjs';
 import { allowsChangedPaths, parsePathAllowlist, parseProject, projectDigest } from '../src/domain/project.mjs';
 
 const repository = 'example/path-policy';
 const taskId = issueTaskId(repository, 17);
 const rules = [{id: 'project.release', path: 'release/'}, {id: 'project.config', path: '.github/'}];
+
+test('ordinary strict scope extensions are separate from the original SHA-256 pin', () => {
+  const repo = 'acme/demo';
+  const task = issueTaskId(repo, 87);
+  const policy = bindWorktreeScope(repo, task, ['src/sum.mjs']);
+  const digest = '0fb7e6c9c344cedc367c67c65cd9a4aab521f2640c7476487f42f2f4e164826b';
+  assert.equal(policy.digest, digest);
+  const before = JSON.stringify(policy);
+  const paths = ['test/new.test.mjs'];
+  const outside = {status: 'blocked', sensitive: [], outside: paths};
+  assert.deepEqual(evaluateCommitPaths(paths, policy), outside);
+  assert.deepEqual(evaluateCommitPaths(paths, policy, []), outside);
+  const grant = {repository: repo, taskId: task, version: policy.version, path: 'test/'};
+  const entries = parseScopeExtensions(repo, policy.version, {scopeExtensions: [grant]});
+  validateScopeExtension(policy, entries[0]);
+  assert.deepEqual(evaluateCommitPaths(paths, policy, entries), {status: 'allowed', sensitive: [], outside: []});
+  assert.equal(JSON.stringify(policy), before);
+  assert.equal(matchesPathPolicyBinding(policy, repo, task, digest), true);
+  assert.equal(matchesPathPolicyBinding({...policy, allowlist: [...policy.allowlist, grant.path]}, repo, task, digest), false);
+});
+
+test('scope extensions require the exact binding and may never overlap forbidden paths', () => {
+  const policy = bindPathPolicy(repository, taskId, {rules, exceptions: [],
+    floor: {deny: ['src/private/', 'src/exact'], allow: ['src/', '.github/']}},
+    {mode: 'strict', paths: ['src/initial']});
+  const entry = {repository, taskId, version: policy.version, path: 'src/new/'};
+  const parse = (...scopeExtensions) => parseScopeExtensions(repository, policy.version, {scopeExtensions});
+  assert.deepEqual(parse(entry), [entry]);
+  assert.throws(() => parse(entry, entry), /重复/);
+  assert.throws(() => parseScopeExtensions(repository, policy.version, {rules: [], scopeExtensions: [entry]}), /单独/);
+  for (const changes of [{version: 'f'.repeat(64)}, {repository: 'other/repo'}, {taskId: taskId + '-intake'},
+    {path: 'src/../other/'}, {path: 'src/./new/'}, {path: 'src/new//'}, {path: 'src/.git/'},
+    {path: '.GitHub/Workflows/'}, {path: 'src\\new/'}]) {
+    assert.throws(() => parse({...entry, ...changes}), /须匹配/);
+  }
+  const other = parse({...entry, taskId: issueTaskId(repository, 18)})[0];
+  assert.throws(() => validateScopeExtension(policy, other), /绑定不符/);
+  for (const path of ['src/', 'src/private/sub/', 'src/exact/', 'docs/new/', '.GitHub/']) {
+    assert.throws(() => validateScopeExtension(policy, {...entry, path}), {code: 'guard-floor-violation'});
+  }
+  assert.throws(() => validateScopeExtension(policy, entry, {allow: ['src/initial'], deny: []}), {code: 'guard-floor-violation'});
+  assert.throws(() => validateScopeExtension(bindPathPolicy(repository, taskId, {rules, exceptions: []},
+    {mode: 'strict', paths: ['src/initial']}), {...entry, path: 'release/notes/'}), /敏感路径/);
+});
 
 test('exact-only project and strict Floor pins retain the baseline bytes and digests', () => {
   const repository = 'example/target';

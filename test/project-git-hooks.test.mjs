@@ -23,7 +23,7 @@ const task = issueTaskId(repository, 87);
 const release = { id: 'project.release', path: 'release/' };
 const sessionId = '19730531-22be-4b68-9740-61071c7271cc';
 const registration = { state: 'active', profile: { repository } };
-const sources = ['src/agents/git-hook-check.mjs', 'src/domain/path-policy.mjs', 'src/domain/project.mjs',
+const sources = ['src/agents/git-hook-check.mjs', 'src/agents/path-scope-extensions.mjs', 'src/domain/path-policy.mjs', 'src/domain/project.mjs',
   'src/domain/issue-task.mjs'];
 const control = fileURLToPath(new URL('../', import.meta.url));
 // 读取流程插件开关前先隔离项目登记，避免读到控制树自己的登记库。
@@ -149,7 +149,7 @@ test('项目级安装把自包含钩子与检查器写入源仓公共目录，ho
     assert.equal(await readFile(path.join(directory, name), 'utf8'), await readFile(path.join(control, name), 'utf8'), name);
     assert.equal(await mode(path.join(directory, name)), 0o600, name);
   }
-  assert.equal((await readdir(path.join(directory, 'src', 'agents'))).length, 1);
+  assert.deepEqual((await readdir(path.join(directory, 'src', 'agents'))).sort(), ['git-hook-check.mjs', 'path-scope-extensions.mjs']);
   assert.deepEqual(await Promise.all(['.', 'src', 'src/agents', 'src/domain'].map(name => mode(path.join(directory, name)))),
     [0o700, 0o700, 0o700, 0o700]);
   assert.equal(await mode(path.join(common, 'xieshu-v2')), 0o700);
@@ -385,7 +385,9 @@ test('受管交付树按范围与空白分级拦截，同仓其他检出保持�
   await stage(target.path, 'src/other.mjs', 'export const other = 1;\n');
   const outside = blocked(target.path, 'commit', '-m', '越界提交');
   assert.equal(outside.out, '');
-  assert.deepEqual(firstJson(outside), { status: 'blocked', taskId: task, version: policy.version,
+  const {scopeExtension, ...originalFields} = firstJson(outside);
+  assert.equal(scopeExtension, 'npm run project -- path-policy ' + repository + ' <扩窗配置.json>');
+  assert.deepEqual(originalFields, { status: 'blocked', taskId: task, version: policy.version,
     violations: [], outside: ['src/other.mjs'] });
   assert.match(outside.err, /超出该任务的允许范围/);
   assert.match(outside.err, /不要用 --no-verify 绕过/);
@@ -478,6 +480,81 @@ test('installed hook evaluates directory prefixes against Git index entries', as
   // Git reports the canonical sibling path even when add receives a path with "..".
   ok(git(target.path, 'add', '--', 'src/foo/../foobar/payload'));
   assert.deepEqual(firstJson(blocked(target.path, 'commit', '-m', 'prefix lookalike')).outside, ['src/foobar/payload']);
+});
+
+test('operator CLI appends audited grants and the installed hook accepts the same staged changes only after authorization', async t => {
+  const tree = await fixture(t);
+  const {root, target, sibling, hooks, repos, common} = tree;
+  const pin = scope();
+  const id = task + '-intake';
+  const registry = path.join(root, 'extensions-registry.sqlite');
+  const store = openProjectStore(registry);
+  t.after(() => store.close());
+  store.put({...registration, profile: {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'check',
+    allowedPaths: pin.allowlist}});
+  const reserved = {repository, id, workflowId: id, state: 'reserved', type: 'issueTaskIntake', runId: sessionId,
+    managed: {pathPolicy: pin}, intakeRequest: {repository, issue: 87, workflowId: task, pathMode: 'strict', pathPolicyDigest: pin.digest}};
+  store.putOperation(repository, reserved);
+  const original = JSON.stringify(store.operation(repository, id));
+  const orca = path.join(root, 'orca');
+  await writeFile(orca, '#!/usr/bin/env node\nconsole.log(process.env.TEST_REPOS)\n', {mode: 0o700});
+  const env = {...smokeGitEnv(), XIESHU_PROJECT_STATE: registry, ORCA_CLI_COMMAND: orca,
+    TEST_REPOS: JSON.stringify({ok: true, result: {repos}}), INIT_CWD: root};
+  const cli = (...args) => spawnSync(process.execPath, [path.join(control, 'bin/project.mjs'), ...args],
+    {cwd: control, env, encoding: 'utf8'});
+  const policyCLI = (...args) => cli('path-policy', repository, ...args);
+  const config = path.join(root, 'grants.json');
+  const entry = {repository, taskId: task, version: pin.version, path: 'test/'};
+  const write = (filename, scopeExtensions) => writeFile(filename, JSON.stringify({scopeExtensions}));
+  const append = async (...entries) => {
+    await write(config, entries);
+    return policyCLI(config);
+  };
+  await hooks('install');
+  await claim(tree, target, {binding: bindingOf(pin, head(target))});
+  const otherTask = issueTaskId(repository, 88);
+  await claim(tree, sibling, {workflowId: otherTask, binding: bindingOf(bindWorktreeScope(repository, otherTask, pin.allowlist), head(sibling))});
+  const delegated = {path: path.join(root, 'delegated'), gitDir: path.join(common, 'worktrees', 'delegated')};
+  ok(git(tree.main, 'worktree', 'add', '-b', 'delegated', delegated.path));
+  await claim(tree, delegated, {sliceId: 'issue-delegation', binding: bindingOf(pin, head(delegated))});
+  await stage(target.path, 'test/new.test.mjs', 'new test\n');
+  assert.match(blocked(target.path, 'commit', '-m', 'new test').err, /由操作员.*追加扩窗/);
+  assert.equal(JSON.parse(policyCLI().stdout).version, pin.version);
+
+  const unregistered = await append({...entry, taskId: otherTask});
+  assert.equal(unregistered.status, 1);
+  assert.match(unregistered.stderr, /已登记且在途/);
+  const unsafe = path.join(target.path, 'grant.json');
+  await write(unsafe, [entry]);
+  assert.match(policyCLI(unsafe).stderr, /任务工作树之外/);
+  store.putOperation(repository, {...reserved, managed: {pathPolicy: scope(['other.mjs'])}});
+  assert.match((await append(entry)).stderr, /已登记且在途/);
+  store.putOperation(repository, reserved);
+
+  const grant = await append(entry);
+  assert.equal(grant.status, 0, grant.stderr);
+  const [row] = JSON.parse(grant.stdout).scopeExtensions;
+  assert.equal(row.path, 'test/');
+  assert.equal(row.policyDigest, pin.digest);
+  assert.ok(row.authorizedAt && row.authorizedBy);
+  const disjoint = {...entry, path: 'docs/'};
+  assert.match((await append(disjoint, entry)).stderr, /重复追加/);
+  assert.deepEqual(JSON.parse(policyCLI().stdout).scopeExtensions, [row], 'duplicate rolled back the entire batch');
+  assert.equal(await mode(path.join(common, 'xieshu-v2', 'scope-extensions.sqlite')), 0o600);
+  assert.deepEqual(JSON.parse(cli('gate-context', repository).stdout).tasks[0].scopeExtensions, [row]);
+  assert.equal(JSON.stringify(store.operation(repository, id)), original);
+  const revised = parsePathPolicy(repository, {rules: [{id: 'project.private', path: 'private/'}]});
+  store.put({...store.get(repository), pathPolicy: revised});
+  assert.match((await append(disjoint)).stderr, /当前规则版本/);
+  assert.match((await append({...disjoint, version: revised.version})).stderr, /原 strict 工单绑定不符/);
+  assert.deepEqual(JSON.parse(policyCLI().stdout).scopeExtensions, [row]);
+  ok(git(target.path, 'commit', '-m', 'new test'));
+  await stage(sibling.path, 'test/new.test.mjs', 'other task\n');
+  assert.deepEqual(firstJson(blocked(sibling.path, 'commit', '-m', 'not granted to sibling')).outside, ['test/new.test.mjs']);
+  await stage(delegated.path, 'test/new.test.mjs', 'delegated worktree\n');
+  const delegatedBlock = firstJson(blocked(delegated.path, 'commit', '-m', 'delegation retains its scope'));
+  assert.deepEqual(delegatedBlock.outside, ['test/new.test.mjs']);
+  assert.equal('scopeExtension' in delegatedBlock, false);
 });
 
 test('没有任务绑定的存量 claim 与已释放的 claim 不受管', async t => {

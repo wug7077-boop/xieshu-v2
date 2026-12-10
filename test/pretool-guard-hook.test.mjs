@@ -855,6 +855,18 @@ test('PreTool accepts a pin with a narrowed prefix and still applies R1', async 
   assert.deepEqual(pretool(f, 'git status'), {});
 });
 
+test('PreTool R2 protects the scope extension ledger under the Git common directory', async t => {
+  const f = fixture(t);
+  await f.bind();
+  const ledger = path.join(f.source, '.git', 'xieshu-v2', 'scope-extensions.sqlite');
+  for (const file of [ledger, ledger + '-journal']) {
+    const result = pretool(f, 'printf tamper > ' + JSON.stringify(file));
+    assert.ok(denied(result));
+    assert.match(result.hookSpecificOutput.permissionDecisionReason, /禁止改写协枢控制面状态/);
+    assert.equal(existsSync(file), false);
+  }
+});
+
 test('PreTool writer Floor remains active through the CLI across retirement', async t => {
   const f = fixture(t);
   await f.bind();

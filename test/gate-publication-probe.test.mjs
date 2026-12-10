@@ -1,12 +1,15 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, realpath, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
-import { publicationFixture, publicationProbe, readLedger, standInDirectory } from '../src/control/gate-smoke.mjs';
+import { publicationFixture, publicationProbe, readLedger, smokeGitEnv, standInDirectory } from '../src/control/gate-smoke.mjs';
+import { authorizeProjectScopeExtensions } from '../src/control/project-scope-extensions.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import allowedPaths from '../src/control/gate-providers/allowed-paths.mjs';
 
 const repository = 'wug7077-boop/xieshu-v2-fixture';
 const taskId = issueTaskId(repository, 17);
@@ -65,6 +68,46 @@ test('关闭严格白名单的新工单可以发布清单外的普通改动和�
   assert.equal(pushed(prepared.remote, prepared.branch), true);
   assert.deepEqual((await readLedger(prepared.ledger)).filter(row => row.transport === 'push').map(row => row.transport),
     ['push']);
+});
+
+test('the publish preflight rechecks the original pin and accepts the same candidate after an audited grant', async t => {
+  const prepared = await setup(t, strict, true, ordinary);
+  const publish = pin => publicationProbe(pin, prepared, prepared.standIns);
+  assert.match(publish(strict).error.message, /超出开工时固定的路径白名单/);
+  assert.equal(pushed(prepared.remote, prepared.branch), false);
+  const root = path.dirname(prepared.field);
+  const store = openProjectStore(path.join(root, 'registry.sqlite'));
+  t.after(() => store.close());
+  const profile = prepared.profile;
+  const registration = {state: 'active', profile, pathPolicy: rules, onboardPlan: 'scope-extensions'};
+  store.put(registration);
+  const id = taskId + '-intake';
+  const operation = {id, workflowId: id, type: 'issueTaskIntake', runId: '11111111-1111-1111-1111-111111111111',
+    onboardPlan: registration.onboardPlan, state: 'reserved', managed: {pathPolicy: strict},
+    intakeRequest: {repository, issue: 17, workflowId: taskId, pathMode: 'strict', pathPolicyDigest: strict.digest}};
+  store.putOperation(repository, operation);
+  const file = path.join(root, 'grant.json');
+  const config = {scopeExtensions: ['src/sum.mjs', 'test/'].map(path => ({repository, taskId, path, version: strict.version}))};
+  await writeFile(file, JSON.stringify(config));
+  const run = async (program, args, cwd) => {
+    if (program !== 'git') return JSON.stringify({ok: true, result: {repos: [{id: 'repo', path: prepared.field, kind: 'git',
+      gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + repository}}]}});
+    const result = spawnSync('git', args, {cwd, env: smokeGitEnv(), encoding: 'utf8'});
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
+  };
+  const {scopeExtensions} = await authorizeProjectScopeExtensions(store, repository, config, {filename: file, cwd: root, run});
+  const diagnostic = await allowedPaths.health({registration, run,
+    tree: {linkedIssue: 17, branch: 'refs/heads/' + prepared.branch, path: prepared.field}, readOperation: () => operation});
+  assert.deepEqual(diagnostic.evidence.scopeExtensions.map(entry => ({...entry})), scopeExtensions);
+  assert.match(diagnostic.detail, /已授权扩窗 2 条/);
+  assert.match(publish({...strict, allowlist: [...strict.allowlist, ...ordinary]}).error.message, /与原登记版本不符/);
+  assert.equal(pushed(prepared.remote, prepared.branch), false);
+  const {error, result} = publish(strict);
+  assert.equal(error, undefined, error?.message);
+  assert.equal(result.head, prepared.sha);
+  assert.equal(pushed(prepared.remote, prepared.branch), true);
+  assert.equal((await readLedger(prepared.ledger)).filter(row => row.transport === 'push').length, 1);
 });
 
 test('模式引入前固定了敏感路径策略的登记沿用原判断，不核对路径清单', async t => {

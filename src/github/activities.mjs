@@ -10,7 +10,8 @@ import path from 'node:path';
 import { candidateMergeGate } from '../domain/shadow.mjs';
 import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchCreatedPublication, matchInitialPublicationRemote, observeInitialPush } from '../domain/initial-publication.mjs';
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
-import { matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
+import { effectiveAllowedPaths, matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
+import { readScopeExtensions } from '../agents/path-scope-extensions.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { allowsChangedPaths, isValidBranch, requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 
@@ -255,9 +256,11 @@ async function verifyCandidateScope(context, input, sha, baseHead) {
       });
     }
     check(paths.length !== 0, '候选净变更为空');
-    // A task registered with strict allowlist still checks its pinned paths file by file.
     if (pathPolicy.mode === 'strict') {
-      check(allowsChangedPaths({...project, allowedPaths: pathPolicy.allowlist}, paths),
+      // trustedContext already checked the original pin and Git worktree binding.
+      const common = await git('rev-parse', '--path-format=absolute', '--git-common-dir');
+      const extensions = readScopeExtensions(common, project.repository, pathPolicy);
+      check(allowsChangedPaths({...project, allowedPaths: effectiveAllowedPaths(pathPolicy, extensions)}, paths),
         '变更路径为空、非法或超出开工时固定的路径白名单');
     }
     return;
