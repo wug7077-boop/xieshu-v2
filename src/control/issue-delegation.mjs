@@ -5,7 +5,7 @@ import { normalizeIssueDelegation } from '../domain/issue-delegation.mjs';
 import { reviewerBrief, REVIEW_WORKSPACE_ROLE } from '../domain/issue-review.mjs';
 import { WORKER_REPORT_SUBJECT } from '../domain/issue-worker-report.mjs';
 import { bindPathPolicy, bindWorktreeScope, matchesPathPolicyBinding, sensitivePaths } from '../domain/path-policy.mjs';
-import { projectDigest } from '../domain/project.mjs';
+import { matchesPath, projectDigest } from '../domain/project.mjs';
 import { check, command, liveOrcaTerminalHandle, sessionIdFormat } from '../agents/native-orca.mjs';
 import { delegationParent, prepareDelegationTree } from '../agents/delegation-worktree.mjs';
 import { readCandidate } from '../agents/orca.mjs';
@@ -75,11 +75,15 @@ function currentTask(store, threadId, actor, intake, binding) {
 function authorizedScope(request, binding, policy, { diffBaseSha = binding.baseSha, respectSeverity = true } = {}) {
   const strict = policy.mode === 'strict' || Boolean(policy.allowlist);
   const paths = request.paths ?? (strict ? policy.allowlist : null);
-  const outside = strict && paths.filter(path => !policy.allowlist.includes(path));
-  const sensitive = request.kind === 'candidate' && paths && sensitivePaths(policy, paths);
+  const outside = strict && paths.filter(path => !policy.allowlist.some(rule => matchesPath(rule, path)));
+  const sensitive = request.kind === 'candidate' && paths && [
+    ...sensitivePaths(policy, paths.filter(path => !path.endsWith('/'))).map(item => item.path),
+    ...paths.filter(path => path.endsWith('/') && (policy.floor?.deny.some(rule => matchesPath(rule, path)) ||
+      policy.rules.some(rule => matchesPath(rule.path, path)))),
+  ];
   if (outside?.length || sensitive?.length) {
     throw communicationError(403, 'delegation-outside-scope', '委托路径超出本单开工时固定的授权',
-      {paths: [...new Set([...(outside || []), ...(sensitive || []).map(item => item.path)])]});
+      {paths: [...new Set([...(outside || []), ...(sensitive || [])])]});
   }
   const {mode = 'full', source} = request.review ?? {};
   return {kind: request.kind, objective: request.objective, paths, baseSha: request.sha ?? binding.baseSha,

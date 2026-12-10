@@ -12,6 +12,7 @@ import { readWorktreeWriter } from '../agents/writer-claims.mjs';
 import { requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 import { sliceDeliveryTarget } from '../domain/slice-delivery.mjs';
 import { admitProjectTask } from './project-admission.mjs';
+import { readExecutionConfig } from './config-read.mjs';
 import { readProject } from './read-project.mjs';
 import { decodePayload, loadSliceDeliverySource } from './slice-delivery-source.mjs';
 import { sliceDeliveryManifest, slicePrActivities } from './slice-pr-activities.mjs';
@@ -160,10 +161,14 @@ export async function runSlicePrDelivery(args) {
       if (await realpath(directory) !== directory) throw new Error('子 PR 人工决定目录必须直接位于受信任状态目录');
     }
     native = await NativeConnection.connect({address});
+    const sourcePathFloor = mode === 'split' && configured.request.slices.some(slice =>
+      slice.allowedPaths?.some(entry => entry.endsWith('/')))
+      ? await readExecutionConfig(undefined, store => store?.operation(configured.project.repository, sourceWorkflowId)?.managed?.pathFloor)
+      : undefined;
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/slice-pr-delivery.ts', import.meta.url)),
-      activities: slicePrActivities({...configured, handle, runId, managed}),
+      activities: slicePrActivities({...configured, handle, runId, managed, sourcePathFloor}),
     });
     const stop = () => worker.shutdown();
     process.once('SIGTERM', stop);

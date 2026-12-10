@@ -187,10 +187,10 @@ test('floor overrides canonicalize unordered sets, keep an empty explicit floor 
   }
 });
 
-test('floor allow entries must be exact repository paths accepted by worktree binding', () => {
+test('floor allow entries accept exact paths and directory prefixes supported by worktree binding', () => {
   const businessType = 'single-pr';
   const bind = floor => bindWorktreeScope('fixture/contract', 'task', undefined, floor);
-  for (const path of ['../outside', '/outside', 'dir/../file', 'dir/', '.Git/config', '.github/workflows/ci.yml', ' docs/a ']) {
+  for (const path of ['../outside', '/outside', 'dir/../file', 'dir//', '.Git/config', '.github/workflows/ci.yml', ' docs/a ']) {
     const guardFloor = {allow: [path]};
     const overrides = {...v1, guardFloor};
     assert.throws(() => bind(guardFloor));
@@ -208,6 +208,13 @@ test('floor allow entries must be exact repository paths accepted by worktree bi
   const declared = {guardFloor: {allow: ['docs/b', 'docs/a', 'docs/a'], deny: [workflowDeny, 'private/']}};
   const {effectivePathFloor} = resolveContainerConfig({businessType, declared});
   assert.deepEqual(bind(effectivePathFloor).allowlist, ['docs/a', 'docs/b']);
+  const prefixFloor = {allow: ['docs/api/']};
+  const prefixOverrides = {...v1, guardFloor: prefixFloor};
+  assert.deepEqual(parseContainerOverrides(businessType, prefixOverrides).guardFloor, prefixFloor);
+  const prefixConfig = resolveContainerConfig({businessType,
+    platformFloor: {allow: ['docs/']}, projectPathAllowlist: {enabled: true, paths: ['docs/api/', 'src/']},
+    declared: {guardFloor: prefixFloor}, overrides: {...v1, guardFloor: {allow: ['docs/api/test/']}}});
+  assert.deepEqual(bind(prefixConfig.effectivePathFloor).allowlist, ['docs/api/test/']);
   const invalidDeny = {...v1, guardFloor: {deny: ['../outside/']}};
   assert.throws(() => parseContainerOverrides(businessType, invalidDeny), violation);
   assert.throws(() => resolveContainerConfig({businessType, declared: {guardFloor: {}},

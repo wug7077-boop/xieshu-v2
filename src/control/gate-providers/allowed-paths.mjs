@@ -63,7 +63,7 @@ async function smoke({standIns} = {}) {
 export default defineGate({
   id: 'allowed-paths',
   name: 'Allowed Paths · 路径范围检查',
-  purpose: '严格白名单的工单在候选推送前核对开工时固定的路径；一般路径模式只按敏感路径核对。',
+  purpose: '严格白名单的工单在候选推送前按开工时固定的精确路径和目录前缀核对变更；一般路径模式只按敏感路径核对。',
   timings: [
     {at: 'publish', effect: '严格白名单工单的候选含清单外改动时拒绝推送，远端分支不会出现该候选',
       records: '原交付 Workflow 历史中 pushInitialCandidate 的放行或失败活动及 SHA'},

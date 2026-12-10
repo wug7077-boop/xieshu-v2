@@ -12,6 +12,8 @@
 | 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，同一事务在源仓 `readonly_workspaces` 写入 Git 私有目录摘要。只允许有 PreToolUse 护栏的 Claude 和 Codex 启动验收。Git Hook 拒绝提交和推送，PreTool 拒绝编辑及 `git diff/log/show --output` 等写入，writer 申请在资源侧被拒绝。调用 Orca 前先持久化 `awaitingReceipt` 和稳定操作键，结案或取消后确认 Orca 工作树无附着会话再释放两端登记。 |
 | 澄清 | 保存草稿、固定调查版本和记录调查事实均按独立传入的主题校验提交路径，仅能提交 `.scratch/<topic>/` 内的文件。PreTool 和 Stop 继续跳过澄清分支。 |
 
+严格白名单接受精确仓内相对路径和以单个 `/` 结尾的目录前缀。`src/foo/` 覆盖 `src/foo` 及其后代。`src/foobar/` 是独立范围。路径须按规范形式书写，拒绝空段、`.`、`..`、反斜杠、`.git` 段和从仓根开始的 `.github/workflows`。Floor 取交保留较窄的范围，拒绝项覆盖整个允许范围时返回 `guard-floor-violation`。部分拒绝的前缀仍可使用，实际改动继续逐路径核对拒绝项。PreTool 按同一规则校验固定范围与摘要，工具调用继续按 R1–R4 判定。
+
 ## L1 共享 Git 钩子
 
 安装面按源仓实际的 Git 公共目录归并。活跃项目中支持 `gitHooks.installationRequested` 的活跃可写容器按覆盖、容器声明、项目有效值的顺序计算需求。只读 `acceptance` 容器的在途实例仍阻止卸载。无容器的活跃项目使用项目有效值。卸载预览可撤销项目默认，同时保留显式仍启用的容器需求。卸载计划按登记库重算需求者，实际卸载在公共目录锁内再次核对；从取得卸载租约到物理卸载结束，仓级或容器级写入若会重新启用 Git Hook 需求则返回 `409 uninstall-active`。其余需求者、在途实例或活跃 writer 仍在时返回 `retained`、需求者清单和阻断原因。最后一个需求方退出后，按安装时记录的 manifest SHA-256 与托管路径核对文件，只撤销对应的本地 Git 配置值；用户的外部路径及默认 hooks 目录中的文件保留。卸载在删除前按安装回执核验并保存逐文件摘要。恢复时再次核对回执和剩余文件，核验或回读完成前保持准入阻断。[安装与卸载](../../src/control/project-git-hooks.mjs)

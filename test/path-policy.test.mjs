@@ -3,10 +3,42 @@ import test from 'node:test';
 import { planIssueWorktree } from '../src/agents/issue-worktree.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { bindPathPolicy, bindWorktreeScope, evaluateCommitPaths, matchesPathPolicyBinding, parsePathPolicy, sensitivePaths } from '../src/domain/path-policy.mjs';
+import { allowsChangedPaths, parsePathAllowlist, parseProject, projectDigest } from '../src/domain/project.mjs';
 
 const repository = 'example/path-policy';
 const taskId = issueTaskId(repository, 17);
 const rules = [{id: 'project.release', path: 'release/'}, {id: 'project.config', path: '.github/'}];
+
+test('exact-only project and strict Floor pins retain the baseline bytes and digests', () => {
+  const repository = 'example/target';
+  const paths = ['src/z', 'README.md', 'src/a'];
+  const policy = bindPathPolicy(repository, 'legacy-task',
+    {rules: [], exceptions: [], floor: {allow: ['src/a', 'README.md', 'src/b'], deny: ['src/b']}},
+    {mode: 'strict', paths});
+  assert.equal(JSON.stringify(policy),
+    '{"repository":"example/target","taskId":"legacy-task","version":"942ac4c00b5033f17f52f5a889dd8400c7c0ec88baf8ab0d5daba297533801b7",' +
+    '"rules":[],"exceptions":[],"floor":{"deny":["src/b"],"allow":["README.md","src/a","src/b"]},"mode":"strict",' +
+    '"allowlist":["README.md","src/a"],"digest":"629bc1cc6bcddc7763ebe5615b4b3d83aa7cf0ba20926352cc1648f584dc9bbc"}');
+  assert.equal(projectDigest({repository, baseBranch: 'main', workflow: 'ci.yml', job: 'test', allowedPaths: paths}),
+    'f62a4965ec5d02c843af9c2c2a6436e03f9a8a97f9f40ae275cf17e07e504e92');
+});
+
+test('strict prefixes cover their root and descendants, with Git and project checks using the same boundaries', () => {
+  const policy = bindWorktreeScope(repository, taskId, ['src/foo/', '.github/', 'README.md']);
+  const project = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'test', allowedPaths: policy.allowlist};
+  assert.ok(matchesPathPolicyBinding(JSON.parse(JSON.stringify(policy)), repository, taskId, policy.digest));
+  const inScope = ['src/foo', 'src/foo/new.test.mjs', 'src/foo/nested/a', '.github/ISSUE_TEMPLATE/a', 'README.md'];
+  const outOfScope = ['src/foobar/a', 'src/foo/', 'src/foo/../foobar/a', 'src/foo/./a', 'src/foo//a', 'src/foo/a\\b',
+    'src/foo/.git/a', '.github/Workflows/ci.yml', 'README.md/child'];
+  assert.deepEqual(evaluateCommitPaths([...inScope, ...outOfScope], policy).outside, outOfScope);
+  assert.equal(allowsChangedPaths(project, inScope), true);
+  for (const path of outOfScope) assert.equal(allowsChangedPaths(project, [path]), false, path);
+  for (const path of ['/', '/src/foo/', '../src/', 'src/../foo/', 'src/./foo/', 'src//foo/', 'src/foo//',
+    'src\\foo/', 'src/.GiT/', '.github/workflows/', '.GitHub/Workflows/ci/']) {
+    assert.throws(() => parsePathAllowlist([path]), /无效路径/, path);
+    assert.throws(() => parseProject({...project, allowedPaths: [path]}), /invalid or forbidden path/, path);
+  }
+});
 
 test('path exceptions apply to one repository, task, rule version and exact path', () => {
   const {version} = parsePathPolicy(repository, {rules});

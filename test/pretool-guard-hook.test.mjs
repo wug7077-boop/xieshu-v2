@@ -76,7 +76,7 @@ function fixture(t, {bound = true} = {}) {
   let sequence = 0;
   return {
     dir, source, tree, registry, home, gitDir, baseSha, resource,
-    async bind(phase = 'confirmed', role = 'delivery') {
+    async bind(phase = 'confirmed', role = 'delivery', allowedPaths = ['tracked'], floor) {
       const claims = await openWriterClaims(source);
       try {
         const { holder } = claims.inspect(resource);
@@ -88,7 +88,7 @@ function fixture(t, {bound = true} = {}) {
           }
         }
         const binding = bound ? { role, baseSha,
-          pathPolicy: bindWorktreeScope(repository, role === 'slice' ? workflowId + '/' + role : workflowId, ['tracked']) } : undefined;
+          pathPolicy: bindWorktreeScope(repository, role === 'slice' ? workflowId + '/' + role : workflowId, allowedPaths, floor) } : undefined;
         const claim = { ...resource, workflowId, sliceId: role,
           operationId: 'pretool-' + phase + '-' + role + '-' + ++sequence,
           scopeDigest: 'b'.repeat(64), binding };
@@ -844,6 +844,15 @@ test('AC3 xieshu-hook 实际入口两端只输出规范 deny 或 {}；显式要�
   t.diagnostic(`受管 P50/P95 ${record.managed.p50.toFixed(1)}/${record.managed.p95.toFixed(1)} ms，` +
     `非受管 ${record.unmanaged.p50.toFixed(1)}/${record.unmanaged.p95.toFixed(1)} ms，` +
     `无 Hook ${record.noHook.p50.toFixed(1)}/${record.noHook.p95.toFixed(1)} ms，已写入 ${report}`);
+});
+
+test('PreTool accepts a pin with a narrowed prefix and still applies R1', async t => {
+  const f = fixture(t);
+  await f.bind('confirmed', 'delivery', ['src/allowed/'], {allow: ['src/'], deny: ['src/allowed/private/']});
+  const result = pretool(f, 'git commit --no-verify');
+  assert.ok(denied(result));
+  assert.match(result.hookSpecificOutput.permissionDecisionReason, /禁止跳过/);
+  assert.deepEqual(pretool(f, 'git status'), {});
 });
 
 test('PreTool writer Floor remains active through the CLI across retirement', async t => {

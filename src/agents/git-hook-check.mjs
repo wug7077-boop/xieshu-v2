@@ -59,7 +59,7 @@ try {
           '请只提交到本地分支，按简报回报 XIESHU_CANDIDATE；不要用 --no-verify 绕过。');
       }
     } else {
-      // 保留 Git 传入的 GIT_INDEX_FILE：部分提交与 commit 核对同一份暂存区。
+      // 保留 Git 的 GIT_INDEX_FILE。按索引中的仓内路径核对前缀，符号链接只按链接条目本身核对。
       const paths = nulPaths(git(['--no-replace-objects', 'diff', '--cached', '--name-only', '-z', '--no-renames',
         '--ignore-submodules=none', ...diff]));
       const { sensitive, outside } = evaluateCommitPaths(paths, policy);

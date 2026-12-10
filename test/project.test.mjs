@@ -68,15 +68,15 @@ test('parseProject rejects malformed identity, refs, workflow, job, and path lis
   for (const input of invalidCases) assert.throws(() => parseProject(input), TypeError);
 });
 
-test('parsePathAllowlist keeps exact relative paths, drops blank lines and duplicates, and rejects any invalid path', () => {
-  const allowlist = parsePathAllowlist('test/new.test.mjs\n\n  src/main.mjs  \ntest/new.test.mjs\n');
-  assert.deepEqual(allowlist, ['src/main.mjs', 'test/new.test.mjs']);
+test('parsePathAllowlist keeps exact paths and prefixes, drops blank lines and duplicates, and rejects invalid paths', () => {
+  const allowlist = parsePathAllowlist('test/new.test.mjs\n\n  src/main.mjs  \n src/lib/ \ntest/new.test.mjs\n');
+  assert.deepEqual(allowlist, ['src/lib/', 'src/main.mjs', 'test/new.test.mjs']);
   assert.equal(Object.isFrozen(allowlist), true);
   assert.deepEqual(parsePathAllowlist(['b.md', 'a.md', 'b.md']), ['a.md', 'b.md']);
   assert.deepEqual(parsePathAllowlist(''), []);
   assert.deepEqual(parsePathAllowlist('docs/README.md'), ['docs/README.md']);
   for (const text of ['../outside.mjs', '/etc/passwd', '.git/config', '.github/workflows/ci.yml', 'src/../secret',
-    'src\\secret', 'C:\\secret', 'a:b.md', 'src/', 'docs/../README.md']) {
+    'src\\secret', 'C:\\secret', 'a:b.md', 'src//', 'docs/../README.md']) {
     assert.throws(() => parsePathAllowlist('README.md\n' + text), /路径白名单含无效路径/, text);
   }
   assert.throws(() => parsePathAllowlist(null), /路径白名单须为/);

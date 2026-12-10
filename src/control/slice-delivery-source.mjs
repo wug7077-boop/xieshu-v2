@@ -1,4 +1,4 @@
-import { allowsChangedPaths, isValidBranch, projectDigest } from '../domain/project.mjs';
+import { allowsPathScope, isValidBranch, projectDigest } from '../domain/project.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { sessionIdFormat } from '../agents/native-orca.mjs';
 
@@ -49,7 +49,7 @@ export async function loadSliceDeliverySource(client, workflowId, runId, project
     }
     const {allowedPaths} = candidate;
     if (allowedPaths !== undefined &&
-        (!allowsChangedPaths(project, allowedPaths) || new Set(allowedPaths).size !== allowedPaths.length)) {
+        (!allowsPathScope(project, allowedPaths) || new Set(allowedPaths).size !== allowedPaths.length)) {
       throw new Error('原 Run 的切片允许路径无效');
     }
     return {id, workspaceIdentity, baseSha, operationId, branch: binding.branch, sessionId: binding.sessionId,

@@ -8,7 +8,7 @@ import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFo
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { writerWorkspace } from '../agents/workspace-writer.mjs';
 import { sliceActivities } from '../agents/slice-activities.mjs';
-import { requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
+import { intersectPathScopes, requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { issueRevision, sliceIssueAcceptance } from '../domain/issue-card.mjs';
 import { bindWorktreeScope } from '../domain/path-policy.mjs';
@@ -26,7 +26,7 @@ async function prepare(taskId, planPath, profilePath, issue) {
   const project = requireSinglePrProfile(JSON.parse(await readFile(profilePath, 'utf8')));
   const workflowId = issue === undefined ? taskId : issueTaskId(project.repository, issue) + '-intake';
   const plans = parseSlicePlan(workflowId, JSON.parse(await readFile(planFile, 'utf8')), project);
-  if (issue !== undefined && plans[0].allowedPaths.some(file => plans[1].allowedPaths.includes(file))) {
+  if (issue !== undefined && intersectPathScopes(plans[0].allowedPaths, plans[1].allowedPaths).length) {
     throw new Error('同一工单的两个并行切片须采用互不重叠的允许路径');
   }
   const targets = await Promise.all(plans.map(async slice => {

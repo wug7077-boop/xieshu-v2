@@ -7,6 +7,8 @@ import { prepareIntegrationCandidate } from '../agents/integration-candidate.mjs
 import { readWorktreeWriter } from '../agents/writer-claims.mjs';
 import { observeSliceReport, reconcileFeedback, sendFeedback } from '../agents/orca.mjs';
 import { parseGateManifest } from '../domain/delivery-core.mjs';
+import { nulPaths } from '../domain/path-policy.mjs';
+import { matchesPath } from '../domain/project.mjs';
 import { sliceDeliveryTarget } from '../domain/slice-delivery.mjs';
 import { githubActivitiesFor, verifyLocalRepair } from '../github/activities.mjs';
 import { decodePayload } from './slice-delivery-source.mjs';
@@ -66,12 +68,14 @@ function repairPublication({target, previousPublication}) {
     ? {pr: target.pr, previousSha: previousPublication.sha} : undefined;
 }
 
-function childDelivery({delivery, initial, slice, targetTree, request, project, managed, directory, childRunId}) {
+function childDelivery({delivery, initial, slice, targetTree, request, project, managed, directory, childRunId, sourcePathFloor}) {
   const {sourceWorkflowId, sourceRunId, issue} = request;
   const {input} = delivery;
   const {workflowId, workspaceIdentity, branch, sessionId, gateManifest, maxRepairs} = input;
   const filename = path.join(directory, 'delivery-core.sqlite');
   const allowedPaths = maxRepairs === 1 ? slice.allowedPaths : undefined;
+  const prefixDenies = sourcePathFloor?.deny.filter(rule =>
+    allowedPaths?.some(entry => entry.endsWith('/') && matchesPath(entry, rule))) ?? [];
   const binding = {project, managed, workflowId, candidateSha: initial.sha, allowedPaths, workspaceIdentity,
     worktreePath: targetTree.tree.path, sessionId, branch, approvalFile: path.join(directory, 'approval.json'),
     source: {workflowId: sourceWorkflowId, runId: sourceRunId, slices: input.sliceDelivery.slices, issue}};
@@ -85,6 +89,14 @@ function childDelivery({delivery, initial, slice, targetTree, request, project, 
         operation.repository !== resource.repository)) {
       throw new Error('返修必须沿用原切片、工作树和会话持有的写入权');
     }
+  }
+
+  async function repairDenies(sha) {
+    if (!prefixDenies.length) return [];
+    const history = await command('git', ['--no-replace-objects', 'log', '--full-history', '--no-show-signature',
+      '--no-notes', '--format=', '--diff-merges=combined', '--no-renames', '--name-only', '-z', '--ignore-submodules=none',
+      initial.sha + '..' + sha, '--'], binding.worktreePath);
+    return [...new Set(nulPaths(history).filter(file => prefixDenies.some(rule => matchesPath(rule, file))))];
   }
 
   function checkTarget({target, round}) {
@@ -163,6 +175,10 @@ function childDelivery({delivery, initial, slice, targetTree, request, project, 
         const {target, stageOutcomes} = context;
         const repair = repairPublication(context);
         if (target.pr !== null && !repair) return rejected('block-for-human', 'repair-publication-binding-missing');
+        if (repair) {
+          const denied = await repairDenies(target.sha);
+          if (denied.length) return rejected('block-for-human', '返修超出原切片的路径 Floor：' + denied.join('、'));
+        }
         const prepared = repair ? undefined : {...stageOutcomes['push-initial-candidate']?.receipt, recordCreatedPr: true};
         const receipt = await githubFor(context).publishCandidate(input, target.sha, repair, prepared);
         if (receipt.status === 'created') return applied({pr: receipt.pr, head: target.sha, needsReadback: true});
@@ -262,6 +278,8 @@ function childDelivery({delivery, initial, slice, targetTree, request, project, 
         if (!report || report.reportFor !== sourceWorkflowId + '/' + slice.id ||
             report.sha !== report.head || report.sha === initial.sha || !report.reportId) return null;
         await verifyLocalRepair(input, binding, report.sha, initial.sha);
+        const denied = await repairDenies(report.sha);
+        if (denied.length) throw new Error('返修超出原切片的路径 Floor：' + denied.join('、'));
         const [head, dirty] = await Promise.all([
           command('git', ['rev-parse', 'HEAD'], binding.worktreePath),
           command('git', ['status', '--porcelain=v1', '-z'], binding.worktreePath),
@@ -286,7 +304,7 @@ const childActivityNames = [
   'acknowledgeContinuationFinish', 'readContinuationResult', 'watchDeliveryTarget',
 ];
 
-export function slicePrActivities({request, targets, project, approvalRoot, handle, runId, managed}) {
+export function slicePrActivities({request, targets, project, approvalRoot, handle, runId, managed, sourcePathFloor}) {
   const {workflowId, slices, deliveries, integration} = request;
   const byWorkflow = new Map(deliveries.map(delivery => [delivery.input.workflowId, delivery]));
   const children = new Map();
@@ -329,7 +347,7 @@ export function slicePrActivities({request, targets, project, approvalRoot, hand
       }
       if (!initial) throw new Error('未取得原交付 Run 的整合候选回执');
       child = childDelivery({delivery, initial, slice: slices.find(slice => slice.id === delivery.id),
-        targetTree: targets.get(delivery.id), request, project, managed, directory, childRunId: execution.runId});
+        targetTree: targets.get(delivery.id), request, project, managed, directory, childRunId: execution.runId, sourcePathFloor});
       children.set(execution.runId, child);
     }
     return child[name](...args);

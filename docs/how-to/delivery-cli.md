@@ -101,13 +101,13 @@ CLI 依次使用命令末尾的 `--approval-file <路径>`、环境变量 `PILOT
 npm run task -- --slices <父任务ID> <计划.json> <项目清单.json>
 ```
 
-计划的 `slices` 包含两条记录。每条记录填写 `id`、`workspaceIdentity`、`baseSha`、`allowedPaths` 和 `brief`。切片路径取自项目清单。操作员确认工作树位于各自的基线，且工作区干净，再启动收集。会话按派发简报在末行回报 `XIESHU_CANDIDATE <父任务ID>/<切片ID> <完整SHA>`。
+计划的 `slices` 包含两条记录。每条记录填写 `id`、`workspaceIdentity`、`baseSha`、`allowedPaths` 和 `brief`。切片路径必须在项目清单的范围内。项目清单中的 `src/foo/` 可授权切片使用 `src/foo/test/` 或 `src/foo/index.mjs`。操作员确认工作树位于各自的基线，且工作区干净，再启动收集。会话按派发简报在末行回报 `XIESHU_CANDIDATE <父任务ID>/<切片ID> <完整SHA>`。
 
 父 Workflow 等待两个切片的候选。在各自的工作树、执行会话和写入权均已确认后，协枢才接受归属正确、与当前 Git HEAD 一致、继承原基线且变更在该切片范围内的提交。同一会话中的错归属与重复回报保留 Temporal 事件。候选收齐后，状态为 `ready-for-integration`（待整合），操作员可在「真实交付」查看父任务及两个切片的回读证据。
 
 ### 从一张 GitHub Issue 开工两个切片
 
-GitHub 上登记一张 Issue，两条切片写在同一份执行计划里，各有工作树和执行会话。用同一项目清单和上述计划格式。操作员先确认两块可以并行，允许路径互不重叠。每条 `brief` 写清本切片承担的工单验收项和验证方式。
+GitHub 上登记一张 Issue，两条切片写在同一份执行计划里，各有工作树和执行会话。用同一项目清单和上述计划格式。操作员先确认两块可以并行，允许路径互不重叠。`src/foo/` 与 `src/foo/test/` 或 `src/foo/index.mjs` 均有重叠。`src/foobar/` 则可以独立派发。每条 `brief` 写清本切片承担的工单验收项和验证方式。
 
 ```sh
 npm run task -- --issue 17 --slices <计划.json> <项目清单.json>

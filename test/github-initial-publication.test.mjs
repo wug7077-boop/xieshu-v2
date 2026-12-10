@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createPublicationFixture, git, managedWorktree } from './integration/publication-fixture.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
@@ -524,6 +524,40 @@ test('准备建 PR 时重新核对本地 HEAD、允许路径和绑定候选', as
   await assert.rejects(pushInitial(outside), /allowlist/);
   assert.deepEqual((await outside.calls()).git, []);
   assert.equal((await state(outside)).posts, 0);
+});
+
+test('strict publication uses Git tree paths for directory prefixes and symlink entries', async t => {
+  const f = await setup(t, {remoteAtCandidate: false, remoteAtPrevious: false, manage: async ({env, input}) => {
+    const issue = 173;
+    const workflowId = issueTaskId(input.repository, issue);
+    const branch = 'xieshu/' + workflowId;
+    const paths = ['sum.mjs', 'src/foo/'];
+    const profile = requireSinglePrProfile({repository: input.repository, baseBranch: input.baseBranch,
+      workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: paths});
+    const policy = bindPathPolicy(input.repository, workflowId, parsePathPolicy(input.repository, {rules: []}),
+      {mode: 'strict', paths});
+    await git(env.PILOT_WORKTREE, 'branch', '-m', branch);
+    env.PILOT_WORKFLOW_ID = workflowId;
+    env.PILOT_BRANCH = branch;
+    env.XIESHU_PROJECT_SNAPSHOT = JSON.stringify(profile);
+    env.XIESHU_MANAGED_PROJECT = JSON.stringify({pathPolicy: policy});
+    return {...input, issue, workflowId, branch, profileDigest: projectDigest(profile), pathPolicyDigest: policy.digest};
+  }});
+  await mkdir(path.join(f.repo, 'src/foo'), {recursive: true});
+  await mkdir(path.join(f.repo, 'src/foobar'));
+  await symlink('../foobar', path.join(f.repo, 'src/foo/link'));
+  await writeFile(path.join(f.repo, 'src/foo/new.test.mjs'), 'test content\n');
+  await writeFile(path.join(f.repo, 'src/foobar/private'), 'outside the prefix\n');
+  await git(f.repo, 'add', '--', 'src/foo', 'src/foo/../foobar/private');
+  await git(f.repo, 'commit', '-m', 'contains a sibling path');
+  const outside = await git(f.repo, 'rev-parse', 'HEAD');
+  await assert.rejects(f.invoke('pushInitialCandidate', f.managed, outside), /超出开工时固定的路径白名单/);
+  assert.deepEqual((await f.calls()).git, []);
+
+  await git(f.repo, 'rm', '--', 'src/foobar/private');
+  await git(f.repo, 'commit', '--amend', '--no-edit');
+  const inside = await git(f.repo, 'rev-parse', 'HEAD');
+  assert.deepEqual(await f.invoke('pushInitialCandidate', f.managed, inside), {head: inside, observedPr: null});
 });
 
 test('已有唯一绑定 PR 由列表和精确 GET 复用，两阶段都不写入', async t => {

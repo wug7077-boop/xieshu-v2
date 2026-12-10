@@ -1,17 +1,14 @@
 import { createHash } from 'node:crypto';
 import { issueTaskId } from './issue-task.mjs';
-import { isValidPath, parsePathAllowlist, validStoredPathFloor } from './project.mjs';
+import { intersectPathScopes, isValidPath, isValidPathPattern, matchesPath, parsePathAllowlist, validStoredPathFloor } from './project.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const safePath = value => isValidPath(value) && !value.includes('\uFFFD');
 const exactKeys = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
   Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 const compare = (a, b) => a < b ? -1 : a > b ? 1 : 0;
-/** 普通工单对项目路径白名单的用法：open 只按敏感路径核对，strict 另按开工时固定的白名单逐文件核对。 */
+/** 普通工单的 strict 模式按开工时固定的精确路径与目录前缀核对。 */
 const pathModes = ['open', 'strict'];
-const matches = (rule, path) => rule.path.endsWith('/')
-  ? path === rule.path.slice(0, -1) || path.startsWith(rule.path)
-  : path === rule.path;
 
 export function parsePathPolicy(repository, value) {
   if ((!exactKeys(value, ['rules']) && !exactKeys(value, ['rules', 'exceptions'])) ||
@@ -36,7 +33,7 @@ export function parsePathPolicy(repository, value) {
     if (!exactKeys(exception, ['repository', 'taskId', 'version', 'rule', 'path']) ||
         exception.repository !== repository || exception.version !== version ||
         !issue || !Number.isSafeInteger(Number(issue[1])) || issueTaskId(repository, Number(issue[1])) !== taskId ||
-        !safePath(path) || !rules.some(entry => entry.id === rule && matches(entry, path))) {
+        !safePath(path) || !rules.some(entry => entry.id === rule && matchesPath(entry.path, path))) {
       throw new Error('例外须匹配原仓库、普通工单任务 ID、项目规则版本和精确路径');
     }
     const key = JSON.stringify([taskId, rule, path]);
@@ -64,7 +61,7 @@ export function bindPathPolicy(repository, taskId, configured, allowlist) {
   }
   if (snapshot.floor?.allow) {
     const allow = parsePathAllowlist(snapshot.floor.allow);
-    const effective = snapshot.mode === 'strict' ? snapshot.allowlist.filter(file => allow.includes(file)) : allow;
+    const effective = snapshot.mode === 'strict' ? intersectPathScopes(snapshot.allowlist, allow) : allow;
     if (!effective.length) throw guardFloorViolation('严格白名单交集为空');
     snapshot.mode = 'strict';
     snapshot.allowlist = effective;
@@ -95,12 +92,12 @@ export function nulPaths(output) {
 export function sensitivePaths(policy, paths) {
   return [...new Set(paths)].sort().flatMap(path => {
     const parts = path.split('/');
-    if (policy.floor?.deny.some(prefix => matches({path: prefix}, path))) return [{path, rule: 'container.path-floor'}];
+    if (policy.floor?.deny.some(prefix => matchesPath(prefix, path))) return [{path, rule: 'container.path-floor'}];
     if (parts[0].toLowerCase() === '.github' && parts[1]?.toLowerCase() === 'workflows') {
       return [{path, rule: 'platform.github-workflows'}];
     }
     if (!safePath(path)) return [{path, rule: 'platform.invalid-path'}];
-    return policy.rules.filter(rule => matches(rule, path) &&
+    return policy.rules.filter(rule => matchesPath(rule.path, path) &&
       !policy.exceptions.some(exception => exception.rule === rule.id && exception.path === path))
       .map(rule => ({path, rule: rule.id}));
   });
@@ -110,8 +107,9 @@ export function sensitivePaths(policy, paths) {
 export function evaluateCommitPaths(paths, binding) {
   if (!Array.isArray(paths)) throw new TypeError('提交路径须为数组');
   const sensitive = sensitivePaths(binding, paths);
-  const outside = [...new Set(paths)].filter(path => binding.mode === 'strict' && !binding.allowlist.includes(path) ||
-    binding.floor?.deny.some(prefix => matches({path: prefix}, path)));
+  const outside = [...new Set(paths)].filter(path => binding.mode === 'strict' &&
+    !(isValidPath(path) && binding.allowlist.some(rule => matchesPath(rule, path))) ||
+    binding.floor?.deny.some(rule => matchesPath(rule, path)));
   return {status: outside.length ? 'blocked' : 'allowed', sensitive, outside};
 }
 
@@ -133,10 +131,14 @@ export function mergePathPolicyFloor(projectPolicy = {}, containerOverride = {})
   if (deny.some(entry => !effectiveDeny.includes(entry))) throw guardFloorViolation('容器不能移除拒绝项');
   const allow = projectPolicy.allow === undefined ? undefined : floorSet(projectPolicy.allow, 'allow');
   const effectiveAllow = containerOverride.allow === undefined ? allow : floorSet(containerOverride.allow, 'allow');
-  if (effectiveAllow && (!effectiveAllow.length || allow && effectiveAllow.some(entry => !allow.includes(entry)))) {
+  if ([allow, effectiveAllow].some(entries => entries?.some(entry => entry.endsWith('/') && !isValidPathPattern(entry)))) {
+    throw guardFloorViolation('严格白名单含无效目录前缀');
+  }
+  if (effectiveAllow && (!effectiveAllow.length || allow && effectiveAllow.some(entry =>
+    !allow.some(rule => matchesPath(rule, entry))))) {
     throw guardFloorViolation('严格白名单须非空且只能收紧');
   }
-  if (effectiveAllow?.every(file => effectiveDeny.some(prefix => matches({path: prefix}, file)))) {
+  if (effectiveAllow?.every(entry => effectiveDeny.some(rule => matchesPath(rule, entry)))) {
     throw guardFloorViolation('严格白名单中的路径全部被拒绝');
   }
   return {deny: effectiveDeny, ...(effectiveAllow && {allow: effectiveAllow})};

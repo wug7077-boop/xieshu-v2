@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile, spawnSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after, before } from 'node:test';
@@ -455,6 +455,31 @@ test('切片任务按切片自己的白名单绑定：清单外的文件提交�
   assert.deepEqual(firstJson(blocked(target.path, 'commit', '-m', 'outside slice')).outside, ['src/B.mjs']);
 });
 
+test('installed hook evaluates directory prefixes against Git index entries', async t => {
+  const tree = await fixture(t);
+  const {target, hooks, root} = tree;
+  const policy = bindWorktreeScope(repository, task, ['src/foo/']);
+  await hooks('install');
+  await claim(tree, target, {binding: bindingOf(policy, head(target))});
+
+  const external = path.join(root, 'external');
+  await mkdir(external);
+  await writeFile(path.join(external, 'payload'), 'external content\n');
+  await stage(target.path, 'src/foo/new.test.mjs', 'test content\n');
+  await symlink(external, path.join(target.path, 'src/foo/link'));
+  ok(git(target.path, 'add', 'src/foo/link'));
+  // The index records the link itself. Git refuses to stage a path through it.
+  assert.notEqual(git(target.path, 'add', 'src/foo/link/payload').code, 0);
+  assert.deepEqual(ok(git(target.path, 'diff', '--cached', '--name-only')).split('\n'),
+    ['src/foo/link', 'src/foo/new.test.mjs']);
+  ok(git(target.path, 'commit', '-m', 'prefix descendants'));
+
+  await stage(target.path, 'src/foobar/payload', 'outside prefix\n');
+  // Git reports the canonical sibling path even when add receives a path with "..".
+  ok(git(target.path, 'add', '--', 'src/foo/../foobar/payload'));
+  assert.deepEqual(firstJson(blocked(target.path, 'commit', '-m', 'prefix lookalike')).outside, ['src/foobar/payload']);
+});
+
 test('没有任务绑定的存量 claim 与已释放的 claim 不受管', async t => {
   const tree = await fixture(t);
   const { target, sibling, hooks } = tree;
@@ -713,8 +738,8 @@ test('slice and governance candidate readback enforce the fixed Floor without Gi
   let sha;
   const dependencies = {readWorkspace: async () => writerTarget, observeReport: async () =>
     ({reportId: 'floor-test', reportFor: workflowId + '/' + slice.id, sha, head: sha})};
-  const collect = pathFloor => asyncLocalStorage.run({info: {workflowExecution: {workflowId, runId}}},
-    () => sliceActivities({...policyless, pathFloor}, dependencies).readSliceCandidate(slice, binding, []));
+  const collect = (pathFloor, config = policyless) => asyncLocalStorage.run({info: {workflowExecution: {workflowId, runId}}},
+    () => sliceActivities({...config, pathFloor}, dependencies).readSliceCandidate(slice, binding, []));
   const task = {id: 'governance-floor', repository, baseSha, pathFloor: floor};
   const governance = governanceActivities({observe: async () => ({done: true, head: sha, report: {reportFor: task.id, sha}}),
     readLocal: async () => ({report: {baseSha: sha, changes: []}})});
@@ -750,6 +775,20 @@ test('slice and governance candidate readback enforce the fixed Floor without Gi
   sha = head(target);
   assert.equal((await collect(floor)).reason, 'candidate-outside-allowed-paths');
   assert.match((await governanceCandidate()).reason, /路径 Floor.*modules\/hidden/);
+
+  ok(git(worktree, 'reset', '--hard', baseSha));
+  const prefixConfig = {...policyless, plans: new Map([[slice.id, {allowedPaths: ['src/']}]])};
+  const prefixFloor = {allow: ['src/slice/'], deny: ['src/slice/private/']};
+  await stage(worktree, 'src/slice/new.mjs', 'inside narrowed prefix\n');
+  ok(git(worktree, 'commit', '-m', 'inside narrowed prefix'));
+  sha = head(target);
+  assert.deepEqual((await collect(prefixFloor, prefixConfig)).candidate?.allowedPaths, ['src/slice/']);
+  await stage(worktree, 'src/slice/private/a', 'denied descendant\n');
+  ok(git(worktree, 'commit', '-m', 'touch denied descendant'));
+  ok(git(worktree, 'rm', 'src/slice/private/a'));
+  ok(git(worktree, 'commit', '-m', 'revert denied descendant'));
+  sha = head(target);
+  assert.equal((await collect(prefixFloor, prefixConfig)).reason, 'candidate-outside-allowed-paths');
 });
 
 test('slice dispatch resumes the 4.1 brief and continues to pass the fixed Floor to its writer', async t => {
