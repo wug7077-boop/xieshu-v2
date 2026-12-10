@@ -154,7 +154,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       const canonical = project.profile.repository;
       return requireCurrentPathScopeHooks(canonical, {
         required: isProjectGitHooksEnabled(store, canonical, 'single-pr-default'),
-      }).then(() => apply(true));
+      }).then(() => apply(true), error => commit(() => { throw error; }));
     }
     return apply(false);
   }

@@ -31,10 +31,6 @@ export function workbenchCommands(store) {
       return projects.pause(payload.repository, commit);
     }
     if (commandType === 'projects/path-allowlist') {
-      if (operationKey !== undefined) {
-        const previous = withAuthorization(() => store.matchingCommandReceipt(command));
-        if (previous) return previous.receipt;
-      }
       return projects.setPathAllowlist(payload.repository, payload.enabled, payload.paths, commit);
     }
     throw new TypeError('未知工作台控制命令');
