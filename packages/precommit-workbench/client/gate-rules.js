@@ -352,7 +352,7 @@ const sensitiveGate = {
 const allowedPaths = {
   id: 'allowed-paths', stage: 'publish', scope: 'project',
   name: 'Allowed Paths · 路径范围检查', title: '路径范围检查',
-  purpose: '普通工单默认只按敏感路径核对；严格白名单按工单开工时固定的清单逐文件核对，切片按冻结范围核对。',
+  purpose: '普通工单默认只按敏感路径核对。严格白名单核对开工时固定的清单及该任务已授权扩窗，切片按冻结范围核对。',
   effect: ['阻断发布', 'bad'],
   timing: '协枢推送候选前核对净变更；严格白名单的项目级 Git 钩子另在本地提交时拦截清单外的改动。',
   records: 'Temporal 历史里发布活动的拒绝事件；拒绝只保留原因，不保存清单外的具体路径。',
@@ -379,6 +379,10 @@ const allowedPaths = {
       ['所选 Run 的实际路径模式', sliced ? '切片发布子 Run 沿用冻结范围，见下方本单范围。'
         : runPathMode(state, policy), true],
       ['本单范围', scope.details, 'wide scroll'],
+      ...(policy.mode === 'strict' ? [['本工单已授权扩窗', state.task?.scopeExtensionsUnavailable
+        ? '无法读取源仓扩窗台账。'
+        : state.task?.scopeExtensions?.map(entry => [entry.path, entry.authorizedAt, entry.authorizedBy].join(' · ')).join('\n') ||
+          '暂无授权条目。', 'wide scroll']] : []),
       ['发布执行记录', scope.status === notApplicable ? '本单不核对路径白名单。'
         : [...lines, ...(published ? [runEvent(state, published) + '\n候选 ' + state.run.candidateSha] : [])]
           .join('\n\n') || runStatus(state, '无可核对的发布阻断或成功记录。'), true],
@@ -402,6 +406,7 @@ const allowedPaths = {
       ['当前设置', setting, true],
       ['命中后果', '开启时按工单开工时固定的清单逐文件核对，清单外的改动在候选推送前被拒，源仓装有项目级 Git 钩子时本地提交同样被拦；关闭时只按敏感路径门禁核对。', true],
       ['生效范围', pathModesNote, true],
+      ['工单扩窗', '在途普通工单需扩大范围时，由操作员经可信控制树 CLI 追加授权。交付检查只读显示对应工单条目。', true],
     ]};
   },
 };

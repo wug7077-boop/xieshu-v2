@@ -10,7 +10,8 @@ import path from 'node:path';
 import { candidateMergeGate } from '../domain/shadow.mjs';
 import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchCreatedPublication, matchInitialPublicationRemote, observeInitialPush } from '../domain/initial-publication.mjs';
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
-import { matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
+import { effectiveAllowedPaths, evaluateCommitPaths, matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
+import { readScopeExtensions, ScopeExtensionLedgerUnreadable } from '../agents/path-scope-extensions.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { allowsChangedPaths, isValidBranch, requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 
@@ -177,7 +178,14 @@ function boundDelivery(input, sha) {
     // Runs registered before path modes existed carry no mode and keep their original checks.
     check(input.pathMode === undefined || input.pathMode === pathPolicy.mode, '普通工单路径白名单模式与原登记不符');
   }
-  return { project, digest, repository, branch, base, pathPolicy };
+  const slicePathPolicy = local?.slicePathPolicy;
+  if (input.sliceDelivery?.mode === 'split' && local?.allowedPaths?.some(entry => entry.endsWith('/'))) {
+    const {sourceWorkflowId, slices} = input.sliceDelivery;
+    check(slices?.length === 1 && slicePathPolicy?.floor &&
+      matchesPathPolicyBinding(slicePathPolicy, repository, sourceWorkflowId + '/' + slices[0].id, slicePathPolicy.digest),
+      '无法核对原切片路径 Floor');
+  }
+  return { project, digest, repository, branch, base, pathPolicy, slicePathPolicy };
 }
 
 async function trustedContext(input, sha) {
@@ -229,15 +237,16 @@ async function remoteBranchHead(git, url, ref) {
 }
 
 async function verifyCandidateScope(context, input, sha, baseHead) {
-  const { git, gitRaw, project, pathPolicy } = context;
+  const { git, gitRaw, project, pathPolicy, slicePathPolicy } = context;
   check(hex(baseHead), '无法核实目标分支的基线');
-  const readGit = pathPolicy ? (...args) => git('--no-replace-objects', ...args) : git;
+  const scoped = pathPolicy ?? slicePathPolicy;
+  const readGit = scoped ? (...args) => git('--no-replace-objects', ...args) : git;
   await requireAncestor(readGit, baseHead, sha, 'base-diverged');
   if (input.baseSha) {
     check(hex(input.baseSha), '初始基线不是完整 SHA');
     await requireAncestor(readGit, input.baseSha, sha);
   }
-  if (pathPolicy) {
+  if (scoped) {
     const options = ['--no-renames', '--name-only', '-z', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none'];
     check(await readGit('rev-parse', '--is-shallow-repository') === 'false', '完整历史是发布前路径门禁的必要条件');
     // Compare the actual net diff and every introduced commit. For merges, history
@@ -248,16 +257,25 @@ async function verifyCandidateScope(context, input, sha, baseHead) {
         ...options, baseHead + '..' + sha, '--'),
     ]);
     const paths = nulPaths(net);
-    const violations = sensitivePaths(pathPolicy, [...paths, ...nulPaths(history)]);
+    const introduced = [...paths, ...nulPaths(history)];
+    if (slicePathPolicy) {
+      const {outside} = evaluateCommitPaths(introduced, slicePathPolicy);
+      check(paths.length !== 0 && !outside.length, '候选超出原切片的路径 Floor 或允许范围' +
+        (outside.length ? '：' + outside.join('、') : '（净变更为空）'));
+      return;
+    }
+    const violations = sensitivePaths(pathPolicy, introduced);
     if (violations.length) {
       throw ApplicationFailure.nonRetryable('敏感路径发布门禁拒绝候选', 'SensitivePathsBlocked', {
         sha, baseSha: baseHead, version: pathPolicy.version, violations,
       });
     }
     check(paths.length !== 0, '候选净变更为空');
-    // A task registered with strict allowlist still checks its pinned paths file by file.
     if (pathPolicy.mode === 'strict') {
-      check(allowsChangedPaths({...project, allowedPaths: pathPolicy.allowlist}, paths),
+      // trustedContext already checked the original pin and Git worktree binding.
+      const common = await git('rev-parse', '--path-format=absolute', '--git-common-dir');
+      const extensions = readScopeExtensions(common, project.repository, pathPolicy);
+      check(allowsChangedPaths({...project, allowedPaths: effectiveAllowedPaths(pathPolicy, extensions)}, paths),
         '变更路径为空、非法或超出开工时固定的路径白名单');
     }
     return;
@@ -395,7 +413,7 @@ export async function pushInitialCandidate(input, sha) {
   } catch (error) {
     // 写入前的这些步骤只读远端。同源 PR 占用、绑定不符、路径门禁和基线前进是确定结论，
     // 照原样抛出；其余读取失败时远端尚无写入，由 Workflow 退避后沿原工单重试。
-    if (error.conflictReason || error instanceof ApplicationFailure) throw error;
+    if (error.conflictReason || error instanceof ApplicationFailure || error instanceof ScopeExtensionLedgerUnreadable) throw error;
     throw new InitialReadUnavailable('首次推送前未能读到目标分支、同源 PR 或远端分支', { cause: error });
   }
   const { push, url, branch } = context;
@@ -522,7 +540,7 @@ export async function publishCandidate(input, sha, repair, prepared) {
 }
 
 function publicationReadFailure(error) {
-  if (error.conflictReason || error instanceof ApplicationFailure) return error;
+  if (error.conflictReason || error instanceof ApplicationFailure || error instanceof ScopeExtensionLedgerUnreadable) return error;
   return new InitialReadUnavailable('发布候选前未能读取工单、目标分支、PR 或远端候选分支', { cause: error });
 }
 

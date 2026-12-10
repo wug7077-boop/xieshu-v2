@@ -95,7 +95,8 @@ function readback(receipt, accepts, project = value => value) {
 }
 
 function effectError(error, gate) {
-  if (['InitialReadUnavailable', 'MergeCheckPendingBeforeWrite', 'FeedbackTargetUnavailable'].includes(error?.constructor?.name)) {
+  if (['InitialReadUnavailable', 'MergeCheckPendingBeforeWrite', 'FeedbackTargetUnavailable',
+    'ScopeExtensionLedgerUnreadable'].includes(error?.constructor?.name)) {
     return rejected('read-unavailable', error.message);
   }
   if (error?.type === 'SensitivePathsBlocked' &&

@@ -66,13 +66,13 @@ function repairPublication({target, previousPublication}) {
     ? {pr: target.pr, previousSha: previousPublication.sha} : undefined;
 }
 
-function childDelivery({delivery, initial, slice, targetTree, request, project, managed, directory, childRunId}) {
+function childDelivery({delivery, initial, slice, targetTree, request, project, managed, directory, childRunId, slicePathPolicy}) {
   const {sourceWorkflowId, sourceRunId, issue} = request;
   const {input} = delivery;
   const {workflowId, workspaceIdentity, branch, sessionId, gateManifest, maxRepairs} = input;
   const filename = path.join(directory, 'delivery-core.sqlite');
   const allowedPaths = maxRepairs === 1 ? slice.allowedPaths : undefined;
-  const binding = {project, managed, workflowId, candidateSha: initial.sha, allowedPaths, workspaceIdentity,
+  const binding = {project, managed, workflowId, candidateSha: initial.sha, allowedPaths, slicePathPolicy, workspaceIdentity,
     worktreePath: targetTree.tree.path, sessionId, branch, approvalFile: path.join(directory, 'approval.json'),
     source: {workflowId: sourceWorkflowId, runId: sourceRunId, slices: input.sliceDelivery.slices, issue}};
 
@@ -286,7 +286,7 @@ const childActivityNames = [
   'acknowledgeContinuationFinish', 'readContinuationResult', 'watchDeliveryTarget',
 ];
 
-export function slicePrActivities({request, targets, project, approvalRoot, handle, runId, managed}) {
+export function slicePrActivities({request, targets, project, approvalRoot, handle, runId, managed, sliceRepairPolicies}) {
   const {workflowId, slices, deliveries, integration} = request;
   const byWorkflow = new Map(deliveries.map(delivery => [delivery.input.workflowId, delivery]));
   const children = new Map();
@@ -329,7 +329,8 @@ export function slicePrActivities({request, targets, project, approvalRoot, hand
       }
       if (!initial) throw new Error('未取得原交付 Run 的整合候选回执');
       child = childDelivery({delivery, initial, slice: slices.find(slice => slice.id === delivery.id),
-        targetTree: targets.get(delivery.id), request, project, managed, directory, childRunId: execution.runId});
+        targetTree: targets.get(delivery.id), request, project, managed, directory, childRunId: execution.runId,
+        slicePathPolicy: sliceRepairPolicies?.get(delivery.id)});
       children.set(execution.runId, child);
     }
     return child[name](...args);

@@ -1,8 +1,9 @@
 import { issueTaskId } from '../domain/issue-task.mjs';
-import { matchesPathPolicyBinding } from '../domain/path-policy.mjs';
+import { matchesPathPolicyBinding, validateScopeExtension } from '../domain/path-policy.mjs';
 import { projectDigest } from '../domain/project.mjs';
+import { readProjectScopeExtensions } from './project-scope-extensions.mjs';
 
-export function projectGates(registration, operations, registry) {
+export async function projectGates(registration, operations, registry) {
   if (!registration || !['active', 'paused'].includes(registration.state)) {
     throw new Error('需要已验收的接入项目');
   }
@@ -30,6 +31,20 @@ export function projectGates(registration, operations, registry) {
     }
     return [{issue, workflowId, policy}];
   });
+  const strict = tasks.filter(task => task.policy.mode === 'strict');
+  if (strict.length) {
+    const {scopeExtensions, scopeExtensionsUnavailable} = await readProjectScopeExtensions(repository);
+    for (const task of strict) {
+      try {
+        const {state, ...policy} = task.policy;
+        const extensions = scopeExtensions?.filter(entry => entry.taskId === task.workflowId &&
+          entry.policyDigest === policy.digest && entry.version === policy.version);
+        for (const entry of extensions ?? []) validateScopeExtension(policy, entry);
+        if (extensions?.length) task.scopeExtensions = extensions;
+        if (scopeExtensionsUnavailable) task.scopeExtensionsUnavailable = true;
+      } catch { task.scopeExtensionsUnavailable = true; }
+    }
+  }
   // 未配置过的项目以接入清单的路径为初始白名单，开关关闭；不因此写入登记。
   return {repository, registry, workflow, job, allowedPaths, profileDigest: projectDigest(profile),
     pathPolicy: pathPolicy ?? null, pathAllowlist: registration.pathAllowlist ?? {enabled: false, paths: allowedPaths},

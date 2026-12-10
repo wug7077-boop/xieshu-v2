@@ -11,7 +11,9 @@ const projectStates = ['active', 'paused'];
 const conflictReason = '检测到已有 hook 或 core.hooksPath，无法接管';
 const control = fileURLToPath(new URL('../../', import.meta.url));
 // 检查器与它依赖的领域模块按原目录结构逐字节拷入钩子目录：相对导入原样可用，不引用控制树的路径。
-const sources = ['src/agents/git-hook-check.mjs', 'src/domain/path-policy.mjs', 'src/domain/project.mjs', 'src/domain/issue-task.mjs'];
+const scopeReader = 'src/agents/path-scope-extensions.mjs';
+const sources = ['src/agents/git-hook-check.mjs', scopeReader,
+  'src/domain/path-policy.mjs', 'src/domain/project.mjs', 'src/domain/issue-task.mjs'];
 const directories = ['src', 'src/agents', 'src/domain'];
 const token = 'push-token';
 const receiptName = 'git-hooks-fingerprint.json';
@@ -74,8 +76,7 @@ async function observe(git, repoPath, common, directory) {
   const receipt = await ifPresent(() => readFile(path.join(common, 'xieshu-v2', receiptName), 'utf8'));
   let saved;
   try { saved = JSON.parse(receipt); } catch { /* No valid ownership record. */ }
-  const observed = fingerprint(directory, files.map(file => [file.path, file.actualSha256]));
-  const verified = saved?.hooksPath === directory && saved.manifestSha256 === observed.manifestSha256;
+  const verified = saved?.hooksPath === directory && Boolean(verifiedInstalledFiles(directory, files, saved.manifestSha256));
   const tokenInfo = await ifPresent(() => lstat(path.join(directory, token)));
   const secret = tokenInfo?.isFile() && (await readFile(path.join(directory, token), 'utf8')).trim();
   const selected = paths.length === 1 && paths[0] === directory;
@@ -99,7 +100,7 @@ async function observe(git, repoPath, common, directory) {
   return {
     sourceRepo: repoPath, hooksPath: directory, hooksPathSetting: paths.at(-1) ?? null, existingHooks, configured: paths,
     installation: { conflict: Boolean(conflict.length), managed: selected || installed, current: !broken.length && Boolean(secret) },
-    files, token: Boolean(secret), fingerprint: verified ? observed : null,
+    files, token: Boolean(secret), fingerprint: verified ? {hooksPath: directory, manifestSha256: saved.manifestSha256} : null,
     status: conflict.length ? 'conflict' : reason ? selected || installed ? 'drifted' : 'missing' : 'pass',
     reason,
   };
@@ -140,6 +141,38 @@ async function remainingDemand({filename, repository, repoPath, common, run, wit
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const fingerprint = (hooksPath, files) => ({hooksPath, manifestSha256: sha256(JSON.stringify(files))});
 
+export function pathScopeHookUpgradeRequired(repository) {
+  return Object.assign(new Error('项目级 Git 钩子闭包未核对为当前版本。请先运行 npm run project -- git-hooks install ' +
+    repository + ' 重装，再办理路径范围'), {status: 422, code: 'path-scope-hook-upgrade-required'});
+}
+
+export function pathScopeNeedsCurrentHooks(pin) {
+  const hasPrefix = paths => paths?.some(entry => entry.endsWith('/'));
+  return Boolean(hasPrefix(pin?.allowlist) || hasPrefix(pin?.floor?.allow) || pin?.scopeExtensions?.length);
+}
+
+export async function requireCurrentPathScopeHooks(repository, pin, {run = command, source, common, installationRequested} = {}) {
+  if (!pathScopeNeedsCurrentHooks(pin)) return;
+  const git = gitReader(run);
+  source ??= await sourceRepo(repository, run);
+  common ??= await realpath((await git(source.path, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trimEnd());
+  const status = await observe(git, source.path, common, path.join(common, 'xieshu-v2', 'git-hooks'));
+  if (status.status !== 'pass' && (status.installation.managed || await installationRequested?.())) {
+    throw pathScopeHookUpgradeRequired(repository);
+  }
+}
+
+function priorLayout(files) {
+  return files.filter(file => file.path !== scopeReader || file.actualSha256 !== undefined);
+}
+
+function verifiedInstalledFiles(directory, files, digest) {
+  for (const layout of [files, priorLayout(files)]) {
+    const observed = layout.map(file => [file.path, file.actualSha256]);
+    if (fingerprint(directory, observed).manifestSha256 === digest) return observed;
+  }
+}
+
 function recoverVerifiedFiles(marker, files, saved) {
   let expected;
   try {
@@ -154,8 +187,10 @@ function recoverVerifiedFiles(marker, files, saved) {
       expected = record.files;
     }
   } catch { return; }
-  if (!Array.isArray(expected) || expected.length !== files.length) return;
-  const matches = files.every((file, index) => {
+  if (!Array.isArray(expected)) return;
+  const layout = expected.length === files.length ? files : priorLayout(files);
+  if (expected.length !== layout.length) return;
+  const matches = layout.every((file, index) => {
     const entry = expected[index];
     return Array.isArray(entry) && entry.length === 2 && entry[0] === file.path &&
       typeof entry[1] === 'string' && /^[a-f0-9]{64}$/.test(entry[1]) &&
@@ -243,7 +278,6 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
       }
       const receipt = await ifPresent(() => readFile(receiptPath, 'utf8'));
       const onlyDirectories = !before.installation.managed && !before.configured.includes(directory) && receipt === undefined;
-      const observedFiles = before.files.map(file => [file.path, file.actualSha256]);
       const occupied = await ifPresent(() => lstat(directory));
       const onlyConfig = before.installation.managed && !occupied?.isDirectory() &&
         before.files.every(file => file.status === 'missing');
@@ -253,9 +287,8 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
       let verifiedFiles;
       if (!onlyDirectories) {
         if (saved?.hooksPath !== directory || !/^[a-f0-9]{64}$/.test(saved?.manifestSha256)) return conflict();
-        if (before.installation.managed && saved.manifestSha256 === fingerprint(directory, observedFiles).manifestSha256) {
-          verifiedFiles = observedFiles;
-        } else if (resumeRemoval && (await lstat(uninstallMarker)).isFile()) {
+        if (before.installation.managed) verifiedFiles = verifiedInstalledFiles(directory, before.files, saved.manifestSha256);
+        if (!verifiedFiles && resumeRemoval && (await lstat(uninstallMarker)).isFile()) {
           const marker = await readFile(uninstallMarker, 'utf8');
           verifiedFiles = recoverVerifiedFiles(marker, before.files, saved);
         }

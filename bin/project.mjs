@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -19,6 +19,7 @@ import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { projectGates } from '../src/control/project-gates.mjs';
+import { authorizeProjectScopeExtensions, readPathPolicyWithExtensions } from '../src/control/project-scope-extensions.mjs';
 import { agentCatalog, listAgentProfiles, listRoleAgentModels, resetAgentProfile, setAgentProfile } from '../src/control/agent-profiles.mjs';
 
 // 定稿与回读带上当前原生会话：只有该会话绑定的任务对话才随定稿回执切换入口。识别不出会话时定稿照常办理。
@@ -241,7 +242,7 @@ async function doctor(project, repository, filename) {
   return {...report, injection, injectionWarnings: injection.items.filter(item => item.status !== 'pass')};
 }
 
-async function start(filename, project) {
+async function start(filename, project, store) {
   switch (action + ' ' + (action === 'plan' ? target : '')) {
     case 'plan onboard': {
       if (Boolean(third) === Boolean(values.draft)) break;
@@ -309,8 +310,18 @@ async function start(filename, project) {
       break;
     case 'path-policy ':
       if (isValidRepository(target) && !fourth) {
-        const config = third === undefined ? undefined : third === 'off' ? null : JSON.parse(await readFile(third, 'utf8'));
+        const configFile = third && third !== 'off' ? await realpath(third) : undefined;
+        const config = configFile ? JSON.parse(await readFile(configFile, 'utf8')) : third === 'off' ? null : undefined;
         if (third && third !== 'off' && config === null) throw new Error('路径门禁文件须为 JSON 对象');
+        if (config && Object.hasOwn(config, 'scopeExtensions')) {
+          return print(await authorizeProjectScopeExtensions(store, target, config, {
+            filename: configFile, cwd: process.env.INIT_CWD || process.cwd(),
+          }));
+        }
+        if (config === undefined) {
+          const policy = project.setPathPolicy(target);
+          return print(await readPathPolicyWithExtensions(store.get(target).profile.repository, policy));
+        }
         return print(project.setPathPolicy(target, config));
       }
       break;
@@ -320,7 +331,7 @@ async function start(filename, project) {
     case 'path-allowlist ':
       if (isValidRepository(target) && ['on', 'off'].includes(third)) {
         const text = fourth === undefined ? undefined : fourth === '-' ? await readStdin() : await readFile(fourth, 'utf8');
-        return print(project.setPathAllowlist(target, third === 'on', text));
+        return print(await project.setPathAllowlist(target, third === 'on', text));
       }
       break;
     case 'discard-slices ':
@@ -517,7 +528,7 @@ try {
     if (!isValidRepository(target) || positionals.length !== 2) throw new Error(usage);
     const filename = await projectStorePath();
     const store = openProjectStore(filename, {readOnly:true});
-    try { print(projectGates(store.get(target), store.operations(target), filename)); }
+    try { print(await projectGates(store.get(target), store.operations(target), filename)); }
     finally { store.close(); }
   }
   else if (action === 'git-hooks') {
@@ -582,7 +593,7 @@ try {
     if (!registryCommands.has(action)) throw new Error('未知命令：' + action);
     const filename = await projectStorePath();
     const store = openProjectStore(filename);
-    try { await start(filename, projectLifecycle(store)); }
+    try { await start(filename, projectLifecycle(store), store); }
     finally { store.close(); }
   }
 } catch (error) {

@@ -62,6 +62,7 @@ test('reservation rechecks plugin changes in either direction and uses the last 
 
 test('lost start response reuses the reserved input despite a new approval or toggle, before any Issue read', async t => {
   const {store, profile, binding, observed, enable, approve, filename, health, readIssue} = await setup(t);
+  store.put({...store.get(profile.repository), pathAllowlist: {enabled: true, paths: profile.allowedPaths}});
   const starts = [];
   const client = {workflow: {
     getHandle: () => ({describe: async () => { throw new WorkflowNotFoundError('missing', binding.workflowId); }}),
@@ -73,11 +74,13 @@ test('lost start response reuses the reserved input despite a new approval or to
   }};
   const starter = {sessionId: '11111111-1111-4111-8111-111111111111', workspaceIdentity: 'original-workspace'};
   const register = (reader, resolveContinuationStarter, engineVersion = '') => registerIssueTask(client, binding, profile,
-    {filename, health, readIssue: reader, resolveContinuationStarter, engineVersion});
+    {filename, health, readIssue: reader, resolveContinuationStarter, engineVersion,
+      run: () => assert.fail('an exact pin without extensions does not inspect the hook closure')});
   await enable(true);
   const card = await approve('first');
   await assert.rejects(register(readIssue, async () => starter), /start receipt unavailable/);
   assert.equal(starts[0].engineVersion, 'v2');
+  assert.equal(starts[0].pathMode, 'strict');
   assert.deepEqual(starts[0].issueCard, card);
   assert.deepEqual(starts[0].startupContinuation, {starter});
   assert.deepEqual(store.operation(profile.repository, binding.workflowId + '-intake').intakeRequest, starts[0]);

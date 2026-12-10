@@ -1,6 +1,6 @@
 import { activityInfo } from '@temporalio/activity';
 import { allowsChangedPaths } from '../domain/project.mjs';
-import { bindWorktreeScope, evaluateCommitPaths, nulPaths } from '../domain/path-policy.mjs';
+import { bindWorktreeScope, evaluateCommitPaths, nulPaths, writableScopePaths } from '../domain/path-policy.mjs';
 import { issueCardBrief } from '../domain/issue-card.mjs';
 import { command } from './native-orca.mjs';
 import { observeSliceReport } from './orca.mjs';
@@ -13,8 +13,7 @@ export function sliceActivities({request, project, runId, plans, targets, claimB
     const allowed = plans.get(slice.id).allowedPaths;
     if (!pathFloor) return {allowedPaths: allowed};
     const policy = bindWorktreeScope(request.repository, request.workflowId + '/' + slice.id, allowed, pathFloor);
-    const denied = new Set(evaluateCommitPaths(policy.allowlist, policy).outside);
-    return {policy, allowedPaths: policy.allowlist.filter(file => !denied.has(file))};
+    return {policy, allowedPaths: writableScopePaths(policy)};
   }
   async function resolve(slice) {
     const execution = activityInfo().workflowExecution;

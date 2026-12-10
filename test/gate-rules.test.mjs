@@ -183,6 +183,12 @@ test('交付检查定位严格白名单拒绝，原因来自原 Run 的失败事
   assert.match(facts['发布执行记录'], /publishCandidate/);
   assert.match(facts['发布执行记录'], /超出开工时固定的路径白名单/);
   assert.deepEqual(entryOf(summary, 'allowed-paths').events, [68]);
+  assert.equal(facts['本工单已授权扩窗'], '暂无授权条目。');
+  const state = stateFor({run, policy: taskPolicy({mode: 'strict', digest: strict.digest, allowlist: strict.allowlist})});
+  state.task.scopeExtensions = [{path: 'test/new/', authorizedAt: '2026-04-05T01:02:03Z', authorizedBy: 'operator'}];
+  const withGrant = entryOf(deliverySummary(rules, state), 'allowed-paths');
+  assert.equal(factsOf(withGrant)['本工单已授权扩窗'], 'test/new/ · 2026-04-05T01:02:03Z · operator');
+  assert.deepEqual(withGrant.events, [68], 'new grants do not reinterpret old rejection evidence');
 });
 
 test('交付检查定位模式引入前登记的清单拒绝', () => {

@@ -1,4 +1,4 @@
-import { allowsChangedPaths } from './project.mjs';
+import { allowsPathScope } from './project.mjs';
 import { acceptanceId } from './issue-card.mjs';
 
 const identifier = /^[a-zA-Z0-9][\w.-]{0,99}$/;
@@ -15,7 +15,7 @@ export function parseSlicePlan(workflowId, value, project) {
         typeof slice.workspaceIdentity !== 'string' || !/^wt2:[^\s]{1,500}$/.test(slice.workspaceIdentity) ||
         typeof slice.baseSha !== 'string' || !/^[a-f0-9]{40}$/.test(slice.baseSha) ||
         typeof slice.brief !== 'string' || !slice.brief.trim() || slice.brief.length > 10_000 ||
-        !allowsChangedPaths(project, slice.allowedPaths) || new Set(slice.allowedPaths).size !== slice.allowedPaths.length) {
+        !allowsPathScope(project, slice.allowedPaths) || new Set(slice.allowedPaths).size !== slice.allowedPaths.length) {
       throw new Error('切片需要独立 ID、工作树 identity、完整基线 SHA、简报及项目允许路径内的范围');
     }
     const {acceptanceIds} = slice;

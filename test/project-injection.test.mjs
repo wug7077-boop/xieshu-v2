@@ -3355,6 +3355,7 @@ test('recovery authenticates remaining files from an older Hook installation', a
       const receipt = path.join(path.dirname(directory), 'git-hooks-fingerprint.json');
       const oldSource = path.join(directory, 'src/agents/git-hook-check.mjs');
       await writeFile(oldSource, '// Installed by an older release\n' + await readFile(oldSource, 'utf8'));
+      await rm(path.join(directory, 'src/agents/path-scope-extensions.mjs'));
       const paths = ['pre-commit', 'pre-push', 'src/agents/git-hook-check.mjs', 'src/domain/path-policy.mjs',
         'src/domain/project.mjs', 'src/domain/issue-task.mjs'];
       const files = await Promise.all(paths.map(async name => [name,
