@@ -93,6 +93,17 @@ CLI 依次使用命令末尾的 `--approval-file <路径>`、环境变量 `PILOT
 
 工单入口回归在回环端口 4328 和 4330 均无监听时验证受管工单默认开工、发布和原 Run 续办。若本机正在运行这两个服务，可在私有回环网络运行集成回归。
 
+## 何时用 strict、何时用 open
+
+| 场景 | 路径模式 | 范围与检查 |
+| --- | --- | --- |
+| 常规 T2/T3 工单 | `open` + `guardFloor.deny` | 工单写预期模块目录与主要文件。`open` 不逐文件核对允许清单，候选验收时按实际 diff 说明差异。 |
+| 并行切片、T1 纯文档、窄返修 | `strict` | 逐个列出允许修改的文件，包括本单需新增的文件。切片使用执行计划的 `allowedPaths`，严格白名单按精确文件路径匹配。 |
+
+两种模式都执行 `guardFloor.deny` 和敏感路径规则。已安装的提交钩子会阻断 `guardFloor.deny` 命中和 `strict` 清单外的路径。其他敏感路径在本地提交时提示，发布前按候选 diff 和引入的提交历史执行阻断。[护栏下界](../reference/architecture-guards-and-hooks.md#强制护栏与工作树角色) · [敏感路径门禁](../explanation/design/precommit-smoke.md#普通工单路径门禁)
+
+单工单在开工登记时固定项目路径白名单的启停状态和有效护栏。项目白名单启用时使用 `strict`，停用时使用 `open`；若有效 `guardFloor.allow` 已固定白名单，仍使用 `strict`。工单的「纳入」与「排除」写法见[工单模板](../agents/issue-tracker.md#启用开工检查时的工单写法)。
+
 ## 并行收集两个切片的候选
 
 在 Orca 准备两棵独立工作树和分支，取得各树的原生 `identity.key` 和准备开工时的完整 HEAD。操作员在可信控制树保存项目清单和任务计划。两份文件都放在候选树之外。设置 `TEMPORAL_ADDRESS`，用相同的计划启动或恢复同一父任务。
