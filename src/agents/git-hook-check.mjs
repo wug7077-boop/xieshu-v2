@@ -6,7 +6,7 @@ import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { canExtendScope, evaluateCommitPaths, evaluateManagedWrite, nulPaths } from '../domain/path-policy.mjs';
-import { readScopeExtensions } from './path-scope-extensions.mjs';
+import { readScopeExtensions, ScopeExtensionLedgerUnreadable } from './path-scope-extensions.mjs';
 
 const active = "('reserved','attempted','confirmed')";
 const diff = ['--no-ext-diff', '--no-textconv', '--'];
@@ -91,5 +91,6 @@ try {
 } catch (error) {
   // claims 库忙等 10 秒后仍不可读，或绑定损坏：拒绝本次操作并提示重试，不放行。
   blocked(process.argv[2] === 'pre-push' ? 'block-direct-push' : 'staged-diff',
-    'xieshu git hooks: 无法核对本工作树的 writer claims（' + error.message + '），本次操作被拒绝。请稍后重试；不要用 --no-verify 绕过。');
+    error instanceof ScopeExtensionLedgerUnreadable ? error.message
+      : 'xieshu git hooks: 无法核对本工作树的 writer claims（' + error.message + '），本次操作被拒绝。请稍后重试；不要用 --no-verify 绕过。');
 }

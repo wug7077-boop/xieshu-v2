@@ -5,7 +5,7 @@ import { mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/p
 import path from 'node:path';
 import { createPublicationFixture, git, managedWorktree } from './integration/publication-fixture.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
+import { bindPathPolicy, bindWorktreeScope, parsePathPolicy } from '../src/domain/path-policy.mjs';
 import { projectDigest, requireSinglePrProfile } from '../src/domain/project.mjs';
 
 const ghShim = `#!/usr/bin/env node
@@ -524,6 +524,39 @@ test('准备建 PR 时重新核对本地 HEAD、允许路径和绑定候选', as
   await assert.rejects(pushInitial(outside), /allowlist/);
   assert.deepEqual((await outside.calls()).git, []);
   assert.equal((await state(outside)).posts, 0);
+});
+
+test('slice repair preflight requires the pinned Floor and rejects private paths even when reverted', async t => {
+  const f = await setup(t);
+  const allowedPaths = ['src/foo/', 'sum.mjs'];
+  const project = requireSinglePrProfile({repository: f.input.repository, baseBranch: f.input.baseBranch,
+    workflow: 'pilot.yml', job: 'candidate-test', allowedPaths});
+  const sourceWorkflowId = 'original-slices';
+  const input = {...f.input, profileDigest: projectDigest(project),
+    sliceDelivery: {mode: 'split', sourceWorkflowId, slices: [{id: 'A', sha: f.candidateSha}]}};
+  const binding = {project, allowedPaths, workflowId: input.workflowId,
+    workspaceIdentity: input.workspaceIdentity, sessionId: input.sessionId, branch: input.branch,
+    candidateSha: f.candidateSha, worktreePath: f.repo};
+  const slicePathPolicy = bindWorktreeScope(input.repository, sourceWorkflowId + '/A', allowedPaths,
+    {deny: ['src/foo/private/'], allow: allowedPaths});
+  await mkdir(path.join(f.repo, 'src/foo/private'), {recursive: true});
+  await writeFile(path.join(f.repo, 'src/foo/ok.mjs'), 'export const ok = true;\n');
+  await writeFile(path.join(f.repo, 'src/foo/private/secret.mjs'), 'export const secret = true;\n');
+  await git(f.repo, 'add', '--', 'src/foo');
+  await git(f.repo, 'commit', '-m', 'repair with denied descendant');
+  await git(f.repo, 'rm', '--', 'src/foo/private/secret.mjs');
+  await git(f.repo, 'commit', '-m', 'revert denied descendant');
+  const repair = await git(f.repo, 'rev-parse', 'HEAD');
+  await assert.rejects(f.invoke('verifyLocalRepair', input, binding, repair, f.candidateSha), /无法核对原切片路径 Floor/);
+  await assert.rejects(f.invoke('verifyLocalRepair', input, {...binding, slicePathPolicy}, repair, f.candidateSha),
+    /原切片的路径 Floor.*src\/foo\/private\/secret/);
+  await git(f.repo, 'reset', '--hard', f.candidateSha);
+  await mkdir(path.join(f.repo, 'src/foo'), {recursive: true});
+  await writeFile(path.join(f.repo, 'src/foo/ok.mjs'), 'export const ok = true;\n');
+  await git(f.repo, 'add', '--', 'src/foo');
+  await git(f.repo, 'commit', '-m', 'repair within the original scope');
+  await f.invoke('verifyLocalRepair', input, {...binding, slicePathPolicy}, await git(f.repo, 'rev-parse', 'HEAD'), f.candidateSha);
+  assert.deepEqual((await f.calls()).git, []);
 });
 
 test('strict publication uses Git tree paths for directory prefixes and symlink entries', async t => {

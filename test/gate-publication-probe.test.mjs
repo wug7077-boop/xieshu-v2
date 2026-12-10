@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -8,6 +8,7 @@ import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
 import { publicationFixture, publicationProbe, readLedger, smokeGitEnv, standInDirectory } from '../src/control/gate-smoke.mjs';
 import { authorizeProjectScopeExtensions } from '../src/control/project-scope-extensions.mjs';
+import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import allowedPaths from '../src/control/gate-providers/allowed-paths.mjs';
 
@@ -76,7 +77,8 @@ test('the publish preflight rechecks the original pin and accepts the same candi
   assert.match(publish(strict).error.message, /超出开工时固定的路径白名单/);
   assert.equal(pushed(prepared.remote, prepared.branch), false);
   const root = path.dirname(prepared.field);
-  const store = openProjectStore(path.join(root, 'registry.sqlite'));
+  const filename = path.join(root, 'registry.sqlite');
+  const store = openProjectStore(filename);
   t.after(() => store.close());
   const profile = prepared.profile;
   const registration = {state: 'active', profile, pathPolicy: rules, onboardPlan: 'scope-extensions'};
@@ -93,9 +95,10 @@ test('the publish preflight rechecks the original pin and accepts the same candi
     if (program !== 'git') return JSON.stringify({ok: true, result: {repos: [{id: 'repo', path: prepared.field, kind: 'git',
       gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + repository}}]}});
     const result = spawnSync('git', args, {cwd, env: smokeGitEnv(), encoding: 'utf8'});
-    assert.equal(result.status, 0, result.stderr);
+    if (result.status !== 0) throw Object.assign(new Error(result.stderr), {code: result.status, stderr: result.stderr});
     return result.stdout;
   };
+  assert.equal((await projectGitHooks('install', registration, {run, filename})).status, 'pass');
   const {scopeExtensions} = await authorizeProjectScopeExtensions(store, repository, config, {filename: file, cwd: root, run});
   const diagnostic = await allowedPaths.health({registration, run,
     tree: {linkedIssue: 17, branch: 'refs/heads/' + prepared.branch, path: prepared.field}, readOperation: () => operation});
@@ -108,6 +111,17 @@ test('the publish preflight rechecks the original pin and accepts the same candi
   assert.equal(result.head, prepared.sha);
   assert.equal(pushed(prepared.remote, prepared.branch), true);
   assert.equal((await readLedger(prepared.ledger)).filter(row => row.transport === 'push').length, 1);
+});
+
+test('initial push reports an unreadable scope extension ledger before any write', async t => {
+  const prepared = await setup(t, strict, true);
+  const state = path.join(prepared.field, '.git', 'xieshu-v2');
+  await mkdir(state, {mode: 0o700});
+  await writeFile(path.join(state, 'scope-extensions.sqlite'), 'corrupt ledger', {mode: 0o600});
+  const {error} = publicationProbe(strict, prepared, prepared.standIns);
+  assert.equal(error.message, '扩窗台账不可读');
+  assert.equal(pushed(prepared.remote, prepared.branch), false);
+  assert.ok(!(await readLedger(prepared.ledger)).some(row => row.transport === 'push'));
 });
 
 test('模式引入前固定了敏感路径策略的登记沿用原判断，不核对路径清单', async t => {

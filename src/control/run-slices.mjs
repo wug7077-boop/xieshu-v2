@@ -18,6 +18,8 @@ import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
 import { isProjectGitHooksEnabled, readExecutionConfig } from './config-read.mjs';
 import { readProject } from './read-project.mjs';
 import { noteWorktreeBindings } from './worktree-naming.mjs';
+import { requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
+import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -59,6 +61,21 @@ export async function sliceClaimBinding({repository, workflowId}, slice, allowed
     pathPolicy: bindWorktreeScope(repository, workflowId + '/' + slice.id, allowedPaths, floor)};
 }
 
+async function recordPrefixSliceRun(request, runId, managed) {
+  const filename = await projectStorePath();
+  const store = openProjectStore(filename);
+  try {
+    store.transaction(() => {
+      const row = store.operation(request.repository, request.workflowId);
+      if (row?.type !== 'parallelSliceCollection' || row.profileDigest !== request.profileDigest ||
+          row.runId && row.runId !== runId || !isDeepStrictEqual(row.managed?.pathFloor, managed.pathFloor)) {
+        throw new Error('切片收集 Run 与原路径 Floor 登记不符');
+      }
+      if (!row.runId) store.putOperation(request.repository, {...row, runId});
+    });
+  } finally { store.close(); }
+}
+
 export async function runSlices(args, {issue} = {}) {
   const [taskId, planPath, profilePath] = issue === undefined ? args : [undefined, ...args];
   if (args.length !== (issue === undefined ? 3 : 2)) {
@@ -66,6 +83,11 @@ export async function runSlices(args, {issue} = {}) {
   }
   const configured = await prepare(taskId, planPath, profilePath, issue);
   const {workflowId} = configured.request;
+  const prefix = [...configured.plans.values()].some(slice => slice.allowedPaths.some(entry => entry.endsWith('/')));
+  if (prefix) await requireCurrentPathScopeHooks(configured.project.repository, {
+    source: configured.targets.values().next().value.repo,
+    required: await readExecutionConfig(undefined, store => isProjectGitHooksEnabled(store, configured.project.repository, 'single-pr-default')),
+  });
   const admit = issueMode => admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'parallelSliceCollection'}, {issueMode});
   const taskQueue = 'xieshu-v2-slice-collection/' + workflowId;
   const address = process.env.TEMPORAL_ADDRESS;
@@ -123,6 +145,7 @@ export async function runSlices(args, {issue} = {}) {
       throw new Error('原父任务的计划、项目或工作树绑定不同');
     }
     if (existing) managed = await admit();
+    if (prefix && managed?.pathFloor) await recordPrefixSliceRun(configured.request, runId, managed);
     // 切片沿用既有工作树：只记绑定，不改显示名；记录失败不影响任务。
     await noteWorktreeBindings(configured.request.slices.map(slice => ({ repository: configured.request.repository,
       identity: slice.workspaceIdentity, kind: 'slice', operationKey: slice.operationId, label: `切片 ${slice.id} · ${workflowId}` })));

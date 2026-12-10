@@ -5,7 +5,9 @@ import path from 'node:path';
 import test from 'node:test';
 import { assertSlicePrStart } from '../src/control/run-slice-pr-delivery.mjs';
 import { runSlices } from '../src/control/run-slices.mjs';
-import { intersectPathScopes } from '../src/domain/project.mjs';
+import { intersectPathScopes, projectDigest } from '../src/domain/project.mjs';
+import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
+import { loadSliceRepairPolicies } from '../src/control/slice-delivery-source.mjs';
 import { parseSlicePlan } from '../src/domain/slice-plan.mjs';
 
 test('parallel Issue slices reject overlapping prefixes and exact paths before resolving worktrees', async t => {
@@ -41,4 +43,28 @@ test('a V1 slice release gets the retirement diagnostic when resumed', () => {
   assert.throws(() => assertSlicePrStart(attrs(legacy), taskQueue, current), /旧 V1（autoSinglePr）切片发布 Run 已停止接回/);
   assert.doesNotThrow(() => assertSlicePrStart(attrs(current), taskQueue, current));
   assert.throws(() => assertSlicePrStart(attrs({...current, mode: 'split'}), taskQueue, current), /模式、候选、配置或工作树绑定不同/);
+});
+
+test('prefix split repair requires the Floor for the exact source Run and matching original writer pin', async () => {
+  const repository = 'acme/demo';
+  const project = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'test', allowedPaths: ['src/foo/']};
+  const sourceWorkflowId = 'original-slices';
+  const sourceRunId = 'source-run';
+  const scope = {deny: ['src/foo/private/'], allow: ['src/foo/']};
+  const slice = {id: 'A', baseSha: 'a'.repeat(40), gitDirKey: 'b'.repeat(64), workspaceIdentity: 'wt2:slice-A',
+    operationId: 'slice-A-operation', sessionId: 'session-A', allowedPaths: ['src/foo/']};
+  const config = {project, request: {mode: 'split', sourceWorkflowId, sourceRunId, slices: [slice]},
+    targets: new Map([['A', {tree: {path: '/fixture/slice-A'}, resource: {gitDirKey: slice.gitDirKey}}]])};
+  const source = {repository, type: 'parallelSliceCollection', workflowId: sourceWorkflowId, runId: sourceRunId,
+    profileDigest: projectDigest(project), managed: {pathFloor: scope}};
+  const policy = bindWorktreeScope(repository, sourceWorkflowId + '/A', slice.allowedPaths, scope);
+  const writer = {resource: {gitDirKey: slice.gitDirKey}, operation: {...slice, repository, workflowId: sourceWorkflowId, sliceId: slice.id},
+    binding: {role: 'slice', baseSha: slice.baseSha, pathPolicy: policy}};
+  const load = (row, pin = writer) => loadSliceRepairPolicies(config, () => row, async () => pin);
+  await assert.rejects(load(undefined), /缺少源 Run.*Floor/);
+  await assert.rejects(load({...source, managed: {}}), /缺少源 Run.*Floor/);
+  await assert.rejects(load({...source, runId: 'another-run'}), /源切片收集 Run 绑定不符/);
+  await assert.rejects(load({...source, managed: {pathFloor: {allow: scope.allow, deny: []}}}), /原切片策略.*绑定不符/);
+  await assert.rejects(load(source, {...writer, binding: undefined}), /原切片策略.*绑定不符/);
+  assert.deepEqual(await load(source), new Map([['A', policy]]));
 });

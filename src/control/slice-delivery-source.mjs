@@ -1,6 +1,9 @@
+import { isDeepStrictEqual } from 'node:util';
 import { allowsPathScope, isValidBranch, projectDigest } from '../domain/project.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { sessionIdFormat } from '../agents/native-orca.mjs';
+import { readWorktreeWriter } from '../agents/writer-claims.mjs';
+import { matchesPathPolicyBinding, writableScopePaths } from '../domain/path-policy.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const fingerprint = /^[a-f0-9]{64}$/;
@@ -9,6 +12,38 @@ const identifier = /^[a-zA-Z0-9][\w.-]{0,99}$/;
 export function decodePayload(field) {
   const bytes = field?.payloads?.[0]?.data;
   return bytes?.length ? JSON.parse(Buffer.from(bytes).toString('utf8')) : null;
+}
+
+/** Load the original immutable claim alongside the reservation for the exact completed Run. */
+export async function loadSliceRepairPolicies({request, project, targets}, readOperation, readWriter = readWorktreeWriter) {
+  const policies = new Map();
+  if (request.mode !== 'split') return policies;
+  const slices = request.slices.filter(slice => slice.allowedPaths?.some(path => path.endsWith('/')));
+  if (!slices.length) return policies;
+  const {sourceWorkflowId, sourceRunId} = request;
+  const {repository} = project;
+  const source = await readOperation(repository, sourceWorkflowId);
+  if (!source?.managed?.pathFloor) throw new Error('缺少源 Run 登记的原路径 Floor，无法继续切片返修发布');
+  if (source.type !== 'parallelSliceCollection' || source.repository !== repository ||
+      source.workflowId !== sourceWorkflowId || source.runId !== sourceRunId || source.profileDigest !== projectDigest(project)) {
+    throw new Error('原路径 Floor 与源切片收集 Run 绑定不符');
+  }
+  for (const slice of slices) {
+    const target = targets.get(slice.id);
+    const {operation, binding, resource} = await readWriter(target.tree.path, target.resource, {includeBinding: true});
+    const policy = binding?.pathPolicy;
+    if (resource.gitDirKey !== slice.gitDirKey || operation?.gitDirKey !== slice.gitDirKey ||
+        operation?.repository !== repository.toLowerCase() || operation.workflowId !== sourceWorkflowId ||
+        operation.sliceId !== slice.id || operation.operationId !== slice.operationId || operation.sessionId !== slice.sessionId ||
+        operation.workspaceIdentity !== slice.workspaceIdentity || binding?.role !== 'slice' || binding.baseSha !== slice.baseSha ||
+        !policy?.floor || !isDeepStrictEqual(policy.floor, source.managed.pathFloor) ||
+        !matchesPathPolicyBinding(policy, repository, sourceWorkflowId + '/' + slice.id, policy.digest) ||
+        !isDeepStrictEqual(writableScopePaths(policy), slice.allowedPaths)) {
+      throw new Error('源 Run 的原切片策略与 writer 或候选范围绑定不符：' + slice.id);
+    }
+    policies.set(slice.id, policy);
+  }
+  return policies;
 }
 
 export async function loadSliceDeliverySource(client, workflowId, runId, project) {

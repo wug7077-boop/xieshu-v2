@@ -5,6 +5,12 @@ import { canExtendScope, validateScopeExtension } from '../domain/path-policy.mj
 
 export const scopeExtensionLedger = common => path.join(common, 'xieshu-v2', 'scope-extensions.sqlite');
 
+export class ScopeExtensionLedgerUnreadable extends Error {
+  constructor(cause) {
+    super('扩窗台账不可读', {cause});
+  }
+}
+
 function statIfPresent(filename) {
   try { return lstatSync(filename); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -24,18 +30,19 @@ export function inspectScopeExtensionLedger(common) {
 /** Readers share one table and never create or modify it. */
 export function readScopeExtensions(common, repository, policy) {
   if (policy && !canExtendScope(policy)) return [];
-  const {filename, exists} = inspectScopeExtensionLedger(common);
-  if (!exists) return [];
-  const db = new DatabaseSync(filename, {readOnly: true, timeout: 5_000});
   try {
-    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scope_extensions'").get()) return [];
-    const select = `SELECT repository, task_id AS taskId, version, path, policy_digest AS policyDigest,
-      authorized_at AS authorizedAt, authorized_by AS authorizedBy FROM scope_extensions WHERE repository=?`;
-    const records = policy
-      ? db.prepare(select + ' AND task_id=? AND version=? AND policy_digest=? ORDER BY rowid')
-        .all(repository, policy.taskId, policy.version, policy.digest)
-      : db.prepare(select + ' ORDER BY rowid').all(repository);
-    if (policy) for (const record of records) validateScopeExtension(policy, record);
-    return records;
-  } finally { db.close(); }
+    const {filename, exists} = inspectScopeExtensionLedger(common);
+    if (!exists) return [];
+    const db = new DatabaseSync(filename, {readOnly: true, timeout: 5_000});
+    try {
+      const select = `SELECT repository, task_id AS taskId, version, path, policy_digest AS policyDigest,
+        authorized_at AS authorizedAt, authorized_by AS authorizedBy FROM scope_extensions WHERE repository=?`;
+      const records = policy
+        ? db.prepare(select + ' AND task_id=? AND version=? AND policy_digest=? ORDER BY rowid')
+          .all(repository, policy.taskId, policy.version, policy.digest)
+        : db.prepare(select + ' ORDER BY rowid').all(repository);
+      if (policy) for (const record of records) validateScopeExtension(policy, record);
+      return records;
+    } finally { db.close(); }
+  } catch (error) { throw new ScopeExtensionLedgerUnreadable(error); }
 }

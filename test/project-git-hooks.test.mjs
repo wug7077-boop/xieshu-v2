@@ -531,6 +531,27 @@ test('operator CLI appends audited grants and the installed hook accepts the sam
   assert.match((await append(entry)).stderr, /已登记且在途/);
   store.putOperation(repository, reserved);
 
+  const installed = await hooks('status');
+  await rm(path.join(installed.hooksPath, 'src/agents/path-scope-extensions.mjs'));
+  const oldFiles = installed.files.filter(file => file.path !== 'src/agents/path-scope-extensions.mjs')
+    .map(file => [file.path, file.sha256]);
+  const {createHash} = await import('node:crypto');
+  await writeFile(path.join(common, 'xieshu-v2', 'git-hooks-fingerprint.json'), JSON.stringify({
+    hooksPath: installed.hooksPath, manifestSha256: createHash('sha256').update(JSON.stringify(oldFiles)).digest('hex'),
+  }));
+  const allowlist = path.join(root, 'allowlist.txt');
+  await writeFile(allowlist, 'src/\n');
+  for (const refused of [cli('path-allowlist', repository, 'on', allowlist), await append(entry)]) {
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, /先运行 .*git-hooks install.*重装/);
+  }
+  assert.equal(store.get(repository).pathAllowlist, undefined);
+  await absent(path.join(common, 'xieshu-v2', 'scope-extensions.sqlite'));
+  await hooks('install');
+  const configured = cli('path-allowlist', repository, 'on', allowlist);
+  assert.equal(configured.status, 0, configured.stderr);
+  assert.deepEqual(JSON.parse(configured.stdout).pathAllowlist.paths, ['src/']);
+
   const grant = await append(entry);
   assert.equal(grant.status, 0, grant.stderr);
   const [row] = JSON.parse(grant.stdout).scopeExtensions;
@@ -555,6 +576,12 @@ test('operator CLI appends audited grants and the installed hook accepts the sam
   const delegatedBlock = firstJson(blocked(delegated.path, 'commit', '-m', 'delegation retains its scope'));
   assert.deepEqual(delegatedBlock.outside, ['test/new.test.mjs']);
   assert.equal('scopeExtension' in delegatedBlock, false);
+
+  await writeFile(path.join(common, 'xieshu-v2', 'scope-extensions.sqlite'), 'corrupt ledger');
+  await stage(target.path, 'src/sum.mjs', 'inside original pin\n');
+  const corrupt = blocked(target.path, 'commit', '-m', 'requires readable local ledger');
+  assert.equal(corrupt.err.split('\n').find(line => line === '扩窗台账不可读'), '扩窗台账不可读');
+  assert.doesNotMatch(corrupt.err, /writer claims/);
 });
 
 test('没有任务绑定的存量 claim 与已释放的 claim 不受管', async t => {

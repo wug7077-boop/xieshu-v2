@@ -8,6 +8,8 @@ import { inspectScopeExtensionLedger, readScopeExtensions } from '../agents/path
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { matchesPathPolicyBinding, parsePathPolicy, parseScopeExtensions, validateScopeExtension } from '../domain/path-policy.mjs';
 import { singlePrPathFloor } from './project-store.mjs';
+import { isProjectGitHooksEnabled } from './config-read.mjs';
+import { requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 
 const gitCommon = ['rev-parse', '--path-format=absolute', '--git-common-dir'];
 const registered = project => project && ['active', 'paused'].includes(project.state);
@@ -60,6 +62,8 @@ export async function authorizeProjectScopeExtensions(store, repository, value, 
   if (worktrees.some(tree => tree !== primary && (within(tree, operatorFile) || within(tree, caller)))) {
     throw new Error('扩窗须由可信控制树办理，配置文件与调用位置须在目标仓库的任务工作树之外');
   }
+  await requireCurrentPathScopeHooks(canonical, {run, source, common,
+    required: isProjectGitHooksEnabled(store, canonical, 'single-pr-default')});
   return store.transaction(() => {
     const current = store.get(repository);
     if (!registered(current) || current.profile.repository !== canonical || current.onboardPlan !== project.onboardPlan) {

@@ -73,7 +73,7 @@ function assertSourceWritable(db, gitDirKey) {
 }
 
 /** Look up the most recent ownership state without creating a database for an unmanaged checkout. */
-export async function readWorktreeWriter(worktreePath, binding, {requireWritable = false} = {}) {
+export async function readWorktreeWriter(worktreePath, binding, {requireWritable = false, includeBinding = false} = {}) {
   const [common, gitDir] = await Promise.all([
     gitPath(worktreePath, '--git-common-dir'), gitPath(worktreePath, '--absolute-git-dir'),
   ]);
@@ -99,7 +99,11 @@ export async function readWorktreeWriter(worktreePath, binding, {requireWritable
       ) AS hasRetiredSession
       FROM writer_operations writer WHERE (workspace_identity=? OR git_dir_key=?) AND phase!='waiting'
       ORDER BY phase='released', rowid DESC LIMIT 1`).get(resource.workspaceIdentity, resource.gitDirKey);
-    return { resource, operation: receipt(operation) };
+    const pin = includeBinding && operation && hasTable(db, 'writer_bindings') && db.prepare(
+      'SELECT role, base_sha AS baseSha, path_policy AS pathPolicy FROM writer_bindings WHERE operation_id=?',
+    ).get(operation.operationId);
+    return { resource, operation: receipt(operation),
+      ...(pin && {binding: {...pin, pathPolicy: JSON.parse(pin.pathPolicy)}}) };
   } finally {
     db.close();
   }

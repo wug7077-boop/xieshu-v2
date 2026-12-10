@@ -331,7 +331,7 @@ async function start(filename, project, store) {
     case 'path-allowlist ':
       if (isValidRepository(target) && ['on', 'off'].includes(third)) {
         const text = fourth === undefined ? undefined : fourth === '-' ? await readStdin() : await readFile(fourth, 'utf8');
-        return print(project.setPathAllowlist(target, third === 'on', text));
+        return print(await project.setPathAllowlist(target, third === 'on', text));
       }
       break;
     case 'discard-slices ':

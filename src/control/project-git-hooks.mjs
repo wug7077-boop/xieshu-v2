@@ -141,6 +141,19 @@ async function remainingDemand({filename, repository, repoPath, common, run, wit
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const fingerprint = (hooksPath, files) => ({hooksPath, manifestSha256: sha256(JSON.stringify(files))});
 
+export function pathScopeHookUpgradeRequired(repository) {
+  return Object.assign(new Error('项目级 Git 钩子闭包未核对为当前版本。请先运行 npm run project -- git-hooks install ' +
+    repository + ' 重装，再办理路径范围'), {status: 422, code: 'path-scope-hook-upgrade-required'});
+}
+
+export async function requireCurrentPathScopeHooks(repository, {run = command, source, common, required = false} = {}) {
+  const git = gitReader(run);
+  source ??= await sourceRepo(repository, run);
+  common ??= await realpath((await git(source.path, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trimEnd());
+  const status = await observe(git, source.path, common, path.join(common, 'xieshu-v2', 'git-hooks'));
+  if ((required || status.installation.managed) && status.status !== 'pass') throw pathScopeHookUpgradeRequired(repository);
+}
+
 function priorLayout(files) {
   return files.filter(file => file.path !== scopeReader || file.actualSha256 !== undefined);
 }
