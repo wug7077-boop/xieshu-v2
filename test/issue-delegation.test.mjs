@@ -47,7 +47,7 @@ const candidate = {key: 'implementation', round: 'r1', kind: 'candidate', object
 const acceptance = 'AC1 核对固定基线\nAC2 回报测试证据';
 
 // 钩子开关固定在建树计划里：由原工单登记的 Activity 交给派工入口。
-async function fixture(t, {enableHooks = false, background = false} = {}) {
+async function fixture(t, {enableHooks = false, background = false, openPathPolicy = false} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-issue-delegation-test-'));
   const git = (cwd, ...args) => command('git', args, cwd).then(value => value.trim());
   let listening, store;
@@ -85,7 +85,7 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
     const branch = 'xieshu/' + threadId;
     const tree = await createTree({name: threadId, branch, issue, base: baseSha});
     const policy = bindPathPolicy(REPOSITORY, threadId, {rules: [{id: 'project.secret', path: 'secret/'}], exceptions: []},
-      {mode: 'strict', paths: profile.allowedPaths});
+      openPathPolicy ? {mode: 'open'} : {mode: 'strict', paths: profile.allowedPaths});
     const intake = {workflowId: threadId, repository: REPOSITORY, issue, profileDigest, issueCard: {acceptance}};
     const binding = {workflowId: threadId, repository: REPOSITORY, issue, branch, sessionId: session, workspaceIdentity: tree.identity.key,
       baseSha, pathPolicyDigest: policy.digest};
@@ -1449,6 +1449,8 @@ test('#124: 候选委托随 writer claim 登记任务绑定，源仓里的项目
     } finally { db.close(); }
   };
   const f = await fixture(t, {enableHooks: true});
+  await projectGitHooks('install', f.project, {run: f.run, filename: f.filename});
+  await writeFile(path.join(f.root, '.git/xieshu-v2/git-hooks-fingerprint.json'), '{}');
   const testWork = await f.main.delegate(f.id, worker);
   assert.equal(testWork.status, 'assigned');
   const parent = f.trees.find(tree => tree.linkedIssue === 1);
@@ -1481,6 +1483,30 @@ test('#124: 候选委托随 writer claim 登记任务绑定，源仓里的项目
   }
   await assert.rejects(f.git(a.worktree.path, 'commit', '-m', 'outside the delegated scope'), /超出该任务的允许范围/);
   await f.git(review.worktree.path, 'commit', '-m', 'review tree is not managed');
+});
+
+test('candidate delegation from an open issue verifies the hook closure for its strict prefix pin', async t => {
+  const f = await fixture(t, {enableHooks: true, openPathPolicy: true});
+  const install = () => projectGitHooks('install', f.project, {run: f.run, filename: f.filename});
+  const {hooksPath} = await install();
+  await writeFile(path.join(hooksPath, 'src/agents/git-hook-check.mjs'), '// old hook closure\n');
+  const request = {...candidate, paths: ['src/']};
+  const choice = await f.main.delegate(f.id, request);
+  await f.user.answer(f.id, choice.request.requestId, {operationKey: 'one', answer: {option: '单候选（默认）'}});
+  const before = f.trees.length;
+  await assert.rejects(f.main.delegate(f.id, request), {
+    code: 'path-scope-hook-upgrade-required', message: /先运行 .*git-hooks install.*重装/,
+  });
+  assert.equal(f.trees.length, before);
+  assert.equal(f.state.starts.length, 0);
+  await install();
+  const assigned = await f.main.delegate(f.id, request);
+  assert.equal(assigned.status, 'assigned');
+  const db = new DatabaseSync(path.join(f.root, '.git/xieshu-v2/writer-claims.sqlite'), {readOnly: true});
+  try {
+    const pin = JSON.parse(db.prepare('SELECT path_policy FROM writer_bindings').get().path_policy);
+    assert.deepEqual([pin.mode, pin.allowlist], ['strict', ['src/']]);
+  } finally { db.close(); }
 });
 
 test('TD-01a AC1/AC4: review severity contract, threat-model brief, legacy idempotency, and review.reported breakdown', async t => {

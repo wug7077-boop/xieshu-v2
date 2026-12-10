@@ -15,7 +15,8 @@ import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs'
 import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
-import { isDualCandidateEnabled, isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from './config-read.mjs';
+import { isDualCandidateEnabled, isIssueReviewEnabled, isProjectGitHooksEnabled, isWorktreeDisplayNameEnabled } from './config-read.mjs';
+import { requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 import { delegationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { currentIssueReview, deliveryIssueReview, independentReviewer, issueReviewStatus, recordIssueReview } from './issue-review.mjs';
 import { collectIssueWorkerMail } from './issue-worker-mail.mjs';
@@ -257,6 +258,16 @@ async function fulfillDelegation(ctx, record) {
     });
   }
 
+  // 候选委托树按委托范围收紧策略，绑定随 writer claim 首次登记。审查树不受管。
+  const binding = record.scope.kind === 'candidate' && ctx.enableHooks
+    ? {role: 'delivery', baseSha: record.scope.baseSha,
+      pathPolicy: bindPathPolicy(record.repository, record.threadId, ctx.policy,
+        record.scope.paths ? {mode: 'strict', paths: record.scope.paths} : {mode: 'open'})} : undefined;
+  if (!ctx.readbackOnly) {
+    await requireCurrentPathScopeHooks(record.repository, binding?.pathPolicy, {run,
+      installationRequested: () => isProjectGitHooksEnabled(store, record.repository, ctx.containerId ?? 'single-pr-default')});
+  }
+
   let reason, coordinatorPreparationFailed;
   try {
     const parent = await ctx.parent();
@@ -270,12 +281,6 @@ async function fulfillDelegation(ctx, record) {
     const intent = latest => ({operationKey: record.operationId, target: bound, agent: record.agent, model: record.model, effort: record.effort,
       brief: record.brief, coordinator: latest.coordinator ?? launchCoordinator ?? callerCoordinator(ctx, latest),
       ...(latest.coordinatorRunId && {runId: latest.coordinatorRunId}), allowTerminal: true});
-    // 候选委托树按委托范围收紧路径策略：开关在原建树计划里固定，启用时任务绑定随 claim 首次登记写入。审查树不受管。
-    const binding = record.scope.kind === 'candidate' && ctx.enableHooks
-      ? {role: 'delivery', baseSha: record.scope.baseSha,
-        pathPolicy: bindPathPolicy(record.repository, record.threadId, ctx.policy,
-          record.scope.paths ? {mode: 'strict', paths: record.scope.paths} : {mode: 'open'})} : undefined;
-
     let assignee;
     async function observe() {
       try {

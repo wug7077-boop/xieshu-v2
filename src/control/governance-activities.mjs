@@ -10,6 +10,7 @@ import { bindWorktreeScope, evaluateCommitPaths, nulPaths } from '../domain/path
 import { readLocalDocumentGovernance, withGovernancePatch } from './document-governance.mjs';
 import { isProjectGitHooksEnabled, isWorktreeDisplayNameEnabled, readExecutionConfig } from './config-read.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
+import { requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 
 // 注入了登记库时读那一份：治理 Worker 的登记库不一定是环境变量指向的默认登记。
 const hooksEnabled = (task, store) => {
@@ -135,6 +136,8 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
       const floor = task.pathFloor ?? (store && singlePrPathFloor(store, store.get(task.repository)));
       const binding = (task.pathFloor || await gitHooksEnabled(task, store)) ? {role: 'governance', baseSha: task.baseSha,
         pathPolicy: bindWorktreeScope(task.repository, task.id, undefined, floor ?? undefined)} : undefined;
+      await requireCurrentPathScopeHooks(task.repository, binding?.pathPolicy, {run, source: target.repo,
+        installationRequested: () => !task.pathFloor || gitHooksEnabled(task, store)});
       const reservation = store?.operation(task.repository, task.id);
       // A legacy reservation predates profiles and still uses its original launch path.
       const profile = task.agentProfile ?? agentProfile ?? (reservation ? reservation.managed?.agentProfile

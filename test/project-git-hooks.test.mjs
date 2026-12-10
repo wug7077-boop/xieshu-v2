@@ -7,6 +7,7 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
+import { readScopeExtensions, scopeExtensionLedger } from '../src/agents/path-scope-extensions.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { startWorkspaceWriter, writerWorkspace } from '../src/agents/workspace-writer.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
@@ -541,17 +542,30 @@ test('operator CLI appends audited grants and the installed hook accepts the sam
   }));
   const allowlist = path.join(root, 'allowlist.txt');
   await writeFile(allowlist, 'src/\n');
-  for (const refused of [cli('path-allowlist', repository, 'on', allowlist), await append(entry)]) {
+  for (const refused of [cli('path-allowlist', repository, 'on', allowlist), await append({...entry, path: 'test/new.test.mjs'})]) {
     assert.equal(refused.status, 1);
     assert.match(refused.stderr, /先运行 .*git-hooks install.*重装/);
   }
   assert.equal(store.get(repository).pathAllowlist, undefined);
-  await absent(path.join(common, 'xieshu-v2', 'scope-extensions.sqlite'));
+  const ledger = scopeExtensionLedger(common);
+  await absent(ledger);
   await hooks('install');
   const configured = cli('path-allowlist', repository, 'on', allowlist);
   assert.equal(configured.status, 0, configured.stderr);
   assert.deepEqual(JSON.parse(configured.stdout).pathAllowlist.paths, ['src/']);
 
+  // Lose the first writer after creating the schema but before committing it.
+  const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import {closeSync, openSync} from 'node:fs';
+    import {DatabaseSync} from 'node:sqlite';
+    const file = process.argv[1];
+    closeSync(openSync(file, 'wx', 0o600));
+    const writer = new DatabaseSync(file);
+    writer.exec('BEGIN IMMEDIATE; CREATE TABLE scope_extensions(path TEXT)');
+    process.kill(process.pid, 'SIGKILL');
+  `, ledger], {encoding: 'utf8'});
+  assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr);
+  assert.deepEqual(readScopeExtensions(common, repository, pin), []);
   const grant = await append(entry);
   assert.equal(grant.status, 0, grant.stderr);
   const [row] = JSON.parse(grant.stdout).scopeExtensions;
@@ -582,6 +596,31 @@ test('operator CLI appends audited grants and the installed hook accepts the sam
   const corrupt = blocked(target.path, 'commit', '-m', 'requires readable local ledger');
   assert.equal(corrupt.err.split('\n').find(line => line === '扩窗台账不可读'), '扩窗台账不可读');
   assert.doesNotMatch(corrupt.err, /writer claims/);
+});
+
+test('ledger readers see no grants before the first schema transaction commits or in a committed empty table', async t => {
+  const {common} = await fixture(t);
+  const pin = scope();
+  const filename = scopeExtensionLedger(common);
+  const assertNoGrants = () => {
+    assert.deepEqual(readScopeExtensions(common, repository), []);
+    assert.deepEqual(readScopeExtensions(common, repository, pin), []);
+  };
+  assertNoGrants();
+  await absent(filename);
+  await mkdir(path.dirname(filename), {mode: 0o700});
+  await writeFile(filename, '', {mode: 0o600});
+  assertNoGrants();
+  const writer = new DatabaseSync(filename);
+  try {
+    writer.exec(`BEGIN IMMEDIATE; CREATE TABLE scope_extensions(
+      repository TEXT, task_id TEXT, version TEXT, path TEXT, policy_digest TEXT, authorized_at TEXT, authorized_by TEXT)`);
+    assertNoGrants();
+    writer.exec('COMMIT');
+    assertNoGrants();
+    writer.exec('DROP TABLE scope_extensions; CREATE TABLE unrelated(id INTEGER)');
+    assert.throws(() => readScopeExtensions(common, repository, pin), /扩窗台账不可读/);
+  } finally { writer.close(); }
 });
 
 test('没有任务绑定的存量 claim 与已释放的 claim 不受管', async t => {
@@ -711,6 +750,53 @@ test('开关停用或项目暂停时拒绝安装；停用不移除已安装的�
   assert.equal((await projectGitHooks('uninstall', paused, { run })).status, 'disabled');
 });
 
+test('admission checks both final pin allowlists and slices check a prefix Floor even with an exact plan', async t => {
+  const {hooks, run, root, target} = await fixture(t);
+  const filename = path.join(root, 'admission.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'check', allowedPaths: ['src/sum.mjs']};
+  const project = {...registration, profile};
+  const {projectId} = store.put(project);
+  const {admitProjectTask} = await import('../src/control/project-admission.mjs');
+  const {sliceClaimBinding} = await import('../src/control/run-slices.mjs');
+  const settings = {filename, run, health: async () => ({checks: []})};
+  const admit = number => {
+    const id = issueTaskId(repository, number) + '-intake';
+    return admitProjectTask(profile, {id, workflowId: id, type: 'issueTaskIntake'}, settings);
+  };
+  const floor = {deny: ['.github/workflows/'], allow: ['src/']};
+  const bindSlice = selected => sliceClaimBinding({repository, workflowId: 'slice-plan'}, {id: 'a', baseSha: head(target)},
+    profile.allowedPaths, selected, filename, {run});
+  const oldHook = {code: 'path-scope-hook-upgrade-required', message: /先运行 .*git-hooks install.*重装/};
+  store.put({...project, pathAllowlist: {enabled: true, paths: ['src/']}});
+  await setSetting('gitHooks.installationRequested', false, {repository, filename});
+  assert.deepEqual((await admit(90)).pathPolicy.allowlist, ['src/']);
+  assert.deepEqual((await bindSlice(floor)).pathPolicy.floor.allow, ['src/']);
+  const installed = await hooks('install');
+  const drift = () => writeFile(path.join(installed.hooksPath, sources[0]), '// old hook closure\n');
+
+  await drift();
+  await assert.rejects(admit(91), oldHook);
+  assert.equal(store.operation(repository, issueTaskId(repository, 91) + '-intake'), null);
+  await hooks('install');
+  assert.deepEqual((await admit(91)).pathPolicy.allowlist, ['src/']);
+
+  await drift();
+  store.put({...project, pathAllowlist: {enabled: true, paths: profile.allowedPaths}});
+  assert.deepEqual((await admit(92)).pathPolicy.allowlist, profile.allowedPaths);
+  assert.deepEqual((await bindSlice({...floor, allow: profile.allowedPaths})).pathPolicy.allowlist, profile.allowedPaths);
+  store.put({...project, pathAllowlist: {enabled: false, paths: profile.allowedPaths}});
+  store.putContainerConfigOverride(projectId, 'single-pr-default', {set: {guardFloor: floor}}, {expectedRevision: 0});
+  await assert.rejects(admit(93), oldHook);
+  await assert.rejects(bindSlice(floor), oldHook);
+  await hooks('install');
+  const admitted = (await admit(93)).pathPolicy;
+  assert.deepEqual([admitted.allowlist, admitted.floor.allow], [['src/'], ['src/']]);
+  const sliced = (await bindSlice(floor)).pathPolicy;
+  assert.deepEqual([sliced.allowlist, sliced.floor.allow], [profile.allowedPaths, ['src/']]);
+});
+
 test('派工把任务绑定交给写入者：治理派工带绑定，手工启动的写入者不带', async t => {
   const tree = await fixture(t);
   const { main, target, sibling, hooks } = tree;
@@ -758,6 +844,19 @@ test('派工把任务绑定交给写入者：治理派工带绑定，手工启�
   await setSetting('gitHooks.installationRequested', true, { repository, filename });
   await governanceActivities({ run, writer, store: injected }).launchGovernanceClaude(governance, workspace);
   assert.deepEqual(owners.at(-1).binding, owners[0].binding);
+  const governanceFloor = {deny: [], allow: ['docs/']};
+  const launchWithFloor = () => governanceActivities({run, writer, store: injected})
+    .launchGovernanceClaude({...governance, pathFloor: governanceFloor}, workspace);
+  const installed = await hooks('install');
+  const closure = path.join(installed.hooksPath, sources[0]);
+  await writeFile(closure, '// old hook closure\n');
+  const launchedCount = owners.length;
+  await assert.rejects(launchWithFloor(), /先运行 .*git-hooks install.*重装/);
+  assert.equal(owners.length, launchedCount);
+  await hooks('install');
+  assert.deepEqual(await launchWithFloor(), {status: 'ok', sessionId});
+  assert.deepEqual(owners.at(-1).binding.pathPolicy.floor.allow, ['docs/']);
+  await writeFile(closure, '// old hook closure\n');
   const {admitProjectTask} = await import('../src/control/project-admission.mjs');
   const {sliceClaimBinding} = await import('../src/control/run-slices.mjs');
   const {evaluateCommitPaths} = await import('../src/domain/path-policy.mjs');
@@ -785,6 +884,8 @@ test('派工把任务绑定交给写入者：治理派工带绑定，手工启�
     assert.deepEqual(binding.pathPolicy.allowlist, ['docs/a', 'private']);
     assert.deepEqual(evaluateCommitPaths(['docs/a', 'private', 'docs/b'], binding.pathPolicy).outside, ['private', 'docs/b']);
   }
+  // The exact bindings in the loop above can still launch with the older closure.
+  await hooks('install');
   // 真实的写入者登记：绑定随 claim 首次写入；手工启动的写入者没有绑定。
   const project = { repository, baseBranch: 'main' };
   const launch = async () => sessionId;

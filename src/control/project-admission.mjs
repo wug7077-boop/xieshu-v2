@@ -10,7 +10,7 @@ import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approva
 import { readIssueForIntake } from './issue-admission.mjs';
 import { retiredDeliveryRun } from './delivery-engine.mjs';
 import { openProjectStore, projectStorePath, singlePrPathFloor } from './project-store.mjs';
-import { pathScopeHookUpgradeRequired, requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
+import { pathScopeHookUpgradeRequired, pathScopeNeedsCurrentHooks, requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 
 function pinned(project) {
   return {repositoryId: project.repositoryId, workflowBlob: project.workflowBlob};
@@ -31,7 +31,7 @@ export async function projectIssueMode(profile, {filename} = {}) {
 /** Reserve an operation before any external start. The reservation survives lost
  * start responses and is allowed to resume while the repository is paused. */
 async function reserveProjectTask(profile, operation, {filename, health = projectHealth, issueMode, intake, existingIntake = false,
-  onboardPlan, legacyIntake = false,
+  onboardPlan, legacyIntake = false, run,
   address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS} = {}) {
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return undefined;
@@ -164,11 +164,11 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       const approval = store.issueApproval(repository, error.issueObservation.issue);
       throw new Error(incompleteIssueMessage(approval, error.issueObservation), {cause: error});
     }
-    const prefixChecked = ordinaryIssuePin &&
-      issuePathPin(current, singlePrPathFloor(store, current)).allowlist?.some(entry => entry.endsWith('/'));
-    if (prefixChecked) {
-      await requireCurrentPathScopeHooks(repository, {
-        required: isProjectGitHooksEnabled(store, repository, operation.containerId ?? 'single-pr-default'),
+    const previewPin = ordinaryIssuePin ? issuePathPin(current, singlePrPathFloor(store, current)) : undefined;
+    const hooksChecked = pathScopeNeedsCurrentHooks(previewPin);
+    if (hooksChecked) {
+      await requireCurrentPathScopeHooks(repository, previewPin, {run,
+        installationRequested: () => isProjectGitHooksEnabled(store, repository, operation.containerId ?? 'single-pr-default'),
       });
     }
     const snapshot = governance || acceptance ? null : await health(current);
@@ -200,7 +200,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       }
       if (ordinaryIssuePin) {
         managed.pathPolicy = issuePathPin(updated, floor);
-        if (!prefixChecked && managed.pathPolicy.allowlist?.some(entry => entry.endsWith('/'))) {
+        if (!hooksChecked && pathScopeNeedsCurrentHooks(managed.pathPolicy)) {
           throw pathScopeHookUpgradeRequired(repository);
         }
       }

@@ -146,12 +146,20 @@ export function pathScopeHookUpgradeRequired(repository) {
     repository + ' 重装，再办理路径范围'), {status: 422, code: 'path-scope-hook-upgrade-required'});
 }
 
-export async function requireCurrentPathScopeHooks(repository, {run = command, source, common, required = false} = {}) {
+export function pathScopeNeedsCurrentHooks(pin) {
+  const hasPrefix = paths => paths?.some(entry => entry.endsWith('/'));
+  return Boolean(hasPrefix(pin?.allowlist) || hasPrefix(pin?.floor?.allow) || pin?.scopeExtensions?.length);
+}
+
+export async function requireCurrentPathScopeHooks(repository, pin, {run = command, source, common, installationRequested} = {}) {
+  if (!pathScopeNeedsCurrentHooks(pin)) return;
   const git = gitReader(run);
   source ??= await sourceRepo(repository, run);
   common ??= await realpath((await git(source.path, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trimEnd());
   const status = await observe(git, source.path, common, path.join(common, 'xieshu-v2', 'git-hooks'));
-  if ((required || status.installation.managed) && status.status !== 'pass') throw pathScopeHookUpgradeRequired(repository);
+  if (status.status !== 'pass' && (status.installation.managed || await installationRequested?.())) {
+    throw pathScopeHookUpgradeRequired(repository);
+  }
 }
 
 function priorLayout(files) {

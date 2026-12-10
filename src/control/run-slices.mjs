@@ -18,7 +18,7 @@ import { admitProjectTask, projectIssueMode } from './project-admission.mjs';
 import { isProjectGitHooksEnabled, readExecutionConfig } from './config-read.mjs';
 import { readProject } from './read-project.mjs';
 import { noteWorktreeBindings } from './worktree-naming.mjs';
-import { requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
+import { pathScopeNeedsCurrentHooks, requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -55,10 +55,13 @@ async function prepare(taskId, planPath, profilePath, issue) {
     targets: new Map(plans.map((plan, index) => [plan.id, targets[index]]))};
 }
 
-export async function sliceClaimBinding({repository, workflowId}, slice, allowedPaths, floor, filename) {
-  if (!floor && !await readExecutionConfig(filename, store => isProjectGitHooksEnabled(store, repository, 'single-pr-default'))) return undefined;
-  return {role: 'slice', baseSha: slice.baseSha,
-    pathPolicy: bindWorktreeScope(repository, workflowId + '/' + slice.id, allowedPaths, floor)};
+export async function sliceClaimBinding({repository, workflowId}, slice, allowedPaths, floor, filename, {run, source} = {}) {
+  const hooksEnabled = () => readExecutionConfig(filename, store => isProjectGitHooksEnabled(store, repository, 'single-pr-default'));
+  if (!floor && !await hooksEnabled()) return undefined;
+  const pathPolicy = bindWorktreeScope(repository, workflowId + '/' + slice.id, allowedPaths, floor);
+  await requireCurrentPathScopeHooks(repository, pathPolicy, {run, source,
+    installationRequested: () => !floor || hooksEnabled()});
+  return {role: 'slice', baseSha: slice.baseSha, pathPolicy};
 }
 
 async function recordPrefixSliceRun(request, runId, managed) {
@@ -82,12 +85,13 @@ export async function runSlices(args, {issue} = {}) {
     throw new Error('用法：npm run task -- --slices <父任务ID> <计划.json> <项目清单.json>，或 --issue <编号> --slices <计划.json> <项目清单.json>');
   }
   const configured = await prepare(taskId, planPath, profilePath, issue);
-  const {workflowId} = configured.request;
-  const prefix = [...configured.plans.values()].some(slice => slice.allowedPaths.some(entry => entry.endsWith('/')));
-  if (prefix) await requireCurrentPathScopeHooks(configured.project.repository, {
-    source: configured.targets.values().next().value.repo,
-    required: await readExecutionConfig(undefined, store => isProjectGitHooksEnabled(store, configured.project.repository, 'single-pr-default')),
-  });
+  const {workflowId, slices} = configured.request;
+  const prefix = [...configured.plans.values()].some(slice => pathScopeNeedsCurrentHooks({allowlist: slice.allowedPaths}));
+  const claimBinding = (slice, floor) => sliceClaimBinding(configured.request, slice, configured.plans.get(slice.id).allowedPaths,
+    floor, undefined, {source: configured.targets.get(slice.id).repo});
+  const checkBindings = floor => Promise.all(slices
+    .filter(slice => pathScopeNeedsCurrentHooks({allowlist: configured.plans.get(slice.id).allowedPaths, floor}))
+    .map(slice => claimBinding(slice, floor)));
   const admit = issueMode => admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'parallelSliceCollection'}, {issueMode});
   const taskQueue = 'xieshu-v2-slice-collection/' + workflowId;
   const address = process.env.TEMPORAL_ADDRESS;
@@ -113,7 +117,10 @@ export async function runSlices(args, {issue} = {}) {
       }
     }
     let managed;
-    if (!existing) managed = await admit(issueMode);
+    if (!existing) {
+      managed = await admit(issueMode);
+      await checkBindings(managed?.pathFloor);
+    }
     const started = existing ?? await client.workflow.start('parallelSliceCollection', {
       workflowId, taskQueue, args: [configured.request],
       workflowIdConflictPolicy: 'USE_EXISTING', workflowIdReusePolicy: 'REJECT_DUPLICATE',
@@ -155,6 +162,7 @@ export async function runSlices(args, {issue} = {}) {
       console.log(JSON.stringify(await handle.result()));
       return;
     }
+    if (existing) await checkBindings(managed?.pathFloor);
 
     native = await NativeConnection.connect({address});
     const worker = await Worker.create({
@@ -162,8 +170,7 @@ export async function runSlices(args, {issue} = {}) {
       workflowsPath: fileURLToPath(new URL('../engine/parallel-slices.ts', import.meta.url)),
       activities: sliceActivities({...configured, runId, pathFloor: managed?.pathFloor, agentProfile: managed?.agentProfile,
         // 续办沿登记库固定的 Floor。安装需求关闭时，已共享的钩子仍可读取任务绑定。
-        claimBinding: slice => sliceClaimBinding(configured.request, slice, configured.plans.get(slice.id).allowedPaths,
-          managed?.pathFloor)})});
+        claimBinding: slice => claimBinding(slice, managed?.pathFloor)})});
     const stop = () => worker.shutdown();
     process.once('SIGTERM', stop);
     process.once('SIGINT', stop);

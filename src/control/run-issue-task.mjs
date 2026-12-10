@@ -30,6 +30,7 @@ import { communicationService } from './communication.mjs';
 import { observeDeliveryTermination, terminalDeliveryPhase } from './delivery-terminal.mjs';
 import { recordDriveTerminal } from './communication-drive.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
+import { requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 import { saveIssueTreeNaming, withNamingStore } from './worktree-naming.mjs';
 
 export const pilotFile = fileURLToPath(new URL('../../profiles/pilot.json', import.meta.url));
@@ -425,6 +426,9 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
     try {
       let noted = false;
       // 钩子开关已在建树计划里固定：未启用时 claim 不带任务绑定，提交与直推不拦，由发布门禁兜底。
+      const pin = plan.enableGitHooks ? pathPolicy ?? bindWorktreeScope(plan.repository, plan.workflowId, project.allowedPaths) : undefined;
+      await requireCurrentPathScopeHooks(plan.repository, pin, {installationRequested: () =>
+        readExecutionConfig(stateFile, registry => isProjectGitHooksEnabled(registry, plan.repository, request.containerId ?? 'single-pr-default'))});
       const receipt = await prepareIssueWorktree(request.acceptance === 'read-only' ? {...plan, role: 'read-only-acceptance'} : plan, { ...options,
         withReadonlyLaunch: launch => withReadonlyLaunch(stateFile, 'readonly-workspace:' + plan.operationId, launch),
         reserveReadonlyLaunch(resource) {
@@ -436,7 +440,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
           } finally { store.close(); }
         },
         ...(plan.enableGitHooks && { binding: baseSha => ({ role: 'delivery', baseSha,
-          pathPolicy: pathPolicy ?? bindWorktreeScope(plan.repository, plan.workflowId, project.allowedPaths) }) }),
+          pathPolicy: pin }) }),
         // 命名结果在建树后立即按原工作树身份和操作键落库，供工作台回读与补名续办；记录失败不影响开工。
         noteNaming: async (tree, naming) => {
           noted = true;

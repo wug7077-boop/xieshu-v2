@@ -27,6 +27,15 @@ export function inspectScopeExtensionLedger(common) {
   return {filename, exists: Boolean(file)};
 }
 
+export function hasScopeExtensionTable(db) {
+  const schema = db.prepare('SELECT name, type FROM sqlite_schema').all();
+  if (!schema.length) return false;
+  if (!schema.some(({name, type}) => name === 'scope_extensions' && type === 'table')) {
+    throw new Error('扩窗台账缺少扩窗表');
+  }
+  return true;
+}
+
 /** Readers share one table and never create or modify it. */
 export function readScopeExtensions(common, repository, policy) {
   if (policy && !canExtendScope(policy)) return [];
@@ -35,6 +44,9 @@ export function readScopeExtensions(common, repository, policy) {
     if (!exists) return [];
     const db = new DatabaseSync(filename, {readOnly: true, timeout: 5_000});
     try {
+      // An interrupted first append leaves an empty database. Observe schema and grants in one snapshot.
+      db.exec('BEGIN');
+      if (!hasScopeExtensionTable(db)) return [];
       const select = `SELECT repository, task_id AS taskId, version, path, policy_digest AS policyDigest,
         authorized_at AS authorizedAt, authorized_by AS authorizedBy FROM scope_extensions WHERE repository=?`;
       const records = policy
