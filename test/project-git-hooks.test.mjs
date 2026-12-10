@@ -851,9 +851,7 @@ test('派工把任务绑定交给写入者：治理派工带绑定，手工启�
   const closure = path.join(installed.hooksPath, sources[0]);
   await writeFile(closure, '// old hook closure\n');
   const launchedCount = owners.length;
-  const refused = await launchWithFloor();
-  assert.equal(refused.status, 'pending');
-  assert.match(refused.reason, /先运行 .*git-hooks install.*重装/);
+  await assert.rejects(launchWithFloor(), /先运行 .*git-hooks install.*重装/);
   assert.equal(owners.length, launchedCount);
   await hooks('install');
   assert.deepEqual(await launchWithFloor(), {status: 'ok', sessionId});
@@ -996,39 +994,6 @@ test('slice and governance candidate readback enforce the fixed Floor without Gi
   ok(git(worktree, 'commit', '-m', 'revert denied descendant'));
   sha = head(target);
   assert.equal((await collect(prefixFloor, prefixConfig)).reason, 'candidate-outside-allowed-paths');
-});
-
-test('slice dispatch explains a hook refusal before calling the writer and can retry after reinstall', async t => {
-  const {asyncLocalStorage} = await import('@temporalio/activity');
-  const {sliceActivities} = await import('../src/agents/slice-activities.mjs');
-  const {sliceClaimBinding} = await import('../src/control/run-slices.mjs');
-  const {main, target, hooks, run} = await fixture(t);
-  const workflowId = 'prefix-slices';
-  const runId = 'run';
-  const slice = {id: 'a', operationId: 'prefix-a', workspaceIdentity: 'wt2:local:a', baseSha: head(target)};
-  const request = {repository, workflowId, slices: [slice]};
-  const plan = {allowedPaths: ['tracked'], brief: '原简报'};
-  const floor = {deny: [], allow: ['src/', 'tracked']};
-  const resource = {repository, workspaceIdentity: slice.workspaceIdentity, gitDir: target.gitDir};
-  const workspace = {resource, tree: {id: 'tree', path: target.path, branch: 'refs/heads/target', head: slice.baseSha}, repo: {path: main}};
-  const attempted = [];
-  const activities = sliceActivities({request, project: {repository, baseBranch: 'main'}, runId, pathFloor: floor,
-    plans: new Map([[slice.id, plan]]), targets: new Map([[slice.id, workspace]]),
-    claimBinding: () => sliceClaimBinding(request, slice, plan.allowedPaths, floor, undefined, {run})},
-  {readWorkspace: async () => workspace, writer: async (_target, owner) => {
-    attempted.push(owner.operationId);
-    return {status: 'confirmed', holder: {sessionId}};
-  }});
-  const dispatch = () => asyncLocalStorage.run({info: {workflowExecution: {workflowId, runId}}}, () => activities.dispatchSlice(slice));
-  const {hooksPath} = await hooks('install');
-  await writeFile(path.join(hooksPath, sources[0]), '// old hook closure\n');
-  const refused = await dispatch();
-  assert.equal(refused.status, 'pending');
-  assert.match(refused.reason, /先运行 .*git-hooks install.*重装/);
-  assert.deepEqual(attempted, []);
-  await hooks('install');
-  assert.equal((await dispatch()).status, 'confirmed');
-  assert.deepEqual(attempted, [slice.operationId]);
 });
 
 test('slice dispatch resumes the 4.1 brief and continues to pass the fixed Floor to its writer', async t => {

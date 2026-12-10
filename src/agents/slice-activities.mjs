@@ -51,13 +51,8 @@ export function sliceActivities({request, project, runId, plans, targets, claimB
 
       const plan = plans.get(slice.id);
       // 任务绑定由控制端注入的回调给出，随 claim 首次登记写入；是否绑定由回调决定，这里不读取开关。
-      let binding;
-      try { binding = await claimBinding?.(slice); }
-      catch (error) {
-        if (error.code === 'path-scope-hook-upgrade-required') return {status: 'pending', reason: error.message};
-        throw error;
-      }
-      const owner = {workflowId: request.workflowId, sliceId: slice.id, operationId: slice.operationId, binding};
+      const owner = {workflowId: request.workflowId, sliceId: slice.id, operationId: slice.operationId,
+        binding: await claimBinding?.(slice)};
       const issueContext = request.issue === undefined ? [] : [
         '父工单 https://github.com/' + request.repository + '/issues/' + request.issue + '。',
         '按已确认的切片简报实施，提交以普通引用关联父工单。父工单由操作员整体验收后关闭。',

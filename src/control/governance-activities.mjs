@@ -136,13 +136,8 @@ export function governanceActivities({ run = command, readLocal = readLocalDocum
       const floor = task.pathFloor ?? (store && singlePrPathFloor(store, store.get(task.repository)));
       const binding = (task.pathFloor || await gitHooksEnabled(task, store)) ? {role: 'governance', baseSha: task.baseSha,
         pathPolicy: bindWorktreeScope(task.repository, task.id, undefined, floor ?? undefined)} : undefined;
-      try {
-        await requireCurrentPathScopeHooks(task.repository, binding?.pathPolicy, {run, source: target.repo,
-          installationRequested: () => !task.pathFloor || gitHooksEnabled(task, store)});
-      } catch (error) {
-        if (error.code === 'path-scope-hook-upgrade-required') return {status: 'pending', reason: error.message};
-        throw error;
-      }
+      await requireCurrentPathScopeHooks(task.repository, binding?.pathPolicy, {run, source: target.repo,
+        installationRequested: () => !task.pathFloor || gitHooksEnabled(task, store)});
       const reservation = store?.operation(task.repository, task.id);
       // A legacy reservation predates profiles and still uses its original launch path.
       const profile = task.agentProfile ?? agentProfile ?? (reservation ? reservation.managed?.agentProfile
