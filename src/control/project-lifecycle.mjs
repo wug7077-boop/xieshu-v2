@@ -149,14 +149,13 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       return {repository: project.profile.repository, state: project.state, pathAllowlist: {enabled, paths}};
     });
     const project = enabled && !invalidPaths && store.get(repository);
-    const pin = {allowlist: supplied ?? project?.pathAllowlist?.paths ?? project?.profile.allowedPaths};
-    if (project && ['active', 'paused'].includes(project.state) && pathScopeNeedsCurrentHooks(pin)) {
-      const canonical = project.profile.repository;
-      return requireCurrentPathScopeHooks(canonical, pin, {
-        installationRequested: () => isProjectGitHooksEnabled(store, canonical, 'single-pr-default'),
-      }).then(() => apply(true), error => commit(() => { throw error; }));
-    }
-    return apply(false);
+    if (!project || !['active', 'paused'].includes(project.state)) return apply(false);
+    const pin = {allowlist: supplied ?? project.pathAllowlist?.paths ?? project.profile.allowedPaths};
+    if (!pathScopeNeedsCurrentHooks(pin)) return apply(false);
+    const canonical = project.profile.repository;
+    return requireCurrentPathScopeHooks(canonical, pin, {
+      installationRequested: () => isProjectGitHooksEnabled(store, canonical, 'single-pr-default'),
+    }).then(() => apply(true), error => commit(() => { throw error; }));
   }
   function setPathPolicy(repository, value) {
     return store.transaction(() => {
