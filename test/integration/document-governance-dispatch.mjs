@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -7,7 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { governanceTaskQueue, readGovernanceDispatch, startGovernanceDispatch } from '../../src/control/governance-dispatch.mjs';
 import { inspectOperations } from '../../src/control/project-health.mjs';
+import { projectGitHooks } from '../../src/control/project-git-hooks.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
+import { git, gitResult } from './publication-fixture.mjs';
 
 const address = process.env.TEMPORAL_ADDRESS;
 assert.ok(address,'需要独立 Temporal 试验服务');
@@ -24,7 +26,14 @@ store.close();
 const read = async () => ({report:{id:planId,baseSha,repository,baseBranch:'main',sharedRules:'fixture governance standard',
   dispatchPaths:['docs/document-governance.md'],changes:[{path:'docs/document-governance.md'}],checks:[]},
   scriptPatch:'fixture',scriptPaths:['docs/document-governance.md']});
-const options = {filename,address,read};
+const repoPath = path.join(directory, 'source');
+await mkdir(repoPath);
+await git(repoPath, 'init', '-b', 'main');
+await git(repoPath, 'remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
+const run = async (program, args, cwd) => program === 'git' ? (await gitResult(cwd, ...args)).stdout
+  : JSON.stringify({ok: true, result: {repos: [{id: 'source', kind: 'git', path: repoPath,
+    gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + repository}}]}});
+const options = {filename,address,read,run};
 const counts = {create:0,recover:0,script:0,launch:0,reconcileLaunch:0};
 const workspace = {identity:'fixture-tree',id:'native-receipt',path:'/fixture/docs',branch:'fixture-branch'};
 const sessionId = 'fixed-claude-session';
@@ -68,6 +77,21 @@ try {
   await worker.runUntil(async()=>{
     await assert.rejects(startGovernanceDispatch(repository,planId,'d'.repeat(40),options),/计划或目标分支已变化/);
     assert.equal(await readGovernanceDispatch(repository,planId,options),null);
+    const configured = openProjectStore(filename);
+    let project;
+    try {
+      project = {...configured.get(repository),state:'active'};
+      const {projectId} = configured.put(project);
+      configured.putContainerConfigOverride(projectId, 'single-pr-default',
+        {set: {guardFloor: {deny: ['.github/workflows/'], allow: ['docs/']}}}, {expectedRevision: 0});
+    } finally { configured.close(); }
+    const install = () => projectGitHooks('install', project, {run, filename});
+    const {hooksPath} = await install();
+    await writeFile(path.join(hooksPath, 'src/agents/git-hook-check.mjs'), '// old hook closure\n');
+    await assert.rejects(startGovernanceDispatch(repository,planId,baseSha,options), /先运行 .*git-hooks install.*重装/);
+    assert.equal((await readGovernanceDispatch(repository,planId,options)).phase,'unconfirmed');
+    assert.deepEqual(counts,{create:0,recover:0,script:0,launch:0,reconcileLaunch:0});
+    await install();
     const first = await startGovernanceDispatch(repository,planId,baseSha,options);
     const duplicate = await startGovernanceDispatch(repository,planId,baseSha,options);
     assert.equal(first.runId,duplicate.runId);

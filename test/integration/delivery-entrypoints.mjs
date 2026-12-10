@@ -11,6 +11,7 @@ try {
   for (const [script, name, args, env] of [
     ['issue-intake.mjs', 'managed-intake-recovery', [], {}],
     ['issue-intake.mjs', 'managed-issue-revision', [], {XIESHU_ISSUE_ADMISSION_TRIAL: 'revision'}],
+    ['issue-intake.mjs', 'managed-hook-preflight', [], {XIESHU_ISSUE_ADMISSION_TRIAL: 'hook-preflight'}],
     ['issue-intake.mjs', 'managed-default-v2', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1'}],
     ['issue-intake.mjs', 'review-stale-head', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'stale-head'}],
     ['issue-intake.mjs', 'review-paused', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'paused'}],

@@ -4,17 +4,19 @@ import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { closeSync, openSync } from 'node:fs';
-import { appendFile, chmod, copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { createConnection, createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { Client, Connection } from '@temporalio/client';
+import { Client, Connection, WorkflowNotFoundError } from '@temporalio/client';
 import { readWorktreeWriter } from '../../src/agents/writer-claims.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
+import { projectDigest } from '../../src/domain/project.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
+import { registerIssueTask } from '../../src/control/run-issue-task.mjs';
 import { git } from './publication-fixture.mjs';
 
 const output = path.resolve(process.argv[2] ?? 'issue-intake-evidence');
@@ -338,6 +340,7 @@ async function trial() {
   const profile = path.join(root, 'project.json');
   const v2ReviewTrial = process.env.XIESHU_ISSUE_CORE_V2_TRIAL === '1';
   const revisionTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'revision';
+  const hookPreflightTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'hook-preflight';
   const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs']};
   await writeFile(profile, JSON.stringify(profileValue));
   // 试验自带登记库：显示名的命名结果经真实 CLI 路径落库，也不会写到操作员的登记库。
@@ -372,7 +375,7 @@ async function trial() {
     XIESHU_MANUAL_CONTINUATION: '1', PILOT_WORKFLOW_ID: issueTaskId(repository, 17),
     ...(v2ReviewTrial && {XIESHU_ISSUE_REVIEW_TRIAL: '1'}) };
   delete env.XIESHU_DELIVERY_ENGINE;
-  if (!v2ReviewTrial && !revisionTrial) env.XIESHU_ISSUE_INTAKE_EXPERIMENT = '1';
+  if (!v2ReviewTrial && !revisionTrial && !hookPreflightTrial) env.XIESHU_ISSUE_INTAKE_EXPERIMENT = '1';
   const launch = (issue, log, workerEnv = env) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile],
     { cwd: control, env: workerEnv }, log);
   async function project(log, ...args) {
@@ -387,6 +390,7 @@ async function trial() {
   assert.match(revision, /^[a-f0-9]{40}$/);
   if (v2ReviewTrial) return checkVersionedDelivery({client, launch, project, registry, revision, env});
   if (revisionTrial) return runRevisionTrial({launch, project, client, revision, registry});
+  if (hookPreflightTrial) return runHookPreflightTrial({launch, project, client, checkout, registry, revision, profileValue, env});
   const empty = launch('', 'empty.log');
   await until('the empty issue refusal', () => empty.exitCode !== null, 30_000);
   assert.notEqual(empty.exitCode, 0);
@@ -432,6 +436,70 @@ async function trial() {
   assert.equal(attached[0].registration, attached[1].registration);
   return runManagedIntakeExperiment({client, launch, registry, revision, env,
     workers: [first, concurrent], attached, ref, advancedHead, initialHead, denied});
+}
+
+async function runHookPreflightTrial({launch, project, client, checkout, registry, revision, profileValue, env}) {
+  const workflowId = issueTaskId(repository, 17);
+  const id = workflowId + '-intake';
+  await writeFile(path.join(root, 'issue-body.md'), '## 目标\n验证首启\n## 范围\n候选文件\n## 验收条件\nAC1: 建树成功');
+  const preview = await project('hook-issue-preview.json', 'issue-preview', repository, '17');
+  assert.equal(preview.status, 'ready');
+  const install = log => project(log, 'git-hooks', 'install', repository);
+  const {hooksPath} = await install('hook-install.json');
+  const allowlist = path.join(root, 'allowlist.txt');
+  await writeFile(allowlist, 'example.mjs\nchecks/\n');
+  await project('hook-allowlist.json', 'path-allowlist', repository, 'on', allowlist);
+  await mkdir(env.XIESHU_STATE_DIR, {mode: 0o700});
+  const binding = {workflowId, issue: 17, repository, baseBranch: 'main', profileDigest: projectDigest(profileValue),
+    controllerHost: os.hostname(), stateRoot: await realpath(env.XIESHU_STATE_DIR)};
+  // Stop after the reservation is written and before any request reaches Temporal.
+  const unsent = new Error('fixture: stopped before Temporal start');
+  const beforeStart = {workflow: {
+    getHandle: () => ({describe: async () => { throw new WorkflowNotFoundError('missing', id); }}),
+    start: () => { throw unsent; },
+  }};
+  const run = async (program, args, cwd) => execFileSync(program === 'git' ? env.ISSUE_TRIAL_GIT : env.ORCA_CLI_COMMAND,
+    args, {cwd, env, encoding: 'utf8'});
+  await assert.rejects(registerIssueTask(beforeStart, binding, profileValue, {
+    filename: registry, address: env.TEMPORAL_ADDRESS, health: async () => ({checks: []}), run,
+    readIssue: async () => ({observed: {title: preview.card.title}, card: preview.card}),
+  }), error => error === unsent);
+  const readReservation = () => {
+    const store = openProjectStore(registry, {readOnly: true});
+    try { return store.operation(repository, id); }
+    finally { store.close(); }
+  };
+  const frozen = readReservation();
+  assert.ok(frozen.managed.pathPolicy.allowlist.includes('checks/'));
+  assert.equal(frozen.runId, undefined);
+
+  await writeFile(path.join(hooksPath, 'src/agents/git-hook-check.mjs'), '// old hook closure\n');
+  const refused = launch(17, 'hook-refused.log');
+  await until('hook preflight refusal before Workflow start', () => refused.exitCode !== null, 30_000);
+  assert.equal((await refused.done).code, 1);
+  assert.match(await readFile(path.join(output, 'hook-refused.log'), 'utf8'), /先运行 .*git-hooks install.*重装/);
+  assert.deepEqual(readReservation(), frozen);
+  assert.deepEqual(await executions(client), []);
+  assert.deepEqual((await trace()).filter(row => ['create-request', 'agent-launch-request'].includes(row.action)), []);
+  assert.equal((await git(checkout, 'worktree', 'list', '--porcelain')).split('\n').filter(line => line.startsWith('worktree ')).length, 1);
+
+  await install('hook-reinstalled.json');
+  await rm(path.join(root, 'hold-response'));
+  launch(17, 'hook-restarted.log');
+  const started = await until('the same issue registers after hook reinstall',
+    () => cliBinding('hook-restarted.log', row => row.registration === id));
+  const handle = client.workflow.getHandle(id, started.runId);
+  await until('successful worktree binding after hook reinstall', async () =>
+    (await handle.query('state')).phase === 'discovering-candidate');
+  const history = await handle.fetchHistory();
+  const activities = history.events.flatMap(event => event.activityTaskScheduledEventAttributes?.activityType.name ?? []);
+  assert.equal(activities.filter(name => name === 'launchIssueWorkspace').length, 1);
+  assert.ok(!activities.includes('recoverIssueWorkspace'));
+  assert.equal((await trace()).filter(row => row.action === 'create-request').length, 1);
+  assert.deepEqual(readReservation().managed.pathPolicy, frozen.managed.pathPolicy);
+  const report = {status: 'passed', controllerCommit: revision, workflowId, runId: started.runId, hookPreflight: 'refused-before-start'};
+  await Promise.all([json('report.json', report), json('history.json', history)]);
+  console.log(JSON.stringify(report));
 }
 
 async function runRevisionTrial({launch, project, client, revision, registry}) {

@@ -68,7 +68,7 @@ async function checkIntakeBinding(check) {
   try { return await check(); }
   catch (error) {
     if (registryUnavailable(error)) throw new ControllerStartupError('工单登记库无法打开或无效', {cause: error});
-    if (error.code === 'guard-floor-violation' || intakeBindingRefusals.has(error.message) ||
+    if (['guard-floor-violation', 'path-scope-hook-upgrade-required'].includes(error.code) || intakeBindingRefusals.has(error.message) ||
         /^V1 交付引擎已退场，原登记 /.test(error.message)) throw startupError(error);
     throw error;
   }
@@ -189,6 +189,12 @@ export async function registerIssueTask(client, binding, project, options = {}) 
       await adoptRecordedRun(await readReservation());
     }
     if (!registration) {
+      // A reservation can survive an unsent start. Recheck its original pin before scheduling any native work.
+      if (issueWorkflowType(binding) === 'deliveryCoreV2') {
+        await checkIntakeBinding(() => requireCurrentPathScopeHooks(project.repository, managed.pathPolicy, {run: options.run,
+          installationRequested: () => readExecutionConfig(filename, store =>
+            isProjectGitHooksEnabled(store, project.repository, reserved.request.containerId ?? 'single-pr-default'))}));
+      }
       try {
         const started = await client.workflow.start(issueWorkflowType(binding), {
           workflowId: id, taskQueue, args: [reserved.request],
@@ -427,8 +433,6 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
       let noted = false;
       // 钩子开关已在建树计划里固定：未启用时 claim 不带任务绑定，提交与直推不拦，由发布门禁兜底。
       const pin = plan.enableGitHooks ? pathPolicy ?? bindWorktreeScope(plan.repository, plan.workflowId, project.allowedPaths) : undefined;
-      await requireCurrentPathScopeHooks(plan.repository, pin, {installationRequested: () =>
-        readExecutionConfig(stateFile, registry => isProjectGitHooksEnabled(registry, plan.repository, request.containerId ?? 'single-pr-default'))});
       const receipt = await prepareIssueWorktree(request.acceptance === 'read-only' ? {...plan, role: 'read-only-acceptance'} : plan, { ...options,
         withReadonlyLaunch: launch => withReadonlyLaunch(stateFile, 'readonly-workspace:' + plan.operationId, launch),
         reserveReadonlyLaunch(resource) {

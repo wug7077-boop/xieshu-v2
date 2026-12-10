@@ -3,10 +3,13 @@ import { hostname } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { Client, Connection, WorkflowExecutionAlreadyStartedError, WorkflowNotFoundError } from '@temporalio/client';
 import { check } from '../agents/native-orca.mjs';
+import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { isValidPath, projectDigest } from '../domain/project.mjs';
+import { isProjectGitHooksEnabled, readExecutionConfig } from './config-read.mjs';
 import { readDocumentGovernance } from './document-governance.mjs';
 import { governanceActivities } from './governance-activities.mjs';
 import { admitProjectTask } from './project-admission.mjs';
+import { requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -89,7 +92,7 @@ function readEntry(filename,repository,planId) {
   } finally {store.close();}
 }
 
-export async function startGovernanceDispatch(repository,planId,baseSha,{filename,read=readDocumentGovernance,address=runtime().address}={}) {
+export async function startGovernanceDispatch(repository,planId,baseSha,{filename,read=readDocumentGovernance,address=runtime().address,run}={}) {
   filename ??= await projectStorePath();
   const {project,row} = readEntry(filename,repository,planId);
   if (row) check(row.baseSha===baseSha && row.address===address,'原计划与本次基线或 Temporal 地址不同。');
@@ -105,7 +108,12 @@ export async function startGovernanceDispatch(repository,planId,baseSha,{filenam
     const record = {id,workflowId:id,type,planId,baseSha,requestedAt,repository:project.profile.repository};
     const managed = await admitProjectTask(project.profile, record,
       {filename,onboardPlan:project.onboardPlan,address});
-    if (managed?.pathFloor) task.pathFloor = managed.pathFloor;
+    if (managed?.pathFloor) {
+      task.pathFloor = managed.pathFloor;
+      const pin = bindWorktreeScope(task.repository, task.id, undefined, task.pathFloor);
+      await requireCurrentPathScopeHooks(task.repository, pin, {run, installationRequested: () =>
+        readExecutionConfig(filename, store => isProjectGitHooksEnabled(store, task.repository, 'single-pr-default'))});
+    }
     if (managed?.agentProfile) task.agentProfile = managed.agentProfile;
     try {
       const started = await client.workflow.start(type,{workflowId:id,taskQueue:governanceTaskQueue(filename),
