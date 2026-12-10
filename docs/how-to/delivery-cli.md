@@ -14,7 +14,7 @@ npm run project -- temporal-address owner/repo 127.0.0.1:7233
 
 省略地址即可回读配置，使用 `off` 可清除配置。在目标仓库运行 `xieshu task 17` 开始指定开放工单。首次开工可用环境变量 `TEMPORAL_ADDRESS` 为本次运行指定地址，已登记工单沿用原地址。
 
-Linux 上，`xieshu task` 为每个工单启用一个 systemd 用户服务，回执包含单元名、任务 ID、状态目录、Temporal 地址、批准文件路径和 `starterContinuation`。`starterContinuation` 报告冻结发起会话的续办状态，状态为 `occupied` 或 `missing` 时 CLI 也会向 stderr 输出非 `eligible` 的原因。启动器在安装单元前校验 `TEMPORAL_ADDRESS`，例如 `localhost:7233` 或 `[::1]:7233`。地址格式错误可在修正后直接重试开工。可在首次开工时用 `XIESHU_STATE_DIR` 指定状态目录。退出发起会话后服务继续轮询，用户管理器再次启动时接回未结工单。无人登录时启动用户管理器取决于主机的 linger 设置。
+Linux 上，`xieshu task` 为每个工单启用一个 systemd 用户服务，回执包含单元名、任务 ID、状态目录、Temporal 地址、批准文件路径和 `starterContinuation`。`starterContinuation` 报告冻结发起会话的续办状态，状态为 `occupied` 或 `missing` 时 CLI 也会向 stderr 输出非 `eligible` 的原因。发起会话须位于目标仓库的 Orca 工作树内，跨仓库开工时 `starterContinuation` 为 `missing`，里程碑只写入任务对话时间线，不唤醒任何会话。启动器在安装单元前校验 `TEMPORAL_ADDRESS`，例如 `localhost:7233` 或 `[::1]:7233`。地址格式错误可在修正后直接重试开工。可在首次开工时用 `XIESHU_STATE_DIR` 指定状态目录。退出发起会话后服务继续轮询，用户管理器再次启动时接回未结工单。无人登录时启动用户管理器取决于主机的 linger 设置。
 
 在 systemd 255 上，瞬态故障按 10 秒起步、最长 120 秒退避重启，10 分钟内最多启动 6 次。不可恢复的配置或登记错误以退出码 `78` 停止自动重启并取消自动启用。控制进程连接 Temporal 前，会校验地址格式，并核对生效的登记库、Temporal 地址和状态目录是否符合安装单元的签名。按原登记修正故障后重跑 `xieshu task <编号>` 可立即清除失败计数并接回原登记。重入保留既有启动配置，只有已退场的 `XIESHU_DELIVERY_ENGINE=v1` 会被剔除，只有显式指定不同的 `XIESHU_COMMUNICATION_HOME` 才会更新凭据目录。旧版首次开工若已留下签入非法地址的失败单元，维护者可核对并留存 `FragmentPath` 对应文件，移出该文件后重新加载用户管理器，再用正确地址开工。
 
