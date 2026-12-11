@@ -134,26 +134,39 @@ const reviewRiskWait = sha => ({state: 'WAITING_HUMAN', phase: 'awaiting-review-
 test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
   const sha = 'a'.repeat(40);
   const mergeSha = 'b'.repeat(40);
-  const events = ['awaiting-approval', 'merged'].map((phase, index) => ({sequence: index + 1,
-    type: 'delivery.changed', at: AT, actor: {role: 'control'},
-    delivery: {phase, pr: 21, sha, ...(phase === 'merged' ? {mergeSha} : {})}}));
-  const summary = thread({lastSequence: 2});
+  const phases = [
+    ['evaluating-gates', '已发现候选，进入门禁评估', {sha}],
+    ['checking-ci', 'PR 已就绪，正在检查 CI', {pr: 21, sha}],
+    ['awaiting-repair-candidate', '候选已打回，等待返修', {sha}],
+    ['awaiting-base-sync', '需同步最新主线', {sha}],
+    ['awaiting-review-risk-decision', '审查停损，等待人工裁决', {pr: 21, sha}],
+    ['awaiting-approval', '等待人工合并批准', {pr: 21, sha}],
+    ['merged', '已合入主线', {pr: 21, sha, mergeSha}],
+    ['cancelled', '交付已取消', {}],
+    ['closed', '交付已结项', {}],
+    ['failed', '交付执行失败', {}],
+  ];
+  const events = phases.map(([phase, , delivery], index) => ({sequence: index + 1,
+    type: 'delivery.changed', at: AT, actor: {role: 'control'}, delivery: {phase, ...delivery}}));
+  const summary = thread({lastSequence: events.length});
   const page = await openPage([
     service(() => ({channel: 'workbench'})), listing(summary),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'workbench',
       requests: [], references: {}, investigations: [], events}})],
   ], {search: `?thread=${THREAD}`});
-  for (const [index, label] of ['等待人工合并批准', '已合入主线'].entries()) {
+  for (const [index, [, label]] of phases.entries()) {
     const card = page.node('event-' + (index + 1));
     assert.match(card.textContent, new RegExp(label));
-    assert.match(card.textContent, new RegExp(sha));
-    const links = card.querySelectorAll('a');
+    if (phases[index][2].sha) assert.match(card.textContent, new RegExp(sha));
+  }
+  const approval = page.node('event-6');
+  {
+    const links = approval.querySelectorAll('a');
     assert.equal(links[0].textContent, 'PR #21');
     assert.equal(links[0].href, 'https://github.com/acme/demo/pull/21');
-    if (index === 1) {
-      assert.equal(links[1].textContent, '合并提交 · ' + mergeSha);
-      assert.equal(links[1].href, 'https://github.com/acme/demo/commit/' + mergeSha);
-    }
+    const merged = page.node('event-7').querySelectorAll('a');
+    assert.equal(merged[1].textContent, '合并提交 · ' + mergeSha);
+    assert.equal(merged[1].href, 'https://github.com/acme/demo/commit/' + mergeSha);
   }
 });
 

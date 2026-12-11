@@ -73,8 +73,10 @@ export function wakeForEvent(store, thread, event) {
   if (type === 'review.reported') itemIds = ['review:' + sequence];
   if (type === 'delivery.changed' && !event.timelineOnly) {
     itemIds = ['delivery:' + sequence];
-    if (event.delivery?.phase === 'merged') {
-      mail = {body: `已合入主线。用上方命令的 show 回读原事项，再用 ack --sequence ${sequence} 确认已读。`};
+    const terminalLabels = {merged: '已合入主线', cancelled: '交付已取消', closed: '交付已结项', failed: '交付执行失败'};
+    const terminalLabel = terminalLabels[event.delivery?.phase];
+    if (terminalLabel) {
+      mail = {body: `${terminalLabel}。用上方命令的 show 回读原事项，再用 ack --sequence ${sequence} 确认已读。`};
     }
   }
   if (type === 'investigation.approved') {

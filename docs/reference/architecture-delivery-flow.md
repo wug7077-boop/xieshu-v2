@@ -74,7 +74,7 @@ v2 Workflow 在 Temporal 沙箱内用纯规则核对门禁清单与目标。Acti
 
 Workflow 的跃迁以任务 ID 为 stream、原 Run ID 为 epoch，按连续序号写入控制端本地 `workflow_transition_events`。Activity 确认 SQLite 提交后才推进 `publishedSequence`。同序号同载荷返回原回执，绑定或载荷冲突显式失败。4330 恢复后按原 v2 预留和游标逐条补投影，遇到缺号暂停该流。每条投影用一个短同步事务推进游标、更新推进态并通过现有触发器写入 SSE 变更，必要时登记唤醒。v2 工单只由这一入口写推进态，无需每 Run 3.5 秒续办或唤醒观察。登记库只加新表，新旧进程可使用同一库。
 
-普通单 PR 交付只在 `awaiting-approval` 和 `merged` 写入 `delivery.changed`。时间线事件与游标、推进态和唤醒意图同事务提交，按原 Run、阶段、PR 与完整候选 SHA 去重，合入事件另绑定合并 SHA。投递前核对线程的续办登记及候选报告 ID 中可确认的执行会话，只有不同于执行会话的独立主协调会话才收到一次通知。执行会话与无法确认分离的会话只产生时间线记录，无唤醒或里程碑待办。主协调会话确认已读后，推进态沿原交付事实停靠在等待人工批准或终态。
+普通单 PR 交付在 V2 Run 的单事务投影里按关键里程碑写入 `delivery.changed`，高频瞬态阶段与重复轮询不写事件。`evaluating-gates`（发现候选，进入门禁评估）与 `awaiting-repair-candidate`/`awaiting-base-sync`（候选打回返修、需同步主线）按原 Run、阶段与完整候选 SHA 幂等，`checking-ci`（PR 已就绪，正在检查 CI）按原 Run、阶段、PR 与 SHA 幂等；这四类过程里程碑固定 `timelineOnly: true`，只写时间线，不写 `wake_outbox`、不进入推进态 `pending`，也不阻断主 Agent Stop。`awaiting-approval` 按 Run、阶段、PR 与 SHA，`awaiting-review-risk-decision` 按 Run、阶段与 SHA（可带审查停损摘要），`merged` 按 Run、阶段、PR、SHA 与合并 SHA，非合并终态 `cancelled`/`closed`/`failed` 以 `state: 'ended'` 按 Run、阶段与候选 SHA 幂等落时间线。后四类只有在确认线程具备匹配本 Run 的有效 `continuation`、且候选报告 ID 中可核实的执行会话不同于 `thread.sessionId` 时才唤醒一次独立主协调会话；绑定执行会话本人或缺少可核实执行会话时降级 `timelineOnly: true`，绝不唤醒。时间线事件与游标、推进态和唤醒意图同事务提交。主协调会话确认已读后，推进态沿原交付事实停靠在等待人工批准、审查停损裁决或终态。
 
 4330 先保存 `continuation_commands` 和关联的规范化载荷，启动或轮询时恢复待办命令，随后用稳定的 Temporal Update ID 将 `claimContinuation` 或 `finishContinuation` 提交给原 Run。原 Run 核对固定会话、认领键和线程里真实的结果事件序号，再记录裁决。重发相同命令复用回执，同键异载荷返回 409。网关送达记录供通知核对，办结依据是原 Run 核验的业务结果。门禁裁决或办事要求变化会更新待办标识并结清对应的旧唤醒。
 

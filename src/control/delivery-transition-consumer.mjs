@@ -6,23 +6,65 @@ export const DELIVERY_TRANSITION_CONSUMER = 'communication-v2';
 
 const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 
-function projectMilestone(store, thread, event, delivery) {
-  const {phase, pr, sha, mergeSha} = delivery;
+// 高频瞬态阶段（registered、launching、discovering-candidate、publishing、
+// confirming-created-pr、rechecking-for-merge 等）不写 delivery.changed；
+// 命中的里程碑按同一幂等键只落 1 条时间线记录。
+function milestoneFor(state) {
+  const {phase, target, mergeSha, reviewCircuitBreaker} = state;
+  const pr = target?.pr;
+  const sha = target?.sha;
+  const published = Number.isSafeInteger(pr) && pr > 0;
+  const candidate = validSha(sha);
+  if (['evaluating-gates', 'awaiting-repair-candidate', 'awaiting-base-sync'].includes(phase)) {
+    return candidate ? {key: [phase, sha], timelineOnly: true,
+      delivery: {state: 'active', phase, sha}} : null;
+  }
+  if (phase === 'checking-ci') {
+    return candidate && published ? {key: [phase, pr, sha], timelineOnly: true,
+      delivery: {state: 'active', phase, pr, sha}} : null;
+  }
+  if (phase === 'awaiting-approval') {
+    return candidate && published ? {key: [phase, pr, sha],
+      delivery: {state: 'active', phase, pr, sha}} : null;
+  }
+  if (phase === 'awaiting-review-risk-decision') {
+    const breaker = typeof reviewCircuitBreaker === 'object' && reviewCircuitBreaker ? {
+      roundCount: reviewCircuitBreaker.roundCount, maxRounds: reviewCircuitBreaker.maxRounds,
+      sha: reviewCircuitBreaker.sha, totalFindings: reviewCircuitBreaker.totalFindings,
+      acceptedDecision: reviewCircuitBreaker.acceptedDecision ?? null,
+    } : null;
+    return candidate ? {key: [phase, sha],
+      delivery: {state: 'active', phase, sha, ...(published && {pr}), ...(breaker && {reviewCircuitBreaker: breaker})}} : null;
+  }
+  if (phase === 'merged') {
+    return candidate && published && validSha(mergeSha) ? {key: [phase, pr, sha, mergeSha],
+      delivery: {state: 'ended', phase, pr, sha, mergeSha}} : null;
+  }
+  if (['cancelled', 'closed', 'failed'].includes(phase)) {
+    return {key: [phase, sha ?? ''], delivery: {state: 'ended', phase,
+      ...(published && {pr}), ...(candidate && {sha})}};
+  }
+  return null;
+}
+
+function projectMilestone(store, thread, event, state) {
+  const milestone = milestoneFor(state);
+  if (!milestone) return;
   const {threadId, sessionId, continuation} = thread;
-  const key = createHash('sha256').update(JSON.stringify([event.runId, phase, pr, sha, mergeSha])).digest('hex');
+  const key = createHash('sha256').update(JSON.stringify([event.runId, ...milestone.key])).digest('hex');
   const operationKey = 'delivery-milestone-' + key;
   if (store.communicationOperation(threadId, operationKey)) return;
 
-  const reportId = event.payload.state.target.reportId;
+  const reportId = state.target?.reportId;
   const executorSessionId = typeof reportId === 'string' ? /^([^#]+)#.+$/.exec(reportId)?.[1] : undefined;
-  const notify = SESSION_ID_PATTERN.test(executorSessionId ?? '') &&
+  const notify = !milestone.timelineOnly && SESSION_ID_PATTERN.test(executorSessionId ?? '') &&
     continuation?.intakeRunId === event.runId && continuation.sessionId === sessionId &&
     continuation.workspaceIdentity && executorSessionId.toLowerCase() !== sessionId.toLowerCase();
   store.appendCommunicationEvent({
     schemaVersion: COMMUNICATION_SCHEMA_VERSION, eventId: randomUUID(), threadId,
     sequence: store.communicationLastSequence(threadId) + 1, type: 'delivery.changed', at: event.recordedAt,
-    actor: {role: 'control'}, operationKey, content: {intakeRunId: event.runId, delivery}, delivery,
-    ...(!notify && {timelineOnly: true}),
+    actor: {role: 'control'}, operationKey, content: {intakeRunId: event.runId, delivery: milestone.delivery},
+    delivery: milestone.delivery, ...(!notify && {timelineOnly: true}),
   });
 }
 
@@ -59,9 +101,8 @@ function projectTransition(store, thread, event) {
   if (mergedDelivery) {
     if (!thread.mergedDelivery) store.putCommunicationThread({...thread, mergedDelivery});
   }
-  if (thread.issue && event.workflowId === thread.threadId + '-intake' && completeCandidate) {
-    if (phase === 'awaiting-approval') projectMilestone(store, thread, event, {state: 'active', phase, pr, sha});
-    if (mergedDelivery) projectMilestone(store, thread, event, {state: 'ended', phase, ...mergedDelivery});
+  if (thread.issue && event.workflowId === thread.threadId + '-intake') {
+    projectMilestone(store, thread, event, state);
   }
   const reviewCircuitBreaker = state.reviewCircuitBreaker && typeof state.reviewCircuitBreaker === 'object'
     ? {
