@@ -22,13 +22,13 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 ### 观察者调用边界
 
-观察者由沟通控制端在两个节点调用：绑定会话的恢复 Hook 以原生恢复边界为操作键，整单交付准备以本次消息的操作键和内容为准。同一键回读已有核对，所选类型与承办回执保存在本单独立记录。核对输入仅来自冻结任务卡或本单草稿、待办、业务回执及原交付 Run 的只读投影，在专用临时目录使用所选类型的一次性无工具运行。结论保存在观察者记录，原主会话经私有入口取回；审批、发布与合并权仍由原 Workflow 持有。[观察者控制端](../../src/control/issue-observer.mjs) · [情报页装配](dsh-plugins-catalog.md#观察者情报)
+观察者由沟通控制端在两个节点调用：绑定会话的恢复 Hook 以原生恢复边界为操作键，整单交付准备以本次消息的操作键和内容为准。同一键回读已有核对，所选类型与承办回执保存在本单独立记录。核对输入仅来自冻结任务卡或本单草稿、待办、业务回执及原交付 Run 的只读投影，在专用临时空目录使用所选类型（Codex、Claude 或 Antigravity）的一次性无工具运行（Antigravity 额外挂载仅放行 `finish` 的 `.agents/hooks.json`，经 `stdin` `stream-json` 传入并最佳努力清理临时会话）。结论保存在观察者记录，原主会话经私有入口取回；审批、发布与合并权仍由原 Workflow 持有。[观察者控制端](../../src/control/issue-observer.mjs) · [情报页装配](dsh-plugins-catalog.md#观察者情报)
 
 ### Agent 角色与派工快照
 
 L0 的角色目录声明可选 Agent、作用域和可用强度。每层配置给出完整的 Agent、模型和强度组合。L1 的 Orca 目录适配器核对源仓库，统一经公开 CLI（`orca agent installed` / `orca agent models --agent <id> [--worktree <selector>] --json --environment local`）读取安装状态与实时模型元数据（仅接受 `probe` / `live-session` 实时源），按 CLI 上下文、仓库/工作树与 Agent 隔离 20 秒成功缓存，强制刷新仅绕过本地缓存；目录发现失败或旧版无此子命令时返回不可用，控制端仍可读取和保存手动配置的模型 ID。[角色契约](../../src/platform/contracts/agent-profiles.mjs) · [Orca 目录适配器](../../src/agents/agent-catalog.mjs)
 
-控制端从 SQLite 的 `agent_profiles` 按作用域和角色查询。在同一角色下依次取观察者事项覆盖、仓库覆盖和全局覆盖，其后取仓库和全局的 `default`，最后检查 `XIESHU_ORCA_AGENT` 并回退内置 Claude。只读验收和观察者跳过不适用的默认 Agent。`agent_profiles` 是 Agent、模型与强度的唯一权威源。审查停损轮次由项目默认和单 PR 容器覆盖中的 `review.maxReviewRounds` 管理，可通过「容器配置」的编排区或配置 CLI/API 写入。`change_stream` 的快照与增量仅向有对应范围授权的 `workbench` 或 `operator` 发布 `agent-profile` 数据。[控制端用例](../../src/control/agent-profiles.mjs) · [登记库](../../src/control/project-store.mjs)
+控制端从 SQLite 的 `agent_profiles` 按作用域和角色查询。在同一角色下依次取观察者事项覆盖、仓库覆盖和全局覆盖，其后取仓库和全局的 `default`，最后检查 `XIESHU_ORCA_AGENT` 并回退内置 Claude。Claude、Codex 与 Antigravity 在全部受管角色（含只读验收与观察者核对）上对称开放，观察者仍按各端 CLI 能力过滤思维强度并拒绝会话专属档位。`agent_profiles` 是 Agent、模型与强度的唯一权威源。审查停损轮次由项目默认和单 PR 容器覆盖中的 `review.maxReviewRounds` 管理，可通过「容器配置」的编排区或配置 CLI/API 写入。`change_stream` 的快照与增量仅向有对应范围授权的 `workbench` 或 `operator` 发布 `agent-profile` 数据。[控制端用例](../../src/control/agent-profiles.mjs) · [登记库](../../src/control/project-store.mjs)
 
 单工单实施与只读验收在建树计划中固定配置，委托、审查和调查使用各自的原委托或批准快照。派审复用预派记录时同时核对 Agent、模型、强度和候选绑定。受管切片和治理在登记预留中固定配置，观察者在本次核对认领时保存所选配置。回执待核对时使用原快照和原操作键。既有工作流和 Activity 名称沿用原历史。[单工单开工](../../src/control/run-issue-task.mjs) · [委托](../../src/control/issue-delegation.mjs) · [登记准入](../../src/control/project-admission.mjs)
 

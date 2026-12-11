@@ -1,9 +1,49 @@
+import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { credentialPath, digest } from './communication-access.mjs';
 import { promptBoundary } from './communication-transcript.mjs';
 import { workerPromptExclusion } from '../domain/clarification-hook.mjs';
 import { STOP_BLOCK_LIMIT } from '../domain/stop-guard-hook.mjs';
+
+const SHELL_COMMS = new Set(['sh', 'dash', 'bash', 'zsh', 'ksh']);
+
+function procStat(pid) {
+  if (process.platform !== 'linux' || !Number.isSafeInteger(pid) || pid <= 1) return null;
+  try {
+    const text = readFileSync(`/proc/${pid}/stat`, 'utf8');
+    const open = text.indexOf('(');
+    const close = text.lastIndexOf(')');
+    if (open < 0 || close <= open) return null;
+    const comm = text.slice(open + 1, close);
+    const fields = text.slice(close + 2).trim().split(/\s+/);
+    const ppid = Number(fields[1]);
+    const starttime = fields[19];
+    if (!Number.isSafeInteger(ppid) || !starttime) return null;
+    return {pid, comm, ppid, starttime};
+  } catch {
+    return null;
+  }
+}
+
+export function launchInstanceId(env = process.env) {
+  for (const [key, value] of [
+    ['ORCA_AGENT_LAUNCH_TOKEN', env?.ORCA_AGENT_LAUNCH_TOKEN],
+    ['ORCA_AGENT_SESSION_SPAWN_TOKEN', env?.ORCA_AGENT_SESSION_SPAWN_TOKEN],
+    ['ORCA_TERMINAL_HANDLE', env?.ORCA_TERMINAL_HANDLE],
+    ['TERM_SESSION_ID', env?.TERM_SESSION_ID],
+  ]) {
+    if (typeof value === 'string' && value.trim()) return `${key}:${value.trim()}`;
+  }
+  let current = procStat(process.ppid);
+  for (let depth = 0; depth < 4 && current && SHELL_COMMS.has(current.comm); depth++) {
+    const parent = procStat(current.ppid);
+    if (!parent) break;
+    current = parent;
+  }
+  if (current) return `host:${current.pid}:${current.starttime}`;
+  return `ppid:${process.ppid}`;
+}
 
 // A private lifecycle receipt associates Stop with its actual prompt across hook processes.
 // Store only identity, provenance and the accepted event position, never native prompt contents.
@@ -19,6 +59,10 @@ export function nativeTurnStore(session, env, payload) {
   CREATE TABLE IF NOT EXISTS native_overlapping_turns(turn TEXT PRIMARY KEY);
   CREATE TABLE IF NOT EXISTS native_drive_blocks (
     native_session TEXT NOT NULL, thread_id TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(native_session,thread_id)
+  );
+  CREATE TABLE IF NOT EXISTS native_launch_instances (
+    agent TEXT NOT NULL, native TEXT NOT NULL, instance TEXT NOT NULL,
+    resume_step INTEGER, resume_key TEXT, PRIMARY KEY(agent,native)
   )`);
   const receivedThreadColumn = db.prepare("SELECT 1 FROM pragma_table_info('native_turns') WHERE name='received_thread_id'");
   if (!receivedThreadColumn.get()) {
@@ -34,6 +78,7 @@ export function nativeTurnStore(session, env, payload) {
   }
   const native = typeof payload.session_id === 'string' ? payload.session_id : '';
   const nativeTurn = typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id : null;
+  const instance = launchInstanceId(env);
   const latest = () => db.prepare('SELECT * FROM native_turns WHERE native=? ORDER BY position DESC LIMIT 1').get(native);
   function submitted(prompt) {
     const signature = digest(prompt);
@@ -111,10 +156,58 @@ export function nativeTurnStore(session, env, payload) {
       throw error;
     }
   }
+  function observeLaunchInstance(agent, {eventName, initialNumSteps, explicitResumeKey} = {}) {
+    if (!native) return {resumeKey: explicitResumeKey};
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const row = db.prepare(
+        'SELECT instance, resume_step AS resumeStep, resume_key AS resumeKey FROM native_launch_instances WHERE agent=? AND native=?'
+      ).get(agent, native);
+      if (eventName === 'SessionStart') {
+        db.prepare(`INSERT INTO native_launch_instances(agent, native, instance, resume_step, resume_key)
+          VALUES(?, ?, ?, NULL, ?)
+          ON CONFLICT(agent, native) DO UPDATE SET instance=excluded.instance, resume_step=NULL, resume_key=excluded.resume_key`)
+          .run(agent, native, instance, explicitResumeKey ?? null);
+        db.exec('COMMIT');
+        return {resumeKey: explicitResumeKey};
+      }
+      if (agent === 'antigravity' && eventName === 'PreInvocation') {
+        const resumedSteps = Number.isSafeInteger(initialNumSteps) && initialNumSteps > 1;
+        if (!resumedSteps) {
+          if (!row || row.instance !== instance) {
+            db.prepare(`INSERT INTO native_launch_instances(agent, native, instance, resume_step, resume_key)
+              VALUES(?, ?, ?, NULL, NULL)
+              ON CONFLICT(agent, native) DO UPDATE SET instance=excluded.instance, resume_step=NULL, resume_key=NULL`)
+              .run(agent, native, instance);
+          }
+          db.exec('COMMIT');
+          return {resumeKey: undefined};
+        }
+        if (!row || row.instance !== instance) {
+          const resumeKey = 'resume-' + digest(JSON.stringify(['antigravity', native, instance, initialNumSteps]));
+          db.prepare(`INSERT INTO native_launch_instances(agent, native, instance, resume_step, resume_key)
+            VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(agent, native) DO UPDATE SET instance=excluded.instance, resume_step=excluded.resume_step, resume_key=excluded.resume_key`)
+            .run(agent, native, instance, initialNumSteps, resumeKey);
+          db.exec('COMMIT');
+          return {resumeKey};
+        }
+        const sameBoundary = row.resumeStep === initialNumSteps && typeof row.resumeKey === 'string' && row.resumeKey;
+        db.exec('COMMIT');
+        return {resumeKey: sameBoundary ? row.resumeKey : undefined};
+      }
+      db.exec('COMMIT');
+      return {resumeKey: explicitResumeKey};
+    } catch (error) {
+      if (db.isTransaction) db.exec('ROLLBACK');
+      throw error;
+    }
+  }
   return {
     submitted,
     stopAttempt,
     clearDrive,
+    observeLaunchInstance,
     takeStartupDigest(agent) {
       if (native) return db.prepare('DELETE FROM startup_deliveries WHERE agent=? AND native=? RETURNING digest')
         .get(agent, native)?.digest;

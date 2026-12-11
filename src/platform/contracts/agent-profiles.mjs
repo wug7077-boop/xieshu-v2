@@ -18,8 +18,8 @@ export const MANAGED_AGENTS = Object.freeze([
   Object.freeze({
     id: 'antigravity',
     label: 'Antigravity',
-    supportsPreToolGuard: false,
-    supportsObserverCli: false,
+    supportsPreToolGuard: true,
+    supportsObserverCli: true,
     supportsChatEfforts: false,
   }),
 ]);
@@ -34,10 +34,11 @@ export const THREAD_PROFILE_SCOPE = 'thread';
 
 export const AGENT_EFFORT_PATTERN = /^[a-z0-9][a-z0-9_-]{0,31}$/;
 const CHAT_ONLY_EFFORTS = new Set(['ultracode']);
-const claudeCliEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+const standardCliEfforts = ['low', 'medium', 'high', 'xhigh', 'max'];
 const observerCliEfforts = new Map([
-  ['claude', claudeCliEfforts],
-  ['codex', [...claudeCliEfforts, 'ultra']],
+  ['claude', standardCliEfforts],
+  ['codex', [...standardCliEfforts, 'ultra']],
+  ['antigravity', standardCliEfforts],
 ]);
 
 export const AGENT_ROLE_CATALOG = Object.freeze([
@@ -106,12 +107,12 @@ export const AGENT_ROLE_CATALOG = Object.freeze([
     name: '只读验收',
     description: '以 --accept read-only 启动的只读验收会话，依赖 PreToolUse 护栏拦截写入。',
     scopes: Object.freeze([GLOBAL_PROFILE_SCOPE, REPOSITORY_PROFILE_SCOPE]),
-    allowedAgents: Object.freeze(['claude', 'codex']),
+    allowedAgents: MANAGED_AGENT_IDS,
     executionMode: 'orca-chat',
     supportsModel: true,
     supportsEffort: true,
     supportsChatEfforts: true,
-    constraint: '只读验收需要 PreToolUse 护栏，仅允许 claude 或 codex',
+    constraint: null,
   }),
   Object.freeze({
     id: 'slice',
@@ -142,12 +143,12 @@ export const AGENT_ROLE_CATALOG = Object.freeze([
     name: '观察者核对',
     description: '独立于对话主会话的一次性无工具只读核对 Agent（支持按单覆盖）。',
     scopes: Object.freeze([GLOBAL_PROFILE_SCOPE, REPOSITORY_PROFILE_SCOPE, THREAD_PROFILE_SCOPE]),
-    allowedAgents: Object.freeze(['claude', 'codex']),
+    allowedAgents: MANAGED_AGENT_IDS,
     executionMode: 'ephemeral-readonly-cli',
     supportsModel: true,
     supportsEffort: true,
     supportsChatEfforts: false,
-    constraint: '观察者使用本机无工具只读执行器，仅允许 claude 或 codex（不支持 Chat 专属档位）',
+    constraint: '观察者使用本机无工具只读执行器（不支持 Chat 专属档位）',
   }),
 ]);
 

@@ -1122,12 +1122,12 @@ test('user communication hooks re-read working chat identity at SessionStart, Pr
   assert.deepEqual(fixture.lookups(), Array(7).fill(top));
 });
 
-async function antigravityFixture(t, workbench) {
+async function antigravityFixture(t, workbench, {observer} = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'communication-antigravity-'));
   const db = openProjectStore(path.join(home, 'registry.sqlite'));
   db.put({state: 'active', profile: {repository}});
   putSetting(db, 'interaction.operatorChannel', workbench ? 'workbench' : 'main-agent');
-  const service = communicationService(db);
+  const service = communicationService(db, {observer});
   const {threadId} = service.bind({repository, issue: 7, session});
   const listening = await listenCommunication(service, {port: 0});
   t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
@@ -1139,7 +1139,7 @@ async function antigravityFixture(t, workbench) {
   const transcriptPath = path.join(home, 'transcript.jsonl');
   const step = row => appendFile(transcriptPath, JSON.stringify(row) + '\n');
   const prompt = '请核对本单进度';
-  const fire = (event, extra = {}) => command(['-c', hooks[event][0].command], env, JSON.stringify({
+  const fire = (event, extra = {}, extraEnv = {}) => command(['-c', hooks[event][0].command], {...env, ...extraEnv}, JSON.stringify({
     hookEventName: event, cwd: home, workspacePaths: [home], conversationId: 'native-probe',
     lastUserInput: prompt, transcriptPath, invocationNum: 0, initialNumSteps: 1, ...extra,
   }), {program: '/bin/sh', cwd: home});
@@ -1149,6 +1149,37 @@ async function antigravityFixture(t, workbench) {
     status: 'DONE', content: text});
   return {home, db, service, threadId, client, prompt, fire, userStep, assistantStep};
 }
+
+test('Antigravity cross-instance resume keeps observer private hint when archiving a main-agent human turn', async t => {
+  const resumedKeys = [];
+  const checks = new Map();
+  const observer = {
+    resume(_thread, {operationKey}) {
+      resumedKeys.push(operationKey);
+      if (!checks.has(operationKey)) checks.set(operationKey, {id: 'obs-' + checks.size, state: 'checking'});
+      return {observation: checks.get(operationKey)};
+    },
+  };
+  const {fire, userStep} = await antigravityFixture(t, false, {observer});
+  await userStep(0, '首轮');
+  await fire('SessionStart', {}, {ORCA_AGENT_LAUNCH_TOKEN: 'launch-a'});
+  await fire('PreInvocation', {lastUserInput: '首轮', initialNumSteps: 1}, {ORCA_AGENT_LAUNCH_TOKEN: 'launch-a'});
+  assert.deepEqual(resumedKeys, []);
+
+  await userStep(2, '恢复后继续核对');
+  const resumed = await fire('PreInvocation', {lastUserInput: '恢复后继续核对', initialNumSteps: 3},
+    {ORCA_AGENT_LAUNCH_TOKEN: 'launch-b'});
+  assert.match(JSON.stringify(resumed), /\[xieshu:observer:private\] 工单恢复核对 obs-0/);
+  assert.equal(checks.size, 1);
+  assert.match(resumedKeys[0], /^resume-[a-f0-9]{64}$/);
+  assert.ok(resumedKeys.every(key => key === resumedKeys[0]));
+
+  await userStep(3, '同实例下一轮');
+  const next = await fire('PreInvocation', {lastUserInput: '同实例下一轮', initialNumSteps: 4},
+    {ORCA_AGENT_LAUNCH_TOKEN: 'launch-b'});
+  assert.doesNotMatch(JSON.stringify(next), /\[xieshu:observer:private\]/);
+  assert.equal(checks.size, 1);
+});
 
 test('Antigravity workbench startup skips unchanged context for a human turn and resumes after Stop', async t => {
   const {db, service, threadId, prompt, fire, userStep} = await antigravityFixture(t, true);

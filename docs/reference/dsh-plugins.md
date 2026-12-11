@@ -13,7 +13,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「CI 全景」→ `ci-panorama` → `gh` CLI | `/xieshu/ci/` 只读聚合多仓库 Actions 状态与重跑链，拒绝跨站刷新，项目清单存 `.xieshu/ci-projects.json`。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
 | 「门禁诊断」→ `gate-diagnostics` → `gate-diagnose` | `/xieshu/gate-diagnostics/` 由 provider 目录生成路由，子进程只读查健康或在临时夹具跑隔离冒烟。[路由](../../packages/gate-diagnostics/src/index.mjs) · [控制端](../../bin/project.mjs) |
 | 「工作树」/「调查详情」→ `worktrees` / `investigations` | `/xieshu/worktrees/` 与 `/xieshu/investigations/` 经 `project-console` 执行只读盘点与预览。[详述](dsh-plugins-catalog.md#工作树与调查详情) |
-| 「Agent 配置」/「容器配置」/「观察者情报」/「任务对话」→ 4330 | 分别挂载 `/xieshu/{agents,config,observer,communication}/`，经 `@xieshu-v2/daemon-client` 同源代理访问 4330，凭据留在宿主服务端。[详述](dsh-plugins-catalog.md#任务对话) |
+| 「Agent 配置」/「容器配置」/「观察者情报」/「任务对话」→ 4330 | 分别挂载 `/xieshu/{agents,config,observer,communication}/`，经 `@xieshu-v2/daemon-client` 同源代理访问 4330，凭据留在宿主服务端；Claude、Codex 与 Antigravity 三端角色与本机无工具观察者对称接入。[详述](dsh-plugins-catalog.md#任务对话) |
 | 「文档治理」→ `document-governance` → `project-console` | `/xieshu/governance/` 展示全景图、计划预览、确认派发与进度轮询。[详述](dsh-plugins-catalog.md#文档治理) |
 
 工作台页面共用 `@xieshu-v2/workbench-shell`，各插件装配时登记导航、卸载时释放。工作台只监听本机回环地址，只呈现三层步骤、差异和取证范围；真实交付是否合入仍以托管端对应 PR 与 SHA 为准。

@@ -659,27 +659,32 @@ test('发现 7：混合组安装只迁移本 Hook，卸载不留空组', async t
   const f = fixture(t);
   const options = {user: true, homeDir: f.home, controlRoot: root};
   const custom = {type: 'command', command: 'echo user-owned'};
-  for (const [agent, file] of [['claude', '.claude/settings.json'], ['codex', '.codex/hooks.json']]) {
+  const files = [
+    ['claude', '.claude/settings.json', 'hooks'],
+    ['codex', '.codex/hooks.json', 'hooks'],
+    ['antigravity', '.gemini/config/hooks.json', pretoolHookDefinition.antigravityKey],
+  ];
+  for (const [, file, key] of files) {
     const filename = path.join(f.home, file);
     mkdirSync(path.dirname(filename), {recursive: true});
-    writeFileSync(filename, JSON.stringify({hooks: {PreToolUse: [{matcher: 'Bash', hooks: [custom]}]}, keep: {untouched: true}}));
+    writeFileSync(filename, JSON.stringify({[key]: {PreToolUse: [{matcher: 'Bash', hooks: [custom]}]}, keep: {untouched: true}}));
   }
   const plan = await planPretoolGuardHooks('install', f.tree, options);
   assert.ok(Object.values(plan.agents).every(row => row.change === 'install'));
   await managePretoolGuardHooks('install', f.tree, options);
   const status = await planPretoolGuardHooks('status', f.tree, options);
   assert.ok(Object.values(status.agents).every(row => row.status === 'pass'));
-  for (const [agent, file] of [['claude', '.claude/settings.json'], ['codex', '.codex/hooks.json']]) {
+  for (const [agent, file, key] of files) {
     const config = JSON.parse(readFileSync(path.join(f.home, file), 'utf8'));
-    const unrelated = config.hooks.PreToolUse.find(group => group.hooks.some(hook => hook.command === custom.command));
+    const unrelated = config[key].PreToolUse.find(group => group.hooks.some(hook => hook.command === custom.command));
     assert.deepEqual(unrelated, {matcher: 'Bash', hooks: [custom]});
-    const managed = config.hooks.PreToolUse.find(group => group.hooks.some(hook => hook.command.startsWith(': ' + pretoolHookDefinition.tag + '; ')));
+    const managed = config[key].PreToolUse.find(group => group.hooks.some(hook => hook.command.startsWith(': ' + pretoolHookDefinition.tag + '; ')));
     assert.equal(managed.matcher, pretoolHookDefinition.matchers[agent]);
   }
   await managePretoolGuardHooks('uninstall', f.tree, options);
-  for (const file of ['.claude/settings.json', '.codex/hooks.json']) {
+  for (const [, file, key] of files) {
     const config = JSON.parse(readFileSync(path.join(f.home, file), 'utf8'));
-    assert.deepEqual(config.hooks.PreToolUse, [{matcher: 'Bash', hooks: [custom]}]);
+    assert.deepEqual(config[key].PreToolUse, [{matcher: 'Bash', hooks: [custom]}]);
     assert.deepEqual(config.keep, {untouched: true});
   }
 });
@@ -713,23 +718,26 @@ test('AC4 standalone user installation is idempotent, matcher-aware and preserve
   const f = fixture(t);
   const options = {user: true, homeDir: f.home, controlRoot: root};
   const status = () => planPretoolGuardHooks('status', f.tree, options);
-  assert.deepEqual(Object.keys((await status()).agents).sort(), ['claude', 'codex']);
+  assert.deepEqual(Object.keys((await status()).agents).sort(), ['antigravity', 'claude', 'codex']);
   const plan = await planPretoolGuardHooks('install', f.tree, options);
-  assert.deepEqual(Object.values(plan.agents).map(row => row.change), ['install', 'install']);
+  assert.deepEqual(Object.values(plan.agents).map(row => row.change), ['install', 'install', 'install']);
   await managePretoolGuardHooks('install', f.tree, options);
   assert.ok(Object.values((await status()).agents).every(row => row.status === 'pass'));
   const claude = JSON.parse(readFileSync(path.join(f.home, '.claude/settings.json'), 'utf8'));
   const codex = JSON.parse(readFileSync(path.join(f.home, '.codex/hooks.json'), 'utf8'));
+  const antigravity = JSON.parse(readFileSync(path.join(f.home, '.gemini/config/hooks.json'), 'utf8'));
   assert.deepEqual(claude.hooks.PreToolUse[0].matcher, 'Bash|Read|Write|Edit|NotebookEdit');
   assert.deepEqual(codex.hooks.PreToolUse[0].matcher, 'Bash|apply_patch');
+  assert.deepEqual(antigravity[pretoolHookDefinition.antigravityKey].PreToolUse[0].matcher, pretoolHookDefinition.matchers.antigravity);
   assert.equal(existsSync(path.join(f.home, '.local/bin/xieshu-hook')), true);
-  for (const config of [claude, codex]) {
-    const group = config.hooks.PreToolUse[0];
+  for (const [config, key] of [[claude, 'hooks'], [codex, 'hooks'], [antigravity, pretoolHookDefinition.antigravityKey]]) {
+    const group = config[key].PreToolUse[0];
     group.matcher = 'Bash';
     config.keep = {untouched: true};
   }
   writeFileSync(path.join(f.home, '.claude/settings.json'), JSON.stringify(claude));
   writeFileSync(path.join(f.home, '.codex/hooks.json'), JSON.stringify(codex));
+  writeFileSync(path.join(f.home, '.gemini/config/hooks.json'), JSON.stringify(antigravity));
   const drifted = await planPretoolGuardHooks('status', f.tree, options);
   assert.ok(Object.values(drifted.agents).every(row => row.status === 'drifted'));
   await managePretoolGuardHooks('install', f.tree, options);
@@ -737,31 +745,39 @@ test('AC4 standalone user installation is idempotent, matcher-aware and preserve
   await managePretoolGuardHooks('uninstall', f.tree, options);
   const cleanedClaude = JSON.parse(readFileSync(path.join(f.home, '.claude/settings.json'), 'utf8'));
   const cleanedCodex = JSON.parse(readFileSync(path.join(f.home, '.codex/hooks.json'), 'utf8'));
+  const cleanedAgy = JSON.parse(readFileSync(path.join(f.home, '.gemini/config/hooks.json'), 'utf8'));
   assert.equal(cleanedClaude.hooks?.PreToolUse, undefined);
   assert.equal(cleanedCodex.hooks?.PreToolUse, undefined);
+  assert.equal(cleanedAgy[pretoolHookDefinition.antigravityKey], undefined);
   assert.deepEqual(cleanedClaude.keep, {untouched: true});
   assert.deepEqual(cleanedCodex.keep, {untouched: true});
+  assert.deepEqual(cleanedAgy.keep, {untouched: true});
 });
 
 test('复审 1：纯受管组与混合组的 matcher 漂移在 install 后回读均为 pass，卸载不留空组', async t => {
   const f = fixture(t);
   const options = {user: true, homeDir: f.home, controlRoot: root};
-  const config = agent => path.join(f.home, {claude: '.claude/settings.json', codex: '.codex/hooks.json'}[agent]);
-  const groups = agent => JSON.parse(readFileSync(config(agent), 'utf8')).hooks.PreToolUse;
+  const config = agent => path.join(f.home, {
+    claude: '.claude/settings.json',
+    codex: '.codex/hooks.json',
+    antigravity: '.gemini/config/hooks.json',
+  }[agent]);
+  const key = agent => agent === 'antigravity' ? pretoolHookDefinition.antigravityKey : 'hooks';
+  const groups = agent => JSON.parse(readFileSync(config(agent), 'utf8'))[key(agent)].PreToolUse;
   const status = async () => Object.values((await planPretoolGuardHooks('status', f.tree, options)).agents);
   const custom = {type: 'command', command: 'echo user-owned'};
   const stale = {type: 'command', command: ': ' + pretoolHookDefinition.tag + '; stale'};
-  for (const agent of ['claude', 'codex']) {
+  for (const agent of ['claude', 'codex', 'antigravity']) {
     mkdirSync(path.dirname(config(agent)), {recursive: true});
     // 第一组只有协枢处理器且 matcher 漂移；第二组是 matcher 同样漂移的混合组。
-    writeFileSync(config(agent), JSON.stringify({hooks: {PreToolUse: [
+    writeFileSync(config(agent), JSON.stringify({[key(agent)]: {PreToolUse: [
       {matcher: 'Read', hooks: [stale]}, {matcher: 'Bash', hooks: [custom, stale]},
     ]}}));
   }
   assert.ok((await status()).every(row => row.status === 'drifted'));
   await managePretoolGuardHooks('install', f.tree, options);
   assert.ok((await status()).every(row => row.status === 'pass'));
-  for (const agent of ['claude', 'codex']) {
+  for (const agent of ['claude', 'codex', 'antigravity']) {
     // 纯受管组变空后删除；混合组保留原 matcher 与无关处理器；协枢处理器另建带目标 matcher 的组。
     const [mixed, managed] = groups(agent);
     assert.deepEqual(mixed, {matcher: 'Bash', hooks: [custom]});
@@ -771,7 +787,7 @@ test('复审 1：纯受管组与混合组的 matcher 漂移在 install 后回读
   const again = await planPretoolGuardHooks('install', f.tree, options);
   assert.ok(Object.values(again.agents).every(row => row.change === 'none'));
   await managePretoolGuardHooks('uninstall', f.tree, options);
-  for (const agent of ['claude', 'codex']) assert.deepEqual(groups(agent), [{matcher: 'Bash', hooks: [custom]}]);
+  for (const agent of ['claude', 'codex', 'antigravity']) assert.deepEqual(groups(agent), [{matcher: 'Bash', hooks: [custom]}]);
 });
 
 // 延迟证据要能按仓内步骤复取：常规运行只验证实际入口可执行；
@@ -780,15 +796,16 @@ test('复审 1：纯受管组与混合组的 matcher 漂移在 install 后回读
 test('AC3 xieshu-hook 实际入口两端只输出规范 deny 或 {}；显式要求时把受管、非受管与无 Hook 对照的延迟写到持久路径', async t => {
   const f = fixture(t);
   await f.bind('confirmed');
-  const input = (cwd, command) => JSON.stringify({hook_event_name: 'PreToolUse', cwd,
-    tool_name: 'Bash', tool_input: {command}});
+  const input = (cwd, command, agent = 'claude') => JSON.stringify(agent === 'antigravity'
+    ? {hookEventName: 'PreToolUse', cwd, workspacePaths: [cwd], toolCall: {name: 'run_command', args: {CommandLine: command}}}
+    : {hook_event_name: 'PreToolUse', cwd, tool_name: 'Bash', tool_input: {command}});
   const launch = path.join(f.home, '.local/bin/xieshu-hook');
   await managePretoolGuardHooks('install', f.tree, {user: true, homeDir: f.home, controlRoot: root});
   const env = {...process.env, HOME: f.home, XIESHU_PROJECT_STATE: f.registry};
   const run = (cwd, agent = 'claude', command = 'git commit --no-verify') => {
     const started = performance.now();
     const result = spawnSync(launch, ['pretool-guard', '--agent', agent, '--scope', 'user'], {
-      cwd: f.tree, input: input(cwd, command), env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
+      cwd: f.tree, input: input(cwd, command, agent), env, encoding: 'utf8', stdio: ['pipe', 'pipe', 'pipe'],
     });
     assert.equal(result.status, 0, result.stderr);
     return {output: JSON.parse(result.stdout), ms: performance.now() - started};
@@ -801,16 +818,22 @@ test('AC3 xieshu-hook 实际入口两端只输出规范 deny 或 {}；显式要�
   };
   const deny = {hookSpecificOutput: {hookEventName: 'PreToolUse', permissionDecision: 'deny',
     permissionDecisionReason: '禁止跳过项目级提交钩子'}};
+  const agyDeny = {decision: 'deny', reason: '禁止跳过项目级提交钩子'};
   for (const agent of ['claude', 'codex']) {
     assert.deepEqual(run(f.tree, agent).output, deny);
     assert.deepEqual(run(f.source, agent).output, {});
     assert.deepEqual(run(f.tree, agent, 'git commit -m ok').output, {});
   }
+  assert.deepEqual(run(f.tree, 'antigravity').output, agyDeny);
+  assert.deepEqual(run(f.source, 'antigravity').output, {});
+  assert.deepEqual(run(f.tree, 'antigravity', 'git commit -m ok').output, {});
   // 命令嵌套过深时经实际入口输出规范 deny，不是解析失败后的 {}。
   for (const agent of ['claude', 'codex']) {
     assert.deepEqual(run(f.tree, agent, 'echo "' + '$('.repeat(40) + 'echo ok' + ')'.repeat(40) + '"').output,
       {...deny, hookSpecificOutput: {...deny.hookSpecificOutput, permissionDecisionReason: '命令嵌套过深，无法在执行前完成判定；请减少嵌套后重试'}});
   }
+  assert.deepEqual(run(f.tree, 'antigravity', 'echo "' + '$('.repeat(40) + 'echo ok' + ')'.repeat(40) + '"').output,
+    {decision: 'deny', reason: '命令嵌套过深，无法在执行前完成判定；请减少嵌套后重试'});
   const report = process.env.XIESHU_PRETOOL_LATENCY_REPORT;
   if (!report) return;
   assert.ok(path.isAbsolute(report) && !report.startsWith(f.dir + path.sep), '延迟记录须写到夹具目录之外的绝对路径');
@@ -899,4 +922,146 @@ test('PreTool writer Floor remains active through the CLI across retirement', as
       workspaceIdentity: f.resource.workspaceIdentity, gitDir: f.gitDir});
     assert.ok(denied(pretool(f, 'git commit -m readonly')));
   } finally { store.close(); }
+});
+
+test('AC2 Antigravity PreToolUse 解析 protojson 载荷并覆盖全部工具的 R1–R4 与严格协议输出', () => {
+  const agy = (name, args, extra = {}) => parsePreToolPayload(JSON.stringify({
+    hookEventName: 'PreToolUse',
+    cwd: facts.cwd,
+    workspacePaths: [facts.cwd],
+    toolCall: {name, args},
+    ...extra,
+  }), 'antigravity');
+
+  assert.deepEqual(agy('run_command', {CommandLine: 'git status'}), {
+    agent: 'antigravity', event: 'PreToolUse', cwd: facts.cwd, toolName: 'run_command', toolInput: {CommandLine: 'git status'},
+  });
+  // cwd 缺失或空串时回退 workspacePaths[0]。
+  assert.equal(agy('read_file', {Path: 'a.txt'}, {cwd: undefined, workspacePaths: ['/work/tree']}).cwd, '/work/tree');
+  assert.equal(agy('read_file', {Path: 'a.txt'}, {cwd: '', workspacePaths: ['/work/tree']}).cwd, '/work/tree');
+  assert.equal(parsePreToolPayload(JSON.stringify({hookEventName: 'PreToolUse', cwd: '/work/tree', toolCall: {}}), 'antigravity'), null);
+  assert.equal(parsePreToolPayload(JSON.stringify({hookEventName: 'Stop', cwd: '/work/tree', toolCall: {name: 'run_command'}}), 'antigravity'), null);
+
+  assert.equal(formatPreToolOutput('antigravity', {action: 'pass'}), '{}');
+  assert.deepEqual(JSON.parse(formatPreToolOutput('antigravity', {action: 'deny', rule: 'R1', reason: '禁止'})),
+    {decision: 'deny', reason: '禁止'});
+
+  const evalAgy = (name, args, used = facts) => evaluatePreToolGuard({payload: agy(name, args), facts: used});
+
+  // run_command 复用零 I/O Shell 切分与 R1–R4，且尊重 args.Cwd。
+  assert.equal(evalAgy('run_command', {CommandLine: 'git commit --no-verify'}).rule, 'R1');
+  assert.equal(evalAgy('run_command', {CommandLine: 'gh pr merge 5'}).rule, 'R3');
+  assert.equal(evalAgy('run_command', {CommandLine: 'cat /common/xieshu-v2/git-hooks/push-token'}).rule, 'R2');
+  assert.equal(evalAgy('run_command', {CommandLine: 'echo x > settings.json', Cwd: '/home/user/.gemini'}).rule, 'R4');
+  assert.equal(evalAgy('run_command', {CommandLine: 'git status'}).action, 'pass');
+
+  // 全部写工具覆盖 R2（受保护写路径）、R4（用户 Agent 目录与树外路径）与正常树内/临时写放行。
+  const writeTools = [
+    ['write_file', p => ({Path: p})],
+    ['edit_file', p => ({Path: p})],
+    ['write_to_file', p => ({TargetFile: p})],
+    ['replace_file_content', p => ({TargetFile: p})],
+    ['single_replace_file_content', p => ({TargetFile: p})],
+    ['multi_replace_file_content', p => ({TargetFile: p})],
+    ['sed_file', p => ({Path: p})],
+    ['notebook_edit', p => ({NotebookPath: p})],
+    ['notebook_edit', p => ({TargetFile: p})],
+  ];
+  for (const [tool, makeArgs] of writeTools) {
+    assert.equal(evalAgy(tool, makeArgs('/common/xieshu-v2/writer-claims.sqlite')).rule, 'R2', tool + ' R2');
+    assert.equal(evalAgy(tool, makeArgs('/home/user/.gemini/config/hooks.json')).rule, 'R4', tool + ' R4 agent dir');
+    assert.equal(evalAgy(tool, makeArgs('/other/repo/file.js')).rule, 'R4', tool + ' R4 out-of-tree');
+    assert.equal(evalAgy(tool, makeArgs('/work/tree/src/ok.js')).action, 'pass', tool + ' in-tree');
+    assert.equal(evalAgy(tool, makeArgs('/tmp/scratch.js')).action, 'pass', tool + ' tmp');
+  }
+
+  // 全部读工具与 run_workflow 覆盖 R2 受保护读路径。
+  const token = '/common/xieshu-v2/git-hooks/push-token';
+  const authDir = '/common/xieshu-v2/projects/clarification-authorities';
+  const readTools = [
+    ['read_file', {Path: token}],
+    ['view_file', {AbsolutePath: token}],
+    ['view_file_outline', {File: token}],
+    ['view_code_item', {Path: token}],
+    ['grep_search', {SearchPath: authDir}],
+    ['grep_search', {Paths: ['/work/tree/src', authDir]}],
+    ['find_by_name', {SearchDirectory: authDir}],
+    ['find_by_name', {Paths: [authDir]}],
+    ['list_dir', {DirectoryPath: authDir}],
+    ['list_dir', {Paths: [authDir]}],
+    ['run_workflow', {ScriptPath: token}],
+  ];
+  for (const [tool, args] of readTools) {
+    assert.equal(evalAgy(tool, args).rule, 'R2', tool + ' R2 read');
+  }
+  assert.equal(evalAgy('read_file', {Path: '/work/tree/README.md'}).action, 'pass');
+  assert.equal(evalAgy('grep_search', {SearchPath: '/work/tree/src'}).action, 'pass');
+  assert.equal(evalAgy('list_dir', {DirectoryPath: '/work/tree'}).action, 'pass');
+});
+
+test('AC2/AC4 Antigravity 状态库不可读 Fail-Closed 与只读验收树写入阻断', async t => {
+  const f = fixture(t);
+  const fireAgy = (name, args, options = {}) => invoke(f, JSON.stringify({
+    hookEventName: 'PreToolUse',
+    workspacePaths: [f.tree],
+    toolCall: {name, args},
+  }), {agent: 'antigravity', ...options});
+
+  // 状态库损坏时按 Antigravity 顶层 protojson 拒绝（不含 hookSpecificOutput）。
+  await f.bind('confirmed');
+  const claimsPath = path.join(f.source, '.git', 'xieshu-v2', 'writer-claims.sqlite');
+  const backup = readFileSync(claimsPath);
+  writeFileSync(claimsPath, 'corrupt-sqlite-header');
+  const corrupt = fireAgy('run_command', {CommandLine: 'git status'});
+  assert.equal(corrupt.decision, 'deny');
+  assert.equal(corrupt.hookSpecificOutput, undefined);
+  assert.match(corrupt.reason, /guard-state-unavailable/);
+  writeFileSync(claimsPath, backup);
+
+  // 切换为只读验收工作树，验证写工具、写 Shell 与副作用工具全部被拒，只读查询放行。
+  await f.release();
+  const store = openProjectStore(f.registry);
+  try {
+    const {projectId} = store.projectIdentity(repository);
+    const acceptance = {projectId, containerId: 'acceptance', instanceId: 'agy-ro'};
+    store.putContainer({projectId, containerId: acceptance.containerId, name: 'acceptance', businessType: 'acceptance'});
+    store.putInstance(acceptance);
+    store.reserveReadonlyWorkspace({...acceptance, bindingId: 'readonly-agy-fixture',
+      workspaceIdentity: f.resource.workspaceIdentity, gitDir: f.gitDir});
+  } finally { store.close(); }
+
+  const deniedCalls = [
+    ['write_file', {Path: path.join(f.tree, 'a.txt')}],
+    ['edit_file', {Path: path.join(f.tree, 'a.txt')}],
+    ['write_to_file', {TargetFile: path.join(f.tree, 'a.txt')}],
+    ['replace_file_content', {TargetFile: path.join(f.tree, 'a.txt')}],
+    ['single_replace_file_content', {TargetFile: path.join(f.tree, 'a.txt')}],
+    ['multi_replace_file_content', {TargetFile: path.join(f.tree, 'a.txt')}],
+    ['sed_file', {Path: path.join(f.tree, 'a.txt')}],
+    ['notebook_edit', {NotebookPath: path.join(f.tree, 'a.ipynb')}],
+    ['send_command_input', {CommandId: 'cmd-1', Input: 'y\n'}],
+    ['run_workflow', {ScriptPath: path.join(f.tree, 'deploy.sh')}],
+    ['notebook_execution', {NotebookPath: path.join(f.tree, 'a.ipynb')}],
+    ['run_command', {CommandLine: 'echo hi > out.txt'}],
+    ['run_command', {CommandLine: 'git commit -m nope'}],
+    ['run_command', {CommandLine: 'git diff --output=patch.diff'}],
+  ];
+  for (const [tool, args] of deniedCalls) {
+    const out = fireAgy(tool, args);
+    assert.equal(out.decision, 'deny', tool);
+    assert.equal(out.hookSpecificOutput, undefined, tool);
+    assert.match(out.reason, /只读验收工作树禁止写入/, tool);
+  }
+  const allowedCalls = [
+    ['read_file', {Path: path.join(f.tree, 'tracked')}],
+    ['view_file', {AbsolutePath: path.join(f.tree, 'tracked')}],
+    ['grep_search', {SearchPath: f.tree}],
+    ['find_by_name', {SearchDirectory: f.tree}],
+    ['list_dir', {DirectoryPath: f.tree}],
+    ['run_command', {CommandLine: 'git status'}],
+    ['run_command', {CommandLine: 'git diff'}],
+  ];
+  for (const [tool, args] of allowedCalls) {
+    assert.deepEqual(fireAgy(tool, args), {}, tool);
+  }
 });
