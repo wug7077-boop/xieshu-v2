@@ -15,7 +15,7 @@ const WRITE_COMMANDS = new Set(['cp', 'mv', 'rm', 'rmdir', 'touch', 'mkdir', 'ch
 const deny = (rule, reason) => ({action: 'deny', rule, reason});
 const pass = () => ({action: 'pass'});
 
-/** 解析 Claude Code / Codex CLI 的 PreToolUse 载荷。畸形输入与无关事件返回 null，由入口静默透传。 */
+/** 解析 Claude Code / Codex CLI / Antigravity 的 PreToolUse 载荷。畸形输入与无关事件返回 null，由入口静默透传。 */
 export function parsePreToolPayload(stdinText, agent) {
   if (typeof stdinText !== 'string' || !stdinText.trim()) return null;
   let payload;
@@ -24,13 +24,19 @@ export function parsePreToolPayload(stdinText, agent) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return {malformed: true};
   const event = payload.hook_event_name ?? payload.hookEventName;
   if (typeof event !== 'string' || event.toLowerCase() !== 'pretooluse') return null;
-  const cwd = payload.cwd;
+  const antigravity = agent === 'antigravity';
+  const cwd = antigravity
+    ? (typeof payload.cwd === 'string' && payload.cwd ? payload.cwd : Array.isArray(payload.workspacePaths) ? payload.workspacePaths[0] : undefined)
+    : payload.cwd;
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return null;
-  const toolName = payload.tool_name ?? payload.toolName;
-  if (typeof toolName !== 'string') return null;
-  const rawInput = payload.tool_input ?? payload.toolInput ?? {};
+  const toolCall = antigravity && payload.toolCall && typeof payload.toolCall === 'object' && !Array.isArray(payload.toolCall)
+    ? payload.toolCall : null;
+  const toolName = antigravity ? toolCall?.name : (payload.tool_name ?? payload.toolName);
+  if (typeof toolName !== 'string' || (antigravity && !toolName)) return null;
+  const rawInput = antigravity ? (toolCall?.args ?? {}) : (payload.tool_input ?? payload.toolInput ?? {});
   const toolInput = rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput) ? rawInput : {};
-  return {agent: agent === 'codex' ? 'codex' : 'claude', event: 'PreToolUse', cwd, toolName, toolInput};
+  const normalizedAgent = antigravity ? 'antigravity' : agent === 'codex' ? 'codex' : 'claude';
+  return {agent: normalizedAgent, event: 'PreToolUse', cwd, toolName, toolInput};
 }
 
 const METACHARACTERS = new Set([';', '&', '|', '(', ')', '<', '>']);
@@ -543,25 +549,85 @@ function applyPatchPaths(text, cwd, home) {
   return paths;
 }
 
+const ANTIGRAVITY_PATH_WRITE_TOOLS = new Set(['write_file', 'edit_file']);
+const ANTIGRAVITY_TARGET_WRITE_TOOLS = new Set([
+  'write_to_file', 'replace_file_content', 'single_replace_file_content', 'multi_replace_file_content', 'sed_file',
+]);
+const ANTIGRAVITY_VIEW_READ_TOOLS = new Set(['view_file', 'view_file_outline', 'view_code_item']);
+const ANTIGRAVITY_READONLY_DENIED_TOOLS = new Set([
+  ...ANTIGRAVITY_PATH_WRITE_TOOLS, ...ANTIGRAVITY_TARGET_WRITE_TOOLS, 'notebook_edit',
+  'send_command_input', 'run_workflow', 'notebook_execution',
+]);
+
+function stringPaths(values) {
+  const result = [];
+  for (const value of values) {
+    if (typeof value === 'string' && value) result.push(value);
+    else if (Array.isArray(value)) {
+      for (const item of value) {
+        if (typeof item === 'string' && item) result.push(item);
+      }
+    }
+  }
+  return result;
+}
+
 function toolWriteTargets(payload, facts) {
-  const {toolName, toolInput, cwd} = payload;
+  const {agent, toolName, toolInput, cwd} = payload;
+  const resolve = target => configPath(cwd, target, facts.home);
+  if (agent === 'antigravity') {
+    const tool = toolName.split('.').at(-1);
+    if (ANTIGRAVITY_PATH_WRITE_TOOLS.has(tool)) {
+      return stringPaths([toolInput.Path ?? toolInput.TargetFile ?? toolInput.path]).map(resolve);
+    }
+    if (ANTIGRAVITY_TARGET_WRITE_TOOLS.has(tool)) {
+      return stringPaths([toolInput.TargetFile ?? toolInput.Path ?? toolInput.path]).map(resolve);
+    }
+    if (tool === 'notebook_edit') {
+      return stringPaths([toolInput.NotebookPath ?? toolInput.TargetFile ?? toolInput.Path]).map(resolve);
+    }
+    return [];
+  }
   const file = toolInput.file_path ?? toolInput.notebook_path ?? toolInput.path;
-  if (['Write', 'Edit', 'NotebookEdit'].includes(toolName)) return typeof file === 'string' && file ? [configPath(cwd, file, facts.home)] : [];
+  if (['Write', 'Edit', 'NotebookEdit'].includes(toolName)) return typeof file === 'string' && file ? [resolve(file)] : [];
   if (toolName === 'apply_patch') return applyPatchPaths(toolInput.command ?? toolInput.patch ?? '', cwd, facts.home);
   return [];
 }
 
-function toolReadTargets({toolName, toolInput, cwd}, facts) {
+function toolReadTargets({agent, toolName, toolInput, cwd}, facts) {
+  const resolve = target => configPath(cwd, target, facts.home);
+  if (agent === 'antigravity') {
+    const tool = toolName.split('.').at(-1);
+    if (tool === 'read_file') {
+      return stringPaths([toolInput.Path ?? toolInput.AbsolutePath ?? toolInput.File]).map(resolve);
+    }
+    if (ANTIGRAVITY_VIEW_READ_TOOLS.has(tool)) {
+      return stringPaths([toolInput.AbsolutePath ?? toolInput.File ?? toolInput.Path]).map(resolve);
+    }
+    if (tool === 'grep_search') {
+      return stringPaths([toolInput.SearchPath, toolInput.Paths]).map(resolve);
+    }
+    if (tool === 'find_by_name') {
+      return stringPaths([toolInput.SearchDirectory, toolInput.Paths]).map(resolve);
+    }
+    if (tool === 'list_dir') {
+      return stringPaths([toolInput.DirectoryPath, toolInput.Paths]).map(resolve);
+    }
+    if (tool === 'run_workflow') {
+      return stringPaths([toolInput.ScriptPath]).map(resolve);
+    }
+    return [];
+  }
   const file = toolInput.file_path ?? toolInput.notebook_path;
-  return ['Read', 'NotebookRead'].includes(toolName) && typeof file === 'string' && file ? [configPath(cwd, file, facts.home)] : [];
+  return ['Read', 'NotebookRead'].includes(toolName) && typeof file === 'string' && file ? [resolve(file)] : [];
 }
 
-function evaluatePaths(payload, segments, facts) {
+function evaluatePaths(payload, segments, facts, initialBase = facts.cwd) {
   const limits = protectedTargets(facts);
   const toolWrites = toolWriteTargets(payload, facts);
   const writes = [...toolWrites];
   const reads = toolReadTargets(payload, facts);
-  let base = facts.cwd;
+  let base = initialBase;
   for (const segment of segments) {
     // 逐个追加而不用 push(...targets)：实参展开有数量上限。
     for (const target of shellWriteTargets(segment, facts, base)) writes.push(target);
@@ -588,7 +654,14 @@ function evaluatePaths(payload, segments, facts) {
 /** 对一条已解析的 PreToolUse 调用执行 R1–R4；facts 由控制端提供归一化后的可信路径。 */
 export function evaluatePreToolGuard({payload, facts}) {
   if (!payload || payload.malformed || payload.event !== 'PreToolUse' || !facts) return pass();
-  const command = payload.toolInput?.command ?? payload.toolInput?.cmd;
+  const tool = payload.toolName.split('.').at(-1);
+  const antigravity = payload.agent === 'antigravity';
+  const command = antigravity
+    ? (tool === 'run_command' ? (payload.toolInput?.CommandLine ?? payload.toolInput?.command) : undefined)
+    : (payload.toolInput?.command ?? payload.toolInput?.cmd);
+  const commandBase = antigravity && tool === 'run_command' && typeof payload.toolInput?.Cwd === 'string' && payload.toolInput.Cwd
+    ? configPath(payload.cwd, payload.toolInput.Cwd, facts.home)
+    : facts.cwd;
   const text = typeof command === 'string' ? command : '';
   let segments;
   try {
@@ -599,10 +672,12 @@ export function evaluatePreToolGuard({payload, facts}) {
     return deny('overflow', '命令嵌套过深，无法在执行前完成判定；请减少嵌套后重试');
   }
   if (facts.readonly) {
-    const writingTool = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch'].includes(payload.toolName.split('.').at(-1));
+    const writingTool = antigravity
+      ? ANTIGRAVITY_READONLY_DENIED_TOOLS.has(tool)
+      : ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch'].includes(tool);
     const writingCommand = segments.some(segment => {
       const git = gitCommand(segment);
-      return shellWriteTargets(segment, facts, facts.cwd).length ||
+      return shellWriteTargets(segment, facts, commandBase).length ||
         git && gitWritesInReadonly(git);
     });
     if (writingTool || writingCommand) return deny('read-only-workspace', '只读验收工作树禁止写入');
@@ -612,12 +687,17 @@ export function evaluatePreToolGuard({payload, facts}) {
     const decision = evaluateGitRules(segment) ?? evaluateGhRules(segment);
     if (decision?.action === 'deny') return decision;
   }
-  return evaluatePaths(payload, segments, facts) ?? pass();
+  return evaluatePaths(payload, segments, facts, commandBase) ?? pass();
 }
 
-/** 两端统一的静默透传与拒绝输出；绝不返回强制 allow。 */
-export function formatPreToolOutput(_agent, decision) {
-  if (decision?.action !== 'deny') return '{}';
+/** 三端按协议序列化护栏输出：Claude / Codex 放行输出 {}；Antigravity PreToolUse 协议要求必填 decision，放行输出 {"decision":"allow"}（仍受客户端原生权限与沙箱约束）。 */
+export function formatPreToolOutput(agent, decision) {
+  if (decision?.action !== 'deny') {
+    return agent === 'antigravity' ? '{"decision":"allow"}' : '{}';
+  }
+  if (agent === 'antigravity') {
+    return JSON.stringify({decision: 'deny', reason: decision.reason});
+  }
   return JSON.stringify({hookSpecificOutput: {
     hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: decision.reason,
   }});

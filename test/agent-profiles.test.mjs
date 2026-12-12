@@ -26,8 +26,8 @@ import { admitProjectTask } from '../src/control/project-admission.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { workbenchCommands } from '../src/control/workbench-commands.mjs';
 import {
-  AGENT_ROLE_CATALOG, effortsForRole, isAgentEffort, isAgentModelId, normalizeAgentProfilePatch, normalizeModelCatalogEntry,
-  resolveAgentProfile,
+  AGENT_ROLE_CATALOG, MANAGED_AGENT_IDS, effortsForRole, isAgentEffort, isAgentModelId, managedAgentInfo,
+  normalizeAgentProfilePatch, normalizeModelCatalogEntry, resolveAgentProfile,
 } from '../src/platform/contracts/agent-profiles.mjs';
 
 const exec = promisify(execFile);
@@ -56,6 +56,10 @@ test('profile patches validate roles, scopes, IDs and effort and clear dependent
     scope: repoScope, inheritedAgent: 'claude', now: () => at, ...options,
   });
   assert.equal(AGENT_ROLE_CATALOG.length, 9);
+  assert.equal(managedAgentInfo('antigravity').supportsPreToolGuard, true);
+  assert.equal(managedAgentInfo('antigravity').supportsObserverCli, true);
+  assert.deepEqual(AGENT_ROLE_CATALOG.find(role => role.id === 'acceptance').allowedAgents, MANAGED_AGENT_IDS);
+  assert.deepEqual(AGENT_ROLE_CATALOG.find(role => role.id === 'observer').allowedAgents, MANAGED_AGENT_IDS);
   const prior = patch({ agent: 'claude', model: ' family/fast[1m] ', effort: ' high ' });
   assert.deepEqual(prior, { role: 'review', scope: repoScope, agent: 'claude', model: desktopModel.id, effort: 'high', updatedAt: at });
   assert.deepEqual(patch({ agent: 'claude' }, { previous: prior }), prior);
@@ -66,14 +70,18 @@ test('profile patches validate roles, scopes, IDs and effort and clear dependent
   assert.deepEqual(patch({ model: null }, { previous: prior }), { ...prior, model: null, effort: null });
   assert.equal(patch({ model: 'inherited-agent' }).agent, 'claude');
   assert.equal(patch({ model: 'chat', effort: 'ultracode' }).effort, 'ultracode');
+  assert.equal(patch({ agent: 'antigravity', role: 'acceptance', model: 'agy-accept', effort: 'medium' }).agent, 'antigravity');
+  for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) {
+    assert.equal(patch({ agent: 'antigravity', role: 'observer', model: 'agy-obs', effort }).effort, effort);
+  }
   for (const [input, options, code] of [
     [{role: 'unknown', agent: 'claude'}, {}, 'invalid-agent-role'],
     [{agent: 'claude'}, {scope: 'thread:thread-id'}, 'invalid-agent-scope'],
     [{agent: 'claude'}, {scope: 'repository:'}, 'invalid-agent-scope'],
     [{}, {}, 'invalid-agent-profile'],
     [{agent: 'future'}, {}, 'invalid-agent-type'],
-    [{agent: 'antigravity', role: 'acceptance'}, {}, 'invalid-agent-type'],
-    [{agent: 'antigravity', role: 'observer'}, {}, 'invalid-agent-type'],
+    [{agent: 'future', role: 'acceptance'}, {}, 'invalid-agent-type'],
+    [{agent: 'future', role: 'observer'}, {}, 'invalid-agent-type'],
     [{model: 'only-model'}, {inheritedAgent: null}, 'invalid-agent-type'],
     [{model: '-flag'}, {}, 'invalid-agent-model'],
     [{model: 'model id'}, {}, 'invalid-agent-model'],
@@ -81,6 +89,7 @@ test('profile patches validate roles, scopes, IDs and effort and clear dependent
     [{effort: 'high'}, {}, 'effort-requires-model'],
     [{model: 'chat', effort: 'high"\nkey'}, {}, 'invalid-agent-effort'],
     ...['turbo', 'ultracode', 'ultra'].map(effort => [{model: 'chat', effort, role: 'observer'}, {}, 'invalid-agent-effort']),
+    ...['turbo', 'ultracode', 'ultra', 'none'].map(effort => [{agent: 'antigravity', model: 'agy-obs', effort, role: 'observer'}, {}, 'invalid-agent-effort']),
   ]) assert.throws(() => patch(input, options), {status: 422, code});
   assert.equal(patch({agent: 'codex', model: 'observer', effort: 'ultra', role: 'observer'}).effort, 'ultra');
   assert.equal(isAgentModelId('x'.repeat(129)), false);
@@ -103,12 +112,17 @@ test('resolution takes the most specific allowed complete configuration and fall
       records: records.slice(index), envAgent: 'claude'});
     assert.deepEqual([result.source, result.model, result.effort], [source, records[index].model, 'high']);
   }
-  const base = {role: 'acceptance', repository, records: [row(repoScope, 'default', 'desktop-only', 'antigravity')]};
-  assert.equal(resolveAgentProfile({...base, envAgent: '  codex  '}).source, 'env');
-  assert.equal(resolveAgentProfile({...base, envAgent: 'codex'}).agent, 'codex');
-  assert.equal(resolveAgentProfile({...base, envAgent: 'antigravity'}).agent, 'claude');
-  assert.throws(() => resolveAgentProfile({...base, envAgent: 'antigravity', strictEnv: true}), /PreToolUse/);
-  assert.throws(() => resolveAgentProfile({...base, envAgent: 'unknown', strictEnv: true}), /不支持的 Orca/);
+  const agyDefault = {role: 'acceptance', repository, records: [row(repoScope, 'default', 'agy-model', 'antigravity')]};
+  assert.deepEqual(
+    [resolveAgentProfile(agyDefault).source, resolveAgentProfile(agyDefault).agent, resolveAgentProfile(agyDefault).model],
+    ['repository-default', 'antigravity', 'agy-model'],
+  );
+  const envFallback = {role: 'acceptance', repository, records: []};
+  assert.equal(resolveAgentProfile({...envFallback, envAgent: '  antigravity  '}).source, 'env');
+  assert.equal(resolveAgentProfile({...envFallback, envAgent: 'antigravity'}).agent, 'antigravity');
+  assert.equal(resolveAgentProfile({...envFallback, envAgent: 'codex'}).agent, 'codex');
+  assert.equal(resolveAgentProfile({...envFallback, envAgent: 'unknown'}).agent, 'claude');
+  assert.throws(() => resolveAgentProfile({...envFallback, envAgent: 'unknown', strictEnv: true}), /不支持的 Orca/);
   for (const effort of ['turbo', 'ultracode']) {
     const resolved = resolveAgentProfile({role: 'observer', records: [{...records[4], effort}]});
     assert.deepEqual([resolved.source, resolved.agent, resolved.model, resolved.effort], ['global-default', 'codex', 'global-default', null]);
@@ -536,7 +550,9 @@ test('4330 authorizes profile reads and commits idempotent scoped writes with ch
   const codexModels = await request('agents/models' + repoQuery + '&agent=codex&role=observer', limited);
   assert.deepEqual((await codexModels.json()).models[0].efforts.map(item => item.value), ['medium', 'high', 'ultra']);
   assert.equal((await request('agents/models' + repoQuery + '&agent=claude&refresh=0', limited)).status, 400);
-  assert.equal((await request('agents/models' + repoQuery + '&agent=antigravity&role=observer', limited)).status, 422);
+  const agyModels = await request('agents/models' + repoQuery + '&agent=antigravity&role=observer', limited);
+  assert.equal(agyModels.status, 200);
+  assert.deepEqual((await agyModels.json()).models[0].efforts.map(item => item.value), ['medium', 'high']);
   const before = store.readChanges().watermark;
 
   const review = {scope: repoScope, repository, role: 'review', agent: 'codex', model: 'reviewer', effort: 'high', operationKey: 'review'};

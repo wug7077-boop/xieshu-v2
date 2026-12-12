@@ -50,7 +50,7 @@
 
 `@xieshu-v2/issue-observer` 挂载 `/xieshu/observer/`（`observe`/`experiment` 默认装配，支持 `--profile observer`），共用 `@xieshu-v2/workbench-shell/control-page` 与 `@xieshu-v2/daemon-client`，**不依赖 `@xieshu-v2/communication`**。
 
-- 页面提供仓库、已绑定 Issue、观察者配置（可继承全局/仓级设置或按事项覆盖 Agent/模型/强度）与历史核对记录回读；关闭或卸载后恢复 Hook 与拟交付准备入口仍由控制端独立运行。类型列表经 `orca agent installed --worktree <selector> --json` 获取，本机只读运行支持 Codex 与 Claude。
+- 页面提供仓库、已绑定 Issue、观察者配置（可继承全局/仓级设置或按事项覆盖 Agent/模型/强度）与历史核对记录回读；关闭或卸载后恢复 Hook 与拟交付准备入口仍由控制端独立运行。类型列表经 `orca agent installed --worktree <selector> --json` 获取，本机只读运行支持 Codex、Claude 与 Antigravity。
 - 验收命令：`npm run workbench -- --profile observer --dump-config` 与 `node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs`。[控制端操作与现场复测](../how-to/operator-communication-delegation.md#观察者核对)
 
 ## 文档治理

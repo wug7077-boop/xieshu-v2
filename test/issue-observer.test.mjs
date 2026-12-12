@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {spawnSync} from 'node:child_process';
+import {access, chmod, mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {test} from 'node:test';
@@ -409,4 +410,285 @@ test('#392 AC1: observerLedger and issueObserver preserve optional issueCard.exc
   await f.waitFor(resumed.observation.id);
   assert.equal(f.state.launches.at(-1).input.agreement.source, 'issue-card');
   assert.equal(f.state.launches.at(-1).input.agreement.excluded, '- 严禁修改 src/engine/');
+});
+
+test('AC5 Antigravity 只读观察者写入仅放行 finish 的 PreToolUse 拦截器、经 stdin 传输并最佳努力清理会话', async t => {
+  const answer = {conclusion: '待核对', findings: []};
+  const target = {local: true, identity: 'wt2:local:one'};
+  const input = {issue, evidence: [], marker: 'secret-ledger-token'};
+  const agyConversationId = 'conv-agy-observer-1';
+  const calls = [];
+  let observedDir = null;
+  const run = async (program, args, cwd, stdin, signal, options) => {
+    calls.push({program, args, cwd, stdin, signal, options});
+    if (args[0] === 'conversations') {
+      assert.deepEqual(args, ['conversations', 'clean', '-y', '--', agyConversationId]);
+      assert.equal(stdin, '');
+      assert.equal(signal, undefined);
+      assert.equal(options?.timeout, 10_000);
+      return '';
+    }
+    observedDir = cwd;
+    assert.equal(program, 'agy');
+    assert.ok(args.includes('--disable-slash-commands'));
+    assert.deepEqual(JSON.parse(args[args.indexOf('--settings') + 1]), {
+      agentMode: 'plan', allowNonWorkspaceAccess: false, toolPermission: 'strict',
+    });
+    assert.equal(args[args.indexOf('--input-format') + 1], 'stream-json');
+    assert.equal(args[args.indexOf('--output-format') + 1], 'stream-json');
+    assert.ok(args.includes('--json-schema'));
+    assert.ok(args.includes('-p='));
+    assert.equal(args[args.indexOf('--model') + 1], 'agy-observer');
+    assert.equal(args[args.indexOf('--effort') + 1], 'high');
+    // 账本内容只经 stdin 单行 NDJSON 传入，不出现在命令行参数。
+    assert.ok(!args.some(arg => arg.includes('secret-ledger-token')));
+    const line = stdin.trimEnd();
+    assert.ok(!line.includes('\n'));
+    const msg = JSON.parse(line);
+    assert.equal(msg.event, 'user');
+    assert.equal(msg.message.role, 'user');
+    assert.deepEqual(JSON.parse(msg.message.content.split('\n').at(-1)), input);
+
+    // 验证空临时目录内挂载的 .agents/hooks.json 仅放行 finish（输出 {"decision":"allow"}），其余一律硬阻断。
+    const hooks = JSON.parse(await readFile(path.join(cwd, '.agents/hooks.json'), 'utf8'));
+    const [group] = hooks['xieshu-observer-readonly'].PreToolUse;
+    assert.equal(group.matcher, '*');
+    assert.equal(group.hooks.length, 1);
+    const fireHook = payload => {
+      const res = spawnSync('/bin/sh', ['-c', group.hooks[0].command], {
+        cwd, input: typeof payload === 'string' ? payload : JSON.stringify(payload), encoding: 'utf8',
+      });
+      assert.equal(res.status, 0, res.stderr);
+      return JSON.parse(res.stdout);
+    };
+    assert.deepEqual(fireHook({hookEventName: 'PreToolUse', toolCall: {name: 'finish', args: {result: answer}}}),
+      {decision: 'allow'});
+    for (const tool of ['run_command', 'read_file', 'write_file', 'mcp__github__list_issues', 'spawn_agent']) {
+      const blocked = fireHook({hookEventName: 'PreToolUse', toolCall: {name: tool, args: {}}});
+      assert.equal(blocked.decision, 'deny', tool);
+      assert.equal(blocked.hookSpecificOutput, undefined, tool);
+    }
+    assert.equal(fireHook('{malformed').decision, 'deny');
+
+    // stdout 混入非 JSON 告警文本时跳过该行并继续解析完成态 result。
+    return [
+      'warning: experimental flag enabled',
+      JSON.stringify({event: 'init', conversation_id: agyConversationId}),
+      'notice: using local model',
+      JSON.stringify({event: 'result', status: 'SUCCESS', conversation_id: agyConversationId, structured_output: answer}),
+    ].join('\n') + '\n';
+  };
+
+  const result = await runObserver(target, 'antigravity', input, {model: 'agy-observer', effort: 'high', run});
+  assert.deepEqual(result, {agentId: 'antigravity', sessionId: agyConversationId, result: answer});
+  assert.equal(calls.length, 2);
+  await assert.rejects(access(observedDir), {code: 'ENOENT'});
+
+  // 清理失败不覆盖正常结果；非法 conversation_id 不进入清理命令。
+  const cleanupFailResult = await runObserver(target, 'antigravity', input, {
+    run: async (_program, args) => {
+      if (args[0] === 'conversations') throw new Error('clean failed');
+      return JSON.stringify({event: 'result', status: 'SUCCESS', conversation_id: 'conv-keep-ok', structured_output: answer});
+    },
+  });
+  assert.deepEqual(cleanupFailResult, {agentId: 'antigravity', sessionId: 'conv-keep-ok', result: answer});
+
+  const unsafeCleanCalls = [];
+  await runObserver(target, 'antigravity', input, {
+    run: async (_program, args) => {
+      if (args[0] === 'conversations') { unsafeCleanCalls.push(args); return ''; }
+      return JSON.stringify({event: 'result', status: 'SUCCESS', conversation_id: '../escape/id', structured_output: answer});
+    },
+  });
+  assert.deepEqual(unsafeCleanCalls, []);
+
+  // 回执缺失或失败时抛错，同时最佳努力清理已创建的会话（独立短超时、无 aborted signal）。
+  const cleanedOnError = [];
+  const aborted = new AbortController();
+  aborted.abort();
+  await assert.rejects(runObserver(target, 'antigravity', input, {
+    signal: aborted.signal,
+    run: async (_program, args, _cwd, _stdin, sig, opts) => {
+      if (args[0] === 'conversations') { cleanedOnError.push({args, sig, opts}); return ''; }
+      return JSON.stringify({event: 'result', status: 'ERROR', conversation_id: 'conv-failed-1'});
+    },
+  }), /Antigravity 未返回完成回执/);
+  assert.deepEqual(cleanedOnError, [{args: ['conversations', 'clean', '-y', '--', 'conv-failed-1'], sig: undefined, opts: {timeout: 10_000}}]);
+
+  // 拒绝不支持的思维强度。
+  for (const invalid of ['turbo', 'ultracode', 'ultra', 'none']) {
+    await assert.rejects(runObserver(target, 'antigravity', input, {
+      model: 'agy-observer', effort: invalid, run: () => assert.fail('rejected effort reached the CLI'),
+    }), /思维强度无效/);
+  }
+
+  // 验证真实子进程隔离环境剥离 ORCA_* / XIESHU_* / GIT_* 及 AGY_*/GEMINI_* 会话钩子变量，保留代理与认证变量。
+  const binDir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-fake-agy-'));
+  t.after(() => rm(binDir, {recursive: true, force: true}));
+  const envLog = path.join(binDir, 'env.json');
+  const fakeAgy = path.join(binDir, 'agy');
+  await writeFile(fakeAgy, `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.argv[2] === 'conversations') process.exit(0);
+const leaked = Object.keys(process.env).filter(k => /^(ORCA_|XIESHU_|GIT_|AGY_SESSION|AGY_HOOK|GEMINI_SESSION|GEMINI_PROJECT)/.test(k));
+const kept = ['HOME', 'PATH', 'HTTP_PROXY', 'GEMINI_API_KEY'].filter(k => process.env[k] !== undefined);
+fs.writeFileSync(${JSON.stringify(envLog)}, JSON.stringify({leaked, kept}));
+process.stdout.write(JSON.stringify({event:'result',status:'SUCCESS',conversation_id:'conv-env-1',structured_output:${JSON.stringify(answer)}}) + '\\n');
+`);
+  await chmod(fakeAgy, 0o755);
+  const envKeys = ['PATH', 'ORCA_AGENT_SESSION_ID', 'XIESHU_PROJECT_STATE', 'GIT_DIR',
+    'AGY_SESSION_ID', 'AGY_HOOK_EVENT', 'GEMINI_SESSION_ID', 'GEMINI_PROJECT_DIR', 'HTTP_PROXY', 'GEMINI_API_KEY'];
+  const prevEnv = Object.fromEntries(envKeys.map(k => [k, process.env[k]]));
+  t.after(() => {
+    for (const [k, v] of Object.entries(prevEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+  process.env.PATH = binDir + path.delimiter + (prevEnv.PATH ?? '');
+  process.env.ORCA_AGENT_SESSION_ID = 'leak-orca';
+  process.env.XIESHU_PROJECT_STATE = '/leak/state';
+  process.env.GIT_DIR = '/leak/git';
+  process.env.AGY_SESSION_ID = 'leak-agy-session';
+  process.env.AGY_HOOK_EVENT = 'PreToolUse';
+  process.env.GEMINI_SESSION_ID = 'leak-gemini-session';
+  process.env.GEMINI_PROJECT_DIR = '/leak/project';
+  process.env.HTTP_PROXY = 'http://127.0.0.1:7890';
+  process.env.GEMINI_API_KEY = 'keep-auth-key';
+  const isolated = await runObserver(target, 'antigravity', input);
+  assert.equal(isolated.sessionId, 'conv-env-1');
+  assert.deepEqual(JSON.parse(await readFile(envLog, 'utf8')), {
+    leaked: [],
+    kept: ['HOME', 'PATH', 'HTTP_PROXY', 'GEMINI_API_KEY'],
+  });
+});
+
+test('AC6 Antigravity 绑定主会话跨启动实例恢复触发一次观察者，新会话、同实例连续轮次与同边界重入不重复触发', async t => {
+  const f = await fixture(t);
+  f.state.installed = [...installed, {id: 'antigravity', name: 'Antigravity'}];
+  await f.mountPage();
+  assert.equal((await f.save({enabled: true, agentId: 'antigravity'})).status, 200);
+  await f.save({enabled: true, agentId: 'antigravity'});
+
+  const agyHook = (eventName, launchToken, payload = {}) => runCommunicationHook({
+    agent: 'antigravity',
+    eventName,
+    env: {...f.env, ORCA_AGENT_LAUNCH_TOKEN: launchToken},
+    payload: {
+      hookEventName: eventName,
+      conversationId: 'agy-conv-main',
+      cwd: f.temporary,
+      workspacePaths: [f.temporary],
+      invocationNum: 0,
+      ...payload,
+    },
+  });
+
+  // 1. 新会话首轮（SessionStart + PreInvocation initialNumSteps: 1）及同实例连续轮次（initialNumSteps: 3）均不触发恢复观察者。
+  const started = await agyHook('SessionStart', 'launch-1');
+  assert.equal(started.delivery.observation, undefined);
+  const firstTurn = await agyHook('PreInvocation', 'launch-1', {initialNumSteps: 1});
+  assert.equal(firstTurn.delivery.observation, undefined);
+  await agyHook('Stop', 'launch-1', {terminationReason: 'NO_TOOL_CALL'});
+  const secondTurn = await agyHook('PreInvocation', 'launch-1', {initialNumSteps: 3});
+  assert.equal(secondTurn.delivery.observation, undefined);
+  assert.equal(f.state.launches.length, 0);
+
+  // 2. 跨启动实例恢复（agy -r，无 SessionStart，直接 PreInvocation(invocationNum: 0, initialNumSteps: 5)）：触发一次恢复观察者并注入私有提示。
+  const resumed = await agyHook('PreInvocation', 'launch-2', {initialNumSteps: 5});
+  const checkId = resumed.delivery.observation?.id;
+  assert.ok(checkId);
+  assert.match(JSON.stringify(resumed.output), /\[xieshu:observer:private\].*communication observations/);
+  const completed = await f.waitFor(checkId);
+  assert.deepEqual([completed.trigger, completed.state, completed.actualAgent.id], ['resume', 'completed', 'antigravity']);
+  assert.equal(f.state.launches.length, 1);
+
+  // 3. 同一恢复边界重入（相同 launch-2 与 initialNumSteps: 5）：幂等返回同一核对，不启动新观察者。
+  const reentered = await agyHook('PreInvocation', 'launch-2', {initialNumSteps: 5});
+  assert.equal(reentered.delivery.observation?.id, checkId);
+  assert.equal(f.state.launches.length, 1);
+
+  // 4. 恢复后的同实例后续轮次（initialNumSteps: 7）及同轮次内 invocationNum: 1 不触发恢复观察者。
+  const nextTurn = await agyHook('PreInvocation', 'launch-2', {initialNumSteps: 7});
+  assert.equal(nextTurn.delivery.observation, undefined);
+  const midTool = await agyHook('PreInvocation', 'launch-2', {invocationNum: 1, initialNumSteps: 7});
+  assert.deepEqual(midTool.output, {});
+  assert.equal(f.state.launches.length, 1);
+
+  // 5. 再次跨启动实例恢复（launch-3，initialNumSteps: 9）：生成新的恢复核对。
+  const resumedAgain = await agyHook('PreInvocation', 'launch-3', {initialNumSteps: 9});
+  assert.ok(resumedAgain.delivery.observation?.id);
+  assert.notEqual(resumedAgain.delivery.observation.id, checkId);
+  await f.waitFor(resumedAgain.delivery.observation.id);
+  assert.equal(f.state.launches.length, 2);
+
+  // 6. 兼容未来上游 SessionStart 显式 source: "resume"（含缺少 event_id 与可读 transcriptPath 时仍按启动实例保持重入幂等）：
+  const explicitResume = await agyHook('SessionStart', 'launch-4', {source: 'resume'});
+  const explicitId = explicitResume.delivery.observation?.id;
+  assert.ok(explicitId);
+  assert.notEqual(explicitId, resumedAgain.delivery.observation.id);
+  assert.match(JSON.stringify(explicitResume.output), /\[xieshu:observer:private\]/);
+  const explicitReentry = await agyHook('SessionStart', 'launch-4', {source: 'resume'});
+  assert.equal(explicitReentry.delivery.observation?.id, explicitId);
+  await f.waitFor(explicitId);
+  assert.equal(f.state.launches.length, 3);
+  const afterExplicit = await agyHook('PreInvocation', 'launch-4', {initialNumSteps: 11});
+  assert.equal(afterExplicit.delivery.observation, undefined);
+  assert.equal(f.state.launches.length, 3);
+});
+
+test('P1 非 Orca 同终端二次重启 agy -r（TERM_SESSION_ID 与 ORCA_TERMINAL_HANDLE 相同但进程不同）识别为新恢复实例', async t => {
+  const {execFile} = await import('node:child_process');
+  const {promisify} = await import('node:util');
+  const exec = promisify(execFile);
+  const f = await fixture(t);
+  f.state.installed = [...installed, {id: 'antigravity', name: 'Antigravity'}];
+  await f.mountPage();
+  assert.equal((await f.save({enabled: true, agentId: 'antigravity'})).status, 200);
+
+  const hookScript = path.resolve('bin/communication-hook.mjs');
+  const terminalEnv = {...f.env, TERM_SESSION_ID: 'shared-term-tab', ORCA_TERMINAL_HANDLE: 'term_shared_pane'};
+  delete terminalEnv.ORCA_AGENT_LAUNCH_TOKEN;
+  delete terminalEnv.ORCA_AGENT_SESSION_SPAWN_TOKEN;
+
+  // 每个独立子进程模拟一次独立的 agy 宿主进程，内部通过 /bin/sh -c 调用 communication-hook。
+  const runHostProcess = async events => {
+    const driver = `
+      const {spawnSync} = require('node:child_process');
+      const results = [];
+      for (const payload of JSON.parse(process.argv[1])) {
+        const res = spawnSync('/bin/sh', ['-c', process.argv[2]], {
+          input: JSON.stringify(payload), encoding: 'utf8', env: process.env,
+        });
+        if (res.status !== 0) throw new Error(res.stderr || 'hook failed');
+        results.push(JSON.parse(res.stdout));
+      }
+      process.stdout.write(JSON.stringify(results));
+    `;
+    const cmd = `'${process.execPath}' '${hookScript}' --agent antigravity`;
+    const {stdout} = await exec(process.execPath, ['-e', driver, JSON.stringify(events), cmd], {env: terminalEnv});
+    return JSON.parse(stdout);
+  };
+
+  const base = {conversationId: 'agy-term-conv', cwd: f.temporary, workspacePaths: [f.temporary], invocationNum: 0};
+  const firstRun = await runHostProcess([
+    {...base, hookEventName: 'SessionStart'},
+    {...base, hookEventName: 'PreInvocation', initialNumSteps: 1},
+    {...base, hookEventName: 'PreInvocation', initialNumSteps: 3},
+  ]);
+  assert.ok(firstRun.every(out => !JSON.stringify(out).includes('[xieshu:observer:private]')));
+  assert.equal(f.state.launches.length, 0);
+
+  // 同终端重启 agy -r：无 SessionStart，直接 PreInvocation(initialNumSteps: 5)，应触发一次观察者，同边界重入与后续轮次不重复触发。
+  const secondRun = await runHostProcess([
+    {...base, hookEventName: 'PreInvocation', initialNumSteps: 5},
+    {...base, hookEventName: 'PreInvocation', initialNumSteps: 5},
+    {...base, hookEventName: 'PreInvocation', initialNumSteps: 7},
+  ]);
+  assert.match(JSON.stringify(secondRun[0]), /\[xieshu:observer:private\]/);
+  assert.doesNotMatch(JSON.stringify(secondRun[2]), /\[xieshu:observer:private\]/);
+  const checks = (await f.command('observations')).checks;
+  assert.equal(checks.length, 1);
+  await f.waitFor(checks[0].id);
+  assert.equal(f.state.launches.length, 1);
 });

@@ -71,11 +71,14 @@ export function hasActiveRepoCommunicationHook(top, agent, eventName, options = 
   });
 }
 
-async function nativeResumeKey(payload) {
+async function nativeResumeKey(payload, launchInstance) {
   if (payload.source !== 'resume' || typeof payload.session_id !== 'string' || !payload.session_id) return undefined;
-  const boundary = typeof payload.transcript_path === 'string'
-    ? await stat(payload.transcript_path).catch(() => null) : null;
-  const event = payload.event_id ?? (boundary && [payload.transcript_path, boundary.size, boundary.mtimeMs]) ?? randomUUID();
+  const transcriptPath = payload.transcript_path ?? payload.transcriptPath;
+  const boundary = typeof transcriptPath === 'string'
+    ? await stat(transcriptPath).catch(() => null) : null;
+  const event = payload.event_id ?? payload.eventId ??
+    (boundary && [transcriptPath, boundary.size, boundary.mtimeMs]) ??
+    (typeof launchInstance === 'string' && launchInstance ? ['launch', launchInstance] : randomUUID());
   return 'resume-' + observerDigest([payload.session_id, event]);
 }
 
@@ -337,7 +340,12 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       }
       return result;
     }
-    const resumeKey = eventName === 'SessionStart' ? await nativeResumeKey(payload) : undefined;
+    const explicitResumeKey = eventName === 'SessionStart' ? await nativeResumeKey(payload, journal.launchInstance) : undefined;
+    const {resumeKey} = journal.observeLaunchInstance(agent, {
+      eventName,
+      initialNumSteps: payload.initialNumSteps,
+      explicitResumeKey,
+    });
     let {delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session, {resumeKey});
     if (!delivery) {
       // The first submission may bind the issue inside this native turn.
@@ -346,14 +354,14 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     }
     if (delivery.channel === 'main-agent' && turn?.human && !turn.stopped) {
       await archiveNativePrompt(client, delivery, payload, session, turn, journal);
-      ({delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session));
+      ({delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session, {resumeKey}));
     }
     // Provenance governs archiving this prompt. The authenticated recipient may still
     // consume earlier operator messages and ready continuation work whenever existing business work resumes the session.
-    if (turn && !turn.human && !delivery.pending.length && !hasContinuationPending) return {delivery,output:{}};
+    if (turn && !turn.human && !delivery.pending.length && !hasContinuationPending && !delivery.observation) return {delivery,output:{}};
     if (delivery.context) {
       if (eventName === 'SessionStart') journal.rememberStartupDigest(agent, startupSignature);
-      else if (startupDigest === startupSignature) return {delivery, output:{}};
+      else if (startupDigest === startupSignature && !delivery.observation) return {delivery, output:{}};
     }
     return {delivery,output:formatHookOutput(agent,eventName,delivery.context)};
   } catch (error) {

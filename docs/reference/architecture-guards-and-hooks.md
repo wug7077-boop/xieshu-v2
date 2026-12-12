@@ -9,7 +9,7 @@
 | 工作树 | 身份与权限 |
 |---|---|
 | 交付、切片、治理 | 在源仓的 `writer-claims.sqlite` 登记 writer。切片和治理将固定 Floor 写入 `writer_bindings` 供共享钩子核对，并按它检查候选实际改动和提交历史（含子模块路径）。切片沿用登记时的简报以匹配原写权操作摘要。治理脚本的暂存路径也受固定 Floor 限制。 |
-| 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，同一事务在源仓 `readonly_workspaces` 写入 Git 私有目录摘要。只允许有 PreToolUse 护栏的 Claude 和 Codex 启动验收。Git Hook 拒绝提交和推送，PreTool 拒绝编辑及 `git diff/log/show --output` 等写入，writer 申请在资源侧被拒绝。调用 Orca 前先持久化 `awaitingReceipt` 和稳定操作键，结案或取消后确认 Orca 工作树无附着会话再释放两端登记。 |
+| 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，同一事务在源仓 `readonly_workspaces` 写入 Git 私有目录摘要。Claude、Codex 和 Antigravity 三端均具备 PreToolUse 护栏，均可启动只读验收。Git Hook 拒绝提交和推送，PreTool 拒绝文件写入/编辑工具、写 Shell、`git diff/log/show --output` 及 Antigravity 的 `send_command_input`/`run_workflow`/`notebook_execution`，writer 申请在资源侧被拒绝。调用 Orca 前先持久化 `awaitingReceipt` 和稳定操作键，结案或取消后确认 Orca 工作树无附着会话再释放两端登记。 |
 | 澄清 | 保存草稿、固定调查版本和记录调查事实均按独立传入的主题校验提交路径，仅能提交 `.scratch/<topic>/` 内的文件。PreTool 和 Stop 继续跳过澄清分支。 |
 
 严格白名单接受精确仓内相对路径和以单个 `/` 结尾的目录前缀。`src/foo/` 覆盖 `src/foo` 及其后代。`src/foobar/` 是独立范围。路径须按规范形式书写，拒绝空段、`.`、`..`、反斜杠、`.git` 段和从仓根开始的 `.github/workflows`。Floor 取交保留较窄的范围，拒绝项覆盖整个允许范围时返回 `guard-floor-violation`。部分拒绝的前缀仍可使用，实际改动继续逐路径核对拒绝项。PreTool 按同一规则校验固定范围与摘要，工具调用继续按 R1–R4 判定。
@@ -32,19 +32,19 @@ Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束�
 
 ## 工具执行前护栏（PreToolUse）
 
-已登记且未移除项目中的受管 `delivery`、`slice`、`governance` 写角色始终应用只读平台 Floor `pretool-r1-r4`。项目注入将其显示为只读条目（启用时 `pass`，已移除时 `disabled`，均跳过变更），不把该 Floor 当作共享底座引用；空闲时可独立卸载共享用户 Hook。护栏由 Claude Code（`Bash|Read|Write|Edit|NotebookEdit`）和 Codex CLI（`Bash|apply_patch`）的用户级 `PreToolUse` 调用。领域层零 I/O：按 Shell 词法切分命令，展开 `sh -c`/`bash -c` 与命令替换（嵌套超过 32 层按拒绝输出），识别四类规则：
+已登记且未移除项目中的受管 `delivery`、`slice`、`governance` 写角色始终应用只读平台 Floor `pretool-r1-r4`。项目注入将其显示为只读条目（启用时 `pass`，已移除时 `disabled`，均跳过变更），不把该 Floor 当作共享底座引用；空闲时可独立卸载共享用户 Hook。护栏由 Claude Code（`Bash|Read|Write|Edit|NotebookEdit`）、Codex CLI（`Bash|apply_patch`）和 Antigravity（`xieshu-pretool-guard`，分组 `matcher` 覆盖命令、脚本、文件读写检索与 Notebook 工具）的用户级 `PreToolUse` 调用。领域层零 I/O：按 Shell 词法切分命令，展开 `sh -c`/`bash -c` 与命令替换（嵌套超过 32 层按拒绝输出），识别四类规则：
 - **R1**：绕过项目级 Git 钩子（提交 `-n`、`--no-verify` 及其唯一前缀缩写、`-c core.hooksPath=...` 与配置写入；保留推送 `-n/--dry-run`）；
 - **R2**：读写项目凭据与改写控制面状态；
 - **R3**：直接托管端写操作（`gh pr/issue/release` 写子命令与 `gh api` 有效写方法）；
 - **R4**：工作树外敏感路径写入与用户 Agent 配置目录写入。
 
-引号内文本、只读查询、临时夹具与本树正常开发静默透传；`sudo`、`eval`、`xargs`、Git 别名、here-doc 喂给解释器及未枚举写方式不在一期范围。拒绝输出 `exit 0` 与 `hookSpecificOutput.permissionDecision="deny"`，其余一律输出 `{}`（绝不返回强制 allow）。
+引号内文本、只读查询、临时夹具与本树正常开发静默透传；`sudo`、`eval`、`xargs`、Git 别名、here-doc 喂给解释器及未枚举写方式不在一期范围。拒绝与放行输出均退出 `0`：Claude / Codex 拒绝输出 `hookSpecificOutput.permissionDecision="deny"`、放行输出 `{}`（绝不返回强制 allow）；Antigravity 的 `PreToolUseHookResult` 协议要求必填 `decision`（输出 `{}` 会被客户端按空决策阻断），拒绝输出 `{"decision":"deny","reason":"..."}`、放行与降级兜底输出 `{"decision":"allow"}`（仅放行 Hook 阶段，仍受客户端原生权限审批与沙箱约束）。
 
 控制端只读核对 `writer-claims.sqlite` 活跃任务绑定（`delivery`/`slice`/`governance`）、origin、项目登记和对应权威阶段的开关；本地 Hook 以 DELETE 日志模式在只读快照解析阶段与配置。读锁超时分别为写者库 2 秒、登记库 5.5 秒。已登记且启用但写者库或登记库不可读时，Stop 返回 `block`、PreTool 按 `guard-state-unavailable` 拒绝、澄清 Hook 跳过注入。延迟复取可设 `XIESHU_PRETOOL_LATENCY_REPORT` 后运行 `node --test test/pretool-guard-hook.test.mjs`。[领域判定](../../src/domain/pretool-guard-hook.mjs) · [控制端入口](../../src/control/pretool-guard-hook.mjs) · [验收](../../test/pretool-guard-hook.test.mjs)
 
 ## 任务通信 Hook
 
-任务通信 Hook 在写入本地轮次或访问控制端前按工作树核对当前 Agent 与事件。三端在原生会话本地回执保存启动投递摘要，首请求摘要相同时去重，Stop 清除回执。Antigravity 通过 `PreInvocation` 接收上下文、`Stop` 按同一推进态守门；执行 `schedule` 前通信 Hook 读取绑定主会话的等待对象，只剩等 Worker/审查回信时拒绝调度并提示结束本轮。已启用的仓级受管命令可执行（判断便携命令是否在启动 shell 目录下定位到实际检出与脚本，仅有载荷工作树目录仍由用户级处理；Codex 另须获信任）时用户级调用让位。工作树不可用时，显式 Orca 会话 ID 或终端回执仍可核验原会话与机器凭据并完成投递、归档与停止守门；按工作树查找会话须具备有效 Git 检出。`SessionEnd`、`Interrupt` 和 `StopFailure` 宿主时限为 3 秒，已有显式会话 ID 或终端句柄时直接核验，仓级交接按需探测工作树（总预算 1 秒）；常规 Stop 按解析出的工作树核对已确认的交付 Writer。[通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
+任务通信 Hook 在写入本地轮次或访问控制端前按工作树核对当前 Agent 与事件。三端在原生会话本地回执保存启动投递摘要，首请求摘要相同时去重，Stop 清除回执。Antigravity 通过 `PreInvocation` 接收上下文、`Stop` 按同一推进态守门；跨启动实例恢复已有对话（`PreInvocation(invocationNum: 0)` 且 `initialNumSteps > 1`，同时兼容显式 `SessionStart(source: "resume")`）时按进程级启动边界生成稳定幂等 `resume-<digest>` 键触发恢复观察者；执行 `schedule` 前通信 Hook 读取绑定主会话的等待对象，只剩等 Worker/审查回信时拒绝调度并提示结束本轮。已启用的仓级受管命令可执行（判断便携命令是否在启动 shell 目录下定位到实际检出与脚本，仅有载荷工作树目录仍由用户级处理；Codex 另须获信任）时用户级调用让位。工作树不可用时，显式 Orca 会话 ID 或终端回执仍可核验原会话与机器凭据并完成投递、归档与停止守门；按工作树查找会话须具备有效 Git 检出。`SessionEnd`、`Interrupt` 和 `StopFailure` 宿主时限为 3 秒，已有显式会话 ID 或终端句柄时直接核验，仓级交接按需探测工作树（总预算 1 秒）；常规 Stop 按解析出的工作树核对已确认的交付 Writer。[通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
 
 ## 门禁诊断
 

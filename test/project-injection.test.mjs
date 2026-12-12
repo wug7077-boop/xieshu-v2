@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { manageClarificationHooks, runClarificationHook } from '../src/control/clarification-hook.mjs';
+import { pretoolHookDefinition } from '../src/control/pretool-guard-hook.mjs';
 import { codexHookTrust, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
 import { admitProjectTask } from '../src/control/project-admission.mjs';
 import { projectInjection } from '../src/control/project-injection.mjs';
@@ -1597,7 +1598,7 @@ test('用户级注入升级旧命令，切换发布与登记库只更新两个�
       }
     }
   }
-  assert.deepEqual(Object.keys(geminiConfig).sort(), ['xieshu-clarification', 'xieshu-communication', 'xieshu-stop-guard']);
+  assert.deepEqual(Object.keys(geminiConfig).sort(), ['xieshu-clarification', 'xieshu-communication', 'xieshu-pretool-guard', 'xieshu-stop-guard']);
   assert.deepEqual(Object.keys(geminiConfig['xieshu-communication']).sort(), ['PreInvocation', 'PreToolUse', 'SessionStart', 'Stop']);
   for (const [event, entries] of Object.entries(geminiConfig['xieshu-communication'])) {
     assert.equal(entries.length, 1);
@@ -1609,6 +1610,9 @@ test('用户级注入升级旧命令，切换发布与登记库只更新两个�
       check(entries[0], 'communication', 'antigravity', 10);
     }
   }
+  assert.equal(geminiConfig['xieshu-pretool-guard'].PreToolUse.length, 1);
+  assert.equal(geminiConfig['xieshu-pretool-guard'].PreToolUse[0].matcher, pretoolHookDefinition.matchers.antigravity);
+  check(geminiConfig['xieshu-pretool-guard'].PreToolUse[0].hooks[0], 'pretool-guard', 'antigravity', 10);
   check(geminiConfig['xieshu-clarification'].PreInvocation[0], 'clarification', 'antigravity', 10);
   check(geminiConfig['xieshu-stop-guard'].Stop[0], 'stop-guard', 'antigravity', 10);
 
