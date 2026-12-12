@@ -23,11 +23,23 @@
 | D4 | `9d0f76e`（审查复现） | 运行中切片父 Run 仅有事件 #1 `STARTED`（0 条子合并回执）时，查询返回 `phase: 'merged'` 被 `live-deliveries.mjs` 报为 `merged` + `confirmed`；未知阶段查询 `queryStatus` 仍为 `confirmed`；`split` 模式接受 `combined` 专属 `preparing-integration`/`integration-blocked` | `slicePrProjection` 按模式区分父 Run 可达阶段；运行中查询宣称 `merged` 但缺少全部子 Run `mergeSha` 回执时降级 `phase = null`；`live-deliveries.mjs` 在 `slicePrType` 查询降级 `phase === null` 时将 `queryStatus` 置为 `unavailable` | `test/delivery-phase-compatibility.test.mjs` AC1.2 |
 | D5 | `681027e` 前复测（审查复现） | 切片父 Run 第 16 条子完成回执缺失 `result.target` 与 `result.sha` 时，`coreMatches` 访问 `result.target.pr` 抛错；篡改 `target.repository`/`target.baseSha`/`target.policyDigest` 仍被计入合并回执并返回 `merged` | 在 `slicePrProjection` 处理 `childWorkflowExecutionStarted` 时记录已校验的 `pinnedTargets`（`repository`/`branch`/`baseSha`/`policyDigest`），子完成回执严格校验 `target` 为非数组对象、`matches(sha, result.sha)` 及全部启动绑定字段一致，损坏或冲突时不抛错且降级 `needs-attention` | `test/delivery-phase-compatibility.test.mjs` AC1.2 |
 
-## 三、可捕获新增遗漏的源码变异反例（AC1.5）
+## 三、源码变异反例与静态提取规则边界（AC1.5）
 
-`test/delivery-phase-compatibility.test.mjs` 直接解析 `src/engine/delivery-core-v2.ts` 与 `src/engine/slice-pr-delivery.ts` 的 TypeScript AST，并向内存副本注入四类新增可达阶段：
+`test/delivery-phase-compatibility.test.mjs` 解析 `src/engine/delivery-core-v2.ts` 与 `src/engine/slice-pr-delivery.ts` 的 TypeScript AST，覆盖两类反例：
+
+### 1. 消费者漏接反例（4 类）
 
 1. 普通单新增 `awaiting-canary-check` -> AST 自动发现，普通单在线读取返回 `unavailable / null`，契约测试捕获漏接。
 2. `gateChanged` 将普通清单的 `candidate-base` 映射到 `awaiting-policy-check`（对应历史上 `0db7d09d` 漏接 `awaiting-review` 的同类缺陷）-> AST 仅将其计入普通单可达集（切片清单无此门禁，不误报），普通单在线读取捕获漏接。
 3. 切片路径新增 `awaiting-slice-rebase` -> AST 自动将其计入 `sliceFixed` 与 `sliceRepairable`（不计入普通单），`slicePrCoreState` 返回 `null`，捕获漏接。
 4. `slice-pr-delivery.ts` 父 Run 新增 `awaiting-slice-signoff` -> AST 自动将其计入 `split` 与 `combined` 可达集，`slicePrProjection` 返回 `null`，捕获漏接。
+
+### 2. 静态提取规则边界与显式报错（3 类未支持写点）
+
+提取器不实现通用 TypeScript 解释器，只直接解析字面量、既有条件分支、`stagePhase` 映射与 `gateChanged`/`close` 既有形式；对有实际漏检风险但未支持的写点，**带源码文件与行列号直接抛错失败**，而非静默跳过：
+
+1. shorthand 写点 `{ phase, verdict: 'wait' }`（除已专项处理的 `gateChanged`/`close` 内合法写法外）-> 抛出 `shorthand phase 写点 (delivery-core-v2.ts:<line>:<col>)`。
+2. 带引号或计算属性键 `{'phase': 'awaiting-probe'}` -> 抛出 `带引号/计算属性 phase 写点 (delivery-core-v2.ts:<line>:<col>)`。
+3. 直接属性赋值 `state.phase = 'awaiting-probe'`（或 `state['phase'] = ...`）-> 抛出 `直接 phase 赋值 (delivery-core-v2.ts:<line>:<col>)`。
+
+> 保守边界说明：本契约测试能覆盖规范写点及上述三类高风险未支持语法；若未来代码通过任意间接变量传递、对象展开合并外部函数返回值或运行期动态拼接键名写入 `phase`，仍需结合行为测试与人工评审核对，不应宣称“后续任何新增必被静态提取自动捕获”。

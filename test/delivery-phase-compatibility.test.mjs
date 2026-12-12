@@ -89,6 +89,26 @@ function stringArrayLiteral(node) {
   return items;
 }
 
+function locationOf(node, sourceFile) {
+  const { line, character } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile));
+  return `${sourceFile.fileName}:${line + 1}:${character + 1}`;
+}
+
+function isPhasePropertyName(name) {
+  if (ts.isIdentifier(name)) return name.text === 'phase';
+  if (stringLiteral(name) === 'phase') return true;
+  if (ts.isComputedPropertyName(name)) return stringLiteral(name.expression) === 'phase';
+  return false;
+}
+
+function isDirectPhaseAssignment(node) {
+  if (!ts.isBinaryExpression(node) || node.operatorToken.kind !== ts.SyntaxKind.EqualsToken) return false;
+  const left = unwrapParens(node.left);
+  if (ts.isPropertyAccessExpression(left) && left.name.text === 'phase') return true;
+  if (ts.isElementAccessExpression(left) && stringLiteral(left.argumentExpression) === 'phase') return true;
+  return false;
+}
+
 function unwrapParens(node) {
   let current = node;
   while (ts.isParenthesizedExpression(current) || ts.isAsExpression(current)) {
@@ -314,8 +334,22 @@ function extractReachableDeliveryCorePhases(sourceText, {
       return;
     }
 
+    // Reject unsupported shorthand `{ phase }` outside handled helpers (gateChanged/close).
+    if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'phase') {
+      throw new Error(`发现未支持的 shorthand phase 写点 (${locationOf(node, sourceFile)}): ${node.getText(sourceFile)}`);
+    }
+
+    // Reject unsupported direct `*.phase = ...` / `*['phase'] = ...` assignments in delivery-core-v2.ts.
+    if (isDirectPhaseAssignment(node)) {
+      throw new Error(`发现未支持的直接 phase 赋值 (${locationOf(node, sourceFile)}): ${node.getText(sourceFile)}`);
+    }
+
     // Object literal `{ phase: ... }` assignments (state init, transition, persist).
-    if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === 'phase') {
+    // Reject quoted/computed `'phase'` keys explicitly instead of silently skipping them.
+    if (ts.isPropertyAssignment(node) && isPhasePropertyName(node.name)) {
+      if (!ts.isIdentifier(node.name)) {
+        throw new Error(`发现未支持的带引号/计算属性 phase 写点 (${locationOf(node, sourceFile)}): ${node.getText(sourceFile)}`);
+      }
       const expr = unwrapParens(node.initializer);
       const lit = stringLiteral(expr);
       if (lit !== null) {
@@ -325,7 +359,7 @@ function extractReachableDeliveryCorePhases(sourceText, {
         const trueLit = stringLiteral(expr.whenTrue);
         const falseLit = stringLiteral(expr.whenFalse);
         if (trueLit === null || falseLit === null) {
-          throw new Error(`无法解析条件阶段表达式: ${expr.getText(sourceFile)}`);
+          throw new Error(`无法解析条件阶段表达式 (${locationOf(node, sourceFile)}): ${expr.getText(sourceFile)}`);
         }
         if (condText === 'input.coordinationOnly') {
           addTo(scope.modes.filter(m => m === 'ordinary'), trueLit);
@@ -341,10 +375,10 @@ function extractReachableDeliveryCorePhases(sourceText, {
           expr.left.getText(sourceFile).startsWith('stagePhase[')) {
         // stage.unavailable -> already covered by manifest stages above, plus fallback literal.
         const fallback = stringLiteral(expr.right);
-        assert.ok(fallback, `无法解析 stagePhase 回退值: ${expr.getText(sourceFile)}`);
+        assert.ok(fallback, `无法解析 stagePhase 回退值 (${locationOf(node, sourceFile)}): ${expr.getText(sourceFile)}`);
         addTo(scope.modes, fallback);
       } else {
-        throw new Error(`发现未覆盖的动态 phase 赋值: ${node.getText(sourceFile)}`);
+        throw new Error(`发现未覆盖的动态 phase 赋值 (${locationOf(node, sourceFile)}): ${node.getText(sourceFile)}`);
       }
       return;
     }
@@ -391,12 +425,20 @@ function extractReachableSlicePrParentPhases(sourceText) {
       if (node.elseStatement) walk(node.elseStatement, modes);
       return;
     }
-    if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === 'phase') {
+    if (ts.isShorthandPropertyAssignment(node) && node.name.text === 'phase') {
+      throw new Error(`发现未支持的 slicePrDelivery shorthand phase 写点 (${locationOf(node, sourceFile)}): ${node.getText(sourceFile)}`);
+    }
+    if (ts.isPropertyAssignment(node) && isPhasePropertyName(node.name)) {
+      if (!ts.isIdentifier(node.name)) {
+        throw new Error(`发现未支持的 slicePrDelivery 带引号/计算属性 phase 写点 (${locationOf(node, sourceFile)}): ${node.getText(sourceFile)}`);
+      }
       collectExpr(node.initializer, modes);
       return;
     }
-    if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
-        node.left.getText(sourceFile) === 'state.phase') {
+    if (isDirectPhaseAssignment(node)) {
+      if (node.left.getText(sourceFile) !== 'state.phase') {
+        throw new Error(`发现未支持的 slicePrDelivery 直接 phase 赋值 (${locationOf(node, sourceFile)}): ${node.getText(sourceFile)}`);
+      }
       collectExpr(node.right, modes);
       return;
     }
@@ -1484,4 +1526,21 @@ test('AC1.5 可验证反例：向源码注入新增可达阶段（普通单、�
     { workflowId: 'slice-pr-' + 'b'.repeat(32), sourceRunId: ALT_RUN_ID, mode: 'split', phase: 'awaiting-slice-signoff' },
   );
   assert.equal(missedParent.phase, null, '切片父 Run 消费者漏接新阶段时降级为 null，被契约测试捕获');
+
+  // Counterexample 5: unsupported phase write syntaxes (shorthand, quoted key, direct state.phase assignment)
+  // fail loudly with source location instead of being silently skipped.
+  const anchor = "await transition('workspace.launching',";
+  for (const [label, snippet, pattern] of [
+    ['shorthand', "{ const phase = 'awaiting-probe'; await transition('workspace.probe', { phase, verdict: 'wait' }); }", /shorthand phase 写点 \(delivery-core-v2\.ts:\d+:\d+\)/],
+    ['quoted-key', "await transition('workspace.probe', { 'phase': 'awaiting-probe', verdict: 'wait' });", /带引号\/计算属性 phase 写点 \(delivery-core-v2\.ts:\d+:\d+\)/],
+    ['direct-assignment', "state.phase = 'awaiting-probe';", /直接 phase 赋值 \(delivery-core-v2\.ts:\d+:\d+\)/],
+  ]) {
+    const mutated = coreText.replace(anchor, `${snippet} ${anchor}`);
+    assert.notEqual(mutated, coreText, `注入点应存在 (${label})`);
+    assert.throws(
+      () => extractReachableDeliveryCorePhases(mutated),
+      pattern,
+      `未支持写法 ${label} 必须带源码行列定位显式失败，不得静默漏检`,
+    );
+  }
 });
