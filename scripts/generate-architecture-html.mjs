@@ -11,9 +11,11 @@ function readText(rootDir, relPath) {
   return readFileSync(path.join(rootDir, relPath), 'utf8');
 }
 
-function parseCreateTables(sourceText) {
+function parseCreateTables(sourceText, { includeWithoutIfNotExists = false } = {}) {
   const tables = [];
-  const regex = /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z0-9_.]+)/gi;
+  const regex = includeWithoutIfNotExists
+    ? /CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?([a-zA-Z0-9_.]+)/gi
+    : /CREATE\s+TABLE\s+IF\s+NOT\s+EXISTS\s+([a-zA-Z0-9_.]+)/gi;
   for (const match of sourceText.matchAll(regex)) {
     tables.push(match[1]);
   }
@@ -97,6 +99,10 @@ function parseStorageFacts(rootDir) {
     ...parseCreateTables(readText(rootDir, 'src/agents/writer-claims.mjs')),
     ...attachedClaimTables,
   ];
+  const scopeExtensionTables = parseCreateTables(
+    readText(rootDir, 'src/control/project-scope-extensions.mjs'),
+    { includeWithoutIfNotExists: true },
+  );
   const imTables = parseCreateTables(readText(rootDir, 'src/adapters/channels/store.mjs'));
   const turnTables = parseCreateTables(readText(rootDir, 'src/control/communication-native-turn.mjs'));
   return {
@@ -114,6 +120,13 @@ function parseStorageFacts(rootDir) {
       tables: writerClaimTables,
       count: writerClaimTables.length,
     },
+    scopeExtensions: {
+      file: 'scope-extensions.sqlite',
+      source: 'src/control/project-scope-extensions.mjs + src/agents/path-scope-extensions.mjs',
+      journalMode: 'DELETE',
+      tables: scopeExtensionTables,
+      count: scopeExtensionTables.length,
+    },
     imConnector: {
       file: 'channel-connector.sqlite',
       source: 'src/adapters/channels/store.mjs',
@@ -129,10 +142,39 @@ function parseStorageFacts(rootDir) {
       count: turnTables.length,
     },
     auxiliaryFiles: [
-      { file: '<subWorkflowId>/delivery-core.sqlite', source: 'src/control/slice-pr-activities.mjs', purpose: '独立切片子交付门禁意图与跃迁（DELETE 模式）' },
-      { file: '<gitDir>/xieshu-v2-integration.sqlite', source: 'src/agents/integration-candidate.mjs', purpose: '双切片合成工作树操作锁' },
+      { file: '<subWorkflowId>/delivery-core.sqlite', source: 'src/control/slice-pr-activities.mjs', purpose: '独立切片子交付门禁意图与跃迁（按实例创建，DELETE 模式）' },
+      { file: '<gitDir>/xieshu-v2-integration.sqlite', source: 'src/agents/integration-candidate.mjs', purpose: '双切片合成工作树操作锁文件（单列，不计入主表数）' },
     ],
   };
+}
+
+function parseRefreshCadences(rootDir) {
+  const commCli = readText(rootDir, 'src/control/communication-cli.mjs');
+  const commClient = readText(rootDir, 'packages/communication/client/communication.js');
+  const configClient = readText(rootDir, 'packages/container-config/client/container-config.js');
+  return [
+    {
+      target: '4330 事件总线 / Wake Gateway',
+      mode: '定时巡检（3.5 秒）',
+      detail: '每 3.5 秒检查待收委托与唤醒出箱',
+      source: 'src/control/communication-cli.mjs',
+      verified: /setInterval\([^,]+,\s*3500\)/.test(commCli),
+    },
+    {
+      target: '4328 任务对话页',
+      mode: '定时刷新（3 秒）',
+      detail: '可见时每 3 秒刷新，同视图在途跳过，手动/可见恢复最多合并补刷一次',
+      source: 'packages/communication/client/communication.js',
+      verified: /setInterval\([\s\S]*?,\s*3000\)/.test(commClient),
+    },
+    {
+      target: '4328 容器配置页',
+      mode: 'SSE 订阅（EventSource）',
+      detail: '订阅 4330 /v1/events 变更流并按 change_seq 推送更新',
+      source: 'packages/container-config/client/container-config.js',
+      verified: /new EventSource\(['"]\.\/api\/events['"]\)/.test(configClient),
+    },
+  ];
 }
 
 async function parseHookFacts(rootDir, pretoolHookDefinition) {
@@ -151,6 +193,7 @@ async function parseHookFacts(rootDir, pretoolHookDefinition) {
     unusedPackages: report.unusedPackages,
     usesNetwork: report.usesNetwork,
     allowedUsesNetwork: report.allowedUsesNetwork,
+    violations: report.violations.map(item => ({ from: item.from, resolved: item.resolved, chain: item.chain })),
   }));
   const gitHook = entries.find(item => item.entry === 'src/agents/git-hook-check.mjs');
   return {
@@ -166,11 +209,13 @@ export async function collectArchitectureFacts(rootDir = defaultRoot) {
   const { MANAGED_AGENTS, AGENT_ROLE_CATALOG } = await importLocal('src/platform/contracts/agent-profiles.mjs');
   const { entries: navEntries } = await importLocal('packages/workbench-shell/navigation.mjs');
   const { pretoolHookDefinition } = await importLocal('src/control/pretool-guard-hook.mjs');
+  const { acceptanceDefinition } = await importLocal('src/business/acceptance/definition.mjs');
 
   const packages = parsePackages(rootDir);
   const workflows = parseEngineWorkflows(rootDir);
   const storage = parseStorageFacts(rootDir);
   const hooks = await parseHookFacts(rootDir, pretoolHookDefinition);
+  const refreshCadences = parseRefreshCadences(rootDir);
   const workbenchCommands = parseWorkbenchCommands(readText(rootDir, 'src/control/communication-http.mjs'));
   const observerRunners = parseObserverRunners(readText(rootDir, 'src/agents/issue-observer.mjs'));
   const binEntries = readdirSync(path.join(rootDir, 'bin')).filter(name => name.endsWith('.mjs')).sort().map(name => `bin/${name}`);
@@ -183,6 +228,7 @@ export async function collectArchitectureFacts(rootDir = defaultRoot) {
     workflows,
     storage,
     hooks,
+    refreshCadences,
     binEntries,
     agents: {
       managed: MANAGED_AGENTS.map(item => ({
@@ -199,6 +245,7 @@ export async function collectArchitectureFacts(rootDir = defaultRoot) {
         allowedAgents: [...role.allowedAgents],
         constraint: role.constraint,
       })),
+      acceptanceCapabilities: [...acceptanceDefinition.capabilities],
       observerRunners,
     },
   };
@@ -213,14 +260,39 @@ function findPatternLine(text, pattern) {
   return regex.test(text) ? 1 : null;
 }
 
+const VALID_MECHANISMS = new Set(['direct', 'activity', 'data', 'lifecycle']);
+const CRITICAL_EDGE_CONTRACTS = [
+  { id: 'e1', from: 'cli', to: 'workers', mechanism: 'lifecycle', evidenceFile: 'bin/xieshu.mjs', requiredTerms: ['startIssueController'] },
+  { id: 'e5', from: 'wfV2', to: 'orcaWt', mechanism: 'activity', evidenceFile: 'src/engine/delivery-core-v2.ts', requiredTerms: ['launchIssueWorkspace'] },
+  { id: 'e6', from: 'wfV2', to: 'orcaRun', mechanism: 'activity', evidenceFile: 'src/control/delivery-core-activities.mjs', requiredTerms: ['dispatchGateOnce'] },
+  { id: 'e10', from: 'wfV2', to: 'orcaMail', mechanism: 'activity', evidenceFile: 'src/control/issue-review.mjs', requiredTerms: ['review'] },
+  { id: 'e11', from: 'agImpl', to: 'gitLocal', mechanism: 'data', evidenceFile: 'src/domain/candidate-marker.mjs', requiredTerms: ['XIESHU_CANDIDATE'] },
+  { id: 'e12', from: 'wfV2', to: 'ghCli', mechanism: 'activity', evidenceFile: 'src/github/activities.mjs', requiredTerms: ['publishCandidate', 'mergeApprovedCandidate'] },
+  { id: 'e18', from: 'workers', to: 'wakegw', mechanism: 'direct', evidenceFile: 'src/control/controller-wake-client.mjs', requiredTerms: ['senderHealth'] },
+  { id: 'e22', from: 'wfV2', to: 'dbMain', mechanism: 'activity', evidenceFile: 'src/control/project-store.mjs', requiredTerms: ['workflow_transition_events'] },
+  { id: 'e28', from: 'bus4330', to: 'agObs', mechanism: 'lifecycle', evidenceFile: 'src/agents/issue-observer.mjs', requiredTerms: ['xieshu-observer-'] },
+  { id: 'e35', from: 'hookGit', to: 'dbClaims', mechanism: 'data', evidenceFile: 'src/agents/path-scope-extensions.mjs', requiredTerms: ['scope-extensions'] },
+  { id: 'e39', from: 'bus4330', to: 'temporal', mechanism: 'direct', evidenceFile: 'src/control/delivery-continuation-client.mjs', requiredTerms: ['claimContinuation', 'finishContinuation'] },
+  { id: 'e40', from: 'ui4328', to: 'cli', mechanism: 'lifecycle', evidenceFile: 'packages/project-console/commands.mjs', requiredTerms: ['bin/project'] },
+  { id: 'e41', from: 'ui4328', to: 'temporal', mechanism: 'data', evidenceFile: 'packages/experiment-records/src/delivery-records.mjs', requiredTerms: ['createLiveDeliverySource'] },
+  { id: 'e44', from: 'cli', to: 'temporal', mechanism: 'direct', evidenceFile: 'bin/delivery.mjs', requiredTerms: ['approve', 'acceptReviewRisk'] },
+  { id: 'e45', from: 'bus4330', to: 'orcaWt', mechanism: 'data', evidenceFile: 'src/agents/issue-observer.mjs', requiredTerms: ['observerWorktree'] },
+  { id: 'e46', from: 'bus4330', to: 'temporal', mechanism: 'data', evidenceFile: 'src/control/issue-observer.mjs', requiredTerms: ['live-delivery-source'] },
+  { id: 'e47', from: 'ui4328', to: 'workers', mechanism: 'lifecycle', evidenceFile: 'bin/workbench.mjs', requiredTerms: ['governance-worker-process'] },
+  { id: 'e48', from: 'cli', to: 'dbClaims', mechanism: 'data', evidenceFile: 'src/control/project-scope-extensions.mjs', requiredTerms: ['INSERT INTO scope_extensions'] },
+  { id: 'e49', from: 'cli', to: 'temporal', mechanism: 'lifecycle', evidenceFile: 'src/control/run-issue-task.mjs', requiredTerms: ['Worker'] },
+];
+
 export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
   const errors = [];
   const checks = [];
   const nodeIds = new Set();
+  const nodeById = new Map();
 
   for (const node of model.nodes) {
     if (nodeIds.has(node.id)) errors.push(`重复节点 ID: ${node.id}`);
     nodeIds.add(node.id);
+    nodeById.set(node.id, node);
     for (const relPath of node.codePaths ?? []) {
       if (!existsSync(path.join(rootDir, relPath))) {
         errors.push(`组件 ${node.id} 引用的源码路径不存在: ${relPath}`);
@@ -234,11 +306,19 @@ export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
 
   const edgeEvidence = {};
   const edgeIds = new Set();
+  const edgeById = new Map();
   for (const edge of model.edges) {
     if (edgeIds.has(edge.id)) errors.push(`重复边 ID: ${edge.id}`);
     edgeIds.add(edge.id);
+    edgeById.set(edge.id, edge);
     if (!nodeIds.has(edge.from)) errors.push(`边 ${edge.id} 的起点不存在: ${edge.from}`);
     if (!nodeIds.has(edge.to)) errors.push(`边 ${edge.id} 的终点不存在: ${edge.to}`);
+    if (!VALID_MECHANISMS.has(edge.mechanism)) {
+      errors.push(`边 ${edge.id} 缺少合法执行机制 mechanism (direct/activity/data/lifecycle): ${edge.mechanism}`);
+    }
+    if (typeof edge.detail !== 'string' || !edge.detail.trim()) {
+      errors.push(`边 ${edge.id} 缺少完整侧栏说明 detail`);
+    }
     if (edge.evidence) {
       const fullPath = path.join(rootDir, edge.evidence.file);
       if (!existsSync(fullPath)) {
@@ -253,9 +333,79 @@ export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
       }
     }
   }
+
+  for (const contract of CRITICAL_EDGE_CONTRACTS) {
+    const edge = edgeById.get(contract.id);
+    if (!edge) {
+      errors.push(`关键控制权连线缺失: ${contract.id}`);
+      continue;
+    }
+    if (edge.from !== contract.from || edge.to !== contract.to || edge.mechanism !== contract.mechanism) {
+      errors.push(`关键控制权连线 ${contract.id} 必须为 ${contract.from} → ${contract.to} (${contract.mechanism})，实际为: ${edge.from} → ${edge.to} (${edge.mechanism})`);
+    }
+    if (!edge.evidence?.file || !edge.evidence?.pattern) {
+      errors.push(`关键控制权连线 ${contract.id} 缺少源码证据 evidence`);
+    } else {
+      if (edge.evidence.file !== contract.evidenceFile) {
+        errors.push(`关键控制权连线 ${contract.id} 证据文件必须锚定 ${contract.evidenceFile}，实际为: ${edge.evidence.file}`);
+      }
+      for (const term of contract.requiredTerms) {
+        if (!edge.evidence.pattern.includes(term)) {
+          errors.push(`关键控制权连线 ${contract.id} 证据正则必须锚定关键符号 ${term}，实际为: ${edge.evidence.pattern}`);
+        }
+      }
+    }
+  }
   checks.push({
     name: '连线拓扑与源码锚点实证',
-    detail: `校验 ${model.edges.length} 条边（含 ${Object.keys(edgeEvidence).length} 条源码正则锚点）全部命中真实代码`,
+    detail: `校验 ${model.edges.length} 条边（含 ${CRITICAL_EDGE_CONTRACTS.length} 条关键控制权契约强绑定与 ${Object.keys(edgeEvidence).length} 条正则实证）全部命中`,
+  });
+
+  // 关键可见写权标签确定性校验（防文字误导维护者）
+  const e1 = edgeById.get('e1');
+  if (e1 && (/approve/i.test(e1.lbl) || /批准/.test(e1.lbl))) {
+    errors.push(`e1 仅表示启动 systemd 控制器，不得在可见标签中混入合并批准: ${e1.lbl}`);
+  }
+  const e11 = edgeById.get('e11');
+  if (e11 && /只读验收/.test(e11.lbl)) {
+    errors.push(`e11 为写者提交 SHA 路径，可见标签不得包含只读验收: ${e11.lbl}`);
+  }
+  const e41 = edgeById.get('e41');
+  if (e41 && (!/只读/.test(e41.lbl) || /批准|写入|合并/.test(e41.lbl))) {
+    errors.push(`e41 必须明确标注只读查 Temporal，不得出现写入或批准权限表述: ${e41.lbl}`);
+  }
+  const agImpl = nodeById.get('agImpl');
+  if (!agImpl?.sub2?.includes('只读验收零提交权') || /只读验收.*(?:可提交|可以提交|提交\s*SHA)/.test(agImpl.sub2)) {
+    errors.push(`agImpl 可见标签 sub2 必须明确标示「只读验收零提交权」，实际为: ${agImpl?.sub2}`);
+  }
+
+  const acceptancePerm = model.rolePermissions?.acceptance;
+  if (!acceptancePerm || acceptancePerm.canCommitSha !== false || acceptancePerm.canPush !== false || acceptancePerm.usesWriterClaim !== false) {
+    errors.push('只读验收角色 (rolePermissions.acceptance) 必须严格声明 canCommitSha=false、canPush=false、usesWriterClaim=false，禁止授予提交权');
+  }
+  for (const forbiddenCap of ['code-write', 'writer-claim', 'pr-merge']) {
+    if (facts.agents.acceptanceCapabilities?.includes(forbiddenCap)) {
+      errors.push(`只读验收能力集合不得包含写入/合并权限: ${forbiddenCap}`);
+    }
+  }
+  const delegationFile = path.join(rootDir, 'src/control/issue-delegation.mjs');
+  if (!existsSync(delegationFile) || !/coordinatorRunRequestId/.test(readFileSync(delegationFile, 'utf8'))) {
+    errors.push('缺少 #415 创建 Run 请求号独立核对实证 (src/control/issue-delegation.mjs: coordinatorRunRequestId)');
+  }
+  if (!nodeById.get('orcaRun')?.desc?.includes('#415')) {
+    errors.push('orcaRun 节点说明必须体现 #415 创建 Run 请求号与启动 Worker 请求号分离核对');
+  }
+  if (!facts.storage.scopeExtensions?.tables?.includes('scope_extensions')) {
+    errors.push('存储事实缺少任务级扩窗库 scope-extensions.sqlite (scope_extensions 表)');
+  }
+  for (const cadence of facts.refreshCadences ?? []) {
+    if (!cadence.verified) {
+      errors.push(`刷新/轮询节拍源码锚点未命中: ${cadence.target} (${cadence.source})`);
+    }
+  }
+  checks.push({
+    name: '控制权、写权与只读验收不变量',
+    detail: '校验 19 条关键边强契约（含 e1/e44/e49、e39、e18、e28、e35/e48 扩窗、Activity 机制）、可见标签防误导、只读验收零提交权与 #415 实证',
   });
 
   const engineReferenced = new Set(
@@ -277,6 +427,9 @@ export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
   for (const hook of facts.hooks.entries) {
     if (!hookReferenced.has(hook.entry)) {
       errors.push(`C4 Hook 基线入口未归属到架构模型 (hookUser / hookGit): ${hook.entry}`);
+    }
+    if (hook.violations?.length) {
+      errors.push(`C4 Hook ${hook.entry} 存在未审越界依赖: ${hook.violations.map(v => v.resolved).join(', ')}`);
     }
     if (hook.entry !== 'bin/communication-hook.mjs' && (hook.usesNetwork || hook.allowedUsesNetwork)) {
       errors.push(`纯本地护栏 ${hook.entry} 意外引入了网络模块: ${hook.builtins.join(', ')}`);
@@ -324,8 +477,10 @@ function templateValues(facts) {
     auxEngineFileCount: String(Math.max(0, facts.workflows.files.length - 1)),
     mainTableCount: String(facts.storage.registry.count),
     claimsTableCount: String(facts.storage.writerClaims.count),
+    scopeExtTableCount: String(facts.storage.scopeExtensions.count),
     imTableCount: String(facts.storage.imConnector.count),
     turnsTableCount: String(facts.storage.nativeTurns.count),
+    roleCatalogCount: String(facts.agents.roles.length),
     pretoolAgents: facts.hooks.pretoolAgents.join(' / '),
     acceptanceAgents: roleAgents('acceptance'),
     reviewAgents: roleAgents('review'),
@@ -379,9 +534,11 @@ export function renderArchitectureHtml(model, facts, verification) {
     id: edge.id,
     flows: edge.flows,
     kind: edge.kind,
+    mechanism: edge.mechanism,
     from: edge.from,
     to: edge.to,
     lbl: interpolate(edge.lbl, vars),
+    detail: interpolate(edge.detail, vars),
     d: edge.d,
     lx: edge.lx,
     ly: edge.ly,
@@ -563,8 +720,17 @@ code {
 .ec-deliv { stroke: #0f766e; }
 .ec-event { stroke: #2563eb; }
 .ec-orch { stroke: #d97706; }
-.ec-guard { stroke: #dc2626; stroke-dasharray: 6 3; }
-.ec-data { stroke: #7c3aed; stroke-dasharray: 2.5 3; }
+.ec-guard { stroke: #dc2626; }
+.ec-data { stroke: #7c3aed; }
+.em-direct { stroke-dasharray: none; }
+.em-activity { stroke-dasharray: 8 3; }
+.em-data { stroke-dasharray: 4 3; }
+.em-lifecycle { stroke-dasharray: 2.5 2.5; }
+.lg-mech { display: inline-block; width: 22px; height: 0; border-top: 2px solid var(--ink-muted); }
+.lg-mech-activity { border-top-style: dashed; }
+.lg-mech-data { border-top: 2px dotted #7c3aed; }
+.lg-mech-lifecycle { border-top: 2.5px dotted #0f766e; }
+.pill-warn { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 10.8px; font-weight: 700; background: color-mix(in srgb, var(--amber) 16%, var(--surf)); color: var(--amber); }
 
 .e-lbl { transition: opacity 0.16s; pointer-events: none; }
 .e-lbl.dim { opacity: 0; }
@@ -687,20 +853,24 @@ code {
       <span class="badge">${nodes.length} 个实体组件</span>
       <span class="badge">${facts.packages.total} 包（${facts.packages.dshBundles.length} 插件 + ${facts.packages.sharedLibraries.length} 库）</span>
       <span class="badge">${facts.routes.length} 条工作台路由</span>
-      <span class="badge">SQLite ${facts.storage.registry.count} + ${facts.storage.writerClaims.count} + ${facts.storage.imConnector.count} 表</span>
+      <span class="badge">SQLite 主库 ${facts.storage.registry.count} · 写权 ${facts.storage.writerClaims.count} · 扩窗 ${facts.storage.scopeExtensions.count} · IM ${facts.storage.imConnector.count} · 轮次 ${facts.storage.nativeTurns.count} 表</span>
       <span class="badge ok">代码锚点校验 ${verification.checks.length}/${verification.checks.length} 通过</span>
     </div>
   </header>
 
   <section class="toolbar" aria-label="交互链路筛选">
     <div class="tb-top">
-      <span class="tb-label">切换联动链路（高亮该链路经过的组件与协议边；点击任意组件聚焦其直连上下游及真实代码锚点）</span>
+      <span class="tb-label">切换联动链路（图例分列业务域与执行机制；点击任意组件在侧栏查看完整职责、机制说明与源码锚点）</span>
       <div class="legend">
-        <span class="lg-item"><i class="lg-line lg-deliv"></i>交付 / GitHub / CLI 主线</span>
-        <span class="lg-item"><i class="lg-line lg-event"></i>事件总线 / SSE / Update / 唤醒</span>
-        <span class="lg-item"><i class="lg-line lg-orch"></i>Orca 编排 / 派工 / 邮箱</span>
+        <span class="lg-item"><i class="lg-line lg-deliv"></i>交付 / GitHub / CLI</span>
+        <span class="lg-item"><i class="lg-line lg-event"></i>事件 / SSE / Update / 唤醒</span>
+        <span class="lg-item"><i class="lg-line lg-orch"></i>Orca 编排 / 邮箱</span>
         <span class="lg-item"><i class="lg-line lg-guard"></i>本地护栏拦截</span>
-        <span class="lg-item"><i class="lg-line lg-data"></i>状态库与证据读写</span>
+        <span class="lg-item"><i class="lg-line lg-data"></i>状态库与证据</span>
+        <span class="lg-item"><i class="lg-mech"></i>直接调用</span>
+        <span class="lg-item"><i class="lg-mech lg-mech-activity"></i>经 Activity 执行</span>
+        <span class="lg-item"><i class="lg-mech lg-mech-data"></i>提供/读写数据</span>
+        <span class="lg-item"><i class="lg-mech lg-mech-lifecycle"></i>进程/会话启停</span>
       </div>
     </div>
     <div class="pill-row" id="flow-pills"></div>
@@ -708,7 +878,7 @@ code {
   </section>
 
   <section class="canvas-wrap" aria-label="组件架构 SVG 图">
-    <svg id="arch-svg" class="arch-svg" viewBox="0 0 1320 964" role="img" aria-label="协枢 V2 系统组件架构图"></svg>
+    <svg id="arch-svg" class="arch-svg" viewBox="0 0 1320 1052" role="img" aria-label="协枢 V2 系统组件架构图"></svg>
   </section>
 
   <section class="inspector" id="inspector" aria-live="polite"></section>
@@ -786,7 +956,7 @@ function render() {
       <text x="\${z.x + 12}" y="\${z.y + 18}" class="z-lbl">\${esc(z.lbl)}</text>
       <text x="\${z.x + z.w - 12}" y="\${z.y + 18}" text-anchor="end" class="z-sub">\${esc(z.sub)}</text>
     \`).join("")}
-    \${EDGES.map(e => \`<path d="\${e.d}" class="c-edge ec-\${e.kind} \${activeEdges.has(e.id) ? "hi" : "dim"}" marker-end="url(#mk-\${e.kind})"/>\`).join("")}
+    \${EDGES.map(e => \`<path d="\${e.d}" class="c-edge ec-\${e.kind} em-\${e.mechanism || "direct"} \${activeEdges.has(e.id) ? "hi" : "dim"}" marker-end="url(#mk-\${e.kind})"/>\`).join("")}
     \${NODES.map(n => \`
       <g class="c-node \${n.cls} \${activeNodes.has(n.id) ? "" : "dim"} \${n.id === selectedNodeId ? "sel" : ""}" data-id="\${n.id}" tabindex="0" role="button" aria-label="\${esc(n.title)}">
         <rect x="\${n.x}" y="\${n.y}" width="\${n.w}" height="\${n.h}"/>
@@ -832,11 +1002,12 @@ function render() {
   const cur = nodeMap.get(selectedNodeId) || NODES[0];
   const outgoing = EDGES.filter(e => e.from === cur.id);
   const incoming = EDGES.filter(e => e.to === cur.id);
+  const mechLabel = { direct: "直接调用", activity: "经 Activity 执行", data: "提供/读写数据", lifecycle: "进程/会话启停" };
   const codeChips = (cur.codePaths || []).map(p => '<span class="chip">' + esc(p) + '</span>').join("");
   document.getElementById("inspector").innerHTML = \`
     <div class="ins-head">
       <h2><span>当前聚焦组件：\${esc(cur.title)}</span><span class="badge">\${esc(cur.tag)}</span></h2>
-      <span class="tb-label">所有连线与路径均经过源码实证校验</span>
+      <span class="tb-label">所有连线、机制与路径均经过源码实证校验</span>
     </div>
     <div class="ins-grid">
       <div class="ins-box ib-info">
@@ -847,11 +1018,11 @@ function render() {
       </div>
       <div class="ins-box ib-out">
         <h3>向外调用 / 输出（\${outgoing.length} 条）</h3>
-        \${outgoing.length ? '<ul>' + outgoing.map(e => '<li><strong>' + esc(e.lbl) + '</strong> → ' + esc(nodeMap.get(e.to).title) + (e.anchor ? '<span class="anchor">[' + esc(e.anchor) + ']</span>' : '') + '</li>').join("") + '</ul>' : '<p class="ins-meta">终端组件，无向外调用</p>'}
+        \${outgoing.length ? '<ul>' + outgoing.map(e => '<li><span class="chip">' + esc(mechLabel[e.mechanism] || e.mechanism) + '</span> <strong>' + esc(e.lbl) + '</strong> → ' + esc(nodeMap.get(e.to).title) + '<div class="ins-meta">' + esc(e.detail || "") + (e.anchor ? '<span class="anchor">[' + esc(e.anchor) + ']</span>' : '') + '</div></li>').join("") + '</ul>' : '<p class="ins-meta">终端组件，无向外调用</p>'}
       </div>
       <div class="ins-box ib-in">
         <h3>被谁调用 / 驱动（\${incoming.length} 条）</h3>
-        \${incoming.length ? '<ul>' + incoming.map(e => '<li>' + esc(nodeMap.get(e.from).title) + ' → <strong>' + esc(e.lbl) + '</strong>' + (e.anchor ? '<span class="anchor">[' + esc(e.anchor) + ']</span>' : '') + '</li>').join("") + '</ul>' : '<p class="ins-meta">顶层入口组件，由人或外部系统直接触发</p>'}
+        \${incoming.length ? '<ul>' + incoming.map(e => '<li>' + esc(nodeMap.get(e.from).title) + ' → <span class="chip">' + esc(mechLabel[e.mechanism] || e.mechanism) + '</span> <strong>' + esc(e.lbl) + '</strong><div class="ins-meta">' + esc(e.detail || "") + (e.anchor ? '<span class="anchor">[' + esc(e.anchor) + ']</span>' : '') + '</div></li>').join("") + '</ul>' : '<p class="ins-meta">顶层入口组件，由人或外部系统直接触发</p>'}
       </div>
     </div>
   \`;
@@ -894,15 +1065,22 @@ function renderFacts() {
         <tbody>\${roleRows}</tbody>
       </table>\`;
   } else if (activeFactTab === "storage") {
-    const dbCards = [FACTS.storage.registry, FACTS.storage.writerClaims, FACTS.storage.imConnector, FACTS.storage.nativeTurns].map(db => \`
+    const dbCards = [
+      FACTS.storage.registry,
+      FACTS.storage.writerClaims,
+      FACTS.storage.scopeExtensions,
+      FACTS.storage.imConnector,
+      FACTS.storage.nativeTurns,
+    ].map(db => \`
       <div class="db-card">
         <h3><span>\${esc(db.file)}（\${db.count} 表 · \${esc(db.journalMode)}）</span><code>\${esc(db.source)}</code></h3>
         <div class="chip-list">\${db.tables.map(t => '<span class="chip">' + esc(t) + '</span>').join("")}</div>
       </div>\`).join("");
     const auxRows = FACTS.storage.auxiliaryFiles.map(a => \`<tr><td><code>\${esc(a.file)}</code></td><td><code>\${esc(a.source)}</code></td><td>\${esc(a.purpose)}</td></tr>\`).join("");
-    body.innerHTML = \`<div class="db-grid">\${dbCards}</div>
+    body.innerHTML = \`<p class="ins-meta" style="margin-bottom:8px">统计口径：按文件类别与各自表数单列，按实例创建的切片子库与合成锁文件单独列出，不混加。</p>
+      <div class="db-grid">\${dbCards}</div>
       <table class="ftable" style="margin-top:10px">
-        <thead><tr><th>局部 SQLite 文件</th><th>源码位置</th><th>用途</th></tr></thead>
+        <thead><tr><th>按实例创建或锁文件</th><th>源码位置</th><th>用途</th></tr></thead>
         <tbody>\${auxRows}</tbody>
       </table>\`;
   } else if (activeFactTab === "workbench") {
@@ -941,11 +1119,16 @@ function renderFacts() {
       </table>\`;
   } else {
     const checkRows = CHECKS.map(c => \`<tr><td><span class="pill-yes">PASS</span></td><td><strong>\${esc(c.name)}</strong></td><td>\${esc(c.detail)}</td></tr>\`).join("");
+    const cadenceRows = (FACTS.refreshCadences || []).map(c => \`<tr><td><strong>\${esc(c.target)}</strong></td><td>\${esc(c.mode)}</td><td>\${esc(c.detail)}</td><td><code>\${esc(c.source)}</code></td></tr>\`).join("");
     const wfChips = FACTS.workflows.topLevel.map(w => '<span class="chip">' + esc(w.name) + ' (' + esc(w.file) + ')</span>').join("");
     body.innerHTML = \`
       <table class="ftable">
-        <thead><tr><th>状态</th><th>漂移门禁项</th><th>核验结果</th></tr></thead>
+        <thead><tr><th>状态</th><th>漂移与控制权门禁项</th><th>核验结果</th></tr></thead>
         <tbody>\${checkRows}</tbody>
+      </table>
+      <table class="ftable" style="margin-top:12px">
+        <thead><tr><th>组件</th><th>刷新 / 推送机制</th><th>语义说明</th><th>源码锚点</th></tr></thead>
+        <tbody>\${cadenceRows}</tbody>
       </table>
       <p class="ins-meta" style="margin-top:10px"><strong>已登记的 \${FACTS.workflows.topLevel.length} 个顶层 Temporal Workflow：</strong></p>
       <div class="chip-list">\${wfChips}</div>\`;

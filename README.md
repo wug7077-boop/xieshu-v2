@@ -23,7 +23,7 @@
 
 ## 开发与验证
 
-Node.js 24。运行 `npm ci --ignore-scripts`、`npm run check:architecture` 和 `npm test`。领域规则位于 `src/domain`，Temporal workflow 位于 `src/engine`，GitHub 副作用由 `src/github` 实现。工作流历史使用原类型和 Activity 名称，以便重放既有实例。
+Node.js 24。运行 `npm ci --ignore-scripts`、`npm run check:architecture`、`npm run check:arch-docs` 和 `npm test`。领域规则位于 `src/domain`，Temporal workflow 位于 `src/engine`，GitHub 副作用由 `src/github` 实现。工作流历史使用原类型和 Activity 名称，以便重放既有实例。组件拓扑与实时代码事实见自动生成并经漂移门禁校验的[协枢组件架构](docs/explanation/design/协枢组件架构.html)。
 
 真实试点的原始运行、工作区绑定和人工决定保存在操作员本机。首版基线源自[旧仓固定提交](https://github.com/wug7077-boop/dsh-xieshu/commit/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595)，试点候选审批后由 GitHub 按完整 SHA 合并（[试点 PR](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/1)）。
 

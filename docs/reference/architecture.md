@@ -25,7 +25,8 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 | 项目接入、存储与退出 | [项目接入、存储模型与退出边界](architecture-onboarding.md) | 登记库与容器/实例模型、删前栅栏、SQLite DELETE 日志模式、4330 写入口与变更流、三层配置读写与退役、文档治理派发、工作树显示名 |
 | DSH 装配、注入与三层配置 | [DSH 装配、注入与三层配置架构](architecture-plugins-and-config.md) | DSH 宿主边界、16 场景试验、项目注入与共享底座、观察者调用边界、Agent 角色快照、配置退役预检、三层配置 v1 纯契约 |
 | 护栏、Git 钩子与运行时 Hook | [强制护栏、共享 Git 钩子与运行时 Hook](architecture-guards-and-hooks.md) | Floor 与工作树角色、L1 共享 Git 钩子、Claude/Codex/Antigravity 三端对称的 Stop 自检、PreTool R1–R4 与只读验收护栏、任务通信与恢复观察者 Hook、门禁诊断 |
-| DSH 插件接口与验收 | [DSH 插件开发架构](dsh-plugins.md) | 工作台请求链路、新能力落点、装配步骤、配置写入与宿主验收；各插件细则见[插件目录](dsh-plugins-catalog.md) |
+| DSH 插件接口与验收 | [DSH 插件开发架构](dsh-plugins.md) | 工作台请求链路、共享项目 CLI 最小环境底座、装配步骤、配置写入与宿主验收；各插件细则见[插件目录](dsh-plugins-catalog.md) |
+| 组件拓扑与实时证据图 | [协枢组件架构](../explanation/design/协枢组件架构.html) | 从源码实时抽取包、SQLite、三端能力与 C4 闭包，经 `npm run check:arch-docs` 校验控制权、Activity、只读验收零提交权与源码锚点；重生成命令 `npm run docs:arch` |
 | 旧仓 V1 规则对照 | [旧仓仍可复用的业务规则](../history/v1-reusable-rules.md) | V1 业务规则、反例与测试固定提交索引 |
 
 ## 模块依赖约束
@@ -38,6 +39,6 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 | 交付、试验与观察 | `task`/`experiment` CLI 可脱离 DSH 运行。观察配置只装配读取与展示，真实交付写操作由绑定任务的 Workflow 执行 | 在真实交付事件路由接受批准、重发或合并 | 直接运行 CLI，验证事件路由对 POST 返回 405 |
 | DSH 插件 | 需用 profile 独立选择、替换或启停的能力由插件提供。共享轨迹投影留在普通包，页面折叠留在前端 | 为单页显示函数注册常驻服务，或在插件卸载时改变真实任务状态 | 在宿主中装配、释放并重新装配，核对路由与资源生命周期 |
 
-- **机械强制范围**：每个 PR 运行 `npm run check:architecture`，按 ESM 运行时 `exports` 解析静态导入，强制校验全部层级隔离（C0 领域/契约、C1 Workflow、C2 后端无工作台与业务间孤立、C3 浏览器无服务端/IO、C4 五类 Hook 轻依赖与已审闭包基线、只读插件边界、跨包 `exports` 与未解析导入）。具体规则与 Hook 基线以代码为准，不在此复述明细。[依赖规则](../../.dependency-cruiser.cjs) · [检查入口](../../scripts/check-architecture.mjs) · [Hook 闭包基线](../../scripts/hook-closure-baseline.json) · [越界反例](../../test/architecture.test.mjs) · [浏览器凭据检查](../../test/browser-credentials.test.mjs)
+- **机械强制范围**：每个 PR 运行 `npm run check:architecture`，按 ESM 运行时 `exports` 解析静态导入，强制校验全部层级隔离（C0 领域/契约、C1 Workflow、C2 后端无工作台、禁止后端/受限控制命令/共享库直接引用 DSH 包且仅放行 `src/control/issue-observer.mjs` 经公开子入口 `@xieshu-v2/experiment-records/live-delivery-source` 访问、业务间孤立、C3 浏览器无服务端/IO、C4 五类 Hook 轻依赖与共享闭包遍历审计——新增未审依赖失败、删除依赖可通过并提示可清理项、跨包 `exports` 与未解析导入）。架构全景 HTML 与控制权不变量另由 `npm run check:arch-docs` 校验。具体规则与 Hook 基线以代码为准，不在此复述明细。[依赖规则](../../.dependency-cruiser.cjs) · [检查入口](../../scripts/check-architecture.mjs) · [共享闭包遍历](../../scripts/hook-closure.mjs) · [Hook 闭包基线](../../scripts/hook-closure-baseline.json) · [越界反例](../../test/architecture.test.mjs) · [浏览器凭据检查](../../test/browser-credentials.test.mjs)
 - **人工评审与行为测试覆盖**：运行时动态拼接的模块名、全局状态调用、模块内部行为及包间循环依赖仍由评审和行为测试核对。
 - **可信清单隔离**：控制端读取器解析配置与目标工作树真实路径并验证隔离，再把内容交给纯领域函数 `parseProject`。[控制端读取器](../../src/control/read-project.mjs) · [领域规则](../../src/domain/project.mjs)
