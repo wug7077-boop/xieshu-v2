@@ -21,44 +21,63 @@ export function auditHookClosure(bySource, entry, baseline, packageCatalog = {})
   const allowed = new Set([entry, ...baseline.local, ...baseline.builtins, ...allowedPackageFiles]);
   const entryPresent = bySource.has(entry);
 
-  const visited = new Set([entry]);
-  const paths = [[entry]];
+  // 1) 无截断真实静态可达遍历（防环）：独立于允许清单，真实反映入口可达的所有本地模块、内置模块、第三方包与网络能力。
+  const reachableVisited = new Set([entry]);
+  const reachableQueue = [entry];
   const actualLocal = new Set();
   const actualBuiltins = new Set();
   const actualPackageFiles = new Set();
+  const actualExternalPackages = new Set();
+
+  for (const from of reachableQueue) {
+    for (const dep of bySource.get(from)?.dependencies ?? []) {
+      if (reachableVisited.has(dep.resolved)) continue;
+      reachableVisited.add(dep.resolved);
+      const isBuiltin = Boolean(dep.coreModule) || baseline.builtins.includes(dep.resolved);
+      if (isBuiltin) {
+        actualBuiltins.add(dep.resolved);
+      } else if (dep.resolved.startsWith('node_modules/') || allowedPackageFiles.has(dep.resolved)) {
+        actualPackageFiles.add(dep.resolved);
+        const match = /(?:^|\/)node_modules\/(@[^/]+\/[^/]+|[^/]+)\//.exec(dep.resolved);
+        if (match) actualExternalPackages.add(match[1]);
+        reachableQueue.push(dep.resolved);
+      } else {
+        actualLocal.add(dep.resolved);
+        reachableQueue.push(dep.resolved);
+      }
+    }
+  }
+
+  // 2) 许可基线越界审计：仅沿允许集合继续展开，对首次越界边报告精确的入口到未审模块的链路。
+  const auditVisited = new Set([entry]);
+  const auditPaths = [[entry]];
   const violations = [];
 
-  for (const chain of paths) {
+  for (const chain of auditPaths) {
     const from = chain.at(-1);
     for (const dep of bySource.get(from)?.dependencies ?? []) {
-      if (visited.has(dep.resolved)) continue;
-      visited.add(dep.resolved);
+      if (auditVisited.has(dep.resolved)) continue;
+      auditVisited.add(dep.resolved);
       const nextChain = [...chain, dep.resolved];
       if (allowed.has(dep.resolved)) {
-        if (dep.coreModule || baseline.builtins.includes(dep.resolved)) {
-          actualBuiltins.add(dep.resolved);
-        } else if (dep.resolved.startsWith('node_modules/') || allowedPackageFiles.has(dep.resolved)) {
-          actualPackageFiles.add(dep.resolved);
-          paths.push(nextChain);
-        } else {
-          actualLocal.add(dep.resolved);
-          paths.push(nextChain);
-        }
+        const isBuiltin = Boolean(dep.coreModule) || baseline.builtins.includes(dep.resolved);
+        if (!isBuiltin) auditPaths.push(nextChain);
       } else {
         violations.push({ from, resolved: dep.resolved, module: dep.module, chain: nextChain });
       }
     }
   }
 
-  const actualPackages = baseline.packages.filter(pkg => {
+  const reviewedActualPackages = baseline.packages.filter(pkg => {
     const files = pkgFilesByName.get(pkg);
     return files && [...files].some(file => actualPackageFiles.has(file));
   });
+  const actualPackages = [...new Set([...reviewedActualPackages, ...actualExternalPackages])].sort();
   const sortedActualLocal = [...actualLocal].sort();
   const sortedActualBuiltins = [...actualBuiltins].sort();
   const unusedLocal = entryPresent ? baseline.local.filter(item => !actualLocal.has(item)) : [];
   const unusedBuiltins = entryPresent ? baseline.builtins.filter(item => !actualBuiltins.has(item)) : [];
-  const unusedPackages = entryPresent ? baseline.packages.filter(pkg => !actualPackages.includes(pkg)) : [];
+  const unusedPackages = entryPresent ? baseline.packages.filter(pkg => !reviewedActualPackages.includes(pkg)) : [];
 
   return {
     entry,
