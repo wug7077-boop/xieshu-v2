@@ -1,0 +1,688 @@
+{
+  "schemaVersion": 1,
+  "title": "协枢组件架构",
+  "kicker": "XIESHU V2 · 从真实代码实时抽取并经漂移门禁校验的系统全景图",
+  "outputHtml": "docs/explanation/design/协枢组件架构.html",
+  "defaultFocusNode": "wfV2",
+  "zones": [
+    {
+      "id": "z1",
+      "x": 12,
+      "y": 10,
+      "w": 1296,
+      "h": 116,
+      "lbl": "① 多端接入与事件通知中枢",
+      "sub": "4328 DSH 工作台 · 本地 CLI · 4330 纯 ESM 事件总线 & 同进程 Wake Gateway · 独立低权外部 IM 连接器"
+    },
+    {
+      "id": "z2",
+      "x": 12,
+      "y": 170,
+      "w": 1296,
+      "h": 116,
+      "lbl": "② 长程工作流编排层（Temporal 生态）",
+      "sub": "持久化状态机 · deliveryCoreV2 唯一交付核 · 专用非交付/切片/治理工作流 · systemd 工单控制器 & 治理 Worker"
+    },
+    {
+      "id": "z3",
+      "x": 12,
+      "y": 330,
+      "w": 1296,
+      "h": 116,
+      "lbl": "③ 工作区与会话编排层（Orca Orchestrator 细分）",
+      "sub": "隔离 Git 工作树与会话托管 · 独立协调 Run 与 Worker 派发 · Agent Mail 异步结构化收件箱"
+    },
+    {
+      "id": "z4",
+      "x": 12,
+      "y": 490,
+      "w": 1296,
+      "h": 122,
+      "lbl": "④ 多角色 AI Agents 执行层（5 类运行视角 · 对应 AGENT_ROLE_CATALOG 配置目录）",
+      "sub": "角色与权限隔离：协调 ≠ 实施 ≠ 独立审查 ≠ 调查 ≠ 无工具只读观察者（三端实时支持度见下方矩阵）"
+    },
+    {
+      "id": "z5",
+      "x": 12,
+      "y": 648,
+      "w": 1296,
+      "h": 116,
+      "lbl": "⑤ 本地安全护栏与会话钩子层（零远端网络 · 4 个护栏纯本地 / 沟通 Hook 仅走本机 4330 回环）",
+      "sub": "统一启动器 xieshu-hook（C4 闭包白名单审计）· 源仓项目级 Git 钩子（零第三方 npm，只拦活跃受管树）"
+    },
+    {
+      "id": "z6a",
+      "x": 12,
+      "y": 800,
+      "w": 648,
+      "h": 154,
+      "lbl": "⑥A 代码与托管平台（Git / GitHub 拆分）",
+      "sub": "本地隔离工作树 · GitHub CLI (gh) 受控调用面 · GitHub Actions 远端独立验真"
+    },
+    {
+      "id": "z6b",
+      "x": 668,
+      "y": 800,
+      "w": 640,
+      "h": 154,
+      "lbl": "⑥B 持久化状态与证据存储（DELETE 模式 SQLite 族群与归档）",
+      "sub": "registry 主库 · 源仓 writer-claims 写权库 · IM/轮次/切片局部库与离线归档"
+    }
+  ],
+  "nodes": [
+    {
+      "id": "ui4328",
+      "zone": "z1",
+      "x": 24,
+      "y": 40,
+      "w": 230,
+      "h": 76,
+      "cls": "cn-blue",
+      "tag": "Web 控制台 · 127.0.0.1:4328",
+      "title": "4328 DSH 工作台",
+      "sub1": "{{navCount}} 条页面路由 · {{dshBundleCount}} 插件 + {{sharedPkgCount}} 库",
+      "sub2": "浏览器零凭据 · 代理 4330 / CLI / 只读 Temporal",
+      "runtime": "DSH 宿主进程（bin/workbench.mjs），按 profiles/dsh/*.json（{{dshProfileCount}} 个 profile）按需装配。",
+      "desc": "操作员查看项目管理、任务对话、容器配置、Agent 配置、工作树、调查详情、真实交付、迭代试验、观察者与 CI 全景的统一界面。{{workbenchCmdCount}} 类常规配置写控经 daemon-client 走 4330 HTTP；高权本机安装/冒烟与部分只读巡检经 project-console 调用 bin/project.mjs；真实交付经 deliveryRecords 只读连接 Temporal；启用 --document-governance 时可随启动器拉起治理 Worker。",
+      "codePaths": [
+        "bin/workbench.mjs",
+        "packages/workbench-shell/navigation.mjs",
+        "packages/daemon-client/index.mjs",
+        "packages/project-console/commands.mjs",
+        "packages/experiment-records/src/delivery-records.mjs"
+      ],
+      "factKind": "workbench"
+    },
+    {
+      "id": "cli",
+      "zone": "z1",
+      "x": 272,
+      "y": 40,
+      "w": 196,
+      "h": 76,
+      "cls": "cn-blue",
+      "tag": "本机可信入口 · 脱离 DSH",
+      "title": "开发者 CLI 工具集",
+      "sub1": "xieshu / project / delivery",
+      "sub2": "run-task / experiment · 短命 ESM",
+      "runtime": "原生 Node.js ESM 短命命令（bin/{xieshu,project,delivery,run-task,experiment}.mjs）。",
+      "desc": "受 C2 边界保护、可完全脱离 4328 独立运行。承载项目接入退出、高权 Hook/Git 钩子装卸、定稿批准、开工启动（单 PR / 只读验收 / 父单协调 / 双切片）、合并批准（delivery get|approve）、健康诊断与离线 16 场景试验。",
+      "codePaths": [
+        "bin/xieshu.mjs",
+        "bin/project.mjs",
+        "bin/delivery.mjs",
+        "bin/run-task.mjs",
+        "bin/experiment.mjs"
+      ],
+      "factKind": "cli"
+    },
+    {
+      "id": "bus4330",
+      "zone": "z1",
+      "x": 486,
+      "y": 40,
+      "w": 268,
+      "h": 76,
+      "cls": "cn-teal",
+      "tag": "事件中枢 · 127.0.0.1:4330",
+      "title": "4330 事件总线 (HTTP + SSE)",
+      "sub1": "零框架纯 ESM · {{workbenchCmdCount}} 类写控命令",
+      "sub2": "change_seq 游标 · 幂等 409 · 续办 Update",
+      "runtime": "常驻纯 ESM 服务（bin/project.mjs communication serve，常由宿主机 systemd 守护）。",
+      "desc": "承载任务对话投影、{{workbenchCmdCount}} 类工作台配置写控与载荷幂等校验（command_receipts），按跨线程单调 change_seq 分页推送 Last-Event-ID SSE 给 4328 与外部 IM 连接器；直接以 Temporal Client 向原 deliveryCoreV2 Run 提交 claim/finishContinuation Update，并内置驱动无工具只读观察者。",
+      "codePaths": [
+        "src/control/communication-cli.mjs",
+        "src/control/communication-http.mjs",
+        "src/control/communication.mjs",
+        "src/control/workbench-commands.mjs",
+        "src/control/delivery-continuation-client.mjs",
+        "src/control/issue-observer.mjs"
+      ],
+      "factKind": "bus4330"
+    },
+    {
+      "id": "wakegw",
+      "zone": "z1",
+      "x": 772,
+      "y": 40,
+      "w": 252,
+      "h": 76,
+      "cls": "cn-teal",
+      "tag": "4330 同进程独占发件网关",
+      "title": "Wake Gateway 唤醒网关",
+      "sub1": "wake_outbox · 终态收敛与退避",
+      "sub2": "受限暴露 coordinatorHandle",
+      "runtime": "与 4330 运行于同一进程内（src/control/wake-gateway.mjs + wake-outbox.mjs）。",
+      "desc": "独占专属 Orca 发件终端，负责有新留言/Worker 报告/续办待办时合批唤醒主协调 Agent，具备终态收敛、1 小时不可达宽限与退避节流；并向后台控制器提供经核验的协调终端句柄供自动派审与反馈复用。",
+      "codePaths": [
+        "src/control/wake-gateway.mjs",
+        "src/control/wake-outbox.mjs",
+        "src/control/controller-wake-client.mjs"
+      ]
+    },
+    {
+      "id": "imconn",
+      "zone": "z1",
+      "x": 1042,
+      "y": 40,
+      "w": 254,
+      "h": 76,
+      "cls": "cn-violet",
+      "tag": "独立低权 OS 进程 · 纯 Node 内建",
+      "title": "外部 IM 连接器",
+      "sub1": "bin/im-connector.mjs",
+      "sub2": "验签防重放 · 消费 SSE 卡片出站",
+      "runtime": "独立低权系统身份进程（bin/im-connector.mjs + src/adapters/channels/*.mjs），无权读取主库与高权凭据。",
+      "desc": "对接外部办公聊天工具：验签、nonce 防重放与 channel_inbox 去重后以限范围 source token 入站 4330（只读查询与普通留言）；订阅 Last-Event-ID SSE 驱动自有 channel_outbox 发送与原键对账外部通知。",
+      "codePaths": [
+        "bin/im-connector.mjs",
+        "src/adapters/channels/connector.mjs",
+        "src/adapters/channels/inbound.mjs",
+        "src/adapters/channels/outbox.mjs",
+        "src/adapters/channels/store.mjs"
+      ]
+    },
+    {
+      "id": "temporal",
+      "zone": "z2",
+      "x": 24,
+      "y": 200,
+      "w": 246,
+      "h": 76,
+      "cls": "cn-teal",
+      "tag": "状态机底座 · 外部常驻服务",
+      "title": "Temporal Server",
+      "sub1": "持久化事件历史 · 定时器",
+      "sub2": "Signal / Update · 离线历史重放",
+      "runtime": "宿主机常驻 Temporal 服务（地址保存于项目登记或 TEMPORAL_ADDRESS，离线试验自动拉起本地临时服务）。",
+      "desc": "保存全部长程 Workflow 执行历史、断点状态与可靠回调通道，保证宿主机重启或网络抖动后从精确断点恢复，并支撑全部存活 Workflow 的离线历史重放验证（test/replay-history.test.mjs）。",
+      "codePaths": [
+        "src/control/issue-task-entry.mjs",
+        "test/replay-history.test.mjs"
+      ]
+    },
+    {
+      "id": "wfV2",
+      "zone": "z2",
+      "x": 290,
+      "y": 200,
+      "w": 346,
+      "h": 76,
+      "cls": "cn-teal",
+      "tag": "唯一交付引擎 · V8 确定性沙箱",
+      "title": "deliveryCoreV2 交付编排核",
+      "sub1": "单 Run 贯通 · 有序分离式门禁(6 态)",
+      "sub2": "跃迁落库 · 原 Run UpdateID 裁决续办",
+      "runtime": "确定性 V8 沙箱 Workflow（src/engine/delivery-core-v2.ts，受 C1 规则约束禁止碰 I/O）。",
+      "desc": "V1 退场（ADR-0002）后受管单 PR 与切片子交付的唯一交付引擎：启动钉住有序 gateManifest，严格分离只读门禁与副作用三段对账（ensure → dispatchOnce → reconcile），跃迁写本地 workflow_transition_events 消除轮询，并作为原 Run 裁决续办 claim/finish。",
+      "codePaths": [
+        "src/engine/delivery-core-v2.ts",
+        "src/domain/delivery-core.mjs",
+        "src/platform/contracts/delivery-gates.mjs",
+        "src/control/separated-gate-executor.mjs",
+        "src/control/delivery-core-activities.mjs"
+      ],
+      "factKind": "workflows"
+    },
+    {
+      "id": "wfAux",
+      "zone": "z2",
+      "x": 656,
+      "y": 200,
+      "w": 318,
+      "h": 76,
+      "cls": "cn-teal",
+      "tag": "非交付 / 切片 / 治理工作流群",
+      "title": "专用编排工作流群",
+      "sub1": "{{auxWorkflowCount}} 个顶层 Workflow + 1 内部续办模块",
+      "sub2": "readOnlyAcceptance · coord · slices · docGov",
+      "runtime": "src/engine/ 其余 {{auxEngineFileCount}} 个 TS 文件（{{auxWorkflowCount}} 个顶层 Workflow + {{helperWorkflowCount}} 内部复用模块）。",
+      "desc": "分别承载零写权的只读验收（readOnlyAcceptance）、父单协调（issueCoordination）、双切片并行收集（parallelSliceCollection）、分拆/合成发布（slicePrDelivery，子交付委托 deliveryCoreV2）以及文档治理（documentGovernance）。",
+      "codePaths": [
+        "src/engine/issue-non-delivery.ts",
+        "src/engine/issue-continuation.ts",
+        "src/engine/parallel-slices.ts",
+        "src/engine/slice-pr-delivery.ts",
+        "src/engine/document-governance.ts"
+      ],
+      "factKind": "workflows"
+    },
+    {
+      "id": "workers",
+      "zone": "z2",
+      "x": 994,
+      "y": 200,
+      "w": 302,
+      "h": 76,
+      "cls": "cn-slate",
+      "tag": "宿主机托管进程 · Activity 宿主",
+      "title": "systemd 工单控制器 & 治理 Worker",
+      "sub1": "仓库自动托管 xieshu-issue-*.service",
+      "sub2": "异常接回 · 治理 Worker 可独立或随 4328 启停",
+      "runtime": "bin/issue-task-controller.mjs（每工单独立 systemd user unit）+ bin/governance-worker-process.mjs（可经 project governance-worker 常驻或随 workbench 启动）。",
+      "desc": "实际挂载 Temporal Worker 并执行外部 Activity 适配器（调 Orca、Git、gh、SQLite）；单工单崩溃由 systemd 自动重启沿原登记接回，终态后自动 disable 释放。",
+      "codePaths": [
+        "bin/issue-task-controller.mjs",
+        "src/control/issue-controller.mjs",
+        "src/control/run-issue-task.mjs",
+        "bin/governance-worker-process.mjs"
+      ]
+    },
+    {
+      "id": "orcaWt",
+      "zone": "z3",
+      "x": 24,
+      "y": 360,
+      "w": 396,
+      "h": 76,
+      "cls": "cn-amber",
+      "tag": "Orca 工作区与会话底座",
+      "title": "Orca 工作树与会话托管",
+      "sub1": "隔离建树 · 中文显示名 · 只读保护/回收",
+      "sub2": "结构化会话 / 终端 · 4330 专属发件终端",
+      "runtime": "Orca Runtime + Orca CLI（src/agents/{orca,native-orca,issue-worktree,worktree-name,clarification-worktree}.mjs）。",
+      "desc": "为交付单、切片、只读验收、澄清主题、调查与审查创建隔离 Git 工作树并维护中文显示名；承载各角色 AI 的结构化聊天或终端会话，并提供 4330 独占发件终端。",
+      "codePaths": [
+        "src/agents/orca.mjs",
+        "src/agents/native-orca.mjs",
+        "src/agents/issue-worktree.mjs",
+        "src/agents/worktree-name.mjs",
+        "src/agents/clarification-worktree.mjs"
+      ]
+    },
+    {
+      "id": "orcaRun",
+      "zone": "z3",
+      "x": 442,
+      "y": 360,
+      "w": 420,
+      "h": 76,
+      "cls": "cn-amber",
+      "tag": "Orca 编排调度器",
+      "title": "Orca 编排 Run & Worker 派发",
+      "sub1": "按委托建隔离协调 Run (run-create)",
+      "sub2": "派发委托 Worker / 调查 / 独立审查 Reviewer",
+      "runtime": "orca orchestration run-create / worker-start / worker-release（src/agents/{worker-dispatch,delegation-worktree,clarification-worker}.mjs）。",
+      "desc": "前台主会话或后台控制器（经 4330 受限 coordinatorHandle）为每笔委托、调查或自动派审创建独立 Orca Run，避免共享默认 Run 竞争，回执丢失时按原 Run 只读核对。（注：无工具只读观察者不走此处，由 4330 直接拉起一次性空目录 CLI。）",
+      "codePaths": [
+        "src/agents/worker-dispatch.mjs",
+        "src/agents/delegation-worktree.mjs",
+        "src/agents/clarification-worker.mjs",
+        "src/control/issue-delegation.mjs",
+        "src/control/investigation-dispatch.mjs"
+      ]
+    },
+    {
+      "id": "orcaMail",
+      "zone": "z3",
+      "x": 884,
+      "y": 360,
+      "w": 412,
+      "h": 76,
+      "cls": "cn-amber",
+      "tag": "Orca 异步回信通道",
+      "title": "Orca Agent Mail 收件箱",
+      "sub1": "worker_done 报告与产物路径投递",
+      "sub2": "独立审查结构化结论 · 原键只读核收",
+      "runtime": "orca orchestration mail / inbox / send（src/agents/orca-mail.mjs + src/control/issue-worker-mail.mjs）。",
+      "desc": "承接实施/委托 Worker、调查 Worker 与独立审查 Reviewer 的结构化结果回信；控制端按原 Run、Task、Dispatch、会话与完整 SHA 幂等核收，绝不依赖口头传话。",
+      "codePaths": [
+        "src/agents/orca-mail.mjs",
+        "src/control/issue-worker-mail.mjs",
+        "src/control/issue-review.mjs"
+      ]
+    },
+    {
+      "id": "agLead",
+      "zone": "z4",
+      "x": 24,
+      "y": 520,
+      "w": 244,
+      "h": 82,
+      "cls": "cn-ok",
+      "tag": "运行角色 ① · 发起/主会话",
+      "title": "主协调 Agent",
+      "sub1": "需求澄清 · 任务对话接续与派工",
+      "sub2": "无独立主会话时由交付会话自承接",
+      "runtime": "绑定事项主会话（一会话一在途事项），受澄清与任务通信 Hook 守护（Claude / Codex / Antigravity）。",
+      "desc": "负责与人沟通澄清、整理任务卡、在对话中接收报告与唤醒通知、汇总双候选或前提失效证据并提请人工拍板；只剩等回信时结束回合不空等。普通单 PR 工单在开工前无已绑定主会话时，由交付会话直接承接任务对话。",
+      "codePaths": [
+        "src/domain/main-agent-drive.mjs",
+        "src/control/communication-drive.mjs"
+      ],
+      "factKind": "agents"
+    },
+    {
+      "id": "agImpl",
+      "zone": "z4",
+      "x": 280,
+      "y": 520,
+      "w": 244,
+      "h": 82,
+      "cls": "cn-ok",
+      "tag": "运行角色 ② · delivery/slice/gov/accept",
+      "title": "实施 / 切片 / 验收 Agent",
+      "sub1": "隔离树编码自测 · 交卷完整 SHA",
+      "sub2": "只读验收支持 {{acceptanceAgents}}",
+      "runtime": "按 AGENT_ROLE_CATALOG 对应 delivery / worker / slice / governance / acceptance 角色装配，受写权库与护栏约束。",
+      "desc": "交付/切片/治理角色运行在持有源仓 writer claim 的隔离工作树内，仅做本地提交并按 XIESHU_CANDIDATE / XIESHU_BLOCKED 末行交卷；只读验收（acceptance）运行在只读保护树内零写入，仅发验收报告消息。",
+      "codePaths": [
+        "src/platform/contracts/agent-profiles.mjs",
+        "src/control/agent-profiles.mjs",
+        "src/business/acceptance/definition.mjs"
+      ],
+      "factKind": "agents"
+    },
+    {
+      "id": "agRev",
+      "zone": "z4",
+      "x": 536,
+      "y": 520,
+      "w": 244,
+      "h": 82,
+      "cls": "cn-ok",
+      "tag": "运行角色 ③ · review ({{reviewAgents}})",
+      "title": "独立审查 Reviewer",
+      "sub1": "独立隔离树只读审查指定 40 位 SHA",
+      "sub2": "经 Agent Mail 回报结构化结论",
+      "runtime": "由 deliveryCoreV2 副作用门禁按 SHA 自动派发至独立隔离树（role=review）。",
+      "desc": "使用仓级/全局配置的独立 Agent、模型与思维强度，对照定稿任务卡与差异基准复核候选代码，经 Agent Mail 回传通过/待修结论；换 SHA 自动开启新一轮复审。",
+      "codePaths": [
+        "src/domain/issue-review.mjs",
+        "src/control/issue-review.mjs"
+      ],
+      "factKind": "agents"
+    },
+    {
+      "id": "agInv",
+      "zone": "z4",
+      "x": 792,
+      "y": 520,
+      "w": 244,
+      "h": 82,
+      "cls": "cn-ok",
+      "tag": "运行角色 ④ · investigation ({{investigationAgents}})",
+      "title": "调查 Worker Agent",
+      "sub1": "定稿前基线复现与事实查证 (A→B)",
+      "sub2": "默认只读 · 获批可宿主权限实跑",
+      "runtime": "在复用或临时冒烟调查树内经 Orca Run 派发（role=investigation），跳过澄清注入 Hook。",
+      "desc": "依据用户整版批准的草稿版本、代码基准与执行模式开展限定范围调查，并将原始实证留档经 Agent Mail 回报主协调 Agent 写回草稿。",
+      "codePaths": [
+        "src/control/investigation-approval.mjs",
+        "src/control/investigation-dispatch.mjs",
+        "src/agents/clarification-worker.mjs"
+      ],
+      "factKind": "agents"
+    },
+    {
+      "id": "agObs",
+      "zone": "z4",
+      "x": 1048,
+      "y": 520,
+      "w": 244,
+      "h": 82,
+      "cls": "cn-ok",
+      "tag": "运行角色 ⑤ · observer ({{observerAgents}})",
+      "title": "无工具只读观察者",
+      "sub1": "由 4330 直拉空临时目录一次性 CLI",
+      "sub2": "不经 Orca Run · 零写入工具权限",
+      "runtime": "由 4330 进程内 src/control/issue-observer.mjs 调 src/agents/issue-observer.mjs，在 /tmp/xieshu-observer-* 直接执行无工具只读 CLI（当前支持 {{observerRunners}}）。",
+      "desc": "在会话恢复与拟整单交付前只读核对上下文、历史回执与交付状态一致性，输出结构化情报存入主库并在工作台 /xieshu/observer/ 展示；刻意绕开 Orca 交互启动以杜绝工作树与工具权限泄露。",
+      "codePaths": [
+        "src/control/issue-observer.mjs",
+        "src/agents/issue-observer.mjs",
+        "src/domain/issue-observer.mjs"
+      ],
+      "factKind": "agents"
+    },
+    {
+      "id": "hookUser",
+      "zone": "z5",
+      "x": 24,
+      "y": 678,
+      "w": 622,
+      "h": 76,
+      "cls": "cn-rose",
+      "tag": "用户级统一 Hook 启动器 · C4 闭包审计",
+      "title": "xieshu-hook（4 类运行时 Hook）",
+      "sub1": "① 澄清  ② PreTool R1-R4({{pretoolAgents}})  ③ Stop 自检 [均零网络]  ④ 任务通信 [走本机 4330 回环]",
+      "sub2": "POSIX exec 转发 · Floor 安全下界（损坏 Fail-Closed）· hook-closure-baseline.json 冻结审计",
+      "runtime": "~/.local/bin/xieshu-hook -> bin/{clarification,pretool-guard,stop-guard,communication}-hook.mjs。",
+      "desc": "澄清、PreTool 护栏（当前覆盖 {{pretoolAgents}}）与 Stop 交卷自检全程零网络纯本地只读核验 SQLite；任务通信 Hook 通过回环 HTTP 访问 127.0.0.1:4330 读写推进态/归档问答，并在本地维护 *.turns.sqlite（含 Antigravity 防空等 schedule 拦截）。",
+      "codePaths": [
+        "src/control/global-trigger.mjs",
+        "bin/clarification-hook.mjs",
+        "bin/pretool-guard-hook.mjs",
+        "bin/stop-guard-hook.mjs",
+        "bin/communication-hook.mjs",
+        "scripts/hook-closure-baseline.json"
+      ],
+      "factKind": "hooks"
+    },
+    {
+      "id": "hookGit",
+      "zone": "z5",
+      "x": 672,
+      "y": 678,
+      "w": 624,
+      "h": 76,
+      "cls": "cn-rose",
+      "tag": "源仓项目级 Git 钩子 · 零第三方 npm · 零网络",
+      "title": "项目级 Git 钩子（pre-commit / pre-push）",
+      "sub1": "装于源仓 <git-common-dir>/xieshu-v2/git-hooks/（按需求者集合与 SHA-256 指纹装卸）",
+      "sub2": "只拦活跃受管任务树：白名单越界/冲突标记拦截、敏感路径提示、阻断直接 push",
+      "runtime": "src/agents/git-hook-check.mjs（C4 规则 git-hook-no-npm 强制仅用本地模块与 Node 内建，闭包仅 {{gitHookLocalCount}} 个本地模块）。",
+      "desc": "直接守住 Git 入口且不信任自报 session；只读源仓 writer-claims.sqlite 核对活跃受管树（交付/切片/治理与只读验收树），开发者的普通本地分支零打扰，卸载时保全用户原有钩子。",
+      "codePaths": [
+        "src/agents/git-hook-check.mjs",
+        "src/control/project-git-hooks.mjs",
+        "src/domain/guard-floor.mjs",
+        "src/domain/path-policy.mjs"
+      ],
+      "factKind": "hooks"
+    },
+    {
+      "id": "gitLocal",
+      "zone": "z6a",
+      "x": 24,
+      "y": 830,
+      "w": 194,
+      "h": 86,
+      "cls": "cn-slate",
+      "tag": "本地代码设施",
+      "title": "本地 Git 仓库 & 工作树",
+      "sub1": "主仓 + 5 类隔离工作树",
+      "sub2": "分支/提交/基线/干净度事实",
+      "runtime": "本机 Git 仓库与 Orca 托管工作树目录（含 .git 公共管理目录）。",
+      "desc": "承载主线分支与交付/切片/只读验收/澄清/调查/审查等隔离物理工作树；提供 40 位完整 HEAD SHA、差异基线、路径范围与合并前干净度核验。",
+      "codePaths": [
+        "src/agents/workspace-writer.mjs",
+        "src/agents/integration-candidate.mjs"
+      ]
+    },
+    {
+      "id": "ghCli",
+      "zone": "z6a",
+      "x": 230,
+      "y": 830,
+      "w": 204,
+      "h": 86,
+      "cls": "cn-blue",
+      "tag": "托管平台命令适配面",
+      "title": "GitHub CLI (gh) & API",
+      "sub1": "读 Issue · 推分支 · 建/找回 PR",
+      "sub2": "受控合并 PUT · 采 CI 全景",
+      "runtime": "src/github/{api,activities,candidate-check,project-checks,project-remote}.mjs + packages/ci-panorama/。",
+      "desc": "协枢与 GitHub 交互的唯一受控通道：拆分首推与建 PR 为独立外写，回执不明时分页只读找回唯一同源 PR、核验远端 ref 与合并 SHA，并供工作台 CI 全景插件只读采集多仓流水线状态。",
+      "codePaths": [
+        "src/github/api.mjs",
+        "src/github/activities.mjs",
+        "src/github/candidate-check.mjs",
+        "src/github/project-checks.mjs",
+        "src/github/project-remote.mjs",
+        "packages/ci-panorama/src/index.mjs"
+      ]
+    },
+    {
+      "id": "ghActions",
+      "zone": "z6a",
+      "x": 446,
+      "y": 830,
+      "w": 202,
+      "h": 86,
+      "cls": "cn-blue",
+      "tag": "远端独立自动化验真",
+      "title": "GitHub Actions 流水线",
+      "sub1": "PR 首验（按改动选测）",
+      "sub2": "批准后主线合并重测 (attempt>1)",
+      "runtime": "GitHub 托管端 Workflows + scripts/delivery-verification.mjs。",
+      "desc": "独立于本机运行的远端验真系统：首次发布与返修按改动范围选跑集成套件；维护者批准后自动在最新目标分支合并快照上执行完整全量重测，绿灯方可合入。",
+      "codePaths": [
+        "scripts/delivery-verification.mjs"
+      ]
+    },
+    {
+      "id": "dbMain",
+      "zone": "z6b",
+      "x": 680,
+      "y": 830,
+      "w": 198,
+      "h": 86,
+      "cls": "cn-violet",
+      "tag": "库 1 · DELETE 模式 · {{mainTableCount}} 表",
+      "title": "registry.sqlite 主库",
+      "sub1": "三层身份 · 对话 · change_seq",
+      "sub2": "gate_intents · wake_outbox",
+      "runtime": "控制树主库（src/control/project-store.mjs，短同步 BEGIN IMMEDIATE + PRAGMA foreign_keys = ON）。",
+      "desc": "全系统业务与协作状态主库（共 {{mainTableCount}} 张表）：存 project_identities/containers/instances、resource_bindings、draining 墓碑、command_receipts、gate_intents、workflow_transition_events、injection_leases、分层配置（global_config/project_config/container_config_overrides）与 agent_profiles。",
+      "codePaths": [
+        "src/control/project-store.mjs",
+        "src/control/lifecycle-drain.mjs"
+      ],
+      "factKind": "storage"
+    },
+    {
+      "id": "dbClaims",
+      "zone": "z6b",
+      "x": 890,
+      "y": 830,
+      "w": 194,
+      "h": 86,
+      "cls": "cn-violet",
+      "tag": "库 2 · 源仓 DELETE · {{claimsTableCount}} 表",
+      "title": "writer-claims.sqlite",
+      "sub1": "跨容器排他写权 + 只读树标记",
+      "sub2": "三道本地护栏共同事实源",
+      "runtime": "驻留各源仓 <git-common-dir>/xieshu-v2/writer-claims.sqlite（src/agents/writer-claims.mjs + project-store ATTACH）。",
+      "desc": "物理工作树写租约与只读保护唯一权威（共 {{claimsTableCount}} 张表：writer_operations / writer_events / writer_bindings + ATTACH 写入的 readonly_workspaces）；DELETE 模式保证无 sidecar 只读目录稳定打开。",
+      "codePaths": [
+        "src/agents/writer-claims.mjs",
+        "src/control/project-store.mjs"
+      ],
+      "factKind": "storage"
+    },
+    {
+      "id": "dbExtra",
+      "zone": "z6b",
+      "x": 1096,
+      "y": 830,
+      "w": 200,
+      "h": 86,
+      "cls": "cn-violet",
+      "tag": "局部 SQLite 族群 & 归档",
+      "title": "IM / 轮次 / 切片库 & 归档",
+      "sub1": "IM({{imTableCount}}表) · 轮次({{turnsTableCount}}表) · 切片核库",
+      "sub2": ".xieshu/ & experiment-history",
+      "runtime": "channel-connector.sqlite（DELETE {{imTableCount}} 表）+ *.turns.sqlite（{{turnsTableCount}} 表）+ 切片子交付 delivery-core.sqlite + 合成锁库 + 签收/试验归档。",
+      "desc": "IM 连接器库物理隔离于主库，负责去重与外部卡片出站对账；沟通 Hook 维护进程间私有轮次库 *.turns.sqlite；独立切片子交付写入 <subWorkflowId>/delivery-core.sqlite；.xieshu/ 与 experiment-history 支撑离线对比和历史回溯。",
+      "codePaths": [
+        "src/adapters/channels/store.mjs",
+        "src/control/communication-native-turn.mjs",
+        "src/control/slice-pr-activities.mjs",
+        "src/agents/integration-candidate.mjs"
+      ],
+      "factKind": "storage"
+    }
+  ],
+  "edges": [
+    { "id": "e1", "flows": ["delivery"], "kind": "deliv", "from": "cli", "to": "workers", "lbl": "启动工单 / delivery approve", "d": "M390 116 L390 135 L1145 135 L1145 200", "lx": 980, "ly": 135, "evidence": { "file": "bin/xieshu.mjs", "pattern": "startIssueController" } },
+    { "id": "e2", "flows": ["delivery"], "kind": "deliv", "from": "workers", "to": "temporal", "lbl": "挂载 Worker / 轮询队列", "d": "M1080 276 L1080 296 L147 296 L147 276", "lx": 460, "ly": 296, "evidence": { "file": "src/control/run-issue-task.mjs", "pattern": "Worker\\.create|NativeConnection" } },
+    { "id": "e3", "flows": ["delivery"], "kind": "deliv", "from": "temporal", "to": "wfV2", "lbl": "驱动 deliveryCoreV2", "d": "M225 200 L225 135 L330 135 L330 200", "lx": 275, "ly": 135, "evidence": { "file": "src/engine/delivery-core-v2.ts", "pattern": "export async function deliveryCoreV2" } },
+    { "id": "e4", "flows": ["delivery", "clarify"], "kind": "deliv", "from": "temporal", "to": "wfAux", "lbl": "驱动只读/切片/治理", "d": "M145 200 L145 157 L815 157 L815 200", "lx": 560, "ly": 157, "evidence": { "file": "src/engine/issue-non-delivery.ts", "pattern": "export async function readOnlyAcceptance" } },
+    { "id": "e5", "flows": ["delivery"], "kind": "orch", "from": "wfV2", "to": "orcaWt", "lbl": "建隔离交付树 + 绑主会话", "d": "M355 276 L355 360", "lx": 260, "ly": 318, "evidence": { "file": "src/engine/delivery-core-v2.ts", "pattern": "launchIssueWorkspace" } },
+    { "id": "e6", "flows": ["delivery"], "kind": "orch", "from": "wfV2", "to": "orcaRun", "lbl": "ensure→dispatch 独立派审", "d": "M555 276 L555 360", "lx": 620, "ly": 318, "evidence": { "file": "src/control/delivery-core-activities.mjs", "pattern": "dispatchGateOnce|issue-review|review" } },
+    { "id": "e7", "flows": ["delivery"], "kind": "orch", "from": "orcaWt", "to": "agImpl", "lbl": "托管实施 / 验收会话", "d": "M345 436 L345 520", "lx": 345, "ly": 458, "evidence": { "file": "src/agents/issue-worktree.mjs", "pattern": "prepareIssueWorktree" } },
+    { "id": "e8", "flows": ["delivery"], "kind": "orch", "from": "orcaRun", "to": "agRev", "lbl": "独立 Run 派审", "d": "M658 436 L658 520", "lx": 635, "ly": 458, "evidence": { "file": "src/agents/worker-dispatch.mjs", "pattern": "worker-start" } },
+    { "id": "e9", "flows": ["delivery"], "kind": "orch", "from": "agRev", "to": "orcaMail", "lbl": "投递结构化审查结论", "d": "M725 520 L725 478 L985 478 L985 436", "lx": 865, "ly": 478, "evidence": { "file": "src/agents/orca-mail.mjs", "pattern": "orchestration" } },
+    { "id": "e10", "flows": ["delivery"], "kind": "orch", "from": "wfV2", "to": "orcaMail", "lbl": "按原键只读核收结论", "d": "M612 276 L612 306 L1040 306 L1040 360", "lx": 795, "ly": 296, "evidence": { "file": "src/control/issue-review.mjs", "pattern": "orca-mail|collect|review" } },
+    { "id": "e11", "flows": ["delivery"], "kind": "deliv", "from": "agImpl", "to": "gitLocal", "lbl": "本地提交完整 SHA", "d": "M330 602 L330 630 L102 630 L102 830", "lx": 205, "ly": 630, "evidence": { "file": "src/domain/candidate-marker.mjs", "pattern": "XIESHU_CANDIDATE" } },
+    { "id": "e12", "flows": ["delivery"], "kind": "deliv", "from": "wfV2", "to": "ghCli", "lbl": "首推/建PR/批准合并(只读对账)", "d": "M425 276 L425 306 L16 306 L16 782 L325 782 L325 830", "lx": 275, "ly": 782, "evidence": { "file": "src/github/activities.mjs", "pattern": "publishCandidate|mergeApprovedCandidate|pushInitialCandidate" } },
+    { "id": "e13", "flows": ["delivery"], "kind": "deliv", "from": "ghCli", "to": "ghActions", "lbl": "触发首验与批准后全量重测", "d": "M380 916 L380 935 L547 935 L547 916", "lx": 480, "ly": 935, "evidence": { "file": "scripts/delivery-verification.mjs", "pattern": "delivery-checks|attempt|verify" } },
+    { "id": "e14", "flows": ["delivery"], "kind": "deliv", "from": "gitLocal", "to": "ghCli", "lbl": "核对分支与完整 SHA", "d": "M121 916 L121 935 L285 935 L285 916", "lx": 190, "ly": 935, "evidence": { "file": "src/github/candidate-check.mjs", "pattern": "git|sha|baseSha" } },
+
+    { "id": "e15", "flows": ["notify"], "kind": "event", "from": "ui4328", "to": "bus4330", "lbl": "受限 HTTP 写控 + SSE 订阅", "d": "M145 116 L145 137 L545 137 L545 116", "lx": 335, "ly": 137, "evidence": { "file": "packages/daemon-client/index.mjs", "pattern": "127\\.0\\.0\\.1:4330|/v1/" } },
+    { "id": "e16", "flows": ["notify"], "kind": "event", "from": "imconn", "to": "bus4330", "lbl": "source token 入站 + 消费 SSE", "d": "M1110 116 L1110 158 L620 158 L620 116", "lx": 1000, "ly": 158, "evidence": { "file": "src/adapters/channels/client.mjs", "pattern": "/v1/events|Last-Event-ID|Authorization" } },
+    { "id": "e17", "flows": ["notify"], "kind": "event", "from": "bus4330", "to": "wakegw", "lbl": "同进程事件触发唤醒入队", "d": "M754 78 L772 78", "lx": 763, "ly": 60, "evidence": { "file": "src/control/communication-cli.mjs", "pattern": "wakeGateway\\(" } },
+    { "id": "e18", "flows": ["notify", "delivery"], "kind": "event", "from": "wakegw", "to": "orcaRun", "lbl": "受限 coordinatorHandle", "d": "M855 116 L855 318 L845 318 L845 360", "lx": 955, "ly": 318, "evidence": { "file": "src/control/controller-wake-client.mjs", "pattern": "senderHealth" } },
+    { "id": "e19", "flows": ["notify"], "kind": "event", "from": "wakegw", "to": "orcaWt", "lbl": "专属发件终端唤醒主会话", "d": "M820 116 L820 147 L215 147 L215 360", "lx": 245, "ly": 296, "evidence": { "file": "src/control/wake-gateway.mjs", "pattern": "initializeSender|wake_outbox" } },
+    { "id": "e20", "flows": ["notify", "clarify"], "kind": "orch", "from": "orcaWt", "to": "agLead", "lbl": "投递唤醒与待办", "d": "M146 436 L146 520", "lx": 146, "ly": 458, "evidence": { "file": "src/agents/communication-session.mjs", "pattern": "ORCA_AGENT_SESSION_ID" } },
+    { "id": "e21", "flows": ["notify"], "kind": "data", "from": "bus4330", "to": "dbMain", "lbl": "短事务读写 + change_seq", "d": "M645 116 L645 135 L1304 135 L1304 782 L778 782 L778 830", "lx": 945, "ly": 782, "evidence": { "file": "src/control/communication-http.mjs", "pattern": "streamChanges|afterSeq" } },
+    { "id": "e22", "flows": ["notify", "delivery"], "kind": "data", "from": "wfV2", "to": "dbMain", "lbl": "跃迁事件 + gate_intents", "d": "M495 276 L495 310 L656 310 L656 782 L742 782 L742 830", "lx": 590, "ly": 630, "evidence": { "file": "src/control/project-store.mjs", "pattern": "workflow_transition_events" } },
+    { "id": "e23", "flows": ["notify"], "kind": "data", "from": "imconn", "to": "dbExtra", "lbl": "inbox 去重 + channel_outbox", "d": "M1260 116 L1260 135 L1312 135 L1312 782 L1200 782 L1200 830", "lx": 1215, "ly": 782, "evidence": { "file": "src/adapters/channels/store.mjs", "pattern": "channel_outbox" } },
+    { "id": "e24", "flows": ["notify"], "kind": "data", "from": "cli", "to": "dbMain", "lbl": "同事务用例直写主库", "d": "M368 116 L368 158 L664 158 L664 782 L715 782 L715 830", "lx": 525, "ly": 158, "evidence": { "file": "bin/project.mjs", "pattern": "openProjectStore|projectStorePath" } },
+    { "id": "e39", "flows": ["notify", "delivery"], "kind": "event", "from": "bus4330", "to": "temporal", "lbl": "claim/finishContinuation Update", "d": "M515 116 L515 148 L185 148 L185 200", "lx": 360, "ly": 148, "evidence": { "file": "src/control/delivery-continuation-client.mjs", "pattern": "claimContinuation|finishContinuation" } },
+
+    { "id": "e25", "flows": ["clarify"], "kind": "orch", "from": "agLead", "to": "orcaRun", "lbl": "批准后派发调查/双候选", "d": "M212 520 L212 458 L565 458 L565 436", "lx": 370, "ly": 458, "evidence": { "file": "src/control/investigation-dispatch.mjs", "pattern": "clarification-worker|dispatch" } },
+    { "id": "e26", "flows": ["clarify"], "kind": "orch", "from": "orcaRun", "to": "agInv", "lbl": "派发只读/宿主实跑调查", "d": "M795 436 L795 458 L914 458 L914 520", "lx": 835, "ly": 458, "evidence": { "file": "src/agents/clarification-worker.mjs", "pattern": "worker-start|orchestration" } },
+    { "id": "e27", "flows": ["clarify"], "kind": "orch", "from": "agInv", "to": "orcaMail", "lbl": "回传查证证据原件", "d": "M955 520 L955 478 L1080 478 L1080 436", "lx": 1020, "ly": 478, "evidence": { "file": "src/control/investigation-wake.mjs", "pattern": "investigation|mail|report" } },
+    { "id": "e28", "flows": ["clarify", "observe"], "kind": "event", "from": "bus4330", "to": "agObs", "lbl": "4330 直拉空目录一次性只读 CLI", "d": "M700 116 L700 148 L1288 148 L1288 468 L1170 468 L1170 520", "lx": 1165, "ly": 468, "evidence": { "file": "src/agents/issue-observer.mjs", "pattern": "xieshu-observer-" } },
+    { "id": "e29", "flows": ["clarify"], "kind": "orch", "from": "orcaMail", "to": "agLead", "lbl": "主会话核收报告", "d": "M922 436 L922 478 L182 478 L182 520", "lx": 535, "ly": 478, "evidence": { "file": "src/control/issue-worker-mail.mjs", "pattern": "receive|report" } },
+
+    { "id": "e30", "flows": ["guard"], "kind": "guard", "from": "agLead", "to": "hookUser", "lbl": "澄清 / 沟通 / schedule 拦截 Hook", "d": "M146 602 L146 678", "lx": 146, "ly": 630, "evidence": { "file": "src/control/communication-schedule-guard.mjs", "pattern": "runCommunicationScheduleGuard" } },
+    { "id": "e31", "flows": ["guard"], "kind": "guard", "from": "agImpl", "to": "hookUser", "lbl": "PreTool(R1-R4) + Stop 交卷自检", "d": "M402 602 L402 678", "lx": 402, "ly": 630, "evidence": { "file": "src/control/pretool-guard-runtime.mjs", "pattern": "runPreToolGuardHook" } },
+    { "id": "e32", "flows": ["guard"], "kind": "guard", "from": "agImpl", "to": "hookGit", "lbl": "git commit / push 拦截", "d": "M470 602 L470 630 L830 630 L830 678", "lx": 685, "ly": 630, "evidence": { "file": "src/agents/git-hook-check.mjs", "pattern": "writer-claims\\.sqlite" } },
+    { "id": "e33", "flows": ["guard"], "kind": "data", "from": "hookUser", "to": "dbClaims", "lbl": "DELETE 只读核验写权/只读树", "d": "M545 754 L545 782 L955 782 L955 830", "lx": 815, "ly": 782, "evidence": { "file": "src/control/pretool-guard-runtime.mjs", "pattern": "readonly_workspaces" } },
+    { "id": "e34", "flows": ["guard"], "kind": "data", "from": "hookUser", "to": "dbMain", "lbl": "只读核验主题与策略开关", "d": "M460 754 L460 782 L758 782 L758 830", "lx": 580, "ly": 782, "evidence": { "file": "src/control/hook-registry-read.mjs", "pattern": "readHookRegistry" } },
+    { "id": "e35", "flows": ["guard"], "kind": "data", "from": "hookGit", "to": "dbClaims", "lbl": "只读核验受管树写权", "d": "M995 754 L995 830", "lx": 1055, "ly": 782, "evidence": { "file": "src/agents/git-hook-check.mjs", "pattern": "writer_operations" } },
+    { "id": "e42", "flows": ["guard", "notify"], "kind": "event", "from": "hookUser", "to": "bus4330", "lbl": "沟通 Hook 回环读写 4330", "d": "M36 678 L36 640 L20 640 L20 148 L585 148 L585 116", "lx": 415, "ly": 148, "evidence": { "file": "src/control/communication-hook.mjs", "pattern": "communicationClient\\(" } },
+    { "id": "e43", "flows": ["guard"], "kind": "data", "from": "hookUser", "to": "dbExtra", "lbl": "沟通 Hook 写本地 *.turns.sqlite", "d": "M610 754 L610 792 L1132 792 L1132 830", "lx": 1110, "ly": 792, "evidence": { "file": "src/control/communication-native-turn.mjs", "pattern": "\\.turns\\.sqlite" } },
+
+    { "id": "e36", "flows": ["observe"], "kind": "deliv", "from": "ui4328", "to": "ghCli", "lbl": "CI 全景只读查询", "d": "M58 116 L58 135 L10 135 L10 782 L285 782 L285 830", "lx": 92, "ly": 782, "evidence": { "file": "packages/ci-panorama/src/index.mjs", "pattern": "ci-panorama|gh|panorama" } },
+    { "id": "e37", "flows": ["observe"], "kind": "data", "from": "ui4328", "to": "dbExtra", "lbl": "只读回读试验与真实交付归档", "d": "M128 116 L128 135 L1296 135 L1296 782 L1165 782 L1165 830", "lx": 1165, "ly": 135, "evidence": { "file": "packages/experiment-records/src/index.mjs", "pattern": "createCatalog|mountDeliveryRecords" } },
+    { "id": "e38", "flows": ["observe"], "kind": "deliv", "from": "cli", "to": "temporal", "lbl": "离线 16 场景试验矩阵", "d": "M320 116 L320 157 L118 157 L118 200", "lx": 155, "ly": 157, "evidence": { "file": "bin/experiment.mjs", "pattern": "temporal|deliveryCoreV2" } },
+    { "id": "e40", "flows": ["observe", "notify"], "kind": "deliv", "from": "ui4328", "to": "cli", "lbl": "高权安装/冒烟与部分只读 CLI", "d": "M254 78 L272 78", "lx": 263, "ly": 60, "evidence": { "file": "packages/project-console/commands.mjs", "pattern": "bin/project\\.mjs" } },
+    { "id": "e41", "flows": ["observe"], "kind": "deliv", "from": "ui4328", "to": "temporal", "lbl": "deliveryRecords 只读查在途交付", "d": "M92 116 L92 200", "lx": 92, "ly": 160, "evidence": { "file": "packages/experiment-records/src/delivery-records.mjs", "pattern": "createLiveDeliverySource" } }
+  ],
+  "flows": [
+    {
+      "id": "focus",
+      "label": "全景聚焦（点击组件看直连）",
+      "desc": "全部 25 个真实实体组件一屏总览。当前仅高亮所选组件的直接上下游连线与代码实证标注；点击任意盒子切换聚焦，下方附实时抽取的三端能力矩阵、SQLite 表清单与 Hook 闭包报告。"
+    },
+    {
+      "id": "delivery",
+      "label": "① 交付与独立审查主链路",
+      "desc": "CLI 启动 → systemd 工单控制器 + Temporal (deliveryCoreV2) → Orca 建树派发实施 Agent → 本地提交完整 SHA → 隔离 Run 派独立审查 Reviewer 经邮箱核收 → GitHub CLI 首推/建 PR → GitHub Actions 首验与批准后全量重测 → 受控合并；续办认领/办结由 4330 经 UpdateID 回原 Run 裁决。"
+    },
+    {
+      "id": "notify",
+      "label": "② 事件通知、SSE 与自动唤醒",
+      "desc": "工作台（{{workbenchCmdCount}} 类 HTTP 写控 + 高权 CLI 旁路）、CLI、外部 IM、沟通 Hook 与 deliveryCoreV2 跃迁统一落主库并推进 change_seq；4330 零缓存经 SSE 推给 4328 与独立低权 IM 连接器（落自有 channel_outbox），同时由同进程 Wake Gateway 经专属 Orca 发件终端唤醒主协调 Agent。"
+    },
+    {
+      "id": "clarify",
+      "label": "③ 需求澄清、调查与只读观察者",
+      "desc": "主协调 Agent 澄清定稿并经 Orca 编排 Run 派发调查 Worker（只读或获批宿主实跑），结果经 Agent Mail 回传核收；无工具只读观察者不走 Orca Run，而是由 4330 直接在空临时目录拉起一次性无工具只读 CLI；只读验收走独立 readOnlyAcceptance 工作流。"
+    },
+    {
+      "id": "guard",
+      "label": "④ 本地护栏与会话钩子（4 护栏零网络 / 沟通走回环）",
+      "desc": "澄清、PreTool(R1-R4)、Stop 自检与源仓项目级 Git 钩子全程零网络，直接只读核验 DELETE 模式的 writer-claims.sqlite 与 registry.sqlite；任务通信 Hook 仅通过本机回环 HTTP 连接 4330 并在本地写入 *.turns.sqlite（含 Antigravity 防空等 schedule 拦截）。"
+    },
+    {
+      "id": "observe",
+      "label": "⑤ 只读观测、CI 全景与离线回归",
+      "desc": "4328 工作台按 profile 装配 {{dshBundleCount}} 个 DSH 插件 + {{sharedPkgCount}} 个共享库：经 4330 看对话与观察者情报、经 deliveryRecords 只读连 Temporal 看在途交付、经 project-console 调只读 CLI 盘点项目/工作树、经 gh CLI 看多仓 CI 全景并回读 .xieshu/ 与 experiment-history 归档；CLI 脱离 4328 独立跑 16 场景试验。"
+    }
+  ]
+}
