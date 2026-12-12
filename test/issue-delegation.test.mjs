@@ -99,7 +99,7 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
   }
 
   const state = {starts: [], creates: [], loseCreate: false, loseStart: false, holdReadback: false, holdB: false,
-    failNextSessionList: 0,
+    failNextSessionList: 0, runLookups: [], runListReads: 0,
     terminal: false, mail: [], runs: [], runCurrent: [], inboxes: [], checkedTerminals: [], senderAvailable: true,
     advertisedHandle: COORDINATOR, coordinatorTerminal: {handle: COORDINATOR, connected: true, writable: true,
       orphaned: false, worktreeId: 'sender-tree', tabId: 'sender-tab', leafId: 'sender-leaf'}};
@@ -163,13 +163,17 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
           message: '协调 Run 暂不可创建', data: {effectsApplied: false}}});
         const runId = 'run_isolated_' + (state.runs.length + 1);
         state.runs.push({runId, coordinator: option('--from'), operationId: record.operationId, objective: option('--objective')});
+        if (state.loseRunCreate instanceof Error) throw state.loseRunCreate;
         if (state.loseRunCreate) throw new Error('run-create 回执丢失');
-        return reply({run: {id: runId}});
+        return reply({run: {id: runId, coordinator_handle: option('--from'), objective: option('--objective')},
+          mutation: {requestId: 'create-' + runId, replayed: false}});
       }
       case 'orchestration run-list':
         assert.ok(args.includes('--full'));
+        state.runListReads++;
         return reply({runs: state.hideRuns ? [] :
-          state.runs.map(item => ({id: item.runId, coordinator_handle: item.coordinator, objective: item.objective}))});
+          state.runs.map(item => ({id: item.runId, coordinator_handle: state.hideRunCoordinator ? null : item.coordinator,
+            objective: item.objective}))});
       case 'orchestration worker-start': {
         const worktree = lookup(option('--worktree'));
         const brief = await readFile(option('--spec-file'), 'utf8');
@@ -216,6 +220,12 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
         return reply({messages: state.mail.filter(item => 'run:' + item.run_id === option('--terminal'))});
       case 'orchestration request-show': {
         const start = state.starts.find(item => item.requestId === option('--request'));
+        if (!start && state.runRequest) {
+          assert.ok(args.includes('--full'));
+          state.runLookups.push(option('--request'));
+          if (state.runRequest instanceof Error) throw state.runRequest;
+          return reply(state.runRequest);
+        }
         return reply({requestId: start.requestId, method: 'orchestration.workerStart', state: 'completed',
           receipt: {runId: start.runId, taskId: start.taskId, dispatchId: start.dispatchId,
             stage: 'input_accepted', turnStart: 'observed',
@@ -445,11 +455,13 @@ test('#309 a 4330 restart replaces a dead Run pin while the writer is still rese
   }), refusal);
   const old = record();
   assert.equal(old.coordinator, COORDINATOR);
+  assert.equal(old.coordinatorRunRequestId, 'create-' + old.coordinatorRunId);
   assert.deepEqual(await reconcile(), {status: 'unsent'});
   await restartCoordinator(f);
   assert.equal((await advance()).status, 'assigned');
   assert.equal(record().coordinator, f.state.advertisedHandle);
   assert.notEqual(record().coordinatorRunId, old.coordinatorRunId);
+  assert.equal(record().coordinatorRunRequestId, 'create-' + record().coordinatorRunId);
   assert.deepEqual(f.state.starts.map(item => item.runId), [record().coordinatorRunId]);
 });
 
@@ -532,11 +544,116 @@ test('#309 a lost run-create reply is recovered without creating a second Run', 
   assert.equal((await advance()).status, 'read-unavailable');
   assert.equal(f.state.runs.length, 1);
   f.state.hideRuns = false;
+  f.state.hideRunCoordinator = true;
+  assert.equal((await advance()).status, 'read-unavailable');
+  assert.equal(f.state.starts.length, 0);
+  f.state.hideRunCoordinator = false;
   assert.equal((await advance()).status, 'assigned');
   assert.equal(record().pendingRun, undefined);
   assert.equal(record().coordinatorRunId, f.state.runs[0].runId);
   assert.equal(f.state.runs.length, 1);
   assert.equal(f.state.starts.length, 1);
+});
+
+// Orca 1.4.292 reports a dropped run-create response on stdout even with exit code 1.
+const runRequestId = 'd00cd608-5692-453a-ab6d-864378423492';
+function lostRunReply() {
+  return Object.assign(new Error('Orca exited with code 1'), {stdout: JSON.stringify({id: 'local', ok: false,
+    error: {code: 'runtime_unavailable', message: 'Orca closed the connection before responding.',
+      data: {orchestrationRequestId: runRequestId,
+        recovery: {orchestrationRequestId: runRequestId, disposition: 'outcome_unknown'}}}})});
+}
+
+function completedRunRequest({runId, coordinator, objective}) {
+  return {requestId: runRequestId, method: 'orchestration.runCreate', state: 'completed',
+    receipt: {run: {id: runId, coordinator_handle: coordinator, objective}, mutation: {requestId: runRequestId}}};
+}
+
+test('#389 A2 reopens the original run-create request when the Run list has lost its coordinator', async t => {
+  const f = await fixture(t, {background: true});
+  f.state.terminal = true;
+  f.state.loseRunCreate = lostRunReply();
+  const {advance, reconcile} = backgroundReview(f);
+  assert.deepEqual(await advance(), {status: 'read-unavailable', reason: '原 Orca run-create 回执待核对'});
+  assert.deepEqual(await reconcile(), {status: 'unsent'});
+  const [created] = f.state.runs;
+  f.state.hideRunCoordinator = true;
+  f.state.runRequest = completedRunRequest(created);
+  const reopened = openProjectStore(f.filename);
+  t.after(() => reopened.close());
+  const resumed = backgroundReview({...f, store: reopened});
+  assert.deepEqual(resumed.record().pendingRun, {coordinator: COORDINATOR, objective: created.objective, requestId: runRequestId});
+  assert.equal(resumed.record().receipt, undefined);
+  assert.equal((await resumed.advance()).status, 'assigned');
+  assert.deepEqual(f.state.runLookups, [runRequestId]);
+  assert.equal(f.state.runListReads, 0);
+  assert.equal(f.state.runs.length, 1);
+  assert.deepEqual(f.state.starts.map(item => item.runId), [created.runId]);
+  assert.equal(resumed.record().pendingRun, undefined);
+  assert.equal(resumed.record().coordinatorRunRequestId, runRequestId);
+  assert.equal(resumed.record().receipt.requestId, f.state.starts[0].requestId);
+  assert.notEqual(resumed.record().receipt.requestId, runRequestId);
+  assert.equal(Object.hasOwn((await f.main.delegations(f.id)).delegations[0], 'coordinatorRunRequestId'), false);
+});
+
+test('#389 A2 incomplete or contradictory run-create evidence cannot fall back to a matching Run list', async t => {
+  const f = await fixture(t, {background: true});
+  const {advance, record} = backgroundReview(f);
+  f.state.loseRunCreate = lostRunReply();
+  assert.equal((await advance()).status, 'read-unavailable');
+  const pending = record().pendingRun;
+  const original = completedRunRequest(f.state.runs[0]);
+  const {receipt} = original;
+  const withRun = fields => ({...original, receipt: {...receipt, run: {...receipt.run, ...fields}}});
+  const unconfirmed = [
+    new Error('运行服务暂不可读'),
+    {requestId: runRequestId, state: 'absent'},
+    {...original, state: 'pending'},
+    {...original, method: 'orchestration.workerStart'},
+    {...original, requestId: 'different'},
+    {...original, receipt: undefined},
+    withRun({id: 'bad id'}),
+    withRun({coordinator_handle: null}),
+    withRun({coordinator_handle: 'term_different'}),
+    withRun({objective: receipt.run.objective + '-other'}),
+    {...original, receipt: {...receipt, mutation: {requestId: 'different'}}},
+    {...original, receipt: {...receipt, runId: 'run_different'}},
+  ];
+  for (const result of unconfirmed) {
+    f.state.runRequest = result;
+    assert.equal((await advance()).status, 'read-unavailable', JSON.stringify(result));
+    assert.deepEqual(record().pendingRun, pending);
+    assert.equal(record().coordinatorRunId, undefined);
+    assert.equal(f.state.starts.length, 0);
+  }
+  f.state.runRequest = original;
+  assert.equal((await advance()).status, 'assigned');
+  assert.deepEqual(f.state.runLookups, Array(unconfirmed.length + 1).fill(runRequestId));
+  assert.equal(f.state.runListReads, 0);
+  assert.equal(f.state.runs.length, 1);
+  assert.equal(f.state.starts.length, 1);
+});
+
+test('#389 A2 a replacement terminal waits for proof of the previous Run before taking over a reserved writer', async t => {
+  const f = await fixture(t, {background: true});
+  const {advance, record} = backgroundReview(f);
+  f.state.loseRunCreate = lostRunReply();
+  assert.equal((await advance()).status, 'read-unavailable');
+  const [created] = f.state.runs;
+  await restartCoordinator(f);
+  f.state.loseRunCreate = false;
+  f.state.hideRunCoordinator = true;
+  f.state.runRequest = {requestId: runRequestId, state: 'absent'};
+  assert.equal((await advance()).status, 'read-unavailable');
+  assert.equal(f.state.runs.length, 1);
+  assert.equal(f.state.starts.length, 0);
+  f.state.runRequest = completedRunRequest(created);
+  assert.equal((await advance()).status, 'assigned');
+  assert.deepEqual(f.state.runLookups, [runRequestId, runRequestId]);
+  assert.equal(f.state.runListReads, 0);
+  assert.deepEqual(f.state.runs.map(item => item.coordinator), [COORDINATOR, f.state.advertisedHandle]);
+  assert.deepEqual(f.state.starts.map(item => item.runId), [f.state.runs[1].runId]);
+  assert.equal(record().coordinatorRunRequestId, 'create-' + f.state.runs[1].runId);
 });
 
 test('#309 a readback refusal preserves an attempted writer and its original Run', async t => {

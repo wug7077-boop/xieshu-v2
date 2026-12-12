@@ -21,7 +21,7 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 
 | 关注领域 | 主落点文档 | 包含内容 |
 |---|---|---|
-| 交付流程与运行时协作 | [交付流程与三层协作边界](architecture-delivery-flow.md) | 三层接缝表、合并前重测、分离式门禁 SPI、5.2/5.3 版本隔离与默认核、工单控制进程、外部 IM 连接器、主会话自动续办与合法交接点 |
+| 交付流程与运行时协作 | [交付流程与三层协作边界](architecture-delivery-flow.md) | 三层接缝表、合并前重测、分离式门禁 SPI、5.2/5.3 版本隔离与默认核、工单控制进程、Orca Run 创建回执核对、外部 IM 连接器、主会话自动续办与合法交接点 |
 | 项目接入、存储与退出 | [项目接入、存储模型与退出边界](architecture-onboarding.md) | 登记库与容器/实例模型、删前栅栏、SQLite DELETE 日志模式、4330 写入口与变更流、三层配置读写与退役、文档治理派发、工作树显示名 |
 | DSH 装配、注入与三层配置 | [DSH 装配、注入与三层配置架构](architecture-plugins-and-config.md) | DSH 宿主边界、16 场景试验、项目注入与共享底座、观察者调用边界、Agent 角色快照、配置退役预检、三层配置 v1 纯契约 |
 | 护栏、Git 钩子与运行时 Hook | [强制护栏、共享 Git 钩子与运行时 Hook](architecture-guards-and-hooks.md) | Floor 与工作树角色、L1 共享 Git 钩子、Claude/Codex/Antigravity 三端对称的 Stop 自检、PreTool R1–R4 与只读验收护栏、任务通信与恢复观察者 Hook、门禁诊断 |

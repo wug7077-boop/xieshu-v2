@@ -58,17 +58,50 @@ function coordinatorRunner(coordinator, run) {
   };
 }
 
-export async function createOrcaRun(coordinator, objective, cwd, run = command) {
-  assert(typeof coordinator === 'string' && coordinatorHandleFormat.test(coordinator), 'Orca 协调身份无效');
-  assert(typeof objective === 'string' && objective.trim(), 'Orca Run 目标必填');
-  const {result} = await orca(coordinatorRunner(coordinator, run),
-    ['orchestration', 'run-create', '--from', coordinator, '--objective', objective, '--full'], cwd);
-  const runId = result.runId ?? result.run?.id;
-  assert(typeof runId === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(runId), 'Orca 未返回有效的 Run ID');
-  return runId;
+function validOrcaId(id) {
+  return typeof id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(id);
 }
 
-export async function recoverOrcaRun(coordinator, objective, cwd, run = command) {
+function validateRunIntent(coordinator, objective) {
+  assert(typeof coordinator === 'string' && coordinatorHandleFormat.test(coordinator), 'Orca 协调身份无效');
+  assert(typeof objective === 'string' && objective.trim(), 'Orca Run 目标必填');
+}
+
+export async function createOrcaRun(coordinator, objective, cwd, run = command) {
+  validateRunIntent(coordinator, objective);
+  const {result} = await orca(coordinatorRunner(coordinator, run),
+    ['orchestration', 'run-create', '--from', coordinator, '--objective', objective, '--full'], cwd);
+  try {
+    // Older replies can contain just the ID. Never accept a contradictory binding.
+    const created = result.run;
+    const runId = created?.id ?? result.runId;
+    assert(validOrcaId(runId), 'Orca 未返回有效的 Run ID');
+    const {requestId} = nativeIds(result, result.mutation, {runId});
+    assert((created?.coordinator_handle === undefined || created.coordinator_handle === coordinator) &&
+      (created?.objective === undefined || created.objective === objective), 'Orca Run 的协调终端或目标不符，待核对');
+    return {runId, ...(requestId && {requestId})};
+  } catch (error) {
+    const requestId = result.mutation?.requestId ?? result.requestId;
+    if (typeof requestId === 'string' && requestId) error.receipt = {requestId};
+    throw error;
+  }
+}
+
+export async function recoverOrcaRun({coordinator, objective, requestId}, cwd, run = command) {
+  validateRunIntent(coordinator, objective);
+  if (requestId !== undefined) {
+    assert(validOrcaId(requestId), '原 run-create 请求号无效，待核对');
+    const {result} = await orca(coordinatorRunner(coordinator, run),
+      ['orchestration', 'request-show', '--request', requestId, '--full'], cwd);
+    assert(result.requestId === requestId && result.method === 'orchestration.runCreate' && result.state === 'completed',
+      '原 run-create 请求号、方法或完成状态不符，待核对');
+    const created = result.receipt?.run;
+    assert(validOrcaId(created?.id) && created.coordinator_handle === coordinator && created.objective === objective,
+      '原 run-create 回执的 Run、协调终端或目标不符，待核对');
+    nativeIds(result, result.receipt, result.receipt.mutation, {runId: created.id});
+    return created.id;
+  }
+
   let cursor, match;
   const cursors = new Set();
   do {
@@ -78,8 +111,7 @@ export async function recoverOrcaRun(coordinator, objective, cwd, run = command)
     assert(Array.isArray(result.runs), 'Orca Run 清单不可核对');
     for (const entry of result.runs) {
       if (entry.objective !== objective || entry.coordinator_handle !== coordinator) continue;
-      assert(typeof entry.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(entry.id) &&
-        (!match || match === entry.id), '原委托的 Orca Run 无法唯一确认');
+      assert(validOrcaId(entry.id) && (!match || match === entry.id), '原委托的 Orca Run 无法唯一确认');
       match = entry.id;
     }
     cursor = result.nextCursor;

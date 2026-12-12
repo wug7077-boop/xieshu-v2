@@ -127,7 +127,9 @@ V2 以登记库中匹配原 Run 的终态跃迁为证据，合并跃迁须带 PR
 
 Orca 1.4.290 起，V2 自动派审与候选反馈投递（`author-feedback`）均用可写的 Orca 终端作为协调者。`GET /v1/service` 仅向 `operator` 和 `controller` 返回 `senderHealth`，专属发件终端可用时附带 `coordinatorHandle`。控制端可通过 `XIESHU_ORCA_COORDINATOR_HANDLE` 指定终端，也可用事项凭据读取 4330 的终端句柄，两种来源都在投递或派工前用 `terminal show` 核对。控制端用 `run-create` 为每条终端委托创建独立 Run，在 writer 标记 `attempted` 前保存协调终端与 Run ID。终端不可用或创建 Run / 反馈发送前明确拒发且无原生回执时，v2 派审与 `author-feedback` 返回 `read-unavailable`（清理本次新建未发出意图，不落入永久待核对）。V2 在 `feedback` 阶段进入 `reconcile-required` 后，若作者已提交更新的候选 SHA 或新报告（`delivery-core-v2-feedback-drift-v1`），控制流跳出旧反馈核对并改评新候选。派审回执不明时沿已保存的 Orca 派发 Run 核对，审查结果从该派发邮箱收取。旧 V1 手动委托仅沿原登记只读回看。[操作与恢复](../how-to/operator-communication-delegation.md#后台派工的-orca-协调终端)
 
-Run 创建意图在调用 Orca 前保存。确认本次调用未发出或未生效且无回执时，控制端清除该意图以便重试。回执不明时按冻结目标和原协调终端从 Run 清单恢复，查无唯一记录时保留待核对状态。writer 仍为 `reserved` 时，控制端可替换已失联的协调终端及其 Run。只有本次 `worker-start` 明确返回无副作用且未提供任何原生回执标识时，才能将同一写入权恢复为 `reserved`。手动续办的控制服务同样使用事项凭据发现协调终端。
+调用 Orca 前，控制端把协调终端和冻结目标写入委托的 `pendingRun`。确认调用未发出或未生效且无回执时，才清除意图以便重试。创建结果不明时，将 Orca 返回的请求号保存在 `pendingRun.requestId`，只用原调用身份查询 `request-show`。请求号、`orchestration.runCreate`、`completed` 和 `receipt.run` 的有效 ID、原终端及完整目标须一致。证据不足时保留原键。仅无请求号时按原终端和完整目标从 Run 清单中恢复唯一匹配。
+
+确认创建后，控制端将请求号与 Run ID 一起固定在该委托上，与后续 `worker-start` 的请求号分开保存。确认原 Run 且 writer 仍为 `reserved` 时，控制端可替换已失联的协调终端及其 Run。只有本次 `worker-start` 明确返回无副作用且未提供任何原生回执标识时，才能将同一写入权恢复为 `reserved`。手动续办的控制服务同样使用事项凭据发现协调终端。
 
 4330 每 3.5 秒从 SQLite 查询尚未收齐报告的 `assigned` 委托，自动收件跳过已退出项目。活跃委托按原 Orca Run 收件，空读或读取失败从 15 秒起逐次翻倍，封顶 5 分钟。收到新报告、待收委托变化、原主会话显式回查或服务重启时重置退避。同一委托归属下，只自动收取最新的全量审查，最新审查撤回后仍视为取代旧全量审查。定向审查及显式回查沿原委托办理。
 
