@@ -15,13 +15,19 @@ test('project CLI inherits runtime variables and configured overrides only', asy
   await writeFile(path.join(repository, 'bin/project.mjs'), `
     const {
       ORCA_CLI_COMMAND, GIT_AUTHOR_NAME, XIESHU_GATE_PROVIDER_DIRS,
-      GITHUB_TOKEN, GH_TOKEN, UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
+      GITHUB_TOKEN, GH_TOKEN, XIESHU_OPERATOR_CREDENTIAL, XIESHU_COMMUNICATION_HOME,
+      XIESHU_PUSH_TOKEN, XIESHU_WORKBENCH_CREDENTIAL,
+      ORCA_AGENT_SESSION_SPAWN_TOKEN, ORCA_AGENT_LAUNCH_TOKEN, ORCA_TERMINAL_HANDLE,
+      UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
       TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE,
     } = process.env;
     console.log(JSON.stringify({
       argv: process.argv.slice(2),
       ORCA_CLI_COMMAND, GIT_AUTHOR_NAME, XIESHU_GATE_PROVIDER_DIRS,
-      GITHUB_TOKEN, GH_TOKEN, UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
+      GITHUB_TOKEN, GH_TOKEN, XIESHU_OPERATOR_CREDENTIAL, XIESHU_COMMUNICATION_HOME,
+      XIESHU_PUSH_TOKEN, XIESHU_WORKBENCH_CREDENTIAL,
+      ORCA_AGENT_SESSION_SPAWN_TOKEN, ORCA_AGENT_LAUNCH_TOKEN, ORCA_TERMINAL_HANDLE,
+      UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
       TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE,
     }));
   `);
@@ -34,6 +40,13 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
     GITHUB_TOKEN: 'fixture-github-token',
     GH_TOKEN: 'fixture-gh-token',
+    XIESHU_OPERATOR_CREDENTIAL: '/tmp/fixture-operator.json',
+    XIESHU_COMMUNICATION_HOME: '/tmp/fixture-comm-home',
+    XIESHU_PUSH_TOKEN: 'fixture-push-token',
+    XIESHU_WORKBENCH_CREDENTIAL: '/tmp/fixture-workbench.json',
+    ORCA_AGENT_SESSION_SPAWN_TOKEN: 'fixture-spawn-token',
+    ORCA_AGENT_LAUNCH_TOKEN: 'fixture-launch-token',
+    ORCA_TERMINAL_HANDLE: 'term_fixture_1',
     UNRELATED_SERVICE_TOKEN: 'fixture-secret',
     AWS_SECRET_ACCESS_KEY: 'fixture-aws-secret',
     TEMPORAL_ADDRESS: 'inherited',
@@ -41,7 +54,8 @@ test('project CLI inherits runtime variables and configured overrides only', asy
   };
   const statePath = path.join(repository, 'store');
 
-  // 1) project-console：doctor 需要 GitHub 凭据，但无关变量必须被滤除；gate-diagnose 等本机命令不透传 GitHub 凭据。
+  // 1) project-console：doctor 需要 GitHub 与操作员沟通凭据，但推送/会话/工作台令牌及无关变量均被滤除；
+  //    gate-diagnose 等本机命令既不透传 GitHub 凭据，也不透传操作员沟通凭据和任何敏感令牌。
   const consoleCommands = projectCommands({ repository, statePath, temporalAddress: 'configured' });
   t.after(consoleCommands.dispose);
   assert.deepEqual(await consoleCommands.run(['doctor', 'test/repo']), {
@@ -51,6 +65,28 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
     GITHUB_TOKEN: 'fixture-github-token',
     GH_TOKEN: 'fixture-gh-token',
+    XIESHU_OPERATOR_CREDENTIAL: '/tmp/fixture-operator.json',
+    XIESHU_COMMUNICATION_HOME: '/tmp/fixture-comm-home',
+    TEMPORAL_ADDRESS: 'configured',
+    XIESHU_PROJECT_STATE: statePath,
+  });
+  assert.deepEqual(await consoleCommands.run(['injection', 'status', 'test/repo']), {
+    argv: ['injection', 'status', 'test/repo'],
+    ORCA_CLI_COMMAND: 'fixture-cli',
+    GIT_AUTHOR_NAME: 'fixture-git',
+    XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
+    GITHUB_TOKEN: 'fixture-github-token',
+    GH_TOKEN: 'fixture-gh-token',
+    XIESHU_OPERATOR_CREDENTIAL: '/tmp/fixture-operator.json',
+    XIESHU_COMMUNICATION_HOME: '/tmp/fixture-comm-home',
+    TEMPORAL_ADDRESS: 'configured',
+    XIESHU_PROJECT_STATE: statePath,
+  });
+  assert.deepEqual(await consoleCommands.run(['injection', 'status', '--user']), {
+    argv: ['injection', 'status', '--user'],
+    ORCA_CLI_COMMAND: 'fixture-cli',
+    GIT_AUTHOR_NAME: 'fixture-git',
+    XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
     TEMPORAL_ADDRESS: 'configured',
     XIESHU_PROJECT_STATE: statePath,
   });
@@ -63,7 +99,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     XIESHU_PROJECT_STATE: statePath,
   });
 
-  // 2) gate-diagnostics：沿用统一环境筛选，过滤无关变量与 GitHub 凭据，保留配置覆盖。
+  // 2) gate-diagnostics：沿用统一环境筛选，过滤无关变量、GitHub 凭据、操作员凭据及推送/会话令牌，保留配置覆盖。
   const gate = gateController({ repository, statePath, temporalAddress: 'configured' });
   t.after(gate.dispose);
   assert.deepEqual(await gate.projects(), {
@@ -75,7 +111,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     XIESHU_PROJECT_STATE: statePath,
   });
 
-  // 3) precommit-workbench：沿用统一环境筛选，过滤无关变量与 GitHub 凭据，保留 statePath 覆盖。
+  // 3) precommit-workbench：沿用统一环境筛选，过滤无关变量、GitHub 凭据、操作员凭据及推送/会话令牌，保留 statePath 覆盖。
   const precommit = precommitWorkbench({ repository, statePath });
   t.after(precommit.dispose);
   assert.deepEqual(await precommit.projects(), {
@@ -95,15 +131,27 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     XIESHU_PROJECT_STATE: statePath,
   });
 
-  // 纯环境筛选函数直接校验正反例。
+  // 纯环境筛选函数直接校验最小权限默认行为与令牌剥离。
   const filtered = projectCommandEnv({
     statePath,
     temporalAddress: 'explicit',
     allowGitHub: false,
-    sourceEnv: { PATH: '/usr/bin', ORCA_FOO: '1', GITHUB_TOKEN: 'secret', GH_HOST: 'github.com', UNRELATED: 'drop' },
+    allowOperatorCredential: false,
+    sourceEnv: {
+      PATH: '/usr/bin',
+      ORCA_CLI_COMMAND: 'orca',
+      XIESHU_PUSH_TOKEN: 'drop-push',
+      XIESHU_OPERATOR_CREDENTIAL: '/tmp/drop-op.json',
+      XIESHU_WORKBENCH_CREDENTIAL: '/tmp/drop-wb.json',
+      ORCA_AGENT_SESSION_SPAWN_TOKEN: 'drop-spawn',
+      ORCA_AGENT_LAUNCH_TOKEN: 'drop-launch',
+      GITHUB_TOKEN: 'drop-gh',
+      GH_HOST: 'github.com',
+      UNRELATED: 'drop',
+    },
   });
   assert.deepEqual(filtered, {
-    PATH: '/usr/bin', ORCA_FOO: '1', XIESHU_PROJECT_STATE: statePath, TEMPORAL_ADDRESS: 'explicit',
+    PATH: '/usr/bin', ORCA_CLI_COMMAND: 'orca', XIESHU_PROJECT_STATE: statePath, TEMPORAL_ADDRESS: 'explicit',
   });
 });
 
@@ -181,20 +229,34 @@ test('AC2 三路保持输出上限、stdin、结构化失败回执、卸载排�
   );
   await assert.rejects(() => readFile(cliMarker, 'utf8'), { code: 'ENOENT' });
 
-  // 4) 卸载排干：等待已受理在途任务结束，同时立即拒绝新任务。
+  // 4) 卸载排干：等待已受理在途任务结束（含同一调用栈立即 dispose 的精确时序），同时立即拒绝新任务。
+  const precommitImmediate = precommitWorkbench({ repository });
+  const accepted = precommitImmediate.context('acme/demo');
+  const immediateDispose = precommitImmediate.dispose();
+  assert.throws(() => precommitImmediate.projects(), { status: 503 });
+  assert.deepEqual(await accepted, { ok: true });
+  await immediateDispose;
+  assert.throws(() => precommitImmediate.projects(), { status: 503 });
+
   const gateDrain = gateController({ repository });
   const inFlight = gateDrain.smoke();
-  for (let i = 0; i < 100; i++) {
-    if (await readFile(started).then(() => true, () => false)) break;
-    await delay(10);
-  }
-  await readFile(started);
   let disposed = false;
-  const stopping = gateDrain.dispose().then(() => { disposed = true; });
-  assert.throws(() => gateDrain.projects(), { status: 503 });
-  assert.equal(disposed, false);
-  await writeFile(release, 'go');
-  assert.deepEqual(await inFlight, { verdict: 'passed' });
-  await stopping;
-  assert.equal(disposed, true);
+  let stopping;
+  try {
+    for (let i = 0; i < 100; i++) {
+      if (await readFile(started).then(() => true, () => false)) break;
+      await delay(10);
+    }
+    await readFile(started);
+    stopping = gateDrain.dispose().then(() => { disposed = true; });
+    assert.throws(() => gateDrain.projects(), { status: 503 });
+    assert.equal(disposed, false);
+    await writeFile(release, 'go');
+    assert.deepEqual(await inFlight, { verdict: 'passed' });
+    await stopping;
+    assert.equal(disposed, true);
+  } finally {
+    await writeFile(release, 'go').catch(() => {});
+    await Promise.allSettled([inFlight, stopping ?? gateDrain.dispose()]);
+  }
 });

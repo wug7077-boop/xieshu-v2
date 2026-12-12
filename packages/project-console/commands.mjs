@@ -8,11 +8,33 @@ const runtimeKeys = new Set([
   'SSH_AUTH_SOCK', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME',
   'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
   'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
+  'ORCA_CLI_COMMAND',
+  'XIESHU_PROJECT_STATE', 'XIESHU_STATE_DIR', 'XIESHU_GATE_PROVIDER_DIRS',
+  'XIESHU_ORCA_AGENT', 'XIESHU_COMMUNICATION_API', 'XIESHU_DELIVERY_ENGINE',
+  'XIESHU_ISSUE_CONTROLLER_STARTER', 'XIESHU_MANUAL_CONTINUATION',
+  'XIESHU_BASE_SELECTION',
 ]);
-const runtimePrefixes = ['XIESHU_', 'GIT_', 'ORCA_', 'NODE_', 'LC_'];
+const runtimePrefixes = ['GIT_', 'NODE_', 'LC_'];
+const operatorCredentialKeys = new Set(['XIESHU_OPERATOR_CREDENTIAL', 'XIESHU_COMMUNICATION_HOME']);
 const githubKeys = new Set(['GITHUB_TOKEN']);
 const githubPrefixes = ['GH_'];
-const localOnlyCommands = new Set(['gate-diagnose', 'git-hooks', 'gate-context']);
+const githubCommands = new Set([
+  'doctor', 'plan', 'apply', 'verify',
+  'governance', 'governance-progress', 'governance-dispatch',
+]);
+const operatorCredentialCommands = new Set(['doctor', 'apply']);
+
+function isProjectInjection(args) {
+  return args[0] === 'injection' && !args.includes('--user');
+}
+
+function commandNeedsGitHub(args) {
+  return githubCommands.has(args[0]) || isProjectInjection(args);
+}
+
+function commandNeedsOperatorCredential(args) {
+  return operatorCredentialCommands.has(args[0]) || isProjectInjection(args);
+}
 
 function isStructuredFailure(args, error) {
   return args[0] === 'doctor' ||
@@ -23,12 +45,14 @@ export function projectCommandEnv({
   statePath,
   temporalAddress,
   sourceEnv = process.env,
-  allowGitHub = true,
+  allowGitHub = false,
+  allowOperatorCredential = false,
 } = {}) {
   return {
     ...Object.fromEntries(Object.entries(sourceEnv).filter(([key]) =>
       runtimeKeys.has(key)
       || runtimePrefixes.some(prefix => key.startsWith(prefix))
+      || (allowOperatorCredential && operatorCredentialKeys.has(key))
       || (allowGitHub && (githubKeys.has(key) || githubPrefixes.some(prefix => key.startsWith(prefix)))),
     )),
     ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
@@ -42,6 +66,7 @@ export function projectCommands(config, options = {}) {
     timeout = 60_000,
     maxBuffer = 2 * 1024 * 1024,
     allowGitHub,
+    allowOperatorCredential,
     closeStdin = false,
     wrapError = true,
     configError = '项目管理需要可信的绝对路径',
@@ -63,7 +88,10 @@ export function projectCommands(config, options = {}) {
     temporalAddress,
     allowGitHub: typeof allowGitHub === 'function'
       ? allowGitHub(args)
-      : allowGitHub ?? !localOnlyCommands.has(args[0]),
+      : allowGitHub ?? commandNeedsGitHub(args),
+    allowOperatorCredential: typeof allowOperatorCredential === 'function'
+      ? allowOperatorCredential(args)
+      : allowOperatorCredential ?? commandNeedsOperatorCredential(args),
   });
 
   async function invoke(args, input) {

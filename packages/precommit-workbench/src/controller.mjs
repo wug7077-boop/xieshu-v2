@@ -11,6 +11,7 @@ export function precommitWorkbench(config = {}, getRecords = () => undefined) {
       timeout: 60_000,
       maxBuffer: 2 * 1024 * 1024,
       allowGitHub: false,
+      allowOperatorCredential: false,
       closeStdin: true,
       structuredFailure: () => false,
       configError: '提交前检查需要可信的协枢仓库和项目登记路径',
@@ -26,14 +27,21 @@ export function precommitWorkbench(config = {}, getRecords = () => undefined) {
 
   function run(action) {
     if (!accepting) throw Object.assign(new Error('提交前检查正在停止'), {status: 503});
-    const operation = Promise.resolve().then(action);
+    let operation;
+    try {
+      operation = Promise.resolve(action());
+    } catch (error) {
+      return Promise.reject(error);
+    }
     active.add(operation);
     return operation.finally(() => active.delete(operation));
   }
 
   async function dispose() {
     accepting = false;
-    await Promise.all([Promise.allSettled(active), commands.dispose(), writeAllowlist.dispose()]);
+    const allowlistDone = writeAllowlist.dispose();
+    await Promise.allSettled(active);
+    await Promise.all([commands.dispose(), allowlistDone]);
   }
 
   /** 工作树指纹与真实交付记录里的绑定同一算法：页面据此把原 Run 的绑定核对到本项目唯一的工作树。 */

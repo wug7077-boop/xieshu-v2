@@ -10,6 +10,7 @@ export function gateController({repository, statePath, temporalAddress} = {}) {
       timeout: 120_000,
       maxBuffer: 8 * 1024 * 1024,
       allowGitHub: false,
+      allowOperatorCredential: false,
       wrapError: false,
       structuredFailure: () => false,
       configError: '门禁诊断需要可信的协枢控制树和登记路径',
