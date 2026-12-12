@@ -211,6 +211,7 @@ export function createCommunicationServer(service, {
         onlyQuery(query, []);
         const { repositories, store, ...info } = service.service();
         return send(200,{ ...info, repositories:repositories.filter(repo => grant.scopes.some(s => s.repository === repo.toLowerCase())),
+          ...(grant.role === 'workbench' && {actor: {role: 'user', entry: 'workbench', principal: grant.id}}),
           ...(['operator','controller'].includes(grant.role) && {senderHealth: wakeGateway?.health() ?? {state: 'sender-unavailable'}}),
           ...(grant.role === 'operator' && store && {storeId: digest(store)}) });
       }

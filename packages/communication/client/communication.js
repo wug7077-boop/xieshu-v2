@@ -31,17 +31,19 @@ let threads = [];
 let view;
 let repository = '';
 let threadId = params.get('thread') ?? '';
-let loading = 0;
+let viewEpoch = 0;
+let refreshSeq = 0;
+let inFlightRefresh = null;
+let queuedRefresh = null;
 let rendered = '';
 let renderedDrive = '';
 // 带 #event-N 打开时定位一次原审批事件；之后的刷新重建时间线不再抢回滚动位置。
 let anchor = /^#event-(\d+)$/.exec(location.hash ?? '')?.[1];
-// 回执不明的提交保留原操作键：同一内容再次提交仍用这个键，控制端不会重复记录。
-let attempt;
+// 每个未决用户操作按自身维度独立保存操作键、载荷与原授权主体，互不覆盖。
+const pendingOps = new Map();
 let proposal;
-let sendingMessage = false;
 const drafts = new Map();
-// 批准沿决定 ID 提交：提交期间同一决定的再次点击不重复发送，回执不明时再点仍回到同一决定。
+// 批准沿事项与决定 ID 隔离：提交期间同一决定的再次点击不重复发送，回执不明时再点仍回到同一决定。
 const approving = new Set();
 
 function element(tag, className, text) {
@@ -92,24 +94,130 @@ async function checked(response) {
 
 const readApi = async pathname => checked(await fetch('api/' + pathname));
 
-// 同一内容在回执不明后重试时沿用原操作键；控制端给出定论（受理或拒绝）后这次提交就此结束。
-async function writeApi(pathname, method, content) {
-  const fingerprint = JSON.stringify(content);
-  if (attempt?.pathname !== pathname || attempt.fingerprint !== fingerprint) {
-    attempt = {pathname, fingerprint, operationKey: crypto.randomUUID()};
+function currentViewKey() {
+  return repository + '\0' + threadId;
+}
+
+// 写操作发出或视图切换时，令早于此刻的读请求失效，防止写前旧快照或旧视图响应覆盖新状态。
+function invalidateStaleReads() {
+  refreshSeq++;
+  inFlightRefresh = null;
+  queuedRefresh = null;
+}
+
+function actorOfService(status) {
+  const actor = status?.actor;
+  if (!actor || typeof actor.role !== 'string' || typeof actor.entry !== 'string' ||
+      typeof actor.principal !== 'string' || !actor.principal) return null;
+  return {role: actor.role, entry: actor.entry, principal: actor.principal};
+}
+
+function sameActor(left, right) {
+  return Boolean(left && right && left.role === right.role && left.entry === right.entry &&
+    typeof left.principal === 'string' && left.principal.length > 0 && left.principal === right.principal);
+}
+
+// 显式重试仅允许同授权主体；若发起时记录了主体，重试时主体缺失或变化均禁止重投。
+function actorMatchesForRetry(op, currentService) {
+  const current = actorOfService(currentService);
+  if (op.actor) return sameActor(op.actor, current);
+  return current === null;
+}
+
+function proposalMatchesContent(currentProposal, content) {
+  if (!currentProposal) return content.replyTo === undefined && content.draftItem === undefined;
+  return currentProposal.replyTo === content.replyTo && currentProposal.draftItem === content.draftItem;
+}
+
+function hasInFlightMessage(id) {
+  for (const op of pendingOps.values()) {
+    if (op.kind === 'message' && op.threadId === id && op.state === 'in-flight') return true;
   }
-  try {
-    const receipt = await checked(await fetch('api/' + pathname, {
-      method,
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({operationKey: attempt.operationKey, ...content}),
-    }));
-    attempt = undefined;
-    return receipt;
-  } catch (error) {
-    if (error.status < 500) attempt = undefined;
-    throw error;
+  return false;
+}
+
+function payloadMatchesEvent(op, event) {
+  if (op.kind === 'message') {
+    if (event.type !== 'message.recorded' || !event.message) return false;
+    const expectedReplyTo = op.content.replyTo ?? null;
+    const expectedDraftItem = op.content.draftItem ?? undefined;
+    return event.message.text === op.content.text
+      && (event.message.replyTo ?? null) === expectedReplyTo
+      && (event.message.draftItem ?? undefined) === expectedDraftItem;
   }
+  if (op.kind === 'answer') {
+    if (event.type !== 'input.resolved' || !event.resolution) return false;
+    if (event.resolution.requestId !== op.requestId) return false;
+    const actual = event.resolution.answer;
+    const expected = op.content.answer;
+    if ('option' in expected) return actual?.type === 'choice' && actual.option === expected.option;
+    return actual?.type === 'text' && actual.text === expected.text;
+  }
+  return false;
+}
+
+// 优先复用当前事项的受权投影核对未决操作；必须严格核实原主体、原键与载荷，绝不靠身份或纯文本猜测。
+function inspectProjection(op, threadView) {
+  if (!threadView || threadView.thread.threadId !== op.threadId) return {status: 'unknown'};
+  if (op.kind === 'renudge') {
+    const alert = threadView.events.find(event => event.type === 'claim-overdue' && event.eventId === op.eventId);
+    if (alert && (alert.wakeStatus === 'superseded' || alert.wakeStatus === 'settled')) {
+      return {status: 'confirmed', wakeStatus: alert.wakeStatus};
+    }
+    return {status: 'unknown'};
+  }
+  if (op.actor) {
+    const sameKey = threadView.events.find(event =>
+      event.operationKey === op.operationKey && sameActor(op.actor, event.actor));
+    if (sameKey) {
+      return payloadMatchesEvent(op, sameKey)
+        ? {status: 'confirmed', event: sameKey}
+        : {status: 'conflict', event: sameKey};
+    }
+  }
+  if (op.kind === 'answer') {
+    const req = threadView.requests?.find(item => item.requestId === op.requestId);
+    if (req && req.stage !== 'open') return {status: 'closed-elsewhere', request: req};
+  }
+  return {status: 'unknown'};
+}
+
+function reconcilePendingWithView(threadView) {
+  const confirmedSlots = [];
+  const conflictSlots = [];
+  if (!threadView) return {confirmedSlots, conflictSlots};
+  const currentThreadId = threadView.thread.threadId;
+  for (const [slotKey, op] of [...pendingOps.entries()]) {
+    if (op.threadId !== currentThreadId || op.state === 'in-flight') continue;
+    const result = inspectProjection(op, threadView);
+    if (result.status === 'confirmed') {
+      pendingOps.delete(slotKey);
+      confirmedSlots.push(slotKey);
+      if (op.kind === 'message' && threadId === currentThreadId &&
+          messageText.value.trim() === op.content.text && proposalMatchesContent(proposal, op.content)) {
+        messageText.value = '';
+        proposal = undefined;
+      } else if (op.kind === 'answer') {
+        drafts.delete(op.requestId);
+      }
+    } else if (result.status === 'conflict') {
+      op.state = 'conflict';
+      conflictSlots.push(slotKey);
+    } else if (result.status === 'closed-elsewhere') {
+      pendingOps.delete(slotKey);
+      drafts.delete(op.requestId);
+    }
+  }
+  return {confirmedSlots, conflictSlots};
+}
+
+async function sendOperation(op) {
+  invalidateStaleReads();
+  return checked(await fetch('api/' + op.pathname, {
+    method: op.method,
+    headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({operationKey: op.operationKey, ...op.content}),
+  }));
 }
 
 // 引用调查决定的消息和后续问题回到它的审批卡；其余引用只显示状态。
@@ -137,38 +245,48 @@ function dispatchProgress(status, reason) {
   return [label, reason].filter(Boolean).join('：');
 }
 
-function submitButton(label, primary, decisionId, submit) {
+function submitButton(label, primary, key, submit) {
   const button = element('button', primary ? 'btn primary' : 'btn', label);
   button.type = 'button';
+  button.disabled = approving.has(key);
   button.addEventListener('click', () => {
-    if (!approving.has(decisionId)) submit();
+    if (!approving.has(key)) submit();
   });
   return button;
 }
 
 // 一次提交沿同一决定办理：已批准时重试只核对派发，控制端不会重复派发。
 async function approveInvestigation(event, revision) {
-  const {threadId} = event;
+  const source = event.threadId;
+  const sourceEpoch = viewEpoch;
   const {decisionId} = event.investigation;
-  approving.add(decisionId);
-  showFeedback('正在提交调查批准…');
+  const key = source + ':' + decisionId;
+  approving.add(key);
+  const inView = () => threadId === source && viewEpoch === sourceEpoch;
+  if (inView()) showFeedback('正在提交调查批准…');
   const status = {delivered: ['已批准，调查已沿原决定派发。', 'ok'],
     'awaiting-session': ['调查已批准，派发进度会在审批卡上自动更新。', 'ok'],
     'pending-reconciliation': ['已批准，派发待核对。可点「核对派发状态」沿原决定重试，不会重复派发。', 'ok']};
   try {
-    const result = await checked(await fetch('api/threads/' + threadId + '/investigation-approvals', {
+    invalidateStaleReads();
+    const result = await checked(await fetch('api/threads/' + source + '/investigation-approvals', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({decisionId, revision}),
     }));
     const [message, kind] = status[result.dispatch.status] ?? ['已批准，但派发未完成：' + (result.dispatch.reason ?? '原因未说明'), 'error'];
-    showFeedback(message, kind);
+    if (inView()) showFeedback(message, kind);
   } catch (error) {
-    showFeedback(error.message + (error.status ? '。可刷新后查看最新进展。' : ' 提交结果不明，再次点击沿同一决定核对，不会重复批准或派发。'), 'error');
+    const uncertain = !error.status || error.status >= 500;
+    if (inView()) {
+      showFeedback(error.message + (uncertain
+        ? ' 待核对：提交结果不明，再次点击沿同一决定核对，不会重复批准或派发。'
+        : '。可刷新后查看最新进展。'), 'error');
+    }
   } finally {
-    approving.delete(decisionId);
+    approving.delete(key);
   }
-  await refresh();
+  await refresh({reason: 'after-write'});
 }
 
 // 调查审批卡：固定内容来自预览事件，当前状态、回执和后续问题的序号来自控制端的调查卡投影。
@@ -209,11 +327,12 @@ function renderInvestigation(event, requests) {
     if (canWrite() && view.thread.threadId === event.threadId) approveInvestigation(event, revision);
   };
   const writable = canWrite() && !readOnly(view.thread);
+  const approvalKey = event.threadId + ':' + decisionId;
   if (writable && state === 'pending') {
-    actions.append(submitButton(hostPermissions ? '批准宿主权限实跑' : '批准调查', true, decisionId, submit));
+    actions.append(submitButton(hostPermissions ? '批准宿主权限实跑' : '批准调查', true, approvalKey, submit));
   }
   else if (writable && state === 'approved' && !['delivered', 'awaiting-session'].includes(dispatch?.status)) {
-    actions.append(submitButton('核对派发状态', false, decisionId, submit));
+    actions.append(submitButton('核对派发状态', false, approvalKey, submit));
   }
   if (detailsPage) {
     const details = element('a', 'btn', '调查详情');
@@ -297,7 +416,7 @@ function renderDraft(event, current) {
         change.type = 'button';
         change.setAttribute('aria-label', '提议修改条目 ' + item.id);
         change.addEventListener('click', () => {
-          if (!canWrite() || sendingMessage || view.thread.threadId !== event.threadId) return;
+          if (!canWrite() || hasInFlightMessage(event.threadId) || view.thread.threadId !== event.threadId) return;
           proposal = { replyTo: sequence, draftItem: item.id, version: draft.version };
           renderComposer();
           messageText.focus();
@@ -342,18 +461,58 @@ function renderWakeAlert(item, event) {
     return;
   }
   if (!canWrite()) return;
+  const slotKey = 'renudge:' + threadId + ':' + event.eventId;
   const button = element('button', '', '手动重发一次');
   button.type = 'button';
+  button.disabled = pendingOps.get(slotKey)?.state === 'in-flight';
   button.addEventListener('click', async () => {
     if (button.disabled || !canWrite() || view.thread.threadId !== threadId) return;
+    const source = threadId;
+    const sourceEpoch = viewEpoch;
+    const inView = () => threadId === source && viewEpoch === sourceEpoch;
+    let op = pendingOps.get(slotKey);
+    if (op) {
+      if (op.state === 'in-flight') return;
+      const check = inspectProjection(op, view);
+      if (check.status === 'confirmed') {
+        pendingOps.delete(slotKey);
+        if (inView()) showFeedback('手动唤醒已登记。', 'ok');
+        return;
+      }
+      if (!actorMatchesForRetry(op, service)) {
+        if (inView()) showFeedback('当前工作台授权主体已变化或无法核实，手动唤醒保留待核对状态。', 'error');
+        return;
+      }
+    } else {
+      op = {
+        slotKey, kind: 'renudge', threadId: source, eventId: event.eventId, wakeKey,
+        pathname: 'threads/' + source + '/re-nudge', method: 'POST',
+        operationKey: 're-nudge-' + event.eventId, content: {wakeKey},
+        payloadKey: JSON.stringify({wakeKey}), actor: actorOfService(service), state: 'in-flight',
+      };
+      pendingOps.set(slotKey, op);
+    }
+    op.state = 'in-flight';
     button.disabled = true;
+    let uncertainSlot = null;
     try {
-      await writeApi('threads/' + threadId + '/re-nudge', 'POST', {operationKey: 're-nudge-' + event.eventId, wakeKey});
-      showFeedback('手动唤醒已登记。', 'ok');
+      await sendOperation(op);
+      pendingOps.delete(slotKey);
+      if (inView()) showFeedback('手动唤醒已登记。', 'ok');
     } catch (error) {
-      showFeedback(error.message, 'error');
+      const uncertain = !error.status || error.status >= 500;
+      if (uncertain) {
+        op.state = 'pending-reconciliation';
+        uncertainSlot = slotKey;
+      } else {
+        pendingOps.delete(slotKey);
+      }
+      if (inView()) {
+        showFeedback(error.message + (uncertain ? ' 待核对：提交结果不明，再次点击沿原告警键核对。' : ''), 'error');
+      }
       button.disabled = false;
     }
+    await refresh({reason: 'after-write', uncertainSlot});
   });
   item.append(button);
 }
@@ -596,6 +755,9 @@ function renderThread() {
     const fields = [...form.querySelectorAll('input, textarea')];
     if (textarea) textarea.value = draft;
     else fields.find(radio => radio.value === draft)?.setAttribute('checked', '');
+    if (pendingOps.get('answer:' + thread.threadId + ':' + form.dataset.request)?.state === 'in-flight') {
+      for (const control of form.querySelectorAll('button, textarea, input')) control.disabled = true;
+    }
     if (form.dataset.request === focused) fields[0]?.focus();
   }
   // 从「调查详情」回到任务对话时定位到原审批事件；首次渲染前目标还不存在。
@@ -618,9 +780,10 @@ function renderService() {
 }
 
 function renderComposer() {
-  const disabled = sendingMessage || !canWrite();
+  const sending = hasInFlightMessage(threadId);
+  const disabled = sending || !canWrite();
   messageText.disabled = sendButton.disabled = disabled;
-  cancelProposal.disabled = sendingMessage;
+  cancelProposal.disabled = sending;
   byId('draft-proposal').hidden = !proposal;
   byId('draft-proposal-label').textContent = proposal ? '提议修改草稿 v' + proposal.version + ' · 条目 ' + proposal.draftItem : '';
 }
@@ -650,52 +813,103 @@ function renderThreads() {
   threadEmpty.textContent = !repository ? '尚未登记仓库。' : '该仓库的事项尚未绑定任务主会话。';
 }
 
-async function refresh({report = false} = {}) {
-  const current = ++loading;
-  try {
-    const status = await readApi('service');
-    const requested = params.get('repository');
-    if (!status.repositories.includes(repository)) {
-      repository = status.repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase()) ?? status.repositories[0] ?? '';
-    }
-    repositoryPicker.replaceChildren(...status.repositories.map(repo => new Option(repo, repo)));
-    repositoryPicker.value = repository;
-    repositoryPicker.disabled = !repository;
-    const listed = repository ? await readApi('threads?repository=' + encodeURIComponent(repository)) : {threads: []};
-    const detail = listed.threads.some(thread => thread.threadId === threadId) ? await readApi('threads/' + threadId) : null;
-    if (current !== loading) return;
-    service = status;
-    threads = listed.threads;
-    view = detail?.thread.threadId === threadId ? detail : null;
-    const url = new URL(location.href);
-    for (const [key, value] of [['repository', repository], ['thread', threadId]]) {
-      if (value) url.searchParams.set(key, value);
-      else url.searchParams.delete(key);
-    }
-    history.replaceState(null, '', url);
-    renderService();
-    renderThreads();
-    renderThread();
-    if (report) showFeedback();
-  } catch (error) {
-    if (current !== loading) return;
-    if (error.code === 'control-end-unavailable') {
-      service = undefined;
+function runRefresh({report = false, reason = 'manual', uncertainSlot = null} = {}) {
+  const seq = ++refreshSeq;
+  const targetRepo = repository;
+  const targetThread = threadId;
+  const targetEpoch = viewEpoch;
+  const viewKey = currentViewKey();
+  const isCurrent = () => seq === refreshSeq && targetEpoch === viewEpoch
+    && targetRepo === repository && targetThread === threadId;
+  const promise = (async () => {
+    try {
+      const status = await readApi('service');
+      if (!isCurrent()) return;
+      const requested = params.get('repository');
+      const nextRepo = status.repositories.includes(targetRepo)
+        ? targetRepo
+        : (status.repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase()) ?? status.repositories[0] ?? '');
+      const listed = nextRepo ? await readApi('threads?repository=' + encodeURIComponent(nextRepo)) : {threads: []};
+      if (!isCurrent()) return;
+      const detail = listed.threads.some(thread => thread.threadId === targetThread)
+        ? await readApi('threads/' + targetThread) : null;
+      if (!isCurrent()) return;
+
+      repository = nextRepo;
+      repositoryPicker.replaceChildren(...status.repositories.map(repo => new Option(repo, repo)));
+      repositoryPicker.value = repository;
+      repositoryPicker.disabled = !repository;
+      service = status;
+      threads = listed.threads;
+      view = detail?.thread.threadId === targetThread ? detail : null;
+      const url = new URL(location.href);
+      for (const [key, value] of [['repository', repository], ['thread', threadId]]) {
+        if (value) url.searchParams.set(key, value);
+        else url.searchParams.delete(key);
+      }
+      history.replaceState(null, '', url);
+      const reconciled = reconcilePendingWithView(view);
       renderService();
+      renderThreads();
       renderThread();
+      if (uncertainSlot && reconciled.confirmedSlots.includes(uncertainSlot)) {
+        showFeedback('这条提交已在时间线确认记录。', 'ok');
+      } else if (uncertainSlot && reconciled.conflictSlots.includes(uncertainSlot)) {
+        showFeedback('原操作键存在结果冲突，请核对时间线。', 'error');
+      } else if (reconciled.confirmedSlots.length > 0 && reason !== 'after-write') {
+        showFeedback('此前待核对的提交已在时间线确认记录。', 'ok');
+      } else if (reconciled.conflictSlots.length > 0 && reason !== 'after-write') {
+        showFeedback('原操作键存在结果冲突，请核对时间线。', 'error');
+      } else if (report) {
+        showFeedback();
+      }
+    } catch (error) {
+      if (!isCurrent()) return;
+      if (error.code === 'control-end-unavailable') {
+        service = undefined;
+        renderService();
+        renderThread();
+      }
+      if (report) showFeedback(error.message, 'error');
+    } finally {
+      if (inFlightRefresh?.seq === seq) {
+        inFlightRefresh = null;
+        const next = queuedRefresh;
+        queuedRefresh = null;
+        if (next && seq === refreshSeq && targetEpoch === viewEpoch) {
+          runRefresh({report: next.report, reason: 'manual'});
+        }
+      }
     }
-    if (report) showFeedback(error.message, 'error');
+  })();
+  inFlightRefresh = {seq, viewKey, reason, promise};
+  return promise;
+}
+
+function refresh({report = false, reason = 'manual', uncertainSlot = null} = {}) {
+  const viewKey = currentViewKey();
+  const forceNew = reason === 'navigate' || reason === 'after-write';
+  if (!forceNew && inFlightRefresh && inFlightRefresh.viewKey === viewKey) {
+    if (reason === 'poll') return inFlightRefresh.promise;
+    queuedRefresh = {report: Boolean(queuedRefresh?.report || report)};
+    return inFlightRefresh.promise;
   }
+  if (forceNew) queuedRefresh = null;
+  return runRefresh({report, reason, uncertainSlot});
 }
 
 function openThread(id) {
+  viewEpoch++;
+  invalidateStaleReads();
   drafts.clear();
   threadId = id;
   rendered = '';
+  renderedDrive = '';
   messageText.value = '';
   proposal = undefined;
+  showFeedback();
   renderComposer();
-  refresh({report: true});
+  refresh({report: true, reason: 'navigate'});
 }
 
 async function submitAnswer(form, request) {
@@ -703,47 +917,165 @@ async function submitAnswer(form, request) {
   const textarea = form.querySelector('textarea');
   const picked = textarea?.value.trim() ?? form.querySelector('input:checked')?.value;
   if (!picked) return showFeedback(request.kind === 'choice' ? '请先选择一个选项。' : '请先填写答复。', 'error');
+  const source = threadId;
+  const sourceEpoch = viewEpoch;
+  const inView = () => threadId === source && viewEpoch === sourceEpoch;
+  const content = {answer: request.kind === 'choice' ? {option: picked} : {text: picked}};
+  const payloadKey = JSON.stringify(content);
+  const slotKey = 'answer:' + source + ':' + request.requestId;
+
+  let op = pendingOps.get(slotKey);
+  if (op) {
+    if (op.state === 'in-flight') return;
+    const check = inspectProjection(op, view);
+    if (check.status === 'confirmed') {
+      pendingOps.delete(slotKey);
+      drafts.delete(request.requestId);
+      if (inView()) showFeedback('这份答复此前已保存。任务主 Agent 读取后会在这里显示。', 'ok');
+      await refresh({reason: 'after-write'});
+      return;
+    }
+    if (check.status === 'closed-elsewhere') {
+      pendingOps.delete(slotKey);
+      drafts.delete(request.requestId);
+      if (inView()) showFeedback('该请求已由其他入口处理或关闭。', 'error');
+      await refresh({reason: 'after-write'});
+      return;
+    }
+    if (check.status === 'conflict' || op.state === 'conflict') {
+      op.state = 'conflict';
+      if (inView()) showFeedback('原操作键存在结果冲突，待核对状态已保留，不能沿原键重试。', 'error');
+      return;
+    }
+    if (op.payloadKey !== payloadKey) {
+      if (inView()) showFeedback('该请求存在待核对的答复，不能更换内容重投；请先刷新核对或按原内容重试。', 'error');
+      return;
+    }
+    if (!actorMatchesForRetry(op, service)) {
+      if (inView()) showFeedback('当前工作台授权主体已变化或无法核实，原答复保留待核对状态，不能沿原键重发。', 'error');
+      return;
+    }
+  } else {
+    op = {
+      slotKey, kind: 'answer', threadId: source, requestId: request.requestId,
+      pathname: 'threads/' + source + '/input-requests/' + request.requestId + '/answer',
+      method: 'PUT', operationKey: crypto.randomUUID(), content, payloadKey,
+      actor: actorOfService(service), state: 'in-flight',
+    };
+    pendingOps.set(slotKey, op);
+  }
+  op.state = 'in-flight';
   const fields = [...form.querySelectorAll('button, textarea, input')];
   for (const field of fields) field.disabled = true;
+  let uncertainSlot = null;
   try {
-    const receipt = await writeApi('threads/' + threadId + '/input-requests/' + request.requestId + '/answer', 'PUT',
-      {answer: request.kind === 'choice' ? {option: picked} : {text: picked}});
+    const receipt = await sendOperation(op);
+    pendingOps.delete(slotKey);
     drafts.delete(request.requestId);
-    showFeedback((receipt.duplicate ? '这份答复此前已保存。' : '答复已保存。') + '任务主 Agent 读取后会在这里显示。', 'ok');
-  } catch (error) {
-    // 409 表示这份答复已无法受理：请求状态或固定目标变了，旧草稿不再保留。
-    if (error.status === 409) {
-      drafts.delete(request.requestId);
-      form.remove();
+    if (inView()) {
+      showFeedback((receipt.duplicate ? '这份答复此前已保存。' : '答复已保存。') + '任务主 Agent 读取后会在这里显示。', 'ok');
     }
-    showFeedback(error.message + (error.status ? '。可刷新后查看最新进展。' : ' 提交结果不明，再次提交同一内容不会重复记录。'), 'error');
+  } catch (error) {
+    const uncertain = !error.status || error.status >= 500;
+    if (uncertain) {
+      op.state = 'pending-reconciliation';
+      uncertainSlot = slotKey;
+    } else if (error.code === 'idempotency-payload-mismatch') {
+      op.state = 'conflict';
+    } else {
+      pendingOps.delete(slotKey);
+    }
+    // 409 表示这份答复已无法受理：请求状态或固定目标变了，旧草稿不再保留。
+    if (error.status === 409 && error.code !== 'idempotency-payload-mismatch') {
+      drafts.delete(request.requestId);
+      if (inView() && form.parent) form.remove();
+    }
+    if (inView()) {
+      showFeedback(error.message + (uncertain
+        ? ' 待核对：提交结果不明，再次提交同一内容不会重复记录。'
+        : '。可刷新后查看最新进展。'), 'error');
+    }
   }
-  await refresh();
   for (const field of fields) field.disabled = false;
+  await refresh({reason: 'after-write', uncertainSlot});
 }
 
 byId('composer').addEventListener('submit', async event => {
   event.preventDefault();
   const text = messageText.value.trim();
-  if (!text || messageText.disabled) return;
+  if (!text || messageText.disabled || !canWrite()) return;
   const source = threadId;
+  const sourceEpoch = viewEpoch;
+  if (hasInFlightMessage(source)) return;
+  const inView = () => threadId === source && viewEpoch === sourceEpoch;
   const target = proposal;
   const content = target ? {text, replyTo: target.replyTo, draftItem: target.draftItem} : {text};
-  sendingMessage = true;
-  renderComposer();
-  try {
-    const receipt = await writeApi('threads/' + source + '/messages', 'POST', content);
-    if (threadId === source && messageText.value.trim() === text && proposal === target) {
-      messageText.value = '';
-      proposal = undefined;
+  const payloadKey = JSON.stringify(content);
+  const slotKey = 'message:' + source + ':' + payloadKey;
+
+  let op = pendingOps.get(slotKey);
+  if (op) {
+    if (op.state === 'in-flight') return;
+    const check = inspectProjection(op, view);
+    if (check.status === 'confirmed') {
+      pendingOps.delete(slotKey);
+      if (inView() && messageText.value.trim() === text && proposal === target) {
+        messageText.value = '';
+        proposal = undefined;
+        renderComposer();
+      }
+      if (inView()) showFeedback('这条消息此前已记录。任务主 Agent 下次运行时读回。', 'ok');
+      return;
     }
-    showFeedback((receipt.duplicate ? '这条消息此前已记录。' : '消息已记录。') + '任务主 Agent 下次运行时读回。', 'ok');
-  } catch (error) {
-    showFeedback(error.message + (error.status ? '' : ' 提交结果不明，再次提交同一内容不会重复记录。'), 'error');
+    if (check.status === 'conflict' || op.state === 'conflict') {
+      op.state = 'conflict';
+      if (inView()) showFeedback('原操作键存在结果冲突，待核对状态已保留，不能沿原键重试。', 'error');
+      return;
+    }
+    if (!actorMatchesForRetry(op, service)) {
+      if (inView()) showFeedback('当前工作台授权主体已变化或无法核实，原留言保留待核对状态，不能沿原键重发。', 'error');
+      return;
+    }
+  } else {
+    op = {
+      slotKey, kind: 'message', threadId: source,
+      pathname: 'threads/' + source + '/messages', method: 'POST',
+      operationKey: crypto.randomUUID(), content, payloadKey,
+      actor: actorOfService(service), state: 'in-flight',
+    };
+    pendingOps.set(slotKey, op);
   }
-  await refresh();
-  sendingMessage = false;
+  op.state = 'in-flight';
   renderComposer();
+  let uncertainSlot = null;
+  try {
+    const receipt = await sendOperation(op);
+    pendingOps.delete(slotKey);
+    if (inView()) {
+      if (messageText.value.trim() === text && proposal === target) {
+        messageText.value = '';
+        proposal = undefined;
+      }
+      showFeedback((receipt.duplicate ? '这条消息此前已记录。' : '消息已记录。') + '任务主 Agent 下次运行时读回。', 'ok');
+    }
+  } catch (error) {
+    const uncertain = !error.status || error.status >= 500;
+    if (uncertain) {
+      op.state = 'pending-reconciliation';
+      uncertainSlot = slotKey;
+    } else if (error.code === 'idempotency-payload-mismatch') {
+      op.state = 'conflict';
+    } else {
+      pendingOps.delete(slotKey);
+    }
+    if (inView()) {
+      showFeedback(error.message + (uncertain
+        ? ' 待核对：提交结果不明，再次提交同一内容不会重复记录。'
+        : ''), 'error');
+    }
+  }
+  renderComposer();
+  await refresh({reason: 'after-write', uncertainSlot});
 });
 
 cancelProposal.addEventListener('click', () => {
@@ -752,20 +1084,24 @@ cancelProposal.addEventListener('click', () => {
 });
 
 repositoryPicker.addEventListener('change', () => {
+  viewEpoch++;
+  invalidateStaleReads();
   repository = repositoryPicker.value;
   threadId = '';
   drafts.clear();
   rendered = '';
+  renderedDrive = '';
   messageText.value = '';
   proposal = undefined;
+  showFeedback();
   renderComposer();
-  refresh({report: true});
+  refresh({report: true, reason: 'navigate'});
 });
-refreshButton.addEventListener('click', () => refresh({report: true}));
+refreshButton.addEventListener('click', () => refresh({report: true, reason: 'manual'}));
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') refresh();
+  if (document.visibilityState === 'visible') refresh({reason: 'visible'});
 });
 setInterval(() => {
-  if (document.visibilityState === 'visible') refresh();
+  if (document.visibilityState === 'visible') refresh({reason: 'poll'});
 }, 3000);
-refresh({report: true});
+refresh({report: true, reason: 'navigate'});
