@@ -802,7 +802,7 @@
       "to": "gitLocal",
       "lbl": "写者提交完整 SHA",
       "detail": "持有 writer claim 的交付/切片/治理写者在本地隔离树提交并回报 XIESHU_CANDIDATE 完整 SHA；只读验收不会提交 SHA，不走此写者路径。",
-      "d": "M330 662 L330 696 L102 696 L102 922",
+      "d": "M330 662 L330 696 L14 696 L14 876 L102 876 L102 922",
       "lx": 205,
       "ly": 696,
       "evidence": { "file": "src/domain/candidate-marker.mjs", "pattern": "XIESHU_CANDIDATE" }
@@ -957,7 +957,7 @@
       "to": "dbMain",
       "lbl": "Activity 写跃迁/意图",
       "detail": "deliveryCoreV2 经 Activity 将 workflow_transition_events 与 gate_intents 写入主库（Workflow 本身不直接碰 SQLite）。",
-      "d": "M495 306 L495 344 L656 344 L656 876 L742 876 L742 922",
+      "d": "M495 306 L495 338 L431 338 L431 528 L530 528 L530 696 L656 696 L656 876 L742 876 L742 922",
       "lx": 585,
       "ly": 696,
       "evidence": { "file": "src/control/project-store.mjs", "pattern": "workflow_transition_events" }
@@ -1070,7 +1070,7 @@
       "to": "agObs",
       "lbl": "4330 直启观察者 CLI",
       "detail": "4330 进程直接在空临时目录 /tmp/xieshu-observer-* 拉起一次性无工具只读观察者 CLI（不经 Orca Run，零写入工具与派工权）。",
-      "d": "M700 114 L700 162 L1288 162 L1288 514 L1170 514 L1170 580",
+      "d": "M700 114 L700 162 L1306 162 L1306 514 L1170 514 L1170 580",
       "lx": 1175,
       "ly": 514,
       "evidence": { "file": "src/agents/issue-observer.mjs", "pattern": "xieshu-observer-" }
