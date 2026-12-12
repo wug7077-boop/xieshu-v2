@@ -7,6 +7,8 @@
   },
   "scripts": {
     "check:architecture": "node scripts/check-architecture.mjs",
+    "docs:arch": "node scripts/generate-architecture-html.mjs",
+    "check:arch-docs": "node scripts/generate-architecture-html.mjs --check",
     "test": "node --test test/*.test.mjs",
     "delivery": "node bin/delivery.mjs",
     "task": "node bin/run-task.mjs",
