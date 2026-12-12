@@ -68,7 +68,8 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
   const nodes = new Map();
   const page = Object.fromEntries(pages.map(href => [href, Object.assign(new Element('a'), { attributes: { href } })]));
   const document = {
-    activeElement: null, visibilityState: 'visible', addEventListener() {},
+    activeElement: null, visibilityState: 'visible',
+    listeners: {}, addEventListener: Element.prototype.addEventListener, fire: Element.prototype.fire,
     createElement: tag => new Element(tag),
     createTextNode: text => Object.assign(new Element('#text'), { text }),
     getElementById(id) {

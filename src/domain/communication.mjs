@@ -382,8 +382,11 @@ export function buildCommunicationContext({ thread, controlRoot, pending = [], o
     } else if (event.type === 'worker.reported') {
       lines.push(`- 事件 #${event.sequence} 本单 Worker 报告 \`${event.report.state}\`，原委托 \`${event.report.delegationId}\`。`);
     } else if (event.type === 'investigation.approved') {
-      const {decisionId, previewSequence} = event.investigationApproval;
-      lines.push(`- 事件 #${event.sequence} ${ENTRY_LABELS[event.actor.entry] ?? event.actor.principal ?? '用户'}批准了调查 \`${decisionId}\`（审批卡 #${previewSequence}）。控制端沿原决定接续派发，不要再次批准或派发。`);
+      const {decisionId, previewSequence, source} = event.investigationApproval;
+      const approver = source?.type === 'operator-main-agent' ? ENTRY_LABELS['main-agent']
+        : source?.type === 'operator-workbench' ? ENTRY_LABELS.workbench
+        : source?.principal || source?.type || ENTRY_LABELS[event.actor.entry] || event.actor.principal || '用户';
+      lines.push(`- 事件 #${event.sequence} ${approver}批准了调查 \`${decisionId}\`（审批卡 #${previewSequence}）。控制端沿原决定接续派发，不要再次批准或派发。`);
     } else if (event.type === 'investigation.dispatched') {
       const {decisionId, status, operationKey} = event.investigationDispatch;
       lines.push(`- 事件 #${event.sequence} 调查 \`${decisionId}\` 的派发状态为 \`${status}\`${operationKey ? `（操作键 \`${operationKey}\`）` : ''}。`);

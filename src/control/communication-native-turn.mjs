@@ -249,8 +249,15 @@ export function nativeTurnStore(session, env, payload) {
         UNION ALL SELECT 1 FROM native_turns WHERE native=? AND turn<>?
         AND (stopped=0 OR native_turn=?) LIMIT 1`).get(row.turn,native,row.turn,row.native_turn);
     },
+    // 先固定唯一写入尝试的线程。已有线程但尚无序号的轮次只能沿原键核对。
+    beginArchive(turn, threadId) {
+      return db.prepare(`UPDATE native_turns SET received_thread_id=? WHERE turn=? AND human=1 AND stopped=0
+        AND received IS NULL AND received_thread_id IS NULL`).run(threadId, turn).changes === 1;
+    },
     recorded(turn, sequence, threadId) {
-      db.prepare('UPDATE native_turns SET received=?, received_thread_id=? WHERE turn=?').run(sequence, threadId, turn);
+      return db.prepare(`UPDATE native_turns SET received=?, received_thread_id=? WHERE turn=? AND human=1 AND stopped=0
+        AND (received IS NULL OR received=?) AND (received_thread_id IS NULL OR received_thread_id=?)`)
+        .run(sequence, threadId, turn, sequence, threadId).changes === 1;
     },
     exclude(turn) {
       db.prepare('UPDATE native_turns SET human=0 WHERE turn=? AND received IS NULL').run(turn);

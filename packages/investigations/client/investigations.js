@@ -179,12 +179,15 @@ function updateQueue(rows) {
   renderList();
 }
 
+function needsRefresh(item) {
+  return item.status === 'pending' || item.dispatch === 'awaiting-session' || item.dispatch === 'pending-reconciliation' ||
+    (item.dispatch === 'delivered' && (item.findings?.length ?? item.findingsCount) === 0);
+}
+
 async function refreshProgress() {
   const selected = current;
   if (document.visibilityState !== 'visible' || refresh.disabled || polling) return;
-  const awaitingFindings = selected?.dispatch === 'delivered' && selected.findings.length === 0;
-  if (selected?.status !== 'pending' && !awaitingFindings && selected?.dispatch !== 'awaiting-session' &&
-      !previews.some(row => row.status === 'pending' || row.dispatch === 'awaiting-session')) return;
+  if (!previews.some(needsRefresh) && !(selected && needsRefresh(selected))) return;
   const attempt = loading;
   polling = true;
   try {

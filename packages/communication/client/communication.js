@@ -75,6 +75,13 @@ function whoOf(actor) {
   return actor.role === 'control' ? '控制端' : actor.entry === 'workbench' ? '用户 · 工作台' : '用户 · 主会话';
 }
 
+// 旧事件可能由另一端补录，actor 仅标识实际记录人。
+function approvedBy({investigationApproval: {source}, actor}) {
+  if (source?.type === 'operator-main-agent') return '用户 · 主会话';
+  if (source?.type === 'operator-workbench') return '用户 · 工作台';
+  return source?.principal || source?.type || whoOf(actor);
+}
+
 const answerText = answer => answer.type === 'choice' ? '选择「' + answer.option + '」' : answer.text;
 
 async function checked(response) {
@@ -185,11 +192,11 @@ function renderInvestigation(event, requests) {
   }
   body.append(facts);
   const dispatch = card?.dispatches.at(-1) && view.events.find(item => item.sequence === card.dispatches.at(-1))?.investigationDispatch;
-  const approval = card?.approval.at(-1) && view.events.find(item => item.sequence === card.approval.at(-1));
+  const approval = card?.approval?.[0] && view.events.find(item => item.sequence === card.approval[0]);
   body.append(note([
     element('span', 'pill investigation-' + state, investigationStates[state]),
     ...(state === 'stale' ? ['草稿、绑定或预览已变化，不能再批准，请回 A 生成新预览。'] : []),
-    ...(approval ? [whoOf(approval.actor) + ' · 批准于 ' + timeOf(approval.investigationApproval.decidedAt)] : []),
+    ...(approval ? [approvedBy(approval) + ' · 批准于 ' + timeOf(approval.investigationApproval.decidedAt)] : []),
     ...(dispatch?.status === 'delivered' ? ['已派发 · Run ' + dispatch.delivery.runId + ' · Task ' + dispatch.delivery.taskId] : []),
     ...(dispatch && dispatch.status !== 'delivered' ? [dispatchProgress(dispatch.status,
       dispatch.status === 'awaiting-session' ? card.waitingReason ?? dispatch.reason : dispatch.reason)] : []),
@@ -356,7 +363,11 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
   const item = element('li', 'event ' + (internal ? 'worker-progress' : event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
   item.id = 'event-' + event.sequence;
   const head = element('div', 'event-h');
-  head.append(element('span', 'who', whoOf(event.actor)), element('span', 'seq', '#' + event.sequence),
+  const author = whoOf(event.actor);
+  const approver = event.investigationApproval && approvedBy(event);
+  const backfilled = approver && approver !== author;
+  if (backfilled) head.append('记录人 ');
+  head.append(element('span', 'who', author), element('span', 'seq', '#' + event.sequence),
     element('time', 'hint', timeOf(event.at)));
   item.append(head);
   const requestId = (event.request ?? event.resolution ?? event.closure)?.requestId;
@@ -466,7 +477,7 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
   } else if (event.type === 'investigation.approved') {
     const {decisionId, previewSequence} = event.investigationApproval;
     item.classList.add('investigation-approval');
-    item.append(element('p', 'text', '批准了调查 ' + decisionId));
+    item.append(element('p', 'text', (backfilled ? approver : '') + '批准了调查 ' + decisionId));
     item.append(note([cardPointer(previewSequence, '审批卡')]));
   } else if (event.type === 'investigation.dispatched') {
     // 各阶段沿自己的事件序号回到原审批卡。

@@ -1078,6 +1078,22 @@ test('the session context lists what was read back, the open requests and both u
   assert.match(investigation, /调查回报后记录结果：npm --prefix '\/opt\/control' run --silent project -- clarification record acme\/demo retry record.json/);
 });
 
+test('旧审批通知从首次批准来源生成主会话上下文，补录入口只作缺字段时的后备', () => {
+  const thread = {threadId: 'issue-7-abc', repository: REPO, issue: 7};
+  for (const [entry, source, label] of [
+    ['workbench', {type: 'operator-main-agent'}, '主 Agent 会话'],
+    ['main-agent', {type: 'operator-workbench'}, '工作台'],
+    ['workbench', {type: 'operator-source', principal: 'reviewer-7'}, 'reviewer-7'],
+    ['main-agent', undefined, '主 Agent 会话'],
+  ]) {
+    const event = {sequence: 2, type: 'investigation.approved', actor: user(entry),
+      investigationApproval: {decisionId: 'inv-1', previewSequence: 1, topic: 'retry', source}};
+    const context = buildCommunicationContext({thread, pending: [event]});
+    assert.ok(context.includes('事件 #2 ' + label + '批准了调查'));
+    assert.equal(event.actor.entry, entry);
+  }
+});
+
 test('the projection keeps the first terminal result and reports the delivery stage', () => {
   const events = [
     { sequence: 1, type: 'input.requested', actor: agent('s'), request: { requestId: 'r1', kind: 'clarification', question: 'q', options: [], target: null } },

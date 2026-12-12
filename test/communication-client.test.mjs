@@ -416,6 +416,30 @@ function investigationView({ channel, status = 'pending', dispatches = [], waiti
 }
 const details = '/xieshu/investigations/';
 
+test('旧审批卡和批准通知按首次批准来源展示，保留补录人，缺来源时沿用原事件', async () => {
+  for (const [source, label] of [
+    [{type: 'operator-main-agent'}, '用户 · 主会话'],
+    [{type: 'operator-source', principal: 'reviewer-7'}, 'reviewer-7'],
+    [undefined, '用户 · 工作台'],
+  ]) {
+    const view = investigationView({channel: 'parallel', status: 'approved'});
+    const event = view.events[2];
+    event.investigationApproval.source = source;
+    const original = structuredClone(event);
+    const page = await openPage([
+      service(() => ({channel: 'parallel'})), listing(view.thread),
+      [new RegExp('^api/threads/' + THREAD + '$'), () => ({body: view})],
+    ], {search: '?thread=' + THREAD});
+    const timeline = page.node('timeline');
+    assert.ok(timeline.querySelector('.investigation-card').textContent.includes(label + ' · 批准于'));
+    const approval = timeline.querySelector('.investigation-approval');
+    assert.equal(approval.querySelector('.who').textContent, '用户 · 工作台');
+    if (source) assert.match(approval.textContent, /记录人 用户 · 工作台/);
+    assert.equal(approval.querySelector('.text').textContent, (source ? label : '') + '批准了调查 ' + DECISION);
+    assert.deepEqual(event, original);
+  }
+});
+
 test('合并或释放后，刷新关闭尚在显示的待答表单和审批卡操作', async () => {
   for (const closed of [{mergedDelivery: {mergeSha: 'a'.repeat(40)}}, {releasedAt: AT}]) {
     const view = investigationView({channel: 'parallel'});
@@ -640,6 +664,60 @@ test('调查详情只回读，清单沿同一决定更新原派发回执和调�
   await page.tick();
   assert.equal(page.calls.length, calls);
   assert.ok(page.calls.every(call => ['api/repositories', 'api/channel', 'api/investigations/list', 'api/investigations/review'].includes(call.url)));
+});
+
+test('仅有一份待核对调查时定时和重新可见都能回读，送达并记录结果后停止', async () => {
+  let receipt = pendingDispatch;
+  let findings = [];
+  const row = () => ({decisionId: DECISION, topic: 'recover', objective: preview.investigation.objective,
+    status: 'approved', dispatch: receipt.status, findingsCount: findings.length, decidedAt: AT, threadId: THREAD});
+  const page = await openPage([
+    [/^api\/repositories$/, () => ({body: {repositories: ['acme/demo']}})],
+    [/^api\/channel$/, () => ({body: {channel: 'parallel'}})],
+    [/^api\/investigations\/list$/, () => ({body: [row()]})],
+    [/^api\/investigations\/review$/, () => ({body: {...row(), revision: REVISION,
+      binding: {...preview.investigation, agent: 'claude', scope: preview.investigation}, approvalChannel: 'parallel',
+      operationKey: receipt.operationKey, delivery: receipt.delivery, findings, markdown: '', previewSequence: 1}})],
+  ], {search: '?decision=' + DECISION, investigationDetails: true});
+  const {document} = page.context;
+  const readback = page.node('review-receipts');
+  assert.match(readback.textContent, /待核对.*investigation-uuid/s);
+  const before = page.calls.length;
+  await page.tick();
+  assert.deepEqual(page.calls.slice(before).map(call => call.url), ['api/investigations/list']);
+  document.visibilityState = 'hidden';
+  receipt = deliveredDispatch;
+  await page.tick();
+  assert.equal(page.calls.length, before + 1);
+  document.visibilityState = 'visible';
+  await document.fire('visibilitychange');
+  assert.match(readback.textContent, /已派发.*Run run_1 · Task task_1 · Dispatch ctx_1/s);
+  assert.doesNotMatch(readback.textContent, /待核对/);
+  findings = [{path: 'findings/reconciled.md'}];
+  await page.tick();
+  assert.match(readback.textContent, /findings\/reconciled.md/);
+  assert.match(page.node('review-list').textContent, /已批准已记录/);
+  const done = page.calls.length;
+  await page.tick();
+  await document.fire('visibilitychange');
+  assert.equal(page.calls.length, done);
+  assert.ok(page.calls.slice(before).every(call => /^api\/investigations\/(list|review)$/.test(call.url)));
+});
+
+test('待核对清单没有选中项时也持续回读，回执和结果齐备后停止', async () => {
+  const row = {decisionId: DECISION, status: 'approved', dispatch: 'pending-reconciliation', findingsCount: 0};
+  const page = await openPage([
+    [/^api\/repositories$/, () => ({body: {repositories: ['acme/demo']}})],
+    [/^api\/channel$/, () => ({body: {channel: 'parallel'}})],
+    [/^api\/investigations\/list$/, () => ({body: [{...row}]})],
+  ], {investigationDetails: true});
+  const before = page.calls.length;
+  row.dispatch = 'delivered';
+  await page.tick();
+  row.findingsCount = 1;
+  await page.tick();
+  await page.tick();
+  assert.deepEqual(page.calls.slice(before).map(call => call.url), ['api/investigations/list', 'api/investigations/list']);
 });
 
 test('未绑定对话的调查只提示去主会话批准', async () => {
