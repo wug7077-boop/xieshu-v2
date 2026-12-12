@@ -5,8 +5,11 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { inspectHookClosures } from '../scripts/hook-closure.mjs';
+import { communicationClient, normalizeCommunicationApi } from '../src/control/communication-http.mjs';
 
 const checker = fileURLToPath(new URL('../scripts/check-architecture.mjs', import.meta.url));
+const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 
 async function createProject(t, files, options = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-architecture-'));
@@ -513,4 +516,170 @@ test('C4 allows reviewed dependencies to remain or disappear independently for e
 
   const result = check(root);
   assert.equal(result.status, 0, result.output);
+  assert.match(result.output, /可清理的 Hook 闭包基线许可/);
+});
+
+test('AC3 C4: PreTool 复引 config-authority 与沟通 Hook 复引已删许可必须失败，本仓五入口实际可达与上限完全对齐', async t => {
+  const root = await createProject(t, {
+    'bin/pretool-guard-hook.mjs': "// re-import config-authority counterexample\nimport '../src/control/config-authority.mjs';\n",
+    'src/control/config-authority.mjs': 'export const authority = 1;\n',
+    'bin/communication-hook.mjs': "// re-import deleted builtin and local module\nimport 'node:module';\nimport '../src/control/project-store.mjs';\n",
+    'src/control/project-store.mjs': 'export const openProjectStore = () => null;\n',
+  });
+
+  const result = check(root);
+  expectViolation(result, 'bin/pretool-guard-hook.mjs', 2, 'hook-reviewed-closure');
+  expectViolation(result, 'bin/communication-hook.mjs', 2, 'hook-reviewed-closure');
+  expectViolation(result, 'bin/communication-hook.mjs', 3, 'hook-reviewed-closure');
+
+  // 共享遍历校验本仓 5 个 Hook 入口：实际静态可达 === 经审允许上限，且零可清理冗余项。
+  const reports = await inspectHookClosures(repoRoot);
+  const byEntry = Object.fromEntries(reports.map(item => [item.entry, item]));
+  assert.deepEqual(
+    Object.fromEntries(reports.map(item => [item.entry, [item.actualLocalCount, item.allowedLocalCount]])),
+    {
+      'bin/stop-guard-hook.mjs': [16, 16],
+      'bin/pretool-guard-hook.mjs': [9, 9],
+      'src/agents/git-hook-check.mjs': [5, 5],
+      'bin/clarification-hook.mjs': [16, 16],
+      'bin/communication-hook.mjs': [24, 24],
+    },
+  );
+  for (const report of reports) {
+    assert.deepEqual(report.violations, [], report.entry);
+    assert.deepEqual(report.unusedLocal, [], report.entry);
+    assert.deepEqual(report.unusedBuiltins, [], report.entry);
+    assert.deepEqual(report.unusedPackages, [], report.entry);
+  }
+  assert.deepEqual(byEntry['src/agents/git-hook-check.mjs'].actualPackages, []);
+  assert.equal(byEntry['bin/communication-hook.mjs'].usesNetwork, true);
+  for (const localOnly of ['bin/stop-guard-hook.mjs', 'bin/pretool-guard-hook.mjs', 'src/agents/git-hook-check.mjs', 'bin/clarification-hook.mjs']) {
+    assert.equal(byEntry[localOnly].usesNetwork, false, localOnly);
+  }
+});
+
+test('AC3 C4 行为测试：沟通 Hook 仅限本机回环地址，按协议拒绝远端主机与非 HTTP 方案', () => {
+  for (const valid of ['http://127.0.0.1:4330', 'http://localhost:4330/', 'http://[::1]:4330']) {
+    assert.equal(normalizeCommunicationApi(valid), valid.replace(/\/+$/, ''));
+  }
+  for (const remote of [
+    'http://example.com:4330',
+    'http://192.168.1.10:4330',
+    'https://127.0.0.1:4330',
+    'http://127.0.0.1.evil.test:4330',
+    'ws://127.0.0.1:4330',
+  ]) {
+    assert.throws(() => normalizeCommunicationApi(remote), /本机回环地址/, remote);
+    assert.throws(() => communicationClient(remote), /本机回环地址/, remote);
+  }
+});
+
+test('AC3 C2: 限制后端、受限控制命令与共享库直接进入 DSH 包，仅放行观察者读取 live-delivery-source 且不误杀内部传递依赖', async t => {
+  const baseFiles = {
+    'packages/experiment-records/package.json': JSON.stringify({
+      name: '@xieshu-v2/experiment-records',
+      type: 'module',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+      exports: {
+        '.': './src/index.mjs',
+        './live-delivery-source': './src/live-deliveries.mjs',
+      },
+    }),
+    'packages/experiment-records/src/index.mjs': 'export const apply = () => undefined;\n',
+    'packages/experiment-records/src/internal-helper.mjs': 'export const decode = value => value;\n',
+    'packages/experiment-records/src/live-deliveries.mjs': "import { decode } from './internal-helper.mjs';\nexport const createLiveDeliverySource = () => ({ decode });\n",
+    'packages/experiment-runner/package.json': JSON.stringify({
+      name: '@xieshu-v2/experiment-runner',
+      type: 'module',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+      exports: { '.': './src/index.mjs', './mock-readonly': './src/mock-readonly.mjs' },
+    }),
+    'packages/experiment-runner/src/index.mjs': 'export const apply = () => undefined;\n',
+    'packages/experiment-runner/src/mock-readonly.mjs': 'export const readOnlyProbe = () => true;\n',
+    'packages/experiment-trace/package.json': JSON.stringify({
+      name: '@xieshu-v2/experiment-trace',
+      type: 'module',
+      exports: { '.': './index.mjs' },
+    }),
+  };
+  const workspaceLinks = {
+    '@xieshu-v2/experiment-records': 'packages/experiment-records',
+    '@xieshu-v2/experiment-runner': 'packages/experiment-runner',
+    '@xieshu-v2/experiment-trace': 'packages/experiment-trace',
+  };
+
+  // 1) 正例：观察者经公开子入口 live-delivery-source 读取，其内部再引用包内模块不产生误报。
+  const allowedRoot = await createProject(t, {
+    ...baseFiles,
+    'packages/experiment-trace/index.mjs': 'export const project = x => x;\n',
+    'src/control/issue-observer.mjs': "import { createLiveDeliverySource } from '@xieshu-v2/experiment-records/live-delivery-source';\nexport const make = () => createLiveDeliverySource();\n",
+  }, { workspaces: true, workspaceLinks });
+  const allowedResult = check(allowedRoot);
+  assert.equal(allowedResult.status, 0, allowedResult.output);
+
+  // 2) 反例：直接越界（src 与 bin）、共享库绕行、错误调用者、观察者引用包根或其他 DSH 包。
+  const badRoot = await createProject(t, {
+    ...baseFiles,
+    'packages/experiment-records/package.json': JSON.stringify({
+      name: '@xieshu-v2/experiment-records',
+      type: 'module',
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+      exports: {
+        '.': './src/index.mjs',
+        './live-delivery-source': './src/live-deliveries.mjs',
+        './other': './src/live-deliveries.mjs',
+      },
+    }),
+    'packages/experiment-trace/index.mjs': "// shared lib bypass\nimport { readOnlyProbe } from '@xieshu-v2/experiment-runner/mock-readonly';\nexport const bypass = readOnlyProbe;\n",
+    'src/control/direct-bypass.mjs': "import { readOnlyProbe } from '@xieshu-v2/experiment-runner/mock-readonly';\nexport const use = readOnlyProbe;\n",
+    'src/control/wrong-caller.mjs': "import { createLiveDeliverySource } from '@xieshu-v2/experiment-records/live-delivery-source';\nexport const use = createLiveDeliverySource;\n",
+    'src/control/via-shared.mjs': "import { bypass } from '@xieshu-v2/experiment-trace';\nexport const use = bypass;\n",
+    'bin/project.mjs': "import { readOnlyProbe } from '@xieshu-v2/experiment-runner/mock-readonly';\nexport const use = readOnlyProbe;\n",
+    'src/control/issue-observer.mjs': [
+      "import { apply } from '@xieshu-v2/experiment-records';",
+      "import { readOnlyProbe } from '@xieshu-v2/experiment-runner/mock-readonly';",
+      "import { createLiveDeliverySource as ok } from '@xieshu-v2/experiment-records/live-delivery-source';",
+      "import { createLiveDeliverySource as byPhysical } from '../../packages/experiment-records/src/live-deliveries.mjs';",
+      "export * from '@xieshu-v2/experiment-records/other';",
+      'export const bad = [apply, readOnlyProbe, ok, byPhysical];',
+    ].join('\n') + '\n',
+  }, { workspaces: true, workspaceLinks });
+  const badResult = check(badRoot);
+  expectViolation(badResult, 'packages/experiment-trace/index.mjs', 2, 'backend-no-direct-dsh-packages');
+  expectViolation(badResult, 'src/control/direct-bypass.mjs', 1, 'backend-no-direct-dsh-packages');
+  expectViolation(badResult, 'src/control/wrong-caller.mjs', 1, 'backend-no-direct-dsh-packages');
+  expectViolation(badResult, 'bin/project.mjs', 1, 'backend-no-direct-dsh-packages');
+  expectViolation(badResult, 'src/control/issue-observer.mjs', 1, 'observer-dsh-export-only');
+  expectViolation(badResult, 'src/control/issue-observer.mjs', 2, 'observer-dsh-export-only');
+  expectViolation(badResult, 'src/control/issue-observer.mjs', 4, 'observer-dsh-export-only');
+  expectViolation(badResult, 'src/control/issue-observer.mjs', 5, 'observer-dsh-export-only');
+});
+
+test('AC3 C2 运行期验证：禁用 DSH 与 Cordis 加载时，控制端观察者仍可导入、创建并关闭', () => {
+  const probe = `
+    import assert from 'node:assert/strict';
+    import { registerHooks } from 'node:module';
+    const blocked = [];
+    registerHooks({
+      resolve(specifier, context, nextResolve) {
+        if (/^(?:@deepseek-ai\\/|@cordisjs\\/|cordis(?:\\/|$))/.test(specifier)) {
+          blocked.push(specifier);
+          throw new Error('DSH/Cordis disabled: ' + specifier);
+        }
+        return nextResolve(specifier, context);
+      },
+    });
+    const { openProjectStore } = await import('./src/control/project-store.mjs');
+    const { issueObserver } = await import('./src/control/issue-observer.mjs');
+    const store = openProjectStore(':memory:');
+    const observer = issueObserver(store, { temporalAddress: '127.0.0.1:7233' });
+    await observer.close();
+    store.close();
+    assert.deepEqual(blocked, []);
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', probe], {
+    cwd: repoRoot,
+    encoding: 'utf8',
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 });

@@ -1,7 +1,9 @@
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { cruise } from 'dependency-cruiser';
 import ts from 'typescript';
 import config from '../.dependency-cruiser.cjs';
+import { auditHookClosure } from './hook-closure.mjs';
 import hookBaseline from './hook-closure-baseline.json' with { type: 'json' };
 
 async function inspect(roots, options, forbidden) {
@@ -84,40 +86,93 @@ for (const violation of summary.violations) {
   console.error(`${location} [${ruleName}] → ${chain.join(' → ')}\n  ${comment}`);
 }
 
-// The ceiling is the reviewed graph at 671e688. Removing imports needs no exception.
-function auditHook(entry, baseline) {
-  const allowed = new Set([
-    entry, ...baseline.local, ...baseline.builtins,
-    ...baseline.packages.flatMap(pkg => hookBaseline.packages[pkg]),
-  ]);
-  const visited = new Set([entry]);
-  const paths = [[entry]];
-  let violations = 0;
-  for (const path of paths) {
-    const from = path.at(-1);
-    for (const dep of bySource.get(from)?.dependencies ?? []) {
-      if (visited.has(dep.resolved)) continue;
-      visited.add(dep.resolved);
-      const chain = [...path, dep.resolved];
-      if (allowed.has(dep.resolved)) {
-        paths.push(chain);
-      } else {
-        const location = importLocation(from, dep.resolved, dep.module);
-        console.error(`${location} [hook-reviewed-closure] → ${chain.join(' → ')}\n  此 Hook 的传递闭包包含基线未审模块。`);
-        violations++;
-      }
-    }
+// The ceiling is the reviewed Hook closure baseline. Removing imports remains allowed and reports trimmable entries.
+let violations = summary.violations.length;
+
+// 观察者的唯一 DSH 例外不仅要按实际 exports 解析到 ./live-delivery-source 物理文件，
+// 原始模块名也必须严格为 @xieshu-v2/experiment-records/live-delivery-source，禁止物理路径或同文件别名绕过。
+function auditObserverExportSpecifier() {
+  const observerSource = 'src/control/issue-observer.mjs';
+  const observerMod = bySource.get(observerSource);
+  if (!observerMod) return 0;
+  const observerRule = getRule('observer-dsh-export-only');
+  const dshRegex = new RegExp([observerRule?.to?.path ?? []].flat().join('|'));
+  const allowedSpecifier = '@xieshu-v2/experiment-records/live-delivery-source';
+  const dshDirNames = new Set(
+    [observerRule?.to?.path ?? []].flat()
+      .map(pattern => /^\^packages\/([^/]+)\/$/.exec(pattern)?.[1]?.replace(/\\(.)/g, '$1'))
+      .filter(Boolean),
+  );
+  const reportedLines = new Set();
+  let extra = 0;
+
+  // 1) 检查 dependency-cruiser 解析出的每条命中 DSH 包的直接边
+  for (const dep of observerMod.dependencies ?? []) {
+    if (!dshRegex.test(dep.resolved)) continue;
+    if (dep.module === allowedSpecifier) continue;
+    const alreadyReported = summary.violations.some(v =>
+      v.rule.name === 'observer-dsh-export-only' && v.from === observerSource && v.to === dep.resolved);
+    if (alreadyReported) continue;
+    const location = importLocation(observerSource, dep.resolved, dep.module);
+    reportedLines.add(location);
+    console.error(`${location} [observer-dsh-export-only] → ${dep.resolved}\n  控制端观察者仅允许通过公开子入口 ${allowedSpecifier} 引用，禁止使用 ${dep.module}。`);
+    extra++;
   }
-  return violations;
+
+  // 2) 检查同文件多条 import/re-export（防止 dependency-cruiser 按 resolved 去重后漏掉同目标别名）
+  const text = readFileSync(observerSource, 'utf8');
+  const imports = ts.preProcessFile(text, true, true).importedFiles;
+  for (const ref of imports) {
+    const spec = ref.fileName;
+    if (spec === allowedSpecifier) continue;
+    let hitsDsh = false;
+    const pkgMatch = /^@xieshu-v2\/([^/]+)(?:\/|$)/.exec(spec);
+    if (pkgMatch && dshDirNames.has(pkgMatch[1])) {
+      hitsDsh = true;
+    } else if (spec.startsWith('.')) {
+      const normalized = path.posix.normalize(path.posix.join(path.posix.dirname(observerSource), spec));
+      if (dshRegex.test(normalized)) hitsDsh = true;
+    }
+    if (!hitsDsh) continue;
+    const line = text.slice(0, ref.pos).split('\n').length;
+    const location = `${observerSource}:${line}`;
+    const alreadyInDepViolation = summary.violations.some(v => {
+      if (v.rule.name !== 'observer-dsh-export-only' || v.from !== observerSource) return false;
+      return importLocation(observerSource, v.via?.[0]?.name ?? v.to, v.via ? undefined : v.unresolvedTo) === location;
+    });
+    if (reportedLines.has(location) || alreadyInDepViolation) continue;
+    reportedLines.add(location);
+    console.error(`${location} [observer-dsh-export-only] → ${spec}\n  控制端观察者仅允许通过公开子入口 ${allowedSpecifier} 引用，禁止使用 ${spec}。`);
+    extra++;
+  }
+  return extra;
 }
 
-let violations = summary.violations.length;
+violations += auditObserverExportSpecifier();
+
+const cleanupHints = [];
 for (const [entry, baseline] of Object.entries(hookBaseline.hooks)) {
-  violations += auditHook(entry, baseline);
+  const report = auditHookClosure(bySource, entry, baseline, hookBaseline.packages);
+  for (const item of report.violations) {
+    const location = importLocation(item.from, item.resolved, item.module);
+    console.error(`${location} [hook-reviewed-closure] → ${item.chain.join(' → ')}\n  此 Hook 的传递闭包包含基线未审模块。`);
+    violations++;
+  }
+  const unused = [
+    ...report.unusedLocal.map(item => `local:${item}`),
+    ...report.unusedBuiltins.map(item => `builtin:${item}`),
+    ...report.unusedPackages.map(item => `package:${item}`),
+  ];
+  if (unused.length > 0) {
+    cleanupHints.push(`${entry}（${unused.length} 项可清理：${unused.join(', ')}）`);
+  }
 }
 if (violations) {
   process.exitCode = 1;
 } else {
   const dependencies = [...inspected.values()].reduce((total, mod) => total + mod.dependencies.length, 0);
   console.log(`架构检查通过。已检查 ${inspected.size} 个模块、${dependencies} 条依赖。`);
+  if (cleanupHints.length > 0) {
+    console.log(`可清理的 Hook 闭包基线许可：${cleanupHints.join('；')}`);
+  }
 }

@@ -2,6 +2,7 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inspectHookClosures } from './hook-closure.mjs';
 
 const defaultRoot = fileURLToPath(new URL('../', import.meta.url));
 const defaultModelPath = 'docs/explanation/design/architecture-model.json';
@@ -134,20 +135,29 @@ function parseStorageFacts(rootDir) {
   };
 }
 
-function parseHookFacts(rootDir, pretoolHookDefinition) {
-  const baseline = JSON.parse(readText(rootDir, 'scripts/hook-closure-baseline.json'));
-  const entries = Object.entries(baseline.hooks).map(([entry, spec]) => ({
-    entry,
-    localCount: spec.local.length + 1,
-    builtins: spec.builtins,
-    packages: spec.packages,
-    usesNetwork: spec.builtins.some(mod => ['http', 'https', 'http2', 'net', 'tls'].includes(mod)),
+async function parseHookFacts(rootDir, pretoolHookDefinition) {
+  const reports = await inspectHookClosures(rootDir);
+  const entries = reports.map(report => ({
+    entry: report.entry,
+    localCount: report.actualLocalCount,
+    actualLocalCount: report.actualLocalCount,
+    allowedLocalCount: report.allowedLocalCount,
+    builtins: report.actualBuiltins,
+    allowedBuiltins: report.allowedBuiltins,
+    packages: report.actualPackages,
+    allowedPackages: report.allowedPackages,
+    unusedLocal: report.unusedLocal,
+    unusedBuiltins: report.unusedBuiltins,
+    unusedPackages: report.unusedPackages,
+    usesNetwork: report.usesNetwork,
+    allowedUsesNetwork: report.allowedUsesNetwork,
   }));
+  const gitHook = entries.find(item => item.entry === 'src/agents/git-hook-check.mjs');
   return {
     entries,
     pretoolAgents: [...pretoolHookDefinition.agents],
     pretoolMatchers: { ...pretoolHookDefinition.matchers },
-    gitHookZeroNpm: (baseline.hooks['src/agents/git-hook-check.mjs']?.packages.length ?? 1) === 0,
+    gitHookZeroNpm: (gitHook?.packages.length ?? 1) === 0 && (gitHook?.allowedPackages.length ?? 1) === 0,
   };
 }
 
@@ -160,7 +170,7 @@ export async function collectArchitectureFacts(rootDir = defaultRoot) {
   const packages = parsePackages(rootDir);
   const workflows = parseEngineWorkflows(rootDir);
   const storage = parseStorageFacts(rootDir);
-  const hooks = parseHookFacts(rootDir, pretoolHookDefinition);
+  const hooks = await parseHookFacts(rootDir, pretoolHookDefinition);
   const workbenchCommands = parseWorkbenchCommands(readText(rootDir, 'src/control/communication-http.mjs'));
   const observerRunners = parseObserverRunners(readText(rootDir, 'src/agents/issue-observer.mjs'));
   const binEntries = readdirSync(path.join(rootDir, 'bin')).filter(name => name.endsWith('.mjs')).sort().map(name => `bin/${name}`);
@@ -268,7 +278,7 @@ export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
     if (!hookReferenced.has(hook.entry)) {
       errors.push(`C4 Hook 基线入口未归属到架构模型 (hookUser / hookGit): ${hook.entry}`);
     }
-    if (hook.entry !== 'bin/communication-hook.mjs' && hook.usesNetwork) {
+    if (hook.entry !== 'bin/communication-hook.mjs' && (hook.usesNetwork || hook.allowedUsesNetwork)) {
       errors.push(`纯本地护栏 ${hook.entry} 意外引入了网络模块: ${hook.builtins.join(', ')}`);
     }
   }
@@ -918,14 +928,15 @@ function renderFacts() {
     const hookRows = FACTS.hooks.entries.map(h => \`
       <tr>
         <td><code>\${esc(h.entry)}</code></td>
-        <td>\${h.localCount} 个本地模块</td>
+        <td>\${h.actualLocalCount} 个本地模块</td>
+        <td>\${h.allowedLocalCount} 个本地模块\${(h.unusedLocal?.length || h.unusedBuiltins?.length) ? ' <span class="pill-warn">可清理 ' + ((h.unusedLocal?.length ?? 0) + (h.unusedBuiltins?.length ?? 0)) + ' 项</span>' : ''}</td>
         <td>\${h.usesNetwork ? '<span class="pill-net">仅本机回环 http</span>' : '<span class="pill-yes">零网络纯本地</span>'}</td>
         <td>\${h.packages.length ? h.packages.map(p => '<code>' + esc(p) + '</code>').join(" ") : '<span class="pill-yes">零第三方 npm</span>'}</td>
         <td>\${h.builtins.map(b => '<span class="chip">' + esc(b) + '</span>').join(" ")}</td>
       </tr>\`).join("");
     body.innerHTML = \`
       <table class="ftable">
-        <thead><tr><th>Hook 入口（C4 闭包基线）</th><th>本地模块数</th><th>网络边界</th><th>第三方 npm</th><th>Node 内置模块</th></tr></thead>
+        <thead><tr><th>Hook 入口（C4 共享遍历）</th><th>当前静态可达</th><th>经审允许上限</th><th>网络边界</th><th>第三方 npm</th><th>Node 内置模块（实际）</th></tr></thead>
         <tbody>\${hookRows}</tbody>
       </table>\`;
   } else {

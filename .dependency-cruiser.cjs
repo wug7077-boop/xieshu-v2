@@ -67,6 +67,60 @@ function exportTargetToPattern(pkgDirName, target) {
   return `^${pattern}$`;
 }
 
+const knownDshBundles = [
+  'agent-profiles', 'ci-panorama', 'communication', 'container-config',
+  'document-governance', 'experiment-records', 'experiment-runner',
+  'experiment-workbench', 'gate-diagnostics', 'investigations',
+  'issue-observer', 'precommit-workbench', 'project-admin', 'worktrees',
+];
+const knownSharedLibraries = [
+  'daemon-client', 'experiment-trace', 'project-console', 'workbench-shell',
+];
+const observerFile = '^src/control/issue-observer\\.mjs$';
+
+function classifyWorkspacePackages(rootDir = process.cwd()) {
+  const packagesDir = path.join(rootDir, 'packages');
+  const dshBundles = new Set(knownDshBundles);
+  const sharedLibraries = new Set(knownSharedLibraries);
+  if (fs.existsSync(packagesDir)) {
+    for (const entry of fs.readdirSync(packagesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const pkgDir = path.join(packagesDir, entry.name);
+      const pkgJsonPath = path.join(pkgDir, 'package.json');
+      const hasClient = fs.existsSync(path.join(pkgDir, 'client'));
+      let isBundle = hasClient;
+      if (fs.existsSync(pkgJsonPath)) {
+        const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+        if (pkg.dsh?.bundle) isBundle = true;
+      }
+      if (isBundle) {
+        dshBundles.add(entry.name);
+        sharedLibraries.delete(entry.name);
+      } else if (!dshBundles.has(entry.name)) {
+        sharedLibraries.add(entry.name);
+      }
+    }
+  }
+  return {
+    dshBundlePatterns: [...dshBundles].sort().map(name => `^packages/${escapeRegExp(name)}/`),
+    sharedLibraryPatterns: [...sharedLibraries].sort().map(name => `^packages/${escapeRegExp(name)}/`),
+  };
+}
+
+function resolvePackageSubpathExportPatterns(pkgDirName, subpath, rootDir = process.cwd()) {
+  const pkgJsonPath = path.join(rootDir, 'packages', pkgDirName, 'package.json');
+  if (!fs.existsSync(pkgJsonPath)) return [];
+  const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+  const entry = pkg.exports && typeof pkg.exports === 'object' ? pkg.exports[subpath] : undefined;
+  if (!entry) return [];
+  return collectExportTargets(entry)
+    .map(target => exportTargetToPattern(pkgDirName, target))
+    .filter(Boolean);
+}
+
+const { dshBundlePatterns, sharedLibraryPatterns } = classifyWorkspacePackages();
+const observerAllowedDshExports = resolvePackageSubpathExportPatterns('experiment-records', './live-delivery-source');
+
 function workspaceExportPatterns(rootDir = process.cwd()) {
   const packagesDir = path.join(rootDir, 'packages');
   if (!fs.existsSync(packagesDir)) return [];
@@ -112,6 +166,26 @@ module.exports = {
       comment: '后端与非工作台控制命令可脱离 DSH 运行，不能加载 Cordis、工作台页面包或浏览器客户端。',
       from: { path: ['^src/', controlCommands] },
       to: { reachable: true, path: [dshPackages, browserClients, workbenchPackages, ...discoveredPageBundles] },
+    },
+    {
+      name: 'backend-no-direct-dsh-packages',
+      severity: 'error',
+      comment: '后端、受限控制命令与共享库不得直接引用 DSH 插件包；当前仅允许 src/control/issue-observer.mjs 经 @xieshu-v2/experiment-records/live-delivery-source 公开子入口只读访问。',
+      from: {
+        path: ['^src/', controlCommands, ...sharedLibraryPatterns],
+        pathNot: observerFile,
+      },
+      to: { path: dshBundlePatterns },
+    },
+    {
+      name: 'observer-dsh-export-only',
+      severity: 'error',
+      comment: '控制端观察者仅允许经 @xieshu-v2/experiment-records/live-delivery-source 公开子入口只读访问，不得引用其他 DSH 包或包根入口。',
+      from: { path: observerFile },
+      to: {
+        path: dshBundlePatterns,
+        ...(observerAllowedDshExports.length ? { pathNot: observerAllowedDshExports } : {}),
+      },
     },
     ...businessIsolationRules(),
     {
