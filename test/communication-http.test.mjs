@@ -25,7 +25,7 @@ const repository = 'acme/demo';
 const session = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
 
-test('the task conversation HTTP timeline exposes both V2 delivery milestones', async t => {
+test('the task conversation HTTP timeline exposes V2 delivery milestones', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'communication-milestones-'));
   const store = openProjectStore(path.join(home, 'registry.sqlite'));
   t.after(async () => { store.close(); await rm(home, {recursive: true, force: true}); });
@@ -40,7 +40,8 @@ test('the task conversation HTTP timeline exposes both V2 delivery milestones', 
   const sha = 'a'.repeat(40);
   const mergeSha = 'b'.repeat(40);
   const target = {pr: 17, sha, reportId: `${session}#entry:1:${sha}`};
-  const phases = ['checking-ci', 'awaiting-approval', 'rechecking-for-merge', 'awaiting-approval', 'merged', 'merged'];
+  const phases = ['launching', 'evaluating-gates', 'evaluating-gates', 'checking-ci', 'awaiting-approval',
+    'rechecking-for-merge', 'checking-ci', 'awaiting-approval', 'merged', 'merged'];
   for (const [index, phase] of phases.entries()) {
     store.appendTransitionEvent({stream: threadId, epoch: runId, workflowId, threadId, runId, repository,
       engineVersion: 'v2', sequence: index + 1, kind: 'delivery.' + phase,
@@ -59,10 +60,13 @@ test('the task conversation HTTP timeline exposes both V2 delivery milestones', 
   const view = await client.view(threadId);
   const milestones = view.events.filter(event => event.type === 'delivery.changed');
   assert.deepEqual(milestones.map(event => event.delivery), [
+    {state: 'active', phase: 'evaluating-gates', sha},
+    {state: 'active', phase: 'checking-ci', pr: 17, sha},
     {state: 'active', phase: 'awaiting-approval', pr: 17, sha},
     {state: 'ended', phase: 'merged', pr: 17, sha, mergeSha},
   ]);
   assert.ok(milestones[0].sequence < milestones[1].sequence);
+  assert.deepEqual(milestones.map(event => event.timelineOnly), [true, true, true, true]);
   assert.deepEqual(view.thread.mergedDelivery, {pr: 17, sha, mergeSha});
 });
 

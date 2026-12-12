@@ -124,7 +124,7 @@ XIESHU_ISSUE_CORE_V2_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
 
 普通工单的续办待办由原 `deliveryCoreV2` Run 的跃迁生成。用 `continuation`、`continuation-claim` 和 `continuation-result` 回读、认领和回传。认领后用原认领键发送结果消息，随后传回该消息的实际序号。即使旧线程已释放主会话，原主会话仍可在原 Run 的回传窗口内用该键提交尚未结清的结果，并在 Run 退出后回读裁决。网络中断时以相同参数重发。若原 Run 已拒绝某条命令，修正结果序号后用新的 `--command-key` 提交，`--operation-key` 仍传原认领键。
 
-任务对话时间线记录「等待人工合并批准」和「已合入主线」，可查看 PR、完整候选 SHA 和合并提交。只有续办已登记且可核对为独立主协调会话时才发送通知。线程绑定交付执行会话、缺少续办登记或执行会话身份无法核对时，仅保留时间线记录。主协调会话收到待批准通知后用 `communication read` 回读。收到合入通知后用 `communication show` 指定原事项回读，即使原会话席位已释放也可办理。回读后用 `communication ack --sequence <事件序号>` 确认已读。
+任务对话时间线记录交付关键里程碑：已发现候选进入门禁评估、PR 已就绪正在检查 CI、候选已打回等待返修、需同步最新主线、审查停损等待人工裁决、等待人工合并批准、已合入主线，以及交付已取消、交付已结项和交付执行失败，可查看 PR、完整候选 SHA 和合并提交。门禁评估、CI 检查、返修与同步主线固定只写时间线，不产生唤醒或待办。只有续办已登记且可核对为独立主协调会话时，待批准、审查停损、合入与终态通知才发送一次；线程绑定交付执行会话、缺少续办登记或执行会话身份无法核对时，仅保留时间线记录。主协调会话收到待批准或审查停损通知后用 `communication read` 回读。收到合入、取消、结项或失败通知后用 `communication show` 指定原事项回读，即使原会话席位已释放也可办理。回读后用 `communication ack --sequence <事件序号>` 确认已读，推进态收敛到等待人工办理或终态。
 
 4330 停机时交付 Run 继续写本地登记库。恢复后 4330 依序投影已保存的跃迁和唤醒。原 Run 取消后，同键重试回读已保存的回执或终态裁决。操作端可用原开工回执的 `registration` 查询 Workflow 状态和 `publishedSequence`。[原 Run 裁决](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
 
