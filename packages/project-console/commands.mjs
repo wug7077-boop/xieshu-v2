@@ -7,27 +7,63 @@ const runtimeKeys = new Set([
   'PATH', 'HOME', 'TMPDIR', 'USER', 'LANG', 'SHELL', 'TEMPORAL_ADDRESS',
   'SSH_AUTH_SOCK', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME',
   'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
-  'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'GITHUB_TOKEN',
+  'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
 ]);
-const runtimePrefixes = ['XIESHU_', 'GH_', 'GIT_', 'ORCA_', 'NODE_', 'LC_'];
+const runtimePrefixes = ['XIESHU_', 'GIT_', 'ORCA_', 'NODE_', 'LC_'];
+const githubKeys = new Set(['GITHUB_TOKEN']);
+const githubPrefixes = ['GH_'];
+const localOnlyCommands = new Set(['gate-diagnose', 'git-hooks', 'gate-context']);
 
-export function projectCommands(config) {
-  const { repository, statePath, temporalAddress } = config ?? {};
-  if (
-    typeof repository !== 'string' ||
-    !path.isAbsolute(repository) ||
-    (statePath && !path.isAbsolute(statePath))
-  ) {
-    throw new Error('项目管理需要可信的绝对路径');
-  }
-  const active = new Set();
-  let accepting = true;
-  const env = () => ({
-    ...Object.fromEntries(Object.entries(process.env).filter(([key]) =>
-      runtimeKeys.has(key) || runtimePrefixes.some(prefix => key.startsWith(prefix)),
+function isStructuredFailure(args, error) {
+  return args[0] === 'doctor' ||
+    (args[0] === 'injection' && args[1] === 'apply' && error.code === 1);
+}
+
+export function projectCommandEnv({
+  statePath,
+  temporalAddress,
+  sourceEnv = process.env,
+  allowGitHub = true,
+} = {}) {
+  return {
+    ...Object.fromEntries(Object.entries(sourceEnv).filter(([key]) =>
+      runtimeKeys.has(key)
+      || runtimePrefixes.some(prefix => key.startsWith(prefix))
+      || (allowGitHub && (githubKeys.has(key) || githubPrefixes.some(prefix => key.startsWith(prefix)))),
     )),
     ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
     ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),
+  };
+}
+
+export function projectCommands(config, options = {}) {
+  const { repository, statePath, temporalAddress } = config ?? {};
+  const {
+    timeout = 60_000,
+    maxBuffer = 2 * 1024 * 1024,
+    allowGitHub,
+    closeStdin = false,
+    wrapError = true,
+    configError = '项目管理需要可信的绝对路径',
+    stoppingMessage = '项目管理正在停止',
+    errorMessage = '项目管理暂不可用',
+    structuredFailure = isStructuredFailure,
+  } = options;
+  if (
+    typeof repository !== 'string' ||
+    !path.isAbsolute(repository) ||
+    (statePath !== undefined && (typeof statePath !== 'string' || !path.isAbsolute(statePath)))
+  ) {
+    throw new Error(configError);
+  }
+  const active = new Set();
+  let accepting = true;
+  const envFor = args => projectCommandEnv({
+    statePath,
+    temporalAddress,
+    allowGitHub: typeof allowGitHub === 'function'
+      ? allowGitHub(args)
+      : allowGitHub ?? !localOnlyCommands.has(args[0]),
   });
 
   async function invoke(args, input) {
@@ -37,38 +73,40 @@ export function projectCommands(config) {
         [path.join(repository, 'bin/project.mjs'), ...args],
         {
           cwd: repository,
-          timeout: 60_000,
-          maxBuffer: 2 * 1024 * 1024,
-          env: env(),
+          timeout,
+          maxBuffer,
+          env: envFor(args),
         },
       );
       if (input !== undefined) {
         // A command may reject its arguments before consuming stdin.
         execution.child.stdin.on('error', () => {});
         execution.child.stdin.end(JSON.stringify(input));
+      } else if (closeStdin) {
+        execution.child.stdin.on('error', () => {});
+        execution.child.stdin.end();
       }
       const { stdout } = await execution;
       return JSON.parse(stdout);
     } catch (error) {
       // Keep the structured checks or receipt even when the CLI reports a failed operation.
-      const reportsFailure = args[0] === 'doctor' ||
-        (args[0] === 'injection' && args[1] === 'apply' && error.code === 1);
-      if (reportsFailure && error.stdout) {
+      if (structuredFailure?.(args, error) && error.stdout) {
         try {
           return JSON.parse(error.stdout);
         } catch {
-          /* fall back to the message below */
+          /* fall back to the error handling below */
         }
       }
+      if (!wrapError) throw error;
       const message =
         (typeof error.stderr === 'string' && error.stderr.trim()) ||
-        '项目管理暂不可用';
+        errorMessage;
       throw Object.assign(new Error(message), { status: 422 });
     }
   }
   function run(args, input) {
     if (!accepting)
-      throw Object.assign(new Error('项目管理正在停止'), { status: 503 });
+      throw Object.assign(new Error(stoppingMessage), { status: 503 });
     const operation = invoke(args, input);
     active.add(operation);
     return operation.finally(() => active.delete(operation));
