@@ -234,8 +234,8 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
     env: orcaEnv(),
     filename: statePath,
   });
-  assert.equal(chatMode.decision.action, 'inject');
-  assert.match(chatMode.output.injectSteps[0].systemMessage.systemMessage, /当前会话.*clarification approve/);
+  assert.equal(chatMode.decision.reason, 'already-injected');
+  assert.deepEqual(chatMode.output, {});
 
   // Hot-disabling emits a one-shot deactivation notice, then stays silent afterwards.
   await setSetting('clarification.enabled', false, { filename: statePath, repository });
@@ -1150,7 +1150,7 @@ test('the user-scoped CLI follows the configured Claude and Codex directories wh
   assert.deepEqual(JSON.parse(readFileSync(codexFile, 'utf8')), custom);
 });
 
-test('Clarification switches both settings while keeping its session topic after legacy table removal', async t => {
+test('Clarification ignores legacy channel settings while keeping its session topic after legacy table removal', async t => {
   const {repoDir, statePath, repository} = setupRepoFixture(t);
   const hook = () => runClarificationHook({
     stdinText: JSON.stringify({cwd: repoDir, hook_event_name: 'UserPromptSubmit', prompt: '继续讨论'}),
@@ -1171,7 +1171,7 @@ test('Clarification switches both settings while keeping its session topic after
     const agent = await hook();
     assert.equal(agent.decision.action, 'inject');
     assert.match(agent.output.hookSpecificOutput.additionalContext, /主题 current/);
-    assert.match(agent.output.hookSpecificOutput.additionalContext, /工作台管控已关闭/);
+    assert.match(agent.output.hookSpecificOutput.additionalContext, /多端并行.*工作台.*原主会话/);
     migration('retired');
     db.exec('DROP TABLE flow_plugins');
     assert.equal((await hook()).decision.action, 'inject');

@@ -106,9 +106,8 @@ async function deliverPendingWithSignature(client, session, {controlRoot = DEFAU
   }
   const { events, channel: controlChannel, entry, openRequests, continuationManaged, driveState } = await client.events(thread.threadId,thread.readSequence,actor);
   const {pending} = projectCommunication(events, {readSequence: thread.readSequence});
-  // 管控是全局开关；本事项的留言和答复按当前入口受理。较早的控制端不返回入口，按全局入口处理。
   const channel = entry ?? controlChannel;
-  const communication = buildCommunicationContext({thread,channel,workbenchControl: controlChannel === 'workbench',controlRoot,pending,openRequests});
+  const communication = buildCommunicationContext({thread, controlRoot, pending, openRequests, waiting: driveState?.waiting});
   const observation = resumeKey && thread.issue
     ? (await client.resumeObservation(thread.threadId, resumeKey).catch(() => null))?.observation : null;
   const managed = continuationManaged || Boolean(thread.continuation);
@@ -137,10 +136,16 @@ async function archiveNativePrompt(client, delivery, payload, session, turn, jou
     return;
   }
   const matches = delivery.openRequests.filter(r => r.kind === 'choice' && r.options.includes(text));
-  const receipt = matches.length === 1
-    ? await client.answer(id, matches[0].requestId, {operationKey, answer:{option:text}}, user)
-    : await client.message(id, {operationKey, text}, user);
-  journal.recorded(turn.turn, receipt.sequence, id);
+  try {
+    const receipt = matches.length === 1
+      ? await client.answer(id, matches[0].requestId, {operationKey, answer:{option:text}}, user)
+      : await client.message(id, {operationKey, text}, user);
+    journal.recorded(turn.turn, receipt.sequence, id);
+  } catch (error) {
+    if (error.code !== 'request-not-open') throw error;
+    // 另一端在读题后先闭合。下方回读首份结果，重试也不能把冲突答复转成新留言。
+    journal.exclude(turn.turn);
+  }
 }
 
 async function archiveNativeReply(client, delivery, payload, agent, turn, journal, proof) {
@@ -164,7 +169,7 @@ function stopInstructions(delivery) {
   const through = input.reduce((last, item) => Math.max(last, item.sequence), 0);
   const pending = delivery.pending.filter(event => event.sequence <= through);
   const rendered = new Set(pending.map(event => event.sequence));
-  const context = buildCommunicationContext({thread, channel: delivery.entry, workbenchControl: delivery.channel === 'workbench',
+  const context = buildCommunicationContext({thread, openRequests: delivery.openRequests,
     controlRoot: DEFAULT_CONTROL_ROOT, pending, includeEventActions: false});
   if (context) lines.push(context);
   if (input.some(item => !rendered.has(item.sequence))) lines.push(`先回读用户沟通：${communication('read')}`);
@@ -307,7 +312,7 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         if (!turn.stopped) journal.stopped(turn.turn);
         return {output:{}};
       }
-      if (nativeReply && turn.received_thread_id == null && stop.entry === 'main-agent') {
+      if (nativeReply && turn.received_thread_id == null) {
         const {events} = await client.events(stop.thread.threadId, turn.received - 1);
         const input = events.find(event => event.sequence === turn.received);
         if (input?.operationKey === 'native-user-' + turn.turn && input.actor.role === 'user' &&
@@ -321,11 +326,11 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         journal.stopped(turn.turn);
         turn.stopped = 1;
       }
-      if (stop.driveState.state === 'RUNNABLE' || (replyHere && stop.entry === 'main-agent')) {
+      if (stop.driveState.state === 'RUNNABLE' || replyHere) {
         const workspace = await (nativeEvent === 'Stop' ? resolveWorktree() : worktreeLookup);
         if (workspace?.cwd && isConfirmedDeliveryWorker(workspace.cwd, session)) return {output:{}};
       }
-      if (replyHere && stop.entry === 'main-agent') {
+      if (replyHere) {
         if (antigravity) payload = {...payload, last_assistant_message: agyTurn.reply};
         const archived = await archiveNativeReply(client, stop, payload, agent, turn, journal, proof).catch(() => null);
         if (archived) {
@@ -352,7 +357,9 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       if ((invocation || eventName === 'UserPromptSubmit') && turn?.human) journal.exclude(turn.turn);
       return {output:{}};
     }
-    if (delivery.channel === 'main-agent' && turn?.human && !turn.stopped) {
+    if (turn?.human && !turn.stopped) {
+      const workspace = await resolveWorktree();
+      if (workspace?.cwd && isConfirmedDeliveryWorker(workspace.cwd, session)) return {output:{}};
       await archiveNativePrompt(client, delivery, payload, session, turn, journal);
       ({delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session, {resumeKey}));
     }

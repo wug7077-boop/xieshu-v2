@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
   COMMUNICATION_SCHEMA_VERSION,
+  USER_ENTRIES,
   communicationEntry,
   communicationError,
   communicationThreadId,
@@ -25,7 +26,7 @@ import { approveInvestigationInThread } from './investigation-approval.mjs';
 import { investigationCards, investigationReferable } from './investigation-events.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { recordIssueReview } from './issue-review.mjs';
-import { grantAccess } from './communication-access.mjs';
+import { grantAccess, threadBusinessContext } from './communication-access.mjs';
 import { wakeAlertProjections } from './wake-gateway.mjs';
 import { communicationDrive, threadDeliveryTerminal } from './communication-drive.mjs';
 import { acceptanceDefinition } from '../business/acceptance/index.mjs';
@@ -41,17 +42,8 @@ function businessCapabilities(businessType) {
 }
 
 export function threadBusiness(store, thread) {
-  const {projectId, containerId, instanceId, threadId, repository, issue} = thread;
-  const project = projectId ?? store.projectIdentity(repository)?.projectId;
-  const instance = project && (instanceId
-    ? store.instance(project, containerId, instanceId)
-    : store.instanceByLegacyThreadId(project, threadId));
-  const container = project && (containerId ?? instance?.containerId);
-  const legacyAcceptance = !instanceId && issue && store.operation(repository, threadId + '-intake')?.intakeRequest?.acceptance === 'read-only';
-  const businessType = legacyAcceptance ? acceptanceDefinition.businessType
-    : (container && store.container(project, container)?.businessType) || (issue ? 'single-pr' : 'task');
-  return {businessType, capabilities: businessCapabilities(businessType),
-    ...(instance?.data.report && {acceptanceReport: instance.data.report})};
+  const context = threadBusinessContext(store, thread);
+  return {...context, capabilities: businessCapabilities(context.businessType)};
 }
 
 // 正式记录须属于线程所在仓库。调查决定在待批准时须是主题的当前预览，批准后须未被更新的批准取代；
@@ -245,16 +237,14 @@ export function communicationService(store, {
     throw communicationError(409, 'thread-released', '本事项已释放主会话，历史仍可查看，留言已关闭。');
   }
 
-  // 用户入口在写事务内核对总开关和本事项是否已切换（工单定稿回执确认或开工接入）。切换后旧入口的新增写入被拒；
-  // 已受理的同键重试在此之前取回原回执。
-  function userEntry(thread, events, actor) {
-    if (actor?.role !== 'user') throw communicationError(403, 'user-entry-required', '该操作须由当前用户入口提交');
-    const current = communicationEntry(thread, channel(), events);
-    if (current === actor.entry) return;
-    throw communicationError(409, 'channel-changed', current === 'workbench'
-      ? '工作台管控已开启，请在工作台「任务对话」办理'
-      : channel() === 'workbench' ? '本事项尚未定稿，留言和答复由原任务主 Agent 会话受理，定稿后在这里继续'
-        : '工作台管控已停用，请在主 Agent 会话答复，工作台不再受理新增答复', { channel: current });
+  function userEntry(thread, actor) {
+    if (actor?.role === 'source' && actor.principal) return;
+    if (actor?.role !== 'user' || !USER_ENTRIES.includes(actor.entry)) {
+      throw communicationError(403, 'user-entry-required', '该操作须由已授权的用户入口提交');
+    }
+    if (actor.entry === 'main-agent' && actor.session && actor.session !== thread.sessionId) {
+      throw communicationError(403, 'wrong-session', '当前会话不是该事项绑定的任务主 Agent');
+    }
   }
 
   function command(thread, actor, operationKey, commandType, content, apply) {
@@ -422,7 +412,7 @@ export function communicationService(store, {
     readChanges: options => store.readChanges({...options, projectPage: projectChangePage}),
     permitsControllerRun,
     service() {
-      return { service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION, channel: channel(),
+      return { service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION, channel: channel(), entry: communicationEntry(),
         repositories: store.projects().filter(project => project.state !== 'removed').map(project => project.profile.repository),
         ...(storePath ? { store: storePath } : {}) };
     },
@@ -565,9 +555,8 @@ export function communicationService(store, {
       readAs(thread, actor);
       const {events, requests, lastSequence, driveState, agentStopped} = readThread(thread);
       const alerts = wakeAlertProjections(store, threadId, events);
-      // channel 是全局管控（调查审批卡按它启用）；entry 是本事项普通留言和答复的当前入口。
       return { thread: { ...thread, ...threadBusiness(store, thread), lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt }, channel: channel(),
-        entry: communicationEntry(thread, channel(), events),
+        entry: communicationEntry(),
         events: events.map(event => event.type === 'claim-overdue'
           ? {...publicEvent(event), ...alerts.get(event.alert.wakeKey)}
           : publicEvent(event)), references: referenceIndex(thread.repository, events),
@@ -576,19 +565,11 @@ export function communicationService(store, {
         requests: requests.map(request => ({ ...request, stage: requestStage(request, thread.readSequence) })) };
     },
 
-    // 工作台批准调查的唯一写入口：核对当前入口后交给调查控制端的同一套校验，批准即沿原决定接续派发。
+    // 所有入口核对同一张卡，沿同一决定和原 Run 派发。
     investigationApproval(threadId, input, actor) {
       onlyFields(input, ['decisionId', 'revision'], '调查批准');
-      if (actor?.role !== 'user' || actor.entry !== 'workbench') {
-        throw communicationError(403, 'user-entry-required', '调查批准须由工作台用户入口提交');
-      }
       const thread = threadFor(threadId);
-      if (channel() !== 'workbench') {
-        throw communicationError(409, 'channel-changed', '工作台管控已停用，请在任务主 Agent 会话确认并批准调查', { channel: channel() });
-      }
-      if (threadBusiness(store, thread).capabilities.includes('read-only-workspace')) {
-        throw communicationError(403, 'capability-required', '只读验收不受理调查派发');
-      }
+      userEntry(thread, actor);
       return approveInvestigationInThread({store, run}, thread, input, actor);
     },
 
@@ -601,7 +582,7 @@ export function communicationService(store, {
       }
       const {events, requests, lastSequence, driveState, agentStopped} = readThread(thread);
       return { threadId, readSequence: thread.readSequence, lastSequence,
-        channel: channel(), entry: communicationEntry(thread, channel(), events), driveState, agentStopped,
+        channel: channel(), entry: communicationEntry(), driveState, agentStopped,
         openRequests: openRequestsOf(requests), events: events.filter(event => event.sequence > after).map(publicEvent),
         ...(thread.continuation && { continuationManaged: true }) };
     },
@@ -612,10 +593,9 @@ export function communicationService(store, {
       registered(thread.repository);
       agentFor(thread, actor);
       const {events, requests, lastSequence, pending, driveState, agentStopped} = readThread(thread);
-      const controlChannel = channel();
       const ownReplies = replyTo && events.filter(event => event.message && event.actor.role === 'agent' &&
         event.actor.session === session);
-      return {thread, lastSequence, channel: controlChannel, entry: communicationEntry(thread, controlChannel, events),
+      return {thread, lastSequence, channel: channel(), entry: communicationEntry(),
         openRequests: openRequestsOf(requests), pending: pending.map(publicEvent), driveState, agentStopped,
         ...(ownReplies && {replies: ownReplies.filter(event => event.message.replyTo === replyTo).map(event => event.message.text),
           priorReply: !priorReplyTo || ownReplies.some(event => event.sequence < replyTo && event.message.replyTo === priorReplyTo)}),
@@ -671,7 +651,7 @@ export function communicationService(store, {
       const events = store.communicationEvents(threadId);
       const request = projectCommunication(events).requests.find(item => item.decisionKey === decisionKey);
       const answerEvent = request?.resolution && events.find(event => event.sequence === request.resolution.sequence);
-      return { thread, channel: channel(), entry: communicationEntry(thread, channel(), events), decisionKey,
+      return { thread, channel: channel(), entry: communicationEntry(), decisionKey,
         request: request ? { ...request, stage: requestStage(request, thread.readSequence) } : null,
         reply: answerEvent ? publicEvent(answerEvent) : null };
     },
@@ -858,11 +838,11 @@ export function communicationService(store, {
         }
         return command(thread, actor, operationKey, 'message.recorded', content, () => {
           writableThread(thread, {actor, operationKey, replyTo: content.replyTo, receipts: content.delivery?.receipts});
-          if (actor.role === 'user' && thread.mergedDelivery) {
+          if (actor.role !== 'agent' && thread.mergedDelivery) {
             throw communicationError(409, 'delivery-merged', '本事项已合并，历史仍可查看，留言已关闭');
           }
           const settled = { ...content, references: content.references.map(reference => pinned(thread.repository, reference)) };
-          if (actor.role === 'user') userEntry(thread, store.communicationEvents(threadId), actor);
+          if (actor.role !== 'agent') userEntry(thread, actor);
           if (settled.replyTo !== null && settled.replyTo > store.communicationLastSequence(threadId)) {
             throw communicationError(422, 'reply-not-found', '回复的事件不存在');
           }
@@ -916,7 +896,7 @@ export function communicationService(store, {
         const content = { requestId, answer };
         return command(thread, actor, operationKey, 'input.resolved', content, () => {
           writableThread(thread);
-          userEntry(thread, store.communicationEvents(threadId), actor);
+          userEntry(thread, actor);
           if (request.state !== 'open') {
             throw communicationError(409, 'request-not-open', request.state === 'resolved'
               ? '请求已答复，冲突答复不能再次终结请求' : '请求已关闭，过期答复不能终结请求', { state: request.state });

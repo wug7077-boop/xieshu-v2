@@ -1,6 +1,6 @@
 # 任务对话 · 外部 IM 连接器、排障与接口参考
 
-本页维护独立外部 IM 连接器部署与签名协议、任务对话常见错误码与唤醒恢复排障，以及 4330 `/v1` HTTP 接口一览；日常往返与入口切换见[任务对话操作指南](operator-communication.md)，委托、审查与自动续办见[委托、审查与续办指南](operator-communication-delegation.md)。
+本页维护独立外部 IM 连接器部署与签名协议、任务对话常见错误码与唤醒恢复排障，以及 4330 `/v1` HTTP 接口一览；日常往返与并行受理见[任务对话操作指南](operator-communication.md)，委托、审查与自动续办见[委托、审查与续办指南](operator-communication-delegation.md)。
 
 ## 独立外部 IM 连接器
 
@@ -82,7 +82,6 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `wrong-session`（403） | 当前会话不是该事项绑定的任务主 Agent。带会话身份的读取、提问、撤回、发消息和确认已读只属于绑定的会话 |
 | `scope-denied`（403） | 机器身份缺少该仓库、事项或操作的授权，核对凭据所属角色、范围和绑定的主会话 |
 | `role-required`（403） | 操作需要对应机器角色。检查控制端授权和原生会话 UUID |
-| `channel-changed`（409） | 提交来自本事项当前不受理的入口：全局管控已切换，或工单尚未定稿确认、开工接入而仍由原会话受理。按提示改到当前入口 |
 | `request-not-open`（409） | 请求已答复或已关闭。同一操作键重试取回原回执；换内容须换新请求 |
 | `target-invalid`（409） | 请求固定的正式记录已变化，请求随之为关闭，答复未受理 |
 | `draft-version-changed`（409） | 当前草稿版本已变化，回读后基于当前版本修订 |
@@ -114,7 +113,7 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 
 ## 接口一览
 
-各入口使用 `/v1`。写入使用 JSON，正文上限 64 KiB。控制端按机器 Bearer 凭据查找角色与仓库、事项范围；Agent 还须提交与登记相符的 `x-xieshu-session`。主会话代录用户输入时指定 `x-xieshu-entry: main-agent`。服务信息、列表、线程和读点均按接入身份核对。工作台代理从私有文件取机器凭据，浏览器只向同源工作台提交。
+各入口使用 `/v1`。写入使用 JSON，正文上限 64 KiB。控制端按机器 Bearer 凭据查找角色与仓库、事项范围；Agent 还须提交与登记相符的 `x-xieshu-session`。现有 IM 连接器只查询和留言。未来来源可由控制端通过 `grantAccess` 的 `userActions` 对已绑定线程逐项授权 `answer` 或 `investigation-approval`，普通来源凭据不会自动获得这些权限。主会话代录用户输入时指定 `x-xieshu-entry: main-agent`。服务信息、列表、线程和读点均按接入身份核对。工作台代理从私有文件取机器凭据，浏览器只向同源工作台提交。
 
 | 能力 | 请求 |
 |---|---|
@@ -122,7 +121,7 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 | 列出事项对话 | `GET /threads?repository=<owner/repo>` 或 `GET /threads?session=<会话 ID>` |
 | 绑定 | `POST /threads`，正文 `{repository, issue 或 task, session}` |
 | 提交工单草稿并沿授权绑定 | `POST /issue-drafts`，正文 `{repository, issue, operationKey, expectedVersion, draft, replyTo?}` |
-| 线程全貌 | `GET /threads/{thread}`。`channel` 是全局管控，`entry` 是本事项入口；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号 |
+| 线程全貌 | `GET /threads/{thread}`。`channel` 与 `entry` 均为 `parallel`；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号 |
 | 按游标补读 | `GET /threads/{thread}/events?after=<游标>`，同时返回当前入口和 `driveState` |
 | 读取 Stop 所需事实 | 原主会话用 `GET /active-thread` 取当前绑定线程、待办及 `driveState` |
 | 申报与汇报停止 | 原主会话在仍活跃的事项用 `POST /threads/{thread}/pause` 传 `{operationKey, reason}`。Hook 用 `POST /threads/{thread}/agent-stops` 传 `{operationKey, fingerprint, reason}`。已释放事项的新停止报告返回 `409 thread-released`，原报告可沿同键回读 |
@@ -136,7 +135,7 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 | 观察者恢复与私有收件 | 原主会话 Hook 用 `POST /threads/{thread}/observer/resume` 提交 `{operationKey}`，原主会话用 `GET /threads/{thread}/observer/inbox` 回读。整单交付确认请求携带 `x-xieshu-observer-receipt` |
 | 答复 | `PUT /threads/{thread}/input-requests/{requestId}/answer`，正文 `{operationKey, answer}` |
 | 撤回或替换 | `POST /threads/{thread}/input-requests/{requestId}/close`，正文 `{operationKey, reason, replacement?, detail?}` |
-| 批准调查 | 工作台用 `POST /threads/{thread}/investigation-approvals` 提交 `{decisionId, revision}`。控制端返回批准回执和当前派发状态。绑定会话在后台领取，工作台自动显示后续回执 |
+| 批准调查 | 工作台或代录明确批准的原主会话用 `POST /threads/{thread}/investigation-approvals` 提交 `{decisionId, revision}`。控制端返回批准回执和当前派发状态。绑定会话在后台领取，工作台自动显示后续回执 |
 | 确认已读 | `PUT /threads/{thread}/read-position`，正文 `{sequence}` |
 
 控制端只监听本机回环地址，并拒绝带 `Origin` 或改写 `Host` 的请求：浏览器只能经工作台页面的同源代理接入，代理一律按工作台的用户入口转发，不转交任务主会话的身份。宿主与控制端各自持有其机器权限。

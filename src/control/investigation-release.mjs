@@ -7,6 +7,8 @@ import { validateInvestigationScope } from '../domain/clarification-draft.mjs';
 import { communicationError } from '../domain/communication.mjs';
 import { draftPath, freezeDraft, pinnedDraft, readTopicFile, sha, textVersion, topicGit } from './clarification-files.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, reviewedDraft, transaction } from './clarification-session.mjs';
+import { threadBusinessContext } from './communication-access.mjs';
+import { acceptanceDefinition } from '../business/acceptance/index.mjs';
 import { operatorInteractionChannel } from './config-read.mjs';
 import {
   investigationState,
@@ -55,11 +57,10 @@ export async function previewInvestigation(ctx, input) {
   const target = await resolveTarget(ctx, args.targetIdentity);
   // 所属对话：显式指定，或当前任务主会话已绑定的对话。主题尚未绑定对话时，调查在主 Agent 会话确认相同的固定版本和范围。
   const bound = investigationThread(ctx.store, ctx.repository, {thread: requested, session: ctx.session});
-  if (!args.runId && bound && operatorInteractionChannel(ctx.store) === 'workbench') {
+  if (!args.runId && bound) {
     if (ctx.session !== bound.sessionId) throw new Error('请在绑定任务会话中预览或指定调查的原生 Run ID');
     const previous = ctx.store.investigationDecision(args.decisionId);
-    if (previous) args.runId = previous.binding.runId;
-    else args.runId = await currentInvestigationRun(ctx.run);
+    args.runId = previous?.binding.runId ?? await currentInvestigationRun(ctx.run);
   }
   return transaction(ctx, () => {
     const {record, markdown} = reviewedDraft(ctx);
@@ -178,62 +179,72 @@ export async function reviewInvestigation(ctx, decisionId) {
   return ctx.store.readSnapshot ? ctx.store.readSnapshot(read) : read();
 }
 
-// 调查批准入口按该决定自己的对话绑定选择：已关联任务对话且工作台管控开启时在审批卡上批准，
-// 其余（含主题尚未绑定对话）在主 Agent 会话确认。主 Agent 会话渠道只适用于未关联对话的调查。
+// 未关联任务对话时没有审批卡，保留独立调查的主会话确认路径。
 export function investigationApprovalChannel(store, decision) {
-  return decision?.threadId && operatorInteractionChannel(store) === 'workbench' ? 'workbench' : 'main-agent';
+  return decision?.threadId ? operatorInteractionChannel(store) : 'main-agent';
 }
 
 export function investigationApprovalInstruction(store, decision) {
-  return investigationApprovalChannel(store, decision) === 'workbench'
-    ? '请操作员在工作台「任务对话」的调查审批卡上点「批准调查」'
+  return investigationApprovalChannel(store, decision) === 'parallel'
+    ? '请操作员在工作台「任务对话」的调查审批卡上点「批准调查」，或在原主 Agent 会话明确批准整版调查'
     : '请在主 Agent 会话明确批准整版调查，由主 Agent 记录';
 }
 
-function checkApprovalChannel(store, channel, decision) {
-  if (channel !== investigationApprovalChannel(store, decision)) throw new Error(investigationApprovalInstruction(store, decision));
+function approvalThread(ctx, decision, channel) {
+  if (!decision.threadId) {
+    if (channel !== 'main-agent') throw new Error(investigationApprovalInstruction(ctx.store, decision));
+    return null;
+  }
+  const thread = ctx.store.communicationThread(decision.threadId);
+  if (!thread || thread.repository !== ctx.repository) throw new Error('找不到调查所属的任务会话');
+  if (channel === 'main-agent' && ctx.session !== thread.sessionId) {
+    throw communicationError(403, 'wrong-session', '请在调查绑定的任务主会话批准');
+  }
+  if (threadBusinessContext(ctx.store, thread).businessType === acceptanceDefinition.businessType) {
+    throw communicationError(403, 'capability-required', '只读验收不受理调查派发');
+  }
+  return thread;
+}
+
+function approvalReceipt({decisionId, revision, source, decidedAt, binding: {scope: {executionMode}}}) {
+  return {decisionId, revision, source, decidedAt, ...(executionMode !== undefined && {executionMode})};
 }
 
 export async function approveInvestigation(ctx, input, channel, actor = {role: 'user', entry: channel}) {
   requireFields(input, ['decisionId', 'revision']);
   const {decisionId, revision} = input;
   const proposal = decisionFor(ctx, decisionId);
-  checkApprovalChannel(ctx.store, channel, proposal);
+  approvalThread(ctx, proposal, channel);
   if (proposal.revision !== revision) throw new Error('决定 ID 与回读版本不符，请重新回读');
-  if (!proposal.source) await checkDecisionTrees(ctx, proposal);
+  // 原生回读期间另一端可能已完成审批。回读失败只阻止首次批准，不能遮蔽已提交的回执。
+  if (!proposal.source) {
+    try {
+      await checkDecisionTrees(ctx, proposal);
+    } catch (error) {
+      if (!decisionFor(ctx, decisionId).source) throw error;
+    }
+  }
   return transaction(ctx, () => {
     let current = decisionFor(ctx, decisionId);
-    checkApprovalChannel(ctx.store, channel, current);
-    if (current.threadId && ctx.store.communicationThread(current.threadId)?.releasedAt) {
-      const {source, decidedAt, binding: {scope: {executionMode}}} = current;
-      if (source && current.revision === revision) return {decisionId, revision, source, decidedAt, ...(executionMode !== undefined && {executionMode})};
-      throw communicationError(409, 'thread-released', '本事项已释放主会话，调查审批已关闭。');
-    }
+    const thread = approvalThread(ctx, current, channel);
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
-    let {source, decidedAt} = current;
-    if (channel === 'workbench' && !current.intent && !current.delivery && !current.binding.runId) {
-      throw new Error('旧预览未固定原 Run，请在绑定任务会话生成新决定后批准');
-    }
-    if (!source) {
-      if (investigationState(ctx.store, current) !== 'pending') throw new Error('调查预览已失效，请回 A 重新回读整版');
-      const topic = checkCurrentBinding(ctx, current);
-      source = {type: 'operator-' + channel};
-      decidedAt = new Date().toISOString();
-      current = {...current, source, decidedAt};
-      ctx.store.putInvestigationDecision(current);
-      ctx.store.putClarificationTopic({...topic, activeDecisionId: decisionId});
-    }
-    // 真实批准关联回所属任务对话的审批卡；已批准的重试取回原回执事件。
+    // 跨端重试只读首次回执。批准、审批事件和唯一的派发待办同事务提交。
+    if (current.source) return approvalReceipt(current);
+    if (thread?.releasedAt) throw communicationError(409, 'thread-released', '本事项已释放主会话，调查审批已关闭。');
+    if (thread && !current.binding.runId) throw new Error('旧预览未固定原 Run，请在绑定任务会话生成新决定后批准');
+    if (investigationState(ctx.store, current) !== 'pending') throw new Error('调查预览已失效，请回 A 重新回读整版');
+    const topic = checkCurrentBinding(ctx, current);
+    const source = {type: 'operator-' + channel, ...(channel === 'source' && {principal: actor.principal})};
+    current = {...current, source, decidedAt: new Date().toISOString()};
+    ctx.store.putClarificationTopic({...topic, activeDecisionId: decisionId});
     recordInvestigationApproval(ctx.store, current, actor);
-    if (channel === 'workbench' && !current.intent && !current.delivery && !current.wake) {
-      const thread = current.threadId && ctx.store.communicationThread(current.threadId);
-      if (!thread || thread.repository !== ctx.repository) throw new Error('找不到调查所属的任务会话');
+    if (thread) {
       const wake = {sessionId: thread.sessionId, operationKey: 'investigation-' + randomUUID(),
         ...(thread.continuation?.workspaceIdentity && {workspaceIdentity: thread.continuation.workspaceIdentity})};
-      ctx.store.putInvestigationDecision({...current, wake});
+      current = {...current, wake};
       recordInvestigationDispatch(ctx.store, current, {status: 'awaiting-session', operationKey: wake.operationKey});
     }
-    const {executionMode} = current.binding.scope;
-    return {decisionId, revision, source, decidedAt, ...(executionMode !== undefined && {executionMode})};
+    ctx.store.putInvestigationDecision(current);
+    return approvalReceipt(current);
   });
 }

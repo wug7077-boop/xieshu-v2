@@ -4,7 +4,6 @@ import { communicationEntry, normalizeSessionId, workbenchThreadUrl } from '../d
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import { previewIssue } from './issue-admission.mjs';
-import { operatorInteractionChannel } from './config-read.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 function validIssue(repository, number) {
@@ -17,17 +16,15 @@ function sameContext(record, repository, issue, revision) {
   return record.repository.toLowerCase() === repository.toLowerCase() && record.issue === issue && record.revision === revision;
 }
 
-// 该工单的任务对话只有绑定到调用会话时才随定稿回执切换；其他会话、维护者命令行和没有对话的工单不涉及对话。
+// 只向原绑定会话返回任务对话直达链接。
 function conversationOf(store, decision, session) {
   if (!session) return null;
   const thread = store.communicationThread(issueTaskId(decision.repository, decision.issue));
   if (!thread || thread.issue !== decision.issue || thread.sessionId !== session) return null;
-  const entry = communicationEntry(thread, operatorInteractionChannel(store), store.communicationEvents(thread.threadId));
-  return { threadId: thread.threadId, entry, workbench: entry === 'workbench' ? workbenchThreadUrl(thread.repository, thread.threadId) : null };
+  return { threadId: thread.threadId, entry: communicationEntry(), workbench: workbenchThreadUrl(thread.repository, thread.threadId) };
 }
 
-// E 成功的依据是本事项当前生效、且与审阅版本一致的定稿回执。原会话确认后该事项的普通沟通切换到全局入口；
-// 回执未确认、已被取代或版本不符时不切换，重试沿同一决定 ID 回到这里核对。
+// 定稿确认保留原回执，和任务对话的受理入口无关。
 function confirmConversationInTx(store, decision, session, now) {
   if (!session) return;
   const thread = store.communicationThread(issueTaskId(decision.repository, decision.issue));

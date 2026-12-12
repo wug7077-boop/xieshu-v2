@@ -4,6 +4,22 @@ import os from 'node:os';
 import path from 'node:path';
 import { communicationError, communicationThreadId, normalizeSessionId, validThreadId } from '../domain/communication.mjs';
 
+const sourceActions = ['answer', 'investigation-approval'];
+
+// 旧事项按开工记录识别只读验收，新实例按绑定容器识别业务。
+export function threadBusinessContext(store, thread) {
+  const {projectId, containerId, instanceId, threadId, repository, issue} = thread;
+  const project = projectId ?? store.projectIdentity(repository)?.projectId;
+  const instance = project && (instanceId
+    ? store.instance(project, containerId, instanceId)
+    : store.instanceByLegacyThreadId(project, threadId));
+  const container = project && (containerId ?? instance?.containerId);
+  const legacyAcceptance = !instanceId && issue && store.operation(repository, threadId + '-intake')?.intakeRequest?.acceptance === 'read-only';
+  const businessType = legacyAcceptance ? 'acceptance'
+    : (container && store.container(project, container)?.businessType) || (issue ? 'single-pr' : 'task');
+  return {businessType, ...(instance?.data.report && {acceptanceReport: instance.data.report})};
+}
+
 export const digest = token => createHash('sha256').update(token).digest('hex');
 const deny = () => { throw communicationError(403,'scope-denied','接入身份未获该仓库、事项或操作授权'); };
 
@@ -18,12 +34,12 @@ export function credentialPath(role, identity, env) {
 }
 
 // Only the operator writes grants. A file is private to one machine principal and never contains the registry.
-export function grantAccess(store, { role, repository, threadId, issue, session, api, env }, {inTransaction = false} = {}) {
-  const write = () => writeGrant(store, {role, repository, threadId, issue, session, api, env});
+export function grantAccess(store, { role, repository, threadId, issue, session, api, env, userActions }, {inTransaction = false} = {}) {
+  const write = () => writeGrant(store, {role, repository, threadId, issue, session, api, env, userActions});
   return inTransaction ? write() : store.transaction(write);
 }
 
-function writeGrant(store, { role, repository, threadId, issue, session, api, env }) {
+function writeGrant(store, { role, repository, threadId, issue, session, api, env, userActions }) {
   if (!['operator','workbench','agent','reader','source','controller'].includes(role)) throw Error('未知接入角色');
   if (repository === 'global') {
     if (!['operator', 'workbench'].includes(role) || threadId || issue || session) deny();
@@ -31,6 +47,9 @@ function writeGrant(store, { role, repository, threadId, issue, session, api, en
     const project = store.get(repository);
     if (!project || project.state === 'removed') deny();
   }
+  // 存量 IM 凭据只具备普通留言权限。扩展的用户操作必须逐事项显式授权。
+  if (userActions !== undefined && (role !== 'source' || !threadId || !Array.isArray(userActions) ||
+      userActions.some(action => !sourceActions.includes(action)))) deny();
   const bound = threadId && store.communicationThread(threadId);
   if (role === 'agent') {
     session = normalizeSessionId(session);
@@ -58,7 +77,12 @@ function writeGrant(store, { role, repository, threadId, issue, session, api, en
   const scopes = old?.scopes ?? [];
   if (role === 'controller' && scopes.some(s => s.repository !== repository || s.threadId !== threadId)) deny();
   if (role === 'agent' && !bound) store.releaseCompletedSessionThread(session, new Date().toISOString());
-  if (!scopes.some(s => s.repository === repository && s.threadId === threadId)) scopes.push({repository,threadId});
+  let scope = scopes.find(s => s.repository === repository && s.threadId === threadId);
+  if (!scope) {
+    scope = {repository, threadId};
+    scopes.push(scope);
+  }
+  if (userActions !== undefined) scope.userActions = userActions;
   store.putCommunicationGrant(key,{ id:old?.id ?? randomBytes(12).toString('hex'),role,session,scopes });
   return {role,repository,threadId,session,file};
 }
@@ -82,15 +106,22 @@ export function permitsGlobalConfig(grant) {
     grant.scopes.some(scope => scope.repository === 'global' && !scope.threadId);
 }
 
-export function actorFor(grant, entry, action) {
+export function actorFor(grant, entry, action, thread) {
   const principal = grant.id;
   if (grant.role === 'agent') {
-    if (entry === 'main-agent' && ['messages','answer'].includes(action)) return {role:'user',entry,principal,session:grant.session};
-    if (entry || action === 'answer') deny();
+    if (entry === 'main-agent' && ['messages','answer','investigation-approval'].includes(action)) return {role:'user',entry,principal,session:grant.session};
+    if (entry || action === 'answer' || action === 'investigation-approval') deny();
     return {role:'agent',session:grant.session,principal};
   }
   if (grant.role === 'workbench' && ['read','messages','answer','investigation-approval'].includes(action)) return {role:'user',entry:'workbench',principal};
-  if (grant.role === 'source' && action === 'messages') return {role:'source',principal};
+  if (grant.role === 'source' && entry === undefined) {
+    if (action === 'messages') return {role: 'source', principal};
+    if (thread && sourceActions.includes(action) && grant.scopes.some(scope =>
+      scope.repository === thread.repository && scope.threadId === thread.threadId &&
+      Array.isArray(scope.userActions) && scope.userActions.includes(action))) {
+      return {role: 'source', principal};
+    }
+  }
   if (action === 'read') return {role:grant.role,principal};
   deny();
 }

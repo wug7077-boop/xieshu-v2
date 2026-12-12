@@ -275,7 +275,7 @@ export function formatHookOutput(agent, eventName, text) {
   };
 }
 
-function buildClarificationContext({ repository, signature, controlRoot, interactionChannel, currentTopic, openTopics = [] }) {
+function buildClarificationContext({ repository, signature, controlRoot, currentTopic, openTopics = [] }) {
   const prefix = controlRoot ? `npm --prefix '${controlRoot.replaceAll("'", "'\\''")}' run --silent project --` : 'npm run --silent project --';
   const guidePath = path.join(controlRoot, 'docs/how-to/requirement-clarification.md');
   const topicLines = [];
@@ -309,9 +309,7 @@ function buildClarificationContext({ repository, signature, controlRoot, interac
     '- 普通代码问答、已知缺陷定位或无需立项的只读讨论直接回答，不另开主题；恢复时沿原主题继续。',
     `- 打开/恢复主题草稿：\`${prefix} clarification open ${repository} <主题slug>\``,
     `- 保存主题草稿：\`${prefix} clarification save ${repository} <主题slug> <save.json|->\``,
-    interactionChannel === 'workbench'
-      ? `- 工作台管控已开启。调查批准入口按该调查自己的对话绑定选择：生成 \`preview\` 后按返回的 approvalChannel 办理。已关联任务对话的调查（本会话已绑定任务对话）审批卡进入该对话，请用户在工作台「任务对话」的审批卡点「批准调查」，控制端随即沿原决定派发并记录回执；尚未关联对话的调查在当前会话向用户回读相同的固定版本和范围，明确同意后用 \`${prefix} clarification approve ${repository} <主题slug> <决定ID> <预览版本>\` 记录批准，再用原决定 ID 派发。派发待核对时沿原决定运行 \`clarification status\`，不要重复批准或派发。`
-      : `- 工作台管控已关闭。在当前会话向用户回读整版 \`preview\`，收到对这一版的明确同意后，用 \`${prefix} clarification approve ${repository} <主题slug> <决定ID> <预览版本>\` 记录批准，再用原决定 ID 派发。调查结果与待用户决定的问题直接在当前会话回复。`,
+    `- 调查批准多端并行。生成 \`preview\` 后回读整版和范围。已关联任务对话时，用户可在工作台「任务对话」的审批卡点「批准调查」，也可在原主会话明确同意这一版。尚未关联对话的调查在当前会话确认。收到明确同意后用 \`${prefix} clarification approve ${repository} <主题slug> <决定ID> <预览版本>\` 记录批准。已绑定的调查沿原 Run 领取派发，未绑定的用原决定 ID 派发。派发待核对时沿原决定运行 \`clarification status\`，不要重复批准或派发。`,
     `- 说明见 \`${guidePath}\`。`,
     ...(topicLines.length ? ['', '### 当前仓库在途主题', ...topicLines] : []),
     '',
@@ -329,7 +327,7 @@ export function evaluateClarificationHook({
   isInvestigationTarget = false,
   projectRegistered = false,
   pluginEnabled = false,
-  interactionChannel = 'workbench',
+  interactionChannel = 'parallel',
   currentTopic = null,
   openTopics = [],
   lastTranscriptMarker = null,
@@ -407,7 +405,6 @@ export function evaluateClarificationHook({
     repository: normalizedRepo,
     signature,
     controlRoot,
-    interactionChannel,
     currentTopic,
     openTopics: normalizedTopics,
   });

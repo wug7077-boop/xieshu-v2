@@ -207,7 +207,7 @@ try {
       assert.equal(repo, repository);
       assert.equal(endpoint, 'issues/' + issue);
       return {number: issue, state: 'open', title: '隔离工单', html_url: `https://github.com/${repository}/issues/${issue}`,
-        body: '## 目标\n续办集成试验\n## 范围\n任务对话与续办待办\n## 验收条件\n- AC1: 定稿后在工作台答复'};
+        body: '## 目标\n续办集成试验\n## 范围\n任务对话与续办待办\n## 验收条件\n- AC1: 定稿前在工作台答复，定稿后回读原答复'};
     };
     const {card} = await previewIssue(repository, issue, {request});
     return approveIssue(repository, issue, card.revision, 'finalize-' + issue, {filename, request, session: task.session.id});
@@ -286,12 +286,11 @@ try {
   firstParent.session.state = 'unavailable';
   firstParent.session.loseReceipt = true;
   const prompt = await openRequest(firstParent, 'recheck-current', '核对子单回执');
-  await assert.rejects(user.message(firstParent.id, {operationKey: 'pre-finalize-note', text: '定稿前的工作台留言'}),
-    {status: 409, code: 'channel-changed'});
-  await assert.rejects(answer(firstParent, prompt, 'pre-finalize-answer', '核对子单回执'),
-    {status: 409, code: 'channel-changed'});
-  assert.equal((await finalize(firstParent, 105)).conversation.entry, 'workbench');
+  const note = await user.message(firstParent.id, {operationKey: 'pre-finalize-note', text: '定稿前的工作台留言'});
+  assert.equal(note.actor.entry, 'workbench');
   const answered = await answer(firstParent, prompt, 'operator-reply', '核对子单回执');
+  assert.equal((await finalize(firstParent, 105)).conversation.entry, 'parallel');
+  await assert.rejects(answer(firstParent, prompt, 'late-answer', '核对子单回执'), {status: 409, code: 'request-not-open'});
   assert.equal((await answer(firstParent, prompt, 'operator-reply', '核对子单回执')).sequence, answered.sequence);
   const hook = await stop(firstParent);
   assert.equal(hook.output.decision, 'block');

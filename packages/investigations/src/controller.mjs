@@ -4,8 +4,7 @@ export function investigationsController(config) {
   const { run, dispose } = projectCommands(config);
 
   async function channel() {
-    const { effective } = await run(['config', 'show', '--global', '--json']);
-    return { channel: effective.interaction.operatorChannel };
+    return { channel: 'parallel' };
   }
 
   function investigation(action, body) {

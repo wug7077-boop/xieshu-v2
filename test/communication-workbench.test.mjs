@@ -69,7 +69,7 @@ test('the task dialog page reaches the control end only as the workbench user en
   const write = (route, method, body, headers = json) => fetch(api + route, { method, headers, body: JSON.stringify(body) });
 
   assert.deepEqual(await (await fetch(api + 'service')).json(), {
-    service: 'xieshu-communication', version: 1, channel: 'workbench', repositories: [REPO],
+    service: 'xieshu-communication', version: 1, channel: 'parallel', entry: 'parallel', repositories: [REPO],
   });
   // 绑定、提问与确认已读由任务主会话办理，页面没有通往这些接口的代理。
   const bind = await write('threads', 'POST', { repository: REPO, issue: 7, session: SESSION });
@@ -83,9 +83,7 @@ test('the task dialog page reaches the control end only as the workbench user en
 
   const operator = communicationClient(listening.url,{token:JSON.parse(await readFile(scoped('operator').file)).token});
   const { threadId } = await operator.bind({ repository: REPO, issue: 7, session: SESSION });
-  // 定稿回执经原会话确认后该事项沿全局入口开放：写入确认记录，页面上的答复与留言发生在 E 之后。
-  store.putCommunicationThread({ ...store.communicationThread(threadId),
-    finalization: { decisionId: 'approve-1', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z' } });
+  // 未定稿即可在工作台答复、留言和重发超时提醒。
   const direct = communicationClient(listening.url,{session:SESSION,token:JSON.parse(await readFile(scoped('agent',{threadId,session:SESSION}).file)).token});
   const asked = await direct.request(threadId, { operationKey: 'ask-1', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent);
   assert.equal((await (await fetch(api + 'threads?repository=' + REPO)).json()).threads[0].openRequests, 1);
@@ -124,6 +122,7 @@ test('the task dialog page reaches the control end only as the workbench user en
   const nudge = {operationKey: 're-nudge-' + card.eventId, wakeKey: card.alert.wakeKey};
   const nudgeRoute = 'threads/' + threadId + '/re-nudge';
   assert.equal((await write(nudgeRoute, 'POST', nudge, {'Content-type': 'application/json'})).status, 403);
+  store.putGlobalConfig({set: {'interaction.operatorChannel': 'main-agent'}}, {expectedRevision: 0});
   const retried = await write(nudgeRoute, 'POST', nudge);
   assert.equal(retried.status, 200);
   assert.deepEqual((await retried.json()).itemIds, ['user-message:3']);
@@ -138,7 +137,6 @@ test('the task dialog page reaches the control end only as the workbench user en
   await instance.dispose();
   assert.equal((await fetch(api + 'service')).status,404);
   const next = await direct.request(threadId,{operationKey:'native-q',kind:'clarification',question:'关闭宿主还能回答吗？'});
-  store.putGlobalConfig({set: {'interaction.operatorChannel': 'main-agent'}}, {expectedRevision: 0});
   const saved = await direct.answer(threadId,next.request.requestId,{operationKey:'native-a',answer:{text:'可以'}},{entry:'main-agent'});
   await direct.confirmRead(threadId,saved.sequence);
   await direct.message(threadId,{operationKey:'native-result',text:'结论',replyTo:saved.sequence});

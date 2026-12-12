@@ -102,13 +102,13 @@ export async function clarification(action, repository, topic, input, {
   try {
     // 审批卡及其派工均校验原生会话，可信控制端的 HTTP 请求不声明会话身份。
     const ctx = {store, repository: repository.toLowerCase(), topic, filename, run, request,
-      ...(['preview', 'dispatch', 'start'].includes(action) && {session: session ?? await communicationSession(env, undefined, {cwd})})};
+      ...(['preview', 'approve', 'dispatch', 'start'].includes(action) && {session: session ?? await communicationSession(env, undefined, {cwd})})};
     if (action !== 'status') registeredProject(ctx);
     return await actions[action](ctx, input);
   } finally { store.close(); }
 }
 
-// 「调查详情」只读：批准只在任务对话的审批卡上办理，这里不再受理 approve。
+// 「调查详情」只读：批准由任务对话审批卡或原主会话办理。
 export async function clarificationReview(action, repository, input, {filename, run} = {}) {
   if (!['list', 'review'].includes(action) || !isValidRepository(repository)) {
     throw new Error('需要有效的调查详情操作（list 或 review）与仓库 owner/repo');
