@@ -35,6 +35,8 @@ const communicationCapabilities = Object.freeze(['communication-thread']);
 const deliveryCapabilities = Object.freeze([...communicationCapabilities, 'code-write', 'writer-claim', 'pr-merge']);
 const endedDeliveryReportDelays = [15_000, 60_000, 300_000, 1_800_000];
 const reviewOwner = ({owner}) => JSON.stringify([owner.mainSessionId, owner.runId]);
+const alertMailKey = (threadId, messageId) => ({scopeKey: threadId, actorScope: '',
+  operationKey: 'worker-alert-mail-' + createHash('sha256').update(messageId).digest('hex')});
 
 function businessCapabilities(businessType) {
   if (businessType === acceptanceDefinition.businessType) return acceptanceDefinition.capabilities;
@@ -319,13 +321,34 @@ export function communicationService(store, {
     return observer?.beforeDelivery(thread, {operationKey, actor, content, proposed, receiptId: observerReceipt});
   }
 
+  function reportThread(threadId, delegation) {
+    const thread = threadFor(threadId);
+    if (!reportDelegations(store, thread).some(record => sameReportAssignment(record, delegation))) {
+      throw communicationError(403, 'report-owner-mismatch', '原委托归属已变化，请核对原回执');
+    }
+    return thread;
+  }
+
+  function recordWorkerAlert(threadId, delegation, alert) {
+    const {messageId, runId, taskId, dispatchId} = alert.source;
+    const identity = [alert.delegationId, runId, taskId, dispatchId, alert.reason];
+    // Remember each mail ID for exact retries, but show just one event per dispatch and normalized reason.
+    return store.transaction(() => {
+      const thread = reportThread(threadId, delegation);
+      return store.executeCommand({...alertMailKey(threadId, messageId), commandType: 'worker.alerted', payload: identity}, () => {
+        const key = 'worker-alert-' + createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+        const prior = store.communicationOperation(threadId, key);
+        if (prior) return {eventId: prior.eventId, duplicate: true};
+        const event = append(thread, 'worker.alerted', key, {role: 'control'}, undefined, {timelineOnly: true, alert});
+        return {eventId: event.eventId, duplicate: false};
+      }, {replay: () => ({duplicate: true})});
+    });
+  }
+
   function recordWorkerReport(threadId, delegation, report, mail) {
     const {operationId, scope, owner, assignee, slot, round} = delegation;
     return store.transaction(() => {
-      const thread = threadFor(threadId);
-      if (!reportDelegations(store, thread).some(record => sameReportAssignment(record, delegation))) {
-        throw communicationError(403, 'report-owner-mismatch', '原委托归属已变化，请核对原回执');
-      }
+      const thread = reportThread(threadId, delegation);
       const content = {delegationId: operationId, ...report};
       const identity = report.key === undefined ? ['native', report] : ['ao', report.key];
       const operationKey = 'worker-report-' + createHash('sha256').update(JSON.stringify([operationId, identity])).digest('hex');
@@ -344,7 +367,9 @@ export function communicationService(store, {
   function collectReports(thread, input, activeIds) {
     return collectIssueWorkerMail(store, thread, input, (delegation, report, mail) => delegation.scope.review
       ? recordIssueReview(store, thread.threadId, delegation, report, mail, now)
-      : recordWorkerReport(thread.threadId, delegation, report, mail), {run, activeIds});
+      : recordWorkerReport(thread.threadId, delegation, report, mail), {
+      run, activeIds, recordAlert: (delegation, alert) => recordWorkerAlert(thread.threadId, delegation, alert),
+    });
   }
 
   function pendingReportAssignments(thread, ended) {
@@ -748,9 +773,13 @@ export function communicationService(store, {
       if (input.messageId !== undefined) validateOperationKey(input.messageId);
       reportBackoff.delete(threadId);
       if (input.messageId !== undefined) {
+        const saved = store.commandReceipt(alertMailKey(threadId, input.messageId));
+        if (saved?.commandType === 'worker.alerted') {
+          return {received: 0, duplicates: 0, alerts: 0, alertDuplicates: 1, rejected: [], unavailable: 0, incomplete: 0};
+        }
         const existing = store.communicationEvents(threadId).some(event => event.report?.source?.messageId === input.messageId) ||
           store.issueDelegations(threadId).some(record => record.reviewReceipt?.source.messageId === input.messageId);
-        if (existing) return {received: 0, duplicates: 1, rejected: [], unavailable: 0, incomplete: 0};
+        if (existing) return {received: 0, duplicates: 1, alerts: 0, alertDuplicates: 0, rejected: [], unavailable: 0, incomplete: 0};
       }
       try { return await collectReports(thread, input); }
       finally { reportBackoff.delete(threadId); }

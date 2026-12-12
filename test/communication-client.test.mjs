@@ -864,6 +864,26 @@ test('观察者按 threadId 选择并只保存点击的同工单实例', async (
   assert.equal(new URLSearchParams(page.context.location.search).get('thread'), THREAD);
 });
 
+test('原生运行告警显示角色、原因与原派发，不能核收、审批或重派', async () => {
+  const events = ['providerResponseFailed', 'turnFailed', 'escalation'].map((reason, index) => ({
+    sequence: index + 1, type: 'worker.alerted', at: AT, actor: {role: 'control'}, timelineOnly: true,
+    alert: {role: index ? 'worker' : 'reviewer', delegationId: 'del-' + index, reason,
+      source: {messageId: 'msg-' + index, dispatchId: 'dispatch-' + index, ...(index === 0 && {at: AT})}},
+  }));
+  const summary = thread({lastSequence: 3});
+  const page = await openPage([
+    service(() => ({channel: 'parallel'})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'parallel',
+      requests: [], references: {}, investigations: [], events}})],
+  ], {search: `?thread=${THREAD}`});
+  assert.match(page.node('event-1').textContent, /独立审查运行告警.*模型服务响应失败.*发生时间.*del-0.*dispatch-0.*msg-0/s);
+  assert.match(page.node('event-2').textContent, /Worker 运行告警.*本轮执行失败/s);
+  assert.match(page.node('event-3').textContent, /Orca 发出运行告警/);
+  assert.doesNotMatch(page.node('timeline').textContent, /Invalid Date|待主 Agent 读取|审查结论已到达/);
+  assert.equal(page.node('timeline').querySelectorAll('button').length, 0);
+  assert.equal(page.node('timeline').querySelectorAll('form').length, 0);
+});
+
 test('独立审查结论兼容渲染新分项严重度计数与历史事件', async () => {
   const shaA = 'a'.repeat(40);
   const shaB = 'b'.repeat(40);
