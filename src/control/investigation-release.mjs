@@ -92,6 +92,10 @@ export async function previewInvestigation(ctx, input) {
     // 新预览取代主题的旧预览：旧审批卡随之失效，不能再批准。
     if (!previous?.source) ctx.store.putClarificationTopic({...record, previewDecisionId: args.decisionId});
     const card = recordInvestigationPreview(ctx.store, proposal);
+    // 指定其他会话的对话只生成卡片，派发待办由绑定会话或已授权的审批入口补齐。
+    if (proposal.source && !proposal.wake && bound && bound.sessionId === ctx.session) {
+      syncStandaloneApproval(ctx, approvalThread(ctx, proposal, 'main-agent'), proposal);
+    }
     return {decisionId: args.decisionId, binding, revision, markdown, approvalChannel: investigationApprovalChannel(ctx.store, proposal),
       threadId: card?.threadId ?? null, previewSequence: card?.sequence ?? null,
       status: previous?.source ? 'released' : 'awaiting-release'};
@@ -210,6 +214,33 @@ function approvalReceipt({decisionId, revision, source, decidedAt, binding: {sco
   return {decisionId, revision, source, decidedAt, ...(executionMode !== undefined && {executionMode})};
 }
 
+function saveApproval(store, thread, decision, actor) {
+  recordInvestigationApproval(store, decision, actor);
+  if (thread) {
+    const wake = {sessionId: thread.sessionId, operationKey: 'investigation-' + randomUUID(),
+      ...(thread.continuation?.workspaceIdentity && {workspaceIdentity: thread.continuation.workspaceIdentity})};
+    decision = {...decision, wake};
+    recordInvestigationDispatch(store, decision, {status: 'awaiting-session', operationKey: wake.operationKey});
+  }
+  store.putInvestigationDecision(decision);
+}
+
+// 未绑定时只有主会话能批准。补绑或核对旧卡时沿用原批准人、时间和版本，已有派发意图只回读。
+function syncStandaloneApproval(ctx, thread, decision) {
+  if (!thread || thread.releasedAt || decision.wake || !decision.binding.runId ||
+      decision.source.type !== 'operator-main-agent') return;
+  const actor = {role: 'user', entry: 'main-agent'};
+  if (!decision.intent && !decision.delivery && currentTopic(ctx)?.activeDecisionId === decision.decisionId) {
+    saveApproval(ctx.store, thread, decision, actor);
+    return;
+  }
+  recordInvestigationApproval(ctx.store, decision, actor);
+  if (decision.delivery) {
+    recordInvestigationDispatch(ctx.store, decision, {status: 'delivered', operationKey: decision.intent?.operationKey,
+      receipt: decision.receipt, delivery: decision.delivery});
+  }
+}
+
 export async function approveInvestigation(ctx, input, channel, actor = {role: 'user', entry: channel}) {
   requireFields(input, ['decisionId', 'revision']);
   const {decisionId, revision} = input;
@@ -225,26 +256,21 @@ export async function approveInvestigation(ctx, input, channel, actor = {role: '
     }
   }
   return transaction(ctx, () => {
-    let current = decisionFor(ctx, decisionId);
+    const current = decisionFor(ctx, decisionId);
     const thread = approvalThread(ctx, current, channel);
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
-    // 跨端重试只读首次回执。批准、审批事件和唯一的派发待办同事务提交。
-    if (current.source) return approvalReceipt(current);
+    if (current.source) {
+      syncStandaloneApproval(ctx, thread, current);
+      return approvalReceipt(current);
+    }
     if (thread?.releasedAt) throw communicationError(409, 'thread-released', '本事项已释放主会话，调查审批已关闭。');
     if (thread && !current.binding.runId) throw new Error('旧预览未固定原 Run，请在绑定任务会话生成新决定后批准');
     if (investigationState(ctx.store, current) !== 'pending') throw new Error('调查预览已失效，请回 A 重新回读整版');
     const topic = checkCurrentBinding(ctx, current);
     const source = {type: 'operator-' + channel, ...(channel === 'source' && {principal: actor.principal})};
-    current = {...current, source, decidedAt: new Date().toISOString()};
+    const approved = {...current, source, decidedAt: new Date().toISOString()};
     ctx.store.putClarificationTopic({...topic, activeDecisionId: decisionId});
-    recordInvestigationApproval(ctx.store, current, actor);
-    if (thread) {
-      const wake = {sessionId: thread.sessionId, operationKey: 'investigation-' + randomUUID(),
-        ...(thread.continuation?.workspaceIdentity && {workspaceIdentity: thread.continuation.workspaceIdentity})};
-      current = {...current, wake};
-      recordInvestigationDispatch(ctx.store, current, {status: 'awaiting-session', operationKey: wake.operationKey});
-    }
-    ctx.store.putInvestigationDecision(current);
-    return approvalReceipt(current);
+    saveApproval(ctx.store, thread, approved, actor);
+    return approvalReceipt(approved);
   });
 }

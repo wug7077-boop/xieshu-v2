@@ -119,7 +119,7 @@ A 准备好整版草稿后，创建 `preview.json`：
 }
 ```
 
-已关联任务对话的审批需要固定原生 Orca Run。在绑定会话中省略 `runId` 时，预览读取该会话当前的 Run。从另一会话指定 `thread` 时，同时填写已绑定会话的原生 `runId`。旧预览若未固定 Run，请在绑定会话以新决定 ID 重新预览，原版本保持不变。主题尚未绑定对话的调查走主 Agent 会话渠道，不固定 Run，批准后由主 Agent 派发。
+已关联任务对话的审批需要固定原生 Orca Run。在绑定会话中省略 `runId` 时，预览读取该会话当前的 Run。从另一会话指定 `thread` 时，同时填写已绑定会话的原生 `runId`。旧预览若未固定 Run，请在绑定会话以新决定 ID 重新预览，原版本保持不变。尚未绑定对话的独立调查可省略 `runId`，在主 Agent 会话批准并派发。若计划稍后关联任务对话，请在首次预览时显式填写原生 `runId`。
 
 普通工单的 Temporal 登记与原生 Orca Run 各有自己的 ID。首次从工单发起调查时，在绑定的任务会话内执行 `"$ORCA_CLI_COMMAND" orchestration run-current --full --json`。已有 Run 就沿用。如果 `result.run` 为 `null`，由该会话创建自己的首个 Run。
 
@@ -140,13 +140,15 @@ npm run --silent project -- clarification preview "$REPO" "$TOPIC" preview.json
 - `parallel`。主题已关联任务对话（当前任务主会话已绑定的对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话）时，预览固定原 Run，审批卡进入该对话。卡上列出调查目标、执行方式、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。操作员可用卡上的「调查详情」回读整版草稿，核对后点「批准调查」或「批准宿主权限实跑」。这个链接随 `@xieshu-v2/investigations` 装配。使用 `npm run workbench` 启动主工作台即可看到该链接。如果当前使用独立的 `communication` profile，用主工作台 `npm run workbench` 重新打开原对话，再从卡片进入 `/xieshu/investigations/`。批准同时登记待办。绑定会话空闲后自动收到办理通知，用自己的身份在预览固定的原 Run 领取调查。批准、等待会话、已派发及调查结果都回到这张卡，后续问题也在同一条对话里答复。同一决定只有一张卡，双击或回执不明后的重试仍沿同一决定，最多派发一次。
 - `main-agent`。尚未绑定对话的独立调查没有审批卡，在当前会话确认。
 
-两种情况下，主 Agent 都可在所属会话向用户回读完整预览和范围。仅在用户明确同意这一版后记录批准。已绑定的调查须由绑定会话办理。同一 `(decisionId, revision)` 的首次批准锁定来源和时间，另一端再次提交只回读原批准。
+两种情况下，主 Agent 都可在所属会话向用户回读完整预览和范围。仅在用户明确同意这一版后记录批准。通过主 Agent 记录已绑定调查的批准时，须使用原绑定会话。同一 `(decisionId, revision)` 的首次批准锁定来源和时间，另一端再次提交沿用原批准。
 
 ```sh
 npm run --silent project -- clarification approve "$REPO" "$TOPIC" "$DECISION_ID" "$REVISION"
 ```
 
 已安装 `xieshu` 启动器时，主 Agent 也可在已登记仓库中运行 `xieshu clarification approve "$TOPIC" "$DECISION_ID" "$REVISION"`。
+
+独立调查已固定 Run 并在主会话批准后，若该会话随后绑定任务对话，在原会话用相同输入重新运行 `preview` 即可关联审批卡。控制端补记原批准，尚未派发的当前决定会生成一个待办。若已开始派发，沿原操作键核对结果。
 
 若草稿或绑定已变化，回 A 生成新的预览再审。已有批准沿用原决定和版本。
 

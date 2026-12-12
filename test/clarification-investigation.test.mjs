@@ -6,7 +6,9 @@ import { grantAccess, machineCredential } from '../src/control/communication-acc
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { deliverPending } from '../src/control/communication-hook.mjs';
 import { communicationService } from '../src/control/communication.mjs';
+import { recordInvestigationPreview } from '../src/control/investigation-events.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { draft, fixture } from './fixtures/clarification-control.mjs';
 
 for (const first of ['workbench', 'main-agent', 'concurrent']) {
@@ -60,6 +62,110 @@ for (const first of ['workbench', 'main-agent', 'concurrent']) {
     assert.ok(dispatches.every(d => d.operationKey === again.dispatch.operationKey));
   });
 }
+
+async function approvedBeforeBinding(t) {
+  const f = await fixture(t);
+  const session = randomUUID();
+  const call = (action, input) => f.callAs(action, input, session);
+  await call('save', {expectedVersion: null, draft});
+  const {threadId, decisionId, revision} = await call('preview', f.preview);
+  assert.equal(threadId, null);
+  const input = {decisionId, revision};
+  const approval = await call('approve', input);
+  const store = openProjectStore(f.filename);
+  t.after(() => store.close());
+  assert.equal(store.investigationDecision(decisionId).wake, undefined);
+  const bind = () => communicationService(store).bind({repository: f.repo.name, issue: 412, session}).threadId;
+  // 旧版重新预览时只补绑审批卡，缺少批准事件和唤醒待办。
+  const linkOldCard = threadId => store.transaction(() => {
+    const linked = {...store.investigationDecision(decisionId), threadId};
+    store.putInvestigationDecision(linked);
+    recordInvestigationPreview(store, linked);
+  });
+  return {f, store, session, call, input, approval, bind, linkOldCard};
+}
+
+for (const legacy of [false, true]) {
+  test('独立调查批准后绑定原会话，仅唤醒和派发一次 · ' + (legacy ? '核对旧卡' : '原输入重新预览'), async t => {
+    const {f, store, session, call, input, approval, bind, linkOldCard} = await approvedBeforeBinding(t);
+    const threadId = bind();
+    const {decisionId, revision} = input;
+    if (legacy) {
+      linkOldCard(threadId);
+    } else {
+      const linked = await call('preview', f.preview);
+      assert.deepEqual([linked.threadId, linked.revision], [threadId, revision]);
+      assert.deepEqual(f.conversation(threadId).investigations[0].approval, [2]);
+    }
+    const check = () => f.approve(input, threadId);
+    const [first, retry] = await Promise.all([check(), check()]);
+    assert.equal(first.dispatch.status, 'awaiting-session');
+    assert.deepEqual(retry, first);
+    assert.deepEqual(await call('approve', input), approval);
+    await call('preview', f.preview);
+    const {events, investigations: [card]} = f.conversation(threadId);
+    assert.deepEqual([card.status, card.approval, card.dispatches], ['approved', [2], [3]]);
+    assert.deepEqual(events[1].actor, {role: 'user', entry: 'main-agent'});
+    assert.deepEqual(events[1].investigationApproval, {...approval, topic: 'recover', previewSequence: 1});
+    assert.equal(events[2].investigationDispatch.operationKey, first.dispatch.operationKey);
+    const sent = [];
+    const gateway = wakeGateway(store, f.filename, {run: f.run, transport: {
+      async senderAvailable() { return true; },
+      async locate() { return {state: 'idle', workspaceIdentity: f.target.identity.key}; },
+      async send(target, mail) { sent.push({target, mail}); return {messageId: 'msg_fixture'}; },
+    }, onError(error) { throw error; }});
+    await gateway.poll();
+    await gateway.poll();
+    assert.deepEqual(sent.map(message => message.target), [session]);
+    assert.ok(sent[0].mail.body.includes(f.native.runId));
+    assert.equal(f.state.starts, 0);
+    const delivered = await call('dispatch', decisionId);
+    assert.equal(delivered.status, 'delivered');
+    assert.equal(delivered.operationKey, first.dispatch.operationKey);
+    assert.equal((await check()).dispatch.status, 'delivered');
+    await gateway.poll();
+    assert.equal(sent.length, 1);
+    assert.equal(f.state.starts, 1);
+  });
+}
+
+for (const pending of [false, true]) {
+  test('独立调查派发后补绑，只核对原操作键 · ' + (pending ? '回执不明' : '已送达'), async t => {
+    const {f, store, call, input, bind} = await approvedBeforeBinding(t);
+    f.state.loseResponse = pending;
+    f.state.taskVisible = !pending;
+    const original = await call('dispatch', input.decisionId);
+    assert.equal(original.status, pending ? 'pending-reconciliation' : 'delivered');
+    const threadId = bind();
+    await call('preview', f.preview);
+    const check = () => f.approve(input, threadId);
+    const checked = await check();
+    assert.deepEqual([checked.dispatch.status, checked.dispatch.operationKey], [original.status, original.operationKey]);
+    assert.equal(f.conversation(threadId).events[1].actor.entry, 'main-agent');
+    f.state.taskVisible = true;
+    assert.equal((await check()).dispatch.status, 'delivered');
+    assert.equal(store.investigationDecision(input.decisionId).wake, undefined);
+    assert.equal(f.state.starts, 1);
+  });
+}
+
+test('独立调查补绑时核对只读权限，已释放的旧卡重试不再唤醒', async t => {
+  const {f, store, call, input, approval, bind, linkOldCard} = await approvedBeforeBinding(t);
+  const threadId = bind();
+  const intake = {id: threadId + '-intake', type: 'issueTaskIntake', state: 'reserved'};
+  store.putOperation(f.repo.name, {...intake, intakeRequest: {acceptance: 'read-only'}});
+  await assert.rejects(call('preview', f.preview), {status: 403, code: 'capability-required'});
+  assert.equal(store.investigationDecision(input.decisionId).threadId, undefined);
+  assert.deepEqual(store.communicationEvents(threadId), []);
+  store.putOperation(f.repo.name, intake);
+  linkOldCard(threadId);
+  store.putCommunicationThread({...store.communicationThread(threadId), releasedAt: new Date().toISOString()});
+  assert.deepEqual((await f.approve(input, threadId)).source, approval.source);
+  assert.equal(store.communicationLastSequence(threadId), 1);
+  assert.deepEqual(store.pendingWakeOutbox(threadId), []);
+  assert.equal(store.investigationDecision(input.decisionId).wake, undefined);
+  assert.equal(f.state.starts, 0);
+});
 
 test('外部来源只在逐事项获授权后可答复与批准，保留实际主体', async t => {
   const f = await fixture(t, {issue: 412});
