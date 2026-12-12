@@ -11,6 +11,7 @@ import {grantAccess} from '../src/control/communication-access.mjs';
 import {runCommunicationHook} from '../src/control/communication-hook.mjs';
 import {communicationClient, listenCommunication} from '../src/control/communication-http.mjs';
 import {communicationService} from '../src/control/communication.mjs';
+import {collectIssueWorkerMail} from '../src/control/issue-worker-mail.mjs';
 import {openProjectStore} from '../src/control/project-store.mjs';
 
 import {wakeGateway} from '../src/control/wake-gateway.mjs';
@@ -45,6 +46,15 @@ function mail(record, id, state, {key = id, note = `Worker ${state}`, outputs = 
     type, sequence: Number(id.split('-').at(-1)), created_at: at,
     payload: JSON.stringify({taskId, dispatchId, ...(type === 'worker_done' && {outcome: 'succeeded'}), ...plain}),
     body: plain ? note : JSON.stringify({key, delegationId: record.operationId, report, candidate})};
+}
+
+// #408: Orca generated the escalation itself. It carried a handle and session but no sender pane.
+function escalation(record, id, overrides = {}) {
+  const {taskId, dispatchId, sender, sessionId} = record.assignee;
+  return {...mail(record, id, 'stuck'), type: 'escalation', sender_pane_key: null,
+    subject: 'Worker stopped on an error without reporting', body: 'untrusted-body',
+    payload: JSON.stringify({taskId, dispatchId, handle: sender.handle, sessionId, turnOutcome: 'failure',
+      failureKind: 'providerResponseFailed', error: 'untrusted-error', requestId: 'untrusted-request', ...overrides})};
 }
 
 async function fixture(t) {
@@ -290,6 +300,157 @@ test('AC1/AC2 exact native ID recovers outside the first inbox window and replay
   assert.equal((await retry).duplicates, 1);
   assert.deepEqual(state.reads, [200, 400]);
   assert.equal((await main.workerReports(id)).reports.length, 1);
+});
+
+test('#389 A3: #408 形态的审查告警只进时间线，离线收件仍只认正式结论', async t => {
+  const {B, service, store, state, main, user, id, run, filename} = await fixture(t);
+  const review = {...B, scope: {...B.scope, kind: 'review', review: {mode: 'full'}}};
+  store.putIssueDelegation(review);
+  const original = escalation(review, 'msg-1');
+  state.mail.push(original);
+  const offline = openProjectStore(filename, {readOnly: true});
+  t.after(() => offline.close());
+  const conclusions = [];
+  const readReview = () => collectIssueWorkerMail(offline, offline.communicationThread(id), {}, (_, report) => {
+    conclusions.push(report);
+    return {duplicate: false};
+  }, {operationId: review.operationId, run});
+  assert.equal((await readReview()).received, 0);
+  const before = await main.view(id);
+  await service.collectWakeReports();
+  const view = await user.view(id);
+  assert.deepEqual(view.events.map(item => item.type), ['worker.alerted']);
+  const [event] = view.events;
+  assert.equal(event.timelineOnly, true);
+  assert.deepEqual(event.actor, {role: 'control'});
+  assert.deepEqual(event.alert, {delegationId: review.operationId, role: 'reviewer', reason: 'providerResponseFailed',
+    source: {messageId: original.id, runId: nativeRun, taskId: review.assignee.taskId,
+      dispatchId: review.assignee.dispatchId, at, sequence: 1}});
+  assert.doesNotMatch(JSON.stringify(store.communicationEvents(id)), /untrusted|Worker stopped/);
+  assert.deepEqual(view.driveState, before.driveState);
+  assert.deepEqual(store.pendingWakeOutbox(id), []);
+  assert.deepEqual(service.stopContext(mainSession, {}, {role: 'agent', session: mainSession}).pending, []);
+  assert.deepEqual((await main.workerReports(id)).reports, []);
+  assert.deepEqual(store.issueDelegations(id).find(d => d.operationId === B.operationId), review);
+  assert.deepEqual((await main.events(id, 0)).events, view.events);
+  await assert.rejects(main.receiveWorkerReport(id, 1, {note: '尝试核收告警'}), {code: 'worker-report-not-found'});
+
+  const conclusion = {delegationId: review.operationId, sha: review.scope.baseSha, sessionId: review.assignee.sessionId,
+    checks: [{criterion: 'AC3', result: '通过', evidence: '记录'}], findings: []};
+  state.mail.push({...mail(review, 'msg-2', 'done'), subject: REVIEW_REPORT_SUBJECT, body: JSON.stringify(conclusion)});
+  assert.equal((await readReview()).received, 1);
+  assert.deepEqual(conclusions.map(item => item.sha), [review.scope.baseSha]);
+  assert.equal(store.communicationLastSequence(id), 1);
+  const result = await main.collectWorkerReports(id);
+  assert.equal(result.received, 1);
+  assert.equal(result.alertDuplicates, 1);
+  assert.deepEqual((await main.view(id)).events.map(item => item.type), ['worker.alerted', 'review.reported']);
+  assert.deepEqual(store.pendingWakeOutbox(id).map(row => row.itemIds), [['review:2']]);
+});
+
+test('#389 A3: 告警按邮件和派发原因分别去重，重启后可以按原邮件离线核对', async t => {
+  const {A, B, store, state, main, id, run, filename} = await fixture(t);
+  const unknown = {...escalation(A, 'msg-3', {failureKind: 'untrusted-kind', turnOutcome: 'untrusted-outcome'}),
+    subject: 'untrusted-subject', created_at: 'untrusted-time'};
+  state.mail.push(escalation(A, 'msg-1'), escalation(A, 'msg-2'), unknown, escalation(B, 'msg-4'));
+  const results = await Promise.all([main.collectWorkerReports(id), main.collectWorkerReports(id)]);
+  assert.equal(results[0].alerts + results[1].alerts, 3);
+  assert.equal(results[0].alertDuplicates + results[1].alertDuplicates, 5);
+  for (const result of results) {
+    assert.equal(result.received, 0);
+    assert.equal(result.duplicates, 0);
+    assert.deepEqual(result.rejected, []);
+  }
+  const events = store.communicationEvents(id);
+  assert.deepEqual(events.map(e => [e.alert.role, e.alert.source.messageId, e.alert.reason]), [
+    ['worker', 'msg-1', 'providerResponseFailed'], ['worker', 'msg-3', 'escalation'], ['worker', 'msg-4', 'providerResponseFailed'],
+  ]);
+  assert.doesNotMatch(JSON.stringify(events), /untrusted/);
+  assert.deepEqual(store.pendingWakeOutbox(id), []);
+  state.offline = true;
+  const reads = state.reads.length;
+  const reopened = openProjectStore(filename);
+  t.after(() => reopened.close());
+  const service = communicationService(reopened, {run});
+  for (const messageId of ['msg-1', 'msg-2']) {
+    const replay = await service.collectWorkerReports(id, {messageId}, {role: 'agent', session: mainSession});
+    assert.equal(replay.alertDuplicates, 1);
+    assert.equal(replay.received, 0);
+    assert.equal(replay.duplicates, 0);
+  }
+  assert.equal(state.reads.length, reads);
+  assert.deepEqual(reopened.communicationEvents(id), events);
+});
+
+test('#389 A3: 错归属和冒用的无窗格告警不入库，结构化 escalation 仍按原规则核收', async t => {
+  const {A, B, foreign, id, state, main, store} = await fixture(t);
+  const structured = {...mail(B, 'msg-9', 'stuck'), type: 'escalation'};
+  state.mail.push({...escalation(A, 'msg-1'), from_handle: B.assignee.sender.handle},
+    {...escalation(A, 'msg-2'), sender_pane_key: B.assignee.sender.paneKey},
+    escalation(A, 'msg-3', {sessionId: B.assignee.sessionId}), escalation(A, 'msg-4', {handle: B.assignee.sender.handle}),
+    escalation(A, 'msg-5', {sessionId: undefined}), escalation(foreign, 'msg-6'),
+    {...escalation(A, 'msg-7'), to_handle: 'run:wrong'}, escalation(A, 'msg-8', {taskId: B.assignee.taskId}),
+    structured, {...structured, id: 'msg-10', sender_pane_key: null, sequence: 10});
+  const result = await main.collectWorkerReports(id);
+  assert.equal(result.alerts, 0);
+  assert.equal(result.received, 1);
+  assert.deepEqual(result.rejected.map(e => e.messageId), ['msg-1', 'msg-2', 'msg-3', 'msg-4', 'msg-5', 'msg-10']);
+  assert.ok(result.rejected.every(e => e.code === 'report-owner-mismatch'));
+  assert.deepEqual(store.communicationEvents(id).map(e => e.report.state), ['stuck']);
+  assert.deepEqual(store.pendingWakeOutbox(id).map(row => row.itemIds), [['worker-report:1']]);
+});
+
+test('#389 A3: 告警写入失败不阻塞同批报告，原件可以重试，写入前复核委托', async t => {
+  const {A, B, store, state, main, id, run} = await fixture(t);
+  const original = escalation(A, 'msg-1');
+  state.mail.push(original, mail(B, 'msg-2', 'checkpoint'));
+  const append = store.appendCommunicationEvent.bind(store);
+  store.appendCommunicationEvent = event => {
+    if (event.type === 'worker.alerted') throw Error('untrusted-failure');
+    return append(event);
+  };
+  const result = await main.collectWorkerReports(id);
+  assert.equal(result.received, 1);
+  assert.equal(result.alerts, 0);
+  assert.equal(result.rejected[0].code, 'worker-alert-unavailable');
+  assert.doesNotMatch(JSON.stringify(result), /untrusted/);
+  await assert.rejects(main.collectWorkerReports(id, {messageId: original.id}), {status: 503, code: 'worker-alert-unavailable'});
+  store.appendCommunicationEvent = append;
+  assert.equal((await main.collectWorkerReports(id, {messageId: original.id})).alerts, 1);
+  const late = {...escalation(B, 'msg-3'), sender_pane_key: B.assignee.sender.paneKey};
+  state.mail.push(late);
+  const service = communicationService(store, {run: async (...args) => {
+    const reply = await run(...args);
+    store.putIssueDelegation({...B, status: 'withdrawn'});
+    return reply;
+  }});
+  await assert.rejects(service.collectWorkerReports(id, {messageId: late.id}, {role: 'agent', session: mainSession}),
+    {status: 403, code: 'report-owner-mismatch'});
+  assert.deepEqual(store.communicationEvents(id).map(item => item.type), ['worker.reported', 'worker.alerted']);
+});
+
+test('#389 A3: 旧委托的告警发送者暂不可查时，同批正式报告仍可独立核对', async t => {
+  const {A, store, state, id, run} = await fixture(t);
+  state.legacy = A;
+  const {sender, ...assignee} = A.assignee;
+  store.putIssueDelegation({...A, assignee});
+  state.mail.push(escalation(A, 'msg-1'), escalation(A, 'msg-2'), mail(A, 'msg-3', 'checkpoint'));
+  let lookups = 0;
+  const service = communicationService(store, {run: async (program, args) => {
+    if (args[1] === 'dispatch-show' && ++lookups === 1) throw Error('briefly unavailable');
+    return run(program, args);
+  }});
+  const actor = {role: 'agent', session: mainSession};
+  const batch = await service.collectWorkerReports(id, {}, actor);
+  assert.equal(batch.received, 1);
+  assert.equal(lookups, 2);
+  assert.deepEqual(batch.rejected.map(e => e.code), ['report-sender-unavailable', 'report-sender-unavailable']);
+  const recovered = await service.collectWorkerReports(id, {}, actor);
+  assert.equal(recovered.alerts, 1);
+  assert.equal(recovered.alertDuplicates, 1);
+  assert.equal(recovered.duplicates, 1);
+  assert.equal(lookups, 3);
+  assert.deepEqual(store.communicationEvents(id).map(e => e.type), ['worker.reported', 'worker.alerted']);
 });
 
 test('休眠时后台核对活跃委托，Worker 和独立审查入库后均进入待办', async t => {

@@ -175,15 +175,29 @@ DatabaseSync.prototype.exec = function(sql) {
       assert.notEqual(sha, firstTree.sha);
       assert.ok(!(await trace()).some(row => row.action === 'review-start' && row.sha === firstTree.sha));
     }
+    const inbox = [];
     if (!recoveryTrial) {
       assert.equal(await readFile(busyMarker, 'utf8'), 'busy');
       assert.ok(store.transitionEvents(threadId, reservation.runId).some(row =>
         row.payload.state.verdict === 'read-unavailable' && row.payload.state.reason === 'review-reservation-unavailable'));
       assert.equal(store.gateIntents({instanceId: reservation.runId, stage: 'pre-publish', targetSha: sha})
         .filter(intent => intent.gateId === 'review-dispatch').length, 1);
+      // A runtime failure alone must never satisfy the offline review gate or cause a second dispatch.
+      const from = 'orca_session_id:' + sessionId;
+      inbox.push({id: 'v2-review-alert', sequence: 1, run_id: runId, to_handle: 'run:' + runId,
+        from_handle: from, sender_pane_key: null, type: 'escalation', subject: 'Worker stopped on an error without reporting',
+        payload: JSON.stringify({taskId, dispatchId, handle: from, sessionId, turnOutcome: 'failure', failureKind: 'providerResponseFailed'})});
+      await writeFile(path.join(root, 'review-inbox.json'), JSON.stringify(inbox));
+      await until('offline review still pending after an escalation', async () => {
+        if (!(await trace()).some(row => row.action === 'review-alert-only')) return false;
+        const state = await handle.query('state');
+        return state.verdict === 'wait' && state.reason === 'review-pending';
+      });
+      assert.ok(!(await trace()).some(row => row.action === 'create-pr'));
+      assert.ok(!store.communicationEvents(threadId).some(event => ['worker.alerted', 'review.reported'].includes(event.type)));
     }
-    await writeFile(path.join(root, 'review-inbox.json'), JSON.stringify([{
-      id: 'v2-review-mail', sequence: 1, run_id: runId, to_handle: 'run:' + runId,
+    await writeFile(path.join(root, 'review-inbox.json'), JSON.stringify([...inbox, {
+      id: 'v2-review-mail', sequence: inbox.length + 1, run_id: runId, to_handle: 'run:' + runId,
       from_handle: 'orca_session_id:' + sessionId, type: 'worker_done', subject: REVIEW_REPORT_SUBJECT,
       payload: JSON.stringify({taskId, dispatchId, outcome: 'succeeded'}),
       body: JSON.stringify({delegationId: review.operationId, sessionId, sha, findings: [],

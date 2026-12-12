@@ -138,6 +138,9 @@ function workerResponse() {
         const file = path.join(root, role + '-inbox.json');
         return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : [];
       });
+      if (reviewTrial && messages.length === 1 && messages[0].type === 'escalation') {
+        record({action: 'review-alert-only', messageId: messages[0].id});
+      }
       // Other managed scenarios exercise their own gates. Simulate a valid Claude review for their handoffs.
       if (!reviewTrial) {
         for (const {tree, assignment} of workers) {

@@ -359,7 +359,7 @@ function renderWakeAlert(item, event) {
 }
 
 function renderEvent(event, requests, references, latestDraftSequence, readSequence, repository) {
-  const internal = event.type === 'worker.reported' || event.type === 'worker.received' || event.type === 'investigation.dispatched';
+  const internal = ['worker.reported', 'worker.received', 'worker.alerted', 'investigation.dispatched'].includes(event.type);
   const item = element('li', 'event ' + (internal ? 'worker-progress' : event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
   item.id = 'event-' + event.sequence;
   const head = element('div', 'event-h');
@@ -385,6 +385,19 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
     if (lastSummary) item.append(element('p', 'text', '最后回传摘要 · ' + lastSummary));
   } else if (event.type === 'claim-overdue') {
     renderWakeAlert(item, event);
+  } else if (event.type === 'worker.alerted') {
+    const {role, reason, delegationId, source} = event.alert;
+    const title = role === 'reviewer' ? '独立审查运行告警' : 'Worker 运行告警';
+    const label = reason === 'providerResponseFailed' ? '模型服务响应失败'
+      : reason === 'turnFailed' ? '本轮执行失败' : 'Orca 发出运行告警';
+    const evidence = element('details', 'worker-evidence');
+    evidence.append(element('summary', '', '查看告警来源'), element('p', '',
+      `委托 ${delegationId} · 派发 ${source.dispatchId} · 原生邮件 ${source.messageId}`));
+    item.classList.add('worker-alert');
+    item.append(element('h3', 'delivery-title', title), element('p', 'text',
+      `${label}。后续进展以正式报告为准。`));
+    if (source.at) item.append(note(['发生时间 ' + timeOf(source.at)]));
+    item.append(evidence);
   } else if (event.type === 'review.reported') {
     const {delegationId, sha, findings, blockingFindings, advisoryFindings} = event.review;
     const breakdown = Number.isSafeInteger(blockingFindings) && blockingFindings >= 0 &&

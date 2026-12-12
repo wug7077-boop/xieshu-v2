@@ -7,7 +7,7 @@ import { AGENT_STOP_REASONS } from './main-agent-drive.mjs';
 export const COMMUNICATION_SCHEMA_VERSION = 1;
 // 调查事件沿同一决定串在任务对话里：一张审批卡，其后是控制端追加的批准、派发与结果回执。
 export const COMMUNICATION_EVENT_TYPES = Object.freeze(['draft.submitted', 'message.recorded', 'input.requested', 'input.resolved',
-  'input.closed', 'worker.reported', 'worker.received', 'investigation.previewed', 'investigation.approved',
+  'input.closed', 'worker.reported', 'worker.received', 'worker.alerted', 'investigation.previewed', 'investigation.approved',
   'investigation.dispatched', 'investigation.recorded', 'agent.paused', 'agent.stopped', 'claim-overdue', 'review.reported', 'delivery.changed']);
 export const REQUEST_KINDS = Object.freeze(['clarification', 'choice']);
 export const CLOSE_REASONS = Object.freeze(['withdrawn', 'replaced', 'target-invalid']);

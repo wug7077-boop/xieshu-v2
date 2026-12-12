@@ -49,6 +49,29 @@ function matchesSender(mail, delegation, sender) {
   return mail.from_handle === (sender.handle ?? 'orca_session_id:' + delegation.assignee.sessionId);
 }
 
+function matchesAlertSender(mail, payload, delegation, sender) {
+  const {sessionId, runId} = delegation.assignee;
+  if ((payload.sessionId !== undefined && payload.sessionId !== sessionId) ||
+      (payload.handle !== undefined && payload.handle !== mail.from_handle) ||
+      (payload.runId !== undefined && payload.runId !== runId)) return false;
+  if (mail.sender_pane_key != null) return matchesSender(mail, delegation, sender);
+  // Orca-generated failures can omit the pane. Only alerts may use this fallback.
+  return mail.from_handle === (sender.handle ?? 'orca_session_id:' + sessionId) &&
+    payload.handle === mail.from_handle && payload.sessionId === sessionId;
+}
+
+function nativeAlert(mail, payload, delegation) {
+  const {runId, taskId, dispatchId} = delegation.assignee;
+  const reason = payload.failureKind === 'providerResponseFailed' ? 'providerResponseFailed'
+    : payload.turnOutcome === 'failure' ? 'turnFailed' : 'escalation';
+  // Do not forward subject, body, error or arbitrary provider strings into the conversation.
+  const source = {messageId: mail.id, runId, taskId, dispatchId};
+  if (typeof mail.created_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?Z$/.test(mail.created_at) &&
+      Number.isFinite(Date.parse(mail.created_at))) source.at = mail.created_at;
+  if (Number.isSafeInteger(mail.sequence) && mail.sequence > 0) source.sequence = mail.sequence;
+  return {delegationId: delegation.operationId, role: delegation.scope.review ? 'reviewer' : 'worker', reason, source};
+}
+
 function decodeReport(mail, payload, delegation) {
   if (delegation.scope.review || mail.subject === REVIEW_REPORT_SUBJECT) {
     // worker_done 结束原派发；原派发已结束后，同一委托仍可用 status 补交修正后的结论。
@@ -68,7 +91,8 @@ function decodeReport(mail, payload, delegation) {
   return report;
 }
 
-export async function collectIssueWorkerMail(store, thread, input, recordReport, {run = command, operationId, activeIds} = {}) {
+export async function collectIssueWorkerMail(store, thread, input, recordReport,
+  {run = command, operationId, activeIds, recordAlert} = {}) {
   onlyFields(input, ['messageId'], 'Worker 收件');
   const messageId = input.messageId === undefined ? null : validateOperationKey(input.messageId);
   const delegations = reportDelegations(store, thread)
@@ -79,12 +103,17 @@ export async function collectIssueWorkerMail(store, thread, input, recordReport,
   const unavailable = inboxes.length - windows.length;
   const incomplete = windows.filter(window => window.incomplete).length;
   const mail = windows.flatMap(window => window.mail);
-  const senders = new Map();
+  const reportSenders = new Map();
+  const alertSenders = new Map();
   const summary = {received: 0, duplicates: 0, rejected: [], unavailable, incomplete};
+  if (recordAlert) Object.assign(summary, {alerts: 0, alertDuplicates: 0});
   let matched = false;
   for (const message of mail.sort((a, b) => a.sequence - b.sequence)) {
     if (messageId && message.id !== messageId) continue;
-    if (message.type !== 'worker_done' && ![WORKER_REPORT_SUBJECT, REVIEW_REPORT_SUBJECT].includes(message.subject)) continue;
+    const isReport = message.type === 'worker_done' || [WORKER_REPORT_SUBJECT, REVIEW_REPORT_SUBJECT].includes(message.subject);
+    // Structured Worker escalations remain reports. Review gates never opt in to native alerts.
+    const isAlert = !isReport && recordAlert && message.type === 'escalation';
+    if (!isReport && !isAlert) continue;
     const payload = json(message.payload);
     const origins = delegations.filter(({assignee}) => assignee.runId === message.run_id &&
       assignee.taskId === payload?.taskId && assignee.dispatchId === payload?.dispatchId);
@@ -94,21 +123,37 @@ export async function collectIssueWorkerMail(store, thread, input, recordReport,
     try {
       validateOperationKey(message.id);
       // The mailbox entry and the frozen assignment are the authority, never the body or a caller-supplied sender.
+      const senders = isAlert ? alertSenders : reportSenders;
       if (!senders.has(delegation.operationId)) {
         const sender = delegation.assignee.sender ?? await readOrcaWorkerSender(delegation, run).catch(() => null);
-        senders.set(delegation.operationId, sender);
+        // Share verified identities, but a transient alert lookup failure must not suppress a report.
+        if (sender) {
+          reportSenders.set(delegation.operationId, sender);
+          alertSenders.set(delegation.operationId, sender);
+        } else senders.set(delegation.operationId, null);
       }
       const sender = senders.get(delegation.operationId);
       if (!sender) throw communicationError(503, 'report-sender-unavailable', '暂未核对原生派发的发送身份');
-      if (!matchesSender(message, delegation, sender)) {
+      const verified = isAlert ? matchesAlertSender(message, payload, delegation, sender) : matchesSender(message, delegation, sender);
+      if (!verified) {
         throw communicationError(403, 'report-owner-mismatch', '发送成员与原委托不符');
+      }
+      if (isAlert) {
+        if (recordAlert(delegation, nativeAlert(message, payload, delegation)).duplicate) summary.alertDuplicates++;
+        else summary.alerts++;
+        continue;
       }
       const report = decodeReport(message, payload, delegation);
       if (recordReport(delegation, report, message).duplicate) summary.duplicates++;
       else summary.received++;
-    } catch (error) {
+    } catch (cause) {
+      // A failed alert write must not starve later reports in the same mailbox.
+      const error = isAlert && cause.status === undefined
+        ? communicationError(503, 'worker-alert-unavailable', '运行告警暂未记录，可沿原邮件 ID 重试')
+        : cause;
       if (error.status === undefined || messageId) throw error;
-      summary.rejected.push({messageId: message.id, code: error.code, error: error.message,
+      summary.rejected.push({messageId: isAlert && error.code === 'invalid-identifier' ? null : message.id,
+        code: error.code, error: error.message,
         ...(error.field && {field: error.field}),
         ...(error.limit !== undefined && {limit: error.limit}),
         ...(error.actual !== undefined && {actual: error.actual})});
