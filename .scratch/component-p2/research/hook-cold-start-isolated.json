@@ -1,0 +1,1979 @@
+{
+  "candidate": "681027eec34884f944ea0a4559a7360821fca455+dirty",
+  "collectedAt": "2026-12-12T18:24:12.318Z",
+  "environment": {
+    "node": "v24.19.0",
+    "platform": "linux",
+    "arch": "x64",
+    "cpus": 6,
+    "cpuModel": "AMD Ryzen 5 4500U with Radeon Graphics",
+    "git": "git version 2.43.0"
+  },
+  "config": {
+    "rounds": 3,
+    "samplesPerRound": 30
+  },
+  "note": "严禁把不同独立组的 P95 相减当作精确归因；同次调用内各阶段拆分请看 paired 字段。",
+  "summary": {
+    "baseline": {
+      "noHookGitVersion": {
+        "p50Median": 6.19,
+        "p50Min": 5.31,
+        "p50Max": 6.67,
+        "p95Median": 14.9,
+        "p95Min": 14.2,
+        "p95Max": 17.83,
+        "p95ByRound": [
+          17.83,
+          14.9,
+          14.2
+        ]
+      },
+      "emptyNode": {
+        "p50Median": 48.31,
+        "p50Min": 43.58,
+        "p50Max": 58.51,
+        "p95Median": 88.73,
+        "p95Min": 75.82,
+        "p95Max": 140.39,
+        "p95ByRound": [
+          140.39,
+          75.82,
+          88.73
+        ]
+      },
+      "emptyShExecNode": {
+        "p50Median": 57.69,
+        "p50Min": 45.22,
+        "p50Max": 74.17,
+        "p95Median": 110.55,
+        "p95Min": 64.59,
+        "p95Max": 129.76,
+        "p95ByRound": [
+          129.76,
+          64.59,
+          110.55
+        ]
+      }
+    },
+    "imports": {
+      "communicationHookWall": {
+        "p50Median": 183.2,
+        "p50Min": 175.51,
+        "p50Max": 191.92,
+        "p95Median": 274.34,
+        "p95Min": 248.83,
+        "p95Max": 298.56,
+        "p95ByRound": [
+          274.34,
+          248.83,
+          298.56
+        ]
+      },
+      "communicationHookInternal": {
+        "p50Median": 116.93,
+        "p50Min": 112.63,
+        "p50Max": 120.53,
+        "p95Median": 197.69,
+        "p95Min": 181.9,
+        "p95Max": 206.11,
+        "p95ByRound": [
+          197.69,
+          181.9,
+          206.11
+        ]
+      },
+      "stopGuardWall": {
+        "p50Median": 120.67,
+        "p50Min": 84.89,
+        "p50Max": 122.57,
+        "p95Median": 189.64,
+        "p95Min": 172.03,
+        "p95Max": 229.53,
+        "p95ByRound": [
+          189.64,
+          172.03,
+          229.53
+        ]
+      },
+      "stopGuardInternal": {
+        "p50Median": 57.36,
+        "p50Min": 45.29,
+        "p50Max": 57.8,
+        "p95Median": 91.07,
+        "p95Min": 86.96,
+        "p95Max": 127.72,
+        "p95ByRound": [
+          91.07,
+          86.96,
+          127.72
+        ]
+      },
+      "pretoolRuntimeWall": {
+        "p50Median": 98.17,
+        "p50Min": 63.55,
+        "p50Max": 112.36,
+        "p95Median": 192.01,
+        "p95Min": 124.16,
+        "p95Max": 216.62,
+        "p95ByRound": [
+          192.01,
+          124.16,
+          216.62
+        ]
+      },
+      "pretoolRuntimeInternal": {
+        "p50Median": 35.98,
+        "p50Min": 24.98,
+        "p50Max": 41.74,
+        "p95Median": 87.03,
+        "p95Min": 49.45,
+        "p95Max": 109.71,
+        "p95ByRound": [
+          87.03,
+          49.45,
+          109.71
+        ]
+      }
+    },
+    "git": {
+      "revParseToplevel": {
+        "p50Median": 6.89,
+        "p50Min": 2.96,
+        "p50Max": 7.19,
+        "p95Median": 12.65,
+        "p95Min": 5.45,
+        "p95Max": 16.32,
+        "p95ByRound": [
+          16.32,
+          5.45,
+          12.65
+        ]
+      },
+      "linkedLocation": {
+        "p50Median": 7.61,
+        "p50Min": 2.78,
+        "p50Max": 7.63,
+        "p95Median": 13.6,
+        "p95Min": 4.8,
+        "p95Max": 14.44,
+        "p95ByRound": [
+          13.6,
+          4.8,
+          14.44
+        ]
+      },
+      "remoteOrigin": {
+        "p50Median": 6.96,
+        "p50Min": 2.92,
+        "p50Max": 7.84,
+        "p95Median": 14.36,
+        "p95Min": 3.76,
+        "p95Max": 15.14,
+        "p95ByRound": [
+          14.36,
+          3.76,
+          15.14
+        ]
+      },
+      "revParseHead": {
+        "p50Median": 5.61,
+        "p50Min": 3.22,
+        "p50Max": 5.9,
+        "p95Median": 15.63,
+        "p95Min": 5.45,
+        "p95Max": 16.11,
+        "p95ByRound": [
+          15.63,
+          5.45,
+          16.11
+        ]
+      },
+      "statusPorcelain": {
+        "p50Median": 6.78,
+        "p50Min": 3.77,
+        "p50Max": 7.09,
+        "p95Median": 13.94,
+        "p95Min": 5.96,
+        "p95Max": 14.43,
+        "p95ByRound": [
+          14.43,
+          5.96,
+          13.94
+        ]
+      }
+    },
+    "dataQueries": {
+      "httpActiveThreadParked": {
+        "p50Median": 2.21,
+        "p50Min": 1.56,
+        "p50Max": 2.41,
+        "p95Median": 6.85,
+        "p95Min": 3.02,
+        "p95Max": 7.5,
+        "p95ByRound": [
+          6.85,
+          3.02,
+          7.5
+        ]
+      },
+      "httpActiveThreadRunnable": {
+        "p50Median": 5.24,
+        "p50Min": 2.24,
+        "p50Max": 10,
+        "p95Median": 16.65,
+        "p95Min": 5.18,
+        "p95Max": 37.43,
+        "p95ByRound": [
+          16.65,
+          5.18,
+          37.43
+        ]
+      },
+      "sqliteTurnsParked": {
+        "p50Median": 0.26,
+        "p50Min": 0.23,
+        "p50Max": 0.54,
+        "p95Median": 1.43,
+        "p95Min": 0.38,
+        "p95Max": 1.88,
+        "p95ByRound": [
+          1.88,
+          0.38,
+          1.43
+        ]
+      },
+      "sqliteTurnsRunnable": {
+        "p50Median": 13.62,
+        "p50Min": 11.9,
+        "p50Max": 21.58,
+        "p95Median": 29.37,
+        "p95Min": 28.87,
+        "p95Max": 31.82,
+        "p95ByRound": [
+          31.82,
+          28.87,
+          29.37
+        ]
+      },
+      "sqliteClaimsRead": {
+        "p50Median": 0.21,
+        "p50Min": 0.19,
+        "p50Max": 0.41,
+        "p95Median": 0.81,
+        "p95Min": 0.33,
+        "p95Max": 2.01,
+        "p95ByRound": [
+          2.01,
+          0.81,
+          0.33
+        ]
+      },
+      "sqliteRegistryStopRead": {
+        "p50Median": 1.66,
+        "p50Min": 1.43,
+        "p50Max": 2.93,
+        "p95Median": 4.07,
+        "p95Min": 1.94,
+        "p95Max": 5.89,
+        "p95ByRound": [
+          5.89,
+          4.07,
+          1.94
+        ]
+      },
+      "sqliteRegistryPretoolRead": {
+        "p50Median": 1.59,
+        "p50Min": 1.46,
+        "p50Max": 3.11,
+        "p95Median": 2.61,
+        "p95Min": 1.86,
+        "p95Max": 6.29,
+        "p95ByRound": [
+          6.29,
+          2.61,
+          1.86
+        ]
+      }
+    },
+    "e2e": {
+      "commStopParked": {
+        "p50Median": 227.35,
+        "p50Min": 120.12,
+        "p50Max": 229.73,
+        "p95Median": 288.64,
+        "p95Min": 175.88,
+        "p95Max": 391.67,
+        "p95ByRound": [
+          391.67,
+          175.88,
+          288.64
+        ]
+      },
+      "commStopRunnable": {
+        "p50Median": 196.51,
+        "p50Min": 170.77,
+        "p50Max": 286.4,
+        "p95Median": 296.57,
+        "p95Min": 281.67,
+        "p95Max": 817.48,
+        "p95ByRound": [
+          817.48,
+          281.67,
+          296.57
+        ]
+      },
+      "localStopManagedAllow": {
+        "p50Median": 178.28,
+        "p50Min": 122.37,
+        "p50Max": 311.54,
+        "p95Median": 319.29,
+        "p95Min": 313.98,
+        "p95Max": 809.66,
+        "p95ByRound": [
+          809.66,
+          313.98,
+          319.29
+        ]
+      },
+      "localStopManagedBlock": {
+        "p50Median": 192.76,
+        "p50Min": 131,
+        "p50Max": 289.89,
+        "p95Median": 464.84,
+        "p95Min": 243.7,
+        "p95Max": 523.65,
+        "p95ByRound": [
+          523.65,
+          243.7,
+          464.84
+        ]
+      },
+      "localStopUnmanaged": {
+        "p50Median": 156.68,
+        "p50Min": 102.69,
+        "p50Max": 239.1,
+        "p95Median": 243.8,
+        "p95Min": 214.79,
+        "p95Max": 473.27,
+        "p95ByRound": [
+          473.27,
+          214.79,
+          243.8
+        ]
+      },
+      "pretoolManagedAllow": {
+        "p50Median": 136.06,
+        "p50Min": 115.86,
+        "p50Max": 152.77,
+        "p95Median": 262.81,
+        "p95Min": 202.47,
+        "p95Max": 290.73,
+        "p95ByRound": [
+          262.81,
+          290.73,
+          202.47
+        ]
+      },
+      "pretoolManagedDeny": {
+        "p50Median": 132.17,
+        "p50Min": 109.61,
+        "p50Max": 175.8,
+        "p95Median": 234.73,
+        "p95Min": 196.4,
+        "p95Max": 244.13,
+        "p95ByRound": [
+          244.13,
+          234.73,
+          196.4
+        ]
+      },
+      "pretoolUnmanaged": {
+        "p50Median": 115.1,
+        "p50Min": 103.82,
+        "p50Max": 161.87,
+        "p95Median": 173.2,
+        "p95Min": 145.45,
+        "p95Max": 202.88,
+        "p95ByRound": [
+          202.88,
+          145.45,
+          173.2
+        ]
+      }
+    },
+    "paired": {
+      "commStopParked": {
+        "wall": {
+          "p50Median": 197.62,
+          "p50Min": 146.91,
+          "p50Max": 259.95,
+          "p95Median": 328.17,
+          "p95Min": 299.92,
+          "p95Max": 415.19,
+          "p95ByRound": [
+            415.19,
+            328.17,
+            299.92
+          ]
+        },
+        "nodeBootAndExit": {
+          "p50Median": 54.49,
+          "p50Min": 43.77,
+          "p50Max": 77.78,
+          "p95Median": 111.06,
+          "p95Min": 88.93,
+          "p95Max": 150.09,
+          "p95ByRound": [
+            150.09,
+            88.93,
+            111.06
+          ]
+        },
+        "moduleImport": {
+          "p50Median": 103.66,
+          "p50Min": 71.88,
+          "p50Max": 137.59,
+          "p95Median": 178.08,
+          "p95Min": 164.34,
+          "p95Max": 186.6,
+          "p95ByRound": [
+            186.6,
+            178.08,
+            164.34
+          ]
+        },
+        "hookExecution": {
+          "p50Median": 34.52,
+          "p50Min": 25.69,
+          "p50Max": 48.51,
+          "p95Median": 60.88,
+          "p95Min": 57.18,
+          "p95Max": 86.47,
+          "p95ByRound": [
+            86.47,
+            60.88,
+            57.18
+          ]
+        }
+      },
+      "commStopRunnable": {
+        "wall": {
+          "p50Median": 191.99,
+          "p50Min": 147.55,
+          "p50Max": 254.13,
+          "p95Median": 296.86,
+          "p95Min": 257.08,
+          "p95Max": 354.14,
+          "p95ByRound": [
+            354.14,
+            257.08,
+            296.86
+          ]
+        },
+        "nodeBootAndExit": {
+          "p50Median": 53.72,
+          "p50Min": 38.29,
+          "p50Max": 69.13,
+          "p95Median": 110.29,
+          "p95Min": 70.51,
+          "p95Max": 130.93,
+          "p95ByRound": [
+            130.93,
+            70.51,
+            110.29
+          ]
+        },
+        "moduleImport": {
+          "p50Median": 96.22,
+          "p50Min": 72.89,
+          "p50Max": 117.99,
+          "p95Median": 158.41,
+          "p95Min": 150.49,
+          "p95Max": 187.58,
+          "p95ByRound": [
+            187.58,
+            150.49,
+            158.41
+          ]
+        },
+        "hookExecution": {
+          "p50Median": 41.72,
+          "p50Min": 35.1,
+          "p50Max": 59.35,
+          "p95Median": 79.86,
+          "p95Min": 61.12,
+          "p95Max": 109.08,
+          "p95ByRound": [
+            109.08,
+            61.12,
+            79.86
+          ]
+        }
+      },
+      "localStopManagedAllow": {
+        "wall": {
+          "p50Median": 165.94,
+          "p50Min": 137.15,
+          "p50Max": 193.3,
+          "p95Median": 217.31,
+          "p95Min": 194.86,
+          "p95Max": 262.96,
+          "p95ByRound": [
+            262.96,
+            194.86,
+            217.31
+          ]
+        },
+        "nodeBootAndExit": {
+          "p50Median": 65.79,
+          "p50Min": 49.65,
+          "p50Max": 71.89,
+          "p95Median": 85.52,
+          "p95Min": 82.29,
+          "p95Max": 124.79,
+          "p95ByRound": [
+            124.79,
+            82.29,
+            85.52
+          ]
+        },
+        "moduleImport": {
+          "p50Median": 61.09,
+          "p50Min": 53.22,
+          "p50Max": 61.1,
+          "p95Median": 82.38,
+          "p95Min": 74.4,
+          "p95Max": 103.19,
+          "p95ByRound": [
+            103.19,
+            74.4,
+            82.38
+          ]
+        },
+        "hookExecution": {
+          "p50Median": 38.06,
+          "p50Min": 33.67,
+          "p50Max": 45.6,
+          "p95Median": 53.74,
+          "p95Min": 51.77,
+          "p95Max": 94.52,
+          "p95ByRound": [
+            94.52,
+            53.74,
+            51.77
+          ]
+        }
+      },
+      "pretoolManagedAllow": {
+        "wall": {
+          "p50Median": 112.85,
+          "p50Min": 106.48,
+          "p50Max": 159.31,
+          "p95Median": 171.26,
+          "p95Min": 163.3,
+          "p95Max": 244.21,
+          "p95ByRound": [
+            171.26,
+            163.3,
+            244.21
+          ]
+        },
+        "nodeBootAndExit": {
+          "p50Median": 54.22,
+          "p50Min": 52.11,
+          "p50Max": 81.69,
+          "p95Median": 81.89,
+          "p95Min": 78.99,
+          "p95Max": 152.28,
+          "p95ByRound": [
+            78.99,
+            81.89,
+            152.28
+          ]
+        },
+        "moduleImport": {
+          "p50Median": 32.49,
+          "p50Min": 31.75,
+          "p50Max": 37.12,
+          "p95Median": 59.58,
+          "p95Min": 58.3,
+          "p95Max": 59.92,
+          "p95ByRound": [
+            59.92,
+            58.3,
+            59.58
+          ]
+        },
+        "hookExecution": {
+          "p50Median": 25.97,
+          "p50Min": 22.48,
+          "p50Max": 38.8,
+          "p95Median": 48.05,
+          "p95Min": 43.68,
+          "p95Max": 70.44,
+          "p95ByRound": [
+            48.05,
+            43.68,
+            70.44
+          ]
+        }
+      },
+      "pretoolUnmanaged": {
+        "wall": {
+          "p50Median": 98.55,
+          "p50Min": 97.16,
+          "p50Max": 106.1,
+          "p95Median": 163.33,
+          "p95Min": 142.59,
+          "p95Max": 183.25,
+          "p95ByRound": [
+            142.59,
+            163.33,
+            183.25
+          ]
+        },
+        "nodeBootAndExit": {
+          "p50Median": 56.08,
+          "p50Min": 55.47,
+          "p50Max": 59.81,
+          "p95Median": 92.89,
+          "p95Min": 81.79,
+          "p95Max": 98.67,
+          "p95ByRound": [
+            81.79,
+            92.89,
+            98.67
+          ]
+        },
+        "moduleImport": {
+          "p50Median": 30.66,
+          "p50Min": 30.13,
+          "p50Max": 36.09,
+          "p95Median": 70.13,
+          "p95Min": 56.33,
+          "p95Max": 71.16,
+          "p95ByRound": [
+            56.33,
+            71.16,
+            70.13
+          ]
+        },
+        "hookExecution": {
+          "p50Median": 6.93,
+          "p50Min": 6.3,
+          "p50Max": 7.54,
+          "p95Median": 18.72,
+          "p95Min": 14.34,
+          "p95Max": 21.68,
+          "p95ByRound": [
+            14.34,
+            21.68,
+            18.72
+          ]
+        }
+      }
+    }
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "loadBefore": [
+        14.16,
+        13.1,
+        11.89
+      ],
+      "loadAfter": [
+        19.01,
+        15.38,
+        12.86
+      ],
+      "baseline": {
+        "noHookGitVersion": {
+          "count": 30,
+          "min": 3.5,
+          "p50": 6.67,
+          "p95": 17.83,
+          "max": 28.73,
+          "mean": 9.18
+        },
+        "emptyNode": {
+          "count": 30,
+          "min": 37.27,
+          "p50": 58.51,
+          "p95": 140.39,
+          "max": 146.01,
+          "mean": 68.43
+        },
+        "emptyShExecNode": {
+          "count": 30,
+          "min": 40.65,
+          "p50": 74.17,
+          "p95": 129.76,
+          "max": 132.75,
+          "mean": 79.69
+        }
+      },
+      "imports": {
+        "communication-hook": {
+          "wall": {
+            "count": 30,
+            "min": 112.48,
+            "p50": 175.51,
+            "p95": 274.34,
+            "max": 284.98,
+            "mean": 188.29
+          },
+          "internalImport": {
+            "count": 30,
+            "min": 71.5,
+            "p50": 112.63,
+            "p95": 197.69,
+            "max": 200.73,
+            "mean": 121.03
+          }
+        },
+        "stop-guard-hook": {
+          "wall": {
+            "count": 30,
+            "min": 87.84,
+            "p50": 120.67,
+            "p95": 189.64,
+            "max": 208.84,
+            "mean": 128.86
+          },
+          "internalImport": {
+            "count": 30,
+            "min": 39.99,
+            "p50": 57.8,
+            "p95": 91.07,
+            "max": 102.25,
+            "mean": 61.98
+          }
+        },
+        "pretool-guard-runtime": {
+          "wall": {
+            "count": 30,
+            "min": 66.52,
+            "p50": 112.36,
+            "p95": 192.01,
+            "max": 196.37,
+            "mean": 122.01
+          },
+          "internalImport": {
+            "count": 30,
+            "min": 26.55,
+            "p50": 41.74,
+            "p95": 87.03,
+            "max": 94.9,
+            "mean": 49.51
+          }
+        }
+      },
+      "git": {
+        "revParseToplevel": {
+          "count": 30,
+          "min": 3.3,
+          "p50": 7.19,
+          "p95": 16.32,
+          "max": 21.71,
+          "mean": 8.33
+        },
+        "linkedLocation": {
+          "count": 30,
+          "min": 3.48,
+          "p50": 7.63,
+          "p95": 13.6,
+          "max": 27.88,
+          "mean": 8.82
+        },
+        "remoteOrigin": {
+          "count": 30,
+          "min": 3.45,
+          "p50": 7.84,
+          "p95": 14.36,
+          "max": 19.09,
+          "mean": 8.45
+        },
+        "revParseHead": {
+          "count": 30,
+          "min": 3.18,
+          "p50": 5.61,
+          "p95": 15.63,
+          "max": 18.42,
+          "mean": 6.89
+        },
+        "statusPorcelain": {
+          "count": 30,
+          "min": 3.75,
+          "p50": 6.78,
+          "p95": 14.43,
+          "max": 17.91,
+          "mean": 7.89
+        }
+      },
+      "dataQueries": {
+        "httpActiveThreadParked": {
+          "count": 30,
+          "min": 1.32,
+          "p50": 2.41,
+          "p95": 6.85,
+          "max": 18.08,
+          "mean": 3.4
+        },
+        "httpActiveThreadRunnable": {
+          "count": 30,
+          "min": 1.7,
+          "p50": 10,
+          "p95": 16.65,
+          "max": 20.28,
+          "mean": 9.31
+        },
+        "sqliteTurnsParked": {
+          "count": 30,
+          "min": 0.27,
+          "p50": 0.54,
+          "p95": 1.88,
+          "max": 91.36,
+          "mean": 3.72
+        },
+        "sqliteTurnsRunnable": {
+          "count": 30,
+          "min": 12.49,
+          "p50": 21.58,
+          "p95": 31.82,
+          "max": 36.91,
+          "mean": 21.91
+        },
+        "sqliteClaimsRead": {
+          "count": 30,
+          "min": 0.2,
+          "p50": 0.41,
+          "p95": 2.01,
+          "max": 3.62,
+          "mean": 0.63
+        },
+        "sqliteRegistryStopRead": {
+          "count": 30,
+          "min": 1.59,
+          "p50": 2.93,
+          "p95": 5.89,
+          "max": 13.89,
+          "mean": 3.6
+        },
+        "sqliteRegistryPretoolRead": {
+          "count": 30,
+          "min": 1.53,
+          "p50": 3.11,
+          "p95": 6.29,
+          "max": 7.38,
+          "mean": 3.32
+        }
+      },
+      "e2e": {
+        "commStopParked": {
+          "count": 30,
+          "min": 149.2,
+          "p50": 227.35,
+          "p95": 391.67,
+          "max": 417.94,
+          "mean": 243.88
+        },
+        "commStopRunnable": {
+          "count": 30,
+          "min": 180.26,
+          "p50": 286.4,
+          "p95": 817.48,
+          "max": 1097.21,
+          "mean": 385.78
+        },
+        "localStopManagedAllow": {
+          "count": 30,
+          "min": 152.89,
+          "p50": 311.54,
+          "p95": 809.66,
+          "max": 896,
+          "mean": 352.61
+        },
+        "localStopManagedBlock": {
+          "count": 30,
+          "min": 164.88,
+          "p50": 289.89,
+          "p95": 523.65,
+          "max": 589.43,
+          "mean": 329.54
+        },
+        "localStopUnmanaged": {
+          "count": 30,
+          "min": 127,
+          "p50": 239.1,
+          "p95": 473.27,
+          "max": 479.65,
+          "mean": 266.99
+        },
+        "pretoolManagedAllow": {
+          "count": 30,
+          "min": 122.42,
+          "p50": 152.77,
+          "p95": 262.81,
+          "max": 266.66,
+          "mean": 167.57
+        },
+        "pretoolManagedDeny": {
+          "count": 30,
+          "min": 105.05,
+          "p50": 175.8,
+          "p95": 244.13,
+          "max": 431.31,
+          "mean": 177.59
+        },
+        "pretoolUnmanaged": {
+          "count": 30,
+          "min": 96.1,
+          "p50": 161.87,
+          "p95": 202.88,
+          "max": 243.57,
+          "mean": 157.58
+        }
+      },
+      "paired": {
+        "commStopParked": {
+          "wall": {
+            "count": 30,
+            "min": 168.48,
+            "p50": 259.95,
+            "p95": 415.19,
+            "max": 420.67,
+            "mean": 274.69
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 45.39,
+            "p50": 77.78,
+            "p95": 150.09,
+            "max": 179.92,
+            "mean": 82.69
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 84.05,
+            "p50": 137.59,
+            "p95": 186.6,
+            "max": 193.22,
+            "mean": 139.82
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 24.46,
+            "p50": 48.51,
+            "p95": 86.47,
+            "max": 98.77,
+            "mean": 52.18
+          }
+        },
+        "commStopRunnable": {
+          "wall": {
+            "count": 30,
+            "min": 158.26,
+            "p50": 254.13,
+            "p95": 354.14,
+            "max": 428.5,
+            "mean": 266.4
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 42.86,
+            "p50": 69.13,
+            "p95": 130.93,
+            "max": 149.26,
+            "mean": 74.42
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 72.28,
+            "p50": 117.99,
+            "p95": 187.58,
+            "max": 258.75,
+            "mean": 124.95
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 35.74,
+            "p50": 59.35,
+            "p95": 109.08,
+            "max": 113.41,
+            "mean": 67.03
+          }
+        },
+        "localStopManagedAllow": {
+          "wall": {
+            "count": 30,
+            "min": 141.36,
+            "p50": 193.3,
+            "p95": 262.96,
+            "max": 274.02,
+            "mean": 196.48
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 46.5,
+            "p50": 71.89,
+            "p95": 124.79,
+            "max": 165.55,
+            "mean": 78.3
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 48.07,
+            "p50": 61.09,
+            "p95": 103.19,
+            "max": 109.62,
+            "mean": 67.09
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 25.39,
+            "p50": 45.6,
+            "p95": 94.52,
+            "max": 99.87,
+            "mean": 51.09
+          }
+        },
+        "pretoolManagedAllow": {
+          "wall": {
+            "count": 30,
+            "min": 84.35,
+            "p50": 106.48,
+            "p95": 171.26,
+            "max": 171.33,
+            "mean": 116.73
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 38.28,
+            "p50": 52.11,
+            "p95": 78.99,
+            "max": 88.7,
+            "mean": 56.46
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 21.04,
+            "p50": 32.49,
+            "p95": 59.92,
+            "max": 62.03,
+            "mean": 34.93
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 14.36,
+            "p50": 22.48,
+            "p95": 48.05,
+            "max": 53.88,
+            "mean": 25.34
+          }
+        },
+        "pretoolUnmanaged": {
+          "wall": {
+            "count": 30,
+            "min": 74.67,
+            "p50": 97.16,
+            "p95": 142.59,
+            "max": 173.65,
+            "mean": 99.71
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 41.07,
+            "p50": 55.47,
+            "p95": 81.79,
+            "max": 85.28,
+            "mean": 57.45
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 19.77,
+            "p50": 30.66,
+            "p95": 56.33,
+            "max": 75.3,
+            "mean": 34.56
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 4.15,
+            "p50": 6.3,
+            "p95": 14.34,
+            "max": 16.56,
+            "mean": 7.7
+          }
+        }
+      }
+    },
+    {
+      "round": 2,
+      "loadBefore": [
+        19.01,
+        15.38,
+        12.86
+      ],
+      "loadAfter": [
+        19.31,
+        16.06,
+        13.26
+      ],
+      "baseline": {
+        "noHookGitVersion": {
+          "count": 30,
+          "min": 2.82,
+          "p50": 5.31,
+          "p95": 14.9,
+          "max": 16.09,
+          "mean": 6.68
+        },
+        "emptyNode": {
+          "count": 30,
+          "min": 35.02,
+          "p50": 43.58,
+          "p95": 75.82,
+          "max": 102.4,
+          "mean": 50.34
+        },
+        "emptyShExecNode": {
+          "count": 30,
+          "min": 32.83,
+          "p50": 45.22,
+          "p95": 64.59,
+          "max": 82.95,
+          "mean": 46.83
+        }
+      },
+      "imports": {
+        "communication-hook": {
+          "wall": {
+            "count": 30,
+            "min": 100.76,
+            "p50": 183.2,
+            "p95": 248.83,
+            "max": 297.31,
+            "mean": 185.81
+          },
+          "internalImport": {
+            "count": 30,
+            "min": 65.74,
+            "p50": 116.93,
+            "p95": 181.9,
+            "max": 191.58,
+            "mean": 121.86
+          }
+        },
+        "stop-guard-hook": {
+          "wall": {
+            "count": 30,
+            "min": 70.71,
+            "p50": 84.89,
+            "p95": 172.03,
+            "max": 177.68,
+            "mean": 98.44
+          },
+          "internalImport": {
+            "count": 30,
+            "min": 35.86,
+            "p50": 45.29,
+            "p95": 86.96,
+            "max": 92.58,
+            "mean": 52.19
+          }
+        },
+        "pretool-guard-runtime": {
+          "wall": {
+            "count": 30,
+            "min": 44.08,
+            "p50": 63.55,
+            "p95": 124.16,
+            "max": 166.91,
+            "mean": 69.3
+          },
+          "internalImport": {
+            "count": 30,
+            "min": 15.55,
+            "p50": 24.98,
+            "p95": 49.45,
+            "max": 63.61,
+            "mean": 26.47
+          }
+        }
+      },
+      "git": {
+        "revParseToplevel": {
+          "count": 30,
+          "min": 2.24,
+          "p50": 2.96,
+          "p95": 5.45,
+          "max": 8.83,
+          "mean": 3.36
+        },
+        "linkedLocation": {
+          "count": 30,
+          "min": 2.29,
+          "p50": 2.78,
+          "p95": 4.8,
+          "max": 5.12,
+          "mean": 3.03
+        },
+        "remoteOrigin": {
+          "count": 30,
+          "min": 2.36,
+          "p50": 2.92,
+          "p95": 3.76,
+          "max": 4.08,
+          "mean": 3.03
+        },
+        "revParseHead": {
+          "count": 30,
+          "min": 2.38,
+          "p50": 3.22,
+          "p95": 5.45,
+          "max": 5.58,
+          "mean": 3.52
+        },
+        "statusPorcelain": {
+          "count": 30,
+          "min": 3.01,
+          "p50": 3.77,
+          "p95": 5.96,
+          "max": 6.21,
+          "mean": 4.14
+        }
+      },
+      "dataQueries": {
+        "httpActiveThreadParked": {
+          "count": 30,
+          "min": 0.95,
+          "p50": 1.56,
+          "p95": 3.02,
+          "max": 3.33,
+          "mean": 1.78
+        },
+        "httpActiveThreadRunnable": {
+          "count": 30,
+          "min": 1.08,
+          "p50": 2.24,
+          "p95": 5.18,
+          "max": 6.28,
+          "mean": 2.5
+        },
+        "sqliteTurnsParked": {
+          "count": 30,
+          "min": 0.22,
+          "p50": 0.23,
+          "p95": 0.38,
+          "max": 2.43,
+          "mean": 0.31
+        },
+        "sqliteTurnsRunnable": {
+          "count": 30,
+          "min": 7.26,
+          "p50": 11.9,
+          "p95": 28.87,
+          "max": 30.86,
+          "mean": 14.03
+        },
+        "sqliteClaimsRead": {
+          "count": 30,
+          "min": 0.12,
+          "p50": 0.19,
+          "p95": 0.81,
+          "max": 1.79,
+          "mean": 0.27
+        },
+        "sqliteRegistryStopRead": {
+          "count": 30,
+          "min": 1.22,
+          "p50": 1.66,
+          "p95": 4.07,
+          "max": 4.09,
+          "mean": 1.93
+        },
+        "sqliteRegistryPretoolRead": {
+          "count": 30,
+          "min": 1.19,
+          "p50": 1.59,
+          "p95": 2.61,
+          "max": 3,
+          "mean": 1.65
+        }
+      },
+      "e2e": {
+        "commStopParked": {
+          "count": 30,
+          "min": 91.04,
+          "p50": 120.12,
+          "p95": 175.88,
+          "max": 246.24,
+          "mean": 127.57
+        },
+        "commStopRunnable": {
+          "count": 30,
+          "min": 110.58,
+          "p50": 170.77,
+          "p95": 281.67,
+          "max": 293.82,
+          "mean": 181.06
+        },
+        "localStopManagedAllow": {
+          "count": 30,
+          "min": 84.82,
+          "p50": 122.37,
+          "p95": 313.98,
+          "max": 329.56,
+          "mean": 145.57
+        },
+        "localStopManagedBlock": {
+          "count": 30,
+          "min": 87.66,
+          "p50": 131,
+          "p95": 243.7,
+          "max": 478.46,
+          "mean": 143.93
+        },
+        "localStopUnmanaged": {
+          "count": 30,
+          "min": 65.62,
+          "p50": 102.69,
+          "p95": 214.79,
+          "max": 295.75,
+          "mean": 115.18
+        },
+        "pretoolManagedAllow": {
+          "count": 30,
+          "min": 89.85,
+          "p50": 115.86,
+          "p95": 290.73,
+          "max": 515.48,
+          "mean": 140.73
+        },
+        "pretoolManagedDeny": {
+          "count": 30,
+          "min": 86.61,
+          "p50": 109.61,
+          "p95": 234.73,
+          "max": 270.37,
+          "mean": 126.33
+        },
+        "pretoolUnmanaged": {
+          "count": 30,
+          "min": 77,
+          "p50": 103.82,
+          "p95": 145.45,
+          "max": 304.95,
+          "mean": 113.45
+        }
+      },
+      "paired": {
+        "commStopParked": {
+          "wall": {
+            "count": 30,
+            "min": 102.05,
+            "p50": 146.91,
+            "p95": 328.17,
+            "max": 332.4,
+            "mean": 161.94
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 27.72,
+            "p50": 43.77,
+            "p95": 88.93,
+            "max": 234.99,
+            "mean": 51.38
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 53.92,
+            "p50": 71.88,
+            "p95": 178.08,
+            "max": 186.06,
+            "mean": 79.64
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 17.17,
+            "p50": 25.69,
+            "p95": 60.88,
+            "max": 71.91,
+            "mean": 30.92
+          }
+        },
+        "commStopRunnable": {
+          "wall": {
+            "count": 30,
+            "min": 117.06,
+            "p50": 147.55,
+            "p95": 257.08,
+            "max": 364.68,
+            "mean": 161.04
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 28.76,
+            "p50": 38.29,
+            "p95": 70.51,
+            "max": 75.79,
+            "mean": 42.18
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 53.3,
+            "p50": 72.89,
+            "p95": 150.49,
+            "max": 164.38,
+            "mean": 80.38
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 25.38,
+            "p50": 35.1,
+            "p95": 61.12,
+            "max": 129.79,
+            "mean": 38.49
+          }
+        },
+        "localStopManagedAllow": {
+          "wall": {
+            "count": 30,
+            "min": 102.68,
+            "p50": 137.15,
+            "p95": 194.86,
+            "max": 219.31,
+            "mean": 143.13
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 37.61,
+            "p50": 49.65,
+            "p95": 82.29,
+            "max": 110.26,
+            "mean": 52.55
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 38.1,
+            "p50": 53.22,
+            "p95": 74.4,
+            "max": 75.32,
+            "mean": 55.5
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 22.54,
+            "p50": 33.67,
+            "p95": 53.74,
+            "max": 63.58,
+            "mean": 35.08
+          }
+        },
+        "pretoolManagedAllow": {
+          "wall": {
+            "count": 30,
+            "min": 91.72,
+            "p50": 112.85,
+            "p95": 163.3,
+            "max": 180.1,
+            "mean": 119.11
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 41.9,
+            "p50": 54.22,
+            "p95": 81.89,
+            "max": 85.94,
+            "mean": 56.32
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 23.92,
+            "p50": 31.75,
+            "p95": 58.3,
+            "max": 68.34,
+            "mean": 35.32
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 16.3,
+            "p50": 25.97,
+            "p95": 43.68,
+            "max": 51.75,
+            "mean": 27.47
+          }
+        },
+        "pretoolUnmanaged": {
+          "wall": {
+            "count": 30,
+            "min": 68.13,
+            "p50": 106.1,
+            "p95": 163.33,
+            "max": 267.8,
+            "mean": 116.52
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 40.15,
+            "p50": 59.81,
+            "p95": 92.89,
+            "max": 128.39,
+            "mean": 65.14
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 23.8,
+            "p50": 36.09,
+            "p95": 71.16,
+            "max": 125.66,
+            "mean": 42.57
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 4.18,
+            "p50": 6.93,
+            "p95": 21.68,
+            "max": 24.93,
+            "mean": 8.81
+          }
+        }
+      }
+    },
+    {
+      "round": 3,
+      "loadBefore": [
+        19.31,
+        16.06,
+        13.26
+      ],
+      "loadAfter": [
+        18.15,
+        16.52,
+        13.69
+      ],
+      "baseline": {
+        "noHookGitVersion": {
+          "count": 30,
+          "min": 3.06,
+          "p50": 6.19,
+          "p95": 14.2,
+          "max": 28.23,
+          "mean": 7.87
+        },
+        "emptyNode": {
+          "count": 30,
+          "min": 39.83,
+          "p50": 48.31,
+          "p95": 88.73,
+          "max": 95.14,
+          "mean": 54.82
+        },
+        "emptyShExecNode": {
+          "count": 30,
+          "min": 39.49,
+          "p50": 57.69,
+          "p95": 110.55,
+          "max": 145.36,
+          "mean": 63.94
+        }
+      },
+      "imports": {
+        "communication-hook": {
+          "wall": {
+            "count": 30,
+            "min": 131.42,
+            "p50": 191.92,
+            "p95": 298.56,
+            "max": 341.27,
+            "mean": 198.05
+          },
+          "internalImport": {
+            "count": 30,
+            "min": 79.41,
+            "p50": 120.53,
+            "p95": 206.11,
+            "max": 237.11,
+            "mean": 129.31
+          }
+        },
+        "stop-guard-hook": {
+          "wall": {
+            "count": 30,
+            "min": 75.73,
+            "p50": 122.57,
+            "p95": 229.53,
+            "max": 258.67,
+            "mean": 134.12
+          },
+          "internalImport": {
+            "count": 30,
+            "min": 36,
+            "p50": 57.36,
+            "p95": 127.72,
+            "max": 147.32,
+            "mean": 66.75
+          }
+        },
+        "pretool-guard-runtime": {
+          "wall": {
+            "count": 30,
+            "min": 67.53,
+            "p50": 98.17,
+            "p95": 216.62,
+            "max": 283.94,
+            "mean": 114.49
+          },
+          "internalImport": {
+            "count": 30,
+            "min": 21.53,
+            "p50": 35.98,
+            "p95": 109.71,
+            "max": 124.07,
+            "mean": 45.89
+          }
+        }
+      },
+      "git": {
+        "revParseToplevel": {
+          "count": 30,
+          "min": 4.18,
+          "p50": 6.89,
+          "p95": 12.65,
+          "max": 14.41,
+          "mean": 7.42
+        },
+        "linkedLocation": {
+          "count": 30,
+          "min": 3.62,
+          "p50": 7.61,
+          "p95": 14.44,
+          "max": 29.4,
+          "mean": 8.32
+        },
+        "remoteOrigin": {
+          "count": 30,
+          "min": 3.75,
+          "p50": 6.96,
+          "p95": 15.14,
+          "max": 18.04,
+          "mean": 7.93
+        },
+        "revParseHead": {
+          "count": 30,
+          "min": 3.65,
+          "p50": 5.9,
+          "p95": 16.11,
+          "max": 17.22,
+          "mean": 7.05
+        },
+        "statusPorcelain": {
+          "count": 30,
+          "min": 4.32,
+          "p50": 7.09,
+          "p95": 13.94,
+          "max": 16.64,
+          "mean": 8.03
+        }
+      },
+      "dataQueries": {
+        "httpActiveThreadParked": {
+          "count": 30,
+          "min": 1.04,
+          "p50": 2.21,
+          "p95": 7.5,
+          "max": 8.32,
+          "mean": 2.89
+        },
+        "httpActiveThreadRunnable": {
+          "count": 30,
+          "min": 1.41,
+          "p50": 5.24,
+          "p95": 37.43,
+          "max": 74.75,
+          "mean": 9.42
+        },
+        "sqliteTurnsParked": {
+          "count": 30,
+          "min": 0.24,
+          "p50": 0.26,
+          "p95": 1.43,
+          "max": 2.19,
+          "mean": 0.4
+        },
+        "sqliteTurnsRunnable": {
+          "count": 30,
+          "min": 8.24,
+          "p50": 13.62,
+          "p95": 29.37,
+          "max": 30.7,
+          "mean": 15.26
+        },
+        "sqliteClaimsRead": {
+          "count": 30,
+          "min": 0.14,
+          "p50": 0.21,
+          "p95": 0.33,
+          "max": 0.34,
+          "mean": 0.22
+        },
+        "sqliteRegistryStopRead": {
+          "count": 30,
+          "min": 1.24,
+          "p50": 1.43,
+          "p95": 1.94,
+          "max": 2.46,
+          "mean": 1.48
+        },
+        "sqliteRegistryPretoolRead": {
+          "count": 30,
+          "min": 1.27,
+          "p50": 1.46,
+          "p95": 1.86,
+          "max": 1.93,
+          "mean": 1.51
+        }
+      },
+      "e2e": {
+        "commStopParked": {
+          "count": 30,
+          "min": 168.29,
+          "p50": 229.73,
+          "p95": 288.64,
+          "max": 453.94,
+          "mean": 238.72
+        },
+        "commStopRunnable": {
+          "count": 30,
+          "min": 124.48,
+          "p50": 196.51,
+          "p95": 296.57,
+          "max": 419.75,
+          "mean": 203.84
+        },
+        "localStopManagedAllow": {
+          "count": 30,
+          "min": 95.69,
+          "p50": 178.28,
+          "p95": 319.29,
+          "max": 439.17,
+          "mean": 195.49
+        },
+        "localStopManagedBlock": {
+          "count": 30,
+          "min": 98.4,
+          "p50": 192.76,
+          "p95": 464.84,
+          "max": 508.03,
+          "mean": 215.38
+        },
+        "localStopUnmanaged": {
+          "count": 30,
+          "min": 92.68,
+          "p50": 156.68,
+          "p95": 243.8,
+          "max": 286.96,
+          "mean": 167.37
+        },
+        "pretoolManagedAllow": {
+          "count": 30,
+          "min": 84.82,
+          "p50": 136.06,
+          "p95": 202.47,
+          "max": 209.65,
+          "mean": 137.15
+        },
+        "pretoolManagedDeny": {
+          "count": 30,
+          "min": 101.45,
+          "p50": 132.17,
+          "p95": 196.4,
+          "max": 208.38,
+          "mean": 142.3
+        },
+        "pretoolUnmanaged": {
+          "count": 30,
+          "min": 85.25,
+          "p50": 115.1,
+          "p95": 173.2,
+          "max": 185.51,
+          "mean": 122.56
+        }
+      },
+      "paired": {
+        "commStopParked": {
+          "wall": {
+            "count": 30,
+            "min": 151.26,
+            "p50": 197.62,
+            "p95": 299.92,
+            "max": 404.42,
+            "mean": 213.52
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 40.1,
+            "p50": 54.49,
+            "p95": 111.06,
+            "max": 156.24,
+            "mean": 64.62
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 70.1,
+            "p50": 103.66,
+            "p95": 164.34,
+            "max": 166.48,
+            "mean": 109.2
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 25.88,
+            "p50": 34.52,
+            "p95": 57.18,
+            "max": 81.7,
+            "mean": 39.7
+          }
+        },
+        "commStopRunnable": {
+          "wall": {
+            "count": 30,
+            "min": 120.72,
+            "p50": 191.99,
+            "p95": 296.86,
+            "max": 413.18,
+            "mean": 215.12
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 36.14,
+            "p50": 53.72,
+            "p95": 110.29,
+            "max": 125.52,
+            "mean": 60.95
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 58.89,
+            "p50": 96.22,
+            "p95": 158.41,
+            "max": 301.44,
+            "mean": 105.79
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 24.24,
+            "p50": 41.72,
+            "p95": 79.86,
+            "max": 89.8,
+            "mean": 48.38
+          }
+        },
+        "localStopManagedAllow": {
+          "wall": {
+            "count": 30,
+            "min": 112.42,
+            "p50": 165.94,
+            "p95": 217.31,
+            "max": 229.63,
+            "mean": 168.68
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 41.29,
+            "p50": 65.79,
+            "p95": 85.52,
+            "max": 86.58,
+            "mean": 66.73
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 42.09,
+            "p50": 61.1,
+            "p95": 82.38,
+            "max": 99.86,
+            "mean": 63.32
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 24.96,
+            "p50": 38.06,
+            "p95": 51.77,
+            "max": 54,
+            "mean": 38.63
+          }
+        },
+        "pretoolManagedAllow": {
+          "wall": {
+            "count": 30,
+            "min": 98.4,
+            "p50": 159.31,
+            "p95": 244.21,
+            "max": 247.51,
+            "mean": 165.85
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 43.88,
+            "p50": 81.69,
+            "p95": 152.28,
+            "max": 152.78,
+            "mean": 84.73
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 27.59,
+            "p50": 37.12,
+            "p95": 59.58,
+            "max": 61.02,
+            "mean": 39.71
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 20.19,
+            "p50": 38.8,
+            "p95": 70.44,
+            "max": 108.1,
+            "mean": 41.41
+          }
+        },
+        "pretoolUnmanaged": {
+          "wall": {
+            "count": 30,
+            "min": 77.22,
+            "p50": 98.55,
+            "p95": 183.25,
+            "max": 189.56,
+            "mean": 106.42
+          },
+          "nodeBootAndExit": {
+            "count": 30,
+            "min": 43.17,
+            "p50": 56.08,
+            "p95": 98.67,
+            "max": 103.86,
+            "mean": 61.33
+          },
+          "moduleImport": {
+            "count": 30,
+            "min": 21.15,
+            "p50": 30.13,
+            "p95": 70.13,
+            "max": 72.95,
+            "mean": 35.67
+          },
+          "hookExecution": {
+            "count": 30,
+            "min": 4.54,
+            "p50": 7.54,
+            "p95": 18.72,
+            "max": 22.62,
+            "mean": 9.42
+          }
+        }
+      }
+    }
+  ]
+}
