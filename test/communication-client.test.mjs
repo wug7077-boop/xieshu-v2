@@ -1695,3 +1695,125 @@ test('AC1 审查回归：409 拒绝后遇详情读取失败仍用标准 remove �
   await page.settle();
   assert.equal(page.node('timeline').querySelector('form[data-request="r1"]'), null);
 });
+
+test('AC1 审查回归：旧事项迟到写回调不作废新事项在途回读，原主体经刷新恢复后允许按原键重试', { timeout: 10_000 }, async () => {
+  const THREAD_B = 'issue-8-51b27da18999bff38e618463';
+  const actorA = { role: 'user', entry: 'workbench', principal: 'principal-stale-a' };
+  const actorB = { role: 'user', entry: 'workbench', principal: 'principal-stale-b' };
+
+  // 1) A 发留言未回，切到 B，B 首次详情在途；A 成功或 503 迟到回执都不得发起 B 的额外 after-write 回读。
+  for (const variant of ['late-failure', 'late-success']) {
+    let lookups = 0;
+    const bRead = deferred();
+    const bStarted = deferred();
+    const writeGate = deferred();
+    const aSent = deferred();
+    let posted;
+    const tA = thread({ threadId: THREAD, issue: 7 });
+    const tB = thread({ threadId: THREAD_B, issue: 8 });
+    const detailOf = item => ({ body: { thread: item, events: [], requests: [], investigations: [], references: {}, channel: 'parallel' } });
+    const page = await openPage([
+      [/^api\/service$/, () => ({ body: { repositories: ['acme/demo'], channel: 'parallel', actor: actorA } })],
+      [/^api\/threads\?/, () => ({ body: { threads: [tA, tB] } })],
+      [new RegExp(`^api/threads/${THREAD}$`), () => detailOf(tA)],
+      [new RegExp(`^api/threads/${THREAD_B}$`), () => {
+        if (++lookups === 1) {
+          bStarted.resolve();
+          return bRead.promise;
+        }
+        return { status: 503, body: { error: 'B 不应被二次打断' } };
+      }],
+      [new RegExp(`^api/threads/${THREAD}/messages$`), body => {
+        posted = body;
+        aSent.resolve();
+        return writeGate.promise;
+      }],
+    ], { search: `?thread=${THREAD}` });
+
+    page.node('message-text').value = 'A';
+    const submitPromise = page.node('composer').fire('submit');
+    try {
+      await aSent.promise;
+      await page.node('thread-list').querySelectorAll('button')[1].fire('click');
+      await bStarted.promise;
+      writeGate.resolve(variant === 'late-failure'
+        ? { status: 503, body: { error: 'A ack lost' } }
+        : { body: messageReceipt(THREAD, posted, 1, { actor: actorA }) });
+      await submitPromise;
+      bRead.resolve(detailOf(tB));
+      await page.settle();
+    } finally {
+      writeGate.resolve({ status: 503, body: { error: 'cleanup' } });
+      bRead.resolve(detailOf(tB));
+    }
+    assert.equal(lookups, 1, `${variant}: B 首次回读不得被 A 的迟到回调作废`);
+    assert.equal(page.node('thread-title').textContent, 'acme/demo#8');
+    assert.equal(page.node('send').disabled, false);
+  }
+
+  // 2) 首笔 POST 前身份轮换遭 409 principal-mismatch：未刷新/仍为异主体均拒绝；恢复原主体并成功刷新后，用户可沿原键完成重试。
+  const store = openProjectStore(':memory:');
+  try {
+    store.put({ profile: { repository: 'acme/demo' }, state: 'active' });
+    const svc = communicationService(store, { storePath: ':memory:' });
+    const { threadId } = svc.bind({ repository: 'acme/demo', task: 'recover-actor', session: SESSION });
+    let currentActor = actorA;
+    let firstAttempt = true;
+    const posts = [];
+    const page = await openPage([
+      [/^api\/service$/, () => ({ body: {
+        service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel',
+        ...(currentActor && { actor: currentActor }),
+      } })],
+      [/^api\/threads\?/, () => ({ body: { threads: [svc.view(threadId, currentActor ?? actorA).thread] } })],
+      [new RegExp(`^api/threads/${threadId}$`), () => ({ body: svc.view(threadId, currentActor ?? actorA) })],
+      [/\/messages$/, body => {
+        if (firstAttempt) {
+          firstAttempt = false;
+          currentActor = actorB;
+        }
+        posts.push({ principal: currentActor?.principal, key: body.operationKey, expected: body.expectedPrincipal });
+        try {
+          return { body: svc.message(threadId, body, currentActor) };
+        } catch (error) {
+          return { status: error.status ?? 500, body: { error: error.message, code: error.code } };
+        }
+      }],
+    ], { search: `?thread=${threadId}` });
+
+    const draft = page.node('message-text');
+    const submit = async () => { await page.node('composer').fire('submit'); await page.settle(); };
+    draft.value = '恢复原主体后再发';
+    await submit();
+    assert.equal(posts.length, 1);
+    assert.equal(store.communicationEvents(threadId).length, 0);
+    assert.equal(draft.value, '恢复原主体后再发');
+
+    // 未恢复原主体（仍为 actorB）时刷新后点击仍被拒
+    await page.tick();
+    await submit();
+    assert.equal(posts.length, 1);
+
+    // 缺身份刷新后点击仍被拒
+    currentActor = null;
+    await page.tick();
+    await submit();
+    assert.equal(posts.length, 1);
+
+    // 恢复为 actorA 但尚未刷新前点击仍被拒
+    currentActor = actorA;
+    await submit();
+    assert.equal(posts.length, 1);
+
+    // 成功刷新重新核实到 actorA 后，用户显式点击沿原键原载荷完成提交
+    await page.tick();
+    await submit();
+    assert.equal(posts.length, 2);
+    assert.equal(posts[1].key, posts[0].key);
+    assert.equal(posts[1].expected, actorA.principal);
+    assert.equal(store.communicationEvents(threadId).filter(e => e.type === 'message.recorded').length, 1);
+    assert.equal(draft.value, '');
+  } finally {
+    store.close();
+  }
+});

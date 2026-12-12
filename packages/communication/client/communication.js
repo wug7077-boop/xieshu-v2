@@ -289,9 +289,18 @@ function inspectProjection(op, threadView) {
   return {status: 'unknown'};
 }
 
-function reconcilePendingWithView(threadView) {
+function reconcilePendingWithView(threadView, currentService) {
   const confirmedSlots = [];
   const conflictSlots = [];
+  const currentActor = actorOfService(currentService);
+  // 只有在成功刷新并重新核实当前授权主体与原主体一致后，才把 principal-mismatch 解冻回 pending-reconciliation。
+  if (currentActor) {
+    for (const op of pendingOps.values()) {
+      if (op.state === 'principal-mismatch' && sameActor(op.actor, currentActor)) {
+        op.state = 'pending-reconciliation';
+      }
+    }
+  }
   if (!threadView) return {confirmedSlots, conflictSlots};
   const currentThreadId = threadView.thread.threadId;
   for (const [slotKey, op] of [...pendingOps.entries()]) {
@@ -408,7 +417,7 @@ async function approveInvestigation(event, revision) {
     approving.delete(key);
     syncInFlightControls();
   }
-  await refresh({reason: 'after-write'});
+  if (inView()) await refresh({reason: 'after-write'});
 }
 
 // 调查审批卡：固定内容来自预览事件，当前状态、回执和后续问题的序号来自控制端的调查卡投影。
@@ -640,7 +649,7 @@ function renderWakeAlert(item, event) {
       }
     }
     syncInFlightControls();
-    await refresh({reason: 'after-write', uncertainSlot});
+    if (inView()) await refresh({reason: 'after-write', uncertainSlot});
   });
   item.append(button);
 }
@@ -977,7 +986,7 @@ function runRefresh({report = false, reason = 'manual', uncertainSlot = null} = 
         else url.searchParams.delete(key);
       }
       history.replaceState(null, '', url);
-      const reconciled = reconcilePendingWithView(view);
+      const reconciled = reconcilePendingWithView(view, service);
       renderService();
       renderThreads();
       renderThread();
@@ -1126,7 +1135,7 @@ async function submitAnswer(form, request) {
     }
   }
   syncInFlightControls();
-  await refresh({reason: 'after-write', uncertainSlot});
+  if (inView()) await refresh({reason: 'after-write', uncertainSlot});
 }
 
 byId('composer').addEventListener('submit', async event => {
@@ -1202,7 +1211,7 @@ byId('composer').addEventListener('submit', async event => {
     }
   }
   renderComposer();
-  await refresh({reason: 'after-write', uncertainSlot});
+  if (inView()) await refresh({reason: 'after-write', uncertainSlot});
 });
 
 cancelProposal.addEventListener('click', () => {
