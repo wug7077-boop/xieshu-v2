@@ -53,6 +53,11 @@ function nativeFailure(envelope, args) {
   const operationId = data?.operationId;
   if (typeof operationId === 'string' && operationId) error.operationId = operationId;
   const recovery = [data, data?.receipt, data?.result, data?.result?.receipt];
+  if (args[0] === 'orchestration' && args[1] === 'run-create') {
+    // The CLI envelope id identifies the transport, not the persisted mutation.
+    recovery.unshift({requestId: data?.orchestrationRequestId}, {requestId: data?.recovery?.orchestrationRequestId},
+      envelope?.result?.mutation, data?.result?.mutation);
+  }
   if (args[0] === 'orchestration' && args[1] === 'worker-start') {
     // Transport errors and failed launches expose their original lookup keys in different envelopes.
     const result = envelope?.result;

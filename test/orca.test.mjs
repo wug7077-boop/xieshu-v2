@@ -8,7 +8,7 @@ import { bindDeliveryWriter } from '../src/agents/delivery-writer-binding.mjs';
 import { orca } from '../src/agents/native-orca.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { observeBoundCandidate, readCandidate, reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
-import { createOrcaRun, startOrcaWorker } from '../src/agents/worker-dispatch.mjs';
+import { createOrcaRun, recoverOrcaRun, startOrcaWorker } from '../src/agents/worker-dispatch.mjs';
 
 const workflowId = 'pilot-workflow';
 const sessionId = '00000000-0000-4000-8000-000000000011';
@@ -27,6 +27,41 @@ test('#309 native errors retain explicit pre-effect refusal from Orca', async ()
   for (const run of [async () => envelope, async () => { throw Object.assign(new Error('nonzero exit'), {stdout: envelope}); }]) {
     await assert.rejects(orca(run, ['orchestration', 'worker-start', '--from', 'orca_session_id:' + sessionId]),
       {nativeCode: 'session_caller_chat_not_declarable', effectsApplied: false});
+  }
+});
+
+test('#389 A2 run-create uses the mutation key independently of the transport envelope', async () => {
+  const requestId = '92a03510-2c39-40a0-b9c1-0d9a015fd884';
+  const invoke = fields => createOrcaRun('term_service', 'xieshu:issue:operation', tree, async () => {
+    throw Object.assign(new Error('exit 1'), {stderr: JSON.stringify({ok: false, id: 'local', ...fields})});
+  });
+  for (const fields of [
+    {error: {data: {orchestrationRequestId: requestId, requestId: 'transport'}}},
+    {error: {data: {recovery: {orchestrationRequestId: requestId}}}},
+    {result: {mutation: {requestId}}},
+  ]) {
+    await assert.rejects(invoke(fields), {receipt: {requestId}});
+  }
+  await assert.rejects(invoke({error: {message: 'request ' + requestId}}), error => !error.receipt);
+});
+
+test('#389 A2 an incomplete or inconsistent Run response keeps its mutation key for readback', async () => {
+  const coordinator = 'term_service-389';
+  const objective = 'xieshu:issue-example:operation-example';
+  const requestId = 'b90c137a-859b-4fa7-bf91-921bd39580ec';
+  const run = {id: 'run_original', coordinator_handle: coordinator, objective};
+  for (const response of [{}, {run: {...run, id: ' '}}, {run, runId: 'run_other'},
+    {run: {...run, coordinator_handle: 'term_other'}}, {run: {...run, objective: 'another goal'}}]) {
+    const invoke = async () => JSON.stringify({id: 'transport', ok: true, result: {...response, mutation: {requestId}}});
+    await assert.rejects(createOrcaRun(coordinator, objective, tree, invoke), {receipt: {requestId}});
+  }
+});
+
+test('#389 A2 malformed pending identities cannot select an unbound Run or change the lookup command', async () => {
+  const pending = {coordinator: 'term_service', objective: 'xieshu:issue:operation', requestId: 'request-1'};
+  const unexpected = async () => assert.fail('invalid input reached Orca');
+  for (const invalid of [{requestId: '--help'}, {requestId: null}, {coordinator: null}, {objective: ''}]) {
+    await assert.rejects(recoverOrcaRun({...pending, ...invalid}, tree, unexpected), /无效|必填/);
   }
 });
 
@@ -55,13 +90,22 @@ test('#309 creates a Run with a validated coordinator, objective and native rece
       checkCaller(environment, coordinator === handle ? {} : inherited);
       return JSON.stringify({ok: true, result});
     };
-    assert.equal(await createOrcaRun(coordinator, objective, tree, run), result.runId ?? result.run.id);
+    assert.deepEqual(await createOrcaRun(coordinator, objective, tree, run), {runId: result.runId ?? result.run.id});
   }
   const unexpected = async () => assert.fail('invalid input reached Orca');
   await assert.rejects(createOrcaRun('chat-name', objective, tree, unexpected), /协调身份无效/);
   await assert.rejects(createOrcaRun('term_service', ' ', tree, unexpected), /目标必填/);
   await assert.rejects(createOrcaRun('term_service', objective, tree,
     async () => JSON.stringify({ok: true, result: {runId: ' '}})), /有效的 Run ID/);
+  const requestId = 'ff30d4bc-551a-4996-b2c2-604a4a85fefb';
+  const lookup = async (_program, args, cwd, {environment}) => {
+    assert.deepEqual(args, ['orchestration', 'request-show', '--request', requestId, '--full', '--json', '--environment', 'local']);
+    assert.equal(cwd, tree);
+    checkCaller(environment, {});
+    return JSON.stringify({ok: true, result: {requestId, method: 'orchestration.runCreate', state: 'completed',
+      receipt: {run: {id: 'run_terminal', coordinator_handle: handle, objective}, mutation: {requestId}}}});
+  };
+  assert.equal(await recoverOrcaRun({coordinator: handle, objective, requestId}, tree, lookup), 'run_terminal');
   const runWorker = async (_program, args, cwd, {environment}) => {
     assert.deepEqual(args.slice(0, 2), ['orchestration', 'worker-start']);
     assert.deepEqual(args.slice(4, 8), ['--run', 'run_terminal', '--from', handle]);

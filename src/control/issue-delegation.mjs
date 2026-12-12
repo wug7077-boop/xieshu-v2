@@ -33,7 +33,8 @@ export function issueDelegationThread(store, threadId, actor) {
 }
 
 function view(record) {
-  const {brief, treeAttempted, target, coordinator, coordinatorRunId, pendingRun, requireTerminalCoordinator, ...rest} = record;
+  const {brief, treeAttempted, target, coordinator, coordinatorRunId, coordinatorRunRequestId, pendingRun,
+    requireTerminalCoordinator, ...rest} = record;
   if (!target) return rest;
   const {gitDir, ...worktree} = target;
   return {...rest, worktree};
@@ -239,6 +240,7 @@ async function fulfillDelegation(ctx, record) {
       if (latest.assignee || latest.status === 'withdrawn') return latest;
       if (expectedPin) {
         check(latest.coordinator === expectedPin.coordinator && latest.coordinatorRunId === expectedPin.coordinatorRunId &&
+          latest.coordinatorRunRequestId === expectedPin.coordinatorRunRequestId &&
           isDeepStrictEqual(latest.pendingRun, expectedPin.pendingRun), '协调 Run 前置状态已变化');
       }
       check(!fields.target || !latest.target || isDeepStrictEqual(fields.target, latest.target),
@@ -324,25 +326,35 @@ async function fulfillDelegation(ctx, record) {
         return saved;
       }
 
+      function confirmRun(expected, {runId, requestId}) {
+        return updatePin(expected, {coordinator: expected.pendingRun.coordinator, coordinatorRunId: runId,
+          coordinatorRunRequestId: requestId, pendingRun: undefined});
+      }
+
       let latest = current();
       if (latest.pendingRun) {
-        const {coordinator, objective} = latest.pendingRun;
-        const coordinatorRunId = await recoverOrcaRun(coordinator, objective, bound.path, run);
+        const runId = await recoverOrcaRun(latest.pendingRun, bound.path, run);
         // An empty list can overlap the original native mutation.
-        check(coordinatorRunId, '原 Orca Run 创建回执待核对');
-        latest = updatePin(latest, {coordinator, coordinatorRunId, pendingRun: undefined});
+        check(runId, '原 Orca Run 创建回执待核对');
+        latest = confirmRun(latest, {runId, requestId: latest.pendingRun.requestId});
       }
       const coordinator = await resolveCoordinator(ctx, latest, bound.path);
       if (!terminalHandleFormat.test(coordinator) || (latest.coordinator === coordinator && latest.coordinatorRunId)) return coordinator;
       const objective = `xieshu:${record.threadId}:${record.operationId}`;
       const pending = updatePin(latest, {pendingRun: {coordinator, objective}});
-      let coordinatorRunId;
-      try { coordinatorRunId = await createOrcaRun(coordinator, objective, bound.path, run); }
+      let receipt;
+      try { receipt = await createOrcaRun(coordinator, objective, bound.path, run); }
       catch (error) {
+        const requestId = error.receipt?.requestId;
+        if (typeof requestId === 'string' && requestId) {
+          updatePin(pending, {pendingRun: {...pending.pendingRun, requestId}});
+          // The CLI error may recommend replaying the mutation. We only read its receipt.
+          throw new Error('原 Orca run-create 回执待核对', {cause: error});
+        }
         if (runCreationUnsent(error)) updatePin(pending, {pendingRun: undefined});
         throw error;
       }
-      updatePin(pending, {coordinator, coordinatorRunId, pendingRun: undefined});
+      confirmRun(pending, receipt);
       return coordinator;
     }
 

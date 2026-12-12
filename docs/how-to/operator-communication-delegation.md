@@ -19,6 +19,8 @@ C worker-reports "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
 
 受管控制服务使用事项凭据发现协调终端。若自动派审显示 `read-unavailable` 并提示协调终端不可用，可通过 `xieshu doctor` 核对 4330 的发件状态或检查显式指定的终端。终端恢复后，原交付 Run 沿同一门禁意图继续核对派发回执。
 
+若提示 `run-create` 回执待核对，保留原委托。控制端会用创建请求号查询 `request-show`。协调终端关闭后，`run-list` 和 `run-show` 里的 `coordinator_handle` 可能变为 `null`，原创建回执仍能证明当时的协调终端和目标。`pending`、`absent` 或回执不符时，先检查原 Orca 服务是否可读，勿重新创建 Run 或手动派工。只有缺少请求号的委托才按原终端和完整目标从清单中查找唯一匹配。
+
 ## Worker 报告与主 Agent 核收
 
 受托 Worker 沿原生派发提示的 `orchestration send` 参数投递。保留该提示里的 `--from`、`--task-id`、`--dispatch-id`，使用原委托的 `run:<Run ID>` 邮箱，设置 `--subject '协枢 Worker 报告'` 和 `--body-file -`。阶段进展用 `status`，需要输入可以用 `question`，受阻可以用 `escalation`。交卷沿用 `worker_done --outcome succeeded`。原生提示与 `ORCA_AGENT_SESSION_ID` 提供 Orca 会话身份，终端会话可从对应工作树的 `agent list` 核对。
