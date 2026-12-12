@@ -13,11 +13,22 @@ const runtimeKeys = new Set([
   'XIESHU_ORCA_AGENT', 'XIESHU_COMMUNICATION_API', 'XIESHU_DELIVERY_ENGINE',
   'XIESHU_ISSUE_CONTROLLER_STARTER', 'XIESHU_MANUAL_CONTINUATION',
   'XIESHU_BASE_SELECTION',
+  // Git 配置与身份变量（仅保留明确用途，拒绝任意 GIT_* 令牌变量）
+  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_COUNT',
+  'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE',
+  'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_DATE',
+  'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_TERMINAL_PROMPT', 'GIT_ASKPASS',
+  'GIT_ALLOW_PROTOCOL', 'GIT_EXEC_PATH', 'GIT_SSL_CAINFO', 'GIT_SSL_CAPATH',
+  // Node 运行时变量（仅保留证书/代理/选项，拒绝 NODE_AUTH_TOKEN 等凭据或无关 NODE_* 变量）
+  'NODE_EXTRA_CA_CERTS', 'NODE_USE_ENV_PROXY', 'NODE_TLS_REJECT_UNAUTHORIZED',
+  'NODE_NO_WARNINGS', 'NODE_ENV', 'NODE_OPTIONS',
 ]);
-const runtimePrefixes = ['GIT_', 'NODE_', 'LC_'];
+const runtimePrefixes = ['LC_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'];
 const operatorCredentialKeys = new Set(['XIESHU_OPERATOR_CREDENTIAL', 'XIESHU_COMMUNICATION_HOME']);
-const githubKeys = new Set(['GITHUB_TOKEN']);
-const githubPrefixes = ['GH_'];
+const githubKeys = new Set([
+  'GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN',
+  'GH_HOST', 'GH_CONFIG_DIR', 'GH_REPO', 'GH_FORCE_TTY', 'GH_PAGER', 'GH_PROMPT_DISABLED',
+]);
 const githubCommands = new Set([
   'doctor', 'plan', 'apply', 'verify',
   'governance', 'governance-progress', 'governance-dispatch',
@@ -53,7 +64,7 @@ export function projectCommandEnv({
       runtimeKeys.has(key)
       || runtimePrefixes.some(prefix => key.startsWith(prefix))
       || (allowOperatorCredential && operatorCredentialKeys.has(key))
-      || (allowGitHub && (githubKeys.has(key) || githubPrefixes.some(prefix => key.startsWith(prefix)))),
+      || (allowGitHub && githubKeys.has(key)),
     )),
     ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
     ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),

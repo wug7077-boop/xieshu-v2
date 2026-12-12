@@ -15,18 +15,20 @@ test('project CLI inherits runtime variables and configured overrides only', asy
   await writeFile(path.join(repository, 'bin/project.mjs'), `
     const {
       ORCA_CLI_COMMAND, GIT_AUTHOR_NAME, XIESHU_GATE_PROVIDER_DIRS,
-      GITHUB_TOKEN, GH_TOKEN, XIESHU_OPERATOR_CREDENTIAL, XIESHU_COMMUNICATION_HOME,
+      GITHUB_TOKEN, GH_TOKEN, GH_HOST, XIESHU_OPERATOR_CREDENTIAL, XIESHU_COMMUNICATION_HOME,
       XIESHU_PUSH_TOKEN, XIESHU_WORKBENCH_CREDENTIAL,
       ORCA_AGENT_SESSION_SPAWN_TOKEN, ORCA_AGENT_LAUNCH_TOKEN, ORCA_TERMINAL_HANDLE,
+      NODE_AUTH_TOKEN, GIT_SERVICE_TOKEN, GH_UPLOAD_TOKEN, NODE_UNRELATED_VALUE,
       UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
       TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE,
     } = process.env;
     console.log(JSON.stringify({
       argv: process.argv.slice(2),
       ORCA_CLI_COMMAND, GIT_AUTHOR_NAME, XIESHU_GATE_PROVIDER_DIRS,
-      GITHUB_TOKEN, GH_TOKEN, XIESHU_OPERATOR_CREDENTIAL, XIESHU_COMMUNICATION_HOME,
+      GITHUB_TOKEN, GH_TOKEN, GH_HOST, XIESHU_OPERATOR_CREDENTIAL, XIESHU_COMMUNICATION_HOME,
       XIESHU_PUSH_TOKEN, XIESHU_WORKBENCH_CREDENTIAL,
       ORCA_AGENT_SESSION_SPAWN_TOKEN, ORCA_AGENT_LAUNCH_TOKEN, ORCA_TERMINAL_HANDLE,
+      NODE_AUTH_TOKEN, GIT_SERVICE_TOKEN, GH_UPLOAD_TOKEN, NODE_UNRELATED_VALUE,
       UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
       TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE,
     }));
@@ -40,6 +42,11 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
     GITHUB_TOKEN: 'fixture-github-token',
     GH_TOKEN: 'fixture-gh-token',
+    GH_HOST: 'github.com',
+    GH_UPLOAD_TOKEN: 'fixture-gh-upload-secret',
+    NODE_AUTH_TOKEN: 'fixture-npm-publish-secret',
+    NODE_UNRELATED_VALUE: 'fixture-node-extra',
+    GIT_SERVICE_TOKEN: 'fixture-git-service-secret',
     XIESHU_OPERATOR_CREDENTIAL: '/tmp/fixture-operator.json',
     XIESHU_COMMUNICATION_HOME: '/tmp/fixture-comm-home',
     XIESHU_PUSH_TOKEN: 'fixture-push-token',
@@ -65,6 +72,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
     GITHUB_TOKEN: 'fixture-github-token',
     GH_TOKEN: 'fixture-gh-token',
+    GH_HOST: 'github.com',
     XIESHU_OPERATOR_CREDENTIAL: '/tmp/fixture-operator.json',
     XIESHU_COMMUNICATION_HOME: '/tmp/fixture-comm-home',
     TEMPORAL_ADDRESS: 'configured',
@@ -77,6 +85,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
     GITHUB_TOKEN: 'fixture-github-token',
     GH_TOKEN: 'fixture-gh-token',
+    GH_HOST: 'github.com',
     XIESHU_OPERATOR_CREDENTIAL: '/tmp/fixture-operator.json',
     XIESHU_COMMUNICATION_HOME: '/tmp/fixture-comm-home',
     TEMPORAL_ADDRESS: 'configured',
@@ -145,13 +154,19 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       XIESHU_WORKBENCH_CREDENTIAL: '/tmp/drop-wb.json',
       ORCA_AGENT_SESSION_SPAWN_TOKEN: 'drop-spawn',
       ORCA_AGENT_LAUNCH_TOKEN: 'drop-launch',
+      NODE_AUTH_TOKEN: 'drop-npm',
+      NODE_UNRELATED_VALUE: 'drop-node-extra',
+      GIT_SERVICE_TOKEN: 'drop-git-token',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GH_UPLOAD_TOKEN: 'drop-gh-upload',
       GITHUB_TOKEN: 'drop-gh',
       GH_HOST: 'github.com',
       UNRELATED: 'drop',
     },
   });
   assert.deepEqual(filtered, {
-    PATH: '/usr/bin', ORCA_CLI_COMMAND: 'orca', XIESHU_PROJECT_STATE: statePath, TEMPORAL_ADDRESS: 'explicit',
+    PATH: '/usr/bin', ORCA_CLI_COMMAND: 'orca', GIT_CONFIG_GLOBAL: '/dev/null',
+    XIESHU_PROJECT_STATE: statePath, TEMPORAL_ADDRESS: 'explicit',
   });
 });
 
