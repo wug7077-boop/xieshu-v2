@@ -27,11 +27,10 @@ function procStat(pid) {
 }
 
 export function launchInstanceId(env = process.env) {
+  // 仅使用单次启动级令牌；不得回退到跨多次 agy -r 保持不变的终端句柄（ORCA_TERMINAL_HANDLE / TERM_SESSION_ID）。
   for (const [key, value] of [
     ['ORCA_AGENT_LAUNCH_TOKEN', env?.ORCA_AGENT_LAUNCH_TOKEN],
     ['ORCA_AGENT_SESSION_SPAWN_TOKEN', env?.ORCA_AGENT_SESSION_SPAWN_TOKEN],
-    ['ORCA_TERMINAL_HANDLE', env?.ORCA_TERMINAL_HANDLE],
-    ['TERM_SESSION_ID', env?.TERM_SESSION_ID],
   ]) {
     if (typeof value === 'string' && value.trim()) return `${key}:${value.trim()}`;
   }
@@ -204,6 +203,7 @@ export function nativeTurnStore(session, env, payload) {
     }
   }
   return {
+    launchInstance: instance,
     submitted,
     stopAttempt,
     clearDrive,

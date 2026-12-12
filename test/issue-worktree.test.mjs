@@ -653,8 +653,8 @@ test('AC4 read-only acceptance launches Antigravity, binds readonly_workspaces a
     assert.equal(out.decision, 'deny', tool);
     assert.match(out.reason, /只读验收工作树禁止写入/, tool);
   }
-  assert.deepEqual(invokeAgy('read_file', {Path: path.join(treePath, 'README.md')}), {});
-  assert.deepEqual(invokeAgy('run_command', {CommandLine: 'git status'}), {});
+  assert.deepEqual(invokeAgy('read_file', {Path: path.join(treePath, 'README.md')}), {decision: 'allow'});
+  assert.deepEqual(invokeAgy('run_command', {CommandLine: 'git status'}), {decision: 'allow'});
 
   await releaseReadonlyIssueWorkspaces(filename, {...plan, acceptance: 'read-only'}, {sessionDetached: async () => true});
   assert.equal(store.resourceBinding(plan.operationId).state, 'released');

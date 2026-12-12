@@ -38,7 +38,7 @@ Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束�
 - **R3**：直接托管端写操作（`gh pr/issue/release` 写子命令与 `gh api` 有效写方法）；
 - **R4**：工作树外敏感路径写入与用户 Agent 配置目录写入。
 
-引号内文本、只读查询、临时夹具与本树正常开发静默透传；`sudo`、`eval`、`xargs`、Git 别名、here-doc 喂给解释器及未枚举写方式不在一期范围。拒绝输出均退出 `0`：Claude / Codex 输出 `hookSpecificOutput.permissionDecision="deny"`，Antigravity 按严格 `PreToolUseHookResult` protojson 契约输出顶层 `{"decision":"deny","reason":"..."}`；其余一律输出 `{}`（绝不返回强制 allow）。
+引号内文本、只读查询、临时夹具与本树正常开发静默透传；`sudo`、`eval`、`xargs`、Git 别名、here-doc 喂给解释器及未枚举写方式不在一期范围。拒绝与放行输出均退出 `0`：Claude / Codex 拒绝输出 `hookSpecificOutput.permissionDecision="deny"`、放行输出 `{}`（绝不返回强制 allow）；Antigravity 的 `PreToolUseHookResult` 协议要求必填 `decision`（输出 `{}` 会被客户端按空决策阻断），拒绝输出 `{"decision":"deny","reason":"..."}`、放行与降级兜底输出 `{"decision":"allow"}`（仅放行 Hook 阶段，仍受客户端原生权限审批与沙箱约束）。
 
 控制端只读核对 `writer-claims.sqlite` 活跃任务绑定（`delivery`/`slice`/`governance`）、origin、项目登记和对应权威阶段的开关；本地 Hook 以 DELETE 日志模式在只读快照解析阶段与配置。读锁超时分别为写者库 2 秒、登记库 5.5 秒。已登记且启用但写者库或登记库不可读时，Stop 返回 `block`、PreTool 按 `guard-state-unavailable` 拒绝、澄清 Hook 跳过注入。延迟复取可设 `XIESHU_PRETOOL_LATENCY_REPORT` 后运行 `node --test test/pretool-guard-hook.test.mjs`。[领域判定](../../src/domain/pretool-guard-hook.mjs) · [控制端入口](../../src/control/pretool-guard-hook.mjs) · [验收](../../test/pretool-guard-hook.test.mjs)
 

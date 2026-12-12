@@ -825,9 +825,25 @@ test('AC3 xieshu-hook 实际入口两端只输出规范 deny 或 {}；显式要�
     assert.deepEqual(run(f.tree, agent, 'git commit -m ok').output, {});
   }
   assert.deepEqual(run(f.tree, 'antigravity').output, agyDeny);
-  assert.deepEqual(run(f.source, 'antigravity').output, {});
-  assert.deepEqual(run(f.tree, 'antigravity', 'git commit -m ok').output, {});
-  // 命令嵌套过深时经实际入口输出规范 deny，不是解析失败后的 {}。
+  assert.deepEqual(run(f.source, 'antigravity').output, {decision: 'allow'});
+  assert.deepEqual(run(f.tree, 'antigravity', 'git commit -m ok').output, {decision: 'allow'});
+  // Antigravity 异常兜底与安装回退均按协议输出 {"decision":"allow"}，Claude/Codex 保持 {}。
+  assert.deepEqual(pretoolHookDefinition.formatFallback('antigravity'), {decision: 'allow'});
+  assert.deepEqual(pretoolHookDefinition.formatFallback('claude'), {});
+  assert.deepEqual(pretoolHookDefinition.formatFallback('codex'), {});
+  const agyInstalled = JSON.parse(readFileSync(path.join(f.home, '.gemini/config/hooks.json'), 'utf8'));
+  assert.ok(agyInstalled[pretoolHookDefinition.antigravityKey].PreToolUse[0].hooks[0].command.includes('\'{"decision":"allow"}\''));
+  const agyFallback = spawnSync(process.execPath, [script, '--agent', 'antigravity', '--unknown-flag'], {
+    cwd: f.tree, input: '{}', env, encoding: 'utf8',
+  });
+  assert.equal(agyFallback.status, 0);
+  assert.deepEqual(JSON.parse(agyFallback.stdout), {decision: 'allow'});
+  const claudeFallback = spawnSync(process.execPath, [script, '--agent', 'claude', '--unknown-flag'], {
+    cwd: f.tree, input: '{}', env, encoding: 'utf8',
+  });
+  assert.equal(claudeFallback.status, 0);
+  assert.deepEqual(JSON.parse(claudeFallback.stdout), {});
+  // 命令嵌套过深时经实际入口输出规范 deny，不是解析失败后的放行。
   for (const agent of ['claude', 'codex']) {
     assert.deepEqual(run(f.tree, agent, 'echo "' + '$('.repeat(40) + 'echo ok' + ')'.repeat(40) + '"').output,
       {...deny, hookSpecificOutput: {...deny.hookSpecificOutput, permissionDecisionReason: '命令嵌套过深，无法在执行前完成判定；请减少嵌套后重试'}});
@@ -942,9 +958,15 @@ test('AC2 Antigravity PreToolUse 解析 protojson 载荷并覆盖全部工具的
   assert.equal(parsePreToolPayload(JSON.stringify({hookEventName: 'PreToolUse', cwd: '/work/tree', toolCall: {}}), 'antigravity'), null);
   assert.equal(parsePreToolPayload(JSON.stringify({hookEventName: 'Stop', cwd: '/work/tree', toolCall: {name: 'run_command'}}), 'antigravity'), null);
 
-  assert.equal(formatPreToolOutput('antigravity', {action: 'pass'}), '{}');
+  assert.equal(formatPreToolOutput('antigravity', {action: 'pass'}), '{"decision":"allow"}');
   assert.deepEqual(JSON.parse(formatPreToolOutput('antigravity', {action: 'deny', rule: 'R1', reason: '禁止'})),
     {decision: 'deny', reason: '禁止'});
+  // matchers.antigravity 使用正则锚定，防止子串误匹配无关工具。
+  const agyMatcher = new RegExp(pretoolHookDefinition.matchers.antigravity);
+  assert.equal(agyMatcher.test('run_command'), true);
+  assert.equal(agyMatcher.test('read_file'), true);
+  assert.equal(agyMatcher.test('custom_run_command'), false);
+  assert.equal(agyMatcher.test('read_file_extra'), false);
 
   const evalAgy = (name, args, used = facts) => evaluatePreToolGuard({payload: agy(name, args), facts: used});
 
@@ -1062,6 +1084,6 @@ test('AC2/AC4 Antigravity 状态库不可读 Fail-Closed 与只读验收树写�
     ['run_command', {CommandLine: 'git diff'}],
   ];
   for (const [tool, args] of allowedCalls) {
-    assert.deepEqual(fireAgy(tool, args), {}, tool);
+    assert.deepEqual(fireAgy(tool, args), {decision: 'allow'}, tool);
   }
 });

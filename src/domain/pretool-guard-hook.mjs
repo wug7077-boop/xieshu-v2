@@ -690,9 +690,11 @@ export function evaluatePreToolGuard({payload, facts}) {
   return evaluatePaths(payload, segments, facts, commandBase) ?? pass();
 }
 
-/** 三端统一的静默透传与按协议拒绝输出；绝不返回强制 allow。 */
+/** 三端按协议序列化护栏输出：Claude / Codex 放行输出 {}；Antigravity PreToolUse 协议要求必填 decision，放行输出 {"decision":"allow"}（仍受客户端原生权限与沙箱约束）。 */
 export function formatPreToolOutput(agent, decision) {
-  if (decision?.action !== 'deny') return '{}';
+  if (decision?.action !== 'deny') {
+    return agent === 'antigravity' ? '{"decision":"allow"}' : '{}';
+  }
   if (agent === 'antigravity') {
     return JSON.stringify({decision: 'deny', reason: decision.reason});
   }

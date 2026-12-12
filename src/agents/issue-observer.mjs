@@ -47,27 +47,32 @@ function claudeResult(stdout) {
 
 function antigravityEvents(stdout) {
   if (typeof stdout !== 'string' || !stdout.trim()) return [];
-  return stdout.trim().split('\n').filter(line => line.trim()).map(line => JSON.parse(line));
-}
-
-function antigravityConversationId(stdout) {
-  if (typeof stdout !== 'string' || !stdout.trim()) return null;
-  let found = null;
+  const events = [];
   for (const line of stdout.trim().split('\n')) {
     if (!line.trim()) continue;
     try {
-      const item = JSON.parse(line);
-      if (typeof item?.conversation_id === 'string' && item.conversation_id.trim()) {
-        found = item.conversation_id.trim();
-      }
-    } catch { /* 清理回读跳过非完整行 */ }
+      const parsed = JSON.parse(line);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) events.push(parsed);
+    } catch {
+      // agy stdout 可能混入非 JSON 告警文本（如 warning: ...），跳过并继续查找完成态 result。
+    }
+  }
+  return events;
+}
+
+function antigravityConversationId(stdout) {
+  let found = null;
+  for (const item of antigravityEvents(stdout)) {
+    if (typeof item?.conversation_id === 'string' && item.conversation_id.trim()) {
+      found = item.conversation_id.trim();
+    }
   }
   return found;
 }
 
 function antigravityResult(stdout) {
   const events = antigravityEvents(stdout);
-  const receipt = events.findLast(item => item && typeof item === 'object' && (item.event ?? item.type) === 'result');
+  const receipt = events.findLast(item => (item.event ?? item.type) === 'result');
   const sessionId = typeof receipt?.conversation_id === 'string' ? receipt.conversation_id.trim() : '';
   const output = receipt?.structured_output;
   check(receipt?.status === 'SUCCESS' && sessionId && output && typeof output === 'object' && !Array.isArray(output),
@@ -81,10 +86,16 @@ const antigravityObserverSettings = JSON.stringify({
   allowNonWorkspaceAccess: false,
   toolPermission: 'strict',
 });
+const OBSERVER_TIMEOUT_MS = 90_000;
+const CLEANUP_TIMEOUT_MS = 10_000;
+const SAFE_CONVERSATION_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+// 剥离主会话/钩子/工作区上下文污染变量，同时保留系统必需变量（HOME/PATH/代理）及账号/API 认证变量。
+const ISOLATED_ENV_PATTERN = /^(?:ORCA_|XIESHU_|GIT_|CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS$|CLAUDE_PROJECT_DIR$|CODEX_THREAD_ID$|(?:AGY|GEMINI|ANTIGRAVITY)_(?:SESSION|CONVERSATION|HOOK|HOOKS|PROJECT|WORKSPACE|TURN|INVOCATION|TRANSCRIPT|THREAD|PARENT|CLI_SESSION|TOOL|AGENT_SESSION|LAUNCH|CWD|DIR)(?:_|$))/;
 
 function antigravityReadonlyHooksConfig() {
+  const allow = JSON.stringify({decision: 'allow'});
   const deny = JSON.stringify({decision: 'deny', reason: '观察者只读模式禁止调用工具'});
-  const script = `const fs=require("node:fs");let ok=false;try{ok=JSON.parse(fs.readFileSync(0,"utf8"))?.toolCall?.name==="finish";}catch{}process.stdout.write(ok?"{}":${JSON.stringify(deny)});`;
+  const script = `const fs=require("node:fs");let ok=false;try{ok=JSON.parse(fs.readFileSync(0,"utf8"))?.toolCall?.name==="finish";}catch{}process.stdout.write(ok?${JSON.stringify(allow)}:${JSON.stringify(deny)});`;
   return {
     'xieshu-observer-readonly': {
       PreToolUse: [
@@ -144,13 +155,13 @@ const runners = {
 
 export const canRunObserver = (target, id) => target.local && Object.hasOwn(runners, id);
 
-function runOnce(program, args, cwd, prompt, signal) {
+function runOnce(program, args, cwd, prompt, signal, {timeout = OBSERVER_TIMEOUT_MS} = {}) {
   const env = {...process.env};
   for (const name of Object.keys(env)) {
-    if (/^(ORCA_|XIESHU_|GIT_|CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS$|CODEX_THREAD_ID$)/.test(name)) delete env[name];
+    if (ISOLATED_ENV_PATTERN.test(name)) delete env[name];
   }
   return new Promise((resolve, reject) => {
-    const child = execFile(program, args, {cwd, env, signal, timeout: 90_000, maxBuffer: 1_000_000},
+    const child = execFile(program, args, {cwd, env, signal, timeout, maxBuffer: 1_000_000},
       (error, stdout) => error ? reject(Object.assign(error, {stdout})) : resolve(stdout));
     child.stdin.on('error', () => {});
     child.stdin.end(prompt);
@@ -188,9 +199,11 @@ export async function runObserver(target, agentId, input, {signal, run = runOnce
     if (agentId === 'antigravity') conversationId = parsed.sessionId;
     return {agentId, ...parsed};
   } finally {
-    if (agentId === 'antigravity' && conversationId && !conversationId.startsWith('-')) {
+    if (agentId === 'antigravity' && conversationId && SAFE_CONVERSATION_ID.test(conversationId)) {
       try {
-        await run(runner.executable, ['conversations', 'clean', '-y', conversationId], directory, '', undefined);
+        await run(runner.executable, ['conversations', 'clean', '-y', '--', conversationId], directory, '', undefined, {
+          timeout: CLEANUP_TIMEOUT_MS,
+        });
       } catch {
         // 清理失败不覆盖观察者结论或原始错误。
       }

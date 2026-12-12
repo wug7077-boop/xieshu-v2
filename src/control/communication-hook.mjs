@@ -71,12 +71,14 @@ export function hasActiveRepoCommunicationHook(top, agent, eventName, options = 
   });
 }
 
-async function nativeResumeKey(payload) {
+async function nativeResumeKey(payload, launchInstance) {
   if (payload.source !== 'resume' || typeof payload.session_id !== 'string' || !payload.session_id) return undefined;
   const transcriptPath = payload.transcript_path ?? payload.transcriptPath;
   const boundary = typeof transcriptPath === 'string'
     ? await stat(transcriptPath).catch(() => null) : null;
-  const event = payload.event_id ?? payload.eventId ?? (boundary && [transcriptPath, boundary.size, boundary.mtimeMs]) ?? randomUUID();
+  const event = payload.event_id ?? payload.eventId ??
+    (boundary && [transcriptPath, boundary.size, boundary.mtimeMs]) ??
+    (typeof launchInstance === 'string' && launchInstance ? ['launch', launchInstance] : randomUUID());
   return 'resume-' + observerDigest([payload.session_id, event]);
 }
 
@@ -338,7 +340,7 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       }
       return result;
     }
-    const explicitResumeKey = eventName === 'SessionStart' ? await nativeResumeKey(payload) : undefined;
+    const explicitResumeKey = eventName === 'SessionStart' ? await nativeResumeKey(payload, journal.launchInstance) : undefined;
     const {resumeKey} = journal.observeLaunchInstance(agent, {
       eventName,
       initialNumSteps: payload.initialNumSteps,
