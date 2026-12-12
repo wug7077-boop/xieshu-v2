@@ -615,7 +615,7 @@ test('批准一次后，审批卡自动回读等待原因和原 Run 派发回执
     [new RegExp('^api/threads/' + THREAD + '/investigation-approvals$'), () => {
       const waiting = { status: 'awaiting-session' };
       dispatches.push(waiting);
-      return { body: { dispatch: waiting } };
+      return { body: { threadId: THREAD, decisionId: DECISION, revision: REVISION, dispatch: waiting } };
     }],
   ];
   const page = await openPage(routes, { search: '?thread=' + THREAD });
@@ -1815,5 +1815,100 @@ test('AC1 审查回归：旧事项迟到写回调不作废新事项在途回读�
     assert.equal(draft.value, '');
   } finally {
     store.close();
+  }
+});
+
+test('AC1 审查回归：调查批准严核回执三元组与状态、待批准换主体禁重投、已获批后可核对派发，催办冲突禁重投', { timeout: 10_000 }, async () => {
+  // 1) 调查批准残缺回执、错事项回执、未知派发状态均不报已批准派发；503 后换主体禁止重投，已获批则允许核对派发。
+  for (const variant of ['partial', 'other-thread', 'unrecognized-status', 'changed-actor']) {
+    let principal = 'operator-1';
+    let approved = false;
+    const calls = [];
+    const page = await openPage([
+      [/^api\/service$/, () => ({ body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel', actor: { ...user, principal } } })],
+      listing(thread({ openRequests: 1 })),
+      [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: investigationView({
+        channel: 'parallel', status: approved ? 'approved' : 'pending',
+        dispatches: approved ? [pendingDispatch] : [],
+      }) })],
+      [new RegExp(`^api/threads/${THREAD}/investigation-approvals$`), input => {
+        calls.push([input.expectedPrincipal, input.decisionId]);
+        if (variant === 'changed-actor') {
+          if (approved) return { body: { threadId: THREAD, decisionId: DECISION, revision: REVISION, dispatch: { status: 'delivered' } } };
+          return { status: 503, body: { error: '模拟超时' } };
+        }
+        const dispatch = { status: variant === 'unrecognized-status' ? 'unknown' : 'delivered' };
+        const full = { threadId: variant === 'other-thread' ? 'unrelated-8' : THREAD, decisionId: DECISION, revision: REVISION, dispatch };
+        return { body: variant === 'partial' ? { dispatch } : full };
+      }],
+    ], { search: `?thread=${THREAD}` });
+
+    const clickLabel = async label => {
+      const btn = page.node('timeline').querySelectorAll('button').find(b => b.textContent === label);
+      assert.ok(btn, label);
+      await btn.fire('click');
+      await page.settle();
+    };
+    await clickLabel('批准调查');
+    assert.doesNotMatch(page.node('feedback').textContent, /已批准，调查已沿原决定派发/, variant);
+    if (variant === 'other-thread') {
+      assert.match(page.node('feedback').textContent, /冲突/);
+      await clickLabel('批准调查');
+      assert.equal(calls.length, 1, '回执冲突禁止再次盲目重投');
+    } else if (variant === 'changed-actor') {
+      principal = 'operator-2';
+      await page.tick();
+      await clickLabel('批准调查');
+      assert.equal(calls.length, 1, '待批准未核清前禁止以其他主体重投');
+      assert.match(page.node('feedback').textContent, /主体已变化/);
+      // 一旦卡片从投影核实已获批，允许沿原决定核对派发状态（保留双入口语义）。
+      approved = true;
+      await page.tick();
+      await clickLabel('核对派发状态');
+      assert.equal(calls.length, 2);
+      assert.match(page.node('feedback').textContent, /已沿原决定派发/);
+    } else {
+      assert.match(page.node('feedback').textContent, /待核对/);
+    }
+  }
+
+  // 2) 催办收到错键成功回执或 wake-conflict 错键拒绝后，禁止再次 POST；普通 503 超时后仍可沿原事件键手动重试。
+  for (const variant of ['nudge-conflict', 'wake-conflict-key', 'nudge-timeout']) {
+    const calls = [];
+    const summary = thread({ lastSequence: 2, openRequests: 0 });
+    const alertEvent = {
+      eventId: 'alert-nudge', sequence: 2, type: 'claim-overdue', actor: { role: 'control' }, at: AT,
+      alert: { wakeKey: 'wake-nudge', deliveredAt: AT, itemIds: ['user-message:1'] },
+      wakeStatus: 'claim-overdue', pendingItemIds: ['user-message:1'],
+    };
+    const page = await openPage([
+      [/^api\/service$/, () => ({ body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel', actor: user } })],
+      listing(summary),
+      [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: {
+        thread: summary, channel: 'parallel', requests: [], references: {}, investigations: [], events: [alertEvent],
+      } })],
+      [new RegExp(`^api/threads/${THREAD}/re-nudge$`), body => {
+        calls.push(body.operationKey);
+        if (variant === 'nudge-conflict') return { body: { status: 'delivered', operationKey: 'wrong-key', itemIds: ['user-message:1'] } };
+        if (variant === 'wake-conflict-key') return { status: 409, body: { code: 'wake-conflict', error: '操作键已用于其他唤醒' } };
+        if (calls.length === 1) return { status: 503, body: { error: '催办超时' } };
+        return { body: renudgeReceipt(body) };
+      }],
+    ], { search: `?thread=${THREAD}` });
+
+    const clickNudge = async () => {
+      const btn = page.node('timeline').querySelector('.wake-overdue').querySelector('button');
+      await btn.fire('click');
+      await page.settle();
+    };
+    await clickNudge();
+    await clickNudge();
+    if (variant === 'nudge-timeout') {
+      assert.deepEqual(calls, ['re-nudge-alert-nudge', 're-nudge-alert-nudge']);
+      assert.match(page.node('feedback').textContent, /手动唤醒已登记/);
+    } else {
+      assert.deepEqual(calls, ['re-nudge-alert-nudge'], `${variant} 冲突后禁止重投`);
+      assert.match(page.node('feedback').textContent, /冲突/);
+    }
   }
 });

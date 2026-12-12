@@ -179,6 +179,7 @@ function payloadMatchesEvent(op, event) {
 }
 
 const VALID_RENUDGE_STATUSES = new Set(['deferred', 'uncertain', 'delivered', 'claim-overdue', 'superseded', 'settled']);
+const VALID_DISPATCH_STATUSES = new Set(['delivered', 'awaiting-session', 'pending-reconciliation', 'failed']);
 const TERMINAL_REJECTION_CODES = new Set(['request-not-open', 'target-invalid', 'delivery-merged', 'thread-released']);
 
 function verifyWriteReceipt(op, receipt) {
@@ -222,7 +223,9 @@ function verifyWriteReceipt(op, receipt) {
 
 // 统一收敛写操作失败状态：不确定回执、408、身份冲突、键冲突及曾未决操作遭遇的非终结拒绝绝不销键。
 function settleOperationError(op, error) {
-  if (error.conflict || error.code === 'idempotency-payload-mismatch') {
+  if (error.conflict
+      || error.code === 'idempotency-payload-mismatch'
+      || (error.code === 'wake-conflict' && /操作键已用于/.test(error.message))) {
     op.state = 'conflict';
     op.hadUncertain = true;
     return {kind: 'conflict', keepPending: true};
@@ -270,6 +273,14 @@ function inspectProjection(op, threadView) {
     const alert = threadView.events.find(event => event.type === 'claim-overdue' && event.eventId === op.eventId);
     if (alert && (alert.wakeStatus === 'superseded' || alert.wakeStatus === 'settled')) {
       return {status: 'confirmed', wakeStatus: alert.wakeStatus};
+    }
+    return {status: 'unknown'};
+  }
+  if (op.kind === 'approval') {
+    const card = threadView.investigations?.find(item => item.decisionId === op.decisionId);
+    if (!card) return {status: 'unknown'};
+    if (card.status !== 'pending' || card.revision !== op.revision) {
+      return {status: 'confirmed', card};
     }
     return {status: 'unknown'};
   }
@@ -378,46 +389,96 @@ function submitButton(label, primary, key, submit) {
   return button;
 }
 
-// 一次提交沿同一决定办理：已批准时重试只核对派发，控制端不会重复派发。
+// 一次提交沿同一决定办理：待批准未核清前保护原主体；已获批后可沿原决定核对派发，控制端不会重复派发。
 async function approveInvestigation(event, revision) {
   const source = event.threadId;
   const sourceEpoch = viewEpoch;
   const {decisionId} = event.investigation;
   const key = source + ':' + decisionId;
+  const slotKey = 'approval:' + source + ':' + decisionId + ':' + revision;
+  const inView = () => threadId === source && viewEpoch === sourceEpoch;
+  const currentCard = view?.thread?.threadId === source
+    ? view.investigations?.find(item => item.decisionId === decisionId) : null;
+  const cardPending = (currentCard?.status ?? 'pending') === 'pending';
+
+  let op = pendingOps.get(slotKey);
+  if (op) {
+    if (op.state === 'in-flight') return;
+    if (!cardPending) {
+      pendingOps.delete(slotKey);
+      op = undefined;
+    } else if (op.state === 'conflict') {
+      if (inView()) showFeedback('原调查批准存在回执冲突，待核对状态已保留，不能沿原决定盲目重投。', 'error');
+      return;
+    } else if (op.state === 'principal-mismatch' || !actorMatchesForRetry(op, service)) {
+      if (inView()) showFeedback('当前工作台授权主体已变化或无法核实，待批准操作保留待核对状态，不能以其他主体重投。', 'error');
+      return;
+    }
+  }
+  if (!op && cardPending) {
+    op = {
+      slotKey, kind: 'approval', threadId: source, decisionId, revision,
+      actor: actorOfService(service), state: 'in-flight',
+    };
+    pendingOps.set(slotKey, op);
+  } else if (op) {
+    op.state = 'in-flight';
+  }
+
   approving.add(key);
   syncInFlightControls();
-  const inView = () => threadId === source && viewEpoch === sourceEpoch;
   if (inView()) showFeedback('正在提交调查批准…');
   const status = {delivered: ['已批准，调查已沿原决定派发。', 'ok'],
     'awaiting-session': ['调查已批准，派发进度会在审批卡上自动更新。', 'ok'],
     'pending-reconciliation': ['已批准，派发待核对。可点「核对派发状态」沿原决定重试，不会重复派发。', 'ok']};
+  let uncertainSlot = null;
   try {
     invalidateStaleReads();
-    const expectedPrincipal = actorOfService(service)?.principal;
+    const expectedPrincipal = (op ? op.actor : actorOfService(service))?.principal;
     const result = await checked(await fetch('api/threads/' + source + '/investigation-approvals', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
       body: JSON.stringify({decisionId, revision, ...(expectedPrincipal && {expectedPrincipal})}),
     }));
-    if (!result?.dispatch || typeof result.dispatch.status !== 'string' || !result.dispatch.status ||
-        (result.decisionId !== undefined && result.decisionId !== decisionId) ||
-        (result.revision !== undefined && result.revision !== revision)) {
+    if (result.error || result.code
+        || typeof result.threadId !== 'string'
+        || typeof result.decisionId !== 'string'
+        || typeof result.revision !== 'string'
+        || !result.dispatch || !VALID_DISPATCH_STATUSES.has(result.dispatch.status)) {
       throw Object.assign(new Error('控制端未返回有效的调查派发回执'), {status: 502, code: 'invalid-receipt', uncertain: true});
     }
+    if (result.threadId !== source || result.decisionId !== decisionId || result.revision !== revision) {
+      throw Object.assign(new Error('控制端回执与当前调查决定或事项不一致'), {status: 409, code: 'receipt-mismatch', conflict: true});
+    }
+    if (op) pendingOps.delete(slotKey);
     const [message, kind] = status[result.dispatch.status] ?? ['已批准，但派发未完成：' + (result.dispatch.reason ?? '原因未说明'), 'error'];
     if (inView()) showFeedback(message, kind);
   } catch (error) {
-    const uncertain = Boolean(error.uncertain) || !error.status || error.status === 408 || error.status >= 500 || error.code === 'bad-response';
+    const outcome = op
+      ? settleOperationError(op, error)
+      : {
+        kind: error.conflict ? 'conflict'
+          : error.code === 'principal-mismatch' ? 'principal-mismatch'
+          : (error.uncertain || !error.status || error.status === 408 || error.status >= 500 || error.code === 'bad-response') ? 'uncertain'
+          : 'rejected',
+        keepPending: Boolean(error.conflict || error.uncertain || !error.status || error.status === 408 || error.status >= 500),
+      };
+    if (op && outcome.keepPending) uncertainSlot = slotKey;
     if (inView()) {
-      showFeedback(error.message + (uncertain
+      const suffix = outcome.kind === 'uncertain'
         ? ' 待核对：提交结果不明，再次点击沿同一决定核对，不会重复批准或派发。'
-        : '。可刷新后查看最新进展。'), 'error');
+        : outcome.kind === 'conflict'
+          ? ' 原调查批准存在回执冲突，已保留待核对状态。'
+          : outcome.kind === 'principal-mismatch'
+            ? ' 原调查批准已保留待核对状态，不能以其他主体重投。'
+            : '。可刷新后查看最新进展。';
+      showFeedback(error.message + suffix, 'error');
     }
   } finally {
     approving.delete(key);
     syncInFlightControls();
   }
-  if (inView()) await refresh({reason: 'after-write'});
+  if (inView()) await refresh({reason: 'after-write', uncertainSlot});
 }
 
 // 调查审批卡：固定内容来自预览事件，当前状态、回执和后续问题的序号来自控制端的调查卡投影。
@@ -611,6 +672,10 @@ function renderWakeAlert(item, event) {
         settledRenudges.add(slotKey);
         syncInFlightControls();
         if (inView()) showFeedback('手动唤醒已登记。', 'ok');
+        return;
+      }
+      if (op.state === 'conflict') {
+        if (inView()) showFeedback('原操作键存在结果冲突，待核对状态已保留，不能沿原键重试。', 'error');
         return;
       }
       if (op.state === 'principal-mismatch' || !actorMatchesForRetry(op, service)) {
