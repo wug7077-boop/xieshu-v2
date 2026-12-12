@@ -158,6 +158,12 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       NODE_UNRELATED_VALUE: 'drop-node-extra',
       GIT_SERVICE_TOKEN: 'drop-git-token',
       GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+      GIT_CONFIG_VALUE_0: 'Authorization: Bearer fake-fixture',
+      GIT_CONFIG_KEY_1: 'safe.directory',
+      GIT_CONFIG_VALUE_1: '/tmp/safe-repo',
+      GIT_CONFIG_VALUE_OLD: 'drop-stray',
       GH_UPLOAD_TOKEN: 'drop-gh-upload',
       GITHUB_TOKEN: 'drop-gh',
       GH_HOST: 'github.com',
@@ -165,9 +171,26 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     },
   });
   assert.deepEqual(filtered, {
-    PATH: '/usr/bin', ORCA_CLI_COMMAND: 'orca', GIT_CONFIG_GLOBAL: '/dev/null',
-    XIESHU_PROJECT_STATE: statePath, TEMPORAL_ADDRESS: 'explicit',
+    PATH: '/usr/bin',
+    ORCA_CLI_COMMAND: 'orca',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'safe.directory',
+    GIT_CONFIG_VALUE_0: '/tmp/safe-repo',
+    XIESHU_PROJECT_STATE: statePath,
+    TEMPORAL_ADDRESS: 'explicit',
   });
+
+  // 全部行内 Git 参数均被滤除时，不输出空 GIT_CONFIG_COUNT。
+  assert.deepEqual(projectCommandEnv({
+    sourceEnv: {
+      PATH: '/usr/bin',
+      GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'http.https://github.com/.extraheader',
+      GIT_CONFIG_VALUE_0: 'Authorization: Bearer fake-fixture',
+      GIT_CONFIG_VALUE_OLD: 'drop-stray',
+    },
+  }), { PATH: '/usr/bin' });
 });
 
 test('AC2 三路保持输出上限、stdin、结构化失败回执、卸载排干语义且 4330 写入绝不回退本地 CLI', async t => {

@@ -13,8 +13,8 @@ const runtimeKeys = new Set([
   'XIESHU_ORCA_AGENT', 'XIESHU_COMMUNICATION_API', 'XIESHU_DELIVERY_ENGINE',
   'XIESHU_ISSUE_CONTROLLER_STARTER', 'XIESHU_MANUAL_CONTINUATION',
   'XIESHU_BASE_SELECTION',
-  // Git 配置与身份变量（仅保留明确用途，拒绝任意 GIT_* 令牌变量）
-  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM', 'GIT_CONFIG_COUNT',
+  // Git 配置与身份变量（仅保留明确用途，行内 GIT_CONFIG_* 另经安全成对重编号筛选，拒绝任意 GIT_* 令牌变量）
+  'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM',
   'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE',
   'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_COMMITTER_DATE',
   'GIT_SSH', 'GIT_SSH_COMMAND', 'GIT_TERMINAL_PROMPT', 'GIT_ASKPASS',
@@ -23,7 +23,17 @@ const runtimeKeys = new Set([
   'NODE_EXTRA_CA_CERTS', 'NODE_USE_ENV_PROXY', 'NODE_TLS_REJECT_UNAUTHORIZED',
   'NODE_NO_WARNINGS', 'NODE_ENV', 'NODE_OPTIONS',
 ]);
-const runtimePrefixes = ['LC_', 'GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'];
+const runtimePrefixes = ['LC_'];
+const safeGitInlineConfigKeys = new Set([
+  'safe.directory',
+  'core.quotepath',
+  'core.autocrlf',
+  'core.longpaths',
+  'user.name',
+  'user.email',
+  'init.defaultbranch',
+  'protocol.file.allow',
+]);
 const operatorCredentialKeys = new Set(['XIESHU_OPERATOR_CREDENTIAL', 'XIESHU_COMMUNICATION_HOME']);
 const githubKeys = new Set([
   'GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN',
@@ -34,6 +44,29 @@ const githubCommands = new Set([
   'governance', 'governance-progress', 'governance-dispatch',
 ]);
 const operatorCredentialCommands = new Set(['doctor', 'apply']);
+
+// 仅保留白名单内的本机安全行内 Git 配置（如 safe.directory），剔除 extraheader 授权头与非规范残留项并连续重编号。
+function filterGitInlineConfig(sourceEnv) {
+  const rawCount = sourceEnv?.GIT_CONFIG_COUNT;
+  if (typeof rawCount !== 'string' || !/^\d+$/.test(rawCount)) return {};
+  const count = Number(rawCount);
+  if (!Number.isSafeInteger(count) || count <= 0 || count > 128) return {};
+  const kept = [];
+  for (let i = 0; i < count; i += 1) {
+    const key = sourceEnv[`GIT_CONFIG_KEY_${i}`];
+    const value = sourceEnv[`GIT_CONFIG_VALUE_${i}`];
+    if (typeof key !== 'string' || typeof value !== 'string') continue;
+    if (!safeGitInlineConfigKeys.has(key.toLowerCase())) continue;
+    kept.push([key, value]);
+  }
+  if (!kept.length) return {};
+  const result = { GIT_CONFIG_COUNT: String(kept.length) };
+  kept.forEach(([key, value], index) => {
+    result[`GIT_CONFIG_KEY_${index}`] = key;
+    result[`GIT_CONFIG_VALUE_${index}`] = value;
+  });
+  return result;
+}
 
 function isProjectInjection(args) {
   return args[0] === 'injection' && !args.includes('--user');
@@ -66,6 +99,7 @@ export function projectCommandEnv({
       || (allowOperatorCredential && operatorCredentialKeys.has(key))
       || (allowGitHub && githubKeys.has(key)),
     )),
+    ...filterGitInlineConfig(sourceEnv),
     ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
     ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),
   };
