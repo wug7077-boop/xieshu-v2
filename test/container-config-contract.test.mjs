@@ -29,11 +29,11 @@ test('v1 global and project settings report each explicit or default value', () 
   assert.deepEqual([GLOBAL_CONFIG_SCHEMA_VERSION, PROJECT_CONFIG_SCHEMA_VERSION, CONTAINER_CONFIG_SCHEMA_VERSION], [1, 1, 1]);
   const global = resolveGlobalConfig({...v1, interaction: {operatorChannel: 'main-agent'}});
   assert.deepEqual(global, {
-    values: {orca: {worktreeDisplayName: true}, interaction: {operatorChannel: 'main-agent'}},
+    values: {orca: {worktreeDisplayName: true}, interaction: {operatorChannel: 'parallel'}},
     sources: {'orca.worktreeDisplayName': 'default', 'interaction.operatorChannel': 'explicit'},
   });
   assert.deepEqual(resolveGlobalConfig().values, DEFAULT_GLOBAL_CONFIG);
-  assert.equal(DEFAULT_GLOBAL_CONFIG.interaction.operatorChannel, 'workbench');
+  assert.equal(DEFAULT_GLOBAL_CONFIG.interaction.operatorChannel, 'parallel');
   const project = resolveProjectConfig({...v1, guards: {stop: {enabled: false}}, review: {dispatchEnabled: true}});
   assert.deepEqual(project.values, {
     clarification: {enabled: false}, guards: {stop: {enabled: false}}, gitHooks: {installationRequested: true},

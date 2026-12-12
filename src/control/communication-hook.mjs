@@ -2,7 +2,7 @@ import { communicationSession, findHookWorktree } from '../agents/communication-
 import { fileURLToPath } from 'node:url';
 import { stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { buildCommunicationContext, communicationTargetArgs, projectCommunication } from '../domain/communication.mjs';
+import { buildCommunicationContext, COMMUNICATION_TEXT_LIMIT, communicationTargetArgs, projectCommunication } from '../domain/communication.mjs';
 import { formatHookOutput, hookWorkspaceCandidates } from '../domain/clarification-hook.mjs';
 import { observerDigest } from '../domain/issue-observer.mjs';
 import { isConfirmedDeliveryWorker, runCommunicationScheduleGuard } from './communication-schedule-guard.mjs';
@@ -96,19 +96,19 @@ export async function deliverPending(client, session, options) {
   return delivery;
 }
 
-async function deliverPendingWithSignature(client, session, {controlRoot = DEFAULT_CONTROL_ROOT, threadId, resumeKey} = {}) {
+async function deliverPendingWithSignature(client, session, {controlRoot = DEFAULT_CONTROL_ROOT, threadId, resumeKey, pinThread} = {}) {
   const actor = { role:'agent', session };
   const thread = (await client.threads({session},actor)).threads[0];
   if (!thread || (threadId !== undefined && thread.threadId !== threadId)) return {delivery: null};
+  if (pinThread && !pinThread(thread.threadId)) return {delivery: null};
   if (thread.hasWorkerDelegations) {
     // A temporary native read failure must not hold up user replies already in the ledger.
     await client.collectWorkerReports(thread.threadId).catch(() => {});
   }
   const { events, channel: controlChannel, entry, openRequests, continuationManaged, driveState } = await client.events(thread.threadId,thread.readSequence,actor);
   const {pending} = projectCommunication(events, {readSequence: thread.readSequence});
-  // 管控是全局开关；本事项的留言和答复按当前入口受理。较早的控制端不返回入口，按全局入口处理。
   const channel = entry ?? controlChannel;
-  const communication = buildCommunicationContext({thread,channel,workbenchControl: controlChannel === 'workbench',controlRoot,pending,openRequests});
+  const communication = buildCommunicationContext({thread, controlRoot, pending, openRequests, waiting: driveState?.waiting});
   const observation = resumeKey && thread.issue
     ? (await client.resumeObservation(thread.threadId, resumeKey).catch(() => null))?.observation : null;
   const managed = continuationManaged || Boolean(thread.continuation);
@@ -124,23 +124,86 @@ async function deliverPendingWithSignature(client, session, {controlRoot = DEFAU
   return {delivery, startupSignature, hasContinuationPending};
 }
 
+const promptKey = turn => 'native-user-' + turn.turn;
+
+function isNativeInput(input, threadId, session, turn) {
+  return input?.threadId === threadId && input.operationKey === promptKey(turn) &&
+    input.actor?.role === 'user' && input.actor.entry === 'main-agent' && input.actor.session === session &&
+    ['message.recorded', 'input.resolved'].includes(input.type) && Number.isSafeInteger(input.sequence) && input.sequence > 0 &&
+    (turn.received == null || turn.received === input.sequence);
+}
+
+function recordInput(input, turn, journal) {
+  if (!input || !journal.recorded(turn, input.sequence, input.threadId)) return false;
+  turn.received = input.sequence;
+  turn.received_thread_id = input.threadId;
+  turn.archivePlan = null;
+  return true;
+}
+
+async function reconcileInput(client, threadId, session, turn, journal) {
+  // 已读位置可能已经越过晚到的输入。旧轮次若仅有序号，必须在该序号上核对原键和身份。
+  const {events, openRequests} = await client.events(threadId, turn.received ? turn.received - 1 : 0);
+  const input = events.find(event => isNativeInput(event, threadId, session, turn));
+  if (recordInput(input, turn, journal)) return {recorded: true};
+  const requestId = turn.archivePlan?.requestId;
+  return {recorded: false, closed: Boolean(requestId) && !openRequests.some(r => r.requestId === requestId)};
+}
+
+const unconfirmed = reason => ({reason, notice: '本轮输入的归档回执尚未确认。将沿原线程和操作键核对，请不要重复提交。'});
+
+function archiveStatus(turn, journal, reason = 'archive-unconfirmed') {
+  // 预读等待期间，同轮另一个 Hook 可能已经写入。按最新收据区分尚未提交和回执不明。
+  const current = journal.archiveState(turn.turn);
+  turn.received = current.received;
+  if (!current.human || current.stopped || current.received) return;
+  if (!current.archivePlan) return unconfirmed(reason);
+  return {reason, notice: '本轮归档前核对失败，输入尚未提交。服务恢复后，同一轮 Hook 可在原线程重试。'};
+}
+
 async function archiveNativePrompt(client, delivery, payload, session, turn, journal) {
   if (typeof payload.prompt !== 'string' || !payload.prompt.trim() || turn.received) return;
   const id = delivery.threadId;
-  const {events} = await client.events(id, 0);
-  const user = { role:'user',entry:'main-agent' };
   const text = payload.prompt.trim();
-  const operationKey = 'native-user-' + turn.turn;
-  const existing = events.find(e => e.operationKey === operationKey && e.actor.session === session);
-  if (existing) {
-    journal.recorded(turn.turn, existing.sequence, id);
+  if (turn.archivePlan && !Object.hasOwn(turn.archivePlan, 'requestId')) {
+    const matches = delivery.openRequests.filter(r => r.kind === 'choice' && r.options.includes(text));
+    const requestId = matches.length === 1 ? matches[0].requestId : null;
+    if (!journal.prepareArchive(turn, {threadId: id, requestId}) || turn.received) return;
+  }
+  let check;
+  try {
+    check = await reconcileInput(client, id, session, turn, journal);
+  } catch (error) {
+    return archiveStatus(turn, journal, error.code);
+  }
+  if (check.recorded) return;
+  if (!journal.beginArchive(turn)) return archiveStatus(turn, journal);
+  if (check.closed) {
+    // 另一端已闭合原题，不能把旧答复改投同文新题或降为普通留言。
+    journal.exclude(turn.turn);
     return;
   }
-  const matches = delivery.openRequests.filter(r => r.kind === 'choice' && r.options.includes(text));
-  const receipt = matches.length === 1
-    ? await client.answer(id, matches[0].requestId, {operationKey, answer:{option:text}}, user)
-    : await client.message(id, {operationKey, text}, user);
-  journal.recorded(turn.turn, receipt.sequence, id);
+  const {requestId} = turn.archivePlan;
+  const user = { role:'user',entry:'main-agent' };
+  const operationKey = promptKey(turn);
+  let reason = 'archive-unconfirmed';
+  try {
+    const receipt = requestId
+      ? await client.answer(id, requestId, {operationKey, answer:{option:text}}, user)
+      : await client.message(id, {operationKey, text}, user);
+    if (isNativeInput(receipt, id, session, turn) && recordInput(receipt, turn, journal)) return;
+  } catch (error) {
+    if (error.status >= 400 && error.status < 500 && error.status !== 408) {
+      journal.exclude(turn.turn);
+      // 另一端已先闭合或目标失效时，回读控制端的终结事件。
+      if (error.status === 409 && ['request-not-open', 'target-invalid'].includes(error.code)) return;
+      const detail = error.code === 'invalid-text' ? `输入上限为 ${COMMUNICATION_TEXT_LIMIT} 字符，` : '';
+      return {reason: error.code, notice: `本轮输入未归档（${detail}${error.code}），不会自动回传本轮回复。`};
+    }
+    reason = error.code ?? reason;
+  }
+  const confirmed = await reconcileInput(client, id, session, turn, journal).catch(() => null);
+  if (!confirmed?.recorded) return unconfirmed(reason);
 }
 
 async function archiveNativeReply(client, delivery, payload, agent, turn, journal, proof) {
@@ -164,7 +227,7 @@ function stopInstructions(delivery) {
   const through = input.reduce((last, item) => Math.max(last, item.sequence), 0);
   const pending = delivery.pending.filter(event => event.sequence <= through);
   const rendered = new Set(pending.map(event => event.sequence));
-  const context = buildCommunicationContext({thread, channel: delivery.entry, workbenchControl: delivery.channel === 'workbench',
+  const context = buildCommunicationContext({thread, openRequests: delivery.openRequests,
     controlRoot: DEFAULT_CONTROL_ROOT, pending, includeEventActions: false});
   if (context) lines.push(context);
   if (input.some(item => !rendered.has(item.sequence))) lines.push(`先回读用户沟通：${communication('read')}`);
@@ -296,36 +359,34 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         try { proof = transcriptReply(payload); } catch { /* Still check for actionable work. */ }
         if (proof) turn = journal.fromTranscript(proof);
       }
-      const nativeReply = eventName === 'Stop' && turn?.human && !turn.stopped && turn.received != null;
+      const visibleTurn = eventName === 'Stop' && turn?.human && !turn.stopped;
+      if (visibleTurn && turn.received == null && turn.received_thread_id) {
+        await reconcileInput(client, turn.received_thread_id, session, turn, journal).catch(() => false);
+      }
+      const nativeReply = visibleTurn && turn.received != null;
       const {stop} = await client.activeThread(nativeReply ? {replyTo: turn.received, priorReplyTo: turn.requirePriorReply} : {});
       if (!stop) {
         if (turn && !turn.stopped) journal.stopped(turn.turn);
         return {output:{}};
       }
-      if ((eventName === 'Interrupt' || eventName === 'StopFailure') && turn?.received != null &&
-          turn.received_thread_id && turn.received_thread_id !== stop.thread.threadId) {
+      if ((eventName === 'Interrupt' || eventName === 'StopFailure') &&
+          turn?.received_thread_id && turn.received_thread_id !== stop.thread.threadId) {
         if (!turn.stopped) journal.stopped(turn.turn);
         return {output:{}};
       }
-      if (nativeReply && turn.received_thread_id == null && stop.entry === 'main-agent') {
-        const {events} = await client.events(stop.thread.threadId, turn.received - 1);
-        const input = events.find(event => event.sequence === turn.received);
-        if (input?.operationKey === 'native-user-' + turn.turn && input.actor.role === 'user' &&
-            input.actor.session === session && input.actor.entry === 'main-agent') {
-          turn.received_thread_id = stop.thread.threadId;
-          journal.recorded(turn.turn, turn.received, turn.received_thread_id);
-        }
+      if (nativeReply && turn.received_thread_id == null) {
+        await reconcileInput(client, stop.thread.threadId, session, turn, journal);
       }
       const replyHere = nativeReply && turn.received_thread_id === stop.thread.threadId;
       if (nativeReply && !replyHere) {
         journal.stopped(turn.turn);
         turn.stopped = 1;
       }
-      if (stop.driveState.state === 'RUNNABLE' || (replyHere && stop.entry === 'main-agent')) {
+      if (stop.driveState.state === 'RUNNABLE' || replyHere) {
         const workspace = await (nativeEvent === 'Stop' ? resolveWorktree() : worktreeLookup);
         if (workspace?.cwd && isConfirmedDeliveryWorker(workspace.cwd, session)) return {output:{}};
       }
-      if (replyHere && stop.entry === 'main-agent') {
+      if (replyHere) {
         if (antigravity) payload = {...payload, last_assistant_message: agyTurn.reply};
         const archived = await archiveNativeReply(client, stop, payload, agent, turn, journal, proof).catch(() => null);
         if (archived) {
@@ -333,7 +394,11 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
             lastSequence: archived.lastSequence});
           journal.stopped(turn.turn);
         }
-      } else if (turn && !turn.stopped) journal.stopped(turn.turn);
+      } else if (turn && !turn.stopped) {
+        // 具名 Stop 可能早于回执到达。仅同一线程的同一轮次可在下次 Stop 时再核对。
+        const awaiting = visibleTurn && turn.native_turn && turn.received_thread_id === stop.thread.threadId;
+        if (!awaiting) journal.stopped(turn.turn);
+      }
       const result = await guardStop(client, stop, eventName, journal, turn);
       if (antigravity && result.output.decision === 'block') {
         result.output = {decision: 'continue', reason: result.output.reason};
@@ -346,15 +411,37 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       initialNumSteps: payload.initialNumSteps,
       explicitResumeKey,
     });
-    let {delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session, {resumeKey});
+    const nativePrompt = turn?.human && !turn.stopped;
+    if (nativePrompt) {
+      const workspace = await resolveWorktree();
+      if (workspace?.cwd && isConfirmedDeliveryWorker(workspace.cwd, session)) return {output:{}};
+    }
+    // 首读仍在途时也可能改绑。并发同轮只能沿最先查到的线程继续。
+    const pinThread = nativePrompt && !turn.received && !turn.received_thread_id
+      ? threadId => journal.prepareArchive(turn, {threadId}) : undefined;
+    let {delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session,
+      {resumeKey, threadId: turn?.received_thread_id ?? undefined, pinThread});
     if (!delivery) {
       // The first submission may bind the issue inside this native turn.
       if ((invocation || eventName === 'UserPromptSubmit') && turn?.human) journal.exclude(turn.turn);
       return {output:{}};
     }
-    if (delivery.channel === 'main-agent' && turn?.human && !turn.stopped) {
-      await archiveNativePrompt(client, delivery, payload, session, turn, journal);
-      ({delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session, {resumeKey}));
+    if (turn?.human && !turn.stopped) {
+      let failure = await archiveNativePrompt(client, delivery, payload, session, turn, journal);
+      if (!failure) {
+        try {
+          ({delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session,
+            {resumeKey, threadId: delivery.threadId}));
+          if (!delivery) return {output:{}};
+        } catch (error) {
+          const status = turn.received ? '本轮输入已归档' : '本轮答复未受理';
+          failure = {reason: error.code, notice: status + '，刷新失败。以下为本轮首次回读，请核对最新状态。'};
+        }
+      }
+      if (failure) {
+        delivery.context = [failure.notice, delivery.context].filter(Boolean).join('\n\n');
+        return {delivery, reason: failure.reason, output: formatHookOutput(agent, eventName, delivery.context)};
+      }
     }
     // Provenance governs archiving this prompt. The authenticated recipient may still
     // consume earlier operator messages and ready continuation work whenever existing business work resumes the session.

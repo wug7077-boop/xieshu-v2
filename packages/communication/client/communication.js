@@ -60,6 +60,8 @@ function showFeedback(message = '', status) {
 const subjectOf = thread => thread.issue === null ? thread.repository + ' 任务 ' + thread.task : thread.repository + '#' + thread.issue;
 const readOnly = thread => thread?.capabilities?.includes('read-only-workspace');
 const mergeReceipt = thread => thread?.capabilities?.includes('pr-merge') === false ? null : thread?.mergedDelivery;
+const canWrite = () => Boolean(service && view && view.thread.threadId === threadId &&
+  !mergeReceipt(view.thread) && !view.thread.releasedAt);
 const deliveryWaitLabel = drive => drive?.state === 'WAITING_HUMAN' && Object.hasOwn(deliveryWaitLabels, drive.waiting?.kind)
   ? deliveryWaitLabels[drive.waiting.kind] : '';
 const capabilityLabels = {'read-only-workspace': '只读工作树', 'communication-thread': '任务对话', 'acceptance-report': '验收报告',
@@ -71,6 +73,13 @@ function whoOf(actor) {
   if (actor.role === 'agent') return '任务主 Agent';
   if (actor.role === 'worker') return 'Worker 进展';
   return actor.role === 'control' ? '控制端' : actor.entry === 'workbench' ? '用户 · 工作台' : '用户 · 主会话';
+}
+
+// 旧事件可能由另一端补录，actor 仅标识实际记录人。
+function approvedBy({investigationApproval: {source}, actor}) {
+  if (source?.type === 'operator-main-agent') return '用户 · 主会话';
+  if (source?.type === 'operator-workbench') return '用户 · 工作台';
+  return source?.principal || source?.type || whoOf(actor);
 }
 
 const answerText = answer => answer.type === 'choice' ? '选择「' + answer.option + '」' : answer.text;
@@ -183,11 +192,11 @@ function renderInvestigation(event, requests) {
   }
   body.append(facts);
   const dispatch = card?.dispatches.at(-1) && view.events.find(item => item.sequence === card.dispatches.at(-1))?.investigationDispatch;
-  const approval = card?.approval.at(-1) && view.events.find(item => item.sequence === card.approval.at(-1))?.investigationApproval;
+  const approval = card?.approval?.[0] && view.events.find(item => item.sequence === card.approval[0]);
   body.append(note([
     element('span', 'pill investigation-' + state, investigationStates[state]),
     ...(state === 'stale' ? ['草稿、绑定或预览已变化，不能再批准，请回 A 生成新预览。'] : []),
-    ...(approval ? ['批准于 ' + timeOf(approval.decidedAt)] : []),
+    ...(approval ? [approvedBy(approval) + ' · 批准于 ' + timeOf(approval.investigationApproval.decidedAt)] : []),
     ...(dispatch?.status === 'delivered' ? ['已派发 · Run ' + dispatch.delivery.runId + ' · Task ' + dispatch.delivery.taskId] : []),
     ...(dispatch && dispatch.status !== 'delivered' ? [dispatchProgress(dispatch.status,
       dispatch.status === 'awaiting-session' ? card.waitingReason ?? dispatch.reason : dispatch.reason)] : []),
@@ -197,13 +206,12 @@ function renderInvestigation(event, requests) {
   const actions = element('div', 'investigation-actions');
   const revision = card?.revision ?? investigation.revision;
   const submit = () => {
-    if (view?.thread.threadId === event.threadId) approveInvestigation(event, revision);
+    if (canWrite() && view.thread.threadId === event.threadId) approveInvestigation(event, revision);
   };
-  const writable = !readOnly(view.thread) && !view.thread.releasedAt;
-  if (writable && state === 'pending' && service?.channel === 'workbench') {
+  const writable = canWrite() && !readOnly(view.thread);
+  if (writable && state === 'pending') {
     actions.append(submitButton(hostPermissions ? '批准宿主权限实跑' : '批准调查', true, decisionId, submit));
   }
-  else if (writable && state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
   else if (writable && state === 'approved' && !['delivered', 'awaiting-session'].includes(dispatch?.status)) {
     actions.append(submitButton('核对派发状态', false, decisionId, submit));
   }
@@ -284,12 +292,12 @@ function renderDraft(event, current) {
     for (const item of draft.items.filter(row => row.status === status)) {
       const row = element('li', 'draft-item');
       row.append(element('span', '', item.id + ' · ' + item.text));
-      if (current && service?.entry === 'workbench' && !view?.thread.mergedDelivery && !view?.thread.releasedAt) {
+      if (current && canWrite()) {
         const change = element('button', 'btn', '提议修改');
         change.type = 'button';
         change.setAttribute('aria-label', '提议修改条目 ' + item.id);
         change.addEventListener('click', () => {
-          if (service?.entry !== 'workbench' || sendingMessage || view?.thread.threadId !== event.threadId || view?.thread.releasedAt) return;
+          if (!canWrite() || sendingMessage || view.thread.threadId !== event.threadId) return;
           proposal = { replyTo: sequence, draftItem: item.id, version: draft.version };
           renderComposer();
           messageText.focus();
@@ -333,11 +341,11 @@ function renderWakeAlert(item, event) {
     item.append(element('p', 'hint', event.wakeStatus === 'settled' ? '主会话已接手' : '已登记手动补发'));
     return;
   }
-  if (thread.releasedAt || service?.entry !== 'workbench') return;
+  if (!canWrite()) return;
   const button = element('button', '', '手动重发一次');
   button.type = 'button';
   button.addEventListener('click', async () => {
-    if (button.disabled || view?.thread.threadId !== threadId || service?.entry !== 'workbench') return;
+    if (button.disabled || !canWrite() || view.thread.threadId !== threadId) return;
     button.disabled = true;
     try {
       await writeApi('threads/' + threadId + '/re-nudge', 'POST', {operationKey: 're-nudge-' + event.eventId, wakeKey});
@@ -355,7 +363,11 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
   const item = element('li', 'event ' + (internal ? 'worker-progress' : event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
   item.id = 'event-' + event.sequence;
   const head = element('div', 'event-h');
-  head.append(element('span', 'who', whoOf(event.actor)), element('span', 'seq', '#' + event.sequence),
+  const author = whoOf(event.actor);
+  const approver = event.investigationApproval && approvedBy(event);
+  const backfilled = approver && approver !== author;
+  if (backfilled) head.append('记录人 ');
+  head.append(element('span', 'who', author), element('span', 'seq', '#' + event.sequence),
     element('time', 'hint', timeOf(event.at)));
   item.append(head);
   const requestId = (event.request ?? event.resolution ?? event.closure)?.requestId;
@@ -450,11 +462,7 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
       options.append(...request.options.map(option => element('li', '', option)));
       item.append(options);
     }
-    if (request.stage === 'open') {
-      // 答复按本事项当前的入口受理；入口以控制端当前返回为准。
-      item.append(service?.entry === 'workbench' ? answerForm(request)
-        : element('p', 'hint', service?.channel === 'workbench' ? '本事项尚未定稿，请在任务主 Agent 会话里答复。' : '工作台管控已停用，请在任务主 Agent 会话里答复。'));
-    }
+    if (request.stage === 'open' && canWrite()) item.append(answerForm(request));
   } else if (event.type === 'input.resolved') {
     item.classList.add('resolution');
     item.append(element('p', 'text', answerText(event.resolution.answer)));
@@ -469,7 +477,7 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
   } else if (event.type === 'investigation.approved') {
     const {decisionId, previewSequence} = event.investigationApproval;
     item.classList.add('investigation-approval');
-    item.append(element('p', 'text', '批准了调查 ' + decisionId));
+    item.append(element('p', 'text', (backfilled ? approver : '') + '批准了调查 ' + decisionId));
     item.append(note([cardPointer(previewSequence, '审批卡')]));
   } else if (event.type === 'investigation.dispatched') {
     // 各阶段沿自己的事件序号回到原审批卡。
@@ -558,7 +566,7 @@ function renderThread() {
   }
   // 审批卡失效或等待原因变化时可以没有新事件。
   const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.releasedAt,
-    thread.capabilities, service?.channel, service?.entry,
+    thread.capabilities, canWrite(),
     events.filter(event => event.type === 'claim-overdue').map(event => [event.sequence, event.wakeStatus, event.pendingItemIds]),
     investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1), card.waitingReason])]);
   if (signature === rendered) return;
@@ -585,31 +593,19 @@ function renderThread() {
 }
 
 function renderService() {
-  const on = service?.channel === 'workbench';
-  // 管控已开启而本事项尚未定稿：留言和答复仍由任务主 Agent 会话受理，调查审批卡照常办理。
-  const beforeFinal = on && service?.entry === 'main-agent';
   const merged = mergeReceipt(view?.thread);
   const released = Boolean(view?.thread?.releasedAt);
-  channelPill.textContent = !service ? '控制端未启动' : on ? '工作台管控已开启' : '工作台管控已停用';
-  channelPill.className = 'pill ' + (!service ? '' : on ? 'is-enabled' : 'is-wait');
-  channelNotice.hidden = !merged && !released && on && !beforeFinal;
-  channelNotice.textContent = merged
-    ? '本事项已合并，历史仍可查看，留言已关闭。'
+  channelPill.textContent = service ? '多端并行（工作台 + 主会话）' : '控制端未启动';
+  channelPill.className = service ? 'pill is-enabled' : 'pill';
+  channelNotice.hidden = Boolean(service && !merged && !released);
+  channelNotice.textContent = merged ? '本事项已合并，历史仍可查看，留言已关闭。'
     : released ? '本事项已释放主会话，历史仍可查看，留言已关闭。'
-    : !service
-    ? '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve'
-    : beforeFinal
-      ? '本事项尚未定稿：留言和答复先由任务主 Agent 会话受理，定稿后在这里继续。调查审批卡照常办理。'
-      : '工作台管控已停用。这里只读，请在任务主 Agent 会话里答复或留言。';
+    : service ? '' : '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve';
   renderComposer();
 }
 
-// 留言只在本事项由工作台受理且已选中事项时可用；提交期间保持锁定。
 function renderComposer() {
-  const merged = mergeReceipt(view?.thread);
-  const released = Boolean(view?.thread?.releasedAt);
-  const disabled = sendingMessage || service?.entry !== 'workbench' ||
-    view?.thread.threadId !== threadId || Boolean(merged) || released;
+  const disabled = sendingMessage || !canWrite();
   messageText.disabled = sendButton.disabled = disabled;
   cancelProposal.disabled = sendingMessage;
   byId('draft-proposal').hidden = !proposal;
@@ -655,8 +651,7 @@ async function refresh({report = false} = {}) {
     const listed = repository ? await readApi('threads?repository=' + encodeURIComponent(repository)) : {threads: []};
     const detail = listed.threads.some(thread => thread.threadId === threadId) ? await readApi('threads/' + threadId) : null;
     if (current !== loading) return;
-    // 管控是全局开关，审批卡按它启用；本事项的留言和答复按入口受理。较早的控制端只返回管控，按管控处理。
-    service = detail ? {...status, channel: detail.channel, entry: detail.entry ?? detail.channel} : status;
+    service = status;
     threads = listed.threads;
     view = detail?.thread.threadId === threadId ? detail : null;
     const url = new URL(location.href);
@@ -691,6 +686,7 @@ function openThread(id) {
 }
 
 async function submitAnswer(form, request) {
+  if (!canWrite() || !view.requests.some(item => item.requestId === request.requestId && item.stage === 'open')) return;
   const textarea = form.querySelector('textarea');
   const picked = textarea?.value.trim() ?? form.querySelector('input:checked')?.value;
   if (!picked) return showFeedback(request.kind === 'choice' ? '请先选择一个选项。' : '请先填写答复。', 'error');
@@ -702,7 +698,7 @@ async function submitAnswer(form, request) {
     drafts.delete(request.requestId);
     showFeedback((receipt.duplicate ? '这份答复此前已保存。' : '答复已保存。') + '任务主 Agent 读取后会在这里显示。', 'ok');
   } catch (error) {
-    // 409 表示这份答复已无法受理：入口、请求状态或固定目标变了，旧草稿不再保留。
+    // 409 表示这份答复已无法受理：请求状态或固定目标变了，旧草稿不再保留。
     if (error.status === 409) {
       drafts.delete(request.requestId);
       form.remove();

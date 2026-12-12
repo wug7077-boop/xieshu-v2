@@ -509,14 +509,14 @@ test('workbench native turns finish and keep the Stop guard active', async t => 
         const {sequence} = await workbench.message(threadId, {operationKey: 'workbench-' + index, text: '待处理留言 ' + index});
         sequences.push(sequence);
         const submit = await hook('UserPromptSubmit', {...identity, cwd, prompt: '真人输入 ' + index});
-        assert.equal(submit.delivery?.channel, 'workbench');
+        assert.equal(submit.delivery?.channel, 'parallel');
         if (index === 2) assert.match(submit.output.hookSpecificOutput.additionalContext, /待处理留言 2/);
         journal ??= new DatabaseSync(file + '.turns.sqlite', {readOnly: true});
-        const row = {native_turn: turnId, human: 1, received: null, stopped: 0};
+        const row = {native_turn: turnId, human: 1, received: sequence + 1, stopped: 0};
         assert.deepEqual(turns().at(-1), row);
 
         const stop = await hook('Stop', {...identity, last_assistant_message: '原生回复 ' + index});
-        assert.deepEqual(reads.splice(0), [['/v1/active-thread', 200]], stop.reason);
+        assert.deepEqual(reads.splice(0), [['/v1/active-thread?replyTo=' + row.received, 200]], stop.reason);
         assert.equal(stop.unavailable, undefined);
         assert.equal(stop.delivery.driveState.state, 'RUNNABLE');
         assert.deepEqual(turns().at(-1), {...row, stopped: 1});
@@ -539,13 +539,18 @@ test('workbench native turns finish and keep the Stop guard active', async t => 
       assert.equal(turns().length, 3);
       const {events} = await workbench.view(threadId);
       assert.deepEqual(events.map(event => event.type), [
-        'message.recorded', 'message.recorded', 'message.recorded', 'agent.stopped',
+        ...Array(9).fill('message.recorded'), 'agent.stopped',
       ]);
+      for (const [index, sequence] of sequences.entries()) {
+        assert.equal(events[sequence].actor.entry, 'main-agent');
+        assert.equal(events[sequence].message.text, '真人输入 ' + (index + 1));
+        assert.equal(events[sequence + 1].message.replyTo, sequence + 1);
+      }
       assert.equal(events.at(-1).stoppage.reason, 'block-limit');
       assert.deepEqual(events.at(-1).stoppage.pending.map(item => item.sequence), sequences);
 
       // Other callers may pass optional sequence fields explicitly.
-      assert.equal((await client.activeThread({replyTo: null, priorReplyTo: undefined})).stop.entry, 'workbench');
+      assert.equal((await client.activeThread({replyTo: null, priorReplyTo: undefined})).stop.entry, 'parallel');
       assert.deepEqual(reads, [['/v1/active-thread', 200]]);
     });
   }
@@ -565,7 +570,7 @@ test('startup compares pending communication and open requests independently of 
   grantAccess(db, {role: 'agent', session, repository, threadId: id, api: listening.url, env});
   const hook = async (eventName, payload) => (await runCommunicationHook({agent: 'codex', eventName, env,
     payload: {session_id: 'native', ...payload}})).output;
-  const submit = () => hook('UserPromptSubmit', {prompt: '继续检查'});
+  const submit = () => hook('UserPromptSubmit', {prompt: ''});
   const agent = {role: 'agent', session};
   const user = {role: 'user', entry: 'workbench'};
   assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
@@ -743,7 +748,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   const db = openProjectStore(state);
   db.put({state:'active',profile:{repository}});
   db.put({state:'active',profile:{repository:'acme/unrelated'}});
-  // 已确认定稿回执的工单沿全局入口受理：预置绑定与确认记录，随后的 CLI 绑定幂等接续。
+  // 预置绑定与定稿确认记录，随后的 CLI 绑定幂等接续。
   db.putCommunicationThread({threadId: issueTaskId(repository, 7), repository, issue: 7, task: null,
     sessionId: session, boundAt: '2026-11-28T00:00:00.000Z', readSequence: 0,
     finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
@@ -785,7 +790,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   await refused(sibling.answer(id,'request',{operationKey:'bad',answer:{text:'x'}},{entry:'main-agent'}));
   await refused(reader.view(b)); await refused(reader.message(id,{operationKey:'bad',text:'x'}));
   await refused(web.confirmRead(id,0)); await refused(source.request(id,{kind:'clarification',question:'x',operationKey:'x'}));
-  // 只有工作台用户入口能从任务对话批准调查；控制端的拒绝原因原样返回。
+  // 必须是用户入口，普通来源凭据不携带审批授权。
   const approval = {decisionId:'missing',revision:'a'.repeat(64)};
   for (const denied of [agent,sibling,reader,source]) await refused(denied.approveInvestigation(id,approval));
   // Exercise the independent server directly with a valid machine credential.
@@ -875,7 +880,7 @@ console.log(JSON.stringify({ok:true,result}));
   for (const installed of [hooks, claudeHooks]) {
     const start = await runHook('SessionStart', {}, installed);
     assert.match(start.hookSpecificOutput.additionalContext, /选择「B」/);
-    assert.deepEqual(await runHook('UserPromptSubmit', {prompt:'继续处理'}, installed), {});
+    assert.deepEqual(await runHook('UserPromptSubmit', {prompt:''}, installed), {});
     assert.equal(await stage(), 'saved');
   }
   const internal = {turn_id:'routine',prompt:'──── From: COORDINATOR (status) ────\n例行拼写复核'};
@@ -904,8 +909,8 @@ console.log(JSON.stringify({ok:true,result}));
   assert.equal((await sibling.view(b)).requests[0].stage,'open');
   putSetting(db, 'interaction.operatorChannel', 'main-agent');
   assert.equal((await web.answer(id,q.request.requestId,body)).duplicate,true);
-  await refused(web.message(id,{operationKey:'after',text:'旧入口'}),409);
-  await assert.rejects(web.approveInvestigation(id,approval),{status:409,code:'channel-changed'});
+  assert.equal((await web.message(id,{operationKey:'after',text:'工作台留言'})).actor.entry,'workbench');
+  await assert.rejects(web.approveInvestigation(id,approval),{status:409,code:'investigation-thread-mismatch'});
   const missingCheckout = {cwd: path.join(home, 'removed-checkout'), turn_id: 't1'};
   await runHook('UserPromptSubmit', {...missingCheckout, prompt: '普通消息'});
   await runHook('UserPromptSubmit', {...missingCheckout, prompt: '普通消息'});
@@ -1185,15 +1190,16 @@ test('Antigravity cross-instance resume keeps observer private hint when archivi
   assert.equal(checks.size, 1);
 });
 
-test('Antigravity workbench startup skips unchanged context for a human turn and resumes after Stop', async t => {
+test('Antigravity archives human input after startup and resumes after Stop', async t => {
   const {db, service, threadId, prompt, fire, userStep} = await antigravityFixture(t, true);
   db.putCommunicationThread({...service.binding(threadId), finalization: {decisionId: 'fixture'}});
-  assert.equal(service.view(threadId).channel, 'workbench');
+  assert.equal(service.view(threadId).channel, 'parallel');
   service.message(threadId, {operationKey: 'workbench-start', text: '工作台未读事项'},
     {role: 'user', entry: 'workbench'});
   await userStep(0, prompt);
   assert.match(JSON.stringify(await fire('SessionStart')), /工作台未读事项/);
-  assert.deepEqual(await fire('PreInvocation'), {});
+  assert.match(JSON.stringify(await fire('PreInvocation')), /请核对本单进度/);
+  assert.equal(service.view(threadId).events.at(-1).message.text, prompt);
   assert.equal((await fire('Stop', {terminationReason: 'NO_TOOL_CALL'})).decision, 'continue');
   await userStep(1, '下一轮');
   assert.match(JSON.stringify(await fire('PreInvocation', {lastUserInput: '下一轮',
@@ -1262,7 +1268,6 @@ test('command receipts replay normalized HTTP writes and serialize answers from 
   const service = communicationService(store);
   const thread = service.bind({repository, issue: 7, session});
   const {threadId} = thread;
-  store.putCommunicationThread({...thread, finalization: {decisionId: 'launch'}});
   const server = await listenCommunication(service, {port: 0});
   t.after(() => server.close());
   const client = (role, directory, url = server.url) => {
@@ -1295,13 +1300,18 @@ test('command receipts replay normalized HTTP writes and serialize answers from 
   const exited = once(second, 'exit');
   t.after(async () => { second.kill(); await exited; });
   const [ready] = await Promise.race([once(second.stdout, 'data'), exited.then(([code]) => { throw Error('serve 提前退出 ' + code); })]);
-  const otherUser = client('workbench', 'second-user', JSON.parse(ready).url);
+  const otherUser = client('agent', 'second-agent', JSON.parse(ready).url);
   const compete = (sender, option) => sender.answer(threadId, asked.request.requestId,
-    {operationKey: 'answer', answer: {option}});
+    {operationKey: 'answer', answer: {option}}, sender === otherUser ? {entry: 'main-agent'} : undefined);
   const attempts = await Promise.allSettled([compete(user, '甲'), compete(otherUser, '乙')]);
   const successes = attempts.filter(a => a.status === 'fulfilled');
   const failures = attempts.filter(a => a.status === 'rejected');
   assert.equal(successes.length, 1);
+  const winner = successes[0].value;
+  const webWon = winner.actor.entry === 'workbench';
+  assert.deepEqual(await compete(webWon ? user : otherUser, webWon ? '甲' : '乙'), {...winner, duplicate: true});
+  assert.deepEqual((await otherUser.events(threadId)).openRequests, []);
+  assert.equal((await user.view(threadId)).requests[0].state, 'resolved');
   assert.deepEqual(failures.map(({reason}) => [reason.status, reason.code]), [[409, 'request-not-open']]);
   assert.deepEqual(store.communicationEvents(threadId).filter(e => e.type === 'input.resolved').map(e => e.eventId),
     [successes[0].value.eventId]);

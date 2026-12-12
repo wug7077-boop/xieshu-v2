@@ -119,9 +119,7 @@ test('工单草稿与原主会话经过已授权的两个入口完成修改、�
   const question = { operationKey: 'clarify-example', decisionKey: 'docs:retry-example', kind: 'choice',
     question: '是否提供命令行示例？', options: ['提供', '省略'] };
   await t.test('AC2 工作台提出对草稿条目的修改，原主会话修订；两个入口各受理一次答复', async () => {
-    // 定稿回执经原会话确认后该事项沿全局入口开放：这里写入确认记录，模拟 E 之后的任务对话。
-    store.putCommunicationThread({...store.communicationThread(id),
-      finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
+    // 整个草稿修改与答复流程在定稿前进行。
     await control(true);
     assert.equal((await write('threads/' + id + '/messages', 'POST',
       { operationKey: 'bad-item', text: '建议修改', replyTo: 1, draftItem: 'D3' })).status, 422);
@@ -157,18 +155,18 @@ test('工单草稿与原主会话经过已授权的两个入口完成修改、�
     await control(false);
     const inSession = await direct.request(id, { ...question, decisionKey: 'docs:release-note', operationKey: 'ask-native',
       question: '发布说明包含示例吗？', options: ['附上示例', '不用'] });
-    const oldEntry = await write('threads/' + id + '/input-requests/' + inSession.request.requestId + '/answer', 'PUT',
-      { operationKey: 'old-entry', answer: { option: '不用' } });
-    assert.equal((await oldEntry.json()).code, 'channel-changed');
     const nativeInput = { prompt: '附上示例' };
     await hook('UserPromptSubmit', 'native-1', nativeInput);
     await hook('UserPromptSubmit', 'native-1', nativeInput);
     await hook('Stop', 'native-1', { last_assistant_message: '已把示例纳入发布说明。' });
+    const oldEntry = await write('threads/' + id + '/input-requests/' + inSession.request.requestId + '/answer', 'PUT',
+      { operationKey: 'old-entry', answer: { option: '不用' } });
+    assert.equal((await oldEntry.json()).code, 'request-not-open');
     const nativeAnswer = await direct.decision(id, 'docs:release-note');
     assert.equal(nativeAnswer.reply.actor.entry, 'main-agent');
     assert.equal(nativeAnswer.request.stage, 'result');
     const view = await get('threads/' + id);
-    assert.equal(view.channel, 'main-agent');
+    assert.equal(view.channel, 'parallel');
     assert.deepEqual(view.events.filter(event => event.type === 'input.resolved').map(event => event.actor.entry), ['workbench', 'main-agent']);
   });
 

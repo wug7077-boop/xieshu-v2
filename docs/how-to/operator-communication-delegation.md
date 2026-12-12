@@ -1,6 +1,6 @@
 # 任务对话 · 委托、审查、自动续办与观察者指南
 
-本页承接[任务对话操作指南](operator-communication.md)中的后台派工、Worker 报告核收、候选独立审查、工单主会话自动续办、主 Agent 停靠与观察者核对操作；基础往返与入口切换见[任务对话操作指南](operator-communication.md)，外部 IM 连接器、排障表与 HTTP 接口一览见[连接器、排障与接口参考](operator-communication-operations.md)。
+本页承接[任务对话操作指南](operator-communication.md)中的后台派工、Worker 报告核收、候选独立审查、工单主会话自动续办、主 Agent 停靠与观察者核对操作；基础往返与并行受理见[任务对话操作指南](operator-communication.md)，外部 IM 连接器、排障表与 HTTP 接口一览见[连接器、排障与接口参考](operator-communication-operations.md)。
 
 ## 普通工单委托
 
@@ -68,7 +68,7 @@ C notify-report "$REPO" --issue "$ISSUE" --sequence "$REPORT_SEQUENCE" <<'JSON'
 JSON
 ```
 
-`notice.channel` 记录首次办理时的当前入口。工作台管控开启时，事件进入「任务对话」。主会话入口生效时，原主 Agent 将首次返回的问题或消息呈现在当前会话供用户办理。重试沿原报告和原因回读同一通知，整单交付在同一工单只记一次。需要把决定交回 Worker 时，主 Agent 沿对应报告的原生邮件办理。双候选扩展可用工单级 `reader` 凭据，分别按 A、B 的操作 ID 执行 `worker-reports --role reader --delegation <ID>`，以返回的事件 ID 和产物引用汇总。回读没有写入，轮次归集和恢复由 [#113](https://github.com/wug7077-boop/xieshu-v2/issues/113) 办理。
+新通知的 `notice.channel` 为 `parallel`。问题、承诺风险和整单交付通知写入同一条「任务对话」，原主 Agent 同时在本会话呈现。任一端答复后，另一端沿原请求回读结果。重试沿原报告和原因回读同一通知，整单交付在同一工单只记一次。需要把决定交回 Worker 时，主 Agent 沿对应报告的原生邮件办理。双候选扩展可用工单级 `reader` 凭据，分别按 A、B 的操作 ID 执行 `worker-reports --role reader --delegation <ID>`，以返回的事件 ID 和产物引用汇总。回读没有写入，轮次归集和恢复由 [#113](https://github.com/wug7077-boop/xieshu-v2/issues/113) 办理。
 
 ### AO 格式和隔离验证
 
@@ -114,7 +114,7 @@ XIESHU_ISSUE_CORE_V2_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
 
 父单的每项计划填写 `when: "child-terminal"`、`childIssue`、原单 PR 交付的 `childRunId`、`phase`、`action` 及具体 `next`。终点可选 `merged`、`repair-budget-exhausted` 或 `reconciliation-required`。只读核对用 `action: "verify"`。部署用 `deployment`，后续开工用 `start-issue` 并填写 `targetIssue`。两者各需 `authorization: {"requestId":"<父单原选择请求 ID>","option":"<准确选项>"}`。操作端把明确针对该动作的原请求写入计划，答复匹配后才可接手，实际部署或开工仍在原授权入口办理。缺少这项授权的待办显示为待决定。计划按原 Run 固定，登记回执不明时提交同一计划核对。
 
-`replies` 默认为 `true`。接入时尚未回答的请求和接入后提交的请求可被续办。只验证答复链路可以登记 `{"replies":true}`。工作台管控切换后仍回读已保存的同一答复。
+`replies` 默认为 `true`。接入时尚未回答的请求和接入后提交的请求可被续办。只验证答复链路可以登记 `{"replies":true}`。两端提交的答复都沿原请求续办，重复回读不会新增答复。
 
 主会话收到唤醒后，按邮件中的命令读 `continuation`，核对本单 Run、待办、原证据和等待原因。逐项用 `continuation-claim --item <待办 ID>` 认领。返回已认领时，按原 `operationKey` 查实际业务回执，再决定是否还有动作待办。处理答复时先按任务对话 `read`，用 `ack --sequence <原答复序号>` 确认已读。随后用 `message --operation-key <认领键> --text <实际结果或具体阻塞>` 回传，处理答复时加 `--reply-to <原答复序号>`。将返回的结果事件序号交给 `continuation-result --item <待办 ID> --operation-key <认领键> --sequence <结果事件序号> --outcome completed|blocked`。投递、认领与业务结果分开回读。
 

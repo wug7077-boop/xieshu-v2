@@ -10,7 +10,7 @@ export function isValidMaxReviewRounds(value) {
 
 const globalDefaults = {
   'orca.worktreeDisplayName': true,
-  'interaction.operatorChannel': 'workbench',
+  'interaction.operatorChannel': 'parallel',
 };
 const projectDefaults = {
   'clarification.enabled': false,
@@ -28,7 +28,7 @@ const globalSchema = {
   fields: {
     'orca.worktreeDisplayName': booleanConfigField,
     'interaction.operatorChannel': (value, fail) => {
-      if (value !== 'workbench' && value !== 'main-agent') fail('须为 workbench 或 main-agent');
+      if (!['parallel', 'workbench', 'main-agent'].includes(value)) fail('须为 parallel、workbench 或 main-agent');
       return value;
     },
   },
@@ -48,7 +48,12 @@ export const applyGlobalConfigPatch = (current, patch) => applyConfigPatch(curre
 export const applyProjectConfigPatch = (current, patch) => applyConfigPatch(current, patch, projectSchema);
 
 /** Omit the document for defaults. Sources use dotted setting paths. */
-export const resolveGlobalConfig = document => resolveSettings(document, globalSchema, globalDefaults);
+export function resolveGlobalConfig(document) {
+  const resolved = resolveSettings(document, globalSchema, globalDefaults);
+  // 保留旧文档和修订号，所有消费者读取的有效策略始终并行。
+  resolved.values.interaction.operatorChannel = DEFAULT_GLOBAL_CONFIG.interaction.operatorChannel;
+  return resolved;
+}
 export const resolveProjectConfig = document => resolveSettings(document, projectSchema, projectDefaults);
 
 function freezeDefaults(entries) {

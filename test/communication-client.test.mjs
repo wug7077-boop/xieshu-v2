@@ -36,12 +36,12 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   let recorded;
   let readSequence = 0;
   const page = await openPage([
-    service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1, unread: 1 })),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: recorded ? 1 : 0, readSequence }), channel: 'workbench', requests: [], references: {}, investigations: [],
+    service(() => ({ channel: 'parallel' })), listing(thread({ openRequests: 1, unread: 1 })),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: recorded ? 1 : 0, readSequence }), channel: 'parallel', requests: [], references: {}, investigations: [],
       events: recorded ? [{ sequence: 1, type: 'message.recorded', at: AT, actor: user, message: { text: recorded.text, replyTo: null, references: [] } }] : [] } })],
     [new RegExp(`^api/threads/${THREAD}/messages$`), body => { recorded = body; return { body: { sequence: 1, duplicate: false } }; }],
   ]);
-  assert.equal(page.node('channel-pill').textContent, '工作台管控已开启');
+  assert.equal(page.node('channel-pill').textContent, '多端并行（工作台 + 主会话）');
   assert.equal(page.node('thread-count').textContent, '1');
   const [item] = page.node('thread-list').querySelectorAll('button');
   assert.match(item.textContent, /acme\/demo#7.*1 项待答.*1 条待主 Agent 读取/s);
@@ -67,8 +67,8 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   assert.equal(messageStatus(), '任务主 Agent 已读');
 });
 
-test('已释放但未合并的事项在管控开启和停用时均显示只读提示', async () => {
-  let channel = 'workbench';
+test('已释放但未合并的事项在并行和旧配置下均显示只读提示', async () => {
+  let channel = 'parallel';
   let posted = false;
   const summary = thread({releasedAt: AT, lastSequence: 1});
   const oldMessage = {sequence: 1, type: 'message.recorded', at: AT, actor: agent,
@@ -79,7 +79,7 @@ test('已释放但未合并的事项在管控开启和停用时均显示只读�
       requests: [], references: {}, investigations: [], events: [oldMessage]}})],
     [new RegExp(`^api/threads/${THREAD}/messages$`), () => { posted = true; return {body: {sequence: 2}}; }],
   ], {search: `?thread=${THREAD}`});
-  for (const entry of ['workbench', 'main-agent']) {
+  for (const entry of ['parallel', 'workbench', 'main-agent']) {
     channel = entry;
     await page.tick();
     assert.equal(page.node('channel-notice').hidden, false);
@@ -100,9 +100,9 @@ test('任务对话高亮异常停止，展示待办与恢复后的消息和当�
   const events = [{type: 'agent.stopped', sequence: 1, at: AT, actor: {role: 'control'},
     stoppage: {phase: 'checking-ci', reason: 'block-limit', pending: [{reason: '处理用户留言 #7'}], lastSummary: '前一轮已经回报'}}];
   const page = await openPage([
-    service(() => ({channel: 'workbench'})),
+    service(() => ({channel: 'parallel'})),
     [/^api\/threads\?/, () => ({body: {threads: [thread({agentStopped})]}})],
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: thread({lastSequence: events.length}), channel: 'workbench',
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: thread({lastSequence: events.length}), channel: 'parallel',
       requests: [], references: {}, investigations: [], events, driveState, agentStopped}})],
   ]);
   const item = () => page.node('thread-list').querySelectorAll('button')[0];
@@ -150,8 +150,8 @@ test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
     type: 'delivery.changed', at: AT, actor: {role: 'control'}, delivery: {phase, ...delivery}}));
   const summary = thread({lastSequence: events.length});
   const page = await openPage([
-    service(() => ({channel: 'workbench'})), listing(summary),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'workbench',
+    service(() => ({channel: 'parallel'})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'parallel',
       requests: [], references: {}, investigations: [], events}})],
   ], {search: `?thread=${THREAD}`});
   for (const [index, [, label]] of phases.entries()) {
@@ -175,7 +175,7 @@ test('线程列表只为待人工合并批准与审查停损裁决显示对应�
     {state: 'WAITING_HUMAN', waiting: {kind: 'idle'}}, {state: 'WAITING_EXTERNAL', waiting: {kind: 'delivery'}},
     {...approvalWait(22, 'c'.repeat(40)), state: 'WAITING_EXTERNAL'}, undefined];
   const page = await openPage([
-    service(() => ({channel: 'workbench'})),
+    service(() => ({channel: 'parallel'})),
     [/^api\/threads\?/, () => ({body: {threads: driveStates.map((driveState, index) =>
       thread({threadId: `${THREAD}-${index}`, issue: 7 + index, driveState}))}})],
   ]);
@@ -187,9 +187,9 @@ test('线程列表只为待人工合并批准与审查停损裁决显示对应�
 test('合并批准头部提示链接到当前 PR 和真实交付，同一原因下更换 PR 或 SHA 也刷新', async () => {
   let driveState = approvalWait(21, 'a'.repeat(40));
   const page = await openPage([
-    service(() => ({channel: 'workbench'})),
+    service(() => ({channel: 'parallel'})),
     [/^api\/threads\?/, () => ({body: {threads: [thread({driveState})]}})],
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: thread(), channel: 'workbench',
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: thread(), channel: 'parallel',
       requests: [], references: {}, investigations: [], events: [], driveState}})],
   ]);
   await page.node('thread-list').querySelector('button').fire('click');
@@ -226,9 +226,9 @@ test('审查停损头部显示候选和裁决原因，恢复外部等待后清�
   const sha = 'c'.repeat(40);
   let driveState = reviewRiskWait(sha);
   const page = await openPage([
-    service(() => ({channel: 'workbench'})),
+    service(() => ({channel: 'parallel'})),
     [/^api\/threads\?/, () => ({body: {threads: [thread({driveState})]}})],
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: thread(), channel: 'workbench',
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: thread(), channel: 'parallel',
       requests: [], references: {}, investigations: [], events: [], driveState}})],
   ], {search: `?thread=${THREAD}`});
   const header = page.node('thread-drive');
@@ -257,8 +257,8 @@ test('工单显示两个候选的报告、产物和主 Agent 核收，候选交�
     reception: {reportSequence: 1, note: '已核对 A 的证据，B 继续实施'}});
   const summary = thread({lastSequence: 3, openRequests: 0});
   const page = await openPage([
-    service(() => ({channel: 'workbench'})), listing(summary),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'workbench', requests: [], references: {}, investigations: [], events}})],
+    service(() => ({channel: 'parallel'})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'parallel', requests: [], references: {}, investigations: [], events}})],
   ], {search: `?thread=${THREAD}`});
   const timeline = page.node('timeline');
   assert.match(timeline.textContent, /Worker 已交卷.*候选 A.*候选 SHA.*阶段进展.*候选 B.*核收报告.*B 继续实施/s);
@@ -269,7 +269,7 @@ test('工单显示两个候选的报告、产物和主 Agent 核收，候选交�
 
 test('答复只提交一次，状态依次显示已保存、已读与已回传结果', async () => {
   let stage = 'open';
-  let channel = 'workbench';
+  let channel = 'parallel';
   const answers = [];
   const page = await openPage([
     service(() => ({ channel })), listing(thread()),
@@ -303,14 +303,13 @@ test('答复只提交一次，状态依次显示已保存、已读与已回传�
   }
   assert.equal(timeline.querySelectorAll('a').find(link => link.href === '#event-3').textContent, '处理结果 #3');
 
-  // 管控停用：页面只读，待答请求不再提供表单；控制端停机时给出启动提示并锁定留言。
+  // 旧入口字段不再锁定工作台，控制端停机仍锁定写入。
   channel = 'main-agent';
   stage = 'open';
   await page.context.refresh();
-  assert.equal(form(), null);
-  assert.match(timeline.textContent, /工作台管控已停用，请在任务主 Agent 会话里答复。/);
-  assert.equal(page.node('channel-notice').hidden, false);
-  assert.equal(page.node('send').disabled, true);
+  assert.ok(form());
+  assert.equal(page.node('channel-notice').hidden, true);
+  assert.equal(page.node('send').disabled, false);
   channel = undefined;
   await page.context.refresh();
   assert.equal(page.node('channel-pill').textContent, '控制端未启动');
@@ -319,10 +318,10 @@ test('答复只提交一次，状态依次显示已保存、已读与已回传�
 });
 
 test('回执不明时同一内容沿用原操作键，被拒的答复移除表单', async () => {
-  const outcomes = [new Error('连接中断'), { status: 409, body: { error: '工作台管控已停用，请在主 Agent 会话答复', code: 'channel-changed' } }];
+  const outcomes = [new Error('连接中断'), { status: 409, body: { error: '请求已答复，冲突答复不能再次终结请求', code: 'request-not-open' } }];
   const page = await openPage([
-    service(() => ({ channel: 'workbench' })), listing(thread()),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { ...askedView('open', 'workbench'),
+    service(() => ({ channel: 'parallel' })), listing(thread()),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { ...askedView('open', 'parallel'),
       requests: [{ requestId: 'r1', kind: 'clarification', question: '重试超时设为多少秒？', options: undefined, target: null,
         sequence: 1, at: AT, actor: agent, state: 'open', answer: null, resolution: null, closure: null, result: null, stage: 'open' }] } })],
     [/\/answer$/, () => outcomes.shift()],
@@ -338,11 +337,11 @@ test('回执不明时同一内容沿用原操作键，被拒的答复移除表�
   assert.deepEqual(page.calls.filter(call => call.method === 'PUT').map(call => call.body),
     [{ operationKey: 'key-1', answer: { text: '30 秒' } }, { operationKey: 'key-1', answer: { text: '30 秒' } }]);
   assert.equal(timeline.querySelector('form'), null);
-  assert.match(page.node('feedback').textContent, /工作台管控已停用，请在主 Agent 会话答复。可刷新后查看最新进展。/);
+  assert.match(page.node('feedback').textContent, /请求已答复，冲突答复不能再次终结请求。可刷新后查看最新进展。/);
 });
 
 test('草稿条目的修改提议保留版本和条目，修订及交付可回到原证据', async () => {
-  let channel = 'workbench';
+  let channel = 'parallel';
   let releasedAt;
   let proposal;
   const items = [{ id: 'D1', status: 'confirmed', text: '重试三次' }, { id: 'D2', status: 'open', text: '是否提供示例？' }];
@@ -384,8 +383,8 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
   releasedAt = undefined;
   channel = 'main-agent';
   await page.context.refresh();
-  assert.equal(timeline.querySelectorAll('button').length, 0);
-  assert.equal(page.node('send').disabled, true);
+  assert.equal(timeline.querySelectorAll('button').length, 2);
+  assert.equal(page.node('send').disabled, false);
 });
 
 const DECISION = 'recover-release-01';
@@ -417,12 +416,55 @@ function investigationView({ channel, status = 'pending', dispatches = [], waiti
 }
 const details = '/xieshu/investigations/';
 
+test('旧审批卡和批准通知按首次批准来源展示，保留补录人，缺来源时沿用原事件', async () => {
+  for (const [source, label] of [
+    [{type: 'operator-main-agent'}, '用户 · 主会话'],
+    [{type: 'operator-source', principal: 'reviewer-7'}, 'reviewer-7'],
+    [undefined, '用户 · 工作台'],
+  ]) {
+    const view = investigationView({channel: 'parallel', status: 'approved'});
+    const event = view.events[2];
+    event.investigationApproval.source = source;
+    const original = structuredClone(event);
+    const page = await openPage([
+      service(() => ({channel: 'parallel'})), listing(view.thread),
+      [new RegExp('^api/threads/' + THREAD + '$'), () => ({body: view})],
+    ], {search: '?thread=' + THREAD});
+    const timeline = page.node('timeline');
+    assert.ok(timeline.querySelector('.investigation-card').textContent.includes(label + ' · 批准于'));
+    const approval = timeline.querySelector('.investigation-approval');
+    assert.equal(approval.querySelector('.who').textContent, '用户 · 工作台');
+    if (source) assert.match(approval.textContent, /记录人 用户 · 工作台/);
+    assert.equal(approval.querySelector('.text').textContent, (source ? label : '') + '批准了调查 ' + DECISION);
+    assert.deepEqual(event, original);
+  }
+});
+
+test('合并或释放后，刷新关闭尚在显示的待答表单和审批卡操作', async () => {
+  for (const closed of [{mergedDelivery: {mergeSha: 'a'.repeat(40)}}, {releasedAt: AT}]) {
+    const view = investigationView({channel: 'parallel'});
+    const page = await openPage([
+      service(() => ({channel: 'parallel'})), listing(view.thread),
+      [new RegExp(`^api/threads/${THREAD}$`), () => ({body: view})],
+    ], {search: `?thread=${THREAD}`});
+    const timeline = page.node('timeline');
+    assert.ok(timeline.querySelector('form.answer'));
+    assert.match(timeline.textContent, /批准调查/);
+    Object.assign(view.thread, closed);
+    await page.tick();
+    assert.equal(page.node('send').disabled, true);
+    assert.equal(timeline.querySelector('form.answer'), null);
+    assert.doesNotMatch(timeline.textContent, /批准调查/);
+    assert.match(timeline.textContent, /旧格式是否保留/);
+  }
+});
+
 test('已释放事项的调查卡保留详情并隐藏批准和派发核对操作', async () => {
   let status = 'pending';
   const page = await openPage([
-    service(() => ({channel: 'workbench'})), listing(thread({releasedAt: AT})),
+    service(() => ({channel: 'parallel'})), listing(thread({releasedAt: AT})),
     [new RegExp(`^api/threads/${THREAD}$`), () => {
-      const view = investigationView({channel: 'workbench', status, dispatches: status === 'approved' ? [pendingDispatch] : []});
+      const view = investigationView({channel: 'parallel', status, dispatches: status === 'approved' ? [pendingDispatch] : []});
       view.thread = {...view.thread, releasedAt: AT, openRequests: 0};
       view.events = view.events.filter(event => event.type !== 'input.requested');
       view.requests = [];
@@ -441,13 +483,13 @@ test('已释放事项的调查卡保留详情并隐藏批准和派发核对操�
 });
 
 test('宿主权限调查卡显示执行方式和权限说明，批准沿原预览版本提交', async () => {
-  const body = investigationView({ channel: 'workbench' });
+  const body = investigationView({ channel: 'parallel' });
   body.events[0] = { ...preview, investigation: {
     ...preview.investigation, executionMode: 'host-permissions', executionNotice: '可能触及共享状态、凭据及外部服务。',
   } };
   const sends = [];
   const page = await openPage([
-    service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1 })),
+    service(() => ({ channel: 'parallel' })), listing(thread({ openRequests: 1 })),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({ body })],
     [new RegExp(`^api/threads/${THREAD}/investigation-approvals$`), input => {
       sends.push(input);
@@ -464,13 +506,11 @@ test('宿主权限调查卡显示执行方式和权限说明，批准沿原预�
   assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION }]);
 });
 
-test('工单定稿确认前留言和答复留在任务主 Agent 会话，调查审批卡照常办理；确认后在工作台继续', async () => {
-  // 管控已开启：E 之前本事项的入口仍是原会话，E 回执经原会话确认后才切到工作台。
-  const entry = { current: 'main-agent' };
+test('工单定稿前同时开放留言、答复和调查审批，批准后只闭合对应的卡', async () => {
   const sends = [];
   const page = await openPage([
-    service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1 })),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { ...investigationView({ channel: 'workbench', status: sends.length ? 'approved' : 'pending' }), entry: entry.current } })],
+    service(() => ({ channel: 'parallel' })), listing(thread({ openRequests: 1 })),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { ...investigationView({ channel: 'parallel', status: sends.length ? 'approved' : 'pending' }), entry: 'parallel' } })],
     [new RegExp(`^api/threads/${THREAD}/investigation-approvals$`), body => {
       sends.push(body);
       return { body: { threadId: THREAD, decisionId: DECISION, revision: REVISION, source: { type: 'operator-workbench' }, decidedAt: AT, dispatch: { status: 'delivered' } } };
@@ -479,20 +519,15 @@ test('工单定稿确认前留言和答复留在任务主 Agent 会话，调查�
   const timeline = page.node('timeline');
   const buttons = label => timeline.querySelectorAll('button').filter(node => node.textContent === label);
   assert.equal(page.node('thread').hidden, false);
-  assert.equal(page.node('channel-notice').hidden, false);
-  assert.match(page.node('channel-notice').textContent, /本事项尚未定稿：留言和答复先由任务主 Agent 会话受理，定稿后在这里继续。调查审批卡照常办理。/);
-  assert.equal(page.node('send').disabled, true);
-  // 待答问题只提示到原会话答复，没有答复表单；审批卡仍可在工作台批准。
-  assert.equal(timeline.querySelectorAll('form.answer').length, 0);
-  assert.match(timeline.textContent, /本事项尚未定稿，请在任务主 Agent 会话里答复。/);
+  assert.equal(page.node('channel-notice').hidden, true);
+  assert.equal(page.node('send').disabled, false);
+  assert.equal(timeline.querySelectorAll('form.answer').length, 1);
   assert.equal(buttons('批准调查').length, 1);
   await buttons('批准调查')[0].fire('click');
   await page.settle();
   assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION }]);
-  assert.match(timeline.textContent, /已批准/s);
-
-  // E 回执经原会话确认后：提示收起，留言与答复表单回到工作台。
-  entry.current = 'workbench';
+  assert.match(timeline.querySelector('.investigation-card').textContent, /已批准.*用户 · 工作台 · 批准于/s);
+  assert.equal(buttons('批准调查').length, 0);
   await page.tick();
   assert.equal(page.node('channel-notice').hidden, true);
   assert.equal(page.node('send').disabled, false);
@@ -505,8 +540,8 @@ test('审批卡直接批准，派发待核对时沿同一决定重试，后续�
   // 第一次点击后已有批准但派发待核对；再点一次沿同一决定核对为已派发。
   const stage = () => sends.length === 0 ? 'pending' : sends.length === 1 ? 'reconcile' : 'delivered';
   const page = await openPage([
-    service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1 })),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: investigationView({ channel: 'workbench', status: stage() === 'pending' ? 'pending' : 'approved',
+    service(() => ({ channel: 'parallel' })), listing(thread({ openRequests: 1 })),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: investigationView({ channel: 'parallel', status: stage() === 'pending' ? 'pending' : 'approved',
       dispatches: [pendingDispatch, deliveredDispatch].slice(0, sends.length) }) })],
     [new RegExp(`^api/threads/${THREAD}/investigation-approvals$`), body => {
       sends.push(body);
@@ -555,9 +590,9 @@ test('批准一次后，审批卡自动回读等待原因和原 Run 派发回执
   const dispatches = [];
   let waitingReason;
   const routes = [
-    service(() => ({ channel: 'workbench' })), listing(thread({ openRequests: 1 })),
+    service(() => ({ channel: 'parallel' })), listing(thread({ openRequests: 1 })),
     [new RegExp('^api/threads/' + THREAD + '$'), () => ({ body: investigationView({
-      channel: 'workbench', status: dispatches.length ? 'approved' : 'pending', dispatches, waitingReason,
+      channel: 'parallel', status: dispatches.length ? 'approved' : 'pending', dispatches, waitingReason,
     }) })],
     [new RegExp('^api/threads/' + THREAD + '/investigation-approvals$'), () => {
       const waiting = { status: 'awaiting-session' };
@@ -598,7 +633,7 @@ test('调查详情只回读，清单沿同一决定更新原派发回执和调�
     status: 'approved', dispatch: receipt.status, findingsCount: findings.length, decidedAt: AT, threadId: THREAD });
   const page = await openPage([
     [/^api\/repositories$/, () => ({ body: { repositories: ['acme/demo'] } })],
-    [/^api\/channel$/, () => ({ body: { channel: 'workbench' } })],
+    [/^api\/channel$/, () => ({ body: { channel: 'parallel' } })],
     [/^api\/investigations\/list$/, () => ({ body: [row()] })],
     [/^api\/investigations\/review$/, () => ({ body: { ...row(), revision: REVISION,
       binding: { ...preview.investigation, agent: 'claude', scope: preview.investigation }, approvalChannel: 'main-agent',
@@ -608,7 +643,7 @@ test('调查详情只回读，清单沿同一决定更新原派发回执和调�
   assert.match(page.node('review-list').textContent, /已批准等待绑定会话/);
   assert.match(readback.textContent, /正在等待绑定的任务会话在原 Run 派发.*原会话正忙.*操作键 wake-investigation/s);
   assert.match(page.node('review-conversation').href, /#event-1$/);
-  assert.equal(page.node('review-channel').hidden, true);
+  assert.equal(page.node('review-channel').hidden, false);
   const selected = page.node('review-conversation');
   selected.focus();
   receipt.waitingReason = '正在核对原会话';
@@ -631,24 +666,78 @@ test('调查详情只回读，清单沿同一决定更新原派发回执和调�
   assert.ok(page.calls.every(call => ['api/repositories', 'api/channel', 'api/investigations/list', 'api/investigations/review'].includes(call.url)));
 });
 
-test('工作台管控开启时，未绑定对话的调查只提示去主会话批准', async () => {
+test('仅有一份待核对调查时定时和重新可见都能回读，送达并记录结果后停止', async () => {
+  let receipt = pendingDispatch;
+  let findings = [];
+  const row = () => ({decisionId: DECISION, topic: 'recover', objective: preview.investigation.objective,
+    status: 'approved', dispatch: receipt.status, findingsCount: findings.length, decidedAt: AT, threadId: THREAD});
+  const page = await openPage([
+    [/^api\/repositories$/, () => ({body: {repositories: ['acme/demo']}})],
+    [/^api\/channel$/, () => ({body: {channel: 'parallel'}})],
+    [/^api\/investigations\/list$/, () => ({body: [row()]})],
+    [/^api\/investigations\/review$/, () => ({body: {...row(), revision: REVISION,
+      binding: {...preview.investigation, agent: 'claude', scope: preview.investigation}, approvalChannel: 'parallel',
+      operationKey: receipt.operationKey, delivery: receipt.delivery, findings, markdown: '', previewSequence: 1}})],
+  ], {search: '?decision=' + DECISION, investigationDetails: true});
+  const {document} = page.context;
+  const readback = page.node('review-receipts');
+  assert.match(readback.textContent, /待核对.*investigation-uuid/s);
+  const before = page.calls.length;
+  await page.tick();
+  assert.deepEqual(page.calls.slice(before).map(call => call.url), ['api/investigations/list']);
+  document.visibilityState = 'hidden';
+  receipt = deliveredDispatch;
+  await page.tick();
+  assert.equal(page.calls.length, before + 1);
+  document.visibilityState = 'visible';
+  await document.fire('visibilitychange');
+  assert.match(readback.textContent, /已派发.*Run run_1 · Task task_1 · Dispatch ctx_1/s);
+  assert.doesNotMatch(readback.textContent, /待核对/);
+  findings = [{path: 'findings/reconciled.md'}];
+  await page.tick();
+  assert.match(readback.textContent, /findings\/reconciled.md/);
+  assert.match(page.node('review-list').textContent, /已批准已记录/);
+  const done = page.calls.length;
+  await page.tick();
+  await document.fire('visibilitychange');
+  assert.equal(page.calls.length, done);
+  assert.ok(page.calls.slice(before).every(call => /^api\/investigations\/(list|review)$/.test(call.url)));
+});
+
+test('待核对清单没有选中项时也持续回读，回执和结果齐备后停止', async () => {
+  const row = {decisionId: DECISION, status: 'approved', dispatch: 'pending-reconciliation', findingsCount: 0};
+  const page = await openPage([
+    [/^api\/repositories$/, () => ({body: {repositories: ['acme/demo']}})],
+    [/^api\/channel$/, () => ({body: {channel: 'parallel'}})],
+    [/^api\/investigations\/list$/, () => ({body: [{...row}]})],
+  ], {investigationDetails: true});
+  const before = page.calls.length;
+  row.dispatch = 'delivered';
+  await page.tick();
+  row.findingsCount = 1;
+  await page.tick();
+  await page.tick();
+  assert.deepEqual(page.calls.slice(before).map(call => call.url), ['api/investigations/list', 'api/investigations/list']);
+});
+
+test('未绑定对话的调查只提示去主会话批准', async () => {
   const row = {decisionId: DECISION, topic: 'recover', objective: preview.investigation.objective,
     status: 'pending', threadId: null};
-  for (const enabled of [true, false]) {
+  for (const channel of ['parallel', 'main-agent']) {
     const page = await openPage([
       [/^api\/repositories$/, () => ({body: {repositories: ['acme/demo']}})],
-      [/^api\/channel$/, () => ({body: {channel: enabled ? 'workbench' : 'main-agent'}})],
+      [/^api\/channel$/, () => ({body: {channel}})],
       [/^api\/investigations\/list$/, () => ({body: [row]})],
       [/^api\/investigations\/review$/, () => ({body: {...row, revision: REVISION, markdown: '', findings: [],
         binding: {...preview.investigation, agent: 'claude', scope: preview.investigation}, approvalChannel: 'main-agent'}})],
     ], {search: '?decision=' + DECISION, investigationDetails: true});
-    assert.equal(page.node('review-channel').hidden, enabled);
+    assert.equal(page.node('review-channel').hidden, channel !== 'parallel');
     assert.match(page.node('review-receipts').textContent, /请在任务主 Agent 会话确认/);
   }
 });
 
-test('被拒绝的批准显示控制端给出的原因，失效的预览、管控关闭和未装配详情页时没有批准入口', async () => {
-  let options = { channel: 'workbench' };
+test('被拒绝的批准显示控制端给出的原因，失效的预览不能批准，旧配置不锁定有效审批卡', async () => {
+  let options = { channel: 'parallel' };
   const replies = [{ status: 409, body: { error: '目标树绑定已改变，请恢复原树或重新回 A 放行', code: 'investigation-rejected' } }];
   const page = await openPage([
     service(() => ({ channel: options.channel })), listing(thread({ openRequests: 1 })),
@@ -674,18 +763,17 @@ test('被拒绝的批准显示控制端给出的原因，失效的预览、管�
   assert.equal(buttons('批准调查').length, 1);
 
   // 同一决定换了预览：旧审批卡显示失效，不能再批准，也没有派发可核对。
-  options = { channel: 'workbench', status: 'stale' };
+  options = { channel: 'parallel', status: 'stale' };
   await page.context.refresh();
   assert.match(card().textContent, /已失效.*不能再批准/s);
   assert.equal(buttons('批准调查').length, 0);
   assert.equal(buttons('核对派发状态').length, 0);
   assert.match(timeline.textContent, /调查决定 recover-release-01 · 已失效 · recover/s);
 
-  // 管控关闭：批准改在任务主 Agent 会话办理。
   options = { channel: 'main-agent' };
   await page.context.refresh();
-  assert.equal(buttons('批准调查').length, 0);
-  assert.match(card().textContent, /工作台管控已停用，请在任务主 Agent 会话确认并批准。/);
+  assert.equal(buttons('批准调查').length, 1);
+  assert.doesNotMatch(card().textContent, /工作台管控/);
 });
 
 test('认领超时卡展示送达时间、待办和交接命令，手动重发沿原告警幂等', async () => {
@@ -694,9 +782,9 @@ test('认领超时卡展示送达时间、待办和交接命令，手动重发�
     alert: {wakeKey: 'wake-1', deliveredAt: AT, itemIds: ['user-message:1','user-message:2']}}];
   const posts = [];
   const page = await openPage([
-    service(() => ({channel: 'workbench'})), listing(summary),
+    service(() => ({channel: 'parallel'})), listing(summary),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, events, requests: [], references: {},
-      channel: 'workbench', investigations: []}})],
+      channel: 'parallel', investigations: []}})],
     [new RegExp(`^api/threads/${THREAD}/re-nudge$`), body => { posts.push(body); return {body: {status: 'deferred'}}; }],
   ], {search: `?thread=${THREAD}`});
   const card = () => page.node('timeline').querySelector('.wake-overdue');
@@ -726,12 +814,12 @@ test('只读实例显示能力，隐藏写操作，认领超时命令带上完�
   const summary = thread({threadId: explicit, projectId: 'project:acme/demo', containerId: 'acceptance', instanceId: 'issue:7',
     businessType: 'acceptance', capabilities: ['read-only-workspace', 'communication-thread', 'acceptance-report'],
     mergedDelivery: {mergeSha: 'a'.repeat(40)}, lastSequence: 3});
-  const body = {...investigationView({channel: 'workbench'}), thread: summary};
+  const body = {...investigationView({channel: 'parallel'}), thread: summary};
   body.events[0] = {...preview, threadId: explicit, investigation: {...preview.investigation, executionMode: 'host-permissions'}};
   body.events.push({eventId: 'alert-id', sequence: 3, type: 'claim-overdue', actor: {role: 'control'}, at: AT,
     alert: {wakeKey: 'wake-1', deliveredAt: AT, itemIds: ['user-message:1']}, wakeStatus: 'settled'});
   const page = await openPage([
-    service(() => ({channel: 'workbench'})), listing(summary),
+    service(() => ({channel: 'parallel'})), listing(summary),
     [new RegExp(`^api/threads/${explicit}$`), () => ({body})],
   ], {search: `?thread=${explicit}`});
   const timeline = page.node('timeline');
@@ -797,10 +885,10 @@ test('独立审查结论兼容渲染新分项严重度计数与历史事件', as
   ];
   const summary = thread({lastSequence: 2, openRequests: 0});
   const page = await openPage([
-    service(() => ({channel: 'workbench'})),
+    service(() => ({channel: 'parallel'})),
     listing(summary),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({
-      body: {thread: summary, channel: 'workbench', requests: [], references: {}, investigations: [], events},
+      body: {thread: summary, channel: 'parallel', requests: [], references: {}, investigations: [], events},
     })],
   ], {search: `?thread=${THREAD}`});
   assert.equal(
@@ -811,4 +899,24 @@ test('独立审查结论兼容渲染新分项严重度计数与历史事件', as
     page.node('event-2').querySelector('p.text').textContent,
     `委托 del-v3 · 候选 ${shaB} · 3 项发现（阻塞 1 / 建议 2）`,
   );
+});
+
+test('调查详情自动回读主会话批准来源和派发状态', async () => {
+  let approved = false;
+  const row = () => ({decisionId: DECISION, threadId: THREAD, topic: 'recover', objective: preview.investigation.objective,
+    status: approved ? 'approved' : 'pending', dispatch: approved ? 'awaiting-session' : null});
+  const page = await openPage([
+    [/^api\/repositories$/, () => ({body: {repositories: ['acme/demo']}})],
+    [/^api\/channel$/, () => ({body: {channel: 'parallel'}})],
+    [/^api\/investigations\/list$/, () => ({body: [row()]})],
+    [/^api\/investigations\/review$/, () => ({body: {...row(), revision: REVISION, markdown: '', findings: [],
+      binding: {...preview.investigation, agent: 'claude', scope: preview.investigation}, approvalChannel: 'parallel',
+      ...(approved && {source: {type: 'operator-main-agent'}, decidedAt: AT})}})],
+  ], {search: '?decision=' + DECISION, investigationDetails: true});
+  const receipts = page.node('review-receipts');
+  assert.match(receipts.textContent, /尚未批准.*审批卡.*原主会话/s);
+  approved = true;
+  await page.tick();
+  assert.match(receipts.textContent, /已批准于.*任务主 Agent 会话.*正在等待绑定/s);
+  assert.doesNotMatch(receipts.textContent, /尚未批准/);
 });

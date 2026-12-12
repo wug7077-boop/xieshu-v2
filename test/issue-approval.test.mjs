@@ -127,7 +127,7 @@ test('a slow old GitHub observation loses CAS to a newer approval', async t => {
   assert.equal((await readIssueApproval(repo, issue, {filename})).decisionId, 'fast-new');
 });
 
-test('the issue conversation moves to the workbench only when its bound session confirms the current receipt of that issue', async t => {
+test('only the bound session confirms the receipt, both entries remain available', async t => {
   const filename = await fixture(t);
   const session = '11111111-1111-4111-8111-111111111111';
   const outsider = '22222222-2222-4222-8222-222222222222';
@@ -152,44 +152,44 @@ test('the issue conversation moves to the workbench only when its bound session 
   await assert.rejects(approveIssue(repo, issue, card.revision, 'failed', {filename, session, now,
     request: async () => { throw new Error('remote unavailable'); }}), /remote unavailable/);
   await assert.rejects(approveIssue(repo, issue, '0'.repeat(64), 'drifted', {filename, request: current, session, now}), /工单版本已变化/);
-  assert.deepEqual([await readIssueApproval(repo, issue, {filename, session}), finalization(), await entry()], [null, undefined, 'main-agent']);
+  assert.deepEqual([await readIssueApproval(repo, issue, {filename, session}), finalization(), await entry()], [null, undefined, 'parallel']);
   // 维护者命令行、别的会话和其他事项的回执都不带原会话的确认。
   const cli = await approveIssue(repo, issue, card.revision, 'from-cli', {filename, request: current, now});
   const other = await approveIssue(repo, issue, card.revision, 'other-session', {filename, request: current, session: outsider, now});
   const foreign = await approveIssue(repo, issue + 1, card.revision, 'another-issue', {filename, request: anyIssue, session, now});
   for (const receipt of [cli, other, foreign]) assert.equal('conversation' in receipt, false);
-  assert.deepEqual([finalization(), await entry()], [undefined, 'main-agent']);
+  assert.deepEqual([finalization(), await entry()], [undefined, 'parallel']);
   assert.equal('conversation' in await readIssueApproval(repo, issue, {filename}), false);
-  assert.deepEqual((await readIssueApproval(repo, issue, {filename, session})).conversation, {threadId, entry: 'main-agent', workbench: null});
+  assert.deepEqual((await readIssueApproval(repo, issue, {filename, session})).conversation, {threadId, entry: 'parallel', workbench});
 
-  // 原会话确认本事项当前生效、与审阅版本一致的回执：入口切到工作台并返回直达链接；同键重试取回同一回执和首次确认的时间。
+  // 原会话确认本事项当前生效、与审阅版本一致的回执：返回直达链接；同键重试取回同一回执和首次确认的时间。
   const confirmed = await approveIssue(repo, issue, card.revision, 'confirmed', {filename, request: current, session, now});
-  assert.deepEqual(confirmed.conversation, {threadId, entry: 'workbench', workbench});
+  assert.deepEqual(confirmed.conversation, {threadId, entry: 'parallel', workbench});
   const first = finalization();
-  assert.deepEqual([first.decisionId, first.revision, typeof first.at, await entry()], ['confirmed', card.revision, 'string', 'workbench']);
+  assert.deepEqual([first.decisionId, first.revision, typeof first.at, await entry()], ['confirmed', card.revision, 'string', 'parallel']);
   assert.deepEqual(await approveIssue(repo, issue, card.revision, 'confirmed', {filename, session, now,
     request: async () => { throw new Error('retry must not reread GitHub'); }}), confirmed);
   assert.equal(finalization().at, first.at);
   assert.deepEqual((await readIssueApproval(repo, issue, {filename, session})).conversation, confirmed.conversation);
 
-  // 关闭全局管控：回执照样确认，事项仍在原会话答复；重新开启后沿已确认的回执切到工作台。
+  // 两种旧偏好均不影响定稿确认或直达链接。
   const changed = issueRequest({acceptance: 'AC1: export keeps metadata'});
   const next = (await previewIssue(repo, issue, {request: changed})).card;
   await setSetting('interaction.operatorChannel', 'main-agent', {filename});
   const quiet = await approveIssue(repo, issue, next.revision, 'quiet', {filename, request: changed, session, now});
-  assert.deepEqual(quiet.conversation, {threadId, entry: 'main-agent', workbench: null});
-  assert.deepEqual([await entry(), finalization().decisionId], ['main-agent', 'quiet']);
+  assert.deepEqual(quiet.conversation, {threadId, entry: 'parallel', workbench});
+  assert.deepEqual([await entry(), finalization().decisionId], ['parallel', 'quiet']);
   await setSetting('interaction.operatorChannel', 'workbench', {filename});
-  assert.deepEqual([await entry(), (await readIssueApproval(repo, issue, {filename, session})).conversation], ['workbench', confirmed.conversation]);
+  assert.deepEqual([await entry(), (await readIssueApproval(repo, issue, {filename, session})).conversation], ['parallel', confirmed.conversation]);
   // 已被新决定取代的旧决定：重试只取回原回执并如实报告事项当前的入口，不改最近确认的记录。
   const lastConfirmation = finalization();
   await approveIssue(repo, issue, next.revision, 'maintainer', {filename, request: changed, now});
   const superseded = await approveIssue(repo, issue, next.revision, 'quiet', {filename, session, now});
   assert.deepEqual([superseded.decisionId, superseded.conversation, finalization()],
-    ['quiet', {threadId, entry: 'workbench', workbench}, lastConfirmation]);
+    ['quiet', {threadId, entry: 'parallel', workbench}, lastConfirmation]);
   const supplemented = await approveIssue(repo, issue, next.revision, 'maintainer', {filename, session, now,
     request: async () => { throw new Error('retry must not reread GitHub'); }});
-  assert.equal(supplemented.conversation.entry, 'workbench');
+  assert.equal(supplemented.conversation.entry, 'parallel');
   assert.equal(finalization().decisionId, 'maintainer');
 });
 

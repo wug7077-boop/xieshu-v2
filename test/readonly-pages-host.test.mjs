@@ -137,7 +137,7 @@ test('AC2 pending investigation preview reads the complete draft without taking 
     assert.equal(response.status, 200, await response.clone().text());
     assert.deepEqual(await response.json(), {
       ...input, status: 'pending', revision: proposal.revision, binding: proposal.binding,
-      markdown: proposal.markdown, approvalChannel: 'workbench', threadId: proposal.threadId,
+      markdown: proposal.markdown, approvalChannel: 'parallel', threadId: proposal.threadId,
       previewSequence: proposal.previewSequence, dispatch: null, findings: [],
     });
     assert.deepEqual(await readFile(statePath), before);
@@ -183,7 +183,7 @@ test('standalone investigations reads the channel and list, refuses writes, and 
   assert.equal((await fetch(url + 'api/channel?scope=global')).status, 400);
   assert.deepEqual(await (await fetch(url + 'api/repositories')).json(), { repositories: [repository] });
   const channel = async () => (await fetch(url + 'api/channel')).json();
-  assert.deepEqual(await channel(), { channel: 'workbench' });
+  assert.deepEqual(await channel(), { channel: 'parallel' });
 
   const read = () => investigationRequest(origin, 'list', {});
   const [entry] = await (await read()).json();
@@ -204,13 +204,13 @@ test('standalone investigations reads the channel and list, refuses writes, and 
   await command(process.execPath, ['bin/project.mjs', 'config', 'set', '--global', '--state', statePath,
     '--expected-revision', '0', '--operation-key', 'channel', 'interaction.operatorChannel=main-agent'], root);
   const before = await readFile(statePath);
-  assert.deepEqual(await channel(), { channel: 'main-agent' });
+  assert.deepEqual(await channel(), { channel: 'parallel' });
   assert.deepEqual(await (await read()).json(), [entry]);
   await instance.dispose();
   assert.equal((await fetch(url)).status, 404);
   assert.equal((await read()).status, 404);
   await ctx.plugin(investigations, config);
-  assert.deepEqual(await channel(), { channel: 'main-agent' });
+  assert.deepEqual(await channel(), { channel: 'parallel' });
   assert.deepEqual(await (await read()).json(), [entry]);
   assert.deepEqual(await readFile(statePath), before);
 });

@@ -31,7 +31,7 @@ async function checkedJson(response) {
   return result;
 }
 
-// 详情页只回读；批准由任务对话页提交给沟通控制端。
+// 详情页只回读。操作员可在任务对话审批卡或原主会话批准。
 async function request(action, repo, data = {}) {
   return checkedJson(await fetch('api/investigations/' + action, {
     method: 'POST',
@@ -122,11 +122,11 @@ function renderPreview(preview) {
     ['目标树 HEAD', binding.target.head],
     ['调查会话', binding.agent + (binding.runId ? ' · ' + binding.runId : '')],
   ]);
-  const approver = approvalLabels[source?.type] ?? source?.type;
+  const approver = approvalLabels[source?.type] ?? source?.principal ?? source?.type;
   bindingRows(byId('review-receipts'), [
     ['批准回执', status === 'approved' ? lines(['已批准于 ' + timeOf(decidedAt), approver]) + (previewSequence ? ' · 原审批事件 #' + previewSequence : '')
-      : status === 'stale' ? '预览已失效，请回 A 生成新预览。' : '尚未批准。' + (approvalChannel === 'workbench'
-        ? '请在所属任务对话的审批卡上点「批准调查」。' : '请在任务主 Agent 会话确认。')],
+      : status === 'stale' ? '预览已失效，请回 A 生成新预览。' : '尚未批准。' + (approvalChannel === 'parallel'
+        ? '请在所属任务对话的审批卡上点「批准调查」，或在原主会话确认。' : '请在任务主 Agent 会话确认。')],
     ['派发回执', !dispatch ? '' : lines([
       dispatch === 'awaiting-session' ? '正在等待绑定的任务会话在原 Run 派发' : dispatchLabels[dispatch] ?? dispatch,
       dispatch === 'awaiting-session' && (preview.waitingReason ?? preview.reason),
@@ -179,12 +179,15 @@ function updateQueue(rows) {
   renderList();
 }
 
+function needsRefresh(item) {
+  return item.status === 'pending' || item.dispatch === 'awaiting-session' || item.dispatch === 'pending-reconciliation' ||
+    (item.dispatch === 'delivered' && (item.findings?.length ?? item.findingsCount) === 0);
+}
+
 async function refreshProgress() {
   const selected = current;
   if (document.visibilityState !== 'visible' || refresh.disabled || polling) return;
-  const awaitingFindings = selected?.dispatch === 'delivered' && selected.findings.length === 0;
-  if (!awaitingFindings && selected?.dispatch !== 'awaiting-session' &&
-      !previews.some(row => row.status === 'pending' || row.dispatch === 'awaiting-session')) return;
+  if (!previews.some(needsRefresh) && !(selected && needsRefresh(selected))) return;
   const attempt = loading;
   polling = true;
   try {
@@ -221,7 +224,7 @@ async function loadQueue() {
       fetch('api/channel').then(checkedJson),
     ]);
     if (attempt !== loading) return;
-    channelNotice.hidden = channel !== 'main-agent';
+    channelNotice.hidden = channel !== 'parallel';
     updateQueue(result);
     showFeedback();
     const target = decisionToOpen && previews.find(item => item.decisionId === decisionToOpen);

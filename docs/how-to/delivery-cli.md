@@ -36,7 +36,7 @@ v2 开工回执的 `registration` 是 `npm run delivery -- get`、`npm run deliv
 
 若维护者需要在开工前固定已审阅的版本，可为已登记仓库设置 `admission.requireApprovedRevision`。该字段默认关闭，可在项目或单 PR 容器配置。启用后，即使通用 `issue-policy` 为 `off`，首次单工作树登记也会核对完整任务卡。控制端 CLI 可独立于 DSH 宿主运行。
 
-`requirement-clarification` 是另一项默认关闭的能力，用于 A 草稿澄清和经操作员批准的 A→B 调查。通过项目配置 `clarification.enabled` 启用，全局 `interaction.operatorChannel` 决定批准入口。调查默认只读，整版批准可授权 Worker 使用当前宿主权限实跑。A 由用户经 `xieshu-flow` 显式启动，会话 Hook 只为有当前主题的会话注入引导。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](requirement-clarification.md)。既有 A→D/EF/O 流程不变。
+`requirement-clarification` 是另一项默认关闭的能力，用于 A 草稿澄清和经操作员批准的 A→B 调查。通过项目配置 `clarification.enabled` 启用，绑定对话后工作台和原主会话均可批准同一版调查。调查默认只读，整版批准可授权 Worker 使用当前宿主权限实跑。A 由用户经 `xieshu-flow` 显式启动，会话 Hook 只为有当前主题的会话注入引导。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](requirement-clarification.md)。既有 A→D/EF/O 流程不变。
 
 ```sh
 npm run project -- config show --repository owner/repo --json

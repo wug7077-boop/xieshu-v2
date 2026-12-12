@@ -172,9 +172,7 @@ test('AC1/AC2/AC4 AO reports use original native sender, recipient and delegatio
 
 test('AC3/AC5/AC6 main receives and notifies only in the three issue cases, with durable per-delegation readback', async t => {
   const {A, B, id, state, main, user, reader, foreign, store, env, filename, run} = await fixture(t);
-  // 定稿回执经原会话确认后该事项沿全局入口开放：写入确认记录，工作台的答复与通知发生在 E 之后。
-  store.putCommunicationThread({...store.communicationThread(id),
-    finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
+  // 交付通知和待裁决提醒从绑定起即向两端呈现。
   const done = mail(A, 'msg-1', 'done', {candidate: `XIESHU_CANDIDATE ${id} ${sha}`,
     outputs: [{kind: 'artifact', reference: 'reports/a.json'}]});
   state.mail.push(done, mail(B, 'msg-2', 'checkpoint', {outputs: [{kind: 'artifact', reference: 'reports/b.txt'}]}));
@@ -205,8 +203,11 @@ test('AC3/AC5/AC6 main receives and notifies only in the three issue cases, with
   const question = {reason: 'user-decision', question: '采用哪项验收口径？', options: ['方案一', '方案二']};
   await assert.rejects(user.notifyWorkerReport(id, report[1].sequence, question), {status: 403});
   const asked = await main.notifyWorkerReport(id, report[1].sequence, question);
-  assert.equal(asked.notice.channel, 'workbench');
+  assert.equal(asked.notice.channel, 'parallel');
   assert.equal(asked.actor.session, mainSession);
+  const sessionContext = async () => (await runCommunicationHook({agent: 'codex', eventName: 'SessionStart',
+    env: hookEnv, payload: {session_id: 'native-main'}})).delivery.context;
+  assert.match(await sessionContext(), /采用哪项验收口径.*方案一.*方案二/);
   assert.deepEqual((await user.view(id)).requests[0].options, question.options);
   await user.answer(id, asked.request.requestId, {operationKey: 'choose-1', answer: {option: '方案一'}});
   assert.equal((await main.decision(id, asked.request.decisionKey)).reply.resolution.answer.option, '方案一');
@@ -214,7 +215,7 @@ test('AC3/AC5/AC6 main receives and notifies only in the three issue cases, with
   putSetting(store, 'interaction.operatorChannel', 'main-agent');
   const impact = {reason: 'commitment-at-risk', commitment: '按原定日期提交', impact: '外部验证受阻，原日期受影响'};
   const warned = await main.notifyWorkerReport(id, report[2].sequence, impact);
-  assert.equal(warned.notice.channel, 'main-agent');
+  assert.equal(warned.notice.channel, 'parallel');
   assert.match(warned.message.text, /按原定日期提交.*原日期受影响/s);
   assert.equal(warned.actor.session, mainSession);
   assert.equal((await main.notifyWorkerReport(id, report[1].sequence, question)).eventId, asked.eventId);
@@ -229,8 +230,11 @@ test('AC3/AC5/AC6 main receives and notifies only in the three issue cases, with
   ]};
   const delivered = await main.notifyWorkerReport(id, a, ready);
   assert.deepEqual(delivered.message.delivery.receipts, ready.receipts);
-  assert.equal(delivered.notice.channel, 'workbench');
+  assert.equal(delivered.notice.channel, 'parallel');
   assert.equal(delivered.actor.session, mainSession);
+  const context = await sessionContext();
+  assert.match(context, /交付通知.*原日期受影响.*交付通知.*整单通过模拟业务验收/s);
+  assert.doesNotMatch(context, /仍在待答的请求/);
   assert.equal((await main.notifyWorkerReport(id, report[2].sequence, ready)).eventId, delivered.eventId);
 
   state.mail.push({...done, id: 'msg-5', sequence: 5});

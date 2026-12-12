@@ -121,9 +121,9 @@ test('通信事实沿原请求和答复事件，接入前已解决的答复不�
     const facts = () => continuationCommunicationFacts(store, service.binding(threadId), registration, plan);
     assert.deepEqual(facts().requests.map(row => row.id), [current.request.requestId]);
     assert.equal(facts().authorities.deploy, undefined);
-    assert.throws(() => service.answer(threadId, current.request.requestId, { operationKey: 'wrong-entry',
-      answer: { option: '部署固定版本' } }, { role: 'user', entry: 'main-agent' }), { code: 'channel-changed' });
-    const settled = answer('accepted', current.request.requestId, '部署固定版本');
+    const settled = service.answer(threadId, current.request.requestId, { operationKey: 'accepted',
+      answer: { option: '部署固定版本' } }, { role: 'user', entry: 'main-agent', session: agent.session });
+    assert.throws(() => answer('late', current.request.requestId, '暂缓'), {code: 'request-not-open'});
     assert.equal(facts().authorities.deploy.sequence, settled.sequence);
     const receipt = service.message(threadId, { operationKey: 'actual-result', text: '已查到部署回执',
       replyTo: settled.sequence }, agent);

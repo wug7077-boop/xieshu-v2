@@ -114,7 +114,7 @@ test('local configuration CLI reads and patches the registry without a workbench
   assert.equal(store.readChanges().watermark, oldCursor);
   assert.equal(store.globalConfig().revision, 0);
   const global = await config(...globalSet);
-  assert.equal(global.effective.interaction.operatorChannel, 'main-agent');
+  assert.equal(global.effective.interaction.operatorChannel, 'parallel');
   assert.deepEqual(await config(...globalSet), global);
   const globalChanges = store.readChanges({afterSeq: oldCursor}).events;
   assert.deepEqual(globalChanges.map(event => [event.entityKind, event.data.revision]), [['global-config', 1]]);

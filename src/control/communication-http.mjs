@@ -342,9 +342,6 @@ export function createCommunicationServer(service, {
         const body = onlyFields(await readJson(req), ['operationKey','wakeKey'], '手动重发');
         validateOperationKey(body.operationKey);
         validateOperationKey(body.wakeKey);
-        if (grant.role === 'workbench' && service.view(threadId, actorFor(grant, undefined, 'read')).entry !== 'workbench') {
-          throw communicationError(409, 'channel-changed', '当前事项未由工作台受理');
-        }
         if (!wakeGateway) throw communicationError(503,'wake-gateway-unavailable','唤醒网关未就绪');
         return send(200, await wakeGateway.renudge(threadId, body));
       }
@@ -422,14 +419,14 @@ export function createCommunicationServer(service, {
         throw notFound();
       }
 
-      // 工作台从任务对话的审批卡批准调查：只有工作台用户入口能提交，控制端核对后接续派发。
+      // 入口来自凭据和绑定会话，批准内容只接受决定和版本。
       if (sub === 'investigation-approvals' && requestId === undefined) {
         if (tail !== undefined) throw notFound();
         if (method !== 'POST') throw methodNotAllowed('POST');
-        if (grant.role !== 'workbench') denied();
+        const actor = actorFor(grant, entry, 'investigation-approval', binding);
         onlyQuery(query, []);
         const body = await readJson(req);
-        return send(200, await service.investigationApproval(threadId, body, actorFor(grant, entry, 'investigation-approval')));
+        return send(200, await service.investigationApproval(threadId, body, actor));
       }
 
       // 线程内的写操作，answer 与 close 另带请求 ID。
@@ -446,7 +443,7 @@ export function createCommunicationServer(service, {
       const expected = requestId === undefined ? leaf[action] : nested[action];
       if (expected !== method) throw methodNotAllowed(expected);
       onlyQuery(query, action === 'messages' ? ['drive'] : []);
-      const actor = actorFor(grant,entry,action);
+      const actor = actorFor(grant, entry, action, binding);
       const body = await readJson(req);
       if (action === 'messages') {
         if (query.drive && (query.drive !== '1' || actor.role !== 'agent')) denied();
@@ -598,7 +595,7 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     request: (id, body, actor) => call('POST', thread(id) + '/input-requests', { body, actor }),
     answer: (id, requestId, body, actor) => call('PUT', thread(id) + `/input-requests/${requestId}/answer`, { body, actor }),
     close: (id, requestId, body, actor) => call('POST', thread(id) + `/input-requests/${requestId}/close`, { body, actor }),
-    approveInvestigation: (id, body) => call('POST', thread(id) + '/investigation-approvals', { body, deadline: 195_000 }),
+    approveInvestigation: (id, body, actor) => call('POST', thread(id) + '/investigation-approvals', { body, actor, deadline: 195_000 }),
     confirmRead: (id, sequence, actor) => call('PUT', thread(id) + '/read-position', { body: { sequence }, actor }),
   };
 }

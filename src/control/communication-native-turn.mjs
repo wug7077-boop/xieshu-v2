@@ -78,7 +78,19 @@ export function nativeTurnStore(session, env, payload) {
   const native = typeof payload.session_id === 'string' ? payload.session_id : '';
   const nativeTurn = typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id : null;
   const instance = launchInstanceId(env);
-  const latest = () => db.prepare('SELECT * FROM native_turns WHERE native=? ORDER BY position DESC LIMIT 1').get(native);
+  // 先固定 {threadId}，首读后补上 requestId（null 表示留言）。合法线程 ID 不以 { 开头。
+  // 领取写入资格后只保留裸线程 ID。升级前的裸 ID 也按已尝试处理，缺回执仍不可重发。
+  function withArchiveTarget(row) {
+    if (!row) return row;
+    const target = row.received_thread_id;
+    row.archivePlan = target?.startsWith('{') ? JSON.parse(target) : null;
+    if (row.archivePlan) row.received_thread_id = row.archivePlan.threadId;
+    return row;
+  }
+  const latest = () => withArchiveTarget(db.prepare(
+    'SELECT * FROM native_turns WHERE native=? ORDER BY position DESC LIMIT 1').get(native));
+  const byKey = db.prepare('SELECT * FROM native_turns WHERE turn=?');
+  const archiveState = turn => withArchiveTarget(byKey.get(turn));
   function submitted(prompt) {
     const signature = digest(prompt);
     db.exec('BEGIN IMMEDIATE');
@@ -86,12 +98,11 @@ export function nativeTurnStore(session, env, payload) {
       const previous = latest();
       const supplied = payload.prompt_id || nativeTurn;
       let external = supplied && digest(JSON.stringify([native,supplied,signature]));
-      const byKey = db.prepare('SELECT * FROM native_turns WHERE turn=?');
-      let row = external ? byKey.get(external)
+      let row = external ? archiveState(external)
         : previous?.native_turn === null && previous.signature === signature && !previous.stopped ? previous : null;
       if (row && row.native_turn !== nativeTurn) {
         external = digest(JSON.stringify([native,nativeTurn,supplied,signature]));
-        row = byKey.get(external);
+        row = archiveState(external);
       }
       if (!row) {
         const turn = external || randomUUID();
@@ -219,7 +230,7 @@ export function nativeTurnStore(session, env, payload) {
       if (!native || (payload.turn_id != null && !nativeTurn)) return null;
       if (nativeTurn) {
         const rows = db.prepare('SELECT * FROM native_turns WHERE native=? AND native_turn=? LIMIT 2').all(native,nativeTurn);
-        return rows.length === 1 ? rows[0] : null;
+        return rows.length === 1 ? withArchiveTarget(rows[0]) : null;
       }
       const row = latest();
       if (!row || !this.isIsolated(row)) return null;
@@ -249,8 +260,26 @@ export function nativeTurnStore(session, env, payload) {
         UNION ALL SELECT 1 FROM native_turns WHERE native=? AND turn<>?
         AND (stopped=0 OR native_turn=?) LIMIT 1`).get(row.turn,native,row.turn,row.native_turn);
     },
+    archiveState,
+    prepareArchive(turn, plan) {
+      const prior = Object.hasOwn(plan, 'requestId') ? JSON.stringify({threadId: plan.threadId}) : null;
+      db.prepare(`UPDATE native_turns SET received_thread_id=? WHERE turn=? AND human=1 AND stopped=0
+        AND received IS NULL AND received_thread_id IS ?`).run(JSON.stringify(plan), turn.turn, prior);
+      Object.assign(turn, archiveState(turn.turn));
+      return turn.received_thread_id === plan.threadId && turn.human && !turn.stopped;
+    },
+    // 预读未命中后才争抢一次写入机会。其他进程可能已提交、核实回执或终止本轮。
+    beginArchive(turn) {
+      const plan = turn.archivePlan;
+      if (!plan || !Object.hasOwn(plan, 'requestId')) return false;
+      return db.prepare(`UPDATE native_turns SET received_thread_id=? WHERE turn=? AND human=1 AND stopped=0
+        AND received IS NULL AND received_thread_id=?`).run(plan.threadId, turn.turn, JSON.stringify(plan)).changes === 1;
+    },
     recorded(turn, sequence, threadId) {
-      db.prepare('UPDATE native_turns SET received=?, received_thread_id=? WHERE turn=?').run(sequence, threadId, turn);
+      const plan = turn.archivePlan;
+      return db.prepare(`UPDATE native_turns SET received=?, received_thread_id=? WHERE turn=? AND human=1 AND stopped=0
+        AND (received IS NULL OR received=?) AND (received_thread_id IS NULL OR received_thread_id IN (?,?))`)
+        .run(sequence, threadId, turn.turn, sequence, threadId, plan?.threadId === threadId ? JSON.stringify(plan) : null).changes === 1;
     },
     exclude(turn) {
       db.prepare('UPDATE native_turns SET human=0 WHERE turn=? AND received IS NULL').run(turn);

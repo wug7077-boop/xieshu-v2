@@ -133,9 +133,13 @@ test('a confirmed delivery writer keeps candidate Stop checks even with a runnab
   const {api, token} = machineCredential('agent', session, env);
   const reader = communicationClient(api, {token, session});
   assert.equal((await reader.events(threadId)).driveState.state, 'RUNNABLE');
+  // 工作台与主会话并行后，已确认的交付写入者仍不归档其原生输入和回复。
+  const submitted = {cwd: f.tree, session_id: 'session', prompt: '交付 Worker 的本地输入'};
+  assert.deepEqual((await runCommunicationHook({agent: 'codex', eventName: 'UserPromptSubmit', payload: submitted, env})).output, {});
   const input = payload(f, '交付 Worker 尚未交卷');
   assert.equal(cli(f, input).output.decision, 'block');
   assert.deepEqual((await runCommunicationHook({agent: 'codex', eventName: 'Stop', payload: input, env})).output, {});
+  assert.deepEqual((await reader.events(threadId)).events.map(event => event.operationKey), ['user-note']);
   const antigravityInput = {hookEventName: 'Stop', conversationId: 'writer', terminationReason: 'NO_TOOL_CALL',
     cwd: f.dir, workspacePaths: [f.tree]};
   assert.deepEqual((await runCommunicationHook({agent: 'antigravity', eventName: 'Stop', payload: antigravityInput, env})).output, {});

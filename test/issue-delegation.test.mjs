@@ -794,7 +794,7 @@ test('AC4/AC5: the current entry records the single choice, then a new double de
   const pending = await f.main.delegate(f.id, candidate);
   assert.equal(pending.status, 'awaiting-choice');
   assert.equal(pending.defaultCount, 1);
-  assert.equal(pending.channel, 'workbench');
+  assert.equal(pending.channel, 'parallel');
   assert.equal(pending.request.actor.session, MAIN);
   assert.deepEqual(pending.request.options, ['单候选（默认）', '双候选']);
   assert.equal((await f.main.delegate(f.id, candidate)).request.requestId, pending.request.requestId);
@@ -802,10 +802,10 @@ test('AC4/AC5: the current entry records the single choice, then a new double de
   assert.equal(f.state.starts.length, 0);
 
   putSetting(f.store, 'interaction.operatorChannel', 'main-agent');
-  await fails(f.user.answer(f.id, pending.request.requestId, {operationKey: 'old-entry', answer: {option: '单候选（默认）'}}), 'channel-changed');
   const nativeUser = {entry: 'main-agent'};
   const one = await f.main.answer(f.id, pending.request.requestId,
     {operationKey: 'one', answer: {option: '单候选（默认）'}}, nativeUser);
+  await fails(f.user.answer(f.id, pending.request.requestId, {operationKey: 'late', answer: {option: '双候选'}}), 'request-not-open');
   const single = {...candidate, decision: {count: 1, sequence: one.sequence}};
   const a = await f.main.delegate(f.id, candidate);
   assert.equal(a.slot, 'A');

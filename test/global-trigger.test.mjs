@@ -206,7 +206,7 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
   const preview = run('issue-preview', '97');
   assert.equal(preview.status, 0, preview.stderr);
   assert.equal(JSON.parse(preview.stdout).issue, 97);
-  // E 沿启动器入口在绑定的原会话里定稿：回执经核对后事项入口切到工作台，返回直达链接；
+  // 原会话定稿和回读都保留并行入口与工作台直达链接。
   // 识别不出原生会话的命令行回读照常办理，不涉及任务对话。
   const {threadId} = communicationService(store).bind({repository: 'Example/Target', issue: 97, session: SESSION});
   const {card: {revision}} = JSON.parse(preview.stdout);
@@ -214,7 +214,7 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
   assert.equal(approved.status, 0, approved.stderr);
   const receipt = JSON.parse(approved.stdout);
   assert.equal(receipt.decisionId, 'route-approve-97');
-  const conversation = {threadId, entry: 'workbench',
+  const conversation = {threadId, entry: 'parallel',
     workbench: 'http://127.0.0.1:4328/xieshu/communication/?repository=example%2Ftarget&thread=' + threadId};
   assert.deepEqual(receipt.conversation, conversation);
   const readback = inSession('issue-readback', '97');

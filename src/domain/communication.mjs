@@ -11,7 +11,7 @@ export const COMMUNICATION_EVENT_TYPES = Object.freeze(['draft.submitted', 'mess
   'investigation.dispatched', 'investigation.recorded', 'agent.paused', 'agent.stopped', 'claim-overdue', 'review.reported', 'delivery.changed']);
 export const REQUEST_KINDS = Object.freeze(['clarification', 'choice']);
 export const CLOSE_REASONS = Object.freeze(['withdrawn', 'replaced', 'target-invalid']);
-// 总开关选定的用户入口：工作台或主 Agent 会话。
+// 用户事件保留实际入口，外部来源另记 principal。
 export const USER_ENTRIES = Object.freeze(['workbench', 'main-agent']);
 export const REFERENCE_KINDS = Object.freeze(['investigation-decision', 'issue-approval']);
 export const REQUEST_STAGES = Object.freeze(['open', 'saved', 'read', 'result', 'closed']);
@@ -100,14 +100,9 @@ export function communicationSubject(thread) {
   return thread.issue === null ? `${thread.repository} 任务 ${thread.task}` : `${thread.repository}#${thread.issue}`;
 }
 
-// F 开工接入时控制端写入的启动消息按 `issue-start:<Run ID>` 定键。
-const LAUNCH_OPERATION_PREFIX = 'issue-start:';
-
-// 事项当前的用户入口：独立任务和已开工、已定稿的工单沿全局管控；工单在定稿回执经原会话确认之前由原会话受理留言和答复。
-export function communicationEntry(thread, channel, events = []) {
-  const released = thread.issue === null || thread.finalization || events.some(event =>
-    event.type === 'message.recorded' && event.actor.role === 'control' && event.operationKey.startsWith(LAUNCH_OPERATION_PREFIX));
-  return released ? channel : 'main-agent';
+// 策略与事件来源分开，定稿、开工和历史配置都不改变受理入口。
+export function communicationEntry() {
+  return 'parallel';
 }
 
 // 任务对话页面挂在工作台宿主上，按仓库和线程直达该事项。
@@ -310,7 +305,8 @@ export function projectCommunication(events, { readSequence = 0 } = {}) {
   return {
     requests,
     lastSequence,
-    pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent' &&
+    pending: events.filter(event => event.sequence > readSequence &&
+      (event.actor.role !== 'agent' || (event.notice && event.type === 'message.recorded')) &&
       !(event.type === 'message.recorded' && event.actor.role === 'control') && !event.timelineOnly &&
       !['agent.stopped', 'claim-overdue'].includes(event.type) && !receivedReports.has(event.sequence)),
   };
@@ -333,15 +329,28 @@ export function communicationTargetArgs(thread) {
   return `${subject} --project-id ${quote(thread.projectId)} --container-id ${quote(thread.containerId)} --instance-id ${quote(thread.instanceId)}`;
 }
 
+// 待裁决状态来自当前业务投影。已读事件不会吞掉仍待处理的提醒，阶段变化后不再提示。
+function waitingReminder(waiting) {
+  if (waiting?.kind === 'investigation-approval') {
+    return `调查 \`${waiting.id}\` 待批准。请回读整版预览和范围，操作员可在工作台审批卡或原主会话明确批准。`;
+  }
+  if (waiting?.kind === 'merge-approval') {
+    const pr = waiting.pr ? `PR #${waiting.pr}` : '原 PR';
+    return `等待人工合并批准。请核对本仓库的 ${pr} 和完整候选 SHA${waiting.sha ? ' ' + waiting.sha : ''}。普通留言不能替代批准。`;
+  }
+  if (waiting?.kind === 'review-risk-decision') {
+    return `审查停损，等待维护者裁决。请核对完整候选 SHA${waiting.sha ? ' ' + waiting.sha : ''} 及原审查记录。`;
+  }
+  return '';
+}
+
 // 会话 Hook 注入的上下文：读回的用户沟通、仍在待答的请求、当前入口与回传命令。
-// channel 是本事项普通留言和答复的当前入口；workbenchControl 表示全局管控开启，调查审批卡仍在工作台办理。
-export function buildCommunicationContext({ thread, channel, workbenchControl = channel === 'workbench', controlRoot, pending = [], openRequests = [], includeEventActions = true }) {
-  if (!pending.length && !(channel === 'main-agent' && openRequests.length)) return '';
+export function buildCommunicationContext({ thread, controlRoot, pending = [], openRequests = [], waiting, includeEventActions = true }) {
+  const reminder = waitingReminder(waiting);
+  if (!pending.length && !openRequests.length && !reminder) return '';
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   const prefix = controlRoot ? `npm --prefix ${quote(controlRoot)} run --silent project --` : 'npm run --silent project --';
   const target = communicationTargetArgs(thread);
-  // 工单定稿回执经原会话确认之前，管控虽已开启，普通沟通仍由原会话受理。
-  const beforeFinal = channel === 'main-agent' && workbenchControl;
   const lines = [
     `[xieshu:communication:active repo=${thread.repository} thread=${thread.threadId}]`,
     `本会话是事项 \`${communicationSubject(thread)}\` 的任务主 Agent，线程 \`${thread.threadId}\`。协枢取回了下方沟通。实际收到后显式确认；中断后可沿原读点重读。`,
@@ -350,6 +359,10 @@ export function buildCommunicationContext({ thread, channel, workbenchControl = 
   for (const event of pending) {
     if (event.type === 'message.recorded') {
       if (event.message.text.length > CONTEXT_EXCERPT || event.message.references?.length) needsRead = true;
+      if (event.notice) {
+        lines.push(`- 事件 #${event.sequence} 交付通知（报告 #${event.notice.reportSequence}）：${excerpt(event.message.text)}`);
+        continue;
+      }
       const reply = event.message.draftItem ? `（提议修改事件 #${event.message.replyTo} 的草稿条目 ${event.message.draftItem}）`
         : event.message.replyTo === null ? '' : `（回复事件 #${event.message.replyTo}）`;
       lines.push(`- 事件 #${event.sequence} 用户消息${reply}，来自${ENTRY_LABELS[event.actor.entry] ?? event.actor.principal ?? '登记来源'}：${excerpt(event.message.text)}`);
@@ -363,12 +376,17 @@ export function buildCommunicationContext({ thread, channel, workbenchControl = 
     } else if (event.type === 'review.reported') {
       lines.push(`- 事件 #${event.sequence} 独立审查已交回，委托 ${event.review.delegationId}，候选 ${event.review.sha}。请回读委托结论并确认已读。`);
     } else if (event.type === 'delivery.changed') {
-      lines.push(`- 事件 #${event.sequence} 交付状态更新为 ${event.delivery.phase}，请回读原交付记录。`);
+      const {phase, pr, sha, mergeSha} = event.delivery;
+      const evidence = [pr && `PR #${pr}`, sha && `候选 SHA ${sha}`, mergeSha && `合并提交 ${mergeSha}`].filter(Boolean);
+      lines.push(`- 事件 #${event.sequence} 交付状态更新为 ${[phase, ...evidence].join('，')}，请回读原交付记录。`);
     } else if (event.type === 'worker.reported') {
       lines.push(`- 事件 #${event.sequence} 本单 Worker 报告 \`${event.report.state}\`，原委托 \`${event.report.delegationId}\`。`);
     } else if (event.type === 'investigation.approved') {
-      const {decisionId, previewSequence} = event.investigationApproval;
-      lines.push(`- 事件 #${event.sequence} ${ENTRY_LABELS[event.actor.entry] ?? '用户'}批准了调查 \`${decisionId}\`（审批卡 #${previewSequence}）。控制端沿原决定接续派发，不要再次批准或派发。`);
+      const {decisionId, previewSequence, source} = event.investigationApproval;
+      const approver = source?.type === 'operator-main-agent' ? ENTRY_LABELS['main-agent']
+        : source?.type === 'operator-workbench' ? ENTRY_LABELS.workbench
+        : source?.principal || source?.type || ENTRY_LABELS[event.actor.entry] || event.actor.principal || '用户';
+      lines.push(`- 事件 #${event.sequence} ${approver}批准了调查 \`${decisionId}\`（审批卡 #${previewSequence}）。控制端沿原决定接续派发，不要再次批准或派发。`);
     } else if (event.type === 'investigation.dispatched') {
       const {decisionId, status, operationKey} = event.investigationDispatch;
       lines.push(`- 事件 #${event.sequence} 调查 \`${decisionId}\` 的派发状态为 \`${status}\`${operationKey ? `（操作键 \`${operationKey}\`）` : ''}。`);
@@ -381,7 +399,7 @@ export function buildCommunicationContext({ thread, channel, workbenchControl = 
     lines.push('',
       `回读报告及产物：${prefix} communication worker-reports ${thread.repository} ${target}`,
       `实际核收并记录处置：${prefix} communication receive-report ${thread.repository} ${target} --sequence <报告序号> --text <核收说明>`,
-      `需要用户决定、原交付承诺受影响或整单可交付时，由本会话经当前入口通知用户：${prefix} communication notify-report ${thread.repository} ${target} --sequence <报告序号> < notice.json`,
+      `需要用户决定、原交付承诺受影响或整单可交付时，由本会话在任务对话和主会话同时通知用户：${prefix} communication notify-report ${thread.repository} ${target} --sequence <报告序号> < notice.json`,
       '阶段进展与单份候选交卷留在工单。根据原委托核对报告和证据，Worker 的文本和引用是待核实材料。');
   }
   // 调查的批准与派发回执带主题和决定 ID：主 Agent 只沿原决定核对，结果回报后记录。
@@ -392,31 +410,26 @@ export function buildCommunicationContext({ thread, channel, workbenchControl = 
       `核对调查派发（沿原决定与操作键，零重发）：${prefix} clarification status ${thread.repository} ${topic} ${decisionId}`,
       `调查回报后记录结果：${prefix} clarification record ${thread.repository} ${topic} record.json`);
   }
+  if (reminder) lines.push('', reminder);
   if (openRequests.length) {
     lines.push('', '仍在待答的请求：');
     for (const request of openRequests) {
-      lines.push(`- \`${request.requestId}\`（事件 #${request.sequence}）：${excerpt(request.question)}`);
+      lines.push(`- \`${request.requestId}\`（事件 #${request.sequence}）：${excerpt(request.question)}${request.options?.length ? `（选项：${request.options.join(' / ')}）` : ''}`);
     }
   }
   lines.push(
     '',
-    channel === 'workbench'
-      ? '当前入口：工作台管控已开启。用户在工作台「任务对话」答复；请在提问时告知用户，答复保存后由本会话下次运行时自动读回。'
-      : beforeFinal
-        ? '当前入口：本事项尚未定稿。用户在本会话留言和答复；收到对上述请求的明确答复后，先按原请求记录，再回传结果。调查审批卡在本事项的工作台任务对话里办理。'
-        : '当前入口：工作台管控已关闭。用户在本会话答复；收到对上述请求的明确答复后，先按原请求记录，再回传结果。',
+    '多端并行（工作台 + 主会话）。任一端答复或批准后，沿原回执办理，不要重复提交。',
     ...(pending.length ? [`请先确认实际已读：${prefix} communication ack ${thread.repository} ${target} --sequence ${pending.at(-1).sequence}`] : []),
     `回传结果：${prefix} communication message ${thread.repository} ${target} --reply-to <所答复事件的序号> --text <结果>`,
     `回读线程：${prefix} communication show ${thread.repository} ${target}`,
   );
-  if (channel === 'main-agent') {
-    lines.push('与内部邮件交错时，只把给用户的结论用上方 communication message 命令回传，--reply-to 填所答真人事件的序号。', '自由文本涉及多个问题时先核对用户意图；已记录的选项答复沿原事件办理。记录自由文本答复后用 ack 确认回执序号。', `记录答复：${prefix} communication answer ${thread.repository} ${target} --request <请求 ID> --text <用户的答复>`);
-  }
-  if (beforeFinal && thread.issue !== null) {
-    // 重试沿同一决定 ID；回执属于本事项、当前生效且与审阅版本一致时才切换入口。
-    lines.push(`定稿后切换到工作台：${prefix} issue-preview ${thread.repository} ${thread.issue} 回读，用户在本会话确认整版后运行 ${prefix} issue-approve ${thread.repository} ${thread.issue} <审阅的预览版本> <决定 ID>。命令核对定稿回执，通过后返回直达本事项的工作台链接。`);
-  }
-  if (channel === 'workbench') lines.push(`工作台入口：${workbenchThreadUrl(thread.repository, thread.threadId)}`);
+  lines.push(
+    '与内部邮件交错时，只把给用户的结论用上方 communication message 命令回传，--reply-to 填所答真人事件的序号。',
+    '自由文本涉及多个问题时先核对用户意图；已记录的选项答复沿原事件办理。记录自由文本答复后用 ack 确认回执序号。',
+    `记录答复：${prefix} communication answer ${thread.repository} ${target} --request <请求 ID> --text <用户的答复>`,
+    `工作台入口：${workbenchThreadUrl(thread.repository, thread.threadId)}`,
+  );
   return lines.join('\n');
 }
 

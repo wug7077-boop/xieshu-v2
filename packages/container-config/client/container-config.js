@@ -20,7 +20,6 @@ const panels = [
   ['project-clarification', 'project', '项目澄清', { 'clarification.enabled': '启用需求澄清' }],
   ['global-preferences', 'global', '平台偏好', {
     'orca.worktreeDisplayName': '设置 Orca 工作树显示名',
-    'interaction.operatorChannel': '操作员交互入口',
   }],
 ];
 const authority = {
@@ -41,12 +40,11 @@ function element(tag, text, className) {
 }
 
 const valueAt = (document, path) => path.split('.').reduce((parent, part) => parent?.[part], document);
-const channelNames = { workbench: '工作台', 'main-agent': '主 Agent' };
 
 function display(value) {
   if (value === true) return '开启';
   if (value === false) return '关闭';
-  return channelNames[value] ?? (value === undefined ? '—' : JSON.stringify(value));
+  return value === undefined ? '—' : JSON.stringify(value);
 }
 
 async function api(route, options) {
@@ -103,8 +101,7 @@ function field(path, title, view, form) {
       row.append(input);
       read = () => !select.value ? undefined : input.value === initial && value !== undefined ? value : JSON.parse(input.value);
     } else {
-      const options = path === 'interaction.operatorChannel' ? Object.keys(channelNames)
-        : path === 'review.maxReviewRounds' ? Array.from({length: 20}, (_, index) => index + 1) : [true, false];
+      const options = path === 'review.maxReviewRounds' ? Array.from({length: 20}, (_, index) => index + 1) : [true, false];
       for (const option of options) select.add(new Option(display(option), String(option)));
       select.value = value === undefined ? '' : String(value);
       read = () => options.find(option => String(option) === select.value);
@@ -125,6 +122,7 @@ function renderPanel(id, scope, heading, definitions, view, unavailable, target)
     root.append(element('p', unavailable));
     return;
   }
+  if (scope === 'global') root.append(element('p', '操作员交互入口：多端并行（工作台 + 主会话）'));
   title.append(element('small', '修订 ' + view.revision + (view.writable ? '' : ' · 只读')));
   const paths = Object.entries(definitions).filter(([path]) => path === 'guardFloor' || valueAt(view.effective, path) !== undefined);
   if (!paths.length) {

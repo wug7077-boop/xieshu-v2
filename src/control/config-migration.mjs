@@ -314,9 +314,11 @@ function planMigration(source, inspection, targets) {
   }
 
   const global = guarded({scope: 'global'}, () => resolveGlobalConfig(parseGlobalConfig(plans.global.next)).values);
+  // 迁移核对旧开关是否原样保存。旧库未显式配置时默认开启工作台。
+  const legacyChannel = plans.global.next.interaction?.operatorChannel ?? 'workbench';
   if (global) for (const {id, facade} of inspection.global) {
     const value = configValue(global, mapping.get(id));
-    compare('global', id, facade.enabled, id === 'workbench-control' ? value === 'workbench' : value);
+    compare('global', id, facade.enabled, id === 'workbench-control' ? legacyChannel === 'workbench' : value);
   }
   const floors = new Map(guardFloors.map(row => [key(row.projectId, row.containerId), row]));
   const declarations = new Map(source.containers.map(row => [key(row.project_id, row.container_id), row.config_json]));
@@ -340,7 +342,7 @@ function planMigration(source, inspection, targets) {
     });
     compare(repository, 'review.agentProfile', reviewValues(reviewSettings), reviewValues(afterReview));
     if (state !== 'removed' && global) {
-      compare(repository, 'clarification.operatorChannel', clarificationChannel.value, global.interaction.operatorChannel);
+      compare(repository, 'clarification.operatorChannel', clarificationChannel.value, legacyChannel);
     }
     comparePluginValues(compare, repository, plugins, resolved, state, disabled.get('repository:' + repository));
     const beforeRounds = legacyReviewRounds.get(repository) ?? DEFAULT_MAX_REVIEW_ROUNDS;
