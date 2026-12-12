@@ -33,7 +33,7 @@ async function fixture(t, onAnswer) {
     payload: {session_id: 'native', turn_id, cwd: home, ...body}});
   const ask = (operationKey, extra = {}) => service.request(threadId, {kind: 'choice', operationKey, question: '选哪项？',
     options: ['甲', '乙'], ...extra}, {role: 'agent', session}).request;
-  return {store, service, threadId, repository, web, hook, ask, session, env, api: server.url};
+  return {store, service, threadId, repository, web, hook, ask, session, env, api: server.url, http: server.server};
 }
 
 const unavailable = () => Object.assign(new Error('模拟回执丢失'), {status: 503, code: 'control-end-unavailable'});
@@ -45,6 +45,184 @@ function assertPending(result) {
   assert.equal(result.delivery.openRequests.length, 1);
   return context;
 }
+
+async function failFirstPreRead(t, prompt) {
+  const fixtureData = await fixture(t);
+  const {service, threadId, web, hook, ask, session, http} = fixtureData;
+  const seed = await web.message(threadId, {operationKey: 'read', text: '旧记录'});
+  service.confirmRead(threadId, seed.sequence, {role: 'agent', session});
+  const question = ask('question');
+  await web.message(threadId, {operationKey: 'note', text: '同期未读留言'});
+  const events = service.events;
+  let failed = false;
+  t.mock.method(service, 'events', (id, query, actor) => {
+    if (!failed && query.after === 0) {
+      failed = true;
+      throw unavailable();
+    }
+    return events(id, query, actor);
+  });
+  const writes = [];
+  http.on('request', req => {
+    if (req.headers['x-xieshu-entry'] === 'main-agent') writes.push(req.method);
+  });
+  const submit = () => hook('UserPromptSubmit', 'retry', {prompt});
+  const stop = () => hook('Stop', 'retry', {last_assistant_message: '可见回复'});
+  const first = await submit();
+  assert.equal(failed, true);
+  assert.equal(first.reason, 'control-end-unavailable');
+  assert.deepEqual(writes, []);
+  return {...fixtureData, first, submit, stop, question, writes};
+}
+
+// 固定一份 after=0 的快照，在结果返回前插入改绑、中断或另一份同轮提交。
+async function holdRead(t, service, submit, {fail = false} = {}) {
+  const reading = Promise.withResolvers(), resume = Promise.withResolvers();
+  const events = service.events;
+  let held = false;
+  t.mock.method(service, 'events', async (id, query, actor) => {
+    const snapshot = events(id, query, actor);
+    if (!held && query.after === 0) {
+      held = true;
+      reading.resolve(true);
+      await resume.promise;
+      if (fail) throw unavailable();
+    }
+    return snapshot;
+  });
+  const pending = submit();
+  assert.equal(await Promise.race([reading.promise, pending]), true);
+  return () => {
+    resume.resolve();
+    return pending;
+  };
+}
+
+for (const [kind, prompt] of [['留言', '归档测试留言'], ['选项', '乙']]) {
+  test('归档预读 503 保留首读与未提交提示，同轮并发重投仅写一次并关联回复 · ' + kind, async t => {
+    const {service, threadId, web, first, submit, stop, writes} = await failFirstPreRead(t, prompt);
+    const context = assertPending(first);
+    assert.doesNotMatch(context, /回执尚未确认/);
+    assert.match(context, /归档前.*未提交/);
+    // 两个 Hook 都读到尚无回执的同一份快照，不能依靠先写入的事件排除重复写。
+    const readEvents = service.events, both = Promise.withResolvers();
+    let reads = 0;
+    t.mock.method(service, 'events', async (...args) => {
+      const result = readEvents(...args);
+      if (args[1].after === 0) {
+        if (++reads === 2) both.resolve();
+        await both.promise;
+      }
+      return result;
+    });
+    await Promise.all([submit(), submit()]);
+    assert.equal(reads, 2);
+    await submit();
+    await stop();
+    await stop();
+    assert.deepEqual(writes, [kind === '选项' ? 'PUT' : 'POST']);
+    const {events, requests} = await web.view(threadId);
+    assert.equal(requests[0].state, kind === '选项' ? 'resolved' : 'open');
+    assert.deepEqual(events.slice(3).map(e => [e.type, e.message?.text ?? e.resolution.answer.option, e.message?.replyTo]),
+      [[kind === '选项' ? 'input.resolved' : 'message.recorded', prompt, kind === '选项' ? undefined : null],
+        ['message.recorded', '可见回复', 4]]);
+    assert.equal(events[4].operationKey, events[3].operationKey.replace('native-user-', 'native-assistant-'));
+  });
+}
+
+test('归档预读失败后原选项已闭合，重投不改作留言也不回答同文新题', async t => {
+  const {threadId, web, ask, question, submit, stop, writes} = await failFirstPreRead(t, '乙');
+  await web.answer(threadId, question.requestId, {operationKey: 'web-first', answer: {option: '甲'}});
+  const next = ask('next');
+  const {delivery} = await submit();
+  assert.match(delivery.context, /选择「甲」/);
+  assert.deepEqual(delivery.openRequests.map(r => r.requestId), [next.requestId]);
+  await submit();
+  await stop();
+  assert.deepEqual(writes, []);
+  const view = await web.view(threadId);
+  assert.deepEqual(view.requests.map(r => r.state), ['resolved', 'open']);
+  assert.deepEqual(view.events.slice(3).map(e => e.type), ['input.resolved', 'input.requested']);
+});
+
+test('归档预读失败时是留言，重投遇到同文新选项仍为留言，早到的具名 Stop 不代写', async t => {
+  const {threadId, web, ask, submit, stop, writes} = await failFirstPreRead(t, '丙');
+  await stop();
+  assert.deepEqual(writes, []);
+  ask('new', {options: ['丙', '丁']});
+  await submit();
+  await stop();
+  const view = await web.view(threadId);
+  assert.deepEqual(view.requests.map(r => r.state), ['open', 'open']);
+  assert.deepEqual(view.events.slice(4).map(e => [e.message.text, e.message.replyTo]), [['丙', null], ['可见回复', 5]]);
+  assert.deepEqual(writes, ['POST']);
+});
+
+test('归档预读失败后改绑，旧轮次不能在新线程写入、答题或关联回复', async t => {
+  const {service, store, repository, threadId, session, api, env, submit, stop, writes, web, question} =
+    await failFirstPreRead(t, '乙');
+  await web.answer(threadId, question.requestId, {operationKey: 'finish', answer: {option: '甲'}});
+  store.putOperation(repository, {id: threadId + '-intake', type: 'issueTaskIntake', state: 'done'});
+  const next = service.bind({repository, issue: 413, session});
+  grantAccess(store, {...next, role: 'agent', session, api, env});
+  service.request(next.threadId, {kind: 'choice', operationKey: 'new', question: '新事项', options: ['甲', '乙']},
+    {role: 'agent', session});
+  await submit();
+  await stop();
+  assert.deepEqual(writes, []);
+  assert.equal(store.communicationEvents(threadId).length, 4);
+  assert.deepEqual(store.communicationEvents(next.threadId).map(e => e.type), ['input.requested']);
+});
+
+test('归档预读前首读仍在途时改绑，同轮并发提交也只属于最初查到的线程', async t => {
+  const {service, store, repository, threadId, session, api, env, hook} = await fixture(t);
+  const post = t.mock.method(service, 'message');
+  const submit = () => hook('UserPromptSubmit', 'switch', {prompt: '只属于旧事项'});
+  const finish = await holdRead(t, service, submit);
+  store.putOperation(repository, {id: threadId + '-intake', type: 'issueTaskIntake', state: 'done'});
+  const next = service.bind({repository, issue: 413, session});
+  grantAccess(store, {...next, role: 'agent', session, api, env});
+  await submit();
+  await finish();
+  await hook('Stop', 'switch', {last_assistant_message: '旧轮次回复'});
+  assert.equal(post.mock.callCount(), 0);
+  assert.equal(store.communicationEvents(next.threadId).length, 0);
+});
+
+test('归档预读恢复期间轮次已中断，过期查询不能再取得写入资格', async t => {
+  const {service, threadId, web, hook, submit, stop, writes} = await failFirstPreRead(t, '乙');
+  const finish = await holdRead(t, service, submit);
+  await hook('Interrupt', 'retry');
+  await finish();
+  await submit();
+  await stop();
+  assert.deepEqual(writes, []);
+  assert.equal((await web.view(threadId)).requests[0].state, 'open');
+});
+
+test('归档预读报错前同轮已发出 PUT，沿原键只读核对晚到的答复，不再提示未提交', async t => {
+  const {service, threadId, web, submit, stop} = await failFirstPreRead(t, '乙');
+  const answer = service.answer;
+  let commit;
+  const put = t.mock.method(service, 'answer', (...args) => {
+    commit = () => answer(...args);
+    throw unavailable();
+  });
+  const finish = await holdRead(t, service, submit, {fail: true});
+  const sent = await submit();
+  for (const result of [sent, await finish(), await submit()]) {
+    assert.match(assertPending(result), /归档回执.*未确认.*不要重/);
+  }
+  await stop();
+  assert.equal(put.mock.callCount(), 1);
+  const accepted = commit();
+  await stop();
+  await submit();
+  assert.equal(put.mock.callCount(), 1);
+  const {events: history} = await web.view(threadId);
+  assert.deepEqual(history.slice(3).map(e => e.type), ['input.resolved', 'message.recorded']);
+  assert.equal(history[4].message.replyTo, accepted.sequence);
+});
 
 test('普通输入超过 20000 字符明确被拒，同轮保留未读、待答和办理指引，不重发也不归档回复', async t => {
   const {service, threadId, web, hook, ask} = await fixture(t);

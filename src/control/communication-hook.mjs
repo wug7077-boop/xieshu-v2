@@ -96,10 +96,11 @@ export async function deliverPending(client, session, options) {
   return delivery;
 }
 
-async function deliverPendingWithSignature(client, session, {controlRoot = DEFAULT_CONTROL_ROOT, threadId, resumeKey} = {}) {
+async function deliverPendingWithSignature(client, session, {controlRoot = DEFAULT_CONTROL_ROOT, threadId, resumeKey, pinThread} = {}) {
   const actor = { role:'agent', session };
   const thread = (await client.threads({session},actor)).threads[0];
   if (!thread || (threadId !== undefined && thread.threadId !== threadId)) return {delivery: null};
+  if (pinThread && !pinThread(thread.threadId)) return {delivery: null};
   if (thread.hasWorkerDelegations) {
     // A temporary native read failure must not hold up user replies already in the ledger.
     await client.collectWorkerReports(thread.threadId).catch(() => {});
@@ -133,38 +134,62 @@ function isNativeInput(input, threadId, session, turn) {
 }
 
 function recordInput(input, turn, journal) {
-  if (!input || !journal.recorded(turn.turn, input.sequence, input.threadId)) return false;
+  if (!input || !journal.recorded(turn, input.sequence, input.threadId)) return false;
   turn.received = input.sequence;
   turn.received_thread_id = input.threadId;
+  turn.archivePlan = null;
   return true;
 }
 
 async function reconcileInput(client, threadId, session, turn, journal) {
   // 已读位置可能已经越过晚到的输入。旧轮次若仅有序号，必须在该序号上核对原键和身份。
-  const {events} = await client.events(threadId, turn.received ? turn.received - 1 : 0);
-  return recordInput(events.find(event => isNativeInput(event, threadId, session, turn)), turn, journal);
+  const {events, openRequests} = await client.events(threadId, turn.received ? turn.received - 1 : 0);
+  const input = events.find(event => isNativeInput(event, threadId, session, turn));
+  if (recordInput(input, turn, journal)) return {recorded: true};
+  const requestId = turn.archivePlan?.requestId;
+  return {recorded: false, closed: Boolean(requestId) && !openRequests.some(r => r.requestId === requestId)};
 }
 
 const unconfirmed = reason => ({reason, notice: '本轮输入的归档回执尚未确认。将沿原线程和操作键核对，请不要重复提交。'});
 
+function archiveStatus(turn, journal, reason = 'archive-unconfirmed') {
+  // 预读等待期间，同轮另一个 Hook 可能已经写入。按最新收据区分尚未提交和回执不明。
+  const current = journal.archiveState(turn.turn);
+  turn.received = current.received;
+  if (!current.human || current.stopped || current.received) return;
+  if (!current.archivePlan) return unconfirmed(reason);
+  return {reason, notice: '本轮归档前核对失败，输入尚未提交。服务恢复后，同一轮 Hook 可在原线程重试。'};
+}
+
 async function archiveNativePrompt(client, delivery, payload, session, turn, journal) {
   if (typeof payload.prompt !== 'string' || !payload.prompt.trim() || turn.received) return;
   const id = delivery.threadId;
-  const firstAttempt = !turn.received_thread_id && journal.beginArchive(turn.turn, id);
-  try {
-    if (await reconcileInput(client, id, session, turn, journal)) return;
-  } catch (error) {
-    return unconfirmed(error.code);
-  }
-  if (!firstAttempt) return unconfirmed('archive-unconfirmed');
-  const user = { role:'user',entry:'main-agent' };
   const text = payload.prompt.trim();
+  if (turn.archivePlan && !Object.hasOwn(turn.archivePlan, 'requestId')) {
+    const matches = delivery.openRequests.filter(r => r.kind === 'choice' && r.options.includes(text));
+    const requestId = matches.length === 1 ? matches[0].requestId : null;
+    if (!journal.prepareArchive(turn, {threadId: id, requestId}) || turn.received) return;
+  }
+  let check;
+  try {
+    check = await reconcileInput(client, id, session, turn, journal);
+  } catch (error) {
+    return archiveStatus(turn, journal, error.code);
+  }
+  if (check.recorded) return;
+  if (!journal.beginArchive(turn)) return archiveStatus(turn, journal);
+  if (check.closed) {
+    // 另一端已闭合原题，不能把旧答复改投同文新题或降为普通留言。
+    journal.exclude(turn.turn);
+    return;
+  }
+  const {requestId} = turn.archivePlan;
+  const user = { role:'user',entry:'main-agent' };
   const operationKey = promptKey(turn);
-  const matches = delivery.openRequests.filter(r => r.kind === 'choice' && r.options.includes(text));
   let reason = 'archive-unconfirmed';
   try {
-    const receipt = matches.length === 1
-      ? await client.answer(id, matches[0].requestId, {operationKey, answer:{option:text}}, user)
+    const receipt = requestId
+      ? await client.answer(id, requestId, {operationKey, answer:{option:text}}, user)
       : await client.message(id, {operationKey, text}, user);
     if (isNativeInput(receipt, id, session, turn) && recordInput(receipt, turn, journal)) return;
   } catch (error) {
@@ -177,7 +202,8 @@ async function archiveNativePrompt(client, delivery, payload, session, turn, jou
     }
     reason = error.code ?? reason;
   }
-  if (!await reconcileInput(client, id, session, turn, journal).catch(() => false)) return unconfirmed(reason);
+  const confirmed = await reconcileInput(client, id, session, turn, journal).catch(() => null);
+  if (!confirmed?.recorded) return unconfirmed(reason);
 }
 
 async function archiveNativeReply(client, delivery, payload, agent, turn, journal, proof) {
@@ -385,16 +411,22 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       initialNumSteps: payload.initialNumSteps,
       explicitResumeKey,
     });
+    const nativePrompt = turn?.human && !turn.stopped;
+    if (nativePrompt) {
+      const workspace = await resolveWorktree();
+      if (workspace?.cwd && isConfirmedDeliveryWorker(workspace.cwd, session)) return {output:{}};
+    }
+    // 首读仍在途时也可能改绑。并发同轮只能沿最先查到的线程继续。
+    const pinThread = nativePrompt && !turn.received && !turn.received_thread_id
+      ? threadId => journal.prepareArchive(turn, {threadId}) : undefined;
     let {delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session,
-      {resumeKey, threadId: turn?.received_thread_id ?? undefined});
+      {resumeKey, threadId: turn?.received_thread_id ?? undefined, pinThread});
     if (!delivery) {
       // The first submission may bind the issue inside this native turn.
       if ((invocation || eventName === 'UserPromptSubmit') && turn?.human) journal.exclude(turn.turn);
       return {output:{}};
     }
     if (turn?.human && !turn.stopped) {
-      const workspace = await resolveWorktree();
-      if (workspace?.cwd && isConfirmedDeliveryWorker(workspace.cwd, session)) return {output:{}};
       let failure = await archiveNativePrompt(client, delivery, payload, session, turn, journal);
       if (!failure) {
         try {
