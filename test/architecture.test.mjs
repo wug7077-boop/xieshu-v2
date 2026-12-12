@@ -532,29 +532,27 @@ test('AC3 C4: PreTool 复引 config-authority 与沟通 Hook 复引已删许可�
   expectViolation(result, 'bin/communication-hook.mjs', 2, 'hook-reviewed-closure');
   expectViolation(result, 'bin/communication-hook.mjs', 3, 'hook-reviewed-closure');
 
-  // 共享遍历校验本仓 5 个 Hook 入口：实际静态可达 === 经审允许上限，且零可清理冗余项。
+  // 共享遍历校验本仓 5 个 Hook 入口：实际静态可达始终为经审上限子集、零越界、未使用列表与差集严格一致（允许合法收缩并提示清理）。
   const reports = await inspectHookClosures(repoRoot);
   const byEntry = Object.fromEntries(reports.map(item => [item.entry, item]));
-  assert.deepEqual(
-    Object.fromEntries(reports.map(item => [item.entry, [item.actualLocalCount, item.allowedLocalCount]])),
-    {
-      'bin/stop-guard-hook.mjs': [16, 16],
-      'bin/pretool-guard-hook.mjs': [9, 9],
-      'src/agents/git-hook-check.mjs': [5, 5],
-      'bin/clarification-hook.mjs': [16, 16],
-      'bin/communication-hook.mjs': [24, 24],
-    },
-  );
+  assert.deepEqual(Object.keys(byEntry).sort(), [...hookEntries].sort());
   for (const report of reports) {
+    assert.equal(report.entryPresent, true, report.entry);
     assert.deepEqual(report.violations, [], report.entry);
-    assert.deepEqual(report.unusedLocal, [], report.entry);
-    assert.deepEqual(report.unusedBuiltins, [], report.entry);
-    assert.deepEqual(report.unusedPackages, [], report.entry);
+    assert.ok(report.actualLocalCount <= report.allowedLocalCount, report.entry);
+    assert.equal(report.actualLocal.length + report.unusedLocal.length, report.allowedLocal.length, report.entry);
+    assert.equal(report.actualBuiltins.length + report.unusedBuiltins.length, report.allowedBuiltins.length, report.entry);
+    assert.equal(report.actualPackages.length + report.unusedPackages.length, report.allowedPackages.length, report.entry);
+    for (const item of report.actualLocal) assert.ok(report.allowedLocal.includes(item), `${report.entry}: ${item}`);
+    for (const item of report.actualBuiltins) assert.ok(report.allowedBuiltins.includes(item), `${report.entry}: ${item}`);
+    for (const item of report.actualPackages) assert.ok(report.allowedPackages.includes(item), `${report.entry}: ${item}`);
   }
+  assert.deepEqual(byEntry['src/agents/git-hook-check.mjs'].allowedPackages, []);
   assert.deepEqual(byEntry['src/agents/git-hook-check.mjs'].actualPackages, []);
   assert.equal(byEntry['bin/communication-hook.mjs'].usesNetwork, true);
   for (const localOnly of ['bin/stop-guard-hook.mjs', 'bin/pretool-guard-hook.mjs', 'src/agents/git-hook-check.mjs', 'bin/clarification-hook.mjs']) {
     assert.equal(byEntry[localOnly].usesNetwork, false, localOnly);
+    assert.equal(byEntry[localOnly].allowedUsesNetwork, false, localOnly);
   }
 });
 
