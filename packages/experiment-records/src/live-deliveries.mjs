@@ -161,16 +161,23 @@ function isOrdinaryDeliveryCoreV2(info) {
 function ordinaryDeliveryCoreState(state, input) {
   if (state?.engineVersion !== 'v2' || !ordinaryCorePhases.has(state.phase)) return null;
   if (state.target !== undefined && state.target !== null) {
-    if (typeof state.target !== 'object' || state.target.repository !== input.repository) return null;
+    if (typeof state.target !== 'object' || Array.isArray(state.target) || state.target.repository !== input.repository) return null;
     if (state.target.sha !== undefined && !SHA.test(state.target.sha)) return null;
     if (state.target.pr !== undefined && state.target.pr !== null &&
         !(Number.isSafeInteger(state.target.pr) && state.target.pr > 0)) return null;
   }
   if (state.sha !== undefined && state.sha !== null && !SHA.test(state.sha)) return null;
   if (state.pr !== undefined && state.pr !== null && !(Number.isSafeInteger(state.pr) && state.pr > 0)) return null;
-  if (state.mergeSha !== undefined && state.mergeSha !== null && !SHA.test(state.mergeSha)) return null;
+  if (state.mergeSha !== undefined && state.mergeSha !== null &&
+      (state.phase !== 'merged' || !SHA.test(state.mergeSha))) return null;
   if (state.target?.sha && state.sha && state.target.sha.toLowerCase() !== state.sha.toLowerCase()) return null;
   if (state.target?.pr !== undefined && state.pr !== undefined && state.target.pr !== state.pr) return null;
+  if (state.phase === 'merged') {
+    const mergedPr = state.pr ?? state.target?.pr;
+    const mergedSha = state.sha ?? state.target?.sha;
+    if (!SHA.test(state.mergeSha ?? '') || !SHA.test(mergedSha ?? '') ||
+        !(Number.isSafeInteger(mergedPr) && mergedPr > 0)) return null;
+  }
   if (state.reviewCircuitBreaker !== undefined && state.reviewCircuitBreaker !== null &&
       (typeof state.reviewCircuitBreaker !== 'object' || Array.isArray(state.reviewCircuitBreaker) ||
         (state.reviewCircuitBreaker.sha !== undefined && !SHA.test(state.reviewCircuitBreaker.sha)))) {
@@ -531,7 +538,9 @@ export function createLiveDeliverySource({
           row.fields.update === 'approve' && row.fields.repository === input.repository && row.fields.decisionId === fields.decisionId);
       });
       const check = ciEvent?.fields;
-      const mergeSha = mergeEvent?.fields.mergeSha ?? (ordinaryCore && SHA.test(state?.mergeSha ?? '') ? state.mergeSha : null);
+      const mergeSha = mergeEvent?.fields.mergeSha ??
+        (ordinaryCore && state?.phase === 'merged' && Number.isSafeInteger(prNumber) && prNumber > 0 &&
+          SHA.test(candidate ?? '') && SHA.test(state?.mergeSha ?? '') ? state.mergeSha : null);
       const runHistory = temporalTimeline(history, index);
       const issue = input.issue ?? input.sliceDelivery?.issue;
       const pr = Number.isSafeInteger(prNumber) && prNumber > 0
