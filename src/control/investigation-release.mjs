@@ -204,10 +204,14 @@ function approvalThread(ctx, decision, channel) {
   if (channel === 'main-agent' && ctx.session !== thread.sessionId) {
     throw communicationError(403, 'wrong-session', '请在调查绑定的任务主会话批准');
   }
-  if (threadBusinessContext(ctx.store, thread).businessType === acceptanceDefinition.businessType) {
+  requireInvestigationCapability(ctx.store, thread);
+  return thread;
+}
+
+export function requireInvestigationCapability(store, thread) {
+  if (threadBusinessContext(store, thread).businessType === acceptanceDefinition.businessType) {
     throw communicationError(403, 'capability-required', '只读验收不受理调查派发');
   }
-  return thread;
 }
 
 function approvalReceipt({decisionId, revision, source, decidedAt, binding: {scope: {executionMode}}}) {
@@ -223,22 +227,23 @@ function saveApproval(store, thread, decision, actor) {
     recordInvestigationDispatch(store, decision, {status: 'awaiting-session', operationKey: wake.operationKey});
   }
   store.putInvestigationDecision(decision);
+  return decision;
 }
 
 // 未绑定时只有主会话能批准。补绑或核对旧卡时沿用原批准人、时间和版本，已有派发意图只回读。
-function syncStandaloneApproval(ctx, thread, decision) {
+export function syncStandaloneApproval(ctx, thread, decision) {
   if (!thread || thread.releasedAt || decision.wake || !decision.binding.runId ||
-      decision.source.type !== 'operator-main-agent') return;
+      decision.source.type !== 'operator-main-agent') return decision;
   const actor = {role: 'user', entry: 'main-agent'};
   if (!decision.intent && !decision.delivery && currentTopic(ctx)?.activeDecisionId === decision.decisionId) {
-    saveApproval(ctx.store, thread, decision, actor);
-    return;
+    return saveApproval(ctx.store, thread, decision, actor);
   }
   recordInvestigationApproval(ctx.store, decision, actor);
   if (decision.delivery) {
     recordInvestigationDispatch(ctx.store, decision, {status: 'delivered', operationKey: decision.intent?.operationKey,
       receipt: decision.receipt, delivery: decision.delivery});
   }
+  return decision;
 }
 
 export async function approveInvestigation(ctx, input, channel, actor = {role: 'user', entry: channel}) {

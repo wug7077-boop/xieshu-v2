@@ -142,8 +142,8 @@ async function archiveNativePrompt(client, delivery, payload, session, turn, jou
       : await client.message(id, {operationKey, text}, user);
     journal.recorded(turn.turn, receipt.sequence, id);
   } catch (error) {
-    if (error.code !== 'request-not-open') throw error;
-    // 另一端在读题后先闭合。下方回读首份结果，重试也不能把冲突答复转成新留言。
+    if (error.status !== 409 || !['request-not-open', 'target-invalid'].includes(error.code)) throw error;
+    // 另一端已先闭合，或控制端因目标失效关闭了请求。回读终结事件，重试不能把旧答复当成新输入。
     journal.exclude(turn.turn);
   }
 }

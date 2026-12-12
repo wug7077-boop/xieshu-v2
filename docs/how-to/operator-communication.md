@@ -110,6 +110,8 @@ Linux 上执行 `xieshu task <工单号>` 时，JSON 回执中的 `starterContin
 
 7. **或在主会话答复。** UserPromptSubmit 记录用户的可见消息。答复唯一匹配某个待答选择题的完整选项时直接记录到原请求。自由文本由主 Agent 核对实际意图并关联原请求，随后对收到的序号执行 ack。轮次收据记录的入账线程与当前事项一致时，Stop 沿本轮已受理的用户输入归档可见回复。会话凭据目录内的私有轮次收据保存来源、操作键、入账线程与事件序号。Orca 邮件、收件通知、派工信封及其产生的原生回复跳过归档。例行业务唤起原主会话时，适配器仍投递可信线程里此前已保存的用户事件，直到该会话显式确认。不同真实轮次的同文留言与回复分别归档。
 
+   直接回复选项时，若问题固定的定稿或调查预览已失效，主会话当轮会看到请求关闭的原因、答复未受理的提示以及其他未读消息和待答问题。同轮重试不会把旧选项记成留言，也不会替新问题作答。
+
    ```sh
    npm run project -- communication answer <owner/repo> --issue <工单编号> --request <请求 ID> --text <用户的答复>
    npm run project -- communication answer <owner/repo> --issue <工单编号> --request <请求 ID> --option <选项>

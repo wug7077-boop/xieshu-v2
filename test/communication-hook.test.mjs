@@ -31,8 +31,8 @@ async function fixture(t, onAnswer) {
   const web = communicationClient(server.url, {token: machineCredential('workbench', undefined, env).token});
   const hook = (eventName, turn_id, body) => runCommunicationHook({agent: 'codex', eventName, env,
     payload: {session_id: 'native', turn_id, cwd: home, ...body}});
-  const ask = operationKey => service.request(threadId, {kind: 'choice', operationKey, question: '选哪项？',
-    options: ['甲', '乙']}, {role: 'agent', session}).request;
+  const ask = (operationKey, extra = {}) => service.request(threadId, {kind: 'choice', operationKey, question: '选哪项？',
+    options: ['甲', '乙'], ...extra}, {role: 'agent', session}).request;
   return {store, service, threadId, repository, web, hook, ask};
 }
 
@@ -84,6 +84,47 @@ test('工作台在 Hook 读题后抢先答复，Hook 回读首次结果，重试
   assert.deepEqual(view.events.map(event => event.type), ['input.requested', 'input.resolved']);
   assert.equal(view.requests[0].resolution.actor.entry, 'workbench');
 });
+
+for (const kind of ['issue-approval', 'investigation-decision']) {
+  test('主会话直答失效选项时，同轮显示关闭原因、其余未读和待答 · ' + kind, async t => {
+    let attempts = 0;
+    const {store, repository, threadId, web, hook, ask} = await fixture(t, () => attempts++);
+    const replace = (decisionId, revision, previous) => {
+      if (kind === 'issue-approval') {
+        store.putIssueApprovalDecision({decisionId, revision, repository, issue: 412, card: {title: decisionId},
+          source: {type: 'test'}, decidedAt: new Date().toISOString()}, previous);
+      } else {
+        const topic = 'recover', epoch = 1;
+        store.putInvestigationDecision({decisionId, revision, binding: {repository, topic, epoch}});
+        store.putClarificationTopic({repository, topic, epoch, tree: {path: '/recover', identity: {key: 'wt2:recover'}},
+          previewDecisionId: decisionId});
+      }
+    };
+    replace('old', 'a'.repeat(64), null);
+    const stale = ask('old-choice', {target: {kind, id: 'old'}});
+    const other = ask('other', {question: '另一题', options: ['保留', '删除']});
+    await web.message(threadId, {operationKey: 'note', text: '同期未读留言'});
+    replace('new', 'b'.repeat(64), 'old');
+    const submit = () => hook('UserPromptSubmit', 'stale', {prompt: '乙'});
+    const {delivery, output, unavailable} = await submit();
+    assert.equal(unavailable, undefined);
+    const context = output.hookSpecificOutput.additionalContext;
+    assert.equal(context, delivery.context);
+    assert.ok(context.includes(stale.requestId));
+    assert.match(context, /同期未读留言.*已关闭.*正式记录已失效.*答复未受理.*另一题/s);
+    assert.deepEqual(delivery.openRequests.map(r => r.requestId), [other.requestId]);
+    await submit();
+    ask('new-choice');
+    await submit();
+    await hook('Stop', 'stale', {last_assistant_message: '旧选项已失效'});
+    const view = await web.view(threadId);
+    assert.equal(attempts, 1);
+    assert.deepEqual(view.requests.map(r => r.state), ['closed', 'open', 'open']);
+    assert.equal(view.requests[0].closure.reason, 'target-invalid');
+    assert.deepEqual(view.events.map(e => e.type),
+      ['input.requested', 'input.requested', 'message.recorded', 'input.closed', 'input.requested']);
+  });
+}
 
 test('主会话和工作台回读同一份待裁决提醒，阶段推进后不再提示旧候选', async t => {
   const {store, web, hook, threadId} = await fixture(t);

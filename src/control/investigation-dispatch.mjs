@@ -4,7 +4,10 @@ import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { currentInvestigationRun, observeInvestigation, startInvestigation } from '../agents/clarification-worker.mjs';
 import { HOST_PERMISSIONS_MODE, investigationQuestions } from '../domain/clarification-draft.mjs';
 import { communicationError } from '../domain/communication.mjs';
-import { checkCurrentBinding, checkDecisionTrees, decisionFor, investigationApprovalInstruction } from './investigation-release.mjs';
+import {
+  checkCurrentBinding, checkDecisionTrees, decisionFor, investigationApprovalInstruction,
+  requireInvestigationCapability, syncStandaloneApproval,
+} from './investigation-release.mjs';
 import { currentTopic, transaction } from './clarification-session.mjs';
 import { recordInvestigationDispatch } from './investigation-events.mjs';
 
@@ -70,9 +73,17 @@ async function reconcile(ctx, decisionId) {
   });
 }
 
-function activeDispatchThread(store, {threadId}) {
-  const thread = threadId && store.communicationThread(threadId);
+// 决定一旦关联对话，就由绑定会话领取。补绑旧决定时，审批卡可能先于唤醒待办出现。
+function activeDispatchThread(ctx, {threadId, wake, source}) {
+  const canApproveWithoutThread = source.type === 'operator-main-agent' || source.type === 'operator-ed25519';
+  if (!threadId && !wake && canApproveWithoutThread) return null;
+  const thread = threadId && ctx.store.communicationThread(threadId);
   if (thread?.releasedAt) throw communicationError(409, 'thread-released', '本事项已释放主会话，调查派发已关闭');
+  if (!thread || thread.repository !== ctx.repository || !ctx.session || ctx.session !== thread.sessionId ||
+      (wake ? wake.sessionId !== ctx.session : !canApproveWithoutThread)) {
+    throw new Error('只有原批准绑定的任务会话可以在原 Run 领取调查');
+  }
+  requireInvestigationCapability(ctx.store, thread);
   return thread;
 }
 
@@ -80,19 +91,16 @@ export async function dispatchInvestigation(ctx, decisionId) {
   const decision = decisionFor(ctx, decisionId);
   if (decision.intent) return investigationStatus(ctx, decisionId);
   if (!decision.source) throw new Error('尚无可信的整版调查放行。' + investigationApprovalInstruction(ctx.store, decision));
-  const thread = activeDispatchThread(ctx.store, decision);
-  if (decision.wake || decision.source.type === 'operator-workbench') {
-    if (!decision.wake || !thread || thread.repository !== ctx.repository || !ctx.session ||
-        ctx.session !== thread.sessionId || ctx.session !== decision.wake.sessionId) {
-      throw new Error('只有原批准绑定的任务会话可以在原 Run 领取调查');
-    }
+  if (activeDispatchThread(ctx, decision)) {
     try {
       const runId = await currentInvestigationRun(ctx.run);
       if (runId !== decision.binding.runId) throw new Error('当前任务会话的原生 Run 与调查预览固定的原 Run 不符');
     } catch (error) {
-      ctx.store.transaction(() => {
+      if (decision.wake) ctx.store.transaction(() => {
         const current = decisionFor(ctx, decisionId);
-        if (!current.intent) ctx.store.putInvestigationDecision({...current, wake: {...current.wake, reason: error.message}});
+        if (!current.intent && current.wake?.operationKey === decision.wake.operationKey) {
+          ctx.store.putInvestigationDecision({...current, wake: {...current.wake, reason: error.message}});
+        }
       });
       throw error;
     }
@@ -101,17 +109,19 @@ export async function dispatchInvestigation(ctx, decisionId) {
   const intent = transaction(ctx, () => {
     const latest = decisionFor(ctx, decisionId);
     if (latest.intent) return null;
-    const thread = activeDispatchThread(ctx.store, latest);
-    if (latest.wake && (latest.wake.sessionId !== ctx.session ||
-        thread?.sessionId !== ctx.session || !decision.wake)) {
+    // 原生回读期间若从独立调查变成绑定调查，本次未核对绑定会话的 Run，不能冻结意图。
+    if (latest.threadId !== decision.threadId || latest.binding.runId !== decision.binding.runId ||
+        (decision.wake && latest.wake?.operationKey !== decision.wake.operationKey)) {
       throw new Error('调查所属的任务会话已变化，请核对原会话');
     }
+    const thread = activeDispatchThread(ctx, latest);
     const topic = checkCurrentBinding(ctx, latest);
     if (topic.pendingDecisionId) throw new Error('已有调查待核对，请沿原决定 status：' + topic.pendingDecisionId);
     if (topic.activeDecisionId !== decisionId) throw new Error('当前主题的调查决定已变化，请重新回 A 核对');
-    const frozen = freezeIntent(latest);
-    ctx.store.putInvestigationDecision({...latest, intent: frozen,
-      ...(latest.wake && {wake: {...latest.wake, claimedAt: new Date().toISOString(), reason: null}})});
+    const approved = syncStandaloneApproval(ctx, thread, latest);
+    const frozen = freezeIntent(approved);
+    ctx.store.putInvestigationDecision({...approved, intent: frozen,
+      ...(approved.wake && {wake: {...approved.wake, claimedAt: new Date().toISOString(), reason: null}})});
     ctx.store.putClarificationTopic({...topic, pendingDecisionId: decisionId});
     return frozen;
   });
