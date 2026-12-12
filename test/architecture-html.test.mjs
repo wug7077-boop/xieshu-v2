@@ -15,20 +15,30 @@ const model = JSON.parse(readFileSync(path.join(rootDir, 'docs/explanation/desig
 test('collectArchitectureFacts extracts exact real counts from current codebase', async () => {
   const facts = await collectArchitectureFacts(rootDir);
 
-  assert.equal(facts.storage.registry.count, 39);
+  assert.equal(facts.storage.registry.count, 42);
   assert.equal(facts.storage.writerClaims.count, 4);
   assert.ok(facts.storage.writerClaims.tables.includes('readonly_workspaces'));
   assert.equal(facts.storage.imConnector.count, 5);
-  assert.equal(facts.storage.nativeTurns.count, 5);
+  assert.equal(facts.storage.nativeTurns.count, 6);
+  assert.ok(facts.storage.nativeTurns.tables.includes('native_launch_instances'));
 
-  assert.equal(facts.packages.total, 16);
-  assert.equal(facts.packages.dshBundles.length, 12);
+  assert.equal(facts.packages.total, 18);
+  assert.equal(facts.packages.dshBundles.length, 14);
   assert.equal(facts.packages.sharedLibraries.length, 4);
   assert.equal(facts.routes.length, 13);
-  assert.equal(facts.workbenchCommands.length, 5);
+  assert.equal(facts.workbenchCommands.length, 6);
 
   assert.equal(facts.workflows.topLevel.length, 6);
   assert.equal(facts.workflows.helpers.length, 1);
+
+  assert.deepEqual(
+    facts.agents.managed.map(item => [item.id, item.supportsPreToolGuard, item.supportsObserverCli]),
+    [
+      ['claude', true, true],
+      ['codex', true, true],
+      ['antigravity', true, true],
+    ],
+  );
 
   const byEntry = new Map(facts.hooks.entries.map(item => [item.entry, item]));
   assert.equal(byEntry.get('bin/communication-hook.mjs')?.usesNetwork, true);

@@ -83,7 +83,7 @@
       "sub1": "{{navCount}} 条页面路由 · {{dshBundleCount}} 插件 + {{sharedPkgCount}} 库",
       "sub2": "浏览器零凭据 · 代理 4330 / CLI / 只读 Temporal",
       "runtime": "DSH 宿主进程（bin/workbench.mjs），按 profiles/dsh/*.json（{{dshProfileCount}} 个 profile）按需装配。",
-      "desc": "操作员查看项目管理、任务对话、流程插件、Agent 配置、工作树、调查详情、真实交付、迭代试验、观察者与 CI 全景的统一界面。{{workbenchCmdCount}} 类常规配置写控经 daemon-client 走 4330 HTTP；高权本机安装/冒烟与部分只读巡检经 project-console 调用 bin/project.mjs；真实交付经 deliveryRecords 只读连接 Temporal；启用 --document-governance 时可随启动器拉起治理 Worker。",
+      "desc": "操作员查看项目管理、任务对话、容器配置、Agent 配置、工作树、调查详情、真实交付、迭代试验、观察者与 CI 全景的统一界面。{{workbenchCmdCount}} 类常规配置写控经 daemon-client 走 4330 HTTP；高权本机安装/冒烟与部分只读巡检经 project-console 调用 bin/project.mjs；真实交付经 deliveryRecords 只读连接 Temporal；启用 --document-governance 时可随启动器拉起治理 Worker。",
       "codePaths": [
         "bin/workbench.mjs",
         "packages/workbench-shell/navigation.mjs",
@@ -363,7 +363,7 @@
       "tag": "运行角色 ② · delivery/slice/gov/accept",
       "title": "实施 / 切片 / 验收 Agent",
       "sub1": "隔离树编码自测 · 交卷完整 SHA",
-      "sub2": "只读验收当前限 {{acceptanceAgents}}",
+      "sub2": "只读验收支持 {{acceptanceAgents}}",
       "runtime": "按 AGENT_ROLE_CATALOG 对应 delivery / worker / slice / governance / acceptance 角色装配，受写权库与护栏约束。",
       "desc": "交付/切片/治理角色运行在持有源仓 writer claim 的隔离工作树内，仅做本地提交并按 XIESHU_CANDIDATE / XIESHU_BLOCKED 末行交卷；只读验收（acceptance）运行在只读保护树内零写入，仅发验收报告消息。",
       "codePaths": [
@@ -554,7 +554,7 @@
       "sub1": "三层身份 · 对话 · change_seq",
       "sub2": "gate_intents · wake_outbox",
       "runtime": "控制树主库（src/control/project-store.mjs，短同步 BEGIN IMMEDIATE + PRAGMA foreign_keys = ON）。",
-      "desc": "全系统业务与协作状态主库（共 {{mainTableCount}} 张表）：存 project_identities/containers/instances、resource_bindings、draining 墓碑、command_receipts、gate_intents、workflow_transition_events、injection_leases、flow_plugins 与 agent_profiles。",
+      "desc": "全系统业务与协作状态主库（共 {{mainTableCount}} 张表）：存 project_identities/containers/instances、resource_bindings、draining 墓碑、command_receipts、gate_intents、workflow_transition_events、injection_leases、分层配置（global_config/project_config/container_config_overrides）与 agent_profiles。",
       "codePaths": [
         "src/control/project-store.mjs",
         "src/control/lifecycle-drain.mjs"
@@ -667,7 +667,7 @@
     {
       "id": "notify",
       "label": "② 事件通知、SSE 与自动唤醒",
-      "desc": "工作台（5 类 HTTP 写控 + 高权 CLI 旁路）、CLI、外部 IM、沟通 Hook 与 deliveryCoreV2 跃迁统一落主库并推进 change_seq；4330 零缓存经 SSE 推给 4328 与独立低权 IM 连接器（落自有 channel_outbox），同时由同进程 Wake Gateway 经专属 Orca 发件终端唤醒主协调 Agent。"
+      "desc": "工作台（{{workbenchCmdCount}} 类 HTTP 写控 + 高权 CLI 旁路）、CLI、外部 IM、沟通 Hook 与 deliveryCoreV2 跃迁统一落主库并推进 change_seq；4330 零缓存经 SSE 推给 4328 与独立低权 IM 连接器（落自有 channel_outbox），同时由同进程 Wake Gateway 经专属 Orca 发件终端唤醒主协调 Agent。"
     },
     {
       "id": "clarify",
@@ -682,7 +682,7 @@
     {
       "id": "observe",
       "label": "⑤ 只读观测、CI 全景与离线回归",
-      "desc": "4328 工作台按 profile 装配 12 个 DSH 插件 + 4 个共享库：经 4330 看对话与观察者情报、经 deliveryRecords 只读连 Temporal 看在途交付、经 project-console 调只读 CLI 盘点项目/工作树、经 gh CLI 看多仓 CI 全景并回读 .xieshu/ 与 experiment-history 归档；CLI 脱离 4328 独立跑 16 场景试验。"
+      "desc": "4328 工作台按 profile 装配 {{dshBundleCount}} 个 DSH 插件 + {{sharedPkgCount}} 个共享库：经 4330 看对话与观察者情报、经 deliveryRecords 只读连 Temporal 看在途交付、经 project-console 调只读 CLI 盘点项目/工作树、经 gh CLI 看多仓 CI 全景并回读 .xieshu/ 与 experiment-history 归档；CLI 脱离 4328 独立跑 16 场景试验。"
     }
   ]
 }
