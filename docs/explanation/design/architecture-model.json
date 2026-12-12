@@ -74,8 +74,8 @@
       "y": 894,
       "w": 640,
       "h": 148,
-      "lbl": "⑥B 持久化状态与证据存储（按文件类别单列，不混加实例数与表数）",
-      "sub": "registry 主库 · 源仓 writer-claims 与 scope-extensions 扩窗库 · IM/轮次/切片子库与合成锁"
+      "lbl": "⑥B 持久化状态与证据存储",
+      "sub": "registry 主库 · 写权与扩窗库 · IM/轮次/切片子库与合成锁"
     }
   ],
   "nodes": [
