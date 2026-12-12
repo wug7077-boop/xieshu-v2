@@ -356,36 +356,53 @@ function extractReachableDeliveryCorePhases(sourceText, {
   return modes;
 }
 
-/** Extract reachable state.phase values directly from src/engine/slice-pr-delivery.ts AST. */
+/** Extract reachable state.phase values by mode directly from src/engine/slice-pr-delivery.ts AST. */
 function extractReachableSlicePrParentPhases(sourceText) {
   const sourceFile = ts.createSourceFile('slice-pr-delivery.ts', sourceText, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
-  const found = new Set();
+  const found = { split: new Set(), combined: new Set() };
 
-  function collectExpr(expr) {
+  function addTo(modes, phase) {
+    for (const mode of modes) found[mode].add(phase);
+  }
+
+  function collectExpr(expr, modes) {
     const node = unwrapParens(expr);
     const lit = stringLiteral(node);
-    if (lit !== null) { found.add(lit); return; }
+    if (lit !== null) { addTo(modes, lit); return; }
     if (ts.isConditionalExpression(node)) {
-      collectExpr(node.whenTrue);
-      collectExpr(node.whenFalse);
+      const condText = node.condition.getText(sourceFile);
+      if (condText === "mode === 'combined'") {
+        collectExpr(node.whenTrue, modes.filter(m => m === 'combined'));
+        collectExpr(node.whenFalse, modes.filter(m => m === 'split'));
+        return;
+      }
+      collectExpr(node.whenTrue, modes);
+      collectExpr(node.whenFalse, modes);
       return;
     }
     throw new Error(`发现未覆盖的 slicePrDelivery phase 表达式: ${node.getText(sourceFile)}`);
   }
 
-  function walk(node) {
+  function walk(node, modes) {
+    if (ts.isIfStatement(node)) {
+      const condText = node.expression.getText(sourceFile);
+      const thenModes = condText === "mode === 'combined'" ? modes.filter(m => m === 'combined') : modes;
+      walk(node.thenStatement, thenModes);
+      if (node.elseStatement) walk(node.elseStatement, modes);
+      return;
+    }
     if (ts.isPropertyAssignment(node) && ts.isIdentifier(node.name) && node.name.text === 'phase') {
-      collectExpr(node.initializer);
+      collectExpr(node.initializer, modes);
       return;
     }
     if (ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
         node.left.getText(sourceFile) === 'state.phase') {
-      collectExpr(node.right);
+      collectExpr(node.right, modes);
       return;
     }
-    ts.forEachChild(node, walk);
+    ts.forEachChild(node, child => walk(child, modes));
   }
-  walk(sourceFile);
+  walk(sourceFile, ['split', 'combined']);
   return found;
 }
 
@@ -714,6 +731,27 @@ test('AC1.1 普通单 deliveryCoreV2 全部真实可达阶段均被 live-deliver
     assert.equal(record.githubReadback, null);
   }
 
+  // Non-string coercion attacks (e.g. [SHA] arrays or custom toString objects) must never throw or confirm merged.
+  const baseMerged = harness.buildState('merged');
+  const coercedStates = [
+    { ...baseMerged, mergeSha: [SHA_M] },
+    { ...baseMerged, sha: [SHA_A] },
+    { ...baseMerged, target: { ...baseMerged.target, sha: [SHA_A] } },
+    { ...baseMerged, target: { ...baseMerged.target, baseSha: [SHA_B] } },
+    { ...baseMerged, target: { ...baseMerged.target, branch: [`xieshu/${harness.id}`] } },
+    { ...baseMerged, mergeSha: { toString: () => SHA_M } },
+    { ...baseMerged, sha: { toString: () => SHA_A } },
+    { ...harness.buildState('awaiting-review-risk-decision'), reviewCircuitBreaker: { sha: [SHA_A] } },
+  ];
+  for (const state of coercedStates) {
+    harness.setState(state);
+    const record = await harness.source.read(harness.id, RUN_ID);
+    assert.equal(record.queryStatus, 'unavailable', '非字符串数组/可强转对象不得通过普通单状态校验');
+    assert.equal(record.phase, null);
+    assert.equal(record.mergeSha, null);
+    assert.equal(record.githubReadback, null);
+  }
+
   // Completed ordinary Run with unknown phase in result degrades cleanly without claiming merged.
   const corruptedCompleted = makeOrdinaryV2Harness({
     issue: 92,
@@ -836,36 +874,205 @@ test('AC1.2 切片父子 Run 区分固定与可修复差异，禁止开放不可
     null,
     '切片子 Run merged 阶段缺少 mergeSha 必须拒绝',
   );
+  // Non-string coercion attacks on slice child must also return null and degrade safely.
+  const baseSliceMerged = buildSliceChildState(repairable.input, 'merged');
+  for (const coerced of [
+    { ...baseSliceMerged, mergeSha: [SHA_M] },
+    { ...baseSliceMerged, sha: [SHA_A] },
+    { ...baseSliceMerged, target: { ...baseSliceMerged.target, sha: [SHA_A] } },
+    { ...baseSliceMerged, mergeSha: { toString: () => SHA_M } },
+    { ...buildSliceChildState(repairable.input, 'checking-ci', { attempt: 2, sha: SHA_C, pr: 27 }), sha: [SHA_C] },
+    {
+      ...buildSliceChildState(repairable.input, 'checking-ci', { attempt: 2, sha: SHA_C, pr: 27 }),
+      target: { ...buildSliceChildState(repairable.input, 'checking-ci', { attempt: 2, sha: SHA_C, pr: 27 }).target, reportId: ['bad'] },
+    },
+  ]) {
+    assert.equal(slicePrCoreState(coerced, repairable.input), null, '切片子 Run 必须拒绝数组或可强转对象字段');
+    repairable.setState(coerced);
+    const record = await repairable.source.read(repairable.input.workflowId, RUN_ID);
+    assert.equal(record.queryStatus, 'unavailable');
+    assert.equal(record.phase, null);
+    assert.equal(record.mergeSha, null);
+    assert.equal(record.githubReadback, null);
+  }
 
-  // Parent slicePrDelivery: accepts all AST-discovered parent phases and safely degrades unknown/unverified completions.
-  const parentInput = {
+  // Parent slicePrDelivery: AST-discovered mode-specific phases (split vs combined) & real createLiveDeliverySource readback.
+  assert.ok(parentPhases.combined.has('preparing-integration'));
+  assert.ok(parentPhases.combined.has('integration-blocked'));
+  assert.equal(parentPhases.split.has('preparing-integration'), false);
+  assert.equal(parentPhases.split.has('integration-blocked'), false);
+
+  const combinedFixture = JSON.parse(await readFile(path.join(rootDir, 'test/fixtures/slice-pr-delivery-combined.json'), 'utf8'));
+  const combinedStart = combinedFixture.events[0].workflowExecutionStartedEventAttributes;
+  const combinedInput = JSON.parse(Buffer.from(combinedStart.input.payloads[0].data, 'base64').toString());
+  const combinedParentRun = {
+    workflowId: combinedInput.workflowId,
+    runId: combinedStart.originalExecutionRunId,
+    type: 'slicePrDelivery',
+    taskQueue: combinedStart.taskQueue.name,
+    status: { name: 'RUNNING' },
+    startTime: new Date('2026-12-10T10:00:00Z'),
+  };
+  let parentHistoryEvents = combinedFixture.events.slice(0, 1);
+  let parentQueryState = null;
+  const parentSource = createLiveDeliverySource({
+    address: 'unused-parent-compat',
+    connectionFactory: fakeConnection,
+    clientFactory: () => ({
+      workflow: {
+        options: { namespace: 'default' },
+        async withDeadline(_d, cb) { return cb(); },
+        async *list() { yield combinedParentRun; },
+        workflowService: {
+          async getWorkflowExecutionHistory() {
+            return { history: { events: [proto.temporal.api.history.v1.History.fromObject({ events: parentHistoryEvents }).events[0]] } };
+          },
+        },
+        getHandle() {
+          return {
+            async describe() { return combinedParentRun; },
+            async fetchHistory() { return proto.temporal.api.history.v1.History.fromObject({ events: parentHistoryEvents }); },
+            async query() { return parentQueryState; },
+          };
+        },
+      },
+    }),
+  });
+  t.after(() => parentSource.close());
+
+  const makeParentState = phase => ({
+    workflowId: combinedInput.workflowId,
+    sourceRunId: combinedInput.sourceRunId,
+    mode: combinedInput.mode,
+    phase,
+  });
+
+  // 1) Running combined parent with only STARTED (0 child receipts):
+  //    - non-merged reachable combined phases are confirmed;
+  //    - merged WITHOUT child receipts degrades to phase=null, queryStatus='unavailable' (never reports merged!);
+  //    - unknown/malformed phases degrade to phase=null, queryStatus='unavailable'.
+  for (const phase of parentPhases.combined) {
+    if (phase === 'merged') continue;
+    parentQueryState = makeParentState(phase);
+    const record = await parentSource.read(combinedParentRun.workflowId, combinedParentRun.runId);
+    assert.equal(record.queryStatus, 'confirmed', `合成父 Run 可达阶段 ${phase} 应确认`);
+    assert.equal(record.phase, phase);
+  }
+  parentQueryState = makeParentState('merged');
+  const onlyStartMerged = await parentSource.read(combinedParentRun.workflowId, combinedParentRun.runId);
+  assert.equal(onlyStartMerged.phase, null, '缺少子 Run 合并回执的运行中父 Run 不得凭查询阶段判定 merged');
+  assert.equal(onlyStartMerged.queryStatus, 'unavailable');
+  assert.equal(onlyStartMerged.deliveries.filter(item => item.mergeSha).length, 0);
+
+  for (const badPhase of [...UNKNOWN_PHASES, ...MALFORMED_PHASES]) {
+    parentQueryState = makeParentState(badPhase);
+    const bad = await parentSource.read(combinedParentRun.workflowId, combinedParentRun.runId);
+    assert.equal(bad.phase, null, `父 Run 未知/异常查询阶段 ${String(badPhase)} 必须降级为 null`);
+    assert.equal(bad.queryStatus, 'unavailable');
+  }
+
+  // 2) Running combined parent WITH verified child completion receipt (before parent WORKFLOW_EXECUTION_COMPLETED) accepts merged.
+  parentHistoryEvents = combinedFixture.events.slice(0, -1);
+  parentQueryState = makeParentState('merged');
+  const runningWithChildReceipt = await parentSource.read(combinedParentRun.workflowId, combinedParentRun.runId);
+  assert.equal(runningWithChildReceipt.phase, 'merged');
+  assert.equal(runningWithChildReceipt.queryStatus, 'confirmed');
+  assert.equal(runningWithChildReceipt.deliveries.filter(item => item.mergeSha).length, 1);
+
+  // 3) Valid completed combined fixture remains confirmed merged with child receipt (control group).
+  parentHistoryEvents = combinedFixture.events;
+  combinedParentRun.status = { name: 'COMPLETED' };
+  const validCompleted = await parentSource.read(combinedParentRun.workflowId, combinedParentRun.runId);
+  assert.equal(validCompleted.phase, 'merged');
+  assert.equal(validCompleted.queryStatus, 'terminal');
+  assert.equal(validCompleted.deliveries.filter(item => item.mergeSha).length, 1);
+
+  // 3b) Corrupted or contradictory child completion receipts on the real combined fixture must NEVER throw
+  //     and must downgrade parent merged to needs-attention with zero accepted child merge receipts.
+  const childMutations = [
+    ['missing-target-sha', res => { delete res.target; delete res.sha; }],
+    ['different-repo', res => { res.target.repository = 'example/not-this-project'; }],
+    ['different-branch', res => { res.target.branch = 'bad/branch'; }],
+    ['different-base', res => { res.target.baseSha = '2'.repeat(40); }],
+    ['different-policy', res => { res.target.policyDigest = '3'.repeat(64); }],
+    ['corrupt-sha', res => { res.sha = [res.sha]; }],
+    ['unknown-phase', res => { res.phase = 'new-phase'; }],
+    ['wrong-pr', res => { res.target.pr = res.pr + 1; }],
+    ['stale-run', (_res, completedAttr) => { completedAttr.workflowExecution.runId = 'bcded7d3-1111-4044-a111-012345678901'; }],
+  ];
+  for (const [label, mutate] of childMutations) {
+    const mutatedEvents = structuredClone(combinedFixture.events);
+    const completedAttr = mutatedEvents.find(e => e.childWorkflowExecutionCompletedEventAttributes)
+      .childWorkflowExecutionCompletedEventAttributes;
+    const rawPayload = completedAttr.result.payloads[0];
+    const parsed = JSON.parse(Buffer.from(rawPayload.data, 'base64').toString('utf8'));
+    mutate(parsed, completedAttr);
+    rawPayload.data = Buffer.from(JSON.stringify(parsed)).toString('base64');
+    parentHistoryEvents = mutatedEvents;
+    const tampered = await parentSource.read(combinedParentRun.workflowId, combinedParentRun.runId);
+    assert.equal(tampered.phase, 'needs-attention', `子完成回执异常 (${label}) 必须降级为 needs-attention`);
+    assert.equal(tampered.queryStatus, 'terminal');
+    assert.equal(tampered.deliveries.filter(item => item.mergeSha).length, 0, `子完成回执异常 (${label}) 不得计入合并回执`);
+  }
+
+  // 4) Split parent mode: accepts split reachable phases, rejects combined-only preparing-integration / integration-blocked,
+  //    and rejects unverified merged on both running query and completed history.
+  const splitParentInput = {
     workflowId: 'slice-pr-' + 'a'.repeat(32),
     sourceRunId: ALT_RUN_ID,
     mode: 'split',
-    deliveries: [{ workflowId: 'slice-pr-' + 'a'.repeat(32) + '-1', branch: 'slice/A', sha: SHA_A }],
+    deliveries: [
+      { workflowId: 'slice-pr-' + 'a'.repeat(32) + '-1', branch: 'slice/A', sha: SHA_A },
+      { workflowId: 'slice-pr-' + 'a'.repeat(32) + '-2', branch: 'slice/B', sha: SHA_C },
+    ],
   };
   const baseEvents = [{
     eventId: '1',
     eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED',
     workflowExecutionStartedEventAttributes: {},
   }];
-  for (const phase of parentPhases) {
+  for (const phase of parentPhases.split) {
+    if (phase === 'merged') continue;
     const view = slicePrProjection(
       { events: baseEvents },
-      parentInput,
+      splitParentInput,
       value => value,
-      { workflowId: parentInput.workflowId, sourceRunId: parentInput.sourceRunId, mode: parentInput.mode, phase },
+      { workflowId: splitParentInput.workflowId, sourceRunId: splitParentInput.sourceRunId, mode: 'split', phase },
     );
-    assert.equal(view.phase, phase, `slicePrDelivery 父 Run 应接受可达阶段 ${phase}`);
+    assert.equal(view.phase, phase, `split 父 Run 应接受可达阶段 ${phase}`);
   }
-  for (const badPhase of [...UNKNOWN_PHASES, ...MALFORMED_PHASES]) {
-    const running = slicePrProjection(
+  for (const combinedOnly of ['preparing-integration', 'integration-blocked']) {
+    const view = slicePrProjection(
       { events: baseEvents },
-      parentInput,
+      splitParentInput,
       value => value,
-      { workflowId: parentInput.workflowId, sourceRunId: parentInput.sourceRunId, mode: parentInput.mode, phase: badPhase },
+      { workflowId: splitParentInput.workflowId, sourceRunId: splitParentInput.sourceRunId, mode: 'split', phase: combinedOnly },
     );
-    assert.equal(running.phase, null, `slicePrDelivery 父 Run 未知/异常查询阶段 ${String(badPhase)} 必须降级为 null`);
+    assert.equal(view.phase, null, `split 父 Run 不得接受 combined 专属阶段 ${combinedOnly}`);
+  }
+  const splitRunningMergedNoChild = slicePrProjection(
+    { events: baseEvents },
+    splitParentInput,
+    value => value,
+    { workflowId: splitParentInput.workflowId, sourceRunId: splitParentInput.sourceRunId, mode: 'split', phase: 'merged' },
+  );
+  assert.equal(splitRunningMergedNoChild.phase, null, 'split 父 Run 无子合并回执时运行中查询不得判定 merged');
+
+  const unverifiedCompleted = slicePrProjection({
+    events: [
+      ...baseEvents,
+      {
+        eventId: '2',
+        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED',
+        workflowExecutionCompletedEventAttributes: {
+          result: { workflowId: splitParentInput.workflowId, sourceRunId: splitParentInput.sourceRunId, mode: 'split', phase: 'merged' },
+        },
+      },
+    ],
+  }, splitParentInput, value => value);
+  assert.equal(unverifiedCompleted.phase, 'needs-attention');
+
+  for (const badPhase of [...UNKNOWN_PHASES, ...MALFORMED_PHASES]) {
     const completed = slicePrProjection({
       events: [
         ...baseEvents,
@@ -873,27 +1080,13 @@ test('AC1.2 切片父子 Run 区分固定与可修复差异，禁止开放不可
           eventId: '2',
           eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED',
           workflowExecutionCompletedEventAttributes: {
-            result: { workflowId: parentInput.workflowId, sourceRunId: parentInput.sourceRunId, mode: parentInput.mode, phase: badPhase },
+            result: { workflowId: splitParentInput.workflowId, sourceRunId: splitParentInput.sourceRunId, mode: 'split', phase: badPhase },
           },
         },
       ],
-    }, parentInput, value => value);
+    }, splitParentInput, value => value);
     assert.equal(completed.phase, null, `slicePrDelivery 父 Run 未知/异常终态 ${String(badPhase)} 不得判定已合入`);
   }
-  // Parent claiming merged without verified child mergeSha must downgrade to needs-attention.
-  const unverifiedMerged = slicePrProjection({
-    events: [
-      ...baseEvents,
-      {
-        eventId: '2',
-        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED',
-        workflowExecutionCompletedEventAttributes: {
-          result: { workflowId: parentInput.workflowId, sourceRunId: parentInput.sourceRunId, mode: parentInput.mode, phase: 'merged' },
-        },
-      },
-    ],
-  }, parentInput, value => value);
-  assert.equal(unverifiedMerged.phase, 'needs-attention');
 });
 
 test('AC1.3 沟通 schedule 守门与 mainAgentDrive / 跃迁投影：严格区分等待语义，未知阶段不误等、不判终态、不扩大 Hook 豁免', async t => {
@@ -1282,7 +1475,8 @@ test('AC1.5 可验证反例：向源码注入新增可达阶段（普通单、�
   );
   assert.notEqual(mutatedParent, parentText);
   const parentReachable = extractReachableSlicePrParentPhases(mutatedParent);
-  assert.ok(parentReachable.has('awaiting-slice-signoff'));
+  assert.ok(parentReachable.split.has('awaiting-slice-signoff'));
+  assert.ok(parentReachable.combined.has('awaiting-slice-signoff'));
   const missedParent = slicePrProjection(
     { events: [{ eventId: '1', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', workflowExecutionStartedEventAttributes: {} }] },
     { workflowId: 'slice-pr-' + 'b'.repeat(32), sourceRunId: ALT_RUN_ID, mode: 'split', deliveries: [] },

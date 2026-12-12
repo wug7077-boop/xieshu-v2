@@ -35,6 +35,18 @@ const SAFE_SINGLE_LINE = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
 const UNSAFE_TEXT_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
 const workspaceBindActivities = new Set(['launchIssueWorkspace', 'recoverIssueWorkspace']);
 
+function matches(pattern, value) {
+  return typeof value === 'string' && pattern.test(value);
+}
+
+function isSha(value) {
+  return matches(SHA, value);
+}
+
+function isHash(value) {
+  return matches(HASH, value);
+}
+
 function problem(status, message) {
   return Object.assign(new Error(message), { status });
 }
@@ -65,9 +77,9 @@ function inputFor(info, history, expectedId) {
   const start = history.events?.[0]?.workflowExecutionStartedEventAttributes;
   const input = decode(start?.input);
   if (registrationTypes.includes(info.type)) {
-    if (!input || typeof input.repository !== 'string' || !REPOSITORY.test(input.repository) ||
-        typeof input.baseBranch !== 'string' || !BRANCH.test(input.baseBranch) ||
-        !Number.isSafeInteger(input.issue) || input.issue <= 0 || !HASH.test(input.profileDigest)) return null;
+    if (!input || !matches(REPOSITORY, input.repository) ||
+        !matches(BRANCH, input.baseBranch) ||
+        !Number.isSafeInteger(input.issue) || input.issue <= 0 || !isHash(input.profileDigest)) return null;
     if (info.type === 'readOnlyAcceptance' &&
         (input.acceptance !== 'read-only' || input.coordinationOnly || input.engineVersion === 'v2')) return null;
     if (info.type === 'issueCoordination' &&
@@ -98,15 +110,15 @@ function inputFor(info, history, expectedId) {
       REPOSITORY.test(input.repository) ? slicePrParent(info, start, input) : null;
   }
   if (slicePrChildTypes.includes(info.type) && info.taskQueue === slicePrChildQueue(expectedId)) {
-    return info.workflowId === expectedId && REPOSITORY.test(input?.repository) ? slicePrChild(info, start, input) : null;
+    return info.workflowId === expectedId && matches(REPOSITORY, input?.repository) ? slicePrChild(info, start, input) : null;
   }
   if (isOrdinaryDeliveryCoreV2(info)) {
     if (!input || input.engineVersion !== 'v2' || input.sliceDelivery || input.target ||
-        typeof input.repository !== 'string' || !REPOSITORY.test(input.repository) ||
-        typeof input.baseBranch !== 'string' || !BRANCH.test(input.baseBranch) ||
+        !matches(REPOSITORY, input.repository) ||
+        !matches(BRANCH, input.baseBranch) ||
         !Number.isSafeInteger(input.issue) || input.issue <= 0 ||
-        !HASH.test(input.profileDigest) ||
-        !HASH.test(input.gateManifest?.manifestDigest) || !Array.isArray(input.gateManifest?.entries)) {
+        !isHash(input.profileDigest) ||
+        !isHash(input.gateManifest?.manifestDigest) || !Array.isArray(input.gateManifest?.entries)) {
       return null;
     }
     const key = createHash('sha256').update(input.repository.toLowerCase()).digest('hex').slice(0, 24);
@@ -128,9 +140,9 @@ function inputFor(info, history, expectedId) {
     typeof input.branch === 'string' && BRANCH.test(input.branch) &&
     typeof input.baseBranch === 'string' && BRANCH.test(input.baseBranch) &&
     typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0 &&
-    RUN_ID.test(input.sessionId) &&
-    typeof input.baseSha === 'string' && SHA.test(input.baseSha) &&
-    (HASH.test(input.profileDigest) || (input.profileDigest === undefined &&
+    matches(RUN_ID, input.sessionId) &&
+    isSha(input.baseSha) &&
+    (isHash(input.profileDigest) || (input.profileDigest === undefined &&
       input.repository === 'wug7077-boop/xieshu-v2-pilot' && input.baseBranch === 'main' &&
       input.workspaceIdentity.startsWith('wt2:') && input.maxRepairs === undefined));
   return valid ? input : null;
@@ -162,25 +174,28 @@ function ordinaryDeliveryCoreState(state, input) {
   if (state?.engineVersion !== 'v2' || !ordinaryCorePhases.has(state.phase)) return null;
   if (state.target !== undefined && state.target !== null) {
     if (typeof state.target !== 'object' || Array.isArray(state.target) || state.target.repository !== input.repository) return null;
-    if (state.target.sha !== undefined && !SHA.test(state.target.sha)) return null;
+    if (state.target.sha !== undefined && !isSha(state.target.sha)) return null;
+    if (state.target.baseSha !== undefined && !isSha(state.target.baseSha)) return null;
+    if (state.target.branch !== undefined && typeof state.target.branch !== 'string') return null;
+    if (state.target.policyDigest !== undefined && typeof state.target.policyDigest !== 'string') return null;
     if (state.target.pr !== undefined && state.target.pr !== null &&
         !(Number.isSafeInteger(state.target.pr) && state.target.pr > 0)) return null;
   }
-  if (state.sha !== undefined && state.sha !== null && !SHA.test(state.sha)) return null;
+  if (state.sha !== undefined && state.sha !== null && !isSha(state.sha)) return null;
   if (state.pr !== undefined && state.pr !== null && !(Number.isSafeInteger(state.pr) && state.pr > 0)) return null;
   if (state.mergeSha !== undefined && state.mergeSha !== null &&
-      (state.phase !== 'merged' || !SHA.test(state.mergeSha))) return null;
+      (state.phase !== 'merged' || !isSha(state.mergeSha))) return null;
   if (state.target?.sha && state.sha && state.target.sha.toLowerCase() !== state.sha.toLowerCase()) return null;
   if (state.target?.pr !== undefined && state.pr !== undefined && state.target.pr !== state.pr) return null;
   if (state.phase === 'merged') {
     const mergedPr = state.pr ?? state.target?.pr;
     const mergedSha = state.sha ?? state.target?.sha;
-    if (!SHA.test(state.mergeSha ?? '') || !SHA.test(mergedSha ?? '') ||
+    if (!isSha(state.mergeSha) || !isSha(mergedSha) ||
         !(Number.isSafeInteger(mergedPr) && mergedPr > 0)) return null;
   }
   if (state.reviewCircuitBreaker !== undefined && state.reviewCircuitBreaker !== null &&
       (typeof state.reviewCircuitBreaker !== 'object' || Array.isArray(state.reviewCircuitBreaker) ||
-        (state.reviewCircuitBreaker.sha !== undefined && !SHA.test(state.reviewCircuitBreaker.sha)))) {
+        (state.reviewCircuitBreaker.sha !== undefined && !isSha(state.reviewCircuitBreaker.sha)))) {
     return null;
   }
   return state;
@@ -280,7 +295,7 @@ function observedOrdinaryCandidate(history, repository) {
     const scheduled = byId.get(Number(completed.scheduledEventId))?.activityTaskScheduledEventAttributes;
     if (scheduled?.activityType?.name !== 'watchDeliveryTarget') continue;
     const result = decode(completed.result);
-    if (result?.repository === repository && SHA.test(result?.sha ?? '')) return result.sha;
+    if (result?.repository === repository && isSha(result?.sha)) return result.sha;
   }
   return null;
 }
@@ -381,7 +396,7 @@ export function createLiveDeliverySource({
   }
 
   async function chosenRun(id, requestedRunId) {
-    if (requestedRunId !== undefined && !RUN_ID.test(requestedRunId))
+    if (requestedRunId !== undefined && !matches(RUN_ID, requestedRunId))
       throw problem(404, '没有此 Workflow Run');
     const rows = latestFirst(await executions(id));
     const selected = requestedRunId
@@ -487,8 +502,9 @@ export function createLiveDeliverySource({
       }
       if (selected.type === slicePrType) {
         const release = slicePrProjection(history, input, decode, state);
+        const effectiveQueryStatus = queryStatus === 'confirmed' && release.phase === null ? 'unavailable' : queryStatus;
         return {workflowId: id, ...runSummary(selected), temporalWorkflowId: selected.workflowId,
-          runs: rows.map(runSummary), repository: input.repository, status: description.status.name, queryStatus,
+          runs: rows.map(runSummary), repository: input.repository, status: description.status.name, queryStatus: effectiveQueryStatus,
           ...(input.issue !== undefined && {issue: input.issue}),
           evidenceSource: 'live', sourceWorkflowId: input.sourceWorkflowId, sourceRunId: input.sourceRunId,
           phase: release.phase, deliveries: release.deliveries, eventCount: history.events.length,
@@ -540,12 +556,12 @@ export function createLiveDeliverySource({
       const check = ciEvent?.fields;
       const mergeSha = mergeEvent?.fields.mergeSha ??
         (ordinaryCore && state?.phase === 'merged' && Number.isSafeInteger(prNumber) && prNumber > 0 &&
-          SHA.test(candidate ?? '') && SHA.test(state?.mergeSha ?? '') ? state.mergeSha : null);
+          isSha(candidate) && isSha(state?.mergeSha) ? state.mergeSha : null);
       const runHistory = temporalTimeline(history, index);
       const issue = input.issue ?? input.sliceDelivery?.issue;
       const pr = Number.isSafeInteger(prNumber) && prNumber > 0
         ? `https://github.com/${input.repository}/pull/${prNumber}` : null;
-      const candidateSha = SHA.test(candidate) ? candidate : null;
+      const candidateSha = isSha(candidate) ? candidate : null;
       const reason = core ? publicReason(state?.reason, phase) : undefined;
       const reviewCircuitBreaker = core ? publicReviewCircuitBreaker(state?.reviewCircuitBreaker) : undefined;
       return {
