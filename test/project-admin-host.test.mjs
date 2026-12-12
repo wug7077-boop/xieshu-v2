@@ -22,6 +22,7 @@ test('用户级注入清单和仅含 ID 的回执都能显示启动器、授权�
   assert.equal(itemLabel({id: 'agent-pretool-guard'}), '工具执行前护栏开关');
   assert.equal(itemLabel({id: 'user-pretool-hook-claude'}), 'Claude PreToolUse 护栏');
   assert.equal(itemLabel({id: 'user-pretool-hook-codex'}), 'Codex PreToolUse 护栏');
+  assert.equal(itemLabel({id: 'user-pretool-hook-antigravity'}), 'Antigravity PreToolUse 护栏');
   const events = [
     ['sessionstart', '会话开始'], ['userpromptsubmit', '提交用户提示词'],
     ['stop', '停止响应'], ['sessionend', '会话结束'],

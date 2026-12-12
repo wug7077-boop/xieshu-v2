@@ -14,11 +14,12 @@ import { communicationCommand } from '../src/control/communication-cli.mjs';
 import { controllerWakeClient } from '../src/control/controller-wake-client.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { putSetting, setSetting } from './fixtures/config-settings.mjs';
 import { issueContinuationOrca } from '../src/agents/issue-continuation-orca.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { settleWakeItems } from '../src/control/wake-outbox.mjs';
 import { communicationService, continuationCommunicationFacts } from '../src/control/communication.mjs';
+import { consumeDeliveryTransitions } from '../src/control/delivery-transition-consumer.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const repository = 'example/f17';
@@ -87,7 +88,7 @@ async function fixture(t) {
   let store = openProjectStore(file);
   t.after(async () => { store.close(); await rm(dir, {recursive: true, force: true}); });
   store.put({profile: {repository}, state: 'active'});
-  store.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: true});
+  putSetting(store, 'interaction.operatorChannel', 'workbench');
   let service = communicationService(store);
   const {threadId} = await service.bind({repository, issue: 12, session});
   store.putCommunicationThread({...store.communicationThread(threadId),
@@ -1204,7 +1205,7 @@ test('one durable batch covers a scoped controller request and concurrent events
   service.answer(threadId, question.request.requestId, {operationKey: 'yes', answer: {text: '确认'}}, user);
   await controller.sync({intakeRunId, operationKey: 'candidate', delivery: {phase: 'checking-ci'}});
   const approvalId = 'demo-decision';
-  await setFlowPluginEnabled('requirement-clarification', true, {filename: f.file, repository});
+  await setSetting('clarification.enabled', true, {filename: f.file, repository});
   store.putClarificationTopic({repository, topic: 'scope', activeDecisionId: approvalId});
   store.putInvestigationDecision({decisionId: approvalId, threadId, revision: 'v1',
     binding: {repository, topic: 'scope', runId: 'demo-investigation', scope: {}},
@@ -1305,6 +1306,185 @@ function appendNotice(f, type, payload) {
   return event;
 }
 
+for (const {name, executor, registered = true, wakes = false} of [
+  {name: 'independent coordinator', executor: '22222222-2222-4222-8222-222222222222', wakes: true},
+  {name: 'delivery executor', executor: session},
+  {name: 'delivery executor without continuation', executor: session, registered: false},
+  {name: 'unconfirmed executor'},
+]) {
+  test(`V2 delivery milestones notify only an independent coordinator (${name})`, async t => {
+    const sent = [];
+    const f = await timedWakes(t, {transport: {
+      senderAvailable: async () => true,
+      locate: async () => ({state: 'idle', workspaceIdentity}),
+      send: async (owner, mail) => { sent.push({owner, mail}); return {messageId: 'msg_' + sent.length}; },
+    }});
+    const command = await agentCommand(t, f);
+    const {store, threadId} = f;
+    const runId = 'original-v2-run';
+    const workflowId = threadId + '-intake';
+    store.putOperation(repository, {id: workflowId, workflowId, runId, type: 'issueTaskIntake', state: 'reserved', engineVersion: 'v2'});
+    if (registered) {
+      const thread = store.communicationThread(threadId);
+      store.putCommunicationThread({...thread, continuation: {intakeRunId: runId, sessionId: session, workspaceIdentity}});
+    }
+    const sha = 'a'.repeat(40);
+    const mergeSha = 'b'.repeat(40);
+    const target = {pr: 17, sha, reportId: executor ? `${executor}#entry:1:${sha}` : 'opaque-orca-message-id'};
+    let sequence = 0;
+    const transition = (phase, extra = {}) => store.appendTransitionEvent({
+      stream: threadId, epoch: runId, workflowId, threadId, runId, repository, engineVersion: 'v2',
+      sequence: ++sequence, kind: 'delivery.' + phase,
+      payload: {state: {phase, target, ...extra}, continuation: {
+        mode: phase === 'merged' ? 'closed' : registered ? 'active' : 'unregistered',
+        items: [], ...(registered && {sessionId: session}),
+      }},
+    });
+    const milestones = () => f.service.view(threadId).events.filter(event => event.type === 'delivery.changed');
+    const checkWake = async (event, count) => {
+      assert.deepEqual(store.pendingWakeOutbox(threadId).map(row => [row.kind, row.sequence, row.sessionId]),
+        wakes ? [['delivery.changed', event.sequence, session]] : []);
+      await f.gateway.poll();
+      await f.gateway.poll();
+      assert.equal(sent.length, wakes ? count : 0);
+      if (wakes) {
+        assert.equal(sent.at(-1).owner, session);
+        assert.match(sent.at(-1).mail.body, new RegExp(`事件 #${event.sequence} delivery:${event.sequence}`));
+        if (['merged', 'cancelled', 'closed', 'failed'].includes(event.delivery.phase)) {
+          assert.equal(store.communicationThreadBySession(session), null);
+          assert.match(sent.at(-1).mail.body, new RegExp(`show.*ack --sequence ${event.sequence}`));
+          assert.equal((await command('show')).events.at(-1).eventId, event.eventId);
+        } else {
+          assert.equal((await command('read')).pending.at(-1).eventId, event.eventId);
+        }
+        await command('ack', '--sequence', String(event.sequence));
+        await f.gateway.poll();
+        assert.deepEqual(store.pendingWakeOutbox(threadId), []);
+      }
+    };
+
+    transition('launching');
+    transition('evaluating-gates');
+    transition('checking-ci');
+    transition('awaiting-approval');
+    transition('checking-ci');
+    transition('awaiting-approval');
+    assert.equal(consumeDeliveryTransitions(store), 6);
+    assert.equal(consumeDeliveryTransitions(store), 0);
+    assert.deepEqual(milestones().map(event => event.delivery), [
+      {state: 'active', phase: 'evaluating-gates', sha},
+      {state: 'active', phase: 'checking-ci', pr: 17, sha},
+      {state: 'active', phase: 'awaiting-approval', pr: 17, sha},
+    ]);
+    assert.deepEqual(milestones().map(event => event.timelineOnly), [true, true, wakes ? undefined : true]);
+    const [, , approval] = milestones();
+    assert.deepEqual(f.service.view(threadId).driveState.pending.map(item => item.id),
+      wakes ? ['delivery:' + approval.sequence] : []);
+    if (!wakes) assert.deepEqual((await command('read')).pending, []);
+    await checkWake(approval, 1);
+    const waiting = f.service.view(threadId).driveState;
+    assert.equal(waiting.state, 'WAITING_HUMAN');
+    if (registered) assert.deepEqual(waiting.waiting, {kind: 'merge-approval', pr: 17, sha});
+    assert.deepEqual(waiting.pending, []);
+
+    transition('awaiting-repair-candidate');
+    transition('awaiting-base-sync');
+    transition('checking-ci');
+    transition('awaiting-review-risk-decision', {verdict: 'block-for-human', reason: 'review-round-limit-reached',
+      reviewCircuitBreaker: {roundCount: 2, maxRounds: 2, sha, totalFindings: 3, acceptedDecision: undefined}});
+    assert.equal(consumeDeliveryTransitions(store), 4);
+    assert.equal(consumeDeliveryTransitions(store), 0);
+    const [, , , repair, baseSync, riskDecision] = milestones();
+    assert.deepEqual([repair, baseSync].map(event => [event.delivery, event.timelineOnly]), [
+      [{state: 'active', phase: 'awaiting-repair-candidate', sha}, true],
+      [{state: 'active', phase: 'awaiting-base-sync', sha}, true],
+    ]);
+    assert.deepEqual(riskDecision.delivery, {state: 'active', phase: 'awaiting-review-risk-decision', sha,
+      pr: 17, reviewCircuitBreaker: {roundCount: 2, maxRounds: 2, sha, totalFindings: 3, acceptedDecision: null}});
+    assert.equal(riskDecision.timelineOnly, wakes ? undefined : true);
+    await checkWake(riskDecision, wakes ? 2 : 0);
+    const riskWaiting = f.service.view(threadId).driveState;
+    assert.equal(riskWaiting.state, 'WAITING_HUMAN');
+    if (registered) assert.deepEqual(riskWaiting.waiting, {kind: 'review-risk-decision', sha});
+    assert.deepEqual(riskWaiting.pending, []);
+
+    transition('rechecking-for-merge');
+    transition('merged', {mergeSha});
+    transition('merged', {mergeSha});
+    assert.equal(consumeDeliveryTransitions(store), 3);
+    assert.equal(consumeDeliveryTransitions(store), 0);
+    assert.equal(milestones().length, 7);
+    const [, , , , , , merged] = milestones();
+    assert.deepEqual(merged.delivery, {state: 'ended', phase: 'merged', pr: 17, sha, mergeSha});
+    await checkWake(merged, wakes ? 3 : 0);
+    const terminal = f.service.view(threadId).driveState;
+    assert.equal(terminal.state, 'TERMINAL');
+    assert.deepEqual(terminal.pending, []);
+  });
+}
+
+for (const {name, executor, registered = true, wakes = false} of [
+  {name: 'independent coordinator', executor: '22222222-2222-4222-8222-222222222222', wakes: true},
+  {name: 'delivery executor', executor: session},
+  {name: 'no report id'},
+]) {
+  test(`V2 non-merge terminal milestones wake only an independent coordinator (${name})`, async t => {
+    const sent = [];
+    const f = await timedWakes(t, {transport: {
+      senderAvailable: async () => true,
+      locate: async () => ({state: 'idle', workspaceIdentity}),
+      send: async (owner, mail) => { sent.push({owner, mail}); return {messageId: 'msg_' + sent.length}; },
+    }});
+    const command = await agentCommand(t, f);
+    const {store, threadId} = f;
+    const runId = 'original-v2-run';
+    const workflowId = threadId + '-intake';
+    store.putOperation(repository, {id: workflowId, workflowId, runId, type: 'issueTaskIntake', state: 'reserved', engineVersion: 'v2'});
+    if (registered) {
+      const thread = store.communicationThread(threadId);
+      store.putCommunicationThread({...thread, continuation: {intakeRunId: runId, sessionId: session, workspaceIdentity}});
+    }
+    const sha = 'a'.repeat(40);
+    const target = executor ? {pr: 17, sha, reportId: `${executor}#entry:1:${sha}`} : undefined;
+    let sequence = 0;
+    const transition = phase => store.appendTransitionEvent({
+      stream: threadId, epoch: runId, workflowId, threadId, runId, repository, engineVersion: 'v2',
+      sequence: ++sequence, kind: 'delivery.' + phase,
+      payload: {state: {phase, ...(target && {target})}, continuation: {
+        mode: registered ? 'active' : 'unregistered', items: [], ...(registered && {sessionId: session})}},
+    });
+    const milestones = () => f.service.view(threadId).events.filter(event => event.type === 'delivery.changed');
+    const labels = {cancelled: '交付已取消', closed: '交付已结项', failed: '交付执行失败'};
+    for (const [index, phase] of ['cancelled', 'closed', 'failed'].entries()) {
+      transition(phase);
+      assert.equal(consumeDeliveryTransitions(store), 1);
+      assert.equal(consumeDeliveryTransitions(store), 0);
+      const milestone = milestones().find(event => event.delivery.phase === phase);
+      assert.deepEqual(milestone.delivery, {state: 'ended', phase, ...(executor && {pr: 17, sha})});
+      assert.equal(milestone.timelineOnly, wakes ? undefined : true);
+      assert.deepEqual(store.pendingWakeOutbox(threadId).map(row => [row.kind, row.sequence, row.sessionId]),
+        wakes ? [['delivery.changed', milestone.sequence, session]] : []);
+      await f.gateway.poll();
+      await f.gateway.poll();
+      assert.equal(sent.length, wakes ? index + 1 : 0);
+      if (wakes) {
+        assert.equal(sent.at(-1).owner, session);
+        assert.match(sent.at(-1).mail.body,
+          new RegExp(`${labels[phase]}.*show.*ack --sequence ${milestone.sequence}`, 's'));
+        assert.equal((await command('show')).events.at(-1).eventId, milestone.eventId);
+        await command('ack', '--sequence', String(milestone.sequence));
+        await f.gateway.poll();
+        assert.deepEqual(store.pendingWakeOutbox(threadId), []);
+      } else {
+        assert.deepEqual(f.service.view(threadId).driveState.pending, []);
+      }
+      const terminal = f.service.view(threadId).driveState;
+      assert.equal(terminal.state, 'TERMINAL');
+      assert.deepEqual(terminal.pending, []);
+    }
+  });
+}
+
 test('ack of a newer batched message leaves the worker report overdue until receive-report', async t => {
   const f = await timedWakes(t);
   const command = await agentCommand(t, f);
@@ -1381,7 +1561,7 @@ test('re-nudge after investigation claim rebuilds only the outstanding message a
   const f = await timedWakes(t);
   f.note('message');
   const decisionId = 'claimed-investigation';
-  await setFlowPluginEnabled('requirement-clarification', true, {filename: f.file, repository});
+  await setSetting('clarification.enabled', true, {filename: f.file, repository});
   f.store.putClarificationTopic({repository, topic: 'scope', activeDecisionId: decisionId});
   const decision = {decisionId, threadId: f.threadId, revision: 'v1',
     binding: {repository, topic: 'scope', runId: 'run', scope: {}},
@@ -1521,7 +1701,7 @@ test('a claimed continuation result leaves the independent approved investigatio
   f.gateway.submit(f.threadId, {intakeRunId, operationKey: 'wake-a', itemIds: ['child:a']});
 
   const decisionId = 'investigate-b';
-  await setFlowPluginEnabled('requirement-clarification', true, {filename: f.file, repository});
+  await setSetting('clarification.enabled', true, {filename: f.file, repository});
   f.store.putClarificationTopic({repository, topic: 'scope', activeDecisionId: decisionId});
   f.store.putInvestigationDecision({decisionId, threadId: f.threadId, revision: 'v1',
     binding: {repository, topic: 'scope', runId: intakeRunId, scope: {}},

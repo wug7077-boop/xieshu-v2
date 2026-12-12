@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
-import { readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createPublicationFixture, git, managedWorktree } from './integration/publication-fixture.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { bindPathPolicy, bindWorktreeScope, parsePathPolicy } from '../src/domain/path-policy.mjs';
+import { projectDigest, requireSinglePrProfile } from '../src/domain/project.mjs';
 
 const ghShim = `#!/usr/bin/env node
 const fs = require('node:fs');
@@ -29,6 +32,7 @@ if (args.includes('--method') && args[args.indexOf('--method') + 1] === 'POST') 
   if (args.includes('--paginate') && args.includes('--slurp')) done(state.created ? state.pages : state.beforePages);
   else done(state.beforeCreate);
 } else if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/issues/') && Number.isSafeInteger(Number(endpoint.split('/').at(-1)))) {
+  if (state.issueUnavailable) fail('connection reset by peer');
   done({ number: Number(endpoint.split('/').at(-1)), state: 'open', title: '受管单工单标题' });
 } else if (endpoint?.startsWith('repos/' + env.TEST_REPO + '/pulls/') && Number.isSafeInteger(Number(endpoint.split('/').at(-1))) && Number.isSafeInteger(Number(endpoint.split('/').at(-1))) && Number(endpoint.split('/').at(-1)) > 0) {
   const number = Number(endpoint.split('/').at(-1));
@@ -420,14 +424,95 @@ test('两阶段之间远端移动、删除或不可读时禁止补推和建 PR',
   await git(remote, 'update-ref', '-d', ref);
   await assert.rejects(createPrepared(f, prepared), /远端分支与候选不符/);
   await rename(remote, remote + '.offline');
-  await assert.rejects(createPrepared(f, prepared), error => error.type !== 'InitialPublicationUncertain');
+  await assert.rejects(createPrepared(f, prepared), { type: 'InitialReadUnavailable' });
   assert.deepEqual((await f.calls()).git, []);
   assert.equal((await state(f)).posts, 0);
 });
 
+test('建 PR 前工单、列表或分支读取断连，沿同一候选重试只创建一次', async t => {
+  for (const prepared of [true, false]) {
+    await t.test(prepared ? '分阶段发布' : '普通发布', async t => {
+      const f = await setup(t, {
+        remoteAtCandidate: prepared, remoteAtPrevious: false, losePostReply: false,
+        manage: async ({ root, env }) => {
+          env.HOLD_INITIAL_REF_READ = path.join(root, 'hold-ref-read');
+          return env.HOLD_INITIAL_REF_READ;
+        },
+      });
+      const input = { ...f.input, issue: 173 };
+      const dispatch = () => prepared
+        ? f.invoke('publishCandidate', input, f.candidateSha, null, { head: f.candidateSha, recordCreatedPr: true })
+        : f.invoke('publishCandidate', input, f.candidateSha);
+      const responses = path.join(f.repo, '..', 'responses.json');
+      const storage = await state(f);
+
+      for (const endpoint of ['issue', 'list', 'ref']) {
+        await writeFile(responses, JSON.stringify({
+          ...storage, issueUnavailable: endpoint === 'issue', listUnavailable: endpoint === 'list',
+        }));
+        if (endpoint === 'ref') await writeFile(f.managed, '');
+        await assert.rejects(dispatch(), { type: 'InitialReadUnavailable' }, endpoint);
+        assert.equal((await state(f)).posts, 0);
+        assert.deepEqual((await f.calls()).git, []);
+      }
+
+      await rm(f.managed);
+      assert.deepEqual(await dispatch(), prepared ? { status: 'created', pr: f.pr } : { pr: f.pr, head: f.candidateSha });
+      assert.equal((await state(f)).posts, 1);
+      assert.equal((await f.calls()).git.length, prepared ? 0 : 1);
+    });
+  }
+});
+
+test('回读已有 PR 断连后复用原编号，零写入', async t => {
+  for (const prepared of [true, false]) {
+    const f = await setup(t, {
+      beforePages: (input, sha, pr) => [[boundPull(input, sha, pr)]],
+      beforeCreate: (input, sha, pr) => [boundPull(input, sha, pr)],
+      detailResponses: [{ unavailable: true }, 'candidate'],
+    });
+    const dispatch = () => prepared
+      ? createPrepared(f, { head: f.candidateSha, observedPr: f.pr })
+      : publish(f);
+    await assert.rejects(dispatch(), { type: 'InitialReadUnavailable' });
+    assert.deepEqual(await dispatch(), { pr: f.pr, head: f.candidateSha });
+    assert.equal((await state(f)).posts, 0);
+    assert.deepEqual((await f.calls()).git, []);
+  }
+});
+
+test('建 PR 前保留敏感路径门禁的不可重试拒绝', async t => {
+  const f = await setup(t, {
+    candidatePath: 'private.mjs',
+    manage: async ({ env, input }) => {
+      const issue = 173;
+      const workflowId = issueTaskId(input.repository, issue);
+      const branch = 'xieshu/' + workflowId;
+      const profile = requireSinglePrProfile({ repository: input.repository, baseBranch: input.baseBranch,
+        workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['sum.mjs'] });
+      const policy = bindPathPolicy(input.repository, workflowId,
+        parsePathPolicy(input.repository, { rules: [{ id: 'project.private', path: 'private.mjs' }] }));
+      await git(env.PILOT_WORKTREE, 'branch', '-m', branch);
+      env.PILOT_WORKFLOW_ID = workflowId;
+      env.PILOT_BRANCH = branch;
+      env.XIESHU_PROJECT_SNAPSHOT = JSON.stringify(profile);
+      env.XIESHU_MANAGED_PROJECT = JSON.stringify({ pathPolicy: policy });
+      return { ...input, issue, workflowId, branch, profileDigest: projectDigest(profile), pathPolicyDigest: policy.digest };
+    },
+  });
+  for (const prepared of [undefined, { head: f.candidateSha }]) {
+    const args = prepared ? [null, prepared] : [];
+    await assert.rejects(f.invoke('publishCandidate', f.managed, f.candidateSha, ...args), error =>
+      error.type === 'SensitivePathsBlocked' && error.nonRetryable &&
+      error.details?.[0]?.violations.some(({ path }) => path === 'private.mjs'));
+  }
+  assert.equal((await state(f)).posts, 0);
+  assert.deepEqual((await f.calls()).git, []);
+});
+
 test('准备建 PR 时重新核对本地 HEAD、允许路径和绑定候选', async t => {
   const f = await setup(t);
-  await assert.rejects(createPrepared(f, { head: f.input.baseSha }), /首次推送记录/);
+  await assert.rejects(createPrepared(f, { head: f.input.baseSha }), { type: 'Error', message: /首次推送记录/ });
   const prepared = await pushInitial(f);
   await git(f.repo, 'checkout', '-B', f.input.branch, f.previousSha);
   await assert.rejects(createPrepared(f, prepared), /工作树候选已经变化/);
@@ -439,6 +524,73 @@ test('准备建 PR 时重新核对本地 HEAD、允许路径和绑定候选', as
   await assert.rejects(pushInitial(outside), /allowlist/);
   assert.deepEqual((await outside.calls()).git, []);
   assert.equal((await state(outside)).posts, 0);
+});
+
+test('slice repair preflight requires the pinned Floor and rejects private paths even when reverted', async t => {
+  const f = await setup(t);
+  const allowedPaths = ['src/foo/', 'sum.mjs'];
+  const project = requireSinglePrProfile({repository: f.input.repository, baseBranch: f.input.baseBranch,
+    workflow: 'pilot.yml', job: 'candidate-test', allowedPaths});
+  const sourceWorkflowId = 'original-slices';
+  const input = {...f.input, profileDigest: projectDigest(project),
+    sliceDelivery: {mode: 'split', sourceWorkflowId, slices: [{id: 'A', sha: f.candidateSha}]}};
+  const binding = {project, allowedPaths, workflowId: input.workflowId,
+    workspaceIdentity: input.workspaceIdentity, sessionId: input.sessionId, branch: input.branch,
+    candidateSha: f.candidateSha, worktreePath: f.repo};
+  const slicePathPolicy = bindWorktreeScope(input.repository, sourceWorkflowId + '/A', allowedPaths,
+    {deny: ['src/foo/private/'], allow: allowedPaths});
+  await mkdir(path.join(f.repo, 'src/foo/private'), {recursive: true});
+  await writeFile(path.join(f.repo, 'src/foo/ok.mjs'), 'export const ok = true;\n');
+  await writeFile(path.join(f.repo, 'src/foo/private/secret.mjs'), 'export const secret = true;\n');
+  await git(f.repo, 'add', '--', 'src/foo');
+  await git(f.repo, 'commit', '-m', 'repair with denied descendant');
+  await git(f.repo, 'rm', '--', 'src/foo/private/secret.mjs');
+  await git(f.repo, 'commit', '-m', 'revert denied descendant');
+  const repair = await git(f.repo, 'rev-parse', 'HEAD');
+  await assert.rejects(f.invoke('verifyLocalRepair', input, binding, repair, f.candidateSha), /无法核对原切片路径 Floor/);
+  await assert.rejects(f.invoke('verifyLocalRepair', input, {...binding, slicePathPolicy}, repair, f.candidateSha),
+    /原切片的路径 Floor.*src\/foo\/private\/secret/);
+  await git(f.repo, 'reset', '--hard', f.candidateSha);
+  await mkdir(path.join(f.repo, 'src/foo'), {recursive: true});
+  await writeFile(path.join(f.repo, 'src/foo/ok.mjs'), 'export const ok = true;\n');
+  await git(f.repo, 'add', '--', 'src/foo');
+  await git(f.repo, 'commit', '-m', 'repair within the original scope');
+  await f.invoke('verifyLocalRepair', input, {...binding, slicePathPolicy}, await git(f.repo, 'rev-parse', 'HEAD'), f.candidateSha);
+  assert.deepEqual((await f.calls()).git, []);
+});
+
+test('strict publication uses Git tree paths for directory prefixes and symlink entries', async t => {
+  const f = await setup(t, {remoteAtCandidate: false, remoteAtPrevious: false, manage: async ({env, input}) => {
+    const issue = 173;
+    const workflowId = issueTaskId(input.repository, issue);
+    const branch = 'xieshu/' + workflowId;
+    const paths = ['sum.mjs', 'src/foo/'];
+    const profile = requireSinglePrProfile({repository: input.repository, baseBranch: input.baseBranch,
+      workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: paths});
+    const policy = bindPathPolicy(input.repository, workflowId, parsePathPolicy(input.repository, {rules: []}),
+      {mode: 'strict', paths});
+    await git(env.PILOT_WORKTREE, 'branch', '-m', branch);
+    env.PILOT_WORKFLOW_ID = workflowId;
+    env.PILOT_BRANCH = branch;
+    env.XIESHU_PROJECT_SNAPSHOT = JSON.stringify(profile);
+    env.XIESHU_MANAGED_PROJECT = JSON.stringify({pathPolicy: policy});
+    return {...input, issue, workflowId, branch, profileDigest: projectDigest(profile), pathPolicyDigest: policy.digest};
+  }});
+  await mkdir(path.join(f.repo, 'src/foo'), {recursive: true});
+  await mkdir(path.join(f.repo, 'src/foobar'));
+  await symlink('../foobar', path.join(f.repo, 'src/foo/link'));
+  await writeFile(path.join(f.repo, 'src/foo/new.test.mjs'), 'test content\n');
+  await writeFile(path.join(f.repo, 'src/foobar/private'), 'outside the prefix\n');
+  await git(f.repo, 'add', '--', 'src/foo', 'src/foo/../foobar/private');
+  await git(f.repo, 'commit', '-m', 'contains a sibling path');
+  const outside = await git(f.repo, 'rev-parse', 'HEAD');
+  await assert.rejects(f.invoke('pushInitialCandidate', f.managed, outside), /超出开工时固定的路径白名单/);
+  assert.deepEqual((await f.calls()).git, []);
+
+  await git(f.repo, 'rm', '--', 'src/foobar/private');
+  await git(f.repo, 'commit', '--amend', '--no-edit');
+  const inside = await git(f.repo, 'rev-parse', 'HEAD');
+  assert.deepEqual(await f.invoke('pushInitialCandidate', f.managed, inside), {head: inside, observedPr: null});
 });
 
 test('已有唯一绑定 PR 由列表和精确 GET 复用，两阶段都不写入', async t => {
@@ -632,6 +784,8 @@ test('受管单工单首次推送前主线快进且远端零写入时返回 Base
   const issueInput = { ...f.input, issue: 173 };
   const { newMain } = await advanceRemoteMain(f, 'main-move.txt', 'moved\n');
 
+  await assert.rejects(f.invoke('publishCandidate', issueInput, f.candidateSha, null, { head: f.candidateSha }),
+    { type: 'Error', message: /候选不属于已绑定的基线/ });
   await assert.rejects(
     f.invoke('pushInitialCandidate', issueInput, f.candidateSha),
     error => error.type === 'BaseBranchDiverged' &&

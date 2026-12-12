@@ -1,3 +1,4 @@
+import { putSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
@@ -187,7 +188,7 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
   assert.equal(active.status, 0, active.stderr);
   assert.deepEqual(JSON.parse(active.stdout).map(row => row.project.profile.repository), [profile.repository]);
 
-  store.putFlowPlugin({id: 'requirement-clarification', scope: 'repository:example/target', enabled: true});
+  putSetting(store, 'clarification.enabled', true, {repository: 'example/target'});
   // A 显式启动沿启动器入口：识别出运行时的 Orca 会话并关联主题，返回角色与当前主题。
   const SESSION = '11111111-1111-4111-8111-111111111111';
   const inSession = (...args) => spawnSync('xieshu', args, {cwd, env: {...env, ORCA_AGENT_SESSION_ID: SESSION}, encoding: 'utf8'});

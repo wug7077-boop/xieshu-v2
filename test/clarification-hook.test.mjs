@@ -10,10 +10,11 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { manageClarificationHooks, planClarificationHooks, runClarificationHook } from '../src/control/clarification-hook.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { createOversizedClarificationScanner } from '../src/domain/clarification-hook.mjs';
 import { withExclusiveLock } from './fixtures/hook-db-lock.mjs';
+import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const hookCli = path.join(root, 'bin/clarification-hook.mjs');
@@ -113,7 +114,7 @@ test('unsupported Antigravity events skip the transcript with the plugin disable
     syncBuiltinESMExports();
   });
   for (const enabled of [false, true]) {
-    await setFlowPluginEnabled('requirement-clarification', enabled, { filename: statePath, repository });
+    await setSetting('clarification.enabled', enabled, { filename: statePath, repository });
     const { decision, output } = await runClarificationHook({
       stdinText: JSON.stringify({ cwd: repoDir, hookEventName: 'PostInvocation', transcript_path: transcriptPath }),
       agent: 'antigravity', env: { ORCA_AGENT_SESSION_ID: NATIVE }, filename: statePath,
@@ -140,7 +141,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   } finally {
     store.close();
   }
-  await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
+  await setSetting('clarification.enabled', true, { filename: statePath, repository });
 
   // 1. Claude UserPromptSubmit wire format.
   const claudeRes = await runClarificationHook({
@@ -227,7 +228,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   assert.equal(agySecond.decision.reason, 'already-injected');
   assert.deepEqual(agySecond.output, {});
 
-  await setFlowPluginEnabled('workbench-control', false, {filename: statePath});
+  await setSetting('interaction.operatorChannel', 'main-agent', {filename: statePath});
   const chatMode = await runClarificationHook({
     stdinText: JSON.stringify({cwd: repoDir, hookEventName: 'PreInvocation', transcriptPath, invocationNum: 3}),
     env: orcaEnv(),
@@ -237,7 +238,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   assert.match(chatMode.output.injectSteps[0].systemMessage.systemMessage, /当前会话.*clarification approve/);
 
   // Hot-disabling emits a one-shot deactivation notice, then stays silent afterwards.
-  await setFlowPluginEnabled('requirement-clarification', false, { filename: statePath, repository });
+  await setSetting('clarification.enabled', false, { filename: statePath, repository });
   const deactivated = await runClarificationHook({
     stdinText: JSON.stringify({
       cwd: repoDir,
@@ -283,7 +284,7 @@ test('long transcripts deduplicate only real injections and restore context afte
   } finally {
     store.close();
   }
-  await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
+  await setSetting('clarification.enabled', true, { filename: statePath, repository });
 
   const cases = [
     {
@@ -320,7 +321,7 @@ test('long transcripts deduplicate only real injections and restore context afte
   for (const { agent, input, injection, echo, boundary } of cases) {
     await t.test(agent, async t => {
       writeFileSync(transcriptPath, '');
-      await setFlowPluginEnabled('requirement-clarification', true, state);
+      await setSetting('clarification.enabled', true, state);
       const run = (payload = input) => runClarificationHook({
         stdinText: JSON.stringify(payload), agent, env: orcaEnv(), filename: statePath,
       });
@@ -425,9 +426,9 @@ test('long transcripts deduplicate only real injections and restore context afte
         };
         writeFileSync(transcriptPath, jsonLine(merged));
         assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'already-injected', oversizedParses: 0 });
-        await setFlowPluginEnabled('requirement-clarification', false, state);
+        await setSetting('clarification.enabled', false, state);
         assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'plugin-disabled-after-active', oversizedParses: 0 });
-        await setFlowPluginEnabled('requirement-clarification', true, state);
+        await setSetting('clarification.enabled', true, state);
         meta.content_item_kinds[1] = 'generic.developer_instructions';
         writeFileSync(transcriptPath, jsonLine(merged));
         assert.deepEqual(JSON.parse(runSmallHeap()), { reason: 'plugin-enabled', oversizedParses: 0 });
@@ -452,7 +453,7 @@ test('long transcripts deduplicate only real injections and restore context afte
       appendFileSync(transcriptPath, jsonLine(injection(context(restored))));
       assert.equal((await run()).decision.reason, 'already-injected');
 
-      await setFlowPluginEnabled('requirement-clarification', false, state);
+      await setSetting('clarification.enabled', false, state);
       appendFileSync(transcriptPath, jsonLine(boundary));
       const disabled = await run();
       assert.equal(disabled.decision.action, 'deactivate');
@@ -477,7 +478,7 @@ test('原生终端会话沿 Orca 核对当前会话后恢复显式启动的主�
   } finally {
     store.close();
   }
-  await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
+  await setSetting('clarification.enabled', true, { filename: statePath, repository });
 
   // 原生终端的载荷只带终端句柄：Orca 替身按句柄给出工作树，再列出该工作树的终端面板会话。
   const orca = path.join(temp, 'orca');
@@ -534,7 +535,7 @@ for (const source of ['claims', 'registry']) {
     } finally {
       store.close();
     }
-    await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
+    await setSetting('clarification.enabled', true, { filename: statePath, repository });
     const stdinText = JSON.stringify({ cwd: tree, hook_event_name: 'UserPromptSubmit', prompt: '继续梳理导出需求' });
     const run = readTimeoutMs => runClarificationHook({
       filename: statePath, readTimeoutMs, agent: 'claude', env: { ORCA_AGENT_SESSION_ID: NATIVE },
@@ -619,7 +620,7 @@ test('hook excludes delivery worker branches, active writer-claim worktrees, smo
   } finally {
     store.close();
   }
-  await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
+  await setSetting('clarification.enabled', true, { filename: statePath, repository });
 
   const checkDir = async (cwd, extra = {}) => await runClarificationHook({
     stdinText: JSON.stringify({
@@ -649,7 +650,7 @@ test('hook excludes delivery worker branches, active writer-claim worktrees, smo
   assert.equal(allowedTopicTree.decision.action, 'inject');
   assert.match(allowedTopicTree.output.hookSpecificOutput.additionalContext, /当前工作树已绑定未结项主题 `timeout-retry`/);
 
-  await setFlowPluginEnabled('requirement-clarification', false, { filename: statePath, repository });
+  await setSetting('clarification.enabled', false, { filename: statePath, repository });
   writeFileSync(transcriptPath, '{}\n');
   const open = t.mock.method(fs, 'openSync');
   syncBuiltinESMExports();
@@ -693,7 +694,7 @@ test('#180 AC3/AC4 Hook 按主题状态提醒未落盘、未提交资料与收�
       } finally { store.close(); }
     };
     put({});
-    await setFlowPluginEnabled('requirement-clarification', true, {filename: statePath, repository});
+    await setSetting('clarification.enabled', true, {filename: statePath, repository});
     // 只读证据：每次 Hook 前后比对登记库内容与两棵树的全部文件（路径、大小、修改时间）。
     const files = directory => !existsSync(directory) ? [] : readdirSync(directory, {recursive: true, withFileTypes: true})
       .filter(entry => entry.isFile())
@@ -823,13 +824,64 @@ test('manageClarificationHooks and project CLI install, inspect, and cleanly uni
   assert.ok(agyAfter['custom-linter']);
 });
 
+test('user clarification hooks resolve the same checkout separately for Antigravity and Claude', async t => {
+  const {temp, repoDir, statePath, repository} = setupRepoFixture(t);
+  const claude = '55555555-5555-4555-8555-555555555555';
+  const homeDir = path.join(temp, 'home');
+  const configDir = path.join(homeDir, '.gemini', 'config');
+  mkdirSync(configDir, {recursive: true});
+  const {env, setAgents, lookups} = structuredSessionFixture(homeDir);
+  const otherRepo = path.join(temp, 'other-repo');
+  git(temp, 'init', '-q', otherRepo);
+  const agy = workingChat(repoDir, 'antigravity', NATIVE);
+  setAgents([agy, workingChat(repoDir, 'claude', claude), {...agy, worktreeId: 'folder:fixture'}]);
+  const store = openProjectStore(statePath);
+  try {
+    store.put({profile: {repository, baseBranch: 'main'}, state: 'active'});
+    store.putClarificationTopic({repository, topic: 'agy-topic', sessionId: NATIVE});
+    store.putClarificationTopic({repository, topic: 'claude-topic', sessionId: claude});
+  } finally { store.close(); }
+  await setSetting('clarification.enabled', true, {filename: statePath, repository});
+  const {agents} = manageClarificationHooks('install', undefined, {user: true, homeDir, statePath, env});
+  const config = agent => JSON.parse(readFileSync(agents[agent].configPath, 'utf8'));
+  assert.equal(path.dirname(agents.antigravity.configPath), configDir);
+  const agyCommand = config('antigravity')['xieshu-clarification'].PreInvocation[0].command;
+  const claudeCommand = config('claude').hooks.UserPromptSubmit[0].hooks[0].command;
+  const invoke = (command, payload) => {
+    const stdinPath = path.join(temp, 'hook-stdin.json');
+    writeFileSync(stdinPath, JSON.stringify(payload));
+    const fd = fs.openSync(stdinPath, 'r');
+    try {
+      return JSON.parse(execFileSync('sh', ['-c', command], {
+        cwd: configDir, env, encoding: 'utf8', stdio: [fd, 'pipe', 'pipe'],
+      }));
+    } finally { fs.closeSync(fd); }
+  };
+  const agyPayload = {hookEventName: 'PreInvocation', cwd: homeDir, workspacePaths: [homeDir, repoDir]};
+  mkdirSync(path.join(repoDir, 'bin'));
+  symlinkSync(hookCli, path.join(repoDir, 'bin', 'clarification-hook.mjs'));
+  mkdirSync(path.join(repoDir, '.agents'));
+  writeFileSync(path.join(repoDir, '.agents', 'hooks.json'), readFileSync(path.join(root, '.agents', 'hooks.json')));
+  const repoCommand = JSON.parse(readFileSync(path.join(repoDir, '.agents', 'hooks.json'), 'utf8'))
+    ['xieshu-clarification'].PreInvocation[0].command;
+  assert.deepEqual(invoke(repoCommand, agyPayload), {});
+  assert.deepEqual(invoke(agyCommand, {...agyPayload, workspacePaths: [repoDir, otherRepo]}), {});
+  assert.match(JSON.stringify(invoke(agyCommand, agyPayload)), /agy-topic/);
+  const claudeOutput = invoke(claudeCommand, {hook_event_name: 'UserPromptSubmit', cwd: repoDir});
+  assert.match(JSON.stringify(claudeOutput), /claude-topic/);
+  assert.doesNotMatch(JSON.stringify(claudeOutput), /agy-topic/);
+  setAgents([agy, {...agy, orcaSessionId: claude}, workingChat(repoDir, 'claude', claude)]);
+  assert.deepEqual(invoke(agyCommand, agyPayload), {});
+  assert.deepEqual(lookups(), [fs.realpathSync(repoDir), fs.realpathSync(repoDir), fs.realpathSync(repoDir)]);
+});
+
 test('three user hook commands cover external repositories and yield only to runnable repository hooks', async t => {
   const { temp, repoDir, statePath, repository } = setupRepoFixture(t);
   const store = openProjectStore(statePath);
   store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
   store.putClarificationTopic({ repository, topic: 'recovery-flow', sessionId: NATIVE, closure: null });
   store.close();
-  await setFlowPluginEnabled('requirement-clarification', true, { filename: statePath, repository });
+  await setSetting('clarification.enabled', true, { filename: statePath, repository });
   const homeDir = path.join(temp, 'home');
   const cwd = path.join(repoDir, 'deep', 'child', 'dir');
   mkdirSync(homeDir);
@@ -929,7 +981,7 @@ test('the user Codex launcher yields only to a trusted clarification command usi
   store.put({profile: {repository, baseBranch: 'main'}, state: 'active'});
   store.putClarificationTopic({repository, topic: 'registry-routing', sessionId: NATIVE, closure: null});
   store.close();
-  await setFlowPluginEnabled('requirement-clarification', true, {filename: registry, repository});
+  await setSetting('clarification.enabled', true, {filename: registry, repository});
   const other = path.join(temp, 'other.sqlite');
   openProjectStore(other).close();
 
@@ -1096,4 +1148,34 @@ test('the user-scoped CLI follows the configured Claude and Codex directories wh
   assert.equal(readFileSync(codexFile, 'utf8'), contents);
   assert.equal(cli('uninstall').installed, false);
   assert.deepEqual(JSON.parse(readFileSync(codexFile, 'utf8')), custom);
+});
+
+test('Clarification switches both settings while keeping its session topic after legacy table removal', async t => {
+  const {repoDir, statePath, repository} = setupRepoFixture(t);
+  const hook = () => runClarificationHook({
+    stdinText: JSON.stringify({cwd: repoDir, hook_event_name: 'UserPromptSubmit', prompt: '继续讨论'}),
+    agent: 'claude', env: orcaEnv(), filename: statePath,
+  });
+  const store = openProjectStore(statePath);
+  try {
+    const {projectId} = store.save({profile: {repository}, state: 'active'});
+    const migration = phase => store.putConfigMigration({migrationKey: 'container-config-v1', phase});
+    store.putClarificationTopic({repository, topic: 'current', sessionId: NATIVE, closure: null});
+    store.putProjectConfig(projectId, {set: {'clarification.enabled': true}}, {expectedRevision: 0});
+    store.putGlobalConfig({set: {'interaction.operatorChannel': 'main-agent'}}, {expectedRevision: 0});
+    migration('cutover-frozen');
+    const db = new DatabaseSync(statePath);
+    t.after(() => db.close());
+    db.exec(`CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT);
+      INSERT INTO flow_plugins VALUES('requirement-clarification', 'repository:${repository}', '{"enabled":false}');`);
+    const agent = await hook();
+    assert.equal(agent.decision.action, 'inject');
+    assert.match(agent.output.hookSpecificOutput.additionalContext, /主题 current/);
+    assert.match(agent.output.hookSpecificOutput.additionalContext, /工作台管控已关闭/);
+    migration('retired');
+    db.exec('DROP TABLE flow_plugins');
+    assert.equal((await hook()).decision.action, 'inject');
+    store.putGlobalConfig({unset: ['interaction.operatorChannel']}, {expectedRevision: 1});
+    assert.doesNotMatch((await hook()).output.hookSpecificOutput.additionalContext, /工作台管控已关闭/);
+  } finally { store.close(); }
 });

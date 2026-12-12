@@ -59,6 +59,7 @@ const safeEnumValues = new Set([
   'within-budget', 'over-budget', 'same', 'different', 'matched', 'mismatched', 'present', 'absent',
   'branch-missing', 'remote-read-unavailable', 'remote-head-mismatch', 'binding-or-scope',
   'pull-not-visible', 'read-unavailable', 'multiple-matches', 'binding-mismatch', 'created',
+  'review-round-limit-reached',
 ]);
 const safeProbeLabels = new Set(['过期 SHA', '未授权', '失败 CI']);
 const safeRuleLabels = new Set(['candidate-sha', 'current-head', 'ci-passed', 'approval-present', 'approval-matches']);
@@ -89,7 +90,7 @@ const measuredDecisions = new Set([
 const phaseNames = new Set([
   'pushing-initial-candidate', 'awaiting-remote-read', 'awaiting-base-sync', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'confirming-created-pr', 'awaiting-initial-publication-reconciliation',
   'discovering-candidate', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-merge-reconciliation', 'awaiting-repair-candidate', 'publishing', 'checking-ci', 'sending-feedback',
-  'awaiting-approval', 'rechecking-for-merge', 'merging', 'merged', 'reconciliation-required',
+  'awaiting-approval', 'awaiting-review-risk-decision', 'rechecking-for-merge', 'merging', 'merged', 'reconciliation-required',
   'repair-budget-exhausted', 'worker-unavailable', 'failed', 'timed-out', 'terminated', 'canceled',
 ]);
 

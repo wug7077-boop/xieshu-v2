@@ -1,16 +1,80 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { COMMUNICATION_SCHEMA_VERSION, SESSION_ID_PATTERN } from '../domain/communication.mjs';
 import { enqueueWake, settleWakeItems } from './wake-outbox.mjs';
 
 export const DELIVERY_TRANSITION_CONSUMER = 'communication-v2';
 
-const validSha = value => /^[a-f0-9]{40}$/.test(value ?? '');
+const validSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+
+// 高频瞬态阶段（registered、launching、discovering-candidate、publishing、
+// confirming-created-pr、rechecking-for-merge 等）不写 delivery.changed；
+// 命中的里程碑按同一幂等键只落 1 条时间线记录。
+function milestoneFor(state) {
+  const {phase, target, mergeSha, reviewCircuitBreaker} = state;
+  const pr = target?.pr;
+  const sha = target?.sha;
+  const published = Number.isSafeInteger(pr) && pr > 0;
+  const candidate = validSha(sha);
+  if (['evaluating-gates', 'awaiting-repair-candidate', 'awaiting-base-sync'].includes(phase)) {
+    return candidate ? {key: [phase, sha], timelineOnly: true,
+      delivery: {state: 'active', phase, sha}} : null;
+  }
+  if (phase === 'checking-ci') {
+    return candidate && published ? {key: [phase, pr, sha], timelineOnly: true,
+      delivery: {state: 'active', phase, pr, sha}} : null;
+  }
+  if (phase === 'awaiting-approval') {
+    return candidate && published ? {key: [phase, pr, sha],
+      delivery: {state: 'active', phase, pr, sha}} : null;
+  }
+  if (phase === 'awaiting-review-risk-decision') {
+    const breaker = typeof reviewCircuitBreaker === 'object' && reviewCircuitBreaker ? {
+      roundCount: reviewCircuitBreaker.roundCount, maxRounds: reviewCircuitBreaker.maxRounds,
+      sha: reviewCircuitBreaker.sha, totalFindings: reviewCircuitBreaker.totalFindings,
+      acceptedDecision: reviewCircuitBreaker.acceptedDecision ?? null,
+    } : null;
+    return candidate ? {key: [phase, sha],
+      delivery: {state: 'active', phase, sha, ...(published && {pr}), ...(breaker && {reviewCircuitBreaker: breaker})}} : null;
+  }
+  if (phase === 'merged') {
+    return candidate && published && validSha(mergeSha) ? {key: [phase, pr, sha, mergeSha],
+      delivery: {state: 'ended', phase, pr, sha, mergeSha}} : null;
+  }
+  if (['cancelled', 'closed', 'failed'].includes(phase)) {
+    return {key: [phase, sha ?? ''], delivery: {state: 'ended', phase,
+      ...(published && {pr}), ...(candidate && {sha})}};
+  }
+  return null;
+}
+
+function projectMilestone(store, thread, event, state) {
+  const milestone = milestoneFor(state);
+  if (!milestone) return;
+  const {threadId, sessionId, continuation} = thread;
+  const key = createHash('sha256').update(JSON.stringify([event.runId, ...milestone.key])).digest('hex');
+  const operationKey = 'delivery-milestone-' + key;
+  if (store.communicationOperation(threadId, operationKey)) return;
+
+  const reportId = state.target?.reportId;
+  const executorSessionId = typeof reportId === 'string' ? /^([^#]+)#.+$/.exec(reportId)?.[1] : undefined;
+  const notify = !milestone.timelineOnly && SESSION_ID_PATTERN.test(executorSessionId ?? '') &&
+    continuation?.intakeRunId === event.runId && continuation.sessionId === sessionId &&
+    continuation.workspaceIdentity && executorSessionId.toLowerCase() !== sessionId.toLowerCase();
+  store.appendCommunicationEvent({
+    schemaVersion: COMMUNICATION_SCHEMA_VERSION, eventId: randomUUID(), threadId,
+    sequence: store.communicationLastSequence(threadId) + 1, type: 'delivery.changed', at: event.recordedAt,
+    actor: {role: 'control'}, operationKey, content: {intakeRunId: event.runId, delivery: milestone.delivery},
+    delivery: milestone.delivery, ...(!notify && {timelineOnly: true}),
+  });
+}
 
 function projectTransition(store, thread, event) {
   const {state, continuation} = event.payload;
   const {phase, target, verdict, mergeSha} = state;
   const prior = store.threadDriveSnapshot(thread.threadId);
   const previous = prior?.intakeRunId === event.runId ? prior : null;
-  const ready = continuation.items.filter(item => item.ready && !item.claim && continuation.mode === 'active');
+  const ready = thread.continuation && continuation.mode === 'active'
+    ? continuation.items.filter(item => item.ready && !item.claim) : [];
   const readyIds = new Set(ready.map(item => item.id));
   const earlier = (previous?.ready ?? []).map(item => item.id);
   const removed = earlier.filter(id => !readyIds.has(id));
@@ -30,14 +94,30 @@ function projectTransition(store, thread, event) {
       }
     }
   }
-  if (phase === 'merged' && validSha(target?.sha) && validSha(mergeSha) && Number.isSafeInteger(target.pr) && target.pr > 0) {
-    const mergedDelivery = {pr: target.pr, sha: target.sha, mergeSha};
+  const pr = target?.pr;
+  const sha = target?.sha;
+  const completeCandidate = validSha(sha) && Number.isSafeInteger(pr) && pr > 0;
+  const mergedDelivery = phase === 'merged' && completeCandidate && validSha(mergeSha) ? {pr, sha, mergeSha} : null;
+  if (mergedDelivery) {
     if (!thread.mergedDelivery) store.putCommunicationThread({...thread, mergedDelivery});
   }
+  if (thread.issue && event.workflowId === thread.threadId + '-intake') {
+    projectMilestone(store, thread, event, state);
+  }
+  const reviewCircuitBreaker = state.reviewCircuitBreaker && typeof state.reviewCircuitBreaker === 'object'
+    ? {
+        roundCount: state.reviewCircuitBreaker.roundCount,
+        maxRounds: state.reviewCircuitBreaker.maxRounds,
+        sha: state.reviewCircuitBreaker.sha,
+        totalFindings: state.reviewCircuitBreaker.totalFindings,
+        acceptedDecision: state.reviewCircuitBreaker.acceptedDecision ?? null,
+      }
+    : undefined;
   // The existing snapshot trigger writes the corresponding change_stream row in this transaction.
   store.putThreadDriveSnapshot(thread.threadId, {engineVersion: 'v2', intakeRunId: event.runId, revision: event.sequence,
     observedAt: Date.parse(event.recordedAt), terminal, ready,
-    delivery: {state: terminal ? 'ended' : 'active', phase, verdict, runId: event.runId, pr: target?.pr, sha: target?.sha},
+    delivery: {state: terminal ? 'ended' : 'active', phase, verdict, runId: event.runId, pr: target?.pr, sha: target?.sha,
+      ...(reviewCircuitBreaker && {reviewCircuitBreaker})},
     tracking: {mode: continuation.mode, items: continuation.items.filter(item => item.claim || item.result)
       .map(({id, claim, result, disposition}) => ({id, claim, disposition, ...((result || disposition) && {result: true})}))},
   });
@@ -64,7 +144,9 @@ export function consumeDeliveryTransitions(store, {limitPerStream = 128} = {}) {
         if (reservation?.engineVersion !== 'v2' || reservation.workflowId !== event.workflowId ||
             reservation.onboardPlan !== project?.onboardPlan || reservation.runId !== event.runId ||
             event.runId !== epoch || stream !== event.threadId || event.engineVersion !== 'v2' ||
-            (thread && (thread.repository !== event.repository.toLowerCase() || thread.continuation?.intakeRunId !== event.runId ||
+            (thread && (thread.repository !== event.repository.toLowerCase() ||
+              (thread.continuation && thread.continuation.intakeRunId !== event.runId) ||
+              (!thread.continuation && (reservation.type !== 'issueTaskIntake' || event.workflowId !== thread.threadId + '-intake')) ||
               (event.payload.continuation.sessionId && thread.sessionId !== event.payload.continuation.sessionId)))) {
           store.putTransitionCursor({...cursor, blockedReason: 'original-v2-run-unconfirmed'});
           return false;

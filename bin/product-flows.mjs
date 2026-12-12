@@ -56,7 +56,7 @@ function render(manifest, metadata, archive) {
 
   const row = values => '| ' + values.join(' | ') + ' |';
   return [
-    `<!-- 从${archive ? '已归档的' : '本地'}试验清单与 docs/reference/product-flows.json 自动生成 -->`,
+    `<!-- 从${archive ? '已归档的' : '本地'}试验清单与 docs/reference/product-flows.json 自动生成，请勿手改 -->`,
     '# 协枢 V2 产品流程与待开发项',
     '',
     `依据${archive ? '主线' : '本地'}提交 \`${candidate}\` 的试验记录，${count} 个主编号、${scenarios.length} 个可执行场景均通过。` +

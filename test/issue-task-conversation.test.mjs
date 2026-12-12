@@ -29,7 +29,7 @@ function fakeRun() {
 
 function deps(stateFile) {
   const run = fakeRun();
-  return { stateFile, readTitle: async () => '中文标题', pluginEnabled: async () => false,
+  return { stateFile, readTitle: async () => '中文标题', readConfig: async () => ({enableDisplayName: false, enableGitHooks: false}),
     planWorktree: input => planIssueWorktree(input, { run }) };
 }
 

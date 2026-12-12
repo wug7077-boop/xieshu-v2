@@ -4,9 +4,10 @@ import { investigationTarget } from '../agents/clarification-worktree.mjs';
 import { currentInvestigationRun } from '../agents/clarification-worker.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { validateInvestigationScope } from '../domain/clarification-draft.mjs';
+import { communicationError } from '../domain/communication.mjs';
 import { draftPath, freezeDraft, pinnedDraft, readTopicFile, sha, textVersion, topicGit } from './clarification-files.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, reviewedDraft, transaction } from './clarification-session.mjs';
-import { operatorInteractionChannel } from './flow-plugins.mjs';
+import { operatorInteractionChannel } from './config-read.mjs';
 import {
   investigationState,
   investigationThread,
@@ -96,9 +97,9 @@ export async function previewInvestigation(ctx, input) {
   });
 }
 
-// Re-read native identity before taking the local transaction. Inside it use only the checked target and frozen objects.
-export async function checkDecisionTrees(ctx, decision) {
-  await resolveTopic(ctx, currentTopic(ctx));
+// Re-read native identity before taking the local transaction or read snapshot.
+export async function checkDecisionTrees(ctx, decision, {readOnly = false} = {}) {
+  await resolveTopic(ctx, currentTopic(ctx), {readOnly});
   const observed = await resolveTarget(ctx, decision.binding.target.identity);
   if (!isDeepStrictEqual(observed, decision.binding.target)) throw new Error('目标树绑定已改变，请恢复原树或重新回 A 放行');
 }
@@ -155,8 +156,9 @@ export function listInvestigationApprovals(ctx) {
 export async function reviewInvestigation(ctx, decisionId) {
   const proposal = decisionFor(ctx, decisionId);
   const {binding, revision} = proposal;
-  if (approvalState(ctx, proposal) === 'pending') await checkDecisionTrees(ctx, proposal);
-  return transaction(ctx, () => {
+  if (approvalState(ctx, proposal) === 'pending') await checkDecisionTrees(ctx, proposal, {readOnly: true});
+  const read = () => {
+    registeredProject(ctx);
     const current = decisionFor(ctx, decisionId);
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
     const status = approvalState(ctx, current);
@@ -172,7 +174,8 @@ export async function reviewInvestigation(ctx, decisionId) {
       receipt: current.receipt, delivery: current.delivery, ...(current.startError && {startError: current.startError}),
       ...(current.wake?.reason && !current.intent && {waitingReason: current.wake.reason}),
       findings: findingsFor(ctx, decisionId).map(({path, evidenceLocation, returnToA}) => ({path, evidenceLocation, returnToA}))};
-  });
+  };
+  return ctx.store.readSnapshot ? ctx.store.readSnapshot(read) : read();
 }
 
 // 调查批准入口按该决定自己的对话绑定选择：已关联任务对话且工作台管控开启时在审批卡上批准，
@@ -201,6 +204,11 @@ export async function approveInvestigation(ctx, input, channel, actor = {role: '
   return transaction(ctx, () => {
     let current = decisionFor(ctx, decisionId);
     checkApprovalChannel(ctx.store, channel, current);
+    if (current.threadId && ctx.store.communicationThread(current.threadId)?.releasedAt) {
+      const {source, decidedAt, binding: {scope: {executionMode}}} = current;
+      if (source && current.revision === revision) return {decisionId, revision, source, decidedAt, ...(executionMode !== undefined && {executionMode})};
+      throw communicationError(409, 'thread-released', '本事项已释放主会话，调查审批已关闭。');
+    }
     if (current.revision !== revision) throw new Error('调查版本已变化，请重新回读');
     let {source, decidedAt} = current;
     if (channel === 'workbench' && !current.intent && !current.delivery && !current.binding.runId) {

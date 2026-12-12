@@ -5,11 +5,12 @@ import { acceptanceDefinition, acceptanceDigest, acceptanceScope, acceptanceSubj
   reserveAcceptanceInstance } from '../business/acceptance/index.mjs';
 import { isReadinessBlocker, projectHealth } from './project-health.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
-import { isIssueRevisionAdmissionEnabled } from './flow-plugins.mjs';
+import { isIssueRevisionAdmissionEnabled, isProjectGitHooksEnabled } from './config-read.mjs';
 import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approval.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
 import { retiredDeliveryRun } from './delivery-engine.mjs';
 import { openProjectStore, projectStorePath, singlePrPathFloor } from './project-store.mjs';
+import { pathScopeHookUpgradeRequired, pathScopeNeedsCurrentHooks, requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 
 function pinned(project) {
   return {repositoryId: project.repositoryId, workflowBlob: project.workflowBlob};
@@ -30,7 +31,7 @@ export async function projectIssueMode(profile, {filename} = {}) {
 /** Reserve an operation before any external start. The reservation survives lost
  * start responses and is allowed to resume while the repository is paused. */
 async function reserveProjectTask(profile, operation, {filename, health = projectHealth, issueMode, intake, existingIntake = false,
-  onboardPlan, legacyIntake = false,
+  onboardPlan, legacyIntake = false, run,
   address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS} = {}) {
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return undefined;
@@ -110,7 +111,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     }
     if (!intake || previous.intakeRequest) return previous;
     function checkLegacyRecovery() {
-      if (isIssueRevisionAdmissionEnabled(store, repository)) {
+      if (isIssueRevisionAdmissionEnabled(store, repository, previous.containerId ?? operation.containerId)) {
         throw new Error('旧预留待核对：原操作缺少启动快照，也未找到对应 Workflow Run。请按原操作键核对启动回执');
       }
     }
@@ -138,6 +139,13 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
   const governance = operation.type === 'documentGovernance';
   const agentRole = governance ? 'governance' : operation.type === 'parallelSliceCollection' ? 'slice' : null;
   const canStart = current => current.state === 'active' || (governance && current.state === 'installing') || isContinuation(current);
+  const ordinaryIssuePin = operation.type === 'issueTaskIntake' && !acceptance && !legacyIntake;
+  function issuePathPin(project, floor) {
+    const policy = project.pathPolicy ?? {rules: [], exceptions: []};
+    return bindPathPolicy(repository, operation.workflowId.slice(0, -'-intake'.length),
+      floor ? {...policy, floor} : policy,
+      project.pathAllowlist?.enabled ? {mode: 'strict', paths: project.pathAllowlist.paths} : {mode: 'open'});
+  }
   try {
     const {current, previous} = whileAdmitted((current, previous) => ({current, previous}));
     if (!current) return undefined;
@@ -147,7 +155,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     }
     const initialMode = issueModeFor(profile, current);
     const firstIssue = operation.type === 'issueTaskIntake' && !acceptance && !existingIntake;
-    const revisionEnabled = firstIssue && isIssueRevisionAdmissionEnabled(store, repository);
+    const revisionEnabled = firstIssue && isIssueRevisionAdmissionEnabled(store, repository, operation.containerId);
     let request;
     try {
       request = intake && await intake(acceptance ? 'off' : 'required', {newManaged: true});
@@ -155,6 +163,13 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       if (!revisionEnabled || !error.issueObservation) throw error;
       const approval = store.issueApproval(repository, error.issueObservation.issue);
       throw new Error(incompleteIssueMessage(approval, error.issueObservation), {cause: error});
+    }
+    const previewPin = ordinaryIssuePin ? issuePathPin(current, singlePrPathFloor(store, current)) : undefined;
+    const hooksChecked = pathScopeNeedsCurrentHooks(previewPin);
+    if (hooksChecked) {
+      await requireCurrentPathScopeHooks(repository, previewPin, {run,
+        installationRequested: () => isProjectGitHooksEnabled(store, repository, operation.containerId ?? 'single-pr-default'),
+      });
     }
     const snapshot = governance || acceptance ? null : await health(current);
     const result = whileAdmitted((updated, previous) => {
@@ -165,7 +180,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       if (intake && !acceptance && initialMode !== issueModeFor(profile, updated)) {
         throw new Error('工单准入设置已变化，请重新开工');
       }
-      if (firstIssue && revisionEnabled !== isIssueRevisionAdmissionEnabled(store, repository)) {
+      if (firstIssue && revisionEnabled !== isIssueRevisionAdmissionEnabled(store, repository, operation.containerId)) {
         throw new Error('工单定稿核对设置已变化，请重新开工');
       }
       if (revisionEnabled) assertApprovedIssueCard(store, repository, request?.issue, request?.issueCard);
@@ -183,11 +198,11 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
         managed.agentProfile = {agent, model, effort};
         if (floor) managed.pathFloor = floor;
       }
-      if (operation.type === 'issueTaskIntake' && !acceptance && !legacyIntake) {
-        const policy = updated.pathPolicy ?? {rules: [], exceptions: []};
-        managed.pathPolicy = bindPathPolicy(repository, operation.workflowId.slice(0, -'-intake'.length),
-          floor ? {...policy, floor} : policy,
-          updated.pathAllowlist?.enabled ? {mode: 'strict', paths: updated.pathAllowlist.paths} : {mode: 'open'});
+      if (ordinaryIssuePin) {
+        managed.pathPolicy = issuePathPin(updated, floor);
+        if (!hooksChecked && pathScopeNeedsCurrentHooks(managed.pathPolicy)) {
+          throw pathScopeHookUpgradeRequired(repository);
+        }
       }
       const reservation = {...operation, repository, managed, address, profileDigest: expectedDigest,
         onboardPlan: current.onboardPlan, state: 'reserved'};
@@ -233,7 +248,8 @@ export async function reserveIssueIntake(profile, binding, {readIssue = readIssu
     const {registered, prior} = readIssueIntakeRegistration(filename, project.repository, id, binding.workflowId);
     const input = await selectBinding?.({prior}) ?? binding;
     const v2 = input.engineVersion === 'v2';
-    const operation = {id, workflowId: id, type: 'issueTaskIntake', ...acceptanceScope(binding),
+    const operation = {id, workflowId: id, type: 'issueTaskIntake',
+      ...(input.containerId && {containerId: input.containerId}), ...acceptanceScope(binding),
       ...(v2 && {engineVersion: 'v2'})};
     const reservation = registered && await reserveProjectTask(project, operation, {...options, filename,
       intake: (mode, context) => prepare(input, mode, context)});

@@ -51,6 +51,11 @@ test('candidate launch brief carries the pinned basis, evidence requirements and
     `XIESHU_BLOCKED ${input.workflowId} <具体原因>`, `XIESHU_CANDIDATE ${input.workflowId} <完整SHA>`,
   ]) assert.ok(prompt.includes(part), part);
   assert.doesNotMatch(prompt, /先运行.*测试|完成后运行测试/);
+  assert.equal(prompt.includes('\n排除\n'), false);
+
+  const withExcluded = {...issueCard, excluded: '- 严禁修改 src/engine/\n- 不调整表结构'};
+  const {prompt: excludedPrompt} = await planIssueWorktree({...input, issueCard: withExcluded}, {run});
+  assert.ok(excludedPrompt.includes('排除\n' + withExcluded.excluded));
 });
 
 test('managed launch brief gives the original agent the scoped task conversation commands', async () => {
@@ -182,7 +187,7 @@ test('managed plans freeze delivery and acceptance profiles, including for legac
   await configure('delivery', 'codex', 'delivery-model', 'high');
   await configure('acceptance', 'claude', 'accept-model', 'medium');
   const {run, state} = fakeHost();
-  const options = {stateFile: filename, readTitle: () => input.issueTitle, pluginEnabled: () => false,
+  const options = {stateFile: filename, readTitle: () => input.issueTitle, readConfig: () => ({enableDisplayName: false, enableGitHooks: false}),
     planWorktree: args => planIssueWorktree(args, {run})};
   const delivery = await resolveIssueWorktreePlan(input, input, null, options);
   const readonly = await resolveIssueWorktreePlan({...input, acceptance: 'read-only'}, input, null, options);
@@ -599,18 +604,64 @@ test('只读建树重用未启动的身份，确认后只回读，结束时解�
   assert.equal(store.instance(scope.projectId, scope.containerId, scope.instanceId).state, 'tombstone');
 });
 
-test('read-only acceptance rejects Antigravity before creating or launching a workspace', async t => {
-  const previous = process.env.XIESHU_ORCA_AGENT;
-  process.env.XIESHU_ORCA_AGENT = 'antigravity';
-  t.after(() => {
-    if (previous === undefined) delete process.env.XIESHU_ORCA_AGENT;
-    else process.env.XIESHU_ORCA_AGENT = previous;
-  });
+test('AC4 read-only acceptance launches Antigravity, binds readonly_workspaces and enforces Antigravity PreToolUse guard', async t => {
+  const {openProjectStore} = await import('../src/control/project-store.mjs');
+  const {withReadonlyLaunch, releaseReadonlyIssueWorkspaces} = await import('../src/control/run-issue-task.mjs');
+  const {pretoolHookOutput} = await import('../src/control/pretool-guard-runtime.mjs');
+  withOrcaAgent(t, 'antigravity');
   const f = await claimedTree(t);
-  await assert.rejects(prepareIssueWorktree({...f.plan, role: 'read-only-acceptance'}, {
+  const filename = path.join(f.source, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  const {projectId} = store.put({profile: {repository: f.plan.repository}, state: 'active'});
+  const scope = {projectId, containerId: 'accept', instanceId: 'agy-readonly'};
+  store.putContainer({...scope, name: 'accept', businessType: 'accept'});
+  store.putInstance({...scope, legacyWorkflowId: f.plan.workflowId + '-intake'});
+  const plan = {...f.plan, role: 'read-only-acceptance', agent: 'antigravity', model: 'agy-accept', effort: 'medium'};
+  let launchArgs = null;
+  const receipt = await prepareIssueWorktree(plan, {
+    run: (program, args, cwd) => {
+      if (args[0] === 'agent' && args[1] === 'launch') launchArgs = args;
+      return f.run(program, args, cwd);
+    },
+    reserveReadonlyLaunch: resource => store.reserveReadonlyWorkspace({...scope, bindingId: plan.operationId, ...resource}),
+    withReadonlyLaunch: launch => withReadonlyLaunch(filename, plan.operationId, launch),
+  });
+  assert.equal(receipt.role, 'read-only-acceptance');
+  assert.equal(receipt.result.launch.outcome.sessionId, sessionId);
+  assert.deepEqual(['--agent', '--model', '--effort'].map(name => launchArgs[launchArgs.indexOf(name) + 1]),
+    ['antigravity', 'agy-accept', 'medium']);
+  assert.equal(store.resourceBinding(plan.operationId).state, 'active');
+
+  const treePath = receipt.result.worktree.path;
+  const invokeAgy = (name, args) => JSON.parse(pretoolHookOutput('antigravity', JSON.stringify({
+    hookEventName: 'PreToolUse',
+    cwd: treePath,
+    workspacePaths: [treePath],
+    toolCall: {name, args},
+  }), {filename}));
+  for (const [tool, args] of [
+    ['write_file', {Path: path.join(treePath, 'README.md')}],
+    ['replace_file_content', {TargetFile: path.join(treePath, 'README.md')}],
+    ['run_command', {CommandLine: 'echo x > README.md'}],
+    ['run_command', {CommandLine: 'git commit -m nope'}],
+    ['send_command_input', {CommandId: 'c1', Input: 'yes\n'}],
+    ['run_workflow', {ScriptPath: path.join(treePath, 'run.sh')}],
+    ['notebook_execution', {NotebookPath: path.join(treePath, 'nb.ipynb')}],
+  ]) {
+    const out = invokeAgy(tool, args);
+    assert.equal(out.decision, 'deny', tool);
+    assert.match(out.reason, /只读验收工作树禁止写入/, tool);
+  }
+  assert.deepEqual(invokeAgy('read_file', {Path: path.join(treePath, 'README.md')}), {decision: 'allow'});
+  assert.deepEqual(invokeAgy('run_command', {CommandLine: 'git status'}), {decision: 'allow'});
+
+  await releaseReadonlyIssueWorkspaces(filename, {...plan, acceptance: 'read-only'}, {sessionDetached: async () => true});
+  assert.equal(store.resourceBinding(plan.operationId).state, 'released');
+
+  await assert.rejects(prepareIssueWorktree({...f.plan, role: 'read-only-acceptance', agent: 'unsupported'}, {
     run: f.run, reserveReadonlyLaunch: () => {}, withReadonlyLaunch: callback => callback({}, () => {}),
-  }), /只读验收.*PreToolUse.*antigravity/);
-  assert.deepEqual(f.events, []);
+  }), /只读验收.*PreToolUse.*unsupported/);
 });
 
 test('terminal cleanup releases an unconfirmed launch only after a complete empty Orca listing', async t => {

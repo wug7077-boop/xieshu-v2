@@ -38,21 +38,40 @@ export function isValidPath(value) {
   return validRepoPath(value) && !/^\.github\/workflows(?:\/|$)/i.test(value);
 }
 
+export function isValidPathPattern(value) {
+  return typeof value === 'string' && isValidPath(value.replace(/\/$/, ''));
+}
+
+/** Prefixes include their root. A prefix can also cover a narrower prefix. */
+export function matchesPath(pattern, path) {
+  return pattern.endsWith('/') ? path === pattern.slice(0, -1) || path.startsWith(pattern) : path === pattern;
+}
+
+export function intersectPathScopes(left, right) {
+  const overlap = new Set();
+  for (const a of left) {
+    for (const b of right) {
+      if (matchesPath(b, a)) overlap.add(a);
+      else if (matchesPath(a, b)) overlap.add(b);
+    }
+  }
+  return [...overlap].sort();
+}
+
 // Git and PreTool read the same normalized floor and effective whitelist.
 export function validStoredPathFloor(policy) {
   const sortedSet = (values, valid) => Array.isArray(values) &&
     values.every((value, i) => valid(value) && (!i || values[i - 1] < value));
   if (policy.mode === 'strict') {
-    if (!sortedSet(policy.allowlist, isValidPath) || !policy.allowlist.length) return false;
+    if (!sortedSet(policy.allowlist, isValidPathPattern) || !policy.allowlist.length) return false;
   } else if (Object.hasOwn(policy, 'allowlist') || policy.mode !== undefined && policy.mode !== 'open') return false;
   if (!Object.hasOwn(policy, 'floor')) return true;
   const floor = policy.floor;
   if (!isRecord(floor) || Object.keys(floor).some(key => key !== 'allow' && key !== 'deny') ||
       !sortedSet(floor.deny, value => typeof value === 'string' && validRepoPath(value.replace(/\/$/, '')))) return false;
-  if (Object.hasOwn(floor, 'allow') && (!sortedSet(floor.allow, isValidPath) || policy.mode !== 'strict' ||
-      !policy.allowlist.every(file => floor.allow.includes(file)))) return false;
-  return policy.mode !== 'strict' || policy.allowlist.some(file => !floor.deny.some(rule =>
-    rule.endsWith('/') ? file.startsWith(rule) || file === rule.slice(0, -1) : file === rule));
+  if (Object.hasOwn(floor, 'allow') && (!sortedSet(floor.allow, isValidPathPattern) || policy.mode !== 'strict' ||
+      !policy.allowlist.every(entry => floor.allow.some(rule => matchesPath(rule, entry))))) return false;
+  return policy.mode !== 'strict' || policy.allowlist.some(entry => !floor.deny.some(rule => matchesPath(rule, entry)));
 }
 
 function isRecord(value) {
@@ -78,7 +97,7 @@ function parseAllowedPaths(paths) {
   const allowedPaths = [];
   const seen = new Set();
   for (const item of paths) {
-    if (!isValidPath(item)) fail(`invalid or forbidden path: ${String(item)}`);
+    if (!isValidPathPattern(item)) fail(`invalid or forbidden path: ${String(item)} (expected a relative file path or directory prefix ending in /)`);
     if (seen.has(item)) fail(`duplicate allowed path: ${item}`);
     seen.add(item);
     allowedPaths.push(item);
@@ -159,8 +178,7 @@ export function projectDigest(project) {
   return createHash('sha256').update(canonical, 'utf8').digest('hex');
 }
 
-/** Return true only when every non-empty changed path is explicitly allowlisted. */
-export function allowsChangedPaths(project, paths) {
+function projectAllowsPaths(project, paths, validate) {
   let normalized;
   try {
     normalized = parseProject(project);
@@ -168,12 +186,14 @@ export function allowsChangedPaths(project, paths) {
     return false;
   }
   if (!Array.isArray(paths) || paths.length === 0) return false;
-  const allowed = new Set(normalized.allowedPaths);
-  return paths.every((item) => isValidPath(item) && allowed.has(item));
+  return paths.every(item => validate(item) && normalized.allowedPaths?.some(rule => matchesPath(rule, item)));
 }
 
+export const allowsChangedPaths = (project, paths) => projectAllowsPaths(project, paths, isValidPath);
+export const allowsPathScope = (project, paths) => projectAllowsPaths(project, paths, isValidPathPattern);
+
 /**
- * 项目路径白名单：每行一个仓库内的精确相对文件路径（或等价的字符串数组），可以列出尚不存在的文件。
+ * 项目路径白名单：每行一个仓内精确相对路径或以 / 结尾的目录前缀（或等价的字符串数组）。
  * 空行忽略，同一路径只保留一次，结果排序后冻结。任何无效路径都使整份名单被拒绝。
  */
 export function parsePathAllowlist(value) {
@@ -184,9 +204,9 @@ export function parsePathAllowlist(value) {
     if (typeof raw !== 'string') throw new TypeError('路径白名单的每一项须为路径文本');
     const item = raw.trim();
     if (!item) continue;
-    if (!isValidPath(item)) {
-      throw new TypeError('路径白名单含无效路径「' + item + '」：每行须为仓库内的精确相对文件路径，不含 .git、' +
-        '.github/workflows、..、冒号或反斜杠');
+    if (!isValidPathPattern(item)) {
+      throw new TypeError('路径白名单含无效路径「' + item + '」：每行须为仓内精确相对路径或以单个 / 结尾的目录前缀，' +
+        '路径不得含空段、.、..、.git、.github/workflows、冒号或反斜杠');
     }
     if (!paths.includes(item)) paths.push(item);
   }

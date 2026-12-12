@@ -1,0 +1,125 @@
+.config {
+  width: min(1220px, 100%);
+  margin-inline: auto;
+}
+
+.config-heading,
+.config .target,
+.config .field,
+.config .scope-heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.config-heading,
+.config .target {
+  flex-wrap: wrap;
+}
+
+.config-heading h1 {
+  margin: 0.1em 0 0.4em;
+}
+
+.config .target label {
+  display: grid;
+  gap: 0.3em;
+}
+
+.config select,
+.config textarea {
+  max-width: 100%;
+  padding: 0.45em 0.55em;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: inherit;
+  background: var(--surface, Canvas);
+  font: inherit;
+}
+
+.config .config-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+  gap: 16px;
+}
+
+.config .card {
+  min-width: 0;
+  padding: 20px;
+}
+
+.config h2 {
+  margin: 0 0 14px;
+}
+
+.config h3 {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+.config .scope-heading,
+.config .field {
+  padding: 8px 0;
+}
+
+.config .scope-heading {
+  margin-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.config .field {
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--line);
+}
+
+.config .field small,
+.config .scope-heading small,
+.config .agents-note {
+  color: var(--muted);
+}
+
+.config .field small {
+  display: block;
+}
+
+.config .field textarea {
+  flex-basis: 100%;
+  min-height: 6em;
+  font-family: monospace;
+  resize: vertical;
+}
+
+.config form footer {
+  margin-top: 10px;
+}
+
+.config .feedback {
+  padding: 10px 12px;
+  border-inline-start: 3px solid currentColor;
+}
+
+.config .feedback:empty {
+  display: none;
+}
+
+.config pre {
+  overflow: auto;
+  max-height: 240px;
+}
+
+.config dt {
+  font-weight: 600;
+}
+
+.config dd {
+  margin: 4px 0 12px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 1000px) {
+  .config .config-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

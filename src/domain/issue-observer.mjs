@@ -19,6 +19,7 @@ export function observerLedger(thread, events, card, proposed) {
   if (card) {
     evidence.push({id: 'issue-card', source: '登记工单', label: `固定版本 ${card.revision}`, url: issueUrl});
     agreement = {source: 'issue-card', goal: excerpt(card.goal, 6000), scope: excerpt(card.scope, 6000),
+      ...(card.excluded && {excluded: excerpt(card.excluded, 6000)}),
       acceptance: excerpt(card.acceptance, 6000), solution: excerpt(card.solution, 6000)};
   } else if (draft) {
     const source = 'event-' + draft.sequence;

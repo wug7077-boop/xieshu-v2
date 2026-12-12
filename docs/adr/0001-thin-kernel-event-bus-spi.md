@@ -18,7 +18,7 @@
 
 ## 取舍
 
-- Cordis 同进程插件可以接触宿主权限。将外部 IM 放到独立系统身份和进程后，可单独控制它能访问的文件和凭据，启停也与 4330、4328 和交付 Worker 无关。 [DSH 装配边界](../reference/dsh-plugins.md) · [连接器配置](../how-to/operator-communication.md#独立外部-im-连接器)
-- 统一的本地写入路径和持久游标同时服务控制端与可信 CLI。工作台对已迁移到 HTTP 的写入沿原操作键核对，避免切换本地入口造成授权与回执漂移。 [控制端与事件总线](../reference/architecture.md#工单控制进程)
-- DELETE 日志模式让没有 WAL/SHM sidecar 的冷库可从只读目录打开，符合 Git Hook 与验收树的权限矩阵。跨库资源绑定继续用两个 DELETE 库的同步事务。 [日志模式实测](../reference/architecture.md#项目接入和退出)
-- 交付核固定有序门禁清单。只读 `evaluate/watch` 可以重查，有副作用的门禁用 `ensure-intent → dispatch-once → reconcile(originalKey)` 保存意图并按原键核对。新引擎用持久跃迁驱动投影，认领与办结由原 Run 核实。外部渠道的送达、已读、业务认领和批准分别有各自的证据。 [分离式门禁与原 Run](../reference/architecture.md#分离式门禁-spi)
+- Cordis 同进程插件可以接触宿主权限。将外部 IM 放到独立系统身份和进程后，可单独控制它能访问的文件和凭据，启停也与 4330、4328 和交付 Worker 无关。 [DSH 装配边界](../reference/dsh-plugins.md) · [连接器配置](../how-to/operator-communication-operations.md#独立外部-im-连接器)
+- 统一的本地写入路径和持久游标同时服务控制端与可信 CLI。工作台对已迁移到 HTTP 的写入沿原操作键核对，避免切换本地入口造成授权与回执漂移。 [控制端与事件总线](../reference/architecture-delivery-flow.md#工单控制进程)
+- DELETE 日志模式让没有 WAL/SHM sidecar 的冷库可从只读目录打开，符合 Git Hook 与验收树的权限矩阵。跨库资源绑定继续用两个 DELETE 库的同步事务。 [日志模式实测](../reference/architecture-onboarding.md#项目接入和退出)
+- 交付核固定有序门禁清单。只读 `evaluate/watch` 可以重查，有副作用的门禁用 `ensure-intent → dispatch-once → reconcile(originalKey)` 保存意图并按原键核对。新引擎用持久跃迁驱动投影，认领与办结由原 Run 核实。外部渠道的送达、已读、业务认领和批准分别有各自的证据。 [分离式门禁与原 Run](../reference/architecture-delivery-flow.md#分离式门禁-spi)

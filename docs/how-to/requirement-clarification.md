@@ -1,6 +1,6 @@
 # 需求澄清：A 与 A→B
 
-本指南介绍 `requirement-clarification`。A 维护需求草稿。操作员在当前管控入口批准整版后，B 在独立 Orca 工作树按固定草稿、代码基准和获准执行方式调查，再将证据交回 A。两者共用一个仓级开关。此能力不替代既有 A→D/EF/O 流程，旧流程及入口保持原样。
+本指南介绍 `requirement-clarification`。A 维护需求草稿。操作员在当前管控入口批准整版后，B 在独立 Orca 工作树按固定草稿、代码基准和获准执行方式调查，再将证据交回 A。本地会话 Hook 从控制端登记库读取项目配置与全局偏好。此能力不替代既有 A→D/EF/O 流程，旧流程及入口保持原样。
 
 ## 启用与权限
 
@@ -8,23 +8,24 @@
 
 ```sh
 export XIESHU_PROJECT_STATE=/secure/control/state/projects.sqlite
-npm run --silent project -- flow-plugins enable requirement-clarification --repository owner/repo
 ```
 
-目标仓须先登记并启用插件。全局「工作台管控」默认开启，在工作台「流程插件 → 全局设置」切换。开启时预览在所属任务的「任务对话」里生成审批卡，操作员在卡上直接批准，系统自动唤醒绑定的任务会话，由它在原 Run 派发，「调查详情」只用于回读。停用时操作员直接在主 Agent 会话确认，主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换后立即应用到尚未批准的预览。
-
-也可让主 Agent 从可信控制端切换：
+目标仓须先登记。按以下示例启用本地 Hook，并选择管控入口。分别用 `config show --repository owner/repo --json` 和 `config show --global --json` 回读当前 `revision`，替换示例中的修订号。每次不同的修改使用新的操作键。
 
 ```sh
-npm run --silent project -- flow-plugins disable workbench-control
-npm run --silent project -- flow-plugins enable workbench-control
+npm run --silent project -- config set --repository owner/repo --expected-revision 0 --operation-key clarify-hook-1 clarification.enabled=true
+npm run --silent project -- config set --global --expected-revision 0 --operation-key clarify-channel-1 interaction.operatorChannel=main-agent
 ```
+
+`interaction.operatorChannel` 取 `workbench` 或 `main-agent`，默认是 `workbench`。审批入口和本地 Hook 提示共用这个全局配置。
+
+选择 `workbench` 时，预览在所属任务的「任务对话」里生成审批卡。操作员在卡上批准，系统自动唤醒绑定的任务会话，由它在原 Run 派发。「调查详情」用于回读。选择 `main-agent` 时，操作员在主 Agent 会话确认，由主 Agent 记录批准并在会话反馈。两个入口共享同一登记库和预览版本，切换立即应用到尚未批准的预览。
 
 部署时将工作台限制为本机回环地址，控制树、登记库和审批入口由受托操作员控制。工作台管控开启时，能够访问本机审批接口的进程也能请求批准。
 
 ### 会话 Hook 自动感知与注入（Claude / Codex / Antigravity）
 
-本仓已内置 `.claude/settings.json`（`UserPromptSubmit`）、`.codex/hooks.json`（`UserPromptSubmit`）与 `.agents/hooks.json`（`PreInvocation`），统一调用 `bin/clarification-hook.mjs`。便携入口从当前目录解析 Git 顶层。其他受管仓可通过[统一项目注入](../../README.md#受管项目注入)安装用户级 Hook。三端用户级 Hook 在该仓已启用且入口可用的仓级 Hook 前让位。Codex 的仓级便携命令从启动它的 shell 所在检出查找脚本。用户级澄清根据这个实际入口核对登记库，也会检查仓级命令能否在其 PATH 中找到可执行的 Node。如果 shell 在 Git 仓外，用户级会继续处理事件所指的工作树。两者相同且仓级处理器已获授权时，由仓级处理。已有仓库使用旧相对命令时，项目健康检查按登记目录核对其入口，实际让位按会话的当前目录核对。两处都优先使用环境中 `XIESHU_PROJECT_STATE` 指定的绝对路径，未设置时才查入口对应的默认登记库。旧启动器无法确定仓级使用哪个库时，由用户级继续处理。跨仓注入的指引和命令使用可信控制树的绝对路径。
+本仓已内置 `.claude/settings.json`（`UserPromptSubmit`）、`.codex/hooks.json`（`UserPromptSubmit`）与 `.agents/hooks.json`（`PreInvocation`），统一调用 `bin/clarification-hook.mjs`。便携入口从当前目录解析 Git 顶层。其他受管仓可通过[统一项目注入](project-onboarding.md#受管项目注入)安装用户级 Hook。三端用户级 Hook 在该仓已启用且入口可用的仓级 Hook 前让位。仓级便携命令从启动它的 shell 所在检出查找脚本。Claude 还可使用有效的 `CLAUDE_PROJECT_DIR`，Codex 则根据实际入口核对登记库与处理器授权。用户级 Hook 核实仓级命令可以从该 shell 定位到对应入口并找到可执行的 Node 后才让位。仓级便携命令找不到检出时，用户级继续处理事件所指的工作树。已有仓库使用旧相对命令时，项目健康检查按登记目录核对其入口，实际让位按会话的当前目录核对。两处都优先使用环境中 `XIESHU_PROJECT_STATE` 指定的绝对路径，未设置时才查入口对应的默认登记库。旧启动器无法确定仓级使用哪个库时，由用户级继续处理。跨仓注入的指引和命令使用可信控制树的绝对路径。
 
 ```sh
 npm run --silent project -- clarification-hooks status --user
@@ -35,9 +36,11 @@ npm run --silent project -- clarification-hooks uninstall /path/to/target-repo
 
 Hook 全程只读 SQLite 状态库（文件不存在时静默返回 `{}`，不创建数据库）：
 
-- A 显式启动：用户在会话里用 `xieshu-flow` 显式进入需求澄清（`clarification start`）后，该会话与主题建立关联，一会话只引导一个在途主题。会话 Hook 只为有当前主题的会话注入引导——本会话启动的主题（结构化会话取运行时会话，原生终端沿 Orca 核对当前会话），或位于主题工作树内的会话——内容含角色行「协枢主 Agent · 需求澄清」、当前主题、`grilling` 指引与 `clarification open/save` 命令。恢复沿原主题继续，普通聊天不另开主题；同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
+- A 显式启动：用户在会话里用 `xieshu-flow` 显式进入需求澄清（`clarification start`）后，该会话与主题建立关联，一会话只引导一个在途主题。会话 Hook 为已启动当前主题的会话或主题工作树内的会话注入角色行「协枢主 Agent · 需求澄清」、当前主题、`grilling` 指引与 `clarification open/save` 命令。恢复沿原主题继续，普通聊天不另开主题；同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
 - 主题状态提醒：主题已启动而尚未保存草稿时提醒执行 `save`；主题树 `.scratch/<主题>/` 下有未提交或未跟踪的资料（含被 Git 忽略的文件，空目录不计）时提醒提交；草稿已提交且主题目录干净时给出收口指引——定稿内容同步进仓库活文档，过程草稿和调查记录留在主题目录作为冻结的过程快照，再经 `inventory`、`agree`、`close` 结项。是否已保存草稿、是否有未提交资料纳入去重指纹，状态变化时才重新注入；检查只读主题树，读不到时按没有未提交资料处理。
 - 自动跳过正式交付分支（`xieshu/issue-*` 等非 `xieshu/clarification/*` 分支）、持有活跃写入占用的工作树（`writer-claims.sqlite`）、分离 HEAD / `*-smoke` 临时树、`A→B` 调查目标树以及 Orca 派发的子 worker 会话。
+
+澄清 Hook 与 `clarification start` 共用 Orca 会话查找。共享进程设置 `ORCA_STRUCTURED_SESSION=1` 且缺少显式 Orca 会话 ID 和终端句柄时，以目标工作树的规范 Git 根目录核对 Orca 会话。Hook 的工作树提示来自载荷的 `cwd` 和 `workspacePaths`，`start` 使用 `INIT_CWD` 或调用目录。Provider 优先取非空的 `ORCA_SHARED_TOOL_PROCESS_PROVIDER`，其次取 Hook 的 `--agent`。查找仅接受目标树上唯一且 ID 有效的本机 `working` 聊天会话。原生终端按 Orca 终端回执核对。[会话识别规则](operator-communication-delegation.md#工单主会话自动续办)
 
 任务对话使用独立的会话 Hook。安装与授权见[任务对话指南](operator-communication.md)。
 
@@ -137,7 +140,7 @@ npm run --silent project -- clarification preview "$REPO" "$TOPIC" preview.json
 
 `preview` 返回 `approvalChannel`、`threadId` 和 `previewSequence`。批准入口按该调查自己的对话绑定选择，两种渠道按相同的决定 ID 和预览版本记录批准：
 
-- `workbench`。主题已关联任务对话（当前任务主会话已绑定的对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话）且工作台管控开启时，审批卡进入该对话。卡上列出调查目标、执行方式、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。操作员核对后点「批准调查」或「批准宿主权限实跑」。卡上的「调查详情」可回读整版草稿。批准同时登记待办。绑定会话空闲后自动收到办理通知，用自己的身份在预览固定的原 Run 领取调查。批准、等待会话、已派发及调查结果都回到这张卡，后续问题也在同一条对话里答复。同一决定只有一张卡，双击或回执不明后的重试仍沿同一决定，最多派发一次。
+- `workbench`。主题已关联任务对话（当前任务主会话已绑定的对话；独立调查可在 `preview.json` 用 `thread` 指定本仓库已绑定的其他对话）且工作台管控开启时，审批卡进入该对话。卡上列出调查目标、执行方式、允许范围、待查问题、目标工作树、代码基准、决定 ID、预览版本和固定草稿。操作员可用卡上的「调查详情」回读整版草稿，核对后点「批准调查」或「批准宿主权限实跑」。这个链接随 `@xieshu-v2/investigations` 装配。使用 `npm run workbench` 启动主工作台即可看到该链接。如果当前使用独立的 `communication` profile，用主工作台 `npm run workbench` 重新打开原对话，再从卡片进入 `/xieshu/investigations/`。批准同时登记待办。绑定会话空闲后自动收到办理通知，用自己的身份在预览固定的原 Run 领取调查。批准、等待会话、已派发及调查结果都回到这张卡，后续问题也在同一条对话里答复。同一决定只有一张卡，双击或回执不明后的重试仍沿同一决定，最多派发一次。
 - `main-agent`。主题尚未绑定对话（或管控已停用）时，主 Agent 在当前会话回读整版，固定的版本和范围与预览完全一致。用户明确同意这一版后，主 Agent 用以下命令记录，再在当前会话反馈并用原决定 ID 派发。这条渠道只适用于该主题的调查批准，用户全程可留在主 Agent 会话。
 
 ```sh
@@ -205,7 +208,7 @@ npm run --silent project -- clarification open "$REPO" "$TOPIC"
 node bin/project.mjs clarification inventory "$REPO" "$TOPIC" > inventory.json
 ```
 
-逐项核对 `inventory` 返回的主题跟踪文件和已登记 finding。每项包含来源路径、提交、Git blob 和工作树内容的 blob；未提交的新增文件尚无来源提交。将返回的 `manifest`、`agreementId` 原样带入 `agree.json`（首次为 `null`）。假设主题仅有下列两份文件，合入示例文档 PR 后应能从进度页分别进入它们：
+逐项核对 `inventory` 返回的主题跟踪文件和已登记 finding。每项包含来源路径、提交、Git blob 和工作树内容的 blob；未提交的新增文件尚无来源提交。将返回的 `manifest`、`agreementId` 原样带入 `agree.json`（首次为 `null`）。假设主题仅有下列两份文件，合入示例文档 PR 后应能从目标读者入口分别进入它们：
 
 ```json
 {
@@ -214,7 +217,7 @@ node bin/project.mjs clarification inventory "$REPO" "$TOPIC" > inventory.json
   "groups": [{
     "owner": "主 Agent",
     "destination": {"kind": "target-branch", "pr": 80, "base": "main", "reviewedHead": "<该文档 PR 的完整评审 SHA>"},
-    "readerPath": "docs/other/progress.md",
+    "readerPath": "docs/explanation/research/service-timeout.md",
     "files": [
       {"path": ".scratch/service-timeout/spec.md"},
       {"path": ".scratch/service-timeout/flow-diagram.html"}
@@ -241,4 +244,4 @@ node bin/project.mjs clarification history "$REPO" "$TOPIC"
 
 `open` 的 `closure` 为已办理的结项记录；`publication` 汇总当前清单与最近观察，结合最近结项的归档凭据重查本地状态。检查 `delivery.groups[].items` 查看逐项匹配或失败原因，检查 `conclusion` 判断可续办、可结项或已结项，检查 `retention.mustRetainTree` 与 `retention.reasons` 判断物理树是否须保留。PR 开放、交付凭据不足或原调查待核对时，`close` 返回 `resumable`。沿原决定运行 `status` 查询调查投递，继续 `record` 证据。资料交付完成后，即使本地尚有唯一原件，也可办理结项并保留工作树。
 
-旧版 `owner`、自由文本 `destination` 和可选 `archiveRef` 仍可回读。已有旧结项时，再次 `close` 会沿原归档引用重查工作树。可从 `open.publication.retention.dirty` 读取当前未跟踪的文件，从 `open.closure` 读取当时的判断。自由文本的远端交付状态为 `unverified`。历史结项保留原文，修订或重新登记后可经 `history.closures` 查阅。对尚无结构化约定的主题，新提交的自由文本保存在 `open.lastClose`，交付待补凭据。正式办理结果见[里程碑进度页](../other/progress.md)。本次用例、#80 的实际合并与文件回读见[验收摘要](../../.scratch/document-delivery-closure/acceptance.md)。
+旧版 `owner`、自由文本 `destination` 和可选 `archiveRef` 仍可回读。已有旧结项时，再次 `close` 会沿原归档引用重查工作树。可从 `open.publication.retention.dirty` 读取当前未跟踪的文件，从 `open.closure` 读取当时的判断。自由文本的远端交付状态为 `unverified`。历史结项保留原文，修订或重新登记后可经 `history.closures` 查阅。对尚无结构化约定的主题，新提交的自由文本保存在 `open.lastClose`，交付待补凭据。本次用例、#80 的实际合并与文件回读见[验收摘要](../../.scratch/document-delivery-closure/acceptance.md)。

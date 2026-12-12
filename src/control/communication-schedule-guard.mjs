@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { communicationSession } from '../agents/communication-session.mjs';
+import { communicationSession, findHookWorktree } from '../agents/communication-session.mjs';
+import { hookWorkspaceCandidates } from '../domain/clarification-hook.mjs';
 import { machineCredential } from './communication-access.mjs';
 import { communicationClient } from './communication-http.mjs';
 import { legacyWriterRole } from '../domain/issue-task.mjs';
@@ -51,12 +52,16 @@ async function waitingForWorker(stop, client) {
     delivery?.state === 'active' && delivery.runId === waiting.runId && delivery.phase === phase;
 }
 
-export async function runCommunicationScheduleGuard({payload, env = process.env}) {
+export async function runCommunicationScheduleGuard({payload, env = process.env, cwd}) {
   if (payload?.hookEventName !== 'PreToolUse' || payload.toolCall?.name !== 'schedule') return {output: {}};
-  const cwd = payload.workspacePaths?.[0] ?? payload.cwd;
+  if (cwd === undefined) {
+    const workspace = await findHookWorktree(hookWorkspaceCandidates(payload));
+    if (workspace?.failure) return {output: {}};
+    cwd = workspace?.cwd ?? payload.cwd ?? payload.workspacePaths?.[0];
+  }
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) return {output: {}};
   try {
-    const session = await communicationSession(env);
+    const session = await communicationSession(env, undefined, {cwd, agent: 'antigravity'});
     const credential = session && machineCredential('agent', session, env);
     if (!credential) return {output: {}};
     const client = communicationClient(credential.api, {session, token: credential.token, timeout: 2000});

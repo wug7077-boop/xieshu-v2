@@ -77,7 +77,7 @@ export function mainAgentDrive({thread, events = [], requests = [], investigatio
     } else if (sequence > thread.readSequence && !replies.has(sequence) && type === 'review.reported') {
       pending.push({id: `review:${sequence}`, kind: 'review', sequence, delegationId: event.review.delegationId,
         reason: `核收独立审查结论 #${sequence}（候选 ${event.review.sha}）`});
-    } else if (sequence > thread.readSequence && !replies.has(sequence) && type === 'delivery.changed') {
+    } else if (sequence > thread.readSequence && !replies.has(sequence) && type === 'delivery.changed' && !event.timelineOnly) {
       pending.push({id: `delivery:${sequence}`, kind: 'delivery', sequence, reason: `核对交付变化 #${sequence}（${event.delivery.phase}）`});
     } else if (sequence > thread.readSequence && event.actor?.role === 'user' &&
         !(event.actor.entry === 'main-agent' && replies.has(sequence))) {
@@ -110,6 +110,10 @@ export function mainAgentDrive({thread, events = [], requests = [], investigatio
   if (awaitingFinalization) return state('WAITING_HUMAN', '等待 E 工单定稿', {waiting: {kind: 'finalization'}});
   if (delivery?.state === 'active' && phase === 'awaiting-approval') {
     return state('WAITING_HUMAN', '等待当前候选的人工合并批准', {waiting: {kind: 'merge-approval', pr: delivery.pr, sha: delivery.sha}});
+  }
+  if (delivery?.state === 'active' && phase === 'awaiting-review-risk-decision') {
+    return state('WAITING_HUMAN', '等待维护者对审查停损候选做风险接受放行或取消拆单',
+      {waiting: {kind: 'review-risk-decision', sha: delivery.sha}});
   }
 
   if (delivery?.state === 'active' && Object.hasOwn(deliveryWaits, phase)) {

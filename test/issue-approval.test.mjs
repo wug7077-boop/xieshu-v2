@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { approveIssue, assertApprovedIssueCard, diagnoseIssueApproval, readIssueApproval } from '../src/control/issue-approval.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
-import { setFlowPluginEnabled } from '../src/control/flow-plugins.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -175,11 +175,11 @@ test('the issue conversation moves to the workbench only when its bound session 
   // 关闭全局管控：回执照样确认，事项仍在原会话答复；重新开启后沿已确认的回执切到工作台。
   const changed = issueRequest({acceptance: 'AC1: export keeps metadata'});
   const next = (await previewIssue(repo, issue, {request: changed})).card;
-  await setFlowPluginEnabled('workbench-control', false, {filename});
+  await setSetting('interaction.operatorChannel', 'main-agent', {filename});
   const quiet = await approveIssue(repo, issue, next.revision, 'quiet', {filename, request: changed, session, now});
   assert.deepEqual(quiet.conversation, {threadId, entry: 'main-agent', workbench: null});
   assert.deepEqual([await entry(), finalization().decisionId], ['main-agent', 'quiet']);
-  await setFlowPluginEnabled('workbench-control', true, {filename});
+  await setSetting('interaction.operatorChannel', 'workbench', {filename});
   assert.deepEqual([await entry(), (await readIssueApproval(repo, issue, {filename, session})).conversation], ['workbench', confirmed.conversation]);
   // 已被新决定取代的旧决定：重试只取回原回执并如实报告事项当前的入口，不改最近确认的记录。
   const lastConfirmation = finalization();

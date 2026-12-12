@@ -3,23 +3,73 @@ import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import http from 'node:http';
-import { appendFile, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { communicationSession } from '../src/agents/communication-session.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { workbenchCommands } from '../src/control/workbench-commands.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
-import { runCommunicationHook } from '../src/control/communication-hook.mjs';
+import { manageCommunicationHooks, runCommunicationHook } from '../src/control/communication-hook.mjs';
 import { communicationService } from '../src/control/communication.mjs';
+import { consumeDeliveryTransitions } from '../src/control/delivery-transition-consumer.mjs';
 import { communicationError, communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { openProjectStore } from '../src/control/project-store.mjs';
+import { containerConfigMigrationKey, openProjectStore } from '../src/control/project-store.mjs';
+import { putSetting } from './fixtures/config-settings.mjs';
+import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
 
 const repository = 'acme/demo';
 const session = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
+
+test('the task conversation HTTP timeline exposes V2 delivery milestones', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-milestones-'));
+  const store = openProjectStore(path.join(home, 'registry.sqlite'));
+  t.after(async () => { store.close(); await rm(home, {recursive: true, force: true}); });
+  store.put({state: 'active', profile: {repository}});
+  const service = communicationService(store);
+  const thread = service.bind({repository, issue: 7, session});
+  const {threadId} = thread;
+  const runId = 'original-v2-run';
+  const workflowId = threadId + '-intake';
+  store.putOperation(repository, {id: workflowId, workflowId, runId, engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved'});
+  store.putCommunicationThread({...thread, continuation: {intakeRunId: runId, sessionId: session}});
+  const sha = 'a'.repeat(40);
+  const mergeSha = 'b'.repeat(40);
+  const target = {pr: 17, sha, reportId: `${session}#entry:1:${sha}`};
+  const phases = ['launching', 'evaluating-gates', 'evaluating-gates', 'checking-ci', 'awaiting-approval',
+    'rechecking-for-merge', 'checking-ci', 'awaiting-approval', 'merged', 'merged'];
+  for (const [index, phase] of phases.entries()) {
+    store.appendTransitionEvent({stream: threadId, epoch: runId, workflowId, threadId, runId, repository,
+      engineVersion: 'v2', sequence: index + 1, kind: 'delivery.' + phase,
+      payload: {state: {phase, target, ...(phase === 'merged' && {mergeSha})},
+        continuation: {mode: phase === 'merged' ? 'closed' : 'active', sessionId: session, items: []}}});
+  }
+  assert.equal(consumeDeliveryTransitions(store), phases.length);
+  assert.equal(consumeDeliveryTransitions(store), 0);
+
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(() => listening.close());
+  const env = {XIESHU_COMMUNICATION_HOME: home};
+  grantAccess(store, {role: 'workbench', repository, threadId, api: listening.url, env});
+  const {token} = machineCredential('workbench', undefined, env);
+  const client = communicationClient(listening.url, {token});
+  const view = await client.view(threadId);
+  const milestones = view.events.filter(event => event.type === 'delivery.changed');
+  assert.deepEqual(milestones.map(event => event.delivery), [
+    {state: 'active', phase: 'evaluating-gates', sha},
+    {state: 'active', phase: 'checking-ci', pr: 17, sha},
+    {state: 'active', phase: 'awaiting-approval', pr: 17, sha},
+    {state: 'ended', phase: 'merged', pr: 17, sha, mergeSha},
+  ]);
+  assert.ok(milestones[0].sequence < milestones[1].sequence);
+  assert.deepEqual(milestones.map(event => event.timelineOnly), [true, true, true, true]);
+  assert.deepEqual(view.thread.mergedDelivery, {pr: 17, sha, mergeSha});
+});
+
 async function command(args, env, input, {program = process.execPath, ...options} = {}) {
   const p = spawn(program,args,{env,stdio:['pipe','pipe','pipe'],...options});
   let stdout = '',stderr = '';
@@ -213,6 +263,13 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.deepEqual(legacy.prepare('SELECT native, event FROM native_stop_wakes').all().map(row => ({...row})),
     [{native: 'drive-native', event: 'old-event'}]);
 
+  await add('会话退出前尚有工作台待办');
+  const missingWorkspace = {cwd: path.join(tree, 'removed'), reason: 'other'};
+  assert.deepEqual(await fire('SessionEnd', missingWorkspace, 'claude', other), {});
+  assert.match((await fire('SessionEnd', missingWorkspace, 'claude')).systemMessage, /已在「任务对话」/);
+  assert.equal((await view()).events.at(-1).stoppage.reason, 'native-exit');
+  await agent.confirmRead(threadId, (await events()).lastSequence);
+
   if (process.env.XIESHU_TEST_STOP_P95 === '1') {
     async function sample(expected) {
       const durations = [];
@@ -235,7 +292,7 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   }
 
   await agent.confirmRead(threadId, (await events()).lastSequence);
-  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: false});
+  putSetting(db, 'interaction.operatorChannel', 'main-agent');
   const start = (await view()).events.length;
   const turn_id = 'user-hook-turn';
   await fire('UserPromptSubmit', {turn_id, prompt: '核对用户级归档'});
@@ -245,7 +302,7 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.equal(archived[1].message.replyTo, archived[0].sequence);
 
   // A message arriving between the Stop snapshot and report recheck has no event body in the conflict receipt.
-  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: true});
+  putSetting(db, 'interaction.operatorChannel', 'workbench');
   await add('办理中的待办');
   service.reportStop = (...args) => {
     service.message(threadId, {operationKey: 'raced-stop', text: '核对期间新增'}, {role: 'user', entry: 'workbench'});
@@ -260,6 +317,150 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.match(conflict.reason, /communication read/);
   assert.match(conflict.reason, new RegExp(`communication ack.*--sequence ${changedSequence}\\b`));
   assert.match(conflict.reason, new RegExp(`communication message.*--reply-to ${changedSequence}\\b`));
+
+  service.reportStop = report;
+  db.putOperation(repository, {id: threadId + '-intake', type: 'issueTaskIntake', state: 'done'});
+  service.bind({repository, issue: 8, session});
+  assert.ok(db.communicationThread(threadId).releasedAt);
+  const historical = await events();
+  assert.equal(historical.driveState.state, 'RUNNABLE');
+  await assert.rejects(agent.reportStop(threadId, {...key, operationKey: 'released-stop',
+    fingerprint: historical.driveState.fingerprint}), {status: 409, code: 'thread-released'});
+  assert.equal((await agent.reportStop(threadId, key)).eventId, stopped.eventId);
+  assert.equal((await events()).lastSequence, historical.lastSequence);
+});
+
+test('a native Stop keeps its original thread, including an upgraded in-flight turn', async t => {
+  for (const [name, nextRepository, legacyReceipt, eventName = 'Stop'] of [
+    [repository, repository, false],
+    ['acme/other', 'acme/other', false],
+    ['late Interrupt after rebinding', repository, false, 'Interrupt'],
+    ['late StopFailure after rebinding', 'acme/other', false, 'StopFailure'],
+    ['legacy receipt with the same thread', null, true],
+    ['legacy receipt after rebinding', repository, true],
+  ]) {
+    await t.test(name, async t => {
+      const home = await mkdtemp(path.join(os.tmpdir(), 'communication-released-turn-'));
+      const db = openProjectStore(path.join(home, 'registry.sqlite'));
+      const env = {XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
+      for (const repo of new Set([repository, nextRepository ?? repository])) db.put({state: 'active', profile: {repository: repo}});
+      putSetting(db, 'interaction.operatorChannel', 'main-agent');
+      const service = communicationService(db);
+      const original = service.bind({repository, issue: 7, session});
+      const listening = await listenCommunication(service, {port: 0});
+      t.after(async () => {
+        await listening.close();
+        db.close();
+        await rm(home, {recursive: true, force: true});
+      });
+      const grant = thread => grantAccess(db, {...thread, role: 'agent', session, api: listening.url, env});
+      const {file} = grant(original);
+      const legacy = new DatabaseSync(file + '.turns.sqlite');
+      legacy.exec(`CREATE TABLE native_turns (position INTEGER PRIMARY KEY, native TEXT NOT NULL, native_turn TEXT,
+        turn TEXT NOT NULL UNIQUE, signature TEXT NOT NULL, human INTEGER NOT NULL, received INTEGER,
+        stopped INTEGER NOT NULL DEFAULT 0)`);
+      if (legacyReceipt) {
+        const token = machineCredential('agent', session, env).token;
+        const client = communicationClient(listening.url, {session, token});
+        const input = await client.message(original.threadId, {operationKey: 'native-user-legacy-receipt', text: '原事项输入'},
+          {role: 'user', entry: 'main-agent'});
+        legacy.prepare('INSERT INTO native_turns(native,native_turn,turn,signature,human,received) VALUES(?,?,?,?,?,?)')
+          .run('native-rebind', 'original-turn', 'legacy-receipt', 'legacy-signature', 1, input.sequence);
+      }
+      legacy.close();
+      const hook = (eventName, payload) => runCommunicationHook({agent: 'codex', eventName, env,
+        payload: {session_id: 'native-rebind', turn_id: 'original-turn', ...payload}});
+      if (!legacyReceipt) await hook('UserPromptSubmit', {prompt: '原事项输入'});
+      const history = db.communicationEvents(original.threadId);
+      assert.equal(history[0].actor.role, 'user');
+      const stop = () => hook(eventName, {last_assistant_message: '原事项回复'});
+      if (nextRepository) {
+        db.putOperation(repository, {id: original.threadId + '-intake', type: 'issueTaskIntake', state: 'done'});
+        const next = service.bind({repository: nextRepository, issue: 8, session});
+        grant(next);
+        const prompt = service.message(next.threadId, {operationKey: 'new-input', text: '下一单独立输入'}, {role: 'user', entry: 'main-agent'});
+        assert.equal(prompt.sequence, history[0].sequence);
+        if (eventName === 'Stop') await stop();
+        else {
+          assert.deepEqual((await stop()).output, {});
+          assert.deepEqual((await stop()).output, {});
+        }
+        assert.deepEqual(db.communicationEvents(original.threadId), history);
+        assert.deepEqual(db.communicationEvents(next.threadId).map(event => event.eventId), [prompt.eventId]);
+      } else {
+        await stop();
+        await stop();
+        const replies = db.communicationEvents(original.threadId).slice(history.length);
+        assert.deepEqual(replies.map(({message: {replyTo, text}}) => ({replyTo, text})),
+          [{replyTo: history[0].sequence, text: '原事项回复'}]);
+      }
+      const journal = new DatabaseSync(file + '.turns.sqlite', {readOnly: true});
+      try {
+        const turn = journal.prepare('SELECT received_thread_id, stopped FROM native_turns').get();
+        assert.deepEqual({...turn}, {received_thread_id: legacyReceipt && nextRepository ? null : original.threadId, stopped: 1});
+      } finally { journal.close(); }
+    });
+  }
+});
+
+test('SessionEnd with an explicit session reports within the host deadline despite slow Git discovery', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-ending-deadline-'));
+  const checkout = path.join(home, 'checkout');
+  execFileSync('git', ['init', '-q', checkout]);
+  const tools = path.join(home, 'tools');
+  await mkdir(tools);
+  const gitCalls = path.join(home, 'git-calls');
+  await writeFile(path.join(tools, 'git'), `#!/bin/sh
+printf '%s\\n' "$*" >> "$XIESHU_TEST_GIT_CALLS"
+case " $* " in
+  *" rev-parse --show-toplevel "*) exec sleep 5 ;;
+esac
+exit 1
+`, {mode: 0o700});
+  const env = {HOME: home, PATH: tools + path.delimiter + process.env.PATH, XIESHU_COMMUNICATION_HOME: home,
+    XIESHU_TEST_GIT_CALLS: gitCalls};
+  const statePath = path.join(home, 'registry.sqlite');
+  const db = openProjectStore(statePath);
+  db.put({state: 'active', profile: {repository}});
+  const service = communicationService(db);
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  const [dispatch] = listening.server.listeners('request');
+  listening.server.removeListener('request', dispatch);
+  listening.server.on('request', (request, response) => {
+    if (request.url !== '/v1/active-thread') return dispatch(request, response);
+    setTimeout(() => { if (!response.destroyed) dispatch(request, response); }, 900);
+  });
+  const hook = fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url));
+  for (const [scope, issue, sessionId] of [['directory', 7, session], ['user', 8, other]]) {
+    await t.test(scope, async t => {
+      const user = scope === 'user';
+      const target = user ? undefined : checkout;
+      const options = {user, agents: ['codex'], homeDir: home, statePath, env};
+      manageCommunicationHooks('install', target, options);
+      t.after(() => manageCommunicationHooks('uninstall', target, options));
+      const {hooks} = JSON.parse(await readFile(path.join(user ? home : checkout, '.codex/hooks.json'), 'utf8'));
+      const [handler] = hooks.SessionEnd[0].hooks;
+      assert.equal(handler.timeout, 3);
+      const {threadId} = service.bind({repository, issue, session: sessionId});
+      db.putCommunicationThread({...service.binding(threadId), finalization: {decisionId: 'fixture'}});
+      grantAccess(db, {role: 'agent', session: sessionId, repository, threadId, api: listening.url, env});
+      service.message(threadId, {operationKey: 'pending', text: '退出前尚有待办'}, {role: 'user', entry: 'workbench'});
+      await writeFile(gitCalls, '');
+      const child = spawn(process.execPath, [hook, '--agent', 'codex', '--scope', scope], {
+        cwd: checkout, env: {...env, ORCA_AGENT_SESSION_ID: sessionId}, timeout: handler.timeout * 1000,
+        stdio: ['pipe', 'ignore', 'ignore'],
+      });
+      const exited = once(child, 'exit');
+      child.stdin.end(JSON.stringify({hook_event_name: 'SessionEnd', session_id: 'native-end', cwd: checkout}));
+      const [code, signal] = await exited;
+      const report = service.view(threadId).events.at(-1);
+      assert.equal(report.type, 'agent.stopped', `Hook 退出状态 ${signal ?? code}`);
+      assert.equal(report.stoppage.reason, 'native-exit');
+      assert.equal(code, 0);
+      assert.equal(await readFile(gitCalls, 'utf8'), user ? 'rev-parse --show-toplevel\n' : '');
+    });
+  }
 });
 
 test('workbench native turns finish and keep the Stop guard active', async t => {
@@ -300,13 +501,14 @@ test('workbench native turns finish and keep the Stop guard active', async t => 
       for (const index of [1, 2, 3]) {
         const turnId = agent === 'codex' ? 'turn-' + index : null;
         const identity = turnId ? {turn_id: turnId} : {};
+        const cwd = index === 2 ? path.join(home, 'removed-checkout') : home;
         if (index === 2) {
-          const start = await hook('SessionStart', identity);
-          assert.match(start.output.hookSpecificOutput.additionalContext, /待处理留言 1/);
+          const start = await hook('SessionStart', {...identity, cwd});
+          assert.match(start.output.hookSpecificOutput?.additionalContext ?? '', /待处理留言 1/);
         }
         const {sequence} = await workbench.message(threadId, {operationKey: 'workbench-' + index, text: '待处理留言 ' + index});
         sequences.push(sequence);
-        const submit = await hook('UserPromptSubmit', {...identity, prompt: '真人输入 ' + index});
+        const submit = await hook('UserPromptSubmit', {...identity, cwd, prompt: '真人输入 ' + index});
         assert.equal(submit.delivery?.channel, 'workbench');
         if (index === 2) assert.match(submit.output.hookSpecificOutput.additionalContext, /待处理留言 2/);
         journal ??= new DatabaseSync(file + '.turns.sqlite', {readOnly: true});
@@ -432,9 +634,10 @@ test('structured UUID or unique native Orca terminal and pane receipts identify 
   const env = {ORCA_TERMINAL_HANDLE:'term_abc',ORCA_WORKTREE_ID:'repo-id::/fixture'};
   assert.equal(await communicationSession({...env,ORCA_AGENT_SESSION_ID:session},() => assert.fail('structured session should not query terminals')),session);
   assert.equal(await communicationSession({}),undefined);
+  await assert.rejects(communicationSession({ORCA_WORKTREE_ID:env.ORCA_WORKTREE_ID}), /无法.*识别/);
   const terminal = {worktreeId:env.ORCA_WORKTREE_ID,tabId:'t-7',leafId:'p-2'};
   const row = {kind:'terminal',worktreeId:terminal.worktreeId,paneKey:'t-7:p-2',orcaSessionId:session};
-  const lookup = (detail,agents,truncated=false) => communicationSession(env,async (_bin,args) => {
+  const lookup = (detail,agents,truncated=false) => communicationSession({...env,ORCA_STRUCTURED_SESSION:'1'},async (_bin,args) => {
     const commands = args.slice(0,-3);
     if (commands[0] === 'terminal') {
       assert.deepEqual(commands,['terminal','show','--terminal',env.ORCA_TERMINAL_HANDLE]);
@@ -535,6 +738,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   delete env.ORCA_AGENT_SESSION_ID;
   delete env.ORCA_TERMINAL_HANDLE;
   delete env.ORCA_WORKTREE_ID;
+  delete env.ORCA_STRUCTURED_SESSION;
   t.after(() => rm(home,{recursive:true,force:true}));
   const db = openProjectStore(state);
   db.put({state:'active',profile:{repository}});
@@ -698,12 +902,13 @@ console.log(JSON.stringify({ok:true,result}));
   await agent.message(id,{operationKey:'result',replyTo:answer.sequence,text:'结论'});
   assert.equal(await stage(),'result');
   assert.equal((await sibling.view(b)).requests[0].stage,'open');
-  db.putFlowPlugin({id:'workbench-control',scope:'global',enabled:false});
+  putSetting(db, 'interaction.operatorChannel', 'main-agent');
   assert.equal((await web.answer(id,q.request.requestId,body)).duplicate,true);
   await refused(web.message(id,{operationKey:'after',text:'旧入口'}),409);
   await assert.rejects(web.approveInvestigation(id,approval),{status:409,code:'channel-changed'});
-  await runHook('UserPromptSubmit',{turn_id:'t1',prompt:'普通消息'});
-  await runHook('UserPromptSubmit',{turn_id:'t1',prompt:'普通消息'});
+  const missingCheckout = {cwd: path.join(home, 'removed-checkout'), turn_id: 't1'};
+  await runHook('UserPromptSubmit', {...missingCheckout, prompt: '普通消息'});
+  await runHook('UserPromptSubmit', {...missingCheckout, prompt: '普通消息'});
   const stop = {turn_id:'t1',last_assistant_message:'已记录该消息'};
   await runHook('Stop',stop); await runHook('Stop',stop);
   const q2 = await agent.request(id,{kind:'choice',options:['C','D'],operationKey:'q2',question:'继续？'});
@@ -844,12 +1049,89 @@ console.log(JSON.stringify({ok:true,result}));
   await refused(agent.threads({session})); await refused(agent.view(id));
 });
 
-async function antigravityFixture(t, workbench) {
+test('user communication hooks re-read working chat identity at SessionStart, PreInvocation and Stop', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-user-hook-'));
+  const config = path.join(home, '.gemini', 'config');
+  const tree = path.join(home, 'external-repo');
+  await mkdir(config, {recursive: true});
+  execFileSync('git', ['init', '-q', tree]);
+  const statePath = path.join(home, 'registry.sqlite');
+  const db = openProjectStore(statePath);
+  db.put({state: 'active', profile: {repository}});
+  const service = communicationService(db);
+  const {threadId: agyThread} = service.bind({repository, issue: 7, session});
+  const {threadId: claudeThread} = service.bind({repository, issue: 8, session: other});
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
+  const fixture = structuredSessionFixture(home);
+  const env = {...fixture.env, XIESHU_COMMUNICATION_HOME: home};
+  for (const [id, threadId] of [[session, agyThread], [other, claudeThread]]) {
+    grantAccess(db, {role: 'agent', session: id, repository, threadId, api: listening.url, env});
+  }
+  manageCommunicationHooks('install', undefined, {user: true, homeDir: home, statePath, env, agents: ['antigravity', 'claude']});
+  const agyHooks = JSON.parse(await readFile(path.join(config, 'hooks.json')))['xieshu-communication'];
+  const claudeHooks = JSON.parse(await readFile(path.join(home, '.claude', 'settings.json'))).hooks;
+  await mkdir(path.join(tree, 'bin'));
+  await symlink(fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url)),
+    path.join(tree, 'bin', 'communication-hook.mjs'));
+  manageCommunicationHooks('install', tree, {agents: ['antigravity'], env});
+  const repoHooks = JSON.parse(await readFile(path.join(tree, '.agents', 'hooks.json')))['xieshu-communication'];
+  assert.deepEqual(await command(['-c', repoHooks.SessionStart[0].command], env, JSON.stringify({
+    hookEventName: 'SessionStart', workspacePaths: [tree], conversationId: 'agy-native',
+  }), {program: '/bin/sh', cwd: config}), {});
+  const fire = (event, extra = {}) => command(['-c', agyHooks[event][0].command], env, JSON.stringify({
+    hookEventName: event, workspacePaths: [home, tree], conversationId: 'agy-native', invocationNum: 0, ...extra,
+  }), {program: '/bin/sh', cwd: config});
+  const mail = (thread, operationKey, text) => service.message(thread, {operationKey, text}, {role: 'user', entry: 'main-agent'});
+  mail(agyThread, 'agy-start', 'Antigravity 启动事项');
+  mail(claudeThread, 'claude-start', 'Claude 启动事项');
+  const agy = workingChat(tree, 'antigravity', session);
+  const claude = workingChat(tree, 'claude', other);
+  const irrelevant = [{...agy, worktreeId: 'folder:fixture'}, {...agy, hostId: 'remote'}];
+  fixture.setAgents([agy, claude, ...irrelevant]);
+  const otherTree = path.join(home, 'other-repo');
+  execFileSync('git', ['init', '-q', otherTree]);
+  assert.deepEqual(await fire('SessionStart', {workspacePaths: [tree, otherTree]}), {});
+  const incompleteNested = path.join(tree, 'incomplete');
+  await mkdir(path.join(incompleteNested, '.git'), {recursive: true});
+  assert.deepEqual(await fire('SessionStart', {cwd: incompleteNested, workspacePaths: [tree, otherTree]}), {});
+  const start = await fire('SessionStart');
+  assert.match(JSON.stringify(start), /Antigravity 启动事项/);
+  assert.doesNotMatch(JSON.stringify(start), /Claude 启动事项/);
+  const claudeStart = await command(['-c', claudeHooks.SessionStart[0].hooks[0].command], env, JSON.stringify({
+    hook_event_name: 'SessionStart', cwd: tree, workspacePaths: [otherTree, tree], session_id: 'claude-native',
+  }), {program: '/bin/sh', cwd: config});
+  assert.match(JSON.stringify(claudeStart), /Claude 启动事项/);
+  assert.doesNotMatch(JSON.stringify(claudeStart), /Antigravity 启动事项/);
+
+  mail(agyThread, 'agy-next', 'Antigravity 新事项');
+  fixture.setAgents([{...agy, state: 'done'}, claude, ...irrelevant]);
+  assert.deepEqual(await fire('PreInvocation', {cwd: tree, workspacePaths: [tree]}), {});
+  fixture.setAgents([agy, claude, ...irrelevant]);
+  assert.match(JSON.stringify(await fire('PreInvocation', {cwd: tree, workspacePaths: [tree]})), /Antigravity 新事项/);
+  const stop = {terminationReason: 'NO_TOOL_CALL', cwd: home};
+  fixture.setAgents([agy, {...agy, orcaSessionId: other}, claude, ...irrelevant]);
+  assert.deepEqual(await fire('Stop', stop), {});
+  fixture.setAgents([agy, claude, ...irrelevant]);
+  assert.deepEqual(await fire('Stop', {...stop, cwd: path.join(tree, 'removed')}), {});
+  const output = await fire('Stop', stop);
+  assert.equal(output.decision, 'continue');
+  assert.match(output.reason, /Antigravity 新事项/);
+
+  const project = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
+  const view = await command([project, 'communication', 'show', repository, '--issue', '7'],
+    {...env, INIT_CWD: tree, ORCA_SHARED_TOOL_PROCESS_PROVIDER: 'antigravity'}, undefined, {cwd: config});
+  assert.equal(view.thread.threadId, agyThread);
+  const top = await realpath(tree);
+  assert.deepEqual(fixture.lookups(), Array(7).fill(top));
+});
+
+async function antigravityFixture(t, workbench, {observer} = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'communication-antigravity-'));
   const db = openProjectStore(path.join(home, 'registry.sqlite'));
   db.put({state: 'active', profile: {repository}});
-  db.putFlowPlugin({id: 'workbench-control', scope: 'global', enabled: workbench});
-  const service = communicationService(db);
+  putSetting(db, 'interaction.operatorChannel', workbench ? 'workbench' : 'main-agent');
+  const service = communicationService(db, {observer});
   const {threadId} = service.bind({repository, issue: 7, session});
   const listening = await listenCommunication(service, {port: 0});
   t.after(async () => { await listening.close(); db.close(); await rm(home, {recursive: true, force: true}); });
@@ -861,7 +1143,7 @@ async function antigravityFixture(t, workbench) {
   const transcriptPath = path.join(home, 'transcript.jsonl');
   const step = row => appendFile(transcriptPath, JSON.stringify(row) + '\n');
   const prompt = '请核对本单进度';
-  const fire = (event, extra = {}) => command(['-c', hooks[event][0].command], env, JSON.stringify({
+  const fire = (event, extra = {}, extraEnv = {}) => command(['-c', hooks[event][0].command], {...env, ...extraEnv}, JSON.stringify({
     hookEventName: event, cwd: home, workspacePaths: [home], conversationId: 'native-probe',
     lastUserInput: prompt, transcriptPath, invocationNum: 0, initialNumSteps: 1, ...extra,
   }), {program: '/bin/sh', cwd: home});
@@ -869,8 +1151,39 @@ async function antigravityFixture(t, workbench) {
     content: '<USER_REQUEST>\n' + text + '\n</USER_REQUEST>'});
   const assistantStep = (index, text) => step({type: 'PLANNER_RESPONSE', step_index: index, source: 'MODEL',
     status: 'DONE', content: text});
-  return {db, service, threadId, client, prompt, fire, userStep, assistantStep};
+  return {home, db, service, threadId, client, prompt, fire, userStep, assistantStep};
 }
+
+test('Antigravity cross-instance resume keeps observer private hint when archiving a main-agent human turn', async t => {
+  const resumedKeys = [];
+  const checks = new Map();
+  const observer = {
+    resume(_thread, {operationKey}) {
+      resumedKeys.push(operationKey);
+      if (!checks.has(operationKey)) checks.set(operationKey, {id: 'obs-' + checks.size, state: 'checking'});
+      return {observation: checks.get(operationKey)};
+    },
+  };
+  const {fire, userStep} = await antigravityFixture(t, false, {observer});
+  await userStep(0, '首轮');
+  await fire('SessionStart', {}, {ORCA_AGENT_LAUNCH_TOKEN: 'launch-a'});
+  await fire('PreInvocation', {lastUserInput: '首轮', initialNumSteps: 1}, {ORCA_AGENT_LAUNCH_TOKEN: 'launch-a'});
+  assert.deepEqual(resumedKeys, []);
+
+  await userStep(2, '恢复后继续核对');
+  const resumed = await fire('PreInvocation', {lastUserInput: '恢复后继续核对', initialNumSteps: 3},
+    {ORCA_AGENT_LAUNCH_TOKEN: 'launch-b'});
+  assert.match(JSON.stringify(resumed), /\[xieshu:observer:private\] 工单恢复核对 obs-0/);
+  assert.equal(checks.size, 1);
+  assert.match(resumedKeys[0], /^resume-[a-f0-9]{64}$/);
+  assert.ok(resumedKeys.every(key => key === resumedKeys[0]));
+
+  await userStep(3, '同实例下一轮');
+  const next = await fire('PreInvocation', {lastUserInput: '同实例下一轮', initialNumSteps: 4},
+    {ORCA_AGENT_LAUNCH_TOKEN: 'launch-b'});
+  assert.doesNotMatch(JSON.stringify(next), /\[xieshu:observer:private\]/);
+  assert.equal(checks.size, 1);
+});
 
 test('Antigravity workbench startup skips unchanged context for a human turn and resumes after Stop', async t => {
   const {db, service, threadId, prompt, fire, userStep} = await antigravityFixture(t, true);
@@ -888,13 +1201,15 @@ test('Antigravity workbench startup skips unchanged context for a human turn and
 });
 
 test('Antigravity 真实配置入口按回合核收沟通，内部回信不归档为真人输入', async t => {
-  const {service, threadId, client, prompt, fire, userStep, assistantStep} = await antigravityFixture(t, false);
+  const {home, service, threadId, client, prompt, fire, userStep, assistantStep} = await antigravityFixture(t, false);
+  const workspacePaths = ['repo', 'other-repo'].map(name => path.join(home, name));
+  for (const directory of workspacePaths) execFileSync('git', ['init', '-q', directory]);
   service.message(threadId, {operationKey: 'earlier', text: '先前的未读留言'}, {role: 'user', entry: 'main-agent'});
-  assert.match(JSON.stringify(await fire('SessionStart')), /先前的未读留言/);
+  assert.match(JSON.stringify(await fire('SessionStart', {workspacePaths})), /先前的未读留言/);
   assert.deepEqual(await fire('PreInvocation'), {});
   await userStep(0, prompt);
   await fire('SessionStart');
-  assert.match(JSON.stringify(await fire('PreInvocation')), /请核对本单进度/, '归档首条真人输入后摘要已变化');
+  assert.match(JSON.stringify(await fire('PreInvocation', {workspacePaths})), /请核对本单进度/, '归档首条真人输入后摘要已变化');
   assert.deepEqual(await fire('PreInvocation', {invocationNum: 1}), {});
   const work = await fire('Stop', {terminationReason: 'NO_TOOL_CALL'});
   assert.equal(work.decision, 'continue');
@@ -1024,41 +1339,207 @@ async function workbenchControlFixture(t) {
     });
     return {status: response.status, body: await response.json()};
   }
-  return {home, env, store, db, server, credential, post};
+  async function get(token, route, query, headers = {}) {
+    const response = await fetch(server.url + '/v1/' + route + '?' + new URLSearchParams(query), {
+      headers: {authorization: 'Bearer ' + token, ...headers},
+    });
+    return {status: response.status, body: await response.json()};
+  }
+  return {home, env, store, db, server, credential, post, get};
 }
 
-test('workbench control writes enforce repository grants and record idempotent changes', async t => {
+const configContainerId = 'single-pr-default';
+
+function seedConfigurationContainer(store) {
+  return store.save({state: 'active', profile: {repository, baseBranch: 'main',
+    workflow: 'ci.yml', job: 'checks', allowedPaths: ['src']}}).projectId;
+}
+
+test('configuration HTTP reads shadow state and rejects all writes before authority moves', async t => {
+  const {store, db, credential, get, post} = await workbenchControlFixture(t);
+  db.prepare('DELETE FROM config_migrations WHERE migration_key = ?').run(containerConfigMigrationKey);
+  const full = credential('workbench', repository, 'full');
+  credential('workbench', 'global', 'full');
+  const projectId = seedConfigurationContainer(store);
+  const cases = [
+    ['global', {}, {'orca.worktreeDisplayName': false}, 'orca.worktreeDisplayName'],
+    ['project', {repository}, {'clarification.enabled': true}, 'clarification.enabled'],
+    ['container', {repository, containerId: configContainerId}, {'candidates.dualCandidate': true}, 'candidates.dualCandidate'],
+  ];
+  const counts = () => ['global_config', 'project_config', 'container_config_overrides', 'change_stream', 'command_receipts']
+    .map(table => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n);
+  for (const phase of ['legacy', 'shadow']) {
+    if (phase === 'shadow') {
+      store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase});
+      store.putProjectConfig(projectId, {set: {'review.dispatchEnabled': false}}, {expectedRevision: 0});
+    }
+    const before = counts();
+    for (const [scope, target, set, path] of cases) {
+      const route = 'config/' + scope;
+      const {status, body} = await get(full, route, target);
+      assert.equal(status, 200, JSON.stringify(body));
+      assert.equal(body.scope, scope);
+      assert.equal(body.authorityPhase, phase);
+      assert.equal(body.writable, false);
+      for (const key of ['declared', 'overrides', 'effective', 'source', 'revision', 'effectiveRevision', 'mandatoryNodes']) {
+        assert.ok(Object.hasOwn(body, key), scope + ' response missing ' + key);
+      }
+      if (scope !== 'global' && phase === 'shadow') assert.equal(body.effective.review.dispatchEnabled, false);
+      if (scope === 'container') {
+        assert.equal(body.businessType, 'single-pr');
+        assert.equal(body.projectId, projectId);
+        assert.equal(body.containerId, configContainerId);
+        assert.ok(body.mandatoryNodes.includes('path-policy'));
+      }
+      for (const [action, patch] of [['set', {set}], ['unset', {unset: [path]}]]) {
+        const result = await post(full, route, {...target, operationKey: phase + '-' + scope + '-' + action,
+          expectedRevision: body.revision, ...patch});
+        assert.deepEqual([result.status, result.body.code], [409, 'config-authority-legacy']);
+      }
+    }
+    assert.deepEqual(counts(), before);
+  }
+});
+
+test('configuration HTTP checks scopes and atomically applies optimistic idempotent patches', async t => {
+  const {store, db, server, credential, get, post} = await workbenchControlFixture(t);
+  const limited = credential('workbench', repository, 'limited');
+  const full = credential('operator', repository, 'full');
+  credential('operator', 'other/repo', 'full');
+  const projectId = seedConfigurationContainer(store);
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
+  const global = {operationKey: 'global-1', expectedRevision: 0, set: {'orca.worktreeDisplayName': false}};
+  assert.equal((await get(limited, 'config/global', {})).status, 403);
+  assert.equal((await post(limited, 'config/global', global)).status, 403);
+  assert.equal((await post(limited, 'config/global', {...global, repository})).status, 400);
+  assert.equal((await post(full, 'config/global', global)).status, 403);
+  assert.equal(credential('operator', 'global', 'full'), full);
+  const globalOnly = credential('operator', 'global', 'global-only');
+  assert.equal((await get(globalOnly, 'config/global', {})).status, 200);
+  assert.equal((await get(globalOnly, 'config/project', {repository})).status, 403);
+  assert.equal((await get(limited, 'config/project', {repository: 'other/repo'})).status, 403);
+  assert.equal((await post(limited, 'config/container', {...global, repository: 'other/repo',
+    containerId: configContainerId})).status, 403);
+  const extra = await post(full, 'config/global', {...global, extra: true});
+  assert.deepEqual([extra.status, extra.body.code], [400, 'unknown-field']);
+  const unknownQuery = await get(full, 'config/global', {extra: 'true'});
+  assert.deepEqual([unknownQuery.status, unknownQuery.body.code], [400, 'invalid-query']);
+  const origin = await post(full, 'config/global', global, {Origin: server.url});
+  assert.deepEqual([origin.status, origin.body.code], [403, 'origin-rejected']);
+  const streamCount = () => db.prepare('SELECT count(*) AS n FROM change_stream').get().n;
+  const first = await post(full, 'config/global', global);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.authorityPhase, 'cutover-frozen');
+  assert.equal(first.body.writable, true);
+  assert.equal(first.body.revision, 1);
+  assert.equal(first.body.effective.orca.worktreeDisplayName, false);
+  const afterFirst = streamCount();
+  const same = await post(full, 'config/global', {...global, operationKey: 'global-noop', expectedRevision: 1});
+  assert.equal(same.status, 200);
+  assert.equal(same.body.revision, 1);
+  assert.equal(same.body.effectiveRevision, first.body.effectiveRevision);
+  assert.equal(streamCount(), afterFirst);
+  const clear = await post(full, 'config/global', {operationKey: 'global-2', expectedRevision: 1,
+    unset: ['orca.worktreeDisplayName']});
+  assert.equal(clear.status, 200);
+  assert.equal(clear.body.revision, 2);
+  assert.equal(clear.body.effective.orca.worktreeDisplayName, true);
+  assert.equal(db.prepare("SELECT config_json FROM global_config WHERE scope_key='global'").get().config_json, '{}');
+  const afterClear = streamCount();
+  assert.deepEqual(await post(full, 'config/global', global), first);
+  const mismatch = await post(full, 'config/global', {...global, expectedRevision: 2});
+  assert.deepEqual([mismatch.status, mismatch.body.code], [409, 'idempotency-payload-mismatch']);
+  const stale = await post(full, 'config/global', {...global, operationKey: 'global-stale'});
+  assert.deepEqual([stale.status, stale.body.code, stale.body.revision], [409, 'revision-conflict', 2]);
+  assert.equal(streamCount(), afterClear);
+
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'retired'});
+  const target = {repository, containerId: configContainerId};
+  const beforeInheritance = await get(limited, 'config/container', target);
+  assert.equal(beforeInheritance.status, 200);
+  const project = await post(limited, 'config/project', {operationKey: 'project-1', repository,
+    expectedRevision: 0, set: {'review.dispatchEnabled': false}});
+  assert.equal(project.status, 200, JSON.stringify(project.body));
+  assert.equal(project.body.authorityPhase, 'retired');
+  const inherited = await get(limited, 'config/container', target);
+  assert.equal(inherited.body.effective.review.dispatchEnabled, false);
+  assert.equal(inherited.body.source['review.dispatchEnabled'], 'project');
+  assert.equal(inherited.body.revision, beforeInheritance.body.revision);
+  assert.notEqual(inherited.body.effectiveRevision, beforeInheritance.body.effectiveRevision);
+  const override = await post(limited, 'config/container', {...target, operationKey: 'container-1',
+    expectedRevision: 0, set: {'review.dispatchEnabled': true, guardFloor: {allow: ['src/a']}}});
+  assert.equal(override.status, 200, JSON.stringify(override.body));
+  assert.equal(override.body.effective.review.dispatchEnabled, true);
+  assert.equal(override.body.source['review.dispatchEnabled'], 'container');
+  assert.deepEqual(override.body.effectivePathFloor.allow, ['src/a']);
+
+  const incompatible = {...store.get(repository), pathAllowlist: {enabled: true, paths: ['src/b']}};
+  assert.throws(() => store.save(incompatible), {code: 'config-child-conflict'});
+  // Reproduce a conflicting path policy left by a writer that did not validate children.
+  db.prepare('UPDATE projects SET data=? WHERE repository=?').run(JSON.stringify(incompatible), repository);
+  const beforeConflict = streamCount();
+  const receipts = db.prepare('SELECT count(*) AS n FROM command_receipts');
+  const beforeReceipts = receipts.get().n;
+  const conflict = await post(limited, 'config/project', {operationKey: 'project-conflict', repository,
+    expectedRevision: 1, set: {'clarification.enabled': true}});
+  assert.deepEqual([conflict.status, conflict.body.code], [422, 'config-child-conflict']);
+  assert.deepEqual(conflict.body.conflicts.map(child => child.containerId), [configContainerId]);
+  assert.equal(store.projectConfig(projectId).revision, 1);
+  assert.equal(streamCount(), beforeConflict);
+  assert.equal(receipts.get().n, beforeReceipts);
+  const independent = await post(globalOnly, 'config/global', {
+    operationKey: 'global-independent', expectedRevision: 2, set: {'orca.worktreeDisplayName': false},
+  });
+  assert.equal(independent.status, 200);
+  assert.equal(independent.body.revision, 3);
+  assert.equal(independent.body.effective.orca.worktreeDisplayName, false);
+  assert.ok(!('conflicts' in independent.body));
+  assert.equal(store.projectConfig(projectId).revision, 1);
+
+  const scope = {projectId, containerId: configContainerId};
+  const {generation} = store.beginContainerDrain(scope);
+  const {blockers, tombstone} = store.completeContainerTombstone(scope, generation);
+  assert.deepEqual(blockers, []);
+  store.completeLifecycleTombstone(tombstone.tombstoneId);
+  assert.equal((await get(limited, 'config/container', target)).status, 404);
+  assert.deepEqual((await get(limited, 'config/project', {repository})).body.containers, []);
+  const afterRetirement = await post(limited, 'config/project', {
+    operationKey: 'project-after-tombstone', repository, expectedRevision: 1, set: {'clarification.enabled': true},
+  });
+  assert.equal(afterRetirement.status, 200, JSON.stringify(afterRetirement.body));
+  assert.equal(afterRetirement.body.revision, 2);
+  assert.deepEqual(store.containerConfigOverride(projectId, configContainerId).document.guardFloor.allow, ['src/a']);
+});
+
+test('retired workbench routes reject reads and writes without issuing receipts or events', async t => {
+  const {db, credential, get, post} = await workbenchControlFixture(t);
+  const token = credential('workbench', repository, 'allowed');
+  const counts = () => ['change_stream', 'command_receipts']
+    .map(table => db.prepare('SELECT count(*) AS n FROM ' + table).get().n);
+  const before = counts();
+  for (const [route, body] of [
+    ['flow-plugins/state', {id: 'issue-revision-admission', enabled: true, repository, operationKey: 'retired-state'}],
+    ['flow-plugins/configure', {id: 'issue-review', repository, model: 'sonnet', operationKey: 'retired-configure'}],
+  ]) {
+    assert.deepEqual([(await get(token, route, {})).status,
+      (await post(token, route, body)).status], [404, 404], route);
+  }
+  assert.deepEqual(counts(), before);
+});
+
+test('project pause enforces repository grants and records idempotent changes', async t => {
   const {home, env, store, db, server, credential, post} = await workbenchControlFixture(t);
   const authorized = credential('workbench', repository, 'allowed');
   const otherRepo = credential('workbench', 'other/repo', 'other');
-  const operator = credential('operator', repository, 'operator');
   const count = () => db.prepare('SELECT count(*) AS n FROM change_stream').get().n;
   const start = count();
-  const plugin = {id: 'issue-revision-admission', enabled: true, repository, operationKey: 'plugin-on'};
-  const firstPlugin = await post(authorized, 'flow-plugins/state', plugin);
-  assert.equal(firstPlugin.status, 200);
-  assert.equal(firstPlugin.body.enabled, true);
-  assert.deepEqual(await post(authorized, 'flow-plugins/state', plugin), firstPlugin);
-  assert.equal(count(), start + 1);
-  assert.equal(store.flowPlugin('issue-revision-admission', 'repository:' + repository).enabled, true);
-  const mismatch = await post(authorized, 'flow-plugins/state', {...plugin, enabled: false});
-  assert.equal(mismatch.status, 409);
-  assert.equal(mismatch.body.code, 'idempotency-payload-mismatch');
-  const operatorWrite = await post(operator, 'flow-plugins/state', {id: 'issue-revision-admission', enabled: false,
-    repository, operationKey: 'operator-disable'});
-  assert.equal(operatorWrite.status, 200);
-  assert.equal(operatorWrite.body.enabled, false);
-  assert.equal((await post(otherRepo, 'flow-plugins/state', {...plugin, id: 'unauthorized'})).status, 403);
-  assert.equal((await post(operator, 'flow-plugins/state', {...plugin, id: 'delivery-verification', enabled: false,
-    operationKey: 'required'})).status, 422);
-
   const pause = {repository, operationKey: 'pause-project'};
   const firstPause = await post(authorized, 'projects/pause', pause);
   assert.equal(firstPause.status, 200);
   assert.equal(firstPause.body.state, 'paused');
   assert.equal(store.get(repository).state, 'paused');
   assert.deepEqual(await post(authorized, 'projects/pause', pause), firstPause);
-  assert.equal(count(), start + 3);
+  assert.equal(count(), start + 1);
   assert.equal((await post(otherRepo, 'projects/pause', {repository})).status, 403);
   assert.equal((await post(authorized, 'projects/pause', {repository: 'ungranted/repo'})).status, 403);
   const readerEnv = {...env, XIESHU_COMMUNICATION_HOME: path.join(home, 'reader')};
@@ -1072,7 +1553,7 @@ test('workbench control writes enforce repository grants and record idempotent c
     BEGIN SELECT RAISE(ABORT, 'fixture: receipt write failed'); END`);
   assert.equal((await post(authorized, 'projects/pause', {repository: 'other/repo', operationKey: 'rollback'})).status, 500);
   assert.equal(store.get('other/repo').state, 'active');
-  assert.equal(count(), start + 3);
+  assert.equal(count(), start + 1);
 
   const stream = await fetch(server.url + '/v1/events?afterSeq=' + start + '&repository=' + encodeURIComponent(repository), {
     headers: {authorization: 'Bearer ' + authorized}, signal: AbortSignal.timeout(5000),
@@ -1085,57 +1566,36 @@ test('workbench control writes enforce repository grants and record idempotent c
   }
   const changes = frames.split('\n').filter(line => line.startsWith('data: '))
     .map(line => JSON.parse(line.slice(6)));
-  assert.deepEqual(changes.map(change => change.entityKind), ['flow-plugin', 'flow-plugin', 'project']);
+  assert.deepEqual(changes.map(change => change.entityKind), ['project']);
 });
 
-test('review settings and path allowlist write through HTTP, with atomic receipts and ordered SSE changes', async t => {
+test('path allowlist writes atomically with receipts and ordered SSE changes', async t => {
   const {store, db, server, credential, post} = await workbenchControlFixture(t);
   const workbench = credential('workbench', repository, 'allowed');
   const operator = credential('operator', repository, 'operator');
   const highWater = () => db.prepare('SELECT max(change_seq) AS seq FROM change_stream').get().seq;
   const start = highWater();
-  const configure = 'flow-plugins/configure';
-  const allowlist = 'projects/path-allowlist';
-  const review = {id: 'issue-review', repository, agent: 'codex', model: ' sonnet ', operationKey: 'configure'};
+  const route = 'projects/path-allowlist';
   const paths = {repository, enabled: true, paths: 'test/demo.mjs\nREADME.md\nREADME.md', operationKey: 'allowlist'};
-
-  const reviewReceipt = await post(workbench, configure, review);
-  assert.equal(reviewReceipt.status, 200);
-  assert.deepEqual(reviewReceipt.body.settings, {agent: 'codex', model: 'sonnet'});
-  assert.equal(store.flowPlugin(review.id, 'repository:' + repository).model, 'sonnet');
-  const allowlistReceipt = await post(workbench, allowlist, paths);
-  assert.equal(allowlistReceipt.status, 200);
-  assert.deepEqual(allowlistReceipt.body.pathAllowlist, {enabled: true, paths: ['README.md', 'test/demo.mjs']});
-  assert.deepEqual(store.get(repository).pathAllowlist, allowlistReceipt.body.pathAllowlist);
+  const receipt = await post(workbench, route, paths);
+  assert.equal(receipt.status, 200);
+  assert.deepEqual(receipt.body.pathAllowlist, {enabled: true, paths: ['README.md', 'test/demo.mjs']});
+  assert.deepEqual(store.get(repository).pathAllowlist, receipt.body.pathAllowlist);
 
   // Both actors may use the same operation key in their own scope.
-  const reset = await post(operator, configure, {...review, agent: undefined, model: ''});
-  assert.equal(reset.status, 200);
-  assert.deepEqual(reset.body.settings, {agent: 'codex', model: null});
-  const disabled = await post(operator, allowlist, {...paths, enabled: false, paths: ''});
+  const disabled = await post(operator, route, {...paths, enabled: false, paths: ''});
   assert.equal(disabled.status, 200);
   assert.deepEqual(disabled.body.pathAllowlist, {enabled: false, paths: []});
-
-  for (const [route, payload, receipt, changed] of [
-    [configure, review, reviewReceipt, {model: 'invalid model'}],
-    [allowlist, paths, allowlistReceipt, {paths: '../outside'}],
-  ]) {
-    assert.deepEqual(await post(workbench, route, {...payload, repository: repository.toUpperCase()}), receipt);
-    const conflict = await post(workbench, route, {...payload, ...changed});
-    assert.equal(conflict.status, 409);
-    assert.equal(conflict.body.code, 'idempotency-payload-mismatch');
-  }
+  assert.deepEqual(await post(workbench, route, {...paths, repository: repository.toUpperCase()}), receipt);
+  const conflict = await post(workbench, route, {...paths, paths: '../outside'});
+  assert.deepEqual([conflict.status, conflict.body.code], [409, 'idempotency-payload-mismatch']);
 
   db.exec(`CREATE TRIGGER reject_receipt BEFORE INSERT ON command_receipts
     BEGIN SELECT RAISE(ABORT, 'fixture: receipt write failed'); END`);
-  for (const [route, payload] of [[configure, review], [allowlist, paths]]) {
-    assert.equal((await post(workbench, route, {...payload, operationKey: 'rollback'})).status, 500);
-  }
-  assert.equal(store.flowPlugin(review.id, 'repository:' + repository).model, null);
-  assert.equal(store.agentProfile('repository:' + repository, 'review').model, null);
+  assert.equal((await post(workbench, route, {...paths, operationKey: 'rollback'})).status, 500);
   assert.deepEqual(store.get(repository).pathAllowlist, disabled.body.pathAllowlist);
-  assert.equal(highWater(), start + 6);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM command_receipts WHERE scope_key='workbench-commands'").get().n, 4);
+  assert.equal(highWater(), start + 2);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM command_receipts WHERE scope_key='workbench-commands'").get().n, 2);
 
   const query = new URLSearchParams({repository, afterSeq: start});
   const stream = await fetch(server.url + '/v1/events?' + query, {
@@ -1155,13 +1615,15 @@ test('review settings and path allowlist write through HTTP, with atomic receipt
       assert.equal(id, 'id: ' + change.changeSeq);
       changes.push([change.changeSeq, change.entityKind, change.repository]);
     }
-    if (changes.length >= 6) break;
+    if (changes.length >= 2) break;
   }
-  assert.deepEqual(changes, ['agent-profile', 'flow-plugin', 'project', 'agent-profile', 'flow-plugin', 'project']
-    .map((kind, index) => [start + index + 1, kind, repository]));
+  assert.deepEqual(changes, [
+    [start + 1, 'project', repository],
+    [start + 2, 'project', repository],
+  ]);
 });
 
-test('review settings and path allowlist use one SQLite transaction without savepoints', async t => {
+test('path allowlist uses one SQLite transaction without savepoints', async t => {
   const {credential, post} = await workbenchControlFixture(t);
   const token = credential('workbench', repository, 'allowed');
   const statements = [];
@@ -1171,21 +1633,17 @@ test('review settings and path allowlist use one SQLite transaction without save
     return exec.call(this, sql);
   });
 
-  for (const [route, payload] of [
-    ['flow-plugins/configure', {id: 'issue-review', repository, model: 'sonnet'}],
-    ['projects/path-allowlist', {repository, enabled: true, paths: 'README.md'}],
-  ]) {
-    const keyed = {...payload, operationKey: route.replace('/', ':')};
-    for (const body of [payload, keyed, keyed]) {
-      statements.length = 0;
-      const response = await post(token, route, body);
-      assert.equal(response.status, 200, JSON.stringify(response.body));
-      assert.deepEqual(statements, ['BEGIN IMMEDIATE', 'COMMIT'], route);
-    }
+  const payload = {repository, enabled: true, paths: 'README.md'};
+  const keyed = {...payload, operationKey: 'path-allowlist'};
+  for (const body of [payload, keyed, keyed]) {
+    statements.length = 0;
+    const response = await post(token, 'projects/path-allowlist', body);
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.deepEqual(statements, ['BEGIN IMMEDIATE', 'COMMIT']);
   }
 });
 
-test('review settings and path allowlist reject unauthorized and invalid HTTP requests', async t => {
+test('path allowlist rejects unauthorized and invalid HTTP requests', async t => {
   const {store, credential, post} = await workbenchControlFixture(t);
   const workbench = credential('workbench', repository, 'allowed');
   const operator = credential('operator', repository, 'operator');
@@ -1200,85 +1658,85 @@ test('review settings and path allowlist reject unauthorized and invalid HTTP re
     [workbench, {'x-xieshu-entry': 'main-agent'}],
     [operator, {'x-xieshu-entry': ''}],
   ];
-  const configure = 'flow-plugins/configure';
-  const allowlist = 'projects/path-allowlist';
-  const review = {id: 'issue-review', repository, agent: 'codex', operationKey: 'invalid-configure'};
+  const route = 'projects/path-allowlist';
   const paths = {repository, enabled: true, paths: 'README.md', operationKey: 'invalid-allowlist'};
-  for (const [route, payload] of [[configure, review], [allowlist, paths]]) {
-    for (const [token, headers] of denied) {
-      const response = await post(token, route, payload, headers);
-      assert.equal(response.status, 403);
-      assert.equal(response.body.code, 'scope-denied');
-    }
-    assert.equal((await post(workbench, route, {...payload, repository: 'unknown/repo'})).status, 403);
-    for (const invalid of [{repository: undefined}, {repository: 'bad'}, {operationKey: false}, {confirmed: true}]) {
-      assert.equal((await post(workbench, route, {...payload, ...invalid})).status, 400);
-    }
+  for (const [token, headers] of denied) {
+    const response = await post(token, route, paths, headers);
+    assert.deepEqual([response.status, response.body.code], [403, 'scope-denied']);
   }
-  for (const invalid of [{id: 'dual-candidate'}, {enabled: true}, {agent: undefined}, {agent: 1}, {model: null}]) {
-    assert.equal((await post(workbench, configure, {...review, ...invalid})).status, 400);
-  }
-  for (const invalid of [{agent: 'unknown'}, {model: 'contains spaces'}]) {
-    assert.equal((await post(workbench, configure, {...review, ...invalid})).status, 422);
-  }
-  for (const invalid of [{enabled: 'on'}, {paths: ['README.md']}, {paths: undefined}]) {
-    assert.equal((await post(workbench, allowlist, {...paths, ...invalid})).status, 400);
+  assert.equal((await post(workbench, route, {...paths, repository: 'unknown/repo'})).status, 403);
+  for (const invalid of [{repository: undefined}, {repository: 'bad'}, {operationKey: false}, {confirmed: true},
+    {enabled: 'on'}, {paths: ['README.md']}, {paths: undefined}]) {
+    assert.equal((await post(workbench, route, {...paths, ...invalid})).status, 400);
   }
   for (const invalid of ['../outside', '  \n']) {
-    const response = await post(workbench, allowlist, {...paths, paths: invalid});
-    assert.equal(response.status, 422);
-    assert.equal(response.body.code, 'invalid-path-allowlist');
+    const response = await post(workbench, route, {...paths, paths: invalid});
+    assert.deepEqual([response.status, response.body.code], [422, 'invalid-path-allowlist']);
   }
   store.put({state: 'installing', profile: {repository}});
-  assert.equal((await post(workbench, allowlist, paths)).status, 422);
+  assert.equal((await post(workbench, route, paths)).status, 422);
   assert.equal(store.get(repository).pathAllowlist, undefined);
-  assert.equal(store.flowPlugin(review.id, 'repository:' + repository), null);
 });
 
 test('removed projects deny workbench writes and receipt replay', async t => {
   const {store, credential, post} = await workbenchControlFixture(t);
   const token = credential('workbench', repository, 'allowed');
-  const plugin = {id: 'issue-revision-admission', enabled: true, repository, operationKey: 'plugin'};
   const pause = {repository, operationKey: 'pause'};
-  const review = {id: 'issue-review', repository, model: 'sonnet', operationKey: 'configure'};
   const allowlist = {repository, enabled: true, paths: 'README.md', operationKey: 'allowlist'};
-  assert.equal((await post(token, 'flow-plugins/state', plugin)).status, 200);
   assert.equal((await post(token, 'projects/pause', pause)).status, 200);
-  assert.equal((await post(token, 'flow-plugins/configure', review)).status, 200);
   assert.equal((await post(token, 'projects/path-allowlist', allowlist)).status, 200);
 
   store.put({state: 'removed', profile: {repository}});
   for (const [route, body] of [
-    ['flow-plugins/state', plugin],
-    ['flow-plugins/state', {...plugin, enabled: false, operationKey: 'disable'}],
     ['projects/pause', pause],
     ['projects/pause', {...pause, operationKey: 'new-pause'}],
-    ['flow-plugins/configure', review],
-    ['flow-plugins/configure', {...review, operationKey: 'new-configure'}],
     ['projects/path-allowlist', allowlist],
     ['projects/path-allowlist', {...allowlist, operationKey: 'new-allowlist'}],
   ]) {
     const response = await post(token, route, body);
-    assert.equal(response.status, 403);
-    assert.equal(response.body.code, 'scope-denied');
+    assert.deepEqual([response.status, response.body.code], [403, 'scope-denied']);
   }
-  assert.equal(store.flowPlugin(plugin.id, 'repository:' + repository).enabled, true);
   assert.equal(store.get(repository).state, 'removed');
 });
 
-test('global plugin writes require grants on every registered repository', async t => {
-  const {store, credential, post} = await workbenchControlFixture(t);
-  const token = credential('workbench', repository, 'allowed');
-  const plugin = {id: 'workbench-control', enabled: false, operationKey: 'disable'};
-  const update = () => post(token, 'flow-plugins/state', plugin);
-  const denied = await update();
-  assert.equal(denied.status, 403);
-  assert.equal(denied.body.code, 'scope-denied');
-  credential('workbench', 'other/repo', 'allowed');
-  assert.equal((await update()).status, 200);
-  store.put({state: 'removed', profile: {repository}});
-  store.put({state: 'removed', profile: {repository: 'other/repo'}});
-  const empty = await update();
-  assert.equal(empty.status, 403);
-  assert.equal(empty.body.code, 'scope-denied');
+test('configuration HTTP rolls back Git Hook demand during an uninstall lease', async t => {
+  const {store, db, credential, post} = await workbenchControlFixture(t);
+  const full = credential('operator', repository, 'full');
+  const projectId = seedConfigurationContainer(store);
+  const set = {'gitHooks.installationRequested': false};
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
+  store.putProjectConfig(projectId, {set}, {expectedRevision: 0});
+  store.putContainerConfigOverride(projectId, configContainerId, {set}, {expectedRevision: 0});
+  const {leaseId} = store.acquireInjectionLease({repository, intent: 'uninstall'});
+  assert.ok(leaseId);
+  const counts = () => ['change_stream', 'command_receipts']
+    .map(table => db.prepare('SELECT count(*) AS n FROM ' + table).get().n);
+  const before = counts();
+  const project = {repository, expectedRevision: 1};
+  const container = {...project, containerId: configContainerId};
+  const enable = {set: {'gitHooks.installationRequested': true}};
+  const unset = {unset: ['gitHooks']};
+  const requests = [
+    ['project', {...project, ...enable, operationKey: 'project-set'}],
+    ['project', {...project, ...unset, operationKey: 'project-unset'}],
+    ['container', {...container, ...enable, operationKey: 'container-set'}],
+  ];
+  for (const [scope, body] of requests) {
+    const conflict = await post(full, 'config/' + scope, body);
+    assert.deepEqual([conflict.status, conflict.body.code], [409, 'uninstall-active']);
+  }
+  assert.deepEqual(counts(), before);
+  store.releaseInjectionLease(leaseId);
+  const unblocked = await post(full, 'config/project', requests[1][1]);
+  assert.equal(unblocked.status, 200);
+  assert.equal(unblocked.body.effective.gitHooks.installationRequested, true);
+
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'retired'});
+  const retired = store.acquireInjectionLease({repository, intent: 'uninstall'});
+  const inherited = await post(full, 'config/container', {...container, ...unset, operationKey: 'container-unset'});
+  assert.deepEqual([inherited.status, inherited.body.code], [409, 'uninstall-active']);
+  assert.equal(store.containerConfigOverride(projectId, configContainerId).revision, 1);
+  const safe = await post(full, 'config/project', {...project, expectedRevision: 2, set, operationKey: 'project-disable'});
+  assert.equal(safe.status, 200);
+  store.releaseInjectionLease(retired.leaseId);
 });

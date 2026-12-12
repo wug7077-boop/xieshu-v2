@@ -5,7 +5,7 @@ import { normalizeIssueDelegation } from '../domain/issue-delegation.mjs';
 import { reviewerBrief, REVIEW_WORKSPACE_ROLE } from '../domain/issue-review.mjs';
 import { WORKER_REPORT_SUBJECT } from '../domain/issue-worker-report.mjs';
 import { bindPathPolicy, bindWorktreeScope, matchesPathPolicyBinding, sensitivePaths } from '../domain/path-policy.mjs';
-import { projectDigest } from '../domain/project.mjs';
+import { matchesPath, projectDigest } from '../domain/project.mjs';
 import { check, command, liveOrcaTerminalHandle, sessionIdFormat } from '../agents/native-orca.mjs';
 import { delegationParent, prepareDelegationTree } from '../agents/delegation-worktree.mjs';
 import { readCandidate } from '../agents/orca.mjs';
@@ -15,7 +15,8 @@ import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs'
 import { communicationService } from './communication.mjs';
 import { candidateAcceptance, dispatchDualCandidate, dualCandidateReadback, selectDualCandidate } from './dual-candidate.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
-import { isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { isDualCandidateEnabled, isIssueReviewEnabled, isProjectGitHooksEnabled, isWorktreeDisplayNameEnabled } from './config-read.mjs';
+import { requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 import { delegationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
 import { currentIssueReview, deliveryIssueReview, independentReviewer, issueReviewStatus, recordIssueReview } from './issue-review.mjs';
 import { collectIssueWorkerMail } from './issue-worker-mail.mjs';
@@ -48,7 +49,7 @@ export function issueDelegationReadback(store, threadId, actor) {
     const {dualPlan, selections, ...round} = record;
     return dualPlan ? {...round, dualCandidate: dualCandidateReadback(record, records, events)} : round;
   }),
-    ...(selected && {review: issueReviewStatus(store, records, selected)})};
+    ...(selected && {review: issueReviewStatus(store, records, selected, undefined, thread.containerId)})};
 }
 
 function currentTask(store, threadId, actor, intake, binding) {
@@ -72,25 +73,45 @@ function currentTask(store, threadId, actor, intake, binding) {
   return {thread, profile: project.profile, policy: policy ?? bindWorktreeScope(repository, workflowId, project.profile.allowedPaths)};
 }
 
-function authorizedScope(request, binding, policy, { diffBaseSha = binding.baseSha } = {}) {
+function authorizedScope(request, binding, policy, { diffBaseSha = binding.baseSha, respectSeverity = true } = {}) {
   const strict = policy.mode === 'strict' || Boolean(policy.allowlist);
   const paths = request.paths ?? (strict ? policy.allowlist : null);
-  const outside = strict && paths.filter(path => !policy.allowlist.includes(path));
-  const sensitive = request.kind === 'candidate' && paths && sensitivePaths(policy, paths);
+  const outside = strict && paths.filter(path => !policy.allowlist.some(rule => matchesPath(rule, path)));
+  const sensitive = request.kind === 'candidate' && paths && [
+    ...sensitivePaths(policy, paths.filter(path => !path.endsWith('/'))).map(item => item.path),
+    ...paths.filter(path => path.endsWith('/') && (policy.floor?.deny.some(rule => matchesPath(rule, path)) ||
+      policy.rules.some(rule => matchesPath(rule.path, path)))),
+  ];
   if (outside?.length || sensitive?.length) {
     throw communicationError(403, 'delegation-outside-scope', '委托路径超出本单开工时固定的授权',
-      {paths: [...new Set([...(outside || []), ...(sensitive || []).map(item => item.path)])]});
+      {paths: [...new Set([...(outside || []), ...(sensitive || [])])]});
   }
   const {mode = 'full', source} = request.review ?? {};
   return {kind: request.kind, objective: request.objective, paths, baseSha: request.sha ?? binding.baseSha,
     ...(request.kind === 'review' && {review: {mode, diffBaseSha,
-      ...(binding.sessionId && {executorSessionId: binding.sessionId}), ...(source && {source})}})};
+      ...(binding.sessionId && {executorSessionId: binding.sessionId}),
+      ...(source && {source}),
+      ...(respectSeverity === false && {respectSeverity: false})}})};
 }
 
 function sameWork(left, right) {
   return left.kind === right.kind && left.baseSha === right.baseSha &&
     left.review?.mode === right.review?.mode &&
     left.objective.replace(/\s+/gu, ' ') === right.objective.replace(/\s+/gu, ' ');
+}
+
+const REVIEW_CARD_SECTION_LIMIT = 6000;
+
+function quotedCardSection(title, text, limit = REVIEW_CARD_SECTION_LIMIT) {
+  if (typeof text !== 'string' || !text.trim()) return [];
+  let content = text;
+  if (content.length > limit) {
+    content = content.slice(0, limit);
+    const last = content.charCodeAt(content.length - 1);
+    if (last >= 0xd800 && last <= 0xdbff) content = content.slice(0, -1);
+    content += '\n…（内容已截断，完整正文以登记工单为准）';
+  }
+  return [title, ...content.split('\n').map(line => '> ' + line)];
 }
 
 function frozenBrief(record, issueCard) {
@@ -102,6 +123,12 @@ function frozenBrief(record, issueCard) {
     scope.paths ? '授权范围：' + scope.paths.join('、') + '。' : '在本单目标范围内办理。',
   ];
   if (scope.review?.source) details.push('拟交付版本来源：' + scope.review.source);
+  if (scope.review) {
+    details.push(
+      ...quotedCardSection('登记时固定的工单范围：', issueCard?.scope),
+      ...quotedCardSection('登记时固定的排除（非目标）：', issueCard?.excluded),
+    );
+  }
   if (scope.kind !== 'candidate' && issueCard?.acceptance) {
     details.push('登记时固定的验收条件：', ...issueCard.acceptance.split('\n').map(line => '> ' + line));
   }
@@ -197,7 +224,7 @@ async function fulfillDelegation(ctx, record) {
   function authorize() {
     ctx.authorize();
     if (review) {
-      check(isIssueReviewEnabled(store, record.repository), '本仓候选审查已停用，沿原委托待审');
+      check(isIssueReviewEnabled(store, record.repository, ctx.containerId), '本仓候选审查已停用，沿原委托待审');
       const latest = current();
       check(latest.status !== 'withdrawn', '原审查委托已撤回');
       if (review.mode === 'full' && !latest.deliveryReview) {
@@ -231,6 +258,16 @@ async function fulfillDelegation(ctx, record) {
     });
   }
 
+  // 候选委托树按委托范围收紧策略，绑定随 writer claim 首次登记。审查树不受管。
+  const binding = record.scope.kind === 'candidate' && ctx.enableHooks
+    ? {role: 'delivery', baseSha: record.scope.baseSha,
+      pathPolicy: bindPathPolicy(record.repository, record.threadId, ctx.policy,
+        record.scope.paths ? {mode: 'strict', paths: record.scope.paths} : {mode: 'open'})} : undefined;
+  if (!ctx.readbackOnly) {
+    await requireCurrentPathScopeHooks(record.repository, binding?.pathPolicy, {run,
+      installationRequested: () => isProjectGitHooksEnabled(store, record.repository, ctx.containerId ?? 'single-pr-default')});
+  }
+
   let reason, coordinatorPreparationFailed;
   try {
     const parent = await ctx.parent();
@@ -244,12 +281,6 @@ async function fulfillDelegation(ctx, record) {
     const intent = latest => ({operationKey: record.operationId, target: bound, agent: record.agent, model: record.model, effort: record.effort,
       brief: record.brief, coordinator: latest.coordinator ?? launchCoordinator ?? callerCoordinator(ctx, latest),
       ...(latest.coordinatorRunId && {runId: latest.coordinatorRunId}), allowTerminal: true});
-    // 候选委托树按委托范围收紧路径策略：开关在原建树计划里固定，启用时任务绑定随 claim 首次登记写入。审查树不受管。
-    const binding = record.scope.kind === 'candidate' && ctx.enableHooks
-      ? {role: 'delivery', baseSha: record.scope.baseSha,
-        pathPolicy: bindPathPolicy(record.repository, record.threadId, ctx.policy,
-          record.scope.paths ? {mode: 'strict', paths: record.scope.paths} : {mode: 'open'})} : undefined;
-
     let assignee;
     async function observe() {
       try {
@@ -333,7 +364,14 @@ async function fulfillDelegation(ctx, record) {
       if (ctx.beforeReviewLaunch) await ctx.beforeReviewLaunch();
       authorize();
     };
+    let dualCandidateUnavailable = false;
     const launchReady = () => {
+      // A local B reservation is not a native dispatch. Recheck the authoritative
+      // switch in beginLaunch's reserved branch. A prior attempt goes straight
+      // to readback without consulting the current switch.
+      dualCandidateUnavailable = record.slot === 'B' &&
+        !isDualCandidateEnabled(store, record.repository, ctx.containerId);
+      if (dualCandidateUnavailable) return false;
       const latest = current();
       return Boolean(launchCoordinator) && latest.status !== 'withdrawn' && !latest.pendingRun &&
         (!latest.requireTerminalCoordinator || terminalHandleFormat.test(launchCoordinator)) &&
@@ -342,6 +380,7 @@ async function fulfillDelegation(ctx, record) {
     };
     const writer = ctx.readbackOnly ? await readWorkspaceLaunch(target, owner, record.brief, observe)
       : await startWorkspaceWriter(target, owner, record.brief, run, {launch, reconcile: observe, beforeLaunch, launchReady});
+    if (dualCandidateUnavailable) return {status: 'extension-unavailable'};
     if (writer.status === 'unsent') return writer;
     if (writer.status === 'confirmed') {
       if (!assignee) await observe();
@@ -396,7 +435,9 @@ async function delegateOne(ctx, request, scope, slot, selection) {
       const pinned = deliveryIssueReview(records, owner, scope.baseSha);
       if (pinned && pinned.status !== 'withdrawn') return pinned;
       if (proposed?.scope.baseSha === scope.baseSha && proposed.status !== 'withdrawn' &&
-          proposed.scope.review.diffBaseSha === scope.review.diffBaseSha && isDeepStrictEqual(proposed.scope.paths, scope.paths)) {
+          proposed.scope.review.diffBaseSha === scope.review.diffBaseSha &&
+          (proposed.scope.review.respectSeverity ?? true) === (scope.review.respectSeverity ?? true) &&
+          isDeepStrictEqual(proposed.scope.paths, scope.paths)) {
         const {agent, model, effort} = assigneeProfile();
         if (proposed.agent === agent && (proposed.model ?? null) === model && (proposed.effort ?? null) === effort) return proposed;
       }
@@ -428,6 +469,11 @@ async function delegateOne(ctx, request, scope, slot, selection) {
       throw communicationError(409, 'delegation-conflict', '原委托键已绑定候选轮次，请沿原轮次核对');
     }
     const records = store.issueDelegations(threadId);
+    if (slot === 'B' &&
+        !records.some(item => item.round === request.round && item.slot === 'B' && isDeepStrictEqual(item.owner, owner)) &&
+        !isDualCandidateEnabled(store, ctx.binding.repository, ctx.containerId)) {
+      return {status: 'extension-unavailable'};
+    }
     const proposed = fullReview && currentIssueReview(records, owner);
     let settings;
     const assigneeProfile = () => settings ??= resolveRoleAgentProfile(store, scope.review ? 'review' : 'worker', {
@@ -489,11 +535,14 @@ async function delegateOne(ctx, request, scope, slot, selection) {
         store.issueDelegations(threadId).some(item => item.deliveryGateKey === ctx.deliveryGateKey)) throw error;
     return {status: 'read-unavailable', reason: 'review-reservation-unavailable'};
   }
+  if (record.status === 'extension-unavailable') return record;
   if (record.scope.review?.mode === 'full' && !deliveryReview &&
       currentIssueReview(store.issueDelegations(threadId), owner)?.operationId !== record.operationId) {
     return {...view(record), status: 'review-superseded'};
   }
-  if (record.scope.review && !isIssueReviewEnabled(store, record.repository)) return {...view(record), status: 'review-disabled'};
+  if (record.scope.review && !isIssueReviewEnabled(store, record.repository, ctx.containerId)) {
+    return {...view(record), status: 'review-disabled'};
+  }
   return record.assignee ? view(record) : fulfillDelegation(ctx, record);
 }
 
@@ -504,6 +553,7 @@ function delegationContext(store, {intake, binding, runId, enableHooks, orcaCall
   // 显示名开关在本次委托固定：之后的启停只影响新的委托。
   let parent;
   return {store, thread, owner, profile, policy, binding, run, authorize, enableHooks, issueCard: intake.issueCard,
+    containerId: thread.containerId ?? intake.containerId ?? binding.containerId,
     orcaCallerSessionId, orcaCoordinatorHandle, resolveCoordinatorHandle,
     enableDisplayName: isWorktreeDisplayNameEnabled(store), parent: () => parent ??= delegationParent(profile, binding, run)};
 }
@@ -551,14 +601,15 @@ async function verifiedReviewDiffBase(run, treePath, baseSha, candidateSha, diff
 }
 
 /** Verify new review assignments against the delivery handoff and collect mail for an existing assignment. */
-export async function advanceDeliveryCandidateReview(store, registration, candidate, {run = command, observe = readCandidate, operationKey, beforeReviewLaunch} = {}) {
+export async function advanceDeliveryCandidateReview(store, registration, candidate,
+  {run = command, observe = readCandidate, operationKey, beforeReviewLaunch, respectSeverity = true} = {}) {
   const {binding, orcaCallerSessionId} = registration;
   const actor = {role: 'agent', session: store.communicationThread(binding.workflowId)?.sessionId};
   // Orca verifies the inherited caller identity independently of the Issue conversation owner.
   const coordinatorSessionId = sessionIdFormat.test(orcaCallerSessionId ?? '') ? orcaCallerSessionId
     : registration.resolveCoordinatorHandle ? undefined : actor.session;
   const ctx = {...delegationContext(store, registration, actor, run), deliveryReview: true, coordinatorSessionId, deliveryGateKey: operationKey, beforeReviewLaunch};
-  if (!isIssueReviewEnabled(store, binding.repository)) return {status: 'review-disabled'};
+  if (!isIssueReviewEnabled(store, binding.repository, ctx.containerId)) return {status: 'review-disabled'};
   const records = store.issueDelegations(ctx.thread.threadId);
   let record = operationKey ? records.find(item => item.deliveryGateKey === operationKey && isDeepStrictEqual(item.owner, ctx.owner))
     : deliveryIssueReview(records, ctx.owner, candidate?.sha);
@@ -578,7 +629,7 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
     const request = normalizeIssueDelegation({key: 'delivery-review-' + observed.sha, kind: 'review', sha: observed.sha,
       objective: '核对交付候选的验收条件、代码差异、相关调用者和测试证据，报告可定位的缺陷及影响。',
       review: {required: true, source: '交付会话已交卷'}});
-    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy, {diffBaseSha}));
+    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy, {diffBaseSha, respectSeverity}));
   }
   if (record.status === 'assigned' && !record.reviewReceipt) {
     await collectIssueWorkerMail(store, ctx.thread, {}, (delegation, conclusion, mail) =>

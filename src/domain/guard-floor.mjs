@@ -1,5 +1,5 @@
 import { guardFloorViolation, mergePathPolicyFloor } from './path-policy.mjs';
-import { isValidPath } from './project.mjs';
+import { intersectPathScopes, isValidPath } from './project.mjs';
 
 export { evaluateManagedWrite } from './path-policy.mjs';
 
@@ -35,7 +35,7 @@ export function mergeGuardFloor({role = 'delivery', stage, platform = {}, projec
   }
   const p = mergePathPolicyFloor(platform);
   const q = mergePathPolicyFloor(project);
-  const allow = p.allow && q.allow ? p.allow.filter(value => q.allow.includes(value)) : p.allow ?? q.allow;
+  const allow = p.allow && q.allow ? intersectPathScopes(p.allow, q.allow) : p.allow ?? q.allow;
   return {...mergePathPolicyFloor({deny: [...p.deny, ...q.deny], allow}, container),
     mandatoryNodes: [...mandatory].sort()};
 }

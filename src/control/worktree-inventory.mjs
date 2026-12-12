@@ -4,7 +4,7 @@ import { listWriterDeclarations } from '../agents/writer-claims.mjs';
 import { clarificationDisplayName, governanceDisplayName, initialDisplayName, isManualDisplayName, issueDisplayName,
   parseWorktreeMarker, workerCategoryDisplayName, workerDisplayName, workerRole, worktreeMarker } from '../domain/worktree-naming.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
-import { isWorktreeDisplayNameEnabled } from './flow-plugins.mjs';
+import { isWorktreeDisplayNameEnabled } from './config-read.mjs';
 import { namingReasonText, namingView, recordNamingResult } from './worktree-naming.mjs';
 
 // 盘点同一 Orca 环境里的全部工作树：协枢树按标记、分支、登记、写者声明与父子关系互证，其余保留各自名称。
@@ -229,6 +229,7 @@ function describe(item, context) {
 
 /** 枚举 Orca 环境：repo list 给出仓库身份，worktree ps 同时含主工作树与目录工作区。 */
 export async function readWorktreeInventory({ store, run = command, claims = listWriterDeclarations } = {}) {
+  const enableDisplayName = isWorktreeDisplayNameEnabled(store);
   store ??= noRegistry;
   const [{ result: { repos } }, { result: listing }] = await Promise.all([
     orca(run, ['repo', 'list']), orca(run, ['worktree', 'ps', '--limit', '10000'])]);
@@ -245,7 +246,7 @@ export async function readWorktreeInventory({ store, run = command, claims = lis
   const rows = items.map(item => describe(item, context)).sort((left, right) => rank(left) - rank(right) ||
     (left.displayName ?? '').localeCompare(right.displayName ?? '', 'zh-CN'));
   return {
-    plugin: { id: 'orca-issue-display-name', enabled: isWorktreeDisplayNameEnabled(store) },
+    plugin: { id: 'orca-issue-display-name', enabled: enableDisplayName },
     summary: { total: rows.length, truncated: listing.truncated === true || Number(listing.totalCount ?? 0) > rows.length,
       xieshu: rows.filter(row => namedSources.has(row.source)).length,
       unconfirmed: rows.filter(row => row.status === 'unconfirmed').length,

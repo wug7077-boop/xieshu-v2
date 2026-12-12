@@ -44,6 +44,13 @@ function activityResults(events, name) {
   });
 }
 
+function activityInputs(events, name) {
+  return events.flatMap(event => {
+    const activity = event.activityTaskScheduledEventAttributes;
+    return activity?.activityType.name === name ? [activity.input.payloads.map(decodePayload)] : [];
+  });
+}
+
 function workflowResult(event) {
   assert.equal(event.eventType, 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED');
   return decodePayload(event.workflowExecutionCompletedEventAttributes.result.payloads[0]);
@@ -131,6 +138,9 @@ test('replays both pinned manifest implementations against the v2 delivery workf
     assert.equal(start.workflowType.name, 'deliveryCoreV2');
     const {gateManifest} = decodePayload(start.input.payloads[0]);
     versions.add(gateManifest.entries[0].implementationVersion);
+    const [[evaluation]] = activityInputs(events, 'evaluateGate');
+    assert.deepEqual(evaluation.gate, gateManifest.entries[0]);
+    assert.equal(evaluation.manifestDigest, gateManifest.manifestDigest);
     assert.equal(activityResults(events, 'evaluateGate').length, 1);
     assert.equal(workflowResult(events.at(-1)).phase, 'closed');
     await Worker.runReplayHistory({workflowsPath: path.resolve(here, '../src/engine/delivery-core-v2.ts')},
@@ -153,14 +163,12 @@ test('replays v2 cancellation and gate reevaluation when the candidate base move
 test('replays a v2 lost dispatch receipt with original-key readback and no second dispatch', async () => {
   await replayFixture('delivery-core-v2-lost-dispatch-receipt.json', 'delivery-core-v2.ts', 'deliveryCoreV2', events => {
     assert.ok(activityFailure(events, 'dispatchGateOnce', failure => failure.applicationFailureInfo.type === 'VerificationRerunUncertain'));
-    const inputs = name => events.flatMap(event => {
-      const activity = event.activityTaskScheduledEventAttributes;
-      return activity?.activityType.name === name ? [activity.input.payloads.map(decodePayload)] : [];
-    });
-    const writes = inputs('dispatchGateOnce');
+    const writes = activityInputs(events, 'dispatchGateOnce');
     assert.deepEqual(writes.map(([context]) => context.gate.id), ['first-effect', 'second-effect']);
-    assert.deepEqual(inputs('reconcileGateByOriginalKey').map(([, key]) => key), [writes[1][1], writes[1][1]]);
-    assert.deepEqual(inputs('publishTransitionEvent').flatMap(([event]) => event.payload.state.verdict ?? []),
+    const [, originalKey] = writes[1];
+    assert.ok(originalKey);
+    assert.deepEqual(activityInputs(events, 'reconcileGateByOriginalKey').map(([, key]) => key), [originalKey, originalKey]);
+    assert.deepEqual(activityInputs(events, 'publishTransitionEvent').flatMap(([event]) => event.payload.state.verdict ?? []),
       ['reconcile-required', 'read-unavailable', 'pass', 'pass', 'pass']);
   });
 });

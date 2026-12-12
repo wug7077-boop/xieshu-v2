@@ -120,6 +120,10 @@ function classifyProjectedRecord(agent, record, items, isArray) {
   return null;
 }
 
+export function hookWorkspaceCandidates(payload) {
+  return [payload.cwd, ...(Array.isArray(payload.workspacePaths) ? payload.workspacePaths : [])];
+}
+
 export function parseHookPayload({ stdinText = '', agentFlag, env = {}, cwd = '' } = {}) {
   let payload = {};
   if (typeof stdinText === 'string' && stdinText.trim()) {
@@ -188,6 +192,7 @@ export function parseHookPayload({ stdinText = '', agentFlag, env = {}, cwd = ''
     agent,
     eventName,
     workspaceCwd,
+    workspaceCandidates: hookWorkspaceCandidates(payload),
     promptText,
     transcriptPath,
     sessionId,

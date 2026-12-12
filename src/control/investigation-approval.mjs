@@ -24,6 +24,7 @@ export async function approveInvestigationInThread({store, run}, thread, {decisi
   try {
     approval = await approveInvestigation(ctx, {decisionId, revision}, 'workbench', actor);
   } catch (error) {
+    if (error.code === 'thread-released') throw error;
     throw communicationError(409, 'investigation-rejected', error.message);
   }
   let dispatch;

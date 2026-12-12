@@ -67,6 +67,33 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   assert.equal(messageStatus(), '任务主 Agent 已读');
 });
 
+test('已释放但未合并的事项在管控开启和停用时均显示只读提示', async () => {
+  let channel = 'workbench';
+  let posted = false;
+  const summary = thread({releasedAt: AT, lastSequence: 1});
+  const oldMessage = {sequence: 1, type: 'message.recorded', at: AT, actor: agent,
+    message: {text: '已完成的历史记录', replyTo: null, references: []}};
+  const page = await openPage([
+    service(() => ({channel})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel, entry: channel,
+      requests: [], references: {}, investigations: [], events: [oldMessage]}})],
+    [new RegExp(`^api/threads/${THREAD}/messages$`), () => { posted = true; return {body: {sequence: 2}}; }],
+  ], {search: `?thread=${THREAD}`});
+  for (const entry of ['workbench', 'main-agent']) {
+    channel = entry;
+    await page.tick();
+    assert.equal(page.node('channel-notice').hidden, false);
+    assert.equal(page.node('channel-notice').textContent, '本事项已释放主会话，历史仍可查看，留言已关闭。');
+    assert.equal(page.node('message-text').disabled, true);
+    assert.equal(page.node('send').disabled, true);
+    assert.match(page.node('timeline').textContent, /已完成的历史记录/);
+    page.node('message-text').value = '新增留言';
+    await page.node('composer').fire('submit');
+    await page.settle();
+  }
+  assert.equal(posted, false);
+});
+
 test('任务对话高亮异常停止，展示待办与恢复后的消息和当前状态', async () => {
   let driveState = {state: 'RUNNABLE', reason: '有待办'};
   let agentStopped = {sequence: 1, reason: 'block-limit', at: AT};
@@ -97,6 +124,124 @@ test('任务对话高亮异常停止，展示待办与恢复后的消息和当�
   driveState = {state: 'WAITING_EXTERNAL', reason: '等待当前候选的 CI'};
   await page.tick();
   assert.match(page.node('thread-drive').textContent, /等待外部.*等待当前候选的 CI/);
+});
+
+const approvalWait = (pr, sha) => ({state: 'WAITING_HUMAN', phase: 'awaiting-approval',
+  reason: '等待当前候选的人工合并批准', waiting: {kind: 'merge-approval', pr, sha}});
+const reviewRiskWait = sha => ({state: 'WAITING_HUMAN', phase: 'awaiting-review-risk-decision',
+  reason: '等待维护者对审查停损候选做风险接受放行或取消拆单', waiting: {kind: 'review-risk-decision', sha}});
+
+test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
+  const sha = 'a'.repeat(40);
+  const mergeSha = 'b'.repeat(40);
+  const phases = [
+    ['evaluating-gates', '已发现候选，进入门禁评估', {sha}],
+    ['checking-ci', 'PR 已就绪，正在检查 CI', {pr: 21, sha}],
+    ['awaiting-repair-candidate', '候选已打回，等待返修', {sha}],
+    ['awaiting-base-sync', '需同步最新主线', {sha}],
+    ['awaiting-review-risk-decision', '审查停损，等待人工裁决', {pr: 21, sha}],
+    ['awaiting-approval', '等待人工合并批准', {pr: 21, sha}],
+    ['merged', '已合入主线', {pr: 21, sha, mergeSha}],
+    ['cancelled', '交付已取消', {}],
+    ['closed', '交付已结项', {}],
+    ['failed', '交付执行失败', {}],
+  ];
+  const events = phases.map(([phase, , delivery], index) => ({sequence: index + 1,
+    type: 'delivery.changed', at: AT, actor: {role: 'control'}, delivery: {phase, ...delivery}}));
+  const summary = thread({lastSequence: events.length});
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'workbench',
+      requests: [], references: {}, investigations: [], events}})],
+  ], {search: `?thread=${THREAD}`});
+  for (const [index, [, label]] of phases.entries()) {
+    const card = page.node('event-' + (index + 1));
+    assert.match(card.textContent, new RegExp(label));
+    if (phases[index][2].sha) assert.match(card.textContent, new RegExp(sha));
+  }
+  const approval = page.node('event-6');
+  {
+    const links = approval.querySelectorAll('a');
+    assert.equal(links[0].textContent, 'PR #21');
+    assert.equal(links[0].href, 'https://github.com/acme/demo/pull/21');
+    const merged = page.node('event-7').querySelectorAll('a');
+    assert.equal(merged[1].textContent, '合并提交 · ' + mergeSha);
+    assert.equal(merged[1].href, 'https://github.com/acme/demo/commit/' + mergeSha);
+  }
+});
+
+test('线程列表只为待人工合并批准与审查停损裁决显示对应徽标', async () => {
+  const driveStates = [approvalWait(21, 'a'.repeat(40)), reviewRiskWait('b'.repeat(40)),
+    {state: 'WAITING_HUMAN', waiting: {kind: 'idle'}}, {state: 'WAITING_EXTERNAL', waiting: {kind: 'delivery'}},
+    {...approvalWait(22, 'c'.repeat(40)), state: 'WAITING_EXTERNAL'}, undefined];
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})),
+    [/^api\/threads\?/, () => ({body: {threads: driveStates.map((driveState, index) =>
+      thread({threadId: `${THREAD}-${index}`, issue: 7 + index, driveState}))}})],
+  ]);
+  const badges = page.node('thread-list').querySelectorAll('button').map(button =>
+    button.querySelectorAll('.pill').map(pill => pill.textContent));
+  assert.deepEqual(badges, [['待合并批准'], ['待审查裁决'], [], [], [], []]);
+});
+
+test('合并批准头部提示链接到当前 PR 和真实交付，同一原因下更换 PR 或 SHA 也刷新', async () => {
+  let driveState = approvalWait(21, 'a'.repeat(40));
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})),
+    [/^api\/threads\?/, () => ({body: {threads: [thread({driveState})]}})],
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: thread(), channel: 'workbench',
+      requests: [], references: {}, investigations: [], events: [], driveState}})],
+  ]);
+  await page.node('thread-list').querySelector('button').fire('click');
+  await page.settle();
+  const header = page.node('thread-drive');
+  const assertApproval = (pr, sha) => {
+    assert.equal(header.hidden, false);
+    assert.match(header.textContent, /待合并批准/);
+    assert.equal(header.querySelector('code').textContent, sha);
+    const [pull, delivery] = header.querySelectorAll('a');
+    assert.equal(pull.textContent, `PR #${pr}`);
+    assert.equal(pull.href, `https://github.com/acme/demo/pull/${pr}`);
+    assert.equal(delivery.textContent, '真实交付');
+    const url = new URL(delivery.href, 'http://127.0.0.1');
+    assert.equal(url.pathname, '/xieshu/experiments/deliveries');
+    assert.equal(url.searchParams.get('delivery'), THREAD);
+    assert.equal(url.searchParams.get('repo'), 'acme/demo');
+    assert.equal(header.querySelector('button'), null);
+  };
+  assertApproval(21, 'a'.repeat(40));
+  const pull = header.querySelector('a');
+  await page.tick();
+  assert.equal(header.querySelector('a'), pull);
+
+  driveState = approvalWait(22, 'a'.repeat(40));
+  await page.tick();
+  assertApproval(22, 'a'.repeat(40));
+  driveState = approvalWait(22, 'b'.repeat(40));
+  await page.tick();
+  assertApproval(22, 'b'.repeat(40));
+});
+
+test('审查停损头部显示候选和裁决原因，恢复外部等待后清除提示', async () => {
+  const sha = 'c'.repeat(40);
+  let driveState = reviewRiskWait(sha);
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})),
+    [/^api\/threads\?/, () => ({body: {threads: [thread({driveState})]}})],
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: thread(), channel: 'workbench',
+      requests: [], references: {}, investigations: [], events: [], driveState}})],
+  ], {search: `?thread=${THREAD}`});
+  const header = page.node('thread-drive');
+  assert.equal(header.hidden, false);
+  assert.match(header.textContent, /待审查裁决.*审查停损候选.*风险接受放行或取消拆单/s);
+  assert.equal(header.querySelector('code').textContent, sha);
+  assert.equal(header.querySelector('a'), null);
+
+  driveState = {state: 'WAITING_EXTERNAL', waiting: {kind: 'delivery'}, reason: '等待当前候选的 CI'};
+  await page.tick();
+  assert.match(header.textContent, /等待外部.*等待当前候选的 CI/);
+  assert.equal(header.querySelector('code'), null);
+  assert.equal(page.node('thread-list').querySelector('.pill'), null);
 });
 
 test('工单显示两个候选的报告、产物和主 Agent 核收，候选交卷不展示用户待答', async () => {
@@ -198,6 +343,7 @@ test('回执不明时同一内容沿用原操作键，被拒的答复移除表�
 
 test('草稿条目的修改提议保留版本和条目，修订及交付可回到原证据', async () => {
   let channel = 'workbench';
+  let releasedAt;
   let proposal;
   const items = [{ id: 'D1', status: 'confirmed', text: '重试三次' }, { id: 'D2', status: 'open', text: '是否提供示例？' }];
   const draft = { version: 1, title: '重试说明', goal: '明确重试行为', boundaries: [], examples: [], items };
@@ -211,7 +357,7 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
     message: { text: '交付完成', references: [], replyTo: null, delivery: { receipts: [{ kind: 'merge', url: merge }] } } }];
   const page = await openPage([
     service(() => ({ channel })), listing(thread()),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: proposal ? 4 : 1 }),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: proposal ? 4 : 1, releasedAt }),
       channel, requests: [], references: {}, investigations: [], events: proposal ? revised() : [saved] } })],
     [/\/messages$/, body => { proposal = body; return { body: { sequence: 2 } }; }],
   ], { search: `?thread=${THREAD}` });
@@ -227,6 +373,15 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
   assert.match(timeline.textContent, /草稿 v1.*提议修改条目 D1.*草稿 v2.*默认三次、可配置.*交付结果/s);
   assert.deepEqual(timeline.querySelectorAll('a').map(node => node.href), ['#event-1', '#event-2', merge]);
   assert.equal(timeline.querySelectorAll('button').length, 2);
+  const oldButton = timeline.querySelector('button');
+  releasedAt = AT;
+  await page.context.refresh();
+  assert.match(timeline.textContent, /草稿 v2.*默认三次、可配置/s);
+  assert.equal(timeline.querySelectorAll('button').length, 0);
+  await oldButton.fire('click');
+  assert.equal(page.node('draft-proposal').hidden, true);
+  assert.equal(page.node('send').disabled, true);
+  releasedAt = undefined;
   channel = 'main-agent';
   await page.context.refresh();
   assert.equal(timeline.querySelectorAll('button').length, 0);
@@ -260,7 +415,30 @@ function investigationView({ channel, status = 'pending', dispatches = [], waiti
     investigations: [{ decisionId: DECISION, revision: REVISION, sequence: 1, status, approval: approved ? [3] : [],
       dispatches: receipts.map(event => event.sequence), waitingReason }] };
 }
-const details = '/xieshu/flow-plugins/investigations';
+const details = '/xieshu/investigations/';
+
+test('已释放事项的调查卡保留详情并隐藏批准和派发核对操作', async () => {
+  let status = 'pending';
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})), listing(thread({releasedAt: AT})),
+    [new RegExp(`^api/threads/${THREAD}$`), () => {
+      const view = investigationView({channel: 'workbench', status, dispatches: status === 'approved' ? [pendingDispatch] : []});
+      view.thread = {...view.thread, releasedAt: AT, openRequests: 0};
+      view.events = view.events.filter(event => event.type !== 'input.requested');
+      view.requests = [];
+      return {body: view};
+    }],
+  ], {search: `?thread=${THREAD}`, pages: [details]});
+  const timeline = page.node('timeline');
+  const buttons = () => timeline.querySelectorAll('button').map(node => node.textContent);
+  assert.match(timeline.textContent, /调查详情/);
+  assert.match(timeline.textContent, /待批准/);
+  assert.ok(!buttons().includes('批准调查'));
+  status = 'approved';
+  await page.tick();
+  assert.match(timeline.textContent, /派发待核对/);
+  assert.ok(!buttons().includes('核对派发状态'));
+});
 
 test('宿主权限调查卡显示执行方式和权限说明，批准沿原预览版本提交', async () => {
   const body = investigationView({ channel: 'workbench' });
@@ -420,7 +598,7 @@ test('调查详情只回读，清单沿同一决定更新原派发回执和调�
     status: 'approved', dispatch: receipt.status, findingsCount: findings.length, decidedAt: AT, threadId: THREAD });
   const page = await openPage([
     [/^api\/repositories$/, () => ({ body: { repositories: ['acme/demo'] } })],
-    [/^api\/plugins$/, () => ({ body: { plugins: [{ id: 'workbench-control', enabled: true }] } })],
+    [/^api\/channel$/, () => ({ body: { channel: 'workbench' } })],
     [/^api\/investigations\/list$/, () => ({ body: [row()] })],
     [/^api\/investigations\/review$/, () => ({ body: { ...row(), revision: REVISION,
       binding: { ...preview.investigation, agent: 'claude', scope: preview.investigation }, approvalChannel: 'main-agent',
@@ -450,7 +628,7 @@ test('调查详情只回读，清单沿同一决定更新原派发回执和调�
   const calls = page.calls.length;
   await page.tick();
   assert.equal(page.calls.length, calls);
-  assert.ok(page.calls.every(call => ['api/repositories', 'api/plugins', 'api/investigations/list', 'api/investigations/review'].includes(call.url)));
+  assert.ok(page.calls.every(call => ['api/repositories', 'api/channel', 'api/investigations/list', 'api/investigations/review'].includes(call.url)));
 });
 
 test('工作台管控开启时，未绑定对话的调查只提示去主会话批准', async () => {
@@ -459,7 +637,7 @@ test('工作台管控开启时，未绑定对话的调查只提示去主会话�
   for (const enabled of [true, false]) {
     const page = await openPage([
       [/^api\/repositories$/, () => ({body: {repositories: ['acme/demo']}})],
-      [/^api\/plugins$/, () => ({body: {plugins: [{id: 'workbench-control', enabled}]}})],
+      [/^api\/channel$/, () => ({body: {channel: enabled ? 'workbench' : 'main-agent'}})],
       [/^api\/investigations\/list$/, () => ({body: [row]})],
       [/^api\/investigations\/review$/, () => ({body: {...row, revision: REVISION, markdown: '', findings: [],
         binding: {...preview.investigation, agent: 'claude', scope: preview.investigation}, approvalChannel: 'main-agent'}})],
@@ -533,6 +711,10 @@ test('认领超时卡展示送达时间、待办和交接命令，手动重发�
   await submit.fire('click');
   assert.deepEqual(posts, [{operationKey: 're-nudge-alert-id', wakeKey: 'wake-1'}]);
   assert.match(page.node('feedback').textContent, /已登记/);
+  summary.releasedAt = AT;
+  await page.tick();
+  assert.match(card().textContent, /认领超时.*送达时间.*user-message:2/);
+  assert.equal(card().querySelector('button'), null);
   events[0].wakeStatus = 'superseded';
   await page.tick();
   assert.match(page.node('timeline').textContent, /已登记手动补发/);
@@ -592,4 +774,41 @@ test('观察者按 threadId 选择并只保存点击的同工单实例', async (
   await page.node('issue').fire('change');
   await page.settle();
   assert.equal(new URLSearchParams(page.context.location.search).get('thread'), THREAD);
+});
+
+test('独立审查结论兼容渲染新分项严重度计数与历史事件', async () => {
+  const shaA = 'a'.repeat(40);
+  const shaB = 'b'.repeat(40);
+  const events = [
+    {
+      sequence: 1,
+      type: 'review.reported',
+      at: AT,
+      actor: {role: 'worker', session: 'reviewer-legacy'},
+      review: {delegationId: 'del-legacy', sha: shaA, findings: 2},
+    },
+    {
+      sequence: 2,
+      type: 'review.reported',
+      at: AT,
+      actor: {role: 'worker', session: 'reviewer-v3'},
+      review: {delegationId: 'del-v3', sha: shaB, findings: 3, blockingFindings: 1, advisoryFindings: 2},
+    },
+  ];
+  const summary = thread({lastSequence: 2, openRequests: 0});
+  const page = await openPage([
+    service(() => ({channel: 'workbench'})),
+    listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({
+      body: {thread: summary, channel: 'workbench', requests: [], references: {}, investigations: [], events},
+    })],
+  ], {search: `?thread=${THREAD}`});
+  assert.equal(
+    page.node('event-1').querySelector('p.text').textContent,
+    `委托 del-legacy · 候选 ${shaA} · 2 项发现`,
+  );
+  assert.equal(
+    page.node('event-2').querySelector('p.text').textContent,
+    `委托 del-v3 · 候选 ${shaB} · 3 项发现（阻塞 1 / 建议 2）`,
+  );
 });

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command, sourceRepo } from '../agents/native-orca.mjs';
 import { listActiveWriters } from '../agents/writer-claims.mjs';
-import { FLOW_PLUGIN_CATALOG } from './flow-plugins.mjs';
+import { configValue, configValues, resolveProjectConfig } from '../platform/contracts/platform-settings.mjs';
 import { readLocalDocumentGovernance } from './document-governance.mjs';
 import { applyGlobalTrigger, globalTriggerItems } from './global-trigger.mjs';
 import { clarificationHookRegistry, manageClarificationHooks, planClarificationHooks } from './clarification-hook.mjs';
@@ -20,9 +20,14 @@ import { openProjectStore, projectStorePath, repositoryKey } from './project-sto
 
 const controlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const projectStates = ['active', 'paused'];
-const pluginIds = ['requirement-clarification', 'project-git-hooks', 'agent-stop-guard', 'agent-pretool-guard'];
-const injectionPlugins = FLOW_PLUGIN_CATALOG.filter(entry => pluginIds.includes(entry.id));
-const gitHooksPlugin = FLOW_PLUGIN_CATALOG.find(entry => entry.id === 'project-git-hooks');
+const gitHooksSetting = 'project-git-hooks';
+const pretoolFloor = 'agent-pretool-guard';
+const projectSettings = new Map([
+  ['requirement-clarification', 'clarification.enabled'],
+  [gitHooksSetting, 'gitHooks.installationRequested'],
+  ['agent-stop-guard', 'guards.stop.enabled'],
+]);
+const injectionSettingIds = [...projectSettings.keys(), pretoolFloor];
 const hookTypes = [
   {id: 'clarification-hook', plan: planClarificationHooks, apply: manageClarificationHooks, implicitRegistry: clarificationHookRegistry},
   {id: 'stop-hook', plan: planStopGuardHooks, apply: manageStopGuardHooks, implicitRegistry: stopHookRegistry},
@@ -35,28 +40,35 @@ const remoteChecks = new Map([
   ['项目 CI', 'ci'],
   ['项目依赖', 'dependency-ci'],
 ]);
-const operationHeld = row => row.state !== 'done';
-const targetScope = repository => 'repository:' + repositoryKey(repository);
 const entry = (id, scope, status, reason, fields) => ({id, scope, status, reason, ...fields});
 const planned = (item, change, reason, apply) => ({item, change, reason, apply});
-
-function pluginEnabled(store, repository, plugin) {
-  return store?.flowPlugin(plugin.id, targetScope(repository))?.enabled ?? plugin.defaultEnabled;
-}
 
 function withStore(filename, readOnly, action) {
   const store = openProjectStore(filename, {readOnly});
   try { return action(store); } finally { store.close(); }
 }
 
+function setInjectionSetting(filename, repository, id, enabled) {
+  return withStore(filename, false, store => store.transaction(() => {
+    const {projectId} = store.projectIdentity(repository);
+    const {revision} = store.projectConfig(projectId);
+    return store.putProjectConfig(projectId, {set: configValues([[projectSettings.get(id), enabled]])},
+      {expectedRevision: revision});
+  }));
+}
+
 function registrations(filename) {
   if (!existsSync(filename)) return [];
-  return withStore(filename, true, store => store.projects().map(project => {
+  return withStore(filename, true, store => store.readSnapshot(() => store.projects().map(project => {
     const {repository} = project.profile;
-    return {project, gitHookDemand: store.gitHookDemand(repository).demanders.length > 0,
-      busy: store.operations(repository).some(operationHeld) || store.hasActiveReadonlyWorkspace(repository),
-      plugins: injectionPlugins.filter(plugin => pluginEnabled(store, repository, plugin))};
-  }));
+    const demand = store.gitHookDemand(repository);
+    const values = resolveProjectConfig(store.projectConfig(store.projectIdentity(repository).projectId).document).values;
+    const gitHookDemand = demand.demanders.length > 0;
+    const installGitHookDemand = gitHookDemand || (!values.gitHooks.installationRequested &&
+      store.gitHookDemand(repository, {enableProject: true}).demanders.length > 0);
+    const enabledSettings = [...projectSettings].filter(([, path]) => configValue(values, path)).map(([id]) => id);
+    return {project, gitHookDemand, installGitHookDemand, busy: demand.busy, enabledSettings};
+  })));
 }
 
 // All projects in one registry share user hooks. Wait outside SQLite so the
@@ -109,12 +121,13 @@ async function writerBlocker(repository, directory, readWriters) {
 
 async function dependencies(rows, run, readWriters, currentProject, currentSource) {
   const result = [];
-  for (const {project, busy, plugins} of rows) {
+  for (const {project, busy, enabledSettings, gitHookDemand} of rows) {
     const {repository} = project.profile;
     const reasons = [];
     if (busy) reasons.push('仍有在途任务或待发布切片');
     if (project.state !== 'removed') {
-      if (plugins.length) reasons.push('仍启用 ' + plugins.map(plugin => plugin.id).join(', '));
+      if (enabledSettings.length) reasons.push('仍启用 ' + enabledSettings.join(', '));
+      if (gitHookDemand && !enabledSettings.includes(gitHooksSetting)) reasons.push('仍有容器需求共享 Git Hook');
       if (!reasons.length) {
         const source = repository === currentProject?.profile.repository ? currentSource : await projectSource(project, run);
         const writer = await writerBlocker(repository, source.directory, readWriters);
@@ -283,13 +296,13 @@ function globalFiles(settings, uninstall, blocked) {
 
 /**
  * 项目级 Git 钩子是一条仓级条目：状态读自源仓公共目录。它不随工作树 writer claim 或在途任务软阻断，
- * 只受硬阻断与源仓的外部 hook 冲突约束；enabled 是本次计划之后的插件开关状态。
+ * 受硬阻断、安装需求和源仓的外部 hook 冲突约束。
  */
-async function gitHookItems(project, source, {settings, run, uninstall, blocked, enabled, recovering, leaseId}) {
+async function gitHookItems(project, source, {settings, run, uninstall, blocked, recovering, leaseId, installGitHookDemand}) {
   if (!source.directory) return [planned(entry('git-hooks', 'repository', 'unknown', source.reason,
     {repair: '在 Orca 核对已登记源仓及 Git origin'}), 'skip', source.reason)];
   let current;
-  try { current = await projectGitHooks('status', project, {run, enabled, filename: settings.filename,
+  try { current = await projectGitHooks('status', project, {run, filename: settings.filename,
     previewUninstall: uninstall}); }
   catch (error) {
     return [planned(entry('git-hooks', 'repository', 'unknown', error.message,
@@ -301,14 +314,17 @@ async function gitHookItems(project, source, {settings, run, uninstall, blocked,
     const reason = current.blockers.join('；') || '共享 Git Hook 仍有需求者';
     return [planned({...item, status: 'retained', reason, demanders: current.demanders, blockers: current.blockers}, 'skip', reason)];
   }
-  const safeguard = blocked ?? (current.installation.conflict && !(uninstall && current.fingerprint) ? current.reason : null);
-  // 项目卸载时连同已写入的钩子一并移除；其余情况补装或恢复到当前版本。
-  const change = uninstall ? current.installation.managed && 'remove' : current.status === 'pass' && !recovering ? null : 'install';
+  const recoverWithoutDemand = recovering && !installGitHookDemand;
+  const hasBlockingConflict = hook => hook.installation.conflict && (!recoverWithoutDemand || hook.installation.managed) &&
+    !(uninstall && hook.fingerprint);
+  const safeguard = blocked ?? (hasBlockingConflict(current) ? current.reason : null);
+  const remove = uninstall || recoverWithoutDemand;
+  const change = remove ? (current.installation.managed || recoverWithoutDemand) && 'remove'
+    : !installGitHookDemand || (current.status === 'pass' && !recovering) ? null : 'install';
   return [change && !safeguard ? planned(item, change, current.reason, async () => {
-    const on = withStore(settings.filename, true, store => pluginEnabled(store, project.profile.repository, gitHooksPlugin));
-    const latest = await projectGitHooks('status', project, {run, enabled: on, filename: settings.filename});
-    if (latest.installation.conflict && !(uninstall && latest.fingerprint)) throw new Error(latest.reason);
-    return projectGitHooks(uninstall ? 'uninstall' : 'install', project, {run, enabled: on, filename: settings.filename, recoverStaleLock: recovering, leaseId});
+    const latest = await projectGitHooks('status', project, {run, filename: settings.filename});
+    if (hasBlockingConflict(latest)) throw new Error(latest.reason);
+    return projectGitHooks(remove ? 'uninstall' : 'install', project, {run, filename: settings.filename, recoverStaleLock: recovering, leaseId});
   }) : planned(item, 'skip', safeguard ?? current.reason)];
 }
 
@@ -330,28 +346,30 @@ async function governanceItem(directory, readGovernance) {
 }
 
 async function projectItems(project, context, source, blocked) {
-  const {plugins, settings, run, uninstall, readGovernance} = context;
+  const {enabledSettings, settings, run, uninstall, readGovernance} = context;
   const {repository} = project.profile;
   const items = [];
   items.push(...await sessionHookItems({...context, user: false, directory: source.directory, git: gitReader(run), blocked}));
   items.push(await governanceItem(source.directory, readGovernance));
-  for (const plugin of injectionPlugins) {
-    const enabled = plugins.includes(plugin);
+  for (const id of injectionSettingIds) {
+    if (id === pretoolFloor) {
+      const removed = project.state === 'removed';
+      const reason = removed ? '项目已退出' : '受管写角色的平台 Floor';
+      items.push(planned(entry(id, 'repository', removed ? 'disabled' : 'pass', reason), 'skip', reason));
+      continue;
+    }
+    const enabled = enabledSettings.includes(id);
     const active = project.state !== 'removed' && enabled;
-    const item = entry(plugin.id, 'repository', active ? 'pass' : 'disabled',
+    const item = entry(id, 'repository', active ? 'pass' : 'disabled',
       project.state === 'removed' ? '项目已退出' : enabled ? '项目开关已启用' : '项目开关已停用',
       {repair: '运行 injection plan / apply 核对项目开关'});
-    items.push(enabled === uninstall && !blocked && !(plugin === gitHooksPlugin && !uninstall && context.gitHookDemand)
+    items.push(enabled === uninstall && !blocked && !(id === gitHooksSetting && !uninstall && context.gitHookDemand)
       ? planned(item, uninstall ? 'disable' : 'enable', item.reason, () =>
-        withStore(settings.filename, false, store => store.putFlowPlugin({
-          id: plugin.id, scope: targetScope(repository), enabled: !uninstall, updatedAt: new Date().toISOString(),
-        })))
+        setInjectionSetting(settings.filename, repository, id, !uninstall))
       : planned(item, 'skip', blocked ?? item.reason));
   }
   // 开关条目在前：同一次 apply 先启用开关，再安装或恢复项目级钩子。
-  const now = plugins.includes(gitHooksPlugin);
-  const enabled = now === uninstall && !blocked ? !uninstall : now;
-  items.push(...await gitHookItems(project, source, {...context, blocked, enabled}));
+  items.push(...await gitHookItems(project, source, {...context, blocked}));
   return items;
 }
 
@@ -386,7 +404,9 @@ async function build({repository, user, run, uninstall, settings, snapshot, read
   const trustPath = codexTrustConfigPath(settings.home, settings.env);
   const config = readCodexHookTrust(trustPath, settings);
   const codexTrust = {path: trustPath, config, enabled: codexHooksEnabled(config, source?.directory)};
-  const context = {gitHookDemand: registration?.gitHookDemand, leaseId, plugins: registration?.plugins, run, uninstall, recovering, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
+  const context = {gitHookDemand: registration?.gitHookDemand,
+    installGitHookDemand: registration?.installGitHookDemand, leaseId, enabledSettings: registration?.enabledSettings, run,
+    uninstall, recovering, settings, readGovernance, codexTrust, blocked: worktreeBlocked};
   const items = project ? remoteItems(snapshot).map(item => planned(item, 'skip', item.repair)) : [];
   if (project) items.push(...await projectItems(project, context, source, blocked));
   const sharedReason = includeUserFiles({user, uninstall}) ? blocked : '项目卸载保留共享底座';
@@ -424,6 +444,8 @@ async function build({repository, user, run, uninstall, settings, snapshot, read
   }
   return {scope: user ? 'user' : 'project',
     ...(project && {repository: project.profile.repository, registration: project.onboardPlan}),
+    keepProjectGitHooksDisabled: registration?.gitHookDemand &&
+      !registration.enabledSettings.includes(gitHooksSetting),
     items, blockers, references};
 }
 
@@ -451,16 +473,24 @@ function present(plan, action, uninstall) {
   return report;
 }
 
-function recoveryVerified(report, results, readback, user) {
+function recoveryVerified(plan, report, results, readback, user) {
   if (report.expired || report.blockers.length || results.some(row => row.status === 'failed')) return false;
-  // The Git install also cleans the old lock, even if core.hooksPath already looks correct.
-  if (!user && !results.some(row => row.id === 'git-hooks' && row.status === 'applied')) return false;
+  // Repository recovery always checks the old Git lock. Without demand it can finish
+  // removal, or verify the installation retained for a different project.
+  const git = results.find(row => row.id === 'git-hooks');
+  if (!user && git?.status !== 'applied' &&
+      !(git?.change === 'remove' && git.status === 'retained' && !git.blockers.length)) return false;
   // User trust and remote CI are observations outside the installer's control.
   const applied = new Set(results.map(row => row.id));
   const required = readback.items.filter(item => applied.has(item.id) || (user
     ? item.scope === 'user' && item.id !== 'user-codex-hook-trust'
-    : item.id === 'git-hooks' || pluginIds.includes(item.id)));
-  return required.every(item => (item.configurationStatus ?? item.status) === 'pass');
+    : item.id === 'git-hooks' || injectionSettingIds.includes(item.id)));
+  const installedForContainer = plan.keepProjectGitHooksDisabled && git?.change === 'install' && git.status === 'applied';
+  return required.every(item => (item.configurationStatus ?? item.status) === 'pass' ||
+    (item.status === 'disabled' && (
+      (item.id === 'git-hooks' && git?.change === 'remove' && git.status === 'applied') ||
+      (item.id === gitHooksSetting && installedForContainer)
+    )));
 }
 
 /** The status, planning and mutation paths project the same inventory. */
@@ -525,7 +555,7 @@ export async function projectInjection(action, {
         }
       }
       const readback = present(await build({...context, uninstall: false, observe: true}), 'status', false);
-      if (lease.recovering && !recoveryVerified(report, results, readback, user)) {
+      if (lease.recovering && !recoveryVerified(plan, report, results, readback, user)) {
         throw Object.assign(new Error('uninstall-recovery-required: 安装回读未通过'), {reason: 'uninstall-recovery-required'});
       }
       needsRecovery = uninstall && needsRecovery && results.some(row => row.status === 'failed');

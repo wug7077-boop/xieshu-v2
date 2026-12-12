@@ -1143,13 +1143,12 @@ export function userHookCodexRegistry({runtimeStatePath, filename, env, workspac
   }};
 }
 
-// Current portable commands use git in their shell cwd. Codex locates authorization
-// using the workspace from the payload, which may belong to a different checkout.
+// Portable commands resolve their Git root in the shell, independently of the payload.
 function portableCommandRoot(cwd, env) {
   try {
     return execFileSync('git', ['--no-optional-locks', 'rev-parse', '--show-toplevel'], {
       cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000,
-    }).trimEnd();
+    }).replace(/\n+$/, '');
   } catch {
     return null;
   }
@@ -1172,8 +1171,10 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
     const { managed, positions, disabled } = hookEntries(config, agent, definition);
     if ((!source && disabled) || !managed.length) return false;
 
+    const portableRoot = portableCommandRoot(cwd, env) ?? (agent === 'claude' && env.CLAUDE_PROJECT_DIR
+      ? portableCommandRoot(path.resolve(cwd, env.CLAUDE_PROJECT_DIR), env) : null);
     const support = source && codexRegistry && repositoryCodexSupport(top, {
-      definition, controlRoot, cwd, env, ...codexRegistry, portableRoot: portableCommandRoot(cwd, env),
+      definition, controlRoot, cwd, env, ...codexRegistry, portableRoot,
     });
     let matchesCommand = support?.matchesCommand;
     if (!matchesCommand) {
@@ -1183,7 +1184,9 @@ export function hasActiveRepoSessionHook(top, agent, definition, {
         portable, bound, allowImplicitBound: true, controlRoot, statePath, cwd, top, env,
       }) ?? [];
       const options = {definition, controlRoot};
-      if (portable) commands.push(hookCommand(agent, {...options, portable: true}));
+      if (portable && resolvesTo(portableRoot, realpathSync(top))) {
+        commands.push(hookCommand(agent, {...options, portable: true}));
+      }
       if (bound) commands.push(hookCommand(agent, options), hookCommand(agent, {...options, statePath}));
       matchesCommand = command => commands.includes(command) ||
         (acceptPreviousRelease && matchesPreviousRelease(command, agent, definition, statePath));

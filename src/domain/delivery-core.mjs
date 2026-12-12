@@ -10,6 +10,128 @@ export const GATE_VERDICTS = Object.freeze([
 
 const text = value => typeof value === 'string' && value.length > 0 && value === value.trim();
 const digest = value => bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(value))));
+const SHA40 = /^[a-f0-9]{40}$/;
+const SINGLE_LINE_ID = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
+const UNSAFE_REASON_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
+
+export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
+export const MIN_MAX_REVIEW_ROUNDS = 1;
+export const MAX_MAX_REVIEW_ROUNDS = 20;
+export const REVIEW_RISK_REASON_LIMIT = 1000;
+export const INITIAL_READ_UNAVAILABLE_DELAY_MS = 5_000;
+export const MAX_READ_UNAVAILABLE_DELAY_MS = 60_000;
+export const HISTORY_BUDGET_MAX_EVENTS = 35_000;
+export const HISTORY_BUDGET_MAX_BYTES = 35_000_000;
+
+const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+function compactActivityReceipt(receipt) {
+  if (!isPlainObject(receipt)) return receipt;
+  const compact = {};
+  if (Object.hasOwn(receipt, 'ok')) compact.ok = receipt.ok;
+  if (Object.hasOwn(receipt, 'role')) compact.role = receipt.role;
+  if (Object.hasOwn(receipt, 'writer')) {
+    const writer = receipt.writer;
+    if (isPlainObject(writer)) {
+      const compactWriter = {};
+      if (Object.hasOwn(writer, 'status')) compactWriter.status = writer.status;
+      if (Object.hasOwn(writer, 'holder')) compactWriter.holder = writer.holder;
+      compact.writer = compactWriter;
+    } else {
+      compact.writer = writer;
+    }
+  }
+  if (isPlainObject(receipt.result)) {
+    const result = {};
+    const rawTree = receipt.result.worktree;
+    if (isPlainObject(rawTree)) {
+      const worktree = {};
+      if (rawTree.path !== undefined) worktree.path = rawTree.path;
+      if (rawTree.branch !== undefined) worktree.branch = rawTree.branch;
+      if (isPlainObject(rawTree.identity) && rawTree.identity.key !== undefined) {
+        worktree.identity = {key: rawTree.identity.key};
+      }
+      if (Object.keys(worktree).length > 0) result.worktree = worktree;
+    }
+    const sessionId = receipt.result.launch?.outcome?.sessionId;
+    if (sessionId !== undefined) {
+      result.launch = {outcome: {sessionId}};
+    }
+    if (Object.keys(result).length > 0) compact.result = result;
+  }
+  return compact;
+}
+
+/** Trim bulky workspace prompt and launch metadata before passing task to periodic Activities. */
+export function compactActivityTask(task) {
+  if (!task) return undefined;
+  const plan = isPlainObject(task.plan)
+    ? {
+        operationId: task.plan.operationId,
+        ...(Object.hasOwn(task.plan, 'enableGitHooks') ? {enableGitHooks: task.plan.enableGitHooks} : {}),
+      }
+    : undefined;
+  return {
+    input: task.input,
+    ...(Object.hasOwn(task, 'receipt') ? {receipt: compactActivityReceipt(task.receipt)} : {}),
+    ...(plan !== undefined ? {plan} : {}),
+  };
+}
+
+/** Exponential backoff for read-unavailable retries (5s -> 10s -> 20s -> 40s -> 60s). */
+export function nextReadUnavailableDelayMs(
+  currentDelayMs,
+  {initialMs = INITIAL_READ_UNAVAILABLE_DELAY_MS, maxMs = MAX_READ_UNAVAILABLE_DELAY_MS} = {},
+) {
+  const current = typeof currentDelayMs === 'number' && !Number.isNaN(currentDelayMs) ? currentDelayMs : initialMs;
+  return Math.min(Math.max(current, initialMs) * 2, maxMs);
+}
+
+/** Decide when an in-flight Run should stop timer retries and wait passively for recheck. */
+export function isHistoryBudgetNearLimit(
+  info,
+  {maxEvents = HISTORY_BUDGET_MAX_EVENTS, maxBytes = HISTORY_BUDGET_MAX_BYTES} = {},
+) {
+  const {historyLength = 0, historySize = 0, continueAsNewSuggested = false} = info ?? {};
+  return Boolean(continueAsNewSuggested) || historyLength >= maxEvents || historySize >= maxBytes;
+}
+
+export function isValidMaxReviewRounds(value) {
+  return Number.isSafeInteger(value) && value >= MIN_MAX_REVIEW_ROUNDS && value <= MAX_MAX_REVIEW_ROUNDS;
+}
+
+/** Validate a maintainer's review-risk acceptance decision against the pinned circuit-broken candidate. */
+export function validateReviewRiskAcceptance(decision, expected) {
+  if (!decision || typeof decision !== 'object' || Array.isArray(decision)) {
+    return {valid: false, reason: '风险接受决定须为 JSON 对象'};
+  }
+  if (!expected || typeof expected !== 'object' || !text(expected.repository) || !SHA40.test(expected.sha ?? '')) {
+    return {valid: false, reason: '缺少有效的熔断目标绑定'};
+  }
+  const {repository, sha, decisionId, reason} = decision;
+  if (typeof repository !== 'string' || repository !== expected.repository) {
+    return {valid: false, reason: '风险接受决定须匹配原仓库'};
+  }
+  if (typeof sha !== 'string' || !SHA40.test(sha) || sha !== expected.sha) {
+    return {valid: false, reason: '风险接受决定须匹配当前熔断候选的完整 40 位 SHA'};
+  }
+  if (!text(decisionId) || !SINGLE_LINE_ID.test(decisionId)) {
+    return {valid: false, reason: '决定 ID 须为 128 字符以内的非空单行标识'};
+  }
+  if (typeof reason !== 'string' || !reason.trim() || reason.length > REVIEW_RISK_REASON_LIMIT ||
+      UNSAFE_REASON_CONTROL.test(reason) || (typeof reason.isWellFormed === 'function' && !reason.isWellFormed())) {
+    return {valid: false, reason: `风险接受理由须为不超过 ${REVIEW_RISK_REASON_LIMIT} 字符的非空安全文本`};
+  }
+  return {
+    valid: true,
+    decision: {
+      repository,
+      sha,
+      decisionId,
+      reason: reason.trim(),
+    },
+  };
+}
 
 /** Pin the declared order and hash a canonical projection of each entry. */
 export function parseGateManifest(entries) {
@@ -126,7 +248,7 @@ export function gateFailureVerdict(error, fallback) {
   return fallback;
 }
 
-export function evaluateReviewFeedback(target, review) {
+export function evaluateReviewFeedback(target, review, {respectSeverity = true} = {}) {
   if (!validGateTarget(target)) return {verdict: 'block-for-human', reason: 'invalid-review-binding'};
   if (review === undefined) return {verdict: 'read-unavailable'};
   if (review === null) return {verdict: 'pass'};
@@ -135,7 +257,9 @@ export function evaluateReviewFeedback(target, review) {
   }
   if (!review.enabled) return {verdict: 'block-for-human', reason: 'review-disabled'};
   if (review.status !== 'completed') return {verdict: 'wait', reason: 'review-pending'};
-  if (review.findings?.length) return {verdict: 'reject-to-author', reason: 'review-findings'};
+  const findings = Array.isArray(review.findings) ? review.findings : [];
+  const rejected = respectSeverity ? findings.some(item => item?.severity !== 'advisory') : findings.length > 0;
+  if (rejected) return {verdict: 'reject-to-author', reason: 'review-findings'};
   return {verdict: 'pass'};
 }
 

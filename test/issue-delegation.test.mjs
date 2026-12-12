@@ -13,14 +13,24 @@ import { issueCoordinatorSettings } from '../src/control/controller-wake-client.
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation, reconcileDeliveryCandidateReview } from '../src/control/issue-delegation.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
-import { setFlowPluginEnabled, setIssueReviewSettings } from '../src/control/flow-plugins.mjs';
 import { setAgentProfile } from '../src/control/agent-profiles.mjs';
+import { putSetting, setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
+import { issueCard } from '../src/domain/issue-card.mjs';
 import { candidateCountFromMessage } from '../src/domain/issue-delegation.mjs';
-import { REVIEW_REPORT_SUBJECT, REVIEW_WORKSPACE_ROLE } from '../src/domain/issue-review.mjs';
+import {
+  DEFAULT_REVIEW_FINDING_SEVERITY,
+  REVIEW_FINDING_SEVERITIES,
+  REVIEW_REPORT_SUBJECT,
+  REVIEW_WORKSPACE_ROLE,
+  isBlockingReviewFinding,
+  partitionReviewFindings,
+  reviewFindingSeverity,
+  sameReviewConclusion,
+} from '../src/domain/issue-review.mjs';
 import { WORKER_REPORT_SUBJECT } from '../src/domain/issue-worker-report.mjs';
 import { bindPathPolicy } from '../src/domain/path-policy.mjs';
 import { projectDigest } from '../src/domain/project.mjs';
@@ -37,7 +47,7 @@ const candidate = {key: 'implementation', round: 'r1', kind: 'candidate', object
 const acceptance = 'AC1 核对固定基线\nAC2 回报测试证据';
 
 // 钩子开关固定在建树计划里：由原工单登记的 Activity 交给派工入口。
-async function fixture(t, {enableHooks = false, background = false} = {}) {
+async function fixture(t, {enableHooks = false, background = false, openPathPolicy = false} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-issue-delegation-test-'));
   const git = (cwd, ...args) => command('git', args, cwd).then(value => value.trim());
   let listening, store;
@@ -75,7 +85,7 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
     const branch = 'xieshu/' + threadId;
     const tree = await createTree({name: threadId, branch, issue, base: baseSha});
     const policy = bindPathPolicy(REPOSITORY, threadId, {rules: [{id: 'project.secret', path: 'secret/'}], exceptions: []},
-      {mode: 'strict', paths: profile.allowedPaths});
+      openPathPolicy ? {mode: 'open'} : {mode: 'strict', paths: profile.allowedPaths});
     const intake = {workflowId: threadId, repository: REPOSITORY, issue, profileDigest, issueCard: {acceptance}};
     const binding = {workflowId: threadId, repository: REPOSITORY, issue, branch, sessionId: session, workspaceIdentity: tree.identity.key,
       baseSha, pathPolicyDigest: policy.digest};
@@ -89,6 +99,7 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
   }
 
   const state = {starts: [], creates: [], loseCreate: false, loseStart: false, holdReadback: false, holdB: false,
+    failNextSessionList: 0,
     terminal: false, mail: [], runs: [], runCurrent: [], inboxes: [], checkedTerminals: [], senderAvailable: true,
     advertisedHandle: COORDINATOR, coordinatorTerminal: {handle: COORDINATOR, connected: true, writable: true,
       orphaned: false, worktreeId: 'sender-tree', tabId: 'sender-tab', leafId: 'sender-leaf'}};
@@ -124,6 +135,10 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
       }
       case 'agent list': {
         const target = lookup(option('--worktree'));
+        if (state.failNextSessionList > 0) {
+          state.failNextSessionList--;
+          throw new Error('工作树会话列表暂不可读');
+        }
         return reply({agents: state.starts.filter(start => start.worktreeId === target.id)
           .map(start => ({orcaSessionId: start.sessionId, worktreeId: start.worktreeId, agent: start.agent,
             ...(start.paneKey ? {kind: 'terminal', paneKey: start.paneKey} : {kind: 'chat'})}))});
@@ -265,7 +280,7 @@ async function fixture(t, {enableHooks = false, background = false} = {}) {
   const main = await client('agent', {session: MAIN, threadId: id, issue: 1});
   const other = await client('agent', {session: OTHER, threadId: otherId, issue: 2});
   const user = await client('workbench');
-  const setDual = enabled => setFlowPluginEnabled('dual-candidate', enabled, {filename, repository: REPOSITORY});
+  const setDual = enabled => setSetting('candidates.dualCandidate', enabled, {filename, repository: REPOSITORY});
   return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename, setDual, run,
     gateway, setServiceOnline, registration: contexts.get(id + '-intake'), otherRegistration: contexts.get(otherId + '-intake')};
 }
@@ -559,7 +574,7 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   const advance = (reported = candidate, observed = candidate) => advanceDeliveryCandidateReview(f.store, registration, reported,
     {run: f.run, observe: async () => observed});
   const settings = {filename: f.filename, repository: REPOSITORY};
-  await setIssueReviewSettings({agent: 'codex', model: 'review-code', effort: 'high'}, settings);
+  await setAgentProfile({role: 'review', repository: settings.repository, agent: 'codex', model: 'review-code', effort: 'high'}, settings);
 
   assert.equal((await advance({...candidate, reportId: 'old'})).status, 'candidate-changed');
   assert.equal(f.state.creates.length, 0);
@@ -570,7 +585,7 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   const [reserved] = f.store.issueDelegations(f.id);
   assert.deepEqual([reserved.deliveryReview, reserved.agent, reserved.model, reserved.effort, reserved.coordinatorSessionId],
     [true, 'codex', 'review-code', 'high', CONTROLLER_CALLER]);
-  await setIssueReviewSettings({agent: 'antigravity', model: 'review-ag'}, settings);
+  await setAgentProfile({role: 'review', repository: settings.repository, agent: 'antigravity', model: 'review-ag'}, settings);
   f.state.loseStart = false;
   f.state.holdReadback = false;
   assert.equal((await advance()).status, 'assigned');
@@ -597,7 +612,7 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   await f.git(parent.path, 'commit', '--allow-empty', '-m', 'changed reviewer');
   const last = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'last'};
   const beforeChange = await f.main.delegate(f.id, {key: 'before-change', kind: 'review', sha: last.sha, objective: '提前核对新候选'});
-  await setIssueReviewSettings({model: 'review-ag-next'}, settings);
+  await setAgentProfile({role: 'review', repository: settings.repository, model: 'review-ag-next'}, settings);
   assert.equal((await advance(last, last)).status, 'assigned');
   const reviews = f.store.issueDelegations(f.id).filter(record => record.scope.baseSha === last.sha);
   assert.deepEqual(reviews.map(record => [record.agent, record.model, !!record.deliveryReview]), [
@@ -608,7 +623,7 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   await f.git(parent.path, 'commit', '--allow-empty', '-m', 'changed reasoning effort');
   const effortChange = {sha: await f.git(parent.path, 'rev-parse', 'HEAD'), reportId: 'effort'};
   const preReview = await f.main.delegate(f.id, {key: 'before-effort', kind: 'review', sha: effortChange.sha, objective: '提前核对候选'});
-  await setIssueReviewSettings({effort: 'high'}, settings);
+  await setAgentProfile({role: 'review', repository: settings.repository, effort: 'high'}, settings);
   assert.equal((await advance(effortChange, effortChange)).status, 'assigned');
   const newReview = f.store.issueDelegations(f.id).find(record => record.deliveryReview && record.scope.baseSha === effortChange.sha);
   assert.notEqual(newReview.operationId, preReview.operationId);
@@ -624,18 +639,18 @@ test('v1 review reads the current profile after Git proof, both to adopt a pre-r
     const mode = reuse ? 'reuse' : 'new';
     await f.git(parent.path, 'commit', '--allow-empty', '-m', mode);
     const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
-    await setIssueReviewSettings(frozen, settings);
+    await setAgentProfile({role: 'review', repository: settings.repository, ...frozen}, settings);
     const proposed = await f.main.delegate(f.id, {
       key: 'pending-proof-' + mode, kind: 'review', sha, objective: '提前核对候选',
     });
     assert.equal(proposed.status, 'assigned');
-    await setIssueReviewSettings({model: 'old-choice', effort: 'low'}, settings);
+    await setAgentProfile({role: 'review', repository: settings.repository, model: 'old-choice', effort: 'low'}, settings);
     const current = reuse ? frozen : {agent: 'codex', model: 'new-choice', effort: 'medium'};
     let checked = 0;
     const run = async (program, args, ...rest) => {
       if (program === 'git' && args[0] === 'merge-base' && args[1] === '--is-ancestor' && args[2] === sha) {
         checked++;
-        await setIssueReviewSettings(current, settings);
+        await setAgentProfile({role: 'review', repository: settings.repository, ...current}, settings);
       }
       return f.run(program, args, ...rest);
     };
@@ -764,7 +779,7 @@ test('AC2/AC3: competing submissions share one operation and scope or target dri
 
 test('#123 AC2: 停用命名开关后新建的 Worker 树保留初始名称，续办只按现值记录', async t => {
   const f = await fixture(t);
-  await setFlowPluginEnabled('orca-issue-display-name', false, {filename: f.filename});
+  await setSetting('orca.worktreeDisplayName', false, {filename: f.filename});
   const assigned = await f.main.delegate(f.id, worker);
   assert.equal(assigned.status, 'assigned');
   assert.equal(f.state.creates[0].displayName, f.id + '-' + assigned.operationId);
@@ -786,7 +801,7 @@ test('AC4/AC5: the current entry records the single choice, then a new double de
   assert.equal((await f.user.view(f.id)).requests[0].requestId, pending.request.requestId);
   assert.equal(f.state.starts.length, 0);
 
-  f.store.putFlowPlugin({id: 'workbench-control', enabled: false});
+  putSetting(f.store, 'interaction.operatorChannel', 'main-agent');
   await fails(f.user.answer(f.id, pending.request.requestId, {operationKey: 'old-entry', answer: {option: '单候选（默认）'}}), 'channel-changed');
   const nativeUser = {entry: 'main-agent'};
   const one = await f.main.answer(f.id, pending.request.requestId,
@@ -846,6 +861,104 @@ test('AC4: already confirmed double uses the original user event, with no Worker
   assert.equal(f.state.starts.length, 1);
 });
 
+test('authoritative delegation rechecks the selected container before B and resumes after B without the legacy archive', async t => {
+  const f = await fixture(t);
+  const {projectId} = f.store.projectIdentity(REPOSITORY);
+  const containerId = 'single-pr-default';
+  const patch = set => f.store.putContainerConfigOverride(projectId, containerId, {set},
+    {expectedRevision: f.store.containerConfigOverride(projectId, containerId).revision});
+  const phase = phase => f.store.putConfigMigration({migrationKey: 'container-config-v1', phase});
+  phase('cutover-frozen');
+  const db = new DatabaseSync(f.filename);
+  t.after(() => db.close());
+  db.exec(`CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT);
+    INSERT INTO flow_plugins VALUES('dual-candidate', 'repository:${REPOSITORY}', '{"enabled":true}');`);
+  f.store.putGlobalConfig({set: {'orca.worktreeDisplayName': false}}, {expectedRevision: 0});
+  patch({'candidates.dualCandidate': true, 'review.dispatchEnabled': false});
+  const reply = await f.user.message(f.id, {operationKey: 'authoritative-dual', text: '双候选'});
+  const request = {...candidate, decision: {count: 2, sequence: reply.sequence}};
+  f.state.afterStart = start => {
+    if (start.brief.includes('本轮候选 A。')) patch({'candidates.dualCandidate': false});
+  };
+  assert.equal((await f.main.delegate(f.id, request)).status, 'extension-unavailable');
+  f.state.afterStart = undefined;
+  assert.equal(f.state.starts.length, 1);
+  assert.equal((await f.main.delegate(f.id, request)).status, 'extension-unavailable');
+  patch({'candidates.dualCandidate': true});
+  const assigned = await f.main.delegate(f.id, request);
+  assert.deepEqual(assigned.dualCandidate.candidates.map(item => item.status), ['assigned', 'assigned']);
+  assert.equal(f.state.creates.every(tree => !tree.displayName.startsWith('#1 Worker')), true);
+  patch({'candidates.dualCandidate': false});
+  phase('retired');
+  db.exec('DROP TABLE flow_plugins');
+  assert.deepEqual((await f.main.delegate(f.id, request)).dualCandidate, assigned.dualCandidate);
+  assert.equal(f.state.starts.length, 2);
+
+  await setAgentProfile({role: 'review', repository: REPOSITORY, agent: 'codex', model: 'review-model', effort: 'high'},
+    {filename: f.filename});
+  const review = {key: 'authoritative-review', kind: 'review', sha: f.baseSha, objective: '核对候选'};
+  const heldReview = await f.main.delegate(f.id, review);
+  assert.equal(heldReview.status, 'review-disabled');
+  patch({'review.dispatchEnabled': true});
+  const assignedReview = await f.main.delegate(f.id, review);
+  assert.equal(assignedReview.operationId, heldReview.operationId);
+  assert.deepEqual([assignedReview.status, assignedReview.agent, assignedReview.model, assignedReview.effort],
+    ['assigned', 'codex', 'review-model', 'high']);
+});
+
+test('authoritative B reservation without a native launch rechecks the switch on same-key retry', async t => {
+  const f = await fixture(t);
+  const {projectId} = f.store.projectIdentity(REPOSITORY);
+  const patch = set => f.store.putContainerConfigOverride(projectId, 'single-pr-default', {set},
+    {expectedRevision: f.store.containerConfigOverride(projectId, 'single-pr-default').revision});
+  f.store.putConfigMigration({migrationKey: 'container-config-v1', phase: 'cutover-frozen'});
+  f.store.putGlobalConfig({set: {'orca.worktreeDisplayName': false}}, {expectedRevision: 0});
+  patch({'candidates.dualCandidate': true});
+  const choice = await f.user.message(f.id, {operationKey: 'reserve-b-before-launch', text: '双候选'});
+  const request = {...candidate, decision: {count: 2, sequence: choice.sequence}};
+  f.state.afterStart = start => {
+    if (start.brief.includes('本轮候选 A。')) f.state.failNextSessionList = 1;
+  };
+
+  const first = await f.main.delegate(f.id, request);
+  f.state.afterStart = undefined;
+  assert.equal(first.status, 'dual-candidate');
+  assert.deepEqual(first.dualCandidate.candidates.map(item => item.status), ['assigned', 'pending-reconciliation']);
+  const reservedB = f.store.issueDelegations(f.id).find(item => item.slot === 'B');
+  assert.ok(reservedB);
+  assert.equal(reservedB.status, 'pending-reconciliation');
+  const bClaim = await readWorktreeWriter(reservedB.target.path,
+    {repository: REPOSITORY, workspaceIdentity: reservedB.target.identity});
+  assert.equal(bClaim.operation.launchState, 'reserved');
+  assert.equal(f.state.starts.length, 1, 'the first native worker dispatch is A only');
+
+  patch({'candidates.dualCandidate': false});
+  const retry = await f.main.delegate(f.id, request);
+  assert.equal(retry.status, 'extension-unavailable');
+  const unchangedClaim = await readWorktreeWriter(reservedB.target.path,
+    {repository: REPOSITORY, workspaceIdentity: reservedB.target.identity});
+  assert.equal(unchangedClaim.operation.launchState, 'reserved');
+  assert.equal(f.state.starts.length, 1, 'disabled B must not cross the native launch boundary');
+
+  patch({'candidates.dualCandidate': true});
+  f.state.holdB = true;
+  const lostReceipt = await f.main.delegate(f.id, request);
+  assert.equal(lostReceipt.status, 'dual-candidate');
+  assert.equal(lostReceipt.dualCandidate.candidates[1].status, 'pending-reconciliation');
+  const attemptedClaim = await readWorktreeWriter(reservedB.target.path,
+    {repository: REPOSITORY, workspaceIdentity: reservedB.target.identity});
+  assert.equal(attemptedClaim.operation.launchState, 'attempted');
+  assert.equal(f.state.starts.length, 2);
+
+  patch({'candidates.dualCandidate': false});
+  f.state.holdB = false;
+  const resumed = await f.main.delegate(f.id, request);
+  assert.equal(resumed.status, 'dual-candidate');
+  assert.equal(resumed.dualCandidate.candidates[1].operationId, reservedB.operationId);
+  assert.equal(resumed.dualCandidate.candidates[1].status, 'assigned');
+  assert.equal(f.state.starts.length, 2);
+});
+
 test('#113: 冻结 A/B、停用续办、归集原回执并交回所选版本', async t => {
   const f = await fixture(t);
   f.store.putObserverConfig(f.id, {enabled: false});
@@ -859,10 +972,12 @@ test('#113: 冻结 A/B、停用续办、归集原回执并交回所选版本', a
   f.state.holdB = true;
   let duringDispatch;
   f.state.afterStart = async start => {
-    if (!start.brief.includes('本轮候选 A。')) return;
-    const {rounds: [round]} = await f.main.delegations(f.id);
-    duringDispatch = round.dualCandidate;
-    await f.setDual(false);
+    if (start.brief.includes('本轮候选 A。')) {
+      const {rounds: [round]} = await f.main.delegations(f.id);
+      duringDispatch = round.dualCandidate;
+    } else if (start.brief.includes('本轮候选 B。')) {
+      await f.setDual(false);
+    }
   };
   try {
     const started = await f.main.delegate(f.id, command);
@@ -1063,7 +1178,7 @@ test('#112 AC1–AC4: only the original main session receives the full review of
   const originalReceipt = readA.delegations.find(item => item.operationId === reviewA.operationId).reviewReceipt;
   assert.equal(originalReceipt.conclusion.sha, shaA);
   assert.equal(originalReceipt.conclusion.delegationId, reviewA.operationId);
-  assert.deepEqual(originalReceipt.conclusion.findings, [finding]);
+  assert.deepEqual(originalReceipt.conclusion.findings, [{...finding, severity: 'blocking'}]);
   assert.deepEqual(originalReceipt.conclusion.dismissed, [dismissed]);
   assert.equal(originalReceipt.source.dispatchId, reviewA.assignee.dispatchId);
   await fails(f.user.delegations(f.id), 'scope-denied');
@@ -1163,6 +1278,19 @@ test('#180 AC5: 审查简报要求核对活文档是否随代码同步，并把�
   assert.match(brief, /改动涉及对外 CLI 用法、模块职责、插件边界或架构约束时，对照本次 diff 确认 `README\.md`、`docs\/how-to\/`、`docs\/reference\/` 等对应活文档已同步/u);
   assert.match(brief, /有漂移的记为具体 finding，path 与 line 锚定引入变化的改动行，impact 写明未同步的文档/u);
   assert.match(brief, /`\.scratch\/` 与 `docs\/history\/` 是历史过程快照，不要求回头修改，也不作为漂移上报/u);
+});
+
+test('审查简报要求核对活文档防膨胀与可机械判定约束下沉', async t => {
+  const f = await fixture(t);
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review target');
+  const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const review = await f.main.delegate(f.id, {key: 'review-anti-bloat', kind: 'review', objective: '核对活文档防膨胀审查条款', sha});
+  assert.equal(review.status, 'assigned');
+  const brief = f.state.starts.find(start => start.sessionId === review.assignee.sessionId).brief;
+  assert.match(brief, /核对活文档防膨胀/u);
+  assert.match(brief, /下沉为测试、架构检查或 Hook/u);
+  assert.match(brief, /指向主落点的简短链接/u);
 });
 
 test('#145 AC3: 未完成的审查委托可撤回且重复撤回幂等，重新派发沿原请求去重', async t => {
@@ -1269,7 +1397,7 @@ for (const [format, text] of [
 ]) {
   test('AC4: ' + format + '经原会话入口沿用单候选，零重复提问', async t => {
     const f = await fixture(t);
-    f.store.putFlowPlugin({id: 'workbench-control', enabled: false});
+    putSetting(f.store, 'interaction.operatorChannel', 'main-agent');
     const reply = await f.main.message(f.id, {operationKey: 'approval', text}, {entry: 'main-agent'});
     const input = {...candidate, decision: {count: 1, sequence: reply.sequence, quote: '单候选'}};
     const result = await f.main.delegate(f.id, input);
@@ -1321,6 +1449,8 @@ test('#124: 候选委托随 writer claim 登记任务绑定，源仓里的项目
     } finally { db.close(); }
   };
   const f = await fixture(t, {enableHooks: true});
+  await projectGitHooks('install', f.project, {run: f.run, filename: f.filename});
+  await writeFile(path.join(f.root, '.git/xieshu-v2/git-hooks-fingerprint.json'), '{}');
   const testWork = await f.main.delegate(f.id, worker);
   assert.equal(testWork.status, 'assigned');
   const parent = f.trees.find(tree => tree.linkedIssue === 1);
@@ -1345,7 +1475,7 @@ test('#124: 候选委托随 writer claim 登记任务绑定，源仓里的项目
   assert.equal(rows.at(-1).phase, 'confirmed');
 
   // 源仓装上项目级钩子后只有候选树被拦：范围外的文件提交被拒，审查树照常提交。
-  await projectGitHooks('install', f.project, {run: f.run, enabled: true});
+  await projectGitHooks('install', f.project, {run: f.run, filename: f.filename});
   for (const tree of [a.worktree, review.worktree]) {
     await mkdir(path.join(tree.path, 'docs'));
     await writeFile(path.join(tree.path, 'docs/notes.md'), 'notes\n');
@@ -1353,4 +1483,290 @@ test('#124: 候选委托随 writer claim 登记任务绑定，源仓里的项目
   }
   await assert.rejects(f.git(a.worktree.path, 'commit', '-m', 'outside the delegated scope'), /超出该任务的允许范围/);
   await f.git(review.worktree.path, 'commit', '-m', 'review tree is not managed');
+});
+
+test('candidate delegation from an open issue verifies the hook closure for its strict prefix pin', async t => {
+  const f = await fixture(t, {enableHooks: true, openPathPolicy: true});
+  const install = () => projectGitHooks('install', f.project, {run: f.run, filename: f.filename});
+  const {hooksPath} = await install();
+  await writeFile(path.join(hooksPath, 'src/agents/git-hook-check.mjs'), '// old hook closure\n');
+  const request = {...candidate, paths: ['src/']};
+  const choice = await f.main.delegate(f.id, request);
+  await f.user.answer(f.id, choice.request.requestId, {operationKey: 'one', answer: {option: '单候选（默认）'}});
+  const before = f.trees.length;
+  await assert.rejects(f.main.delegate(f.id, request), {
+    code: 'path-scope-hook-upgrade-required', message: /先运行 .*git-hooks install.*重装/,
+  });
+  assert.equal(f.trees.length, before);
+  assert.equal(f.state.starts.length, 0);
+  await install();
+  const assigned = await f.main.delegate(f.id, request);
+  assert.equal(assigned.status, 'assigned');
+  const db = new DatabaseSync(path.join(f.root, '.git/xieshu-v2/writer-claims.sqlite'), {readOnly: true});
+  try {
+    const pin = JSON.parse(db.prepare('SELECT path_policy FROM writer_bindings').get().path_policy);
+    assert.deepEqual([pin.mode, pin.allowlist], ['strict', ['src/']]);
+  } finally { db.close(); }
+});
+
+test('TD-01a AC1/AC4: review severity contract, threat-model brief, legacy idempotency, and review.reported breakdown', async t => {
+  assert.deepEqual(REVIEW_FINDING_SEVERITIES, ['blocking', 'advisory']);
+  assert.equal(DEFAULT_REVIEW_FINDING_SEVERITY, 'blocking');
+  assert.equal(reviewFindingSeverity({severity: 'advisory'}), 'advisory');
+  assert.equal(reviewFindingSeverity({severity: 'blocking'}), 'blocking');
+  assert.equal(reviewFindingSeverity({}), 'blocking');
+  assert.equal(reviewFindingSeverity(null), 'blocking');
+  assert.equal(isBlockingReviewFinding({severity: 'advisory'}), false);
+  assert.equal(isBlockingReviewFinding({severity: 'blocking'}), true);
+  assert.equal(isBlockingReviewFinding({}), true);
+
+  const sampleBlocking = {path: 'src/main.mjs', line: 1, side: 'candidate', trigger: 't1', impact: 'i1', evidence: 'e1', counterevidence: 'c1'};
+  const sampleAdvisory = {path: 'src/main.mjs', line: 2, side: 'candidate', severity: 'advisory', trigger: 't2', impact: 'i2', evidence: 'e2', counterevidence: 'c2'};
+  const partitioned = partitionReviewFindings([sampleBlocking, sampleAdvisory]);
+  assert.deepEqual(partitioned, {blocking: [sampleBlocking], advisory: [sampleAdvisory]});
+  assert.deepEqual(partitionReviewFindings(null), {blocking: [], advisory: []});
+
+  assert.equal(sameReviewConclusion(
+    {delegationId: 'd1', findings: [sampleBlocking]},
+    {delegationId: 'd1', findings: [{...sampleBlocking, severity: 'blocking'}]},
+  ), true);
+  assert.equal(sameReviewConclusion(
+    {delegationId: 'd1', findings: [sampleBlocking]},
+    {delegationId: 'd1', findings: [{...sampleBlocking, severity: 'advisory'}]},
+  ), false);
+
+  const f = await fixture(t);
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review severity target');
+  const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const review = await f.main.delegate(f.id, {key: 'review-severity', kind: 'review', objective: '核对严重度分级与威胁模型', sha});
+  assert.equal(review.status, 'assigned');
+  const brief = f.state.starts.find(start => start.sessionId === review.assignee.sessionId).brief;
+  assert.match(brief, /blocking.*真实运行路径可达的功能错误/u);
+  assert.match(brief, /advisory.*内部受信任 SQLite 字段/u);
+  assert.match(brief, /禁止为此强制要求叠加防御性代码/u);
+  assert.match(brief, /severity: "blocking" \| "advisory"（省略默认 "blocking"）/u);
+
+  const checks = [{criterion: 'AC1', result: '已核对', evidence: '固定提交回读'}];
+  const sendReview = (record, findings) => {
+    const {runId, taskId, dispatchId, sessionId} = record.assignee;
+    const sequence = f.state.mail.length + 1;
+    const id = 'review-severity-mail-' + sequence;
+    f.state.mail.push({id, sequence, run_id: runId, to_handle: 'run:' + runId,
+      from_handle: 'orca_session_id:' + sessionId, type: 'worker_done', subject: REVIEW_REPORT_SUBJECT,
+      payload: JSON.stringify({taskId, dispatchId, outcome: 'succeeded'}),
+      body: JSON.stringify({delegationId: record.operationId, sessionId, sha: record.scope.baseSha, checks, findings, dismissed: []})});
+    return f.main.collectWorkerReports(f.id, {messageId: id});
+  };
+
+  for (const badSeverity of ['warning', '', null, 'BLOCKING', 42]) {
+    await assert.rejects(sendReview(review, [{...sampleBlocking, severity: badSeverity}]), {
+      status: 400,
+      code: 'invalid-review-severity',
+      message: '审查发现严重度须为 blocking 或 advisory',
+    });
+  }
+
+  // Simulate legacy SQLite receipt saved without `severity` on its finding: redelivering the same conclusion
+  // normalized with default `severity: 'blocking'` must be idempotent (duplicate: true), not 409.
+  const stored = f.store.issueDelegations(f.id).find(item => item.operationId === review.operationId);
+  f.store.putIssueDelegation({
+    ...stored,
+    reviewReceipt: {
+      conclusion: {
+        delegationId: review.operationId,
+        sessionId: review.assignee.sessionId,
+        sha,
+        checks,
+        findings: [sampleBlocking],
+        dismissed: [],
+      },
+      source: {
+        messageId: 'legacy-msg-1',
+        runId: review.assignee.runId,
+        taskId: review.assignee.taskId,
+        dispatchId: review.assignee.dispatchId,
+      },
+      receivedAt: '2026-12-01T00:00:00.000Z',
+    },
+  });
+  assert.equal((await sendReview(review, [sampleBlocking])).duplicates, 1);
+  assert.equal((await sendReview(review, [{...sampleBlocking, severity: 'blocking'}])).duplicates, 1);
+  await assert.rejects(sendReview(review, [{...sampleBlocking, severity: 'advisory'}]), {
+    status: 409,
+    code: 'review-conclusion-conflict',
+  });
+
+  // Fresh review recording mixed findings persists normalized severities and review.reported breakdown counts.
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review mixed target');
+  const mixedSha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const mixedReview = await f.main.delegate(f.id, {key: 'review-mixed', kind: 'review', objective: '核对混合严重度计数', sha: mixedSha});
+  const mixedFindings = [
+    sampleBlocking,
+    {...sampleBlocking, line: 4, severity: 'blocking', impact: '显式阻塞'},
+    sampleAdvisory,
+  ];
+  assert.equal((await sendReview(mixedReview, mixedFindings)).received, 1);
+  assert.equal((await sendReview(mixedReview, mixedFindings)).duplicates, 1);
+  const savedMixed = f.store.issueDelegations(f.id).find(item => item.operationId === mixedReview.operationId);
+  assert.deepEqual(savedMixed.reviewReceipt.conclusion.findings.map(item => item.severity), ['blocking', 'blocking', 'advisory']);
+  const reported = (await f.user.view(f.id)).events.find(event =>
+    event.type === 'review.reported' && event.review.delegationId === mixedReview.operationId);
+  assert.deepEqual(reported.review, {
+    delegationId: mixedReview.operationId,
+    sha: mixedSha,
+    findings: 3,
+    blockingFindings: 2,
+    advisoryFindings: 1,
+  });
+});
+
+test('TD-01a B2: legacy v1/v2 Runs dispatch strict-findings brief while v3 Runs dispatch blocking/advisory brief', async t => {
+  const f = await fixture(t, {background: true});
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'legacy strict candidate');
+  const legacySha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const legacyHandoff = {sha: legacySha, reportId: 'report-legacy-v2'};
+  const legacyResult = await advanceDeliveryCandidateReview(f.store, f.registration, legacyHandoff, {
+    run: f.run,
+    observe: async () => legacyHandoff,
+    operationKey: 'gate-review-dispatch-legacy',
+    respectSeverity: false,
+  });
+  assert.equal(legacyResult.status, 'assigned');
+  const legacyRecord = f.store.issueDelegations(f.id).find(item => item.operationId === legacyResult.operationId);
+  assert.equal(legacyRecord.scope.review.respectSeverity, false);
+  assert.match(legacyRecord.brief, /本单沿用历史门禁口径：任何写入 findings 的发现都会阻断发布并退回作者返修/u);
+  assert.doesNotMatch(legacyRecord.brief, /advisory/i);
+  assert.doesNotMatch(legacyRecord.brief, /severity/i);
+
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'v3 severity candidate');
+  const v3Sha = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const v3Handoff = {sha: v3Sha, reportId: 'report-v3'};
+  const v3Result = await advanceDeliveryCandidateReview(f.store, f.registration, v3Handoff, {
+    run: f.run,
+    observe: async () => v3Handoff,
+    operationKey: 'gate-review-dispatch-v3',
+    respectSeverity: true,
+  });
+  assert.equal(v3Result.status, 'assigned');
+  const v3Record = f.store.issueDelegations(f.id).find(item => item.operationId === v3Result.operationId);
+  assert.equal(Object.hasOwn(v3Record.scope.review, 'respectSeverity'), false);
+  assert.match(v3Record.brief, /blocking.*真实运行路径可达的功能错误/u);
+  assert.match(v3Record.brief, /advisory.*但不阻断发布/u);
+  assert.match(v3Record.brief, /severity: "blocking" \| "advisory"（省略默认 "blocking"）/u);
+});
+
+test('#392 AC2: independent review frozenBrief forwards issueCard scope/excluded and enforces non-expansion red line', async t => {
+  const f = await fixture(t, {background: true});
+  const parent = f.trees.find(tree => tree.linkedIssue === 1);
+  const fullCard = {
+    scope: '仅修改 src/domain/issue-card.mjs 与 src/control/issue-delegation.mjs',
+    excluded: '- 严禁修改 src/engine/\n- 不改数据库表结构',
+    acceptance,
+  };
+  f.registration.intake.issueCard = fullCard;
+
+  // Non-review delegation does not inject review-only scope/excluded sections.
+  const testDelegation = await f.main.delegate(f.id, worker);
+  assert.equal(testDelegation.status, 'assigned');
+  const testBrief = f.store.issueDelegations(f.id).find(item => item.operationId === testDelegation.operationId).brief;
+  assert.equal(testBrief.includes('登记时固定的工单范围：'), false);
+  assert.equal(testBrief.includes('登记时固定的排除（非目标）：'), false);
+
+  // Delivery review (v3) includes frozen scope, excluded, acceptance, and non-expansion blocking red-line rule.
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review with scope and excluded');
+  const sha1 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const handoff1 = {sha: sha1, reportId: 'report-392-1'};
+  const assigned1 = await advanceDeliveryCandidateReview(f.store, f.registration, handoff1, {
+    run: f.run,
+    observe: async () => handoff1,
+    operationKey: 'gate-review-392-full',
+  });
+  assert.equal(assigned1.status, 'assigned');
+  const review1 = f.store.issueDelegations(f.id).find(item => item.operationId === assigned1.operationId);
+  assert.ok(review1.brief.includes('登记时固定的工单范围：\n> ' + fullCard.scope));
+  assert.ok(review1.brief.includes('登记时固定的排除（非目标）：\n> - 严禁修改 src/engine/\n> - 不改数据库表结构'));
+  assert.ok(review1.brief.includes('登记时固定的验收条件：\n> AC1 核对固定基线\n> AC2 回报测试证据'));
+  assert.match(review1.brief, /严守范围边界：以本单冻结的「范围 \/ 排除（非目标）」为红线.*不得对工单显式排除（非目标）的边界项提出要求扩面的 blocking finding/u);
+
+  // Legacy strict-findings review keeps the red-line rule without introducing advisory/severity wording.
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'legacy review with scope and excluded');
+  const shaLegacy = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const handoffLegacy = {sha: shaLegacy, reportId: 'report-392-legacy'};
+  const assignedLegacy = await advanceDeliveryCandidateReview(f.store, f.registration, handoffLegacy, {
+    run: f.run,
+    observe: async () => handoffLegacy,
+    operationKey: 'gate-review-392-legacy',
+    respectSeverity: false,
+  });
+  assert.equal(assignedLegacy.status, 'assigned');
+  const legacyReview = f.store.issueDelegations(f.id).find(item => item.operationId === assignedLegacy.operationId);
+  assert.ok(legacyReview.brief.includes('登记时固定的工单范围：\n> ' + fullCard.scope));
+  assert.ok(legacyReview.brief.includes('登记时固定的排除（非目标）：\n> - 严禁修改 src/engine/'));
+  assert.match(legacyReview.brief, /严守范围边界：以本单冻结的「范围 \/ 排除（非目标）」为红线.*阻断 finding/u);
+  assert.doesNotMatch(legacyReview.brief, /advisory/i);
+  assert.doesNotMatch(legacyReview.brief, /severity/i);
+
+  // Card without excluded still forwards scope and omits the excluded header cleanly.
+  f.registration.intake.issueCard = {scope: fullCard.scope, acceptance};
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review scope only');
+  const sha2 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const scopeOnly = await f.main.delegate(f.id, {key: 'review-392-scope-only', kind: 'review', sha: sha2, objective: '仅核对范围透传'});
+  assert.equal(scopeOnly.status, 'assigned');
+  const review2 = f.store.issueDelegations(f.id).find(item => item.operationId === scopeOnly.operationId);
+  assert.ok(review2.brief.includes('登记时固定的工单范围：\n> ' + fullCard.scope));
+  assert.equal(review2.brief.includes('登记时固定的排除（非目标）：'), false);
+
+  // Oversized scope/excluded sections are clipped safely without splitting UTF-16 surrogate pairs.
+  const oversized = 'A'.repeat(5999) + '😀' + 'Z'.repeat(50);
+  f.registration.intake.issueCard = {scope: oversized, excluded: oversized, acceptance};
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review oversized sections');
+  const sha3 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const clipped = await f.main.delegate(f.id, {key: 'review-392-clipped', kind: 'review', sha: sha3, objective: '核对超长截断'});
+  assert.equal(clipped.status, 'assigned');
+  const review3 = f.store.issueDelegations(f.id).find(item => item.operationId === clipped.operationId);
+  assert.equal((review3.brief.match(/…（内容已截断，完整正文以登记工单为准）/g) ?? []).length, 2);
+  assert.equal(review3.brief.includes('\uD83D\n'), false);
+  assert.equal(review3.brief.includes('Z'.repeat(50)), false);
+
+  // End-to-end: issueCard parsed from an Issue with fenced Out of Scope paths forwards them into review frozenBrief.
+  const parsedWithFence = issueCard(REPOSITORY, 1, {
+    title: 'Fenced out of scope',
+    body: [
+      '## 目标', '修复审查范围透传',
+      '## 范围', fullCard.scope,
+      '## 验收条件', '- AC1: 保留围栏排除路径',
+      '## Out of Scope', '~~~text', 'src/engine/**', '~~~',
+    ].join('\n'),
+  });
+  assert.equal(parsedWithFence.excluded, '~~~text\nsrc/engine/**\n~~~');
+  f.registration.intake.issueCard = parsedWithFence;
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review fenced excluded');
+  const sha4 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const fencedReview = await f.main.delegate(f.id, {key: 'review-392-fenced', kind: 'review', sha: sha4, objective: '核对围栏排除路径透传'});
+  assert.equal(fencedReview.status, 'assigned');
+  const review4 = f.store.issueDelegations(f.id).find(item => item.operationId === fencedReview.operationId);
+  assert.ok(review4.brief.includes('登记时固定的排除（非目标）：\n> ~~~text\n> src/engine/**\n> ~~~'));
+
+  // End-to-end: ### 方案 nested inside ## 排除 stays in excluded (never hijacks solution) and reaches review frozenBrief.
+  const parsedNestedSubheading = issueCard(REPOSITORY, 1, {
+    title: 'Nested subheading under excluded',
+    body: [
+      '## 目标', '修复审查范围透传',
+      '## 范围', fullCard.scope,
+      '## 验收条件', '- AC1: 保留排除子标题',
+      '## 排除', '### 方案', '迁移数据库',
+    ].join('\n'),
+  });
+  assert.equal(Object.hasOwn(parsedNestedSubheading, 'solution'), false);
+  assert.equal(parsedNestedSubheading.excluded, '### 方案\n迁移数据库');
+  f.registration.intake.issueCard = parsedNestedSubheading;
+  await f.git(parent.path, 'commit', '--allow-empty', '-m', 'review nested excluded subheading');
+  const sha5 = await f.git(parent.path, 'rev-parse', 'HEAD');
+  const nestedSubReview = await f.main.delegate(f.id, {key: 'review-392-nested-sub', kind: 'review', sha: sha5, objective: '核对排除下子标题透传'});
+  assert.equal(nestedSubReview.status, 'assigned');
+  const review5 = f.store.issueDelegations(f.id).find(item => item.operationId === nestedSubReview.operationId);
+  assert.ok(review5.brief.includes('登记时固定的排除（非目标）：\n> ### 方案\n> 迁移数据库'));
 });

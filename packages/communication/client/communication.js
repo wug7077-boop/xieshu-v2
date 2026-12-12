@@ -18,12 +18,13 @@ const referenceStates = {current: '当前生效', superseded: '已被取代', mi
 const referenceKinds = {'investigation-decision': '调查决定', 'issue-approval': '工单定稿'};
 const investigationStates = {pending: '待批准', approved: '已批准', stale: '已失效'};
 const dispatchStates = {delivered: '已派发', 'awaiting-session': '等待绑定会话', 'pending-reconciliation': '派发待核对'};
-// 「调查详情」由流程插件提供；宿主只装配任务对话时没有这个入口。
-const detailsPage = document.querySelector('a[href="/xieshu/flow-plugins/investigations"]')
-  ? '/xieshu/flow-plugins/investigations' : '';
+// 宿主装配 investigations 后，卡片从工作台导航识别「调查详情」入口。
+const detailsPage = document.querySelector('a[href="/xieshu/investigations/"]')
+  ? '/xieshu/investigations/' : '';
 const workerStates = {checkpoint: '阶段进展', needs_input: '待输入', stuck: '受阻', done: 'Worker 已交卷'};
 const noticeLabels = {'user-decision': '需要用户决定', 'commitment-at-risk': '原交付承诺受影响', 'issue-ready': '整单可交付'};
 const driveLabels = {RUNNABLE: '推进中', WAITING_EXTERNAL: '等待外部', WAITING_HUMAN: '待用户交接', TERMINAL: '已结束'};
+const deliveryWaitLabels = {'merge-approval': '待合并批准', 'review-risk-decision': '待审查裁决'};
 const stopReasons = {'block-limit': '连续阻断达到上限', 'native-exit': '主会话退出', interrupted: '原生回合中断', 'api-error': '原生 API 调用失败'};
 let service;
 let threads = [];
@@ -59,6 +60,8 @@ function showFeedback(message = '', status) {
 const subjectOf = thread => thread.issue === null ? thread.repository + ' 任务 ' + thread.task : thread.repository + '#' + thread.issue;
 const readOnly = thread => thread?.capabilities?.includes('read-only-workspace');
 const mergeReceipt = thread => thread?.capabilities?.includes('pr-merge') === false ? null : thread?.mergedDelivery;
+const deliveryWaitLabel = drive => drive?.state === 'WAITING_HUMAN' && Object.hasOwn(deliveryWaitLabels, drive.waiting?.kind)
+  ? deliveryWaitLabels[drive.waiting.kind] : '';
 const capabilityLabels = {'read-only-workspace': '只读工作树', 'communication-thread': '任务对话', 'acceptance-report': '验收报告',
   'pr-merge': 'PR 合并', 'code-write': '代码派工', 'writer-claim': '工作树写入权'};
 const timeOf = value => new Date(value).toLocaleString('zh-CN', {hour12: false});
@@ -196,11 +199,12 @@ function renderInvestigation(event, requests) {
   const submit = () => {
     if (view?.thread.threadId === event.threadId) approveInvestigation(event, revision);
   };
-  if (!readOnly(view.thread) && state === 'pending' && service?.channel === 'workbench') {
+  const writable = !readOnly(view.thread) && !view.thread.releasedAt;
+  if (writable && state === 'pending' && service?.channel === 'workbench') {
     actions.append(submitButton(hostPermissions ? '批准宿主权限实跑' : '批准调查', true, decisionId, submit));
   }
-  else if (!readOnly(view.thread) && state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
-  else if (!readOnly(view.thread) && state === 'approved' && !['delivered', 'awaiting-session'].includes(dispatch?.status)) {
+  else if (writable && state === 'pending') actions.append(element('span', 'hint', '工作台管控已停用，请在任务主 Agent 会话确认并批准。'));
+  else if (writable && state === 'approved' && !['delivered', 'awaiting-session'].includes(dispatch?.status)) {
     actions.append(submitButton('核对派发状态', false, decisionId, submit));
   }
   if (detailsPage) {
@@ -280,12 +284,12 @@ function renderDraft(event, current) {
     for (const item of draft.items.filter(row => row.status === status)) {
       const row = element('li', 'draft-item');
       row.append(element('span', '', item.id + ' · ' + item.text));
-      if (current && service?.entry === 'workbench' && !view?.thread.mergedDelivery) {
+      if (current && service?.entry === 'workbench' && !view?.thread.mergedDelivery && !view?.thread.releasedAt) {
         const change = element('button', 'btn', '提议修改');
         change.type = 'button';
         change.setAttribute('aria-label', '提议修改条目 ' + item.id);
         change.addEventListener('click', () => {
-          if (service?.entry !== 'workbench' || sendingMessage || view?.thread.threadId !== event.threadId) return;
+          if (service?.entry !== 'workbench' || sendingMessage || view?.thread.threadId !== event.threadId || view?.thread.releasedAt) return;
           proposal = { replyTo: sequence, draftItem: item.id, version: draft.version };
           renderComposer();
           messageText.focus();
@@ -329,7 +333,7 @@ function renderWakeAlert(item, event) {
     item.append(element('p', 'hint', event.wakeStatus === 'settled' ? '主会话已接手' : '已登记手动补发'));
     return;
   }
-  if (service?.entry !== 'workbench') return;
+  if (thread.releasedAt || service?.entry !== 'workbench') return;
   const button = element('button', '', '手动重发一次');
   button.type = 'button';
   button.addEventListener('click', async () => {
@@ -346,7 +350,7 @@ function renderWakeAlert(item, event) {
   item.append(button);
 }
 
-function renderEvent(event, requests, references, latestDraftSequence, readSequence) {
+function renderEvent(event, requests, references, latestDraftSequence, readSequence, repository) {
   const internal = event.type === 'worker.reported' || event.type === 'worker.received' || event.type === 'investigation.dispatched';
   const item = element('li', 'event ' + (internal ? 'worker-progress' : event.actor.role === 'agent' ? 'from-agent' : 'from-user'));
   item.id = 'event-' + event.sequence;
@@ -370,11 +374,30 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
   } else if (event.type === 'claim-overdue') {
     renderWakeAlert(item, event);
   } else if (event.type === 'review.reported') {
+    const {delegationId, sha, findings, blockingFindings, advisoryFindings} = event.review;
+    const breakdown = Number.isSafeInteger(blockingFindings) && blockingFindings >= 0 &&
+      Number.isSafeInteger(advisoryFindings) && advisoryFindings >= 0
+      ? `（阻塞 ${blockingFindings} / 建议 ${advisoryFindings}）` : '';
     item.append(element('h3', 'delivery-title', '独立审查结论已到达'),
-      element('p', 'text', `委托 ${event.review.delegationId} · 候选 ${event.review.sha} · ${event.review.findings} 项发现`));
+      element('p', 'text', `委托 ${delegationId} · 候选 ${sha} · ${findings} 项发现${breakdown}`));
   } else if (event.type === 'delivery.changed') {
-    item.append(element('h3', 'delivery-title', '交付状态更新'),
-      element('p', 'text', [event.delivery.phase, event.delivery.sha].filter(Boolean).join(' · ')));
+    const {phase, pr, sha, mergeSha} = event.delivery;
+    const labels = {'evaluating-gates': '已发现候选，进入门禁评估', 'checking-ci': 'PR 已就绪，正在检查 CI',
+      'awaiting-repair-candidate': '候选已打回，等待返修', 'awaiting-base-sync': '需同步最新主线',
+      'awaiting-review-risk-decision': '审查停损，等待人工裁决', 'awaiting-approval': '等待人工合并批准',
+      merged: '已合入主线', cancelled: '交付已取消', closed: '交付已结项', failed: '交付执行失败'};
+    item.append(element('h3', 'delivery-title', '交付状态更新'), element('p', 'text', labels[phase] ?? phase));
+    if (pr) {
+      const link = element('a', '', 'PR #' + pr);
+      link.href = 'https://github.com/' + repository + '/pull/' + pr;
+      item.append(link);
+    }
+    if (sha) item.append(element('p', 'text', '候选 SHA · ' + sha));
+    if (mergeSha) {
+      const link = element('a', '', '合并提交 · ' + mergeSha);
+      link.href = 'https://github.com/' + repository + '/commit/' + mergeSha;
+      item.append(link);
+    }
   } else if (event.type === 'agent.paused') {
     item.append(element('h3', 'delivery-title', '主 Agent 申报阻塞'), element('p', 'text', event.pause.reason));
   } else if (event.type === 'worker.reported') {
@@ -472,6 +495,30 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
   return item;
 }
 
+function renderDeliveryWait(drive, thread, {waiting, reason}, label) {
+  const {kind, pr, sha} = waiting;
+  drive.append(element('strong', 'pill is-wait', label));
+  if (kind === 'merge-approval' && Number.isSafeInteger(pr) && pr > 0) {
+    const pull = element('a', '', 'PR #' + pr);
+    pull.href = 'https://github.com/' + thread.repository + '/pull/' + pr;
+    pull.target = '_blank';
+    pull.rel = 'noopener noreferrer';
+    drive.append(pull);
+  }
+  if (sha) {
+    const candidate = element('span', 'hint', '候选 SHA ');
+    candidate.append(element('code', 'reference', sha));
+    drive.append(candidate);
+  }
+  if (kind === 'merge-approval') {
+    const delivery = element('a', '', '真实交付');
+    delivery.href = '/xieshu/experiments/deliveries?' + new URLSearchParams({repo: thread.repository, delivery: thread.threadId});
+    drive.append(delivery);
+  } else {
+    drive.append(element('span', 'hint', reason));
+  }
+}
+
 // 只有事件、读点或入口变化时才重建时间线；重建前收起未提交的草稿，重建后放回原处。
 function renderThread() {
   section.hidden = !view;
@@ -493,12 +540,16 @@ function renderThread() {
   }
   const drive = byId('thread-drive');
   const driveLabel = driveLabels[driveState?.state];
-  const driveSignature = JSON.stringify([thread.threadId, driveLabel, driveState?.reason, agentStopped]);
+  const driveSignature = JSON.stringify([thread.threadId, driveLabel, driveState?.reason, driveState?.waiting, agentStopped]);
   if (driveSignature !== renderedDrive) {
     renderedDrive = driveSignature;
+    const waitingLabel = !agentStopped && deliveryWaitLabel(driveState);
+    drive.className = waitingLabel ? 'thread-drive feedback' : 'thread-drive';
     drive.hidden = !driveLabel;
     drive.replaceChildren();
-    if (driveLabel) {
+    if (waitingLabel) {
+      renderDeliveryWait(drive, thread, driveState, waitingLabel);
+    } else if (driveLabel) {
       const tone = agentStopped ? 'is-stopped' : driveState.state.startsWith('WAITING') ? 'is-wait' : 'is-enabled';
       drive.append(element('span', 'pill ' + tone, agentStopped ? '异常已停止' : driveLabel),
         agentStopped ? pointer(agentStopped.sequence, stopReasons[agentStopped.reason] ?? '停止报告')
@@ -506,7 +557,8 @@ function renderThread() {
     }
   }
   // 审批卡失效或等待原因变化时可以没有新事件。
-  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.capabilities, service?.channel, service?.entry,
+  const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.releasedAt,
+    thread.capabilities, service?.channel, service?.entry,
     events.filter(event => event.type === 'claim-overdue').map(event => [event.sequence, event.wakeStatus, event.pendingItemIds]),
     investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1), card.waitingReason])]);
   if (signature === rendered) return;
@@ -516,7 +568,7 @@ function renderThread() {
     drafts.set(form.dataset.request, form.querySelector('textarea')?.value ?? form.querySelector('input:checked')?.value ?? '');
   }
   const latestDraft = events.findLast(event => event.type === 'draft.submitted');
-  timeline.replaceChildren(...events.map(event => renderEvent(event, requests, references, latestDraft?.sequence, thread.readSequence)));
+  timeline.replaceChildren(...events.map(event => renderEvent(event, requests, references, latestDraft?.sequence, thread.readSequence, thread.repository)));
   for (const form of timeline.querySelectorAll('form[data-request]')) {
     const draft = drafts.get(form.dataset.request) ?? '';
     const textarea = form.querySelector('textarea');
@@ -537,11 +589,13 @@ function renderService() {
   // 管控已开启而本事项尚未定稿：留言和答复仍由任务主 Agent 会话受理，调查审批卡照常办理。
   const beforeFinal = on && service?.entry === 'main-agent';
   const merged = mergeReceipt(view?.thread);
+  const released = Boolean(view?.thread?.releasedAt);
   channelPill.textContent = !service ? '控制端未启动' : on ? '工作台管控已开启' : '工作台管控已停用';
   channelPill.className = 'pill ' + (!service ? '' : on ? 'is-enabled' : 'is-wait');
-  channelNotice.hidden = !merged && on && !beforeFinal;
+  channelNotice.hidden = !merged && !released && on && !beforeFinal;
   channelNotice.textContent = merged
     ? '本事项已合并，历史仍可查看，留言已关闭。'
+    : released ? '本事项已释放主会话，历史仍可查看，留言已关闭。'
     : !service
     ? '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve'
     : beforeFinal
@@ -552,8 +606,10 @@ function renderService() {
 
 // 留言只在本事项由工作台受理且已选中事项时可用；提交期间保持锁定。
 function renderComposer() {
+  const merged = mergeReceipt(view?.thread);
+  const released = Boolean(view?.thread?.releasedAt);
   const disabled = sendingMessage || service?.entry !== 'workbench' ||
-    view?.thread.threadId !== threadId || Boolean(mergeReceipt(view?.thread));
+    view?.thread.threadId !== threadId || Boolean(merged) || released;
   messageText.disabled = sendButton.disabled = disabled;
   cancelProposal.disabled = sendingMessage;
   byId('draft-proposal').hidden = !proposal;
@@ -570,6 +626,8 @@ function renderThreads() {
     const state = element('span', 'thread-state');
     if (readOnly(thread)) state.append(element('span', 'pill', '只读验收'));
     if (thread.agentStopped) state.append(element('span', 'pill is-stopped', '异常已停止'));
+    const waitingLabel = deliveryWaitLabel(thread.driveState);
+    if (waitingLabel) state.append(element('span', 'pill is-wait', waitingLabel));
     if (thread.openRequests) state.append(element('span', 'pill is-wait', thread.openRequests + ' 项待答'));
     if (thread.unread) state.append(element('span', 'count', thread.unread + ' 条待主 Agent 读取'));
     state.append(element('span', 'hint', timeOf(thread.updatedAt)));

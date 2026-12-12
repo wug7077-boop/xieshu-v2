@@ -84,3 +84,22 @@ test('本地预览和归档生成按场景证据区分首轮 V2、当前 V2 和�
     await assert.rejects(preview('deliveryCoreV2', {phase: 'merged', steps: current}, archive), /缺少可识别的行为证据/);
   }
 });
+
+test('仓库内的 product-flows.md 带防手改标记且与元数据登记一致', async () => {
+  const [markdown, rawJson] = await Promise.all([
+    readFile(new URL('../docs/reference/product-flows.md', import.meta.url), 'utf8'),
+    readFile(new URL('../docs/reference/product-flows.json', import.meta.url), 'utf8'),
+  ]);
+  const metadata = JSON.parse(rawJson);
+  assert.match(markdown, /^<!-- 从已归档的试验清单与 docs\/reference\/product-flows\.json 自动生成，请勿手改 -->\n/);
+  const knownIds = new Set(Object.values(metadata.scenarios).map(entry => entry.id));
+  const renderedIds = [...markdown.matchAll(/^\| (S\d{2}[a-z]?) \|/gm)].map(match => match[1]);
+  assert.ok(renderedIds.length > 0, 'product-flows.md 缺少场景行');
+  for (const id of renderedIds) {
+    assert.ok(knownIds.has(id), `product-flows.md 包含未登记场景 ${id}`);
+  }
+  assert.deepEqual(renderedIds, [...renderedIds].sort((a, b) => a.localeCompare(b, 'en')));
+  for (const {title} of metadata.debt) {
+    assert.ok(markdown.includes(`| ${title} |`), `product-flows.md 缺少待开发项 ${title}`);
+  }
+});

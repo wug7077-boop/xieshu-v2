@@ -10,10 +10,13 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
+import { resetAgentProfile } from '../src/control/agent-profiles.mjs';
+import { cutoverConfig, retireConfig } from '../src/control/config-migration.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { digest, grantAccess, machineCredential } from '../src/control/communication-access.mjs';
 import { listenCommunication } from '../src/control/communication-http.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { putArchivedSetting, seedConfigArchive } from './fixtures/config-archive.mjs';
 
 const repo = 'acme/first';
 const otherRepo = 'acme/second';
@@ -277,4 +280,149 @@ test('server.close ends active SSE subscriptions without waiting for either clie
   const ended = feeds.map(({res}) => once(res, 'end'));
   await Promise.all([...ended, new Promise((resolve, reject) =>
     f.server.server.close(error => error ? reject(error) : resolve()))]);
+});
+
+test('pruned legacy SSE cursor resumes with an authorized snapshot after archive retirement', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  const filename = f.env.XIESHU_PROJECT_STATE;
+  seedConfigArchive(f.sql);
+  putArchivedSetting(filename, {id: 'issue-review', scope: 'repository:' + repo, enabled: false});
+  const oldCursor = f.seq();
+  assert.equal(f.sql.prepare('SELECT entity_kind FROM change_stream WHERE change_seq=?').get(oldCursor).entity_kind, 'flow-plugin');
+  const cutover = cutoverConfig(filename, {apply: true});
+  assert.equal(cutover.status, 'ok', JSON.stringify(cutover.conflicts));
+  const retirement = retireConfig(filename, {apply: true});
+  assert.equal(retirement.status, 'ok', JSON.stringify(retirement.conflicts));
+  assert.equal(f.sql.prepare('SELECT entity_kind FROM change_stream WHERE change_seq=?').get(oldCursor).entity_kind, 'flow-plugin');
+
+  f.message(f.first, 'authorized-before-resume');
+  f.message(f.foreign, 'foreign-before-resume');
+  f.writer.pruneChanges(1);
+  const feed = await subscribe(f.server.url + '/v1/events', f.credential('workbench'), {'Last-Event-ID': oldCursor});
+  t.after(() => feed.close());
+  const frame = await feed.next();
+  assert.equal(frame.event, 'snapshot');
+  assert.ok(frame.id > oldCursor);
+  assert.equal(Object.hasOwn(frame.data.snapshot, 'flowPlugins'), false);
+  assert.ok(frame.data.snapshot.threads.some(row => row.threadId === f.first));
+  assert.ok(!frame.data.snapshot.threads.some(row => row.threadId === f.foreign));
+
+  f.message(f.first, 'after-resume');
+  const delta = await feed.next();
+  assert.equal(delta.event, 'change');
+  assert.equal(delta.data.threadId, f.first);
+  assert.ok(delta.id > frame.id);
+});
+
+test('config subscriptions recover authorized metadata and filter deltas after a container is removed', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  f.writer.putConfigMigration({migrationKey: 'container-config-v1', phase: 'retired'});
+  const url = f.server.url + '/v1/events';
+  f.credential('operator');
+  f.credential('operator', undefined, undefined, otherRepo);
+  const globalOperator = f.credential('operator', undefined, undefined, 'global');
+  const repoWorkbench = f.credential('workbench');
+  const repoReader = f.credential('reader');
+  const updatedAt = '2026-11-01T00:00:00.000Z';
+  const metadata = {schemaVersion: 1, revision: 1, updatedAt};
+  const first = {expectedRevision: 0, updatedAt};
+  const containerId = 'configured';
+  const global = {repository: 'global', ...metadata, changedSections: ['orca']};
+  const projects = [];
+  const containers = [];
+  f.writer.putGlobalConfig({set: {'orca.worktreeDisplayName': false}}, first);
+  for (const repository of [repo, otherRepo]) {
+    const {projectId} = f.writer.projectIdentity(repository);
+    f.writer.putContainer({projectId, containerId, businessType: 'single-pr', name: containerId});
+    f.writer.putProjectConfig(projectId, {set: {'review.dispatchEnabled': false}}, first);
+    f.writer.putContainerConfigOverride(projectId, containerId,
+      {set: {guardFloor: {deny: ['.github/workflows/', 'private/fixture-sentinel']}}}, first);
+    projects.push({repository, projectId, ...metadata, changedSections: ['review']});
+    containers.push({repository, projectId, containerId, ...metadata, changedSections: ['guardFloor']});
+  }
+  f.writer.pruneChanges(1);
+  const watermark = f.seq();
+  const feeds = await Promise.all([
+    [globalOperator, [global], projects, containers],
+    [repoWorkbench, [], projects.slice(0, 1), containers.slice(0, 1)],
+    [repoReader, [], [], []],
+  ].map(async ([token, globalConfigs, projectConfigs, containerConfigs]) => {
+    const feed = await subscribe(url, token);
+    t.after(() => feed.close());
+    const frame = await feed.next();
+    assert.equal(frame.event, 'snapshot');
+    assert.equal(frame.id, watermark);
+    const snapshot = frame.data.snapshot;
+    assert.deepEqual(snapshot.globalConfigs, globalConfigs);
+    const byRepository = (a, b) => a.repository.localeCompare(b.repository);
+    assert.deepEqual(snapshot.projectConfigs.toSorted(byRepository), projectConfigs);
+    assert.deepEqual(snapshot.containerConfigs.toSorted(byRepository), containerConfigs);
+    return {feed, globalConfigs, containerConfigs};
+  }));
+
+  const globalUrl = url + '?repository=global';
+  const denied = await fetch(globalUrl, {method: 'HEAD', headers: {authorization: 'Bearer ' + repoWorkbench}});
+  assert.equal(denied.status, 403);
+  const globalFeed = await subscribe(globalUrl, globalOperator);
+  t.after(() => globalFeed.close());
+  const globalSnapshot = (await globalFeed.next()).data.snapshot;
+  assert.deepEqual(globalSnapshot.globalConfigs, [global]);
+  assert.deepEqual(globalSnapshot.projectConfigs, []);
+  assert.deepEqual(globalSnapshot.containerConfigs, []);
+  f.writer.putGlobalConfig({unset: ['orca']}, {expectedRevision: 1, updatedAt});
+  const globalChange = await globalFeed.next();
+  assert.equal(globalChange.data.eventType, 'global-config.updated');
+  assert.deepEqual(globalChange.data.data, {...global, revision: 2});
+  for (const {projectId} of containers) f.writer.deleteContainer(projectId, containerId);
+  f.message(f.first, 'public-event-after-config');
+  const last = f.seq();
+  await Promise.all(feeds.map(async ({feed, globalConfigs, containerConfigs}) => {
+    const changes = [];
+    for (;;) {
+      const frame = await feed.next();
+      assert.equal(frame.event, 'change');
+      if (frame.id === last) {
+        assert.equal(frame.data.eventType, 'message.recorded');
+        break;
+      }
+      if (frame.data.entityKind.endsWith('-config')) changes.push([frame.data.eventType, frame.data.data]);
+    }
+    assert.deepEqual(changes, [
+      ...globalConfigs.map(row => ['global-config.updated', {...row, revision: 2}]),
+      ...containerConfigs.map(row => ['container-config.deleted', row]),
+    ]);
+  }));
+});
+
+function corruptReviewProfile(f) {
+  f.sql.exec('DROP TRIGGER stream_agent_profiles_INSERT');
+  f.sql.prepare('INSERT INTO agent_profiles VALUES(?,?,?)').run('repository:' + otherRepo, 'review', '{broken');
+}
+
+test('a corrupt legacy review profile can be reset through the role API', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  corruptReviewProfile(f);
+  // Simulate a database carrying the previous shadow predicate on DELETE.
+  f.sql.exec(`DROP TRIGGER stream_agent_profiles_DELETE;
+    CREATE TRIGGER stream_agent_profiles_DELETE AFTER DELETE ON agent_profiles BEGIN
+      SELECT json_extract(OLD.data,'$.shadowMigration');
+    END;`);
+  const reset = await resetAgentProfile({role: 'review', repository: otherRepo}, {filename: f.env.XIESHU_PROJECT_STATE});
+  assert.equal(reset.override, null);
+  assert.equal(f.writer.agentProfile('repository:' + otherRepo, 'review'), null);
+});
+
+test('a scoped profile snapshot ignores malformed rows belonging to another repository', {timeout: 10000}, async t => {
+  const f = await fixture(t);
+  const visible = {scope: 'repository:' + repo, role: 'review', agent: 'codex'};
+  f.writer.putAgentProfile(visible);
+  corruptReviewProfile(f);
+  f.writer.pruneChanges(1);
+  const url = f.server.url + '/v1/events?repository=' + repo;
+  const feed = await subscribe(url, f.credential('workbench'));
+  try {
+    const frame = await feed.next();
+    assert.equal(frame.event, 'snapshot');
+    assert.deepEqual(frame.data.snapshot.agentProfiles, [visible]);
+  } finally { feed.close(); }
 });

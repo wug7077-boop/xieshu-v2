@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { dispatchOnce, ensureIntent, reconcileByOriginalKey, runSeparatedGateStage } from '../src/control/separated-gate-executor.mjs';
+import { dispatchOnce, ensureIntent, gateIntentOutcome, reconcileByOriginalKey, runSeparatedGateStage } from '../src/control/separated-gate-executor.mjs';
 import { parseGateManifest } from '../src/platform/contracts/delivery-gates.mjs';
 
 const target = {repository: 'example/gate', pr: 10, branch: 'work', sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), policyDigest: 'policy'};
@@ -183,4 +183,50 @@ test('escaped quoted authentication values are redacted in wrapped diagnostics',
     detail: 'connection reset',
   });
   assert.equal(saved.stderr, 'Basic [redacted] after authentication\nBearer [redacted]');
+});
+
+test('failed reject-to-author intents persist and forward structured receipt only when present', async t => {
+  const store = openProjectStore(':memory:');
+  t.after(() => store.close());
+  const {operationKey} = intentFor(store);
+  const receipt = {
+    kind: 'path-gate',
+    pathGate: {
+      sha: target.sha,
+      baseSha: target.baseSha,
+      version: 'e'.repeat(64),
+      violations: [{path: '.github/workflows/ci.yml', rule: 'platform.github-workflows'}],
+    },
+  };
+  const dispatch = t.mock.fn(() => ({
+    status: 'rejected',
+    error: {verdict: 'reject-to-author', reason: '敏感路径发布门禁拒绝候选', receipt},
+  }));
+  const provider = {...review, provider: review.id, dispatch, reconcile: assert.fail};
+
+  const first = await dispatchOnce(store, operationKey, provider, context);
+  assert.deepEqual(first, {
+    verdict: 'reject-to-author',
+    operationKey,
+    reason: '敏感路径发布门禁拒绝候选',
+    receipt,
+  });
+  assert.deepEqual(store.gateIntent(operationKey).error.receipt, receipt);
+  assert.deepEqual(await dispatchOnce(store, operationKey, provider, context), first);
+  assert.deepEqual(gateIntentOutcome(ensureIntent(store, {
+    ...target, instanceId, stage, gateId: review.id, provider: review.id, targetSha: target.sha, round: 1,
+  })), first);
+  assert.equal(dispatch.mock.callCount(), 1);
+
+  const withoutReceipt = gateIntentOutcome({
+    state: 'failed', operationKey, error: {verdict: 'reject-to-author', reason: 'plain-reject'},
+  });
+  assert.deepEqual(withoutReceipt, {verdict: 'reject-to-author', operationKey, reason: 'plain-reject'});
+  assert.equal(Object.hasOwn(withoutReceipt, 'receipt'), false);
+
+  const blockedWithReceipt = gateIntentOutcome({
+    state: 'failed', operationKey, error: {verdict: 'block-for-human', reason: 'conflict', receipt},
+  });
+  assert.deepEqual(blockedWithReceipt, {verdict: 'block-for-human', operationKey, reason: 'conflict'});
+  assert.equal(Object.hasOwn(blockedWithReceipt, 'receipt'), false);
 });

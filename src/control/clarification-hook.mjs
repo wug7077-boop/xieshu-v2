@@ -12,7 +12,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { communicationSession } from '../agents/communication-session.mjs';
+import { communicationSession, findHookWorktree } from '../agents/communication-session.mjs';
 import {
   classifyClarificationRecord,
   createOversizedClarificationScanner,
@@ -60,19 +60,14 @@ function safeRealpath(target) {
   }
 }
 
-function readGitFacts(workspaceCwd) {
-  if (typeof workspaceCwd !== 'string' || !workspaceCwd || !existsSync(workspaceCwd)) {
-    return null;
-  }
-  const top = runGit(['rev-parse', '--show-toplevel'], workspaceCwd);
-  if (!top) return null;
+function readGitFacts(top) {
   const gitDir = runGit(['rev-parse', '--path-format=absolute', '--absolute-git-dir'], top);
   const gitCommonDir = runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], top);
   if (!gitDir || !gitCommonDir) return null;
   const branch = runGit(['symbolic-ref', '--quiet', '--short', 'HEAD'], top);
   const remoteUrl = runGit(['remote', 'get-url', 'origin'], top);
   return {
-    top: safeRealpath(top),
+    top,
     gitDir: safeRealpath(gitDir),
     gitCommonDir: safeRealpath(gitCommonDir),
     branch,
@@ -211,11 +206,11 @@ function hasDirtyTopicFiles(treePath, topic) {
     '.scratch/' + topic], treePath) !== '';
 }
 
-async function inspectStoreFacts({ topics, decisions, interactionChannel, pluginEnabled }, repository, gitFacts, sessions, env) {
+async function inspectStoreFacts({ topics, decisions, interactionChannel, pluginEnabled }, repository, gitFacts, sessions, env, agent) {
   const openRecords = topics.filter(record => record && !record.closure);
-  // 原生终端会话的载荷不带 Orca 会话 ID：仓库里有已启动而尚未对上的主题时，沿 Orca 核对当前会话，与 clarification start 同源。
+  // 仓库里有已启动而尚未对上的主题时，沿 Orca 核对当前会话，与 clarification start 同源。
   if (openRecords.some(record => record.sessionId && !sessions.has(record.sessionId))) {
-    const native = await communicationSession(env).catch(() => undefined);
+    const native = await communicationSession(env, undefined, {cwd: gitFacts.top, agent}).catch(() => undefined);
     if (native) sessions.add(native);
   }
 
@@ -279,7 +274,10 @@ export async function runClarificationHook({
     return { decision, output: decision.output };
   }
 
-  const gitFacts = readGitFacts(parsed.workspaceCwd);
+  const fallbackCwd = typeof parsed.workspaceCwd === 'string' && parsed.workspaceCwd ? path.resolve(parsed.workspaceCwd) : undefined;
+  const workspace = await findHookWorktree(parsed.workspaceCandidates) ?? await findHookWorktree([fallbackCwd]);
+  if (workspace?.failure) return skip(workspace.failure);
+  const gitFacts = workspace && readGitFacts(workspace.top);
   const repository = gitFacts ? parseGitHubRemote(gitFacts.remoteUrl) : null;
   const storePath = gitFacts && repository
     ? clarificationHookRegistry({
@@ -290,7 +288,7 @@ export async function runClarificationHook({
     })
     : null;
   if (repository && scope === 'user' && hasActiveRepoSessionHook(gitFacts.top, parsed.agent, definition, {
-    controlRoot: resolvedControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd: parsed.workspaceCwd, env,
+    controlRoot: resolvedControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd: workspace.cwd, env,
     codexRegistry: storePath && userHookCodexRegistry({runtimeStatePath: storePath, filename, env,
       workspaceGitCommonDir: gitFacts.gitCommonDir, resolveRegistry: clarificationHookRegistry}),
   })) {
@@ -307,7 +305,7 @@ export async function runClarificationHook({
     if (claim.status === 'unreadable') return skip('claims-unreadable');
     hasActiveWriterClaim = claim.value === true;
     const sessions = sessionCandidates(parsed.sessionId, env.ORCA_AGENT_SESSION_ID);
-    storeFacts = await inspectStoreFacts(registry.value, repository, gitFacts, sessions, env);
+    storeFacts = await inspectStoreFacts(registry.value, repository, gitFacts, sessions, env, parsed.agent);
   }
   const facts = {
     parsed,

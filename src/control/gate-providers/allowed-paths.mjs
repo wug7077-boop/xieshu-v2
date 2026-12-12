@@ -3,7 +3,8 @@ import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { issueTaskId } from '../../domain/issue-task.mjs';
-import { bindPathPolicy, parsePathPolicy } from '../../domain/path-policy.mjs';
+import { bindPathPolicy, matchesPathPolicyBinding, parsePathPolicy } from '../../domain/path-policy.mjs';
+import { readScopeExtensions } from '../../agents/path-scope-extensions.mjs';
 import { readPublication, worktreePathPolicy } from '../gate-publication-evidence.mjs';
 import { caseResult, probeFailure, publicationFixture, publicationProbe, readLedger } from '../gate-smoke.mjs';
 import { defineGate } from './index.mjs';
@@ -16,17 +17,25 @@ const closed = () => ({status: 'disabled', inactive: true,
   observedAt: new Date().toISOString()});
 
 async function health(context) {
-  const {registration, tree, readOperation, address, readHistory} = context;
+  const {registration, tree, readOperation, address, readHistory, run} = context;
   try {
     const policy = worktreePathPolicy(registration, tree, readOperation);
     if (!policy) return {status: 'unavailable', detail: '该工作树不是带路径快照的普通工单工作树', observedAt: new Date().toISOString()};
     if (policy.mode === 'open') return closed();
+    let scopeExtensions;
+    if (policy.mode === 'strict' && run && tree.path) {
+      if (!matchesPathPolicyBinding(policy, policy.repository, policy.taskId, policy.digest)) throw new Error('原策略快照无效');
+      const common = await realpath((await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], tree.path)).trimEnd());
+      scopeExtensions = readScopeExtensions(common, policy.repository, policy);
+    }
     const publication = await readPublication({profile: registration.profile, tree, policy,
       address: readOperation(policy.taskId + '-intake')?.address ?? address, readHistory});
     return {
       status: publication.status === 'verified' ? 'healthy' : publication.status,
-      observedAt: new Date().toISOString(), detail: publication.detail,
-      evidence: {taskId: policy.taskId, mode: policy.mode ?? 'legacy', policyVersion: policy.version, publication},
+      observedAt: new Date().toISOString(),
+      detail: scopeExtensions?.length ? publication.detail + '。本任务已授权扩窗 ' + scopeExtensions.length + ' 条' : publication.detail,
+      evidence: {taskId: policy.taskId, mode: policy.mode ?? 'legacy', policyVersion: policy.version, publication,
+        ...(scopeExtensions && {scopeExtensions})},
     };
   } catch (error) {
     return {status: 'error', detail: '只读探针无法核对路径范围检查：' + error.message, observedAt: new Date().toISOString()};
@@ -63,7 +72,7 @@ async function smoke({standIns} = {}) {
 export default defineGate({
   id: 'allowed-paths',
   name: 'Allowed Paths · 路径范围检查',
-  purpose: '严格白名单的工单在候选推送前核对开工时固定的路径；一般路径模式只按敏感路径核对。',
+  purpose: '严格白名单的工单在候选推送前核对开工范围和已授权扩窗，并回读授权条目。一般路径模式只按敏感路径核对。',
   timings: [
     {at: 'publish', effect: '严格白名单工单的候选含清单外改动时拒绝推送，远端分支不会出现该候选',
       records: '原交付 Workflow 历史中 pushInitialCandidate 的放行或失败活动及 SHA'},

@@ -10,7 +10,8 @@ import path from 'node:path';
 import { candidateMergeGate } from '../domain/shadow.mjs';
 import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchCreatedPublication, matchInitialPublicationRemote, observeInitialPush } from '../domain/initial-publication.mjs';
 import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
-import { matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
+import { effectiveAllowedPaths, evaluateCommitPaths, matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
+import { readScopeExtensions, ScopeExtensionLedgerUnreadable } from '../agents/path-scope-extensions.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { allowsChangedPaths, isValidBranch, requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 
@@ -114,12 +115,13 @@ function initialPublicationQuery(context) {
   });
 }
 
-async function confirmInitialPull(context, input, sha, pr) {
+async function confirmInitialPull(context, input, sha, pr, { propagateReadError = false } = {}) {
   const binding = initialPublicationBinding(input, sha, context);
   try {
     const pull = await api(context.repository, 'pulls/' + pr);
     return classifyInitialPublicationDetail(pull, binding, pr);
-  } catch {
+  } catch (error) {
+    if (propagateReadError) throw error;
     return {
       status: 'pending', repository: binding.repository, baseBranch: binding.baseBranch,
       branch: binding.branch, pr, head: null, reason: 'pull-read-unavailable',
@@ -176,7 +178,14 @@ function boundDelivery(input, sha) {
     // Runs registered before path modes existed carry no mode and keep their original checks.
     check(input.pathMode === undefined || input.pathMode === pathPolicy.mode, '普通工单路径白名单模式与原登记不符');
   }
-  return { project, digest, repository, branch, base, pathPolicy };
+  const slicePathPolicy = local?.slicePathPolicy;
+  if (input.sliceDelivery?.mode === 'split' && local?.allowedPaths?.some(entry => entry.endsWith('/'))) {
+    const {sourceWorkflowId, slices} = input.sliceDelivery;
+    check(slices?.length === 1 && slicePathPolicy?.floor &&
+      matchesPathPolicyBinding(slicePathPolicy, repository, sourceWorkflowId + '/' + slices[0].id, slicePathPolicy.digest),
+      '无法核对原切片路径 Floor');
+  }
+  return { project, digest, repository, branch, base, pathPolicy, slicePathPolicy };
 }
 
 async function trustedContext(input, sha) {
@@ -228,15 +237,16 @@ async function remoteBranchHead(git, url, ref) {
 }
 
 async function verifyCandidateScope(context, input, sha, baseHead) {
-  const { git, gitRaw, project, pathPolicy } = context;
+  const { git, gitRaw, project, pathPolicy, slicePathPolicy } = context;
   check(hex(baseHead), '无法核实目标分支的基线');
-  const readGit = pathPolicy ? (...args) => git('--no-replace-objects', ...args) : git;
+  const scoped = pathPolicy ?? slicePathPolicy;
+  const readGit = scoped ? (...args) => git('--no-replace-objects', ...args) : git;
   await requireAncestor(readGit, baseHead, sha, 'base-diverged');
   if (input.baseSha) {
     check(hex(input.baseSha), '初始基线不是完整 SHA');
     await requireAncestor(readGit, input.baseSha, sha);
   }
-  if (pathPolicy) {
+  if (scoped) {
     const options = ['--no-renames', '--name-only', '-z', '--no-ext-diff', '--no-textconv', '--ignore-submodules=none'];
     check(await readGit('rev-parse', '--is-shallow-repository') === 'false', '完整历史是发布前路径门禁的必要条件');
     // Compare the actual net diff and every introduced commit. For merges, history
@@ -247,16 +257,25 @@ async function verifyCandidateScope(context, input, sha, baseHead) {
         ...options, baseHead + '..' + sha, '--'),
     ]);
     const paths = nulPaths(net);
-    const violations = sensitivePaths(pathPolicy, [...paths, ...nulPaths(history)]);
+    const introduced = [...paths, ...nulPaths(history)];
+    if (slicePathPolicy) {
+      const {outside} = evaluateCommitPaths(introduced, slicePathPolicy);
+      check(paths.length !== 0 && !outside.length, '候选超出原切片的路径 Floor 或允许范围' +
+        (outside.length ? '：' + outside.join('、') : '（净变更为空）'));
+      return;
+    }
+    const violations = sensitivePaths(pathPolicy, introduced);
     if (violations.length) {
       throw ApplicationFailure.nonRetryable('敏感路径发布门禁拒绝候选', 'SensitivePathsBlocked', {
         sha, baseSha: baseHead, version: pathPolicy.version, violations,
       });
     }
     check(paths.length !== 0, '候选净变更为空');
-    // A task registered with strict allowlist still checks its pinned paths file by file.
     if (pathPolicy.mode === 'strict') {
-      check(allowsChangedPaths({...project, allowedPaths: pathPolicy.allowlist}, paths),
+      // trustedContext already checked the original pin and Git worktree binding.
+      const common = await git('rev-parse', '--path-format=absolute', '--git-common-dir');
+      const extensions = readScopeExtensions(common, project.repository, pathPolicy);
+      check(allowsChangedPaths({...project, allowedPaths: effectiveAllowedPaths(pathPolicy, extensions)}, paths),
         '变更路径为空、非法或超出开工时固定的路径白名单');
     }
     return;
@@ -368,7 +387,7 @@ async function publicationContext(input, sha, { allowBaseDrift = false } = {}) {
 
 // Only a complete, empty list authorizes first creation. An observed PR stays bound
 // to its number even if GitHub temporarily stops listing it between Activities.
-async function existingInitialPull(context, input, sha, observedPr) {
+async function existingInitialPull(context, input, sha, observedPr, options) {
   const pulls = await listPulls(context.repository, initialPublicationQuery(context));
   if (Array.isArray(pulls) && pulls.length === 0) {
     check(observedPr == null, `此前已见 PR #${observedPr}，列表暂未显示，须核对原 PR`);
@@ -378,7 +397,7 @@ async function existingInitialPull(context, input, sha, observedPr) {
   const listed = classifyInitialPublicationList(pulls, binding);
   check(listed.status !== 'conflict' && listed.pr !== null, '同源 PR 占用或绑定不完整：' + listed.reason);
   check(observedPr == null || observedPr === listed.pr, '同源 PR 编号与推送前所见不符');
-  const confirmed = await confirmInitialPull(context, input, sha, listed.pr);
+  const confirmed = await confirmInitialPull(context, input, sha, listed.pr, options);
   check(confirmed.status === 'confirmed', `无法核实同源 PR #${listed.pr}：${confirmed.reason}`);
   return listed.pr;
 }
@@ -394,7 +413,7 @@ export async function pushInitialCandidate(input, sha) {
   } catch (error) {
     // 写入前的这些步骤只读远端。同源 PR 占用、绑定不符、路径门禁和基线前进是确定结论，
     // 照原样抛出；其余读取失败时远端尚无写入，由 Workflow 退避后沿原工单重试。
-    if (error.conflictReason || error instanceof ApplicationFailure) throw error;
+    if (error.conflictReason || error instanceof ApplicationFailure || error instanceof ScopeExtensionLedgerUnreadable) throw error;
     throw new InitialReadUnavailable('首次推送前未能读到目标分支、同源 PR 或远端分支', { cause: error });
   }
   const { push, url, branch } = context;
@@ -453,30 +472,40 @@ async function createInitialPull(context, input, sha, recordCreatedPr = false) {
 }
 
 export async function publishCandidate(input, sha, repair, prepared) {
-  const context = await publicationContext(input, sha);
-  const { repository, branch, url, git, push } = context;
-  if (prepared !== undefined) {
-    check(repair == null && prepared?.head === sha && (prepared.observedPr == null ||
-      (Number.isSafeInteger(prepared.observedPr) && prepared.observedPr > 0)), '首次推送记录与候选不符');
-    const pr = await existingInitialPull(context, input, sha, prepared.observedPr);
-    check(await remoteBranchHead(git, url, 'refs/heads/' + branch) === sha, '首次推送后远端分支与候选不符');
-    return pr === null ? createInitialPull(context, input, sha, prepared.recordCreatedPr === true) : { pr, head: sha };
-  }
+  let context;
+  let observedPr;
   let pr;
-  if (repair !== undefined) {
-    checkRepair(repair, sha);
-    pr = await readPull(repair.pr, input, context);
-    check(pr.state === 'open' && [repair.previousSha, sha].includes(pr.head.sha), '原 PR 已关闭或出现其他候选');
-    await requireAncestor(git, repair.previousSha, sha);
-  } else {
-    const list = await api(repository, 'pulls?' + initialPublicationQuery(context));
-    check(Array.isArray(list) && list.length <= 1 &&
-      (!list.length || (boundPull(list[0], input, context) && list[0].state === 'open')),
-    '原 PR 已关闭或分支已被占用');
-    pr = list[0];
+  let remote;
+  try {
+    context = await publicationContext(input, sha);
+    const { repository, branch, url, git } = context;
+    if (prepared !== undefined) {
+      check(repair == null && prepared?.head === sha && (prepared.observedPr == null ||
+        (Number.isSafeInteger(prepared.observedPr) && prepared.observedPr > 0)), '首次推送记录与候选不符');
+      observedPr = await existingInitialPull(context, input, sha, prepared.observedPr, { propagateReadError: true });
+    } else if (repair !== undefined) {
+      checkRepair(repair, sha);
+      pr = await readPull(repair.pr, input, context);
+      check(pr.state === 'open' && [repair.previousSha, sha].includes(pr.head.sha), '原 PR 已关闭或出现其他候选');
+      await requireAncestor(git, repair.previousSha, sha);
+    } else {
+      const list = await api(repository, 'pulls?' + initialPublicationQuery(context));
+      check(Array.isArray(list) && list.length <= 1 &&
+        (!list.length || (boundPull(list[0], input, context) && list[0].state === 'open')),
+      '原 PR 已关闭或分支已被占用');
+      pr = list[0];
+    }
+    remote = await remoteBranchHead(git, url, 'refs/heads/' + branch);
+  } catch (error) {
+    throw publicationReadFailure(error);
   }
+  if (prepared !== undefined) {
+    check(remote === sha, '首次推送后远端分支与候选不符');
+    return observedPr === null ? createInitialPull(context, input, sha, prepared.recordCreatedPr === true)
+      : { pr: observedPr, head: sha };
+  }
+  const { branch, url, push } = context;
   const ref = 'refs/heads/' + branch;
-  const remote = await remoteBranchHead(git, url, ref);
   const previousHead = repair?.previousSha ?? pr?.head.sha;
   if (repair && remote === sha && pr.head.sha === sha) return { pr: pr.number, head: sha };
   if (remote !== sha) {
@@ -496,6 +525,7 @@ export async function publishCandidate(input, sha, repair, prepared) {
     try {
       confirmed = await readPull(pr.number, input, context);
     } catch (error) {
+      if (remote === sha) throw publicationReadFailure(error);
       if (!repair || error.conflictReason) throw error;
       throw new RepairPublicationUncertain('暂不能回读已推送的修复候选');
     }
@@ -507,6 +537,11 @@ export async function publishCandidate(input, sha, repair, prepared) {
     check(attempt < 5, message);
     await new Promise(resolve => setTimeout(resolve, attempt * 250));
   }
+}
+
+function publicationReadFailure(error) {
+  if (error.conflictReason || error instanceof ApplicationFailure || error instanceof ScopeExtensionLedgerUnreadable) return error;
+  return new InitialReadUnavailable('发布候选前未能读取工单、目标分支、PR 或远端候选分支', { cause: error });
 }
 
 /**
@@ -682,6 +717,10 @@ export async function requestVerificationRerun(input, approval, pr, sha, verific
   check(validMergeApproval(input, approval) && approval.repository === context.repository &&
     approval.pr === pr && approval.sha === sha, '人工决定与仓库、PR 或 SHA 不匹配');
   const approvalEvidence = await persistedMergeApproval(input, approval);
+  if (approvalEvidence === 'pending') {
+    throw ApplicationFailure.nonRetryable('原始批准文件 approval.json 暂不可用，尚未发送 GitHub 重测请求',
+      'VerificationRerunReadUnavailable');
+  }
   check(approvalEvidence === 'confirmed', '原始用户决定未确认');
   try {
     const initialRun = await verifyRunBinding(input, context, pr, sha, verification);

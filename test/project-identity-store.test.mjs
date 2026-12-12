@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
-import { backfillProjectIdentity, foreignKeyCheck, openProjectStore } from '../src/control/project-store.mjs';
+import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
+import { backfillProjectIdentity, containerConfigMigrationKey, foreignKeyCheck, openProjectStore, singlePrPathFloor } from '../src/control/project-store.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 
@@ -374,4 +375,194 @@ test('旧进程迟到的 intake 在重开时保留 draining writer 的工单线�
     tombstone: null, blockers: [{kind: 'operation', id}],
   });
   assert.equal(reopened.instanceByLegacyThreadId(projectId, threadId).state, 'draining');
+});
+
+test('显式配置跨保存、doctor、回填和重开保留，并按 revision 受控更新', async t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const {projectId} = store.save(project(repo));
+  const settings = store.putProjectConfig(projectId, {set: {'review.dispatchEnabled': false}}, {expectedRevision: 0});
+  const override = store.putContainerConfigOverride(projectId, defaultContainer,
+    {set: {'candidates.dualCandidate': true}}, {expectedRevision: 0});
+  assert.equal(settings.revision, 1);
+  assert.equal(override.revision, 1);
+  store.save({...store.get(repo), state: 'paused'});
+  const health = {checkedAt: '2030-01-01T00:00:00Z', checks: []};
+  const doctor = await projectLifecycle(store, {health: async () => health}).doctor(repo);
+  assert.deepEqual(doctor.project.health, health);
+  const db = connect(t, new DatabaseSync(filename));
+  db.prepare("UPDATE containers SET config_json='{}' WHERE project_id=?").run(projectId);
+  backfillProjectIdentity(filename);
+  assert.ok(store.container(projectId, defaultContainer).config.allowedPaths);
+  const reopened = connect(t, openProjectStore(filename));
+  const {changed, ...settingsRow} = settings;
+  assert.deepEqual(reopened.projectConfig(projectId), settingsRow);
+  assert.equal(reopened.containerConfigOverride(projectId, defaultContainer).revision, override.revision);
+  assert.deepEqual(reopened.containerConfigOverrides(projectId), [
+    {containerId: defaultContainer, ...reopened.containerConfigOverride(projectId, defaultContainer)},
+  ]);
+  assert.deepEqual(reopened.containerConfigOverride(projectId, defaultContainer).document, override.document);
+  assert.equal(reopened.configMigration(containerConfigMigrationKey).phase, 'retired');
+  assert.throws(() => store.putProjectConfig(projectId, settings.document, {expectedRevision: 0}),
+    {status: 409, code: 'config-revision-conflict'});
+  const same = reopened.putProjectConfig(projectId, settings.document, {expectedRevision: 1});
+  assert.deepEqual(same, {...settingsRow, changed: false});
+  const cleared = reopened.putProjectConfig(projectId, {unset: ['review']}, {expectedRevision: 1});
+  assert.equal(cleared.revision, 2);
+  assert.deepEqual(cleared.document, {schemaVersion: 1});
+  assert.equal(db.prepare('SELECT config_json FROM project_config WHERE project_id=?').get(projectId).config_json, '{}');
+  assert.deepEqual(store.projectConfig(projectId).document, {schemaVersion: 1});
+  assert.equal(store.projectConfig(projectId).revision, 2);
+});
+
+test('父层写入发现既有子容器覆盖与当前路径策略冲突时回滚', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const db = connect(t, new DatabaseSync(filename));
+  const {projectId} = store.save(project(repo));
+  store.putContainerConfigOverride(projectId, defaultContainer, {set: {guardFloor: {allow: ['src/a']}}},
+    {expectedRevision: 0});
+  const conflicting = {...store.get(repo), pathAllowlist: {enabled: true, paths: ['src/b']}};
+  db.prepare('UPDATE projects SET data=? WHERE repository=?').run(JSON.stringify(conflicting), repo);
+  assert.throws(() => store.putProjectConfig(projectId, {set: {'review.dispatchEnabled': false}}, {expectedRevision: 0}),
+    {status: 422, code: 'config-child-conflict'});
+  assert.equal(store.projectConfig(projectId).revision, 0);
+  assert.deepEqual(store.containerConfigOverride(projectId, defaultContainer).document.guardFloor, {allow: ['src/a']});
+});
+
+test('删除所有者前清配置，外键拒绝时回滚配置与 change_stream，冻结阶段保留旧表', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const db = connect(t, new DatabaseSync(filename));
+  const {projectId} = store.save(project(repo));
+  store.putProjectConfig(projectId, {set: {'review.dispatchEnabled': false}}, {expectedRevision: 0});
+  store.putContainerConfigOverride(projectId, defaultContainer, {set: {'review.dispatchEnabled': false}},
+    {expectedRevision: 0});
+  store.putInstance({projectId, containerId: defaultContainer, instanceId: 'active'});
+  const events = () => db.prepare('SELECT COUNT(*) AS count, MAX(change_seq) AS latest FROM change_stream').get();
+  const before = events();
+  assert.throws(() => store.deleteProject(projectId), fk);
+  assert.throws(() => store.deleteContainer(projectId, defaultContainer), fk);
+  assert.deepEqual(events(), before);
+  assert.equal(store.projectConfig(projectId).revision, 1);
+  assert.equal(store.containerConfigOverride(projectId, defaultContainer).revision, 1);
+  store.deleteInstance(projectId, defaultContainer, 'active');
+  const scope = 'container:' + repo + ':' + defaultContainer;
+  const archived = JSON.stringify({id: 'project-git-hooks', scope, enabled: false});
+  db.exec('CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT)');
+  db.prepare('INSERT INTO flow_plugins VALUES(?,?,?)').run('project-git-hooks', scope, archived);
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
+  db.exec(`CREATE TRIGGER freeze_flow_plugins_DELETE BEFORE DELETE ON flow_plugins
+    BEGIN SELECT RAISE(ABORT, 'flow_plugins_frozen'); END`);
+  const reopened = connect(t, openProjectStore(filename));
+  assert.equal(reopened.configMigration(containerConfigMigrationKey).phase, 'cutover-frozen');
+  assert.equal(reopened.deleteContainer(projectId, defaultContainer), 1);
+  assert.equal(reopened.containerConfigOverride(projectId, defaultContainer).revision, 0);
+  assert.equal(db.prepare('SELECT data FROM flow_plugins').get().data, archived);
+  assert.equal(reopened.deleteProject(projectId), 1);
+  assert.equal(reopened.projectConfig(projectId).revision, 0);
+  assert.equal(db.prepare('SELECT data FROM flow_plugins').get().data, archived);
+  assert.deepEqual(reopened.foreignKeyCheck(), []);
+});
+
+test('authoritative paths use the explicit override, reject conflicting parent paths, and preserve the override on refresh', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const paths = {enabled: true, paths: ['src/a', 'src/b']};
+  const {projectId} = store.save({...project(repo), pathAllowlist: paths});
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
+  const {changed, ...override} = store.putContainerConfigOverride(projectId, defaultContainer,
+    {set: {guardFloor: {allow: ['src/b']}}}, {expectedRevision: 0});
+  assert.equal(changed, true);
+  assert.deepEqual(singlePrPathFloor(store, store.get(repo)), {deny: ['.github/workflows/'], allow: ['src/b']});
+  const before = store.get(repo);
+  const watermark = store.readChanges().watermark;
+  for (const change of [
+    {pathAllowlist: {enabled: true, paths: ['src/a']}},
+    {pathPolicy: {rules: [{path: 'src/b'}]}},
+  ]) {
+    assert.throws(() => store.save({...before, ...change}), error => {
+      assert.equal(error.status, 422);
+      assert.equal(error.code, 'config-child-conflict');
+      assert.deepEqual(error.conflicts.map(({containerId, businessType, code}) => [containerId, businessType, code]),
+        [[defaultContainer, 'single-pr', 'guard-floor-violation']]);
+      return true;
+    });
+  }
+  assert.deepEqual(store.get(repo), before);
+  assert.equal(store.readChanges().watermark, watermark);
+  assert.deepEqual(store.containerConfigOverride(projectId, defaultContainer), override);
+
+  const profile = {...before.profile, guardFloor: {deny: ['.github/workflows/', 'private/']}};
+  store.save({...before, profile, health: {state: 'ready'}});
+  const config = store.container(projectId, defaultContainer).config;
+  assert.deepEqual(config.guardFloor, profile.guardFloor);
+  assert.deepEqual(singlePrPathFloor(store, store.get(repo)),
+    {deny: ['.github/workflows/', 'private/'], allow: ['src/b']});
+
+  // Force the identity repair to refresh the projection, then reopen after retirement.
+  store.putContainer({projectId, containerId: defaultContainer, config: {
+    ...config, guardFloor: {deny: ['.github/workflows/', 'private/', 'old-copy/']},
+  }});
+  store.backfillIdentities();
+  assert.deepEqual(store.container(projectId, defaultContainer).config, config);
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'retired'});
+  const db = connect(t, new DatabaseSync(filename));
+  db.exec('UPDATE containers SET config_json = json_remove(config_json, \'$.guardFloor\')');
+  const reopened = connect(t, openProjectStore(filename));
+  assert.deepEqual(reopened.container(projectId, defaultContainer).config, config);
+  assert.deepEqual(reopened.containerConfigOverride(projectId, defaultContainer), override);
+  assert.deepEqual(singlePrPathFloor(reopened, reopened.get(repo)),
+    {deny: ['.github/workflows/', 'private/'], allow: ['src/b']});
+
+  reopened.putContainerConfigOverride(projectId, defaultContainer, {unset: ['guardFloor']}, {expectedRevision: 1});
+  reopened.save({...before, health: {state: 'ready'}});
+  assert.equal(singlePrPathFloor(reopened, reopened.get(repo)), undefined);
+});
+
+test('authoritative change snapshots skip the archive while old cursors retain authorized events', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const db = connect(t, new DatabaseSync(filename));
+  for (const repository of [repo, other]) store.save(project(repository));
+  const afterSeq = store.readChanges().watermark;
+  const archived = db.prepare(`INSERT INTO change_stream
+    (entity_kind, repository, event_type, data)
+    VALUES('flow-plugin', ?, 'flow-plugin.updated', ?)`);
+  for (const repository of [repo, other]) {
+    archived.run(repository, JSON.stringify({enabled: false}));
+  }
+  store.pruneChanges(2);
+  const permits = repository => repository === repo;
+  const old = {afterSeq: 0, permits};
+  const delta = store.readChanges({afterSeq, permits});
+  assert.equal(delta.kind, 'delta');
+  assert.deepEqual(delta.events.map(({entityKind, repository, data}) => [entityKind, repository, data.enabled]),
+    [['flow-plugin', repo, false]]);
+  const snapshot = store.readChanges(old);
+  assert.equal(snapshot.kind, 'snapshot');
+  assert.equal(Object.hasOwn(snapshot.snapshot, 'flowPlugins'), false);
+  assert.deepEqual(snapshot.snapshot.projects.map(p => p.repository), [repo]);
+
+  db.exec('DROP TRIGGER stream_projects_UPDATE');
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'retired'});
+  const reopened = connect(t, openProjectStore(filename));
+  assert.ok(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='stream_projects_UPDATE'").get());
+  assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE name='flow_plugins' OR name GLOB 'stream_flow_plugins_*'").all(), []);
+  assert.deepEqual(reopened.readChanges(old), snapshot);
+});
+
+test('after cutover a removed named container Git Hook declaration stays absent through compatibility refresh', t => {
+  const filename = registry(t);
+  const store = connect(t, openProjectStore(filename));
+  const containerId = 'standalone-task';
+  const {projectId} = store.save({state: 'active', profile: {repository: repo, baseBranch: 'main',
+    containers: {[containerId]: {gitHooks: {installationRequested: false}}}}});
+  store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'retired'});
+  assert.deepEqual(store.gitHookDemand(repo).demanders, []);
+  store.putContainer({...store.container(projectId, containerId), config: {}});
+  const reopened = connect(t, openProjectStore(filename));
+  reopened.save(reopened.get(repo));
+  assert.equal(reopened.container(projectId, containerId).config.gitHooks, undefined);
+  assert.deepEqual(reopened.gitHookDemand(repo).demanders, [{repository: repo, containerId}]);
 });

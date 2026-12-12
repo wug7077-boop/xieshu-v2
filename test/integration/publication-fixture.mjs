@@ -200,8 +200,9 @@ export async function createPublicationFixture({
 // 并在源仓公共目录安装项目级 Git 钩子；发布活动改从这里推送。
 export async function managedWorktree({ bin, env, input, candidateSha }) {
   // 试验会把这份夹具覆盖到基线快照，基线没有这些模块；受管树只在候选侧使用，按需加载。
-  const [{ projectGitHooks }, { openWriterClaims }, { bindWorktreeScope }] = await Promise.all([
-    import('../../src/control/project-git-hooks.mjs'), import('../../src/agents/writer-claims.mjs'),
+  const [{ projectGitHooks }, { openProjectStore }, { openWriterClaims }, { bindWorktreeScope }] = await Promise.all([
+    import('../../src/control/project-git-hooks.mjs'), import('../../src/control/project-store.mjs'),
+    import('../../src/agents/writer-claims.mjs'),
     import('../../src/domain/path-policy.mjs')]);
   const repo = await realpath(env.PILOT_WORKTREE);
   const tree = path.join(path.dirname(repo), 'managed');
@@ -224,8 +225,12 @@ export async function managedWorktree({ bin, env, input, candidateSha }) {
   // 不接触真实 Orca 与真实源仓；Git 调用经 PATH 上的 git 替身。
   const run = async (program, args, cwd) =>
     (await execFile(program === 'git' ? 'git' : path.join(bin, 'orca'), args, { cwd, env })).stdout;
+  const filename = path.join(path.dirname(repo), 'hooks-registry.sqlite');
+  const registration = {state: 'active', profile: {repository}};
+  const store = openProjectStore(filename);
+  try { store.put(registration); } finally { store.close(); }
   const install = async () => {
-    const status = await projectGitHooks('install', { state: 'active', profile: { repository } }, { enabled: true, run });
+    const status = await projectGitHooks('install', registration, {filename, run});
     if (!status.hooksPath.startsWith(repo + path.sep)) throw new Error('夹具把钩子装到了临时源仓之外：' + status.hooksPath);
     return status;
   };

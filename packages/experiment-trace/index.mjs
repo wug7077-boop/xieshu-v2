@@ -31,7 +31,7 @@ const SHA = /^[a-f0-9]{40}$/i;
 const EVENT_ID = /^\d{1,12}$/;
 const PHASES = new Set([
   'awaiting-h1', 'awaiting-h2', 'publishing-h1', 'publishing-h2', 'checking-h1', 'checking-h2',
-  'discovering-candidate', 'publishing', 'checking-ci', 'awaiting-approval', 'sending-feedback',
+  'discovering-candidate', 'publishing', 'checking-ci', 'awaiting-approval', 'awaiting-review-risk-decision', 'sending-feedback',
   'awaiting-repair-candidate', 'rechecking-for-merge', 'merging', 'merged', 'reconciling',
   'pushing-initial-candidate', 'awaiting-remote-read', 'awaiting-base-sync', 'awaiting-initial-push-reconciliation', 'creating-initial-pr', 'confirming-created-pr',
   'reconciliation-required', 'awaiting-feedback-reconciliation', 'awaiting-publication-reconciliation', 'awaiting-initial-publication-reconciliation', 'awaiting-merge-reconciliation', 'repair-budget-exhausted',

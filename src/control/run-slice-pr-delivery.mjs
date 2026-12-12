@@ -12,8 +12,9 @@ import { readWorktreeWriter } from '../agents/writer-claims.mjs';
 import { requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 import { sliceDeliveryTarget } from '../domain/slice-delivery.mjs';
 import { admitProjectTask } from './project-admission.mjs';
+import { readExecutionConfig } from './config-read.mjs';
 import { readProject } from './read-project.mjs';
-import { decodePayload, loadSliceDeliverySource } from './slice-delivery-source.mjs';
+import { decodePayload, loadSliceDeliverySource, loadSliceRepairPolicies } from './slice-delivery-source.mjs';
 import { sliceDeliveryManifest, slicePrActivities } from './slice-pr-activities.mjs';
 
 const digest = input => createHash('sha256').update(JSON.stringify(input)).digest('hex');
@@ -132,6 +133,8 @@ export async function runSlicePrDelivery(args) {
   try {
     const client = new Client({connection});
     const configured = await prepare(client, {sourceWorkflowId, sourceRunId, mode, profilePath, integrationIdentity, integrationBase});
+    const sliceRepairPolicies = await loadSliceRepairPolicies(configured, (repository, id) =>
+      readExecutionConfig(undefined, store => store?.operation(repository, id)));
     const {workflowId} = configured.request;
     const managed = await admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'slicePrDelivery',
       sourceWorkflowId, sourceRunId});
@@ -163,7 +166,7 @@ export async function runSlicePrDelivery(args) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/slice-pr-delivery.ts', import.meta.url)),
-      activities: slicePrActivities({...configured, handle, runId, managed}),
+      activities: slicePrActivities({...configured, handle, runId, managed, sliceRepairPolicies}),
     });
     const stop = () => worker.shutdown();
     process.once('SIGTERM', stop);

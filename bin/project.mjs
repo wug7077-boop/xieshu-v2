@@ -1,11 +1,14 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { backup, DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { isValidBranch, isValidRepository, parseProject } from '../src/domain/project.mjs';
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
+import { hookDatabaseMissing } from '../src/control/hook-registry-read.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
 import { projectTemporalAddress } from '../src/control/issue-task-entry.mjs';
 import { communicationSession } from '../src/agents/communication-session.mjs';
@@ -16,11 +19,13 @@ import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { projectGates } from '../src/control/project-gates.mjs';
-import { ISSUE_REVIEW, listFlowPlugins, listIssueReviewModels, setFlowPluginEnabled, setIssueReviewSettings } from '../src/control/flow-plugins.mjs';
+import { authorizeProjectScopeExtensions, readPathPolicyWithExtensions } from '../src/control/project-scope-extensions.mjs';
 import { agentCatalog, listAgentProfiles, listRoleAgentModels, resetAgentProfile, setAgentProfile } from '../src/control/agent-profiles.mjs';
 
 // 定稿与回读带上当前原生会话：只有该会话绑定的任务对话才随定稿回执切换入口。识别不出会话时定稿照常办理。
-const currentSession = () => communicationSession().catch(() => undefined);
+const currentSession = () => communicationSession(process.env, undefined, {
+  cwd: process.env.INIT_CWD || process.cwd(),
+}).catch(() => undefined);
 
 const usage = `项目管理
   npm run project -- plan onboard <profile.json> [--node-version 24] [--control-repo <owner/repo> --control-branch <branch>]
@@ -59,9 +64,14 @@ const usage = `项目管理
   node bin/project.mjs gate-diagnose catalog|projects|smoke [<门禁 ID>]
   node bin/project.mjs gate-diagnose worktrees <owner/repo>
   node bin/project.mjs gate-diagnose health <owner/repo> <工作树 identity> [<门禁 ID>]
-  npm run project -- flow-plugins list [--repository <owner/repo>]
-  npm run project -- flow-plugins models issue-review --repository <owner/repo> [--agent claude|codex|antigravity]
-  npm run project -- flow-plugins configure issue-review --repository <owner/repo> [--agent claude|codex|antigravity] [--model <模型 ID，空串使用默认>] [--effort <档位>]
+  npm run --silent project -- config show (--global | --repository <owner/repo> [--container <id>]) [--state <path>] [--json]
+  npm run --silent project -- config set (--global | --repository <owner/repo> [--container <id>]) --expected-revision <n> --operation-key <key> <key=value ... | JSON>
+  npm run --silent project -- config unset (--global | --repository <owner/repo> [--container <id>]) --expected-revision <n> --operation-key <key> <路径 ...>
+  npm run --silent project -- config inspect [--state <path>]
+  npm run --silent project -- config shadow-migrate [--state <path>] [--dry-run]
+  npm run --silent project -- config cutover [--state <path>] [--apply] [--json]
+  npm run --silent project -- config verify-cutover [--state <path>] [--json]
+  npm run --silent project -- config retire [--state <path>] [--apply] [--json]
   npm run project -- agents catalog|list [--repository <owner/repo>]
   npm run project -- agents models --agent <claude|codex|antigravity> [--repository <owner/repo>] [--role <角色>] [--refresh]
   npm run project -- agents configure <角色> [--repository <owner/repo>] [--agent <类型>] [--model <模型 ID>] [--effort <档位>]
@@ -73,13 +83,30 @@ const usage = `项目管理
   npm run project -- clarification-hooks status|install|uninstall [--user | <工作树根目录>]
   npm run project -- stop-guard-hooks status|install|uninstall [--user | <工作树根目录>]
   npm run project -- pretool-guard-hooks status|install|uninstall --user
-  npm run project -- flow-plugins enable|disable <流程插件 ID> [--repository <owner/repo>]
   npm run project -- communication serve [--port 4330]
   npm run project -- communication submit-draft|bind|show|read|message|ask|decision|answer|close|deliver|re-nudge <owner/repo> (--issue <编号> | --task <任务 ID>) [参数见 communication --help]`;
 
+const registryCommands = new Set([
+  'plan', 'apply', 'verify', 'status', 'doctor', 'watch', 'pause',
+  'path-policy', 'issue-policy', 'path-allowlist', 'discard-slices', 'profile',
+]);
+const projectCommands = new Set([
+  ...registryCommands, 'communication', 'config', 'agents', 'gate-diagnose', 'clarification', 'clarification-review',
+  'clarification-hooks', 'stop-guard-hooks', 'pretool-guard-hooks', 'injection', 'worktree-inventory', 'worktree-name',
+  'repositories', 'gate-context', 'git-hooks', 'temporal-address', 'issue-preview', 'issue-approve', 'issue-readback',
+  'issue-diff', 'governance-local', 'governance-worker', 'governance-dispatch', 'governance-progress', 'governance',
+  'governance-apply',
+]);
+const firstArgument = process.argv[2];
+if (firstArgument && !firstArgument.startsWith('-') && !projectCommands.has(firstArgument)) {
+  console.error('未知命令：' + firstArgument);
+  process.exit(1);
+}
+
 // 沟通子命令的参数较多，由 communication-cli 自行解析，不扩大通用参数表。
 const communication = process.argv[2] === 'communication';
-const {positionals, values} = communication ? {positionals: [], values: {}} : parseArgs({allowPositionals: true, options: {
+const config = process.argv[2] === 'config';
+const {positionals, values} = communication || config ? {positionals: [], values: {}} : parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
@@ -89,6 +116,82 @@ const {positionals, values} = communication ? {positionals: [], values: {}} : pa
 }});
 const [action, target, third, fourth] = positionals;
 const print = value => console.log(JSON.stringify(value, null, 2));
+
+function configSetArguments(fields) {
+  if (fields.length === 1 && fields[0].trimStart().startsWith('{')) return JSON.parse(fields[0]);
+  const set = Object.create(null);
+  for (const field of fields) {
+    const equals = field.indexOf('=');
+    const key = field.slice(0, equals);
+    if (equals < 1 || Object.hasOwn(set, key)) throw new Error('set 需要不重复的 key=value 或一个 JSON 对象');
+    const value = field.slice(equals + 1);
+    try { set[key] = JSON.parse(value); }
+    catch { set[key] = value; }
+  }
+  return set;
+}
+
+async function runConfigCommand(command, argv) {
+  const {positionals: fields, values: flags} = parseArgs({
+    args: argv, allowPositionals: true,
+    options: {
+      state: {type: 'string'}, global: {type: 'boolean'}, repository: {type: 'string'},
+      container: {type: 'string'}, 'expected-revision': {type: 'string'}, 'operation-key': {type: 'string'},
+      json: {type: 'boolean'}, help: {type: 'boolean'},
+    },
+  });
+  if (flags.help) return console.log(usage);
+  const {repository, container: containerId} = flags;
+  if (Boolean(flags.global) === (repository !== undefined) || flags.global && containerId !== undefined) {
+    throw new Error('须选择 --global 或 --repository；--container 需要 --repository');
+  }
+  const scope = flags.global ? 'global' : containerId === undefined ? 'project' : 'container';
+  const input = {repository, containerId};
+  const read = command === 'show';
+  const revision = flags['expected-revision'];
+  const operationKey = flags['operation-key'];
+  if (read ? fields.length || revision !== undefined || operationKey !== undefined
+    : !fields.length || !/^\d+$/.test(revision ?? '') || !operationKey) throw new Error(usage);
+  const {readContainerConfig, requireConfigWriteAuthority, writeContainerConfig} = await import('../src/control/container-config.mjs');
+  const filename = flags.state ?? await projectStorePath();
+  let store;
+  try {
+    store = openProjectStore(filename, {readOnly: true});
+    if (!read) {
+      requireConfigWriteAuthority(store);
+      store.close();
+      store = undefined;
+      store = openProjectStore(filename, {initialize: false});
+    }
+    let result;
+    if (read) {
+      result = readContainerConfig(store, scope, input);
+    } else {
+      const patch = command === 'set' ? {set: configSetArguments(fields)} : {unset: fields};
+      result = store.transaction(() => {
+        // Check authority under the write lock before upgrading an existing registry.
+        requireConfigWriteAuthority(store);
+        store.backfillIdentities();
+        return writeContainerConfig(store, scope, {...input, operationKey, expectedRevision: Number(revision), ...patch});
+      });
+    }
+    if (flags.json) console.log(JSON.stringify(result));
+    else print(result);
+  } catch (error) {
+    const sqliteError = error.code === 'ERR_SQLITE_ERROR';
+    if (!sqliteError && (!error.code || !error.status)) throw error;
+    const {revision, conflicts} = error;
+    const code = sqliteError ? 'config-registry-unavailable' : error.code;
+    const message = sqliteError ? '无法读取或修改配置登记库' : error.message;
+    const details = {code, error: message, revision, conflicts};
+    if (flags.json) console.error(JSON.stringify(details));
+    else console.error(code + ' ' + message, revision === undefined ? '' : 'revision=' + revision,
+      conflicts ? JSON.stringify(conflicts) : '');
+    process.exitCode = 1;
+  } finally {
+    store?.close();
+  }
+}
 
 async function readDraft(filename) {
   const text = values.draft ?? await readFile(filename, 'utf8');
@@ -139,7 +242,7 @@ async function doctor(project, repository, filename) {
   return {...report, injection, injectionWarnings: injection.items.filter(item => item.status !== 'pass')};
 }
 
-async function start(filename, project) {
+async function start(filename, project, store) {
   switch (action + ' ' + (action === 'plan' ? target : '')) {
     case 'plan onboard': {
       if (Boolean(third) === Boolean(values.draft)) break;
@@ -207,8 +310,18 @@ async function start(filename, project) {
       break;
     case 'path-policy ':
       if (isValidRepository(target) && !fourth) {
-        const config = third === undefined ? undefined : third === 'off' ? null : JSON.parse(await readFile(third, 'utf8'));
+        const configFile = third && third !== 'off' ? await realpath(third) : undefined;
+        const config = configFile ? JSON.parse(await readFile(configFile, 'utf8')) : third === 'off' ? null : undefined;
         if (third && third !== 'off' && config === null) throw new Error('路径门禁文件须为 JSON 对象');
+        if (config && Object.hasOwn(config, 'scopeExtensions')) {
+          return print(await authorizeProjectScopeExtensions(store, target, config, {
+            filename: configFile, cwd: process.env.INIT_CWD || process.cwd(),
+          }));
+        }
+        if (config === undefined) {
+          const policy = project.setPathPolicy(target);
+          return print(await readPathPolicyWithExtensions(store.get(target).profile.repository, policy));
+        }
         return print(project.setPathPolicy(target, config));
       }
       break;
@@ -218,7 +331,7 @@ async function start(filename, project) {
     case 'path-allowlist ':
       if (isValidRepository(target) && ['on', 'off'].includes(third)) {
         const text = fourth === undefined ? undefined : fourth === '-' ? await readStdin() : await readFile(fourth, 'utf8');
-        return print(project.setPathAllowlist(target, third === 'on', text));
+        return print(await project.setPathAllowlist(target, third === 'on', text));
       }
       break;
     case 'discard-slices ':
@@ -242,6 +355,66 @@ try {
     const {communicationCommand} = await import('../src/control/communication-cli.mjs');
     const result = await communicationCommand(process.argv.slice(3));
     if (result !== undefined) print(result);
+  }
+  else if (config && ['show', 'set', 'unset'].includes(process.argv[3])) {
+    await runConfigCommand(process.argv[3], process.argv.slice(4));
+  }
+  else if (config || action === 'config') {
+    if (!config) throw new Error(usage);
+    const { positionals: args, values: options } = parseArgs({
+      args: process.argv.slice(3), allowPositionals: true,
+      options: {
+        state: {type: 'string'}, 'dry-run': {type: 'boolean'}, apply: {type: 'boolean'},
+        json: {type: 'boolean'}, help: {type: 'boolean'},
+      },
+    });
+    if (options.help) console.log(usage);
+    else {
+      const [command] = args;
+      if (args.length !== 1 || !['inspect', 'shadow-migrate', 'cutover', 'verify-cutover', 'retire'].includes(command) ||
+          options['dry-run'] && command !== 'shadow-migrate' ||
+          options.apply && !['cutover', 'retire'].includes(command) ||
+          options.json && !['cutover', 'verify-cutover', 'retire'].includes(command)) throw new Error(usage);
+      const filename = options.state ?? await projectStorePath({ required: false });
+      if (command === 'inspect') {
+        const { inspectConfig } = await import('../src/control/config-inspect.mjs');
+        print(inspectConfig(filename));
+      } else if (['cutover', 'verify-cutover', 'retire'].includes(command)) {
+        const {cutoverConfig, verifyCutoverConfig, retireConfig} = await import('../src/control/config-migration.mjs');
+        const migrate = {cutover: cutoverConfig, 'verify-cutover': verifyCutoverConfig, retire: retireConfig}[command];
+        const report = migrate(filename, {apply: options.apply});
+        print(report);
+        if (!['ready', 'ok'].includes(report.status)) process.exitCode = 1;
+      } else {
+        const { shadowMigrateConfig } = await import('../src/control/config-migration.mjs');
+        let report;
+        if (options.state !== undefined || options['dry-run'] || !filename || !existsSync(filename)) {
+          report = shadowMigrateConfig(filename, {apply: !options['dry-run']});
+        } else {
+          const directory = await mkdtemp(path.join(tmpdir(), 'xieshu-config-shadow-'));
+          try {
+            const copy = path.join(directory, 'registry.sqlite');
+            let source;
+            try {
+              source = new DatabaseSync(filename, {readOnly: true, timeout: 5000});
+              source.exec('PRAGMA locking_mode=EXCLUSIVE');
+              await backup(source, copy);
+            } catch (error) {
+              const exists = !hookDatabaseMissing(filename);
+              report = {path: path.resolve(filename), exists, status: exists ? 'unreadable' : 'missing',
+                ...(exists && {error: error.code}), changed: false};
+            } finally {
+              source?.close();
+            }
+            report ??= {...shadowMigrateConfig(copy), target: 'temporary-copy'};
+          } finally {
+            await rm(directory, {recursive: true, force: true});
+          }
+        }
+        print(report);
+        if (!['ready', 'ok'].includes(report.status)) process.exitCode = 1;
+      }
+    }
   }
   else if (values.help || !action) console.log(usage);
   else if (action === 'gate-diagnose') {
@@ -308,23 +481,6 @@ try {
       process.exitCode = 1;
     }
   }
-  else if (action === 'flow-plugins') {
-    if (values.repository !== undefined && !isValidRepository(values.repository)) {
-      throw new Error('--repository 须为有效的 owner/repo');
-    }
-    const {agent, model, effort, repository} = values;
-    const reviewCommand = positionals.length === 3 && third === ISSUE_REVIEW && repository;
-    if (target === 'configure' && reviewCommand && [agent, model, effort].some(value => value !== undefined)) {
-      print(await setIssueReviewSettings({agent, model, effort}, {repository}));
-    } else if (target === 'models' && reviewCommand && model === undefined && effort === undefined) {
-      print(await listIssueReviewModels({repository, agent}));
-    } else if ([agent, model, effort].some(value => value !== undefined)) throw new Error(usage);
-    else if (target === 'list' && positionals.length === 2) {
-      print(await listFlowPlugins({ repository: values.repository }));
-    } else if ((target === 'enable' || target === 'disable') && positionals.length === 3 && third) {
-      print(await setFlowPluginEnabled(third, target === 'enable', { repository: values.repository }));
-    } else throw new Error(usage);
-  }
   else if (action === 'agents') {
     const { agent, model, effort, repository, role, refresh } = values;
     const allowed = {
@@ -372,7 +528,7 @@ try {
     if (!isValidRepository(target) || positionals.length !== 2) throw new Error(usage);
     const filename = await projectStorePath();
     const store = openProjectStore(filename, {readOnly:true});
-    try { print(projectGates(store.get(target), store.operations(target), filename)); }
+    try { print(await projectGates(store.get(target), store.operations(target), filename)); }
     finally { store.close(); }
   }
   else if (action === 'git-hooks') {
@@ -434,9 +590,10 @@ try {
   }
   else {
     if (positionals.length > 4) throw new Error(usage);
+    if (!registryCommands.has(action)) throw new Error('未知命令：' + action);
     const filename = await projectStorePath();
     const store = openProjectStore(filename);
-    try { await start(filename, projectLifecycle(store)); }
+    try { await start(filename, projectLifecycle(store), store); }
     finally { store.close(); }
   }
 } catch (error) {

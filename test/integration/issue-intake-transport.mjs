@@ -80,9 +80,12 @@ function workerResponse() {
         if (worker.role === 'review' && !agent && process.env.XIESHU_REVIEW_RECOVERY_TRIAL === 'plugin-toggle' && !existsSync(marker)) {
           const registry = new DatabaseSync(process.env.XIESHU_PROJECT_STATE, {timeout: 5000});
           try {
-            const result = registry.prepare(`UPDATE flow_plugins SET data=json_set(data,'$.enabled',json('false'))
-              WHERE id='issue-review' AND scope=?`).run('repository:' + repository);
-            if (result.changes !== 1) throw Error('Expected the enabled review plugin for this repository');
+            const result = registry.prepare(`UPDATE project_config
+              SET config_json=json_set(config_json,'$.review.dispatchEnabled',json('false')),
+                revision=revision+1, updated_at=?
+              WHERE project_id=(SELECT project_id FROM project_identities WHERE repository=?)
+                AND json_extract(config_json,'$.review.dispatchEnabled')=1`).run(new Date().toISOString(), repository);
+            if (result.changes !== 1) throw Error('Expected enabled review dispatch for this repository');
           } finally { registry.close(); }
           writeFileSync(marker, '');
           record({action: 'review-plugin-disabled-before-launch'});

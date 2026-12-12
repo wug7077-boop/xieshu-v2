@@ -1,3 +1,4 @@
+import { putSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import {mkdtemp, readFile, rm} from 'node:fs/promises';
 import os from 'node:os';
@@ -210,7 +211,7 @@ test('AC3/AC5/AC6 main receives and notifies only in the three issue cases, with
   await user.answer(id, asked.request.requestId, {operationKey: 'choose-1', answer: {option: '方案一'}});
   assert.equal((await main.decision(id, asked.request.decisionKey)).reply.resolution.answer.option, '方案一');
 
-  store.putFlowPlugin({id: 'workbench-control', enabled: false});
+  putSetting(store, 'interaction.operatorChannel', 'main-agent');
   const impact = {reason: 'commitment-at-risk', commitment: '按原定日期提交', impact: '外部验证受阻，原日期受影响'};
   const warned = await main.notifyWorkerReport(id, report[2].sequence, impact);
   assert.equal(warned.notice.channel, 'main-agent');
@@ -219,7 +220,7 @@ test('AC3/AC5/AC6 main receives and notifies only in the three issue cases, with
   assert.equal((await main.notifyWorkerReport(id, report[1].sequence, question)).eventId, asked.eventId);
   assert.equal((await main.notifyWorkerReport(id, report[2].sequence, impact)).eventId, warned.eventId);
 
-  store.putFlowPlugin({id: 'workbench-control', enabled: true});
+  putSetting(store, 'interaction.operatorChannel', 'workbench');
   await assert.rejects(main.notifyWorkerReport(id, a, {reason: 'issue-ready', text: 'A 已交卷', receipts: []}),
     {status: 422, code: 'delivery-receipt-required'});
   const ready = {reason: 'issue-ready', text: '整单通过模拟业务验收', receipts: [

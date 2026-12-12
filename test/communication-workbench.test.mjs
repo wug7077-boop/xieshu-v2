@@ -6,7 +6,8 @@ import { test } from 'node:test';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as communication from '@xieshu-v2/communication';
-import * as flowPlugins from '@xieshu-v2/flow-plugins';
+import * as containerConfig from '@xieshu-v2/container-config';
+import * as investigations from '@xieshu-v2/investigations';
 import { acceptanceDefinition, acceptanceDigest, acceptanceSubject } from '../src/business/acceptance/index.mjs';
 import { grantAccess } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
@@ -137,7 +138,7 @@ test('the task dialog page reaches the control end only as the workbench user en
   await instance.dispose();
   assert.equal((await fetch(api + 'service')).status,404);
   const next = await direct.request(threadId,{operationKey:'native-q',kind:'clarification',question:'关闭宿主还能回答吗？'});
-  store.putFlowPlugin({id:'workbench-control',scope:'global',enabled:false});
+  store.putGlobalConfig({set: {'interaction.operatorChannel': 'main-agent'}}, {expectedRevision: 0});
   const saved = await direct.answer(threadId,next.request.requestId,{operationKey:'native-a',answer:{text:'可以'}},{entry:'main-agent'});
   await direct.confirmRead(threadId,saved.sequence);
   await direct.message(threadId,{operationKey:'native-result',text:'结论',replyTo:saved.sequence});
@@ -164,7 +165,7 @@ test('rejects mounting the task dialog page on a non-loopback host or control en
     { api: 'http://example.com:4330' }), /本机回环地址/);
 });
 
-test('unloading and reassembling both bundles preserves the acceptance and single-PR instances for the same Issue', async t => {
+test('unloading and reassembling workbench bundles preserves both instances for the same Issue', async t => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-workbench-in-flight-'));
   const filename = path.join(temp, 'registry.sqlite');
   const store = openProjectStore(filename);
@@ -227,15 +228,24 @@ test('unloading and reassembling both bundles preserves the acceptance and singl
     return response.json();
   }));
   const dialog = await ctx.plugin(communication, configs[0]);
-  const flows = await ctx.plugin(flowPlugins, configs[1]);
+  const detailsLink = /href="\/xieshu\/investigations\/"/;
+  const config = await ctx.plugin(containerConfig, configs[0]);
+  assert.doesNotMatch(await (await fetch(origin + mount)).text(), detailsLink);
+  const details = await ctx.plugin(investigations, configs[1]);
+  assert.match(await (await fetch(origin + mount)).text(), detailsLink);
   const first = await views();
+  await config.dispose();
+  assert.equal((await fetch(origin + '/xieshu/config/')).status, 404);
+  assert.match(await (await fetch(origin + mount)).text(), detailsLink);
+  await details.dispose();
+  assert.doesNotMatch(await (await fetch(origin + mount)).text(), detailsLink);
   await dialog.dispose();
-  await flows.dispose();
   assert.equal((await fetch(api + 'service')).status, 404);
-  assert.equal((await fetch(origin + '/xieshu/flow-plugins/')).status, 404);
   assert.deepEqual(persisted(), before);
-  await ctx.plugin(flowPlugins, configs[1]);
+  await ctx.plugin(containerConfig, configs[0]);
   await ctx.plugin(communication, configs[0]);
+  await ctx.plugin(investigations, configs[1]);
+  assert.match(await (await fetch(origin + mount)).text(), detailsLink);
   assert.deepEqual(await views(), first);
   assert.deepEqual(persisted(), before);
 });

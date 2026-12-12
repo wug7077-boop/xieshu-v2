@@ -18,8 +18,10 @@ import { acceptanceScope } from '../business/acceptance/index.mjs';
 const unavailable = { state: 'unavailable' };
 const signature = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-export async function resolveIssueContinuationStarter(repository, orca) {
-  const sessionId = await communicationSession().catch(() => undefined);
+export async function resolveIssueContinuationStarter(repository, orca, {
+  env = process.env, cwd = env.INIT_CWD || process.cwd(),
+} = {}) {
+  const sessionId = await communicationSession(env, undefined, {cwd}).catch(() => undefined);
   if (!sessionId) return undefined;
   const target = await orca.locate(repository, sessionId);
   if (target.state === 'unavailable') return undefined;
@@ -108,9 +110,8 @@ export function issueContinuationActivities({ request, runId, client, filename, 
     const starterId = starter && normalizeSessionId(starter.sessionId);
     const {thread, reserved, occupied} = withStore(store => {
       const thread = store.communicationThread(workflowId);
-      const other = starterId && store.communicationThreadBySession(starterId);
-      return {thread, reserved: store.hasDeliveryReservation(workflowId), occupied: starterId &&
-        ((other && other.threadId !== workflowId) || store.hasOtherAgentScope(starterId, subject))};
+      return {thread, reserved: store.hasDeliveryReservation(workflowId),
+        occupied: starterId && store.communicationSessionBlocker(starterId, subject)};
     });
     if (reserved) {
       bind(undefined, input.sessionId);

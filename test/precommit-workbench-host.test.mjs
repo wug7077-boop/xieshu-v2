@@ -1,3 +1,4 @@
+import { putSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -211,7 +212,7 @@ console.log(JSON.stringify({ok: true, result}));
   try { releasing.release(claim); } finally { releasing.close(); }
   const switchHooks = (repository, enabled) => {
     const store = openProjectStore(statePath);
-    try { store.putFlowPlugin({id: 'project-git-hooks', scope: 'repository:' + repository, enabled}); }
+    try { putSetting(store, 'gitHooks.installationRequested', enabled, {repository: repository}); }
     finally { store.close(); }
   };
   switchHooks(tunnel, false);

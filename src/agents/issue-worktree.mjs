@@ -6,6 +6,7 @@ import { applyWorktreeDisplayName } from './worktree-name.mjs';
 import { communicationTargetArgs } from '../domain/communication.mjs';
 import { issueCardBrief } from '../domain/issue-card.mjs';
 import { worktreeMarker } from '../domain/worktree-naming.mjs';
+import { isAgentAllowedForRole } from '../platform/contracts/agent-profiles.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 
@@ -237,7 +238,7 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
   try {
     const agent = plan.agent ?? configuredAgent();
     if (plan.role === 'read-only-acceptance') {
-      check(['claude', 'codex'].includes(agent), '只读验收需要 PreToolUse 护栏（claude 或 codex），当前 Agent 为 ' + agent);
+      check(isAgentAllowedForRole('acceptance', agent), '只读验收需要 PreToolUse 护栏（claude、codex 或 antigravity），当前 Agent 为 ' + agent);
     }
     const profile = {agent, model: plan.model, effort: plan.effort};
     const modelArgs = orcaModelArgs(profile);

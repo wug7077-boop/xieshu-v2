@@ -32,6 +32,7 @@ export function investigationWakeHold(store, decision) {
   try { registeredProject({store, repository}); } catch (error) { return error.message; }
   const thread = store.communicationThread(threadId);
   if (thread?.repository !== repository || thread.sessionId !== wake.sessionId) return '原任务会话绑定已变化';
+  if (thread.releasedAt) return '原任务会话已释放';
   if (store.clarificationTopic(repository, topic)?.activeDecisionId !== decision.decisionId) return '原主题的当前调查决定已变化';
   return null;
 }

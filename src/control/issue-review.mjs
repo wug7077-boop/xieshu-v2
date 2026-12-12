@@ -1,8 +1,7 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { COMMUNICATION_SCHEMA_VERSION } from '../domain/communication.mjs';
-import { isDeepStrictEqual } from 'node:util';
-import { communicationError } from '../domain/communication.mjs';
-import { isIssueReviewEnabled } from './flow-plugins.mjs';
+import { COMMUNICATION_SCHEMA_VERSION, communicationError } from '../domain/communication.mjs';
+import { partitionReviewFindings, sameReviewConclusion } from '../domain/issue-review.mjs';
+import { isIssueReviewEnabled } from './config-read.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { openProjectStore } from './project-store.mjs';
 
@@ -26,9 +25,9 @@ export function independentReviewer(delegations, review, sessionId) {
     !delegations.some(record => record.scope.kind !== 'review' && record.assignee?.sessionId.toLowerCase() === identity);
 }
 
-export function issueReviewStatus(store, delegations, review, candidateSha = review.scope.baseSha) {
+export function issueReviewStatus(store, delegations, review, candidateSha = review.scope.baseSha, containerId) {
   const {operationId, repository, scope, reviewRequired = false, reviewReceipt, assignee} = review;
-  const enabled = isIssueReviewEnabled(store, repository);
+  const enabled = isIssueReviewEnabled(store, repository, containerId);
   const {conclusion, source} = reviewReceipt ?? {};
   const valid = assignee && source && conclusion?.sha === scope.baseSha && conclusion.delegationId === operationId &&
     conclusion.sessionId === assignee.sessionId && source.runId === assignee.runId &&
@@ -48,16 +47,17 @@ export function readRequiredIssueReview(input, sha, {filename, runId, automatic 
       ? {runId, mainSessionId: thread.sessionId} : null;
     const records = owner ? store.issueDelegations(input.workflowId) : [];
     const delivery = owner && sha ? deliveryIssueReview(records, owner, sha) : null;
+    const containerId = thread?.containerId ?? input.containerId;
     if (automatic && sha) {
       if (delivery && delivery.status !== 'withdrawn') {
-        return {...issueReviewStatus(store, records, delivery, sha), automatic: true, assigned: Boolean(delivery.assignee)};
+        return {...issueReviewStatus(store, records, delivery, sha, containerId), automatic: true, assigned: Boolean(delivery.assignee)};
       }
-      const enabled = isIssueReviewEnabled(store, input.repository);
+      const enabled = isIssueReviewEnabled(store, input.repository, containerId);
       return {automatic: true, required: true, enabled, status: 'awaiting-review',
         reason: enabled ? 'missing-conclusion' : 'disabled', sha, selectedSha: sha, operationId: null, assigned: false};
     }
     const review = delivery ?? (owner && currentIssueReview(records.filter(record => !record.deliveryReview), owner));
-    return review?.reviewRequired ? issueReviewStatus(store, records, review, sha) : null;
+    return review?.reviewRequired ? issueReviewStatus(store, records, review, sha, containerId) : null;
   } finally {
     store.close();
   }
@@ -80,14 +80,21 @@ export function recordIssueReview(store, threadId, delegation, conclusion, mail,
       throw communicationError(403, 'review-owner-mismatch', 'Reviewer 与原审查委托或独立会话身份不符');
     }
     if (current.reviewReceipt) {
-      if (!isDeepStrictEqual(current.reviewReceipt.conclusion, conclusion)) {
+      if (!sameReviewConclusion(current.reviewReceipt.conclusion, conclusion)) {
         throw communicationError(409, 'review-conclusion-conflict', '原委托已有结论，请沿该回执核对');
       }
       return {duplicate: true};
     }
     const {runId, taskId, dispatchId} = current.assignee;
     const receivedAt = now();
-    const review = {delegationId: current.operationId, sha: conclusion.sha, findings: conclusion.findings.length};
+    const {blocking, advisory} = partitionReviewFindings(conclusion.findings);
+    const review = {
+      delegationId: current.operationId,
+      sha: conclusion.sha,
+      findings: conclusion.findings.length,
+      blockingFindings: blocking.length,
+      advisoryFindings: advisory.length,
+    };
     store.appendCommunicationEvent({schemaVersion: COMMUNICATION_SCHEMA_VERSION, eventId: randomUUID(),
       threadId, sequence: store.communicationLastSequence(threadId) + 1, type: 'review.reported', at: receivedAt,
       actor: {role: 'worker', session: conclusion.sessionId},

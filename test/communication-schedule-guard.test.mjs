@@ -1,15 +1,86 @@
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { credentialPath } from '../src/control/communication-access.mjs';
 import { mainAgentDrive } from '../src/domain/main-agent-drive.mjs';
 import { runCommunicationHook } from '../src/control/communication-hook.mjs';
+import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
+
+test('user schedule hook uses the Antigravity session for the Git checkout in workspacePaths', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'schedule-user-hook-'));
+  t.after(() => rm(home, {recursive: true, force: true}));
+  const cwd = path.join(home, '.gemini', 'config');
+  const tree = path.join(home, 'repo');
+  const otherTree = path.join(home, 'other-repo');
+  const nested = path.join(tree, 'nested');
+  await mkdir(cwd, {recursive: true});
+  execFileSync('git', ['init', '-q', tree]);
+  execFileSync('git', ['init', '-q', otherTree]);
+  await mkdir(nested);
+  const fixture = structuredSessionFixture(home);
+  const session = randomUUID();
+  const env = {...fixture.env, XIESHU_COMMUNICATION_HOME: home};
+  const agy = workingChat(tree, 'antigravity', session);
+  const claude = workingChat(tree, 'claude', randomUUID());
+  fixture.setAgents([agy, claude, {...agy, worktreeId: 'folder:fixture'}]);
+  const requests = [];
+  const stop = {thread: {repository: 'example/probe', issue: 7, sessionId: session},
+    driveState: {state: 'WAITING_EXTERNAL', waiting: {kind: 'delegation', id: 'worker-1'}}};
+  const server = createServer((req, res) => {
+    requests.push([req.url, req.headers['x-xieshu-session']]);
+    res.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify({stop}));
+  }).listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  await writeFile(credentialPath('agent', session, env),
+    JSON.stringify({api: 'http://127.0.0.1:' + server.address().port, token: 'test'}));
+  const hook = fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url));
+  async function invoke(workspace, childEnv = env) {
+    const child = spawn(process.execPath, [hook, '--agent', 'antigravity', '--scope', 'user'],
+      {cwd, env: childEnv, stdio: ['pipe', 'pipe', 'inherit']});
+    const exit = once(child, 'close');
+    child.stdin.end(JSON.stringify({hookEventName: 'PreToolUse', conversationId: 'native-schedule',
+      ...workspace, toolCall: {name: 'schedule'}}));
+    const chunks = [];
+    for await (const chunk of child.stdout) chunks.push(chunk);
+    assert.equal((await exit)[0], 0);
+    return JSON.parse(Buffer.concat(chunks));
+  }
+  assert.match((await invoke({cwd: home, workspacePaths: [home, tree]})).reason, /worker-1/);
+  const ambiguous = {cwd: home, workspacePaths: [tree, otherTree]};
+  assert.deepEqual(await invoke(ambiguous), {});
+  assert.deepEqual(await invoke(ambiguous, {...env, ORCA_AGENT_SESSION_ID: session}), {});
+  const incompleteNested = path.join(nested, 'incomplete');
+  const incompleteCwd = path.join(incompleteNested, 'subdir');
+  await mkdir(path.join(incompleteNested, '.git'), {recursive: true});
+  await mkdir(incompleteCwd);
+  assert.equal(execFileSync('git', ['-C', incompleteCwd, 'rev-parse', '--show-toplevel'], {encoding: 'utf8'}).trimEnd(),
+    await realpath(tree));
+  assert.deepEqual(await invoke({cwd: incompleteCwd, workspacePaths: [otherTree, tree]}), {});
+  assert.deepEqual(await invoke({cwd: home, workspacePaths: [incompleteCwd, tree]}), {});
+  await writeFile(path.join(otherTree, '.git', 'config'), '[broken\n');
+  assert.deepEqual(await invoke({cwd: home, workspacePaths: [otherTree, tree]}), {});
+  assert.deepEqual(await invoke({cwd: home, workspacePaths: [tree, otherTree]}), {});
+  assert.deepEqual(await invoke({cwd: otherTree, workspacePaths: [tree]}), {});
+  const incompleteTree = path.join(home, 'incomplete');
+  await mkdir(path.join(incompleteTree, '.git'), {recursive: true});
+  assert.deepEqual(await invoke({cwd: home, workspacePaths: [incompleteTree, tree]}), {});
+  assert.equal((await invoke({cwd: nested, workspacePaths: [otherTree, tree]})).decision, 'deny');
+  assert.equal((await invoke({workspacePaths: [tree, nested]})).decision, 'deny');
+  fixture.setAgents([agy, claude, {...agy, orcaSessionId: randomUUID()}]);
+  assert.deepEqual(await invoke({workspacePaths: [tree]}), {});
+  assert.deepEqual(requests, Array(3).fill(['/v1/active-thread', session]));
+  const top = await realpath(tree);
+  assert.deepEqual(fixture.lookups(), [top, await realpath(nested), top, top]);
+});
 
 test('Antigravity schedule guard uses authenticated work-item wait facts, including delivery phase and reply routing', async t => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'schedule-guard-'));

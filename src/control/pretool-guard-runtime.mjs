@@ -180,7 +180,7 @@ export function readPreToolGuardCoverage({
   }
 }
 
-/** 把护栏结果序列化为两端共同的 JSON。 */
+/** 把护栏结果按 Agent 协议序列化为 JSON。 */
 export function pretoolHookOutput(agent, stdinText, options) {
   return formatPreToolOutput(agent, runPreToolGuardHook({stdinText, agent, ...options}));
 }

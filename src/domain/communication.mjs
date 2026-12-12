@@ -311,7 +311,7 @@ export function projectCommunication(events, { readSequence = 0 } = {}) {
     requests,
     lastSequence,
     pending: events.filter(event => event.sequence > readSequence && event.actor.role !== 'agent' &&
-      !(event.type === 'message.recorded' && event.actor.role === 'control') &&
+      !(event.type === 'message.recorded' && event.actor.role === 'control') && !event.timelineOnly &&
       !['agent.stopped', 'claim-overdue'].includes(event.type) && !receivedReports.has(event.sequence)),
   };
 }

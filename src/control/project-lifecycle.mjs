@@ -6,6 +6,8 @@ import { inspectWorkflow, observeProject, proveCandidate } from '../github/proje
 import { readProjectChange, readRepoFile, refTip, repositoryInfo, submitProjectChange, workflowPath } from '../github/project-remote.mjs';
 import { inspectOperations, inspectProjectWriters, inspectWiring, isReadinessBlocker, observeBasicProject,
   projectHealth } from './project-health.mjs';
+import { isProjectGitHooksEnabled } from './config-read.mjs';
+import { pathScopeHookUpgradeRequired, pathScopeNeedsCurrentHooks, requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 
 const fail = message => { throw new Error(message); };
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -133,16 +135,27 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       catch (error) { invalidPaths = error; }
     }
     // Parse outside the lock and let the commit check any existing receipt before reporting validation errors.
-    return commit(() => {
+    const apply = hooksChecked => commit(() => {
       if (invalidPaths) reject(invalidPaths.message);
       const project = store.get(repository);
       if (!project) reject('项目尚未登记');
       if (!['active', 'paused'].includes(project.state)) reject('项目接入验收后才可配置路径白名单');
       const paths = supplied ?? project.pathAllowlist?.paths ?? requireSinglePrProfile(project.profile).allowedPaths;
       if (enabled && !paths.length) reject('启用路径白名单时清单不能为空');
+      if (enabled && pathScopeNeedsCurrentHooks({allowlist: paths}) && !hooksChecked) {
+        throw pathScopeHookUpgradeRequired(project.profile.repository);
+      }
       store.put({...project, pathAllowlist: {enabled, paths}}, {inTransaction: true});
       return {repository: project.profile.repository, state: project.state, pathAllowlist: {enabled, paths}};
     });
+    const project = enabled && !invalidPaths && store.get(repository);
+    if (!project || !['active', 'paused'].includes(project.state)) return apply(false);
+    const pin = {allowlist: supplied ?? project.pathAllowlist?.paths ?? project.profile.allowedPaths};
+    if (!pathScopeNeedsCurrentHooks(pin)) return apply(false);
+    const canonical = project.profile.repository;
+    return requireCurrentPathScopeHooks(canonical, pin, {
+      installationRequested: () => isProjectGitHooksEnabled(store, canonical, 'single-pr-default'),
+    }).then(() => apply(true), error => commit(() => { throw error; }));
   }
   function setPathPolicy(repository, value) {
     return store.transaction(() => {

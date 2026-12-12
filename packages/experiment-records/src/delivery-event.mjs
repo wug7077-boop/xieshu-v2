@@ -10,6 +10,7 @@ const SHA = /^[0-9a-f]{40}$/i;
 const REPOSITORY = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9._-]{1,100}$/i;
 const BRANCH = /^(?![-/]|.*(?:\.\.|\/\.|\/\/)|.*\/$)[a-z0-9][a-z0-9._/-]{0,254}$/i;
 const ID = /^[a-z0-9][a-z0-9._:-]{0,199}$/i;
+const REVIEW_RISK_DECISION_ID = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
 const TERMINAL_PHASES = ['merged', 'reconciliation-required', 'repair-budget-exhausted'];
 
 function invalid() {
@@ -71,9 +72,26 @@ function eventLookup(events) {
   return lookup;
 }
 
+function reviewRiskDecisionId(value) {
+  if (typeof value !== 'string' || !value.length || value !== value.trim() || !REVIEW_RISK_DECISION_ID.test(value)) {
+    invalid();
+  }
+  return value;
+}
+
 function approvalFields(attrs) {
   const request = attrs?.acceptedRequest?.input;
   if (request?.name === 'reconcileMerge') return { update: 'reconcileMerge', candidateSha: match(payload(request.args), SHA) };
+  if (request?.name === 'acceptReviewRisk') {
+    const decision = payload(request.args);
+    return {
+      update: 'acceptReviewRisk',
+      repository: repository(decision?.repository),
+      candidateSha: match(decision?.sha, SHA),
+      decisionId: reviewRiskDecisionId(decision?.decisionId),
+      ...(typeof decision?.reason === 'string' && decision.reason.trim() && { reason: decision.reason.trim().slice(0, 1000) }),
+    };
+  }
   if (request?.name !== 'approve') invalid();
   const decision = payload(request.args);
   return {
@@ -451,6 +469,9 @@ function projectBusinessEvent(event, lookup) {
           if (result.head !== decision.candidateSha) invalid();
           fields.mergeSha = match(result.mergeSha, SHA);
         }
+      } else if (decision.update === 'acceptReviewRisk') {
+        if (result?.status !== 'accepted' || result.sha !== decision.candidateSha || result.decisionId !== decision.decisionId) invalid();
+        fields.status = 'accepted';
       } else if (result?.status === 'accepted' && lookup(1)?.workflowExecutionStartedEventAttributes?.workflowType?.name === 'deliveryCoreV2') {
         if (result.pr !== decision.pr || result.sha !== decision.candidateSha) invalid();
         fields.status = 'accepted';
@@ -666,6 +687,7 @@ function timelineTitle(type, activity, update, presentation) {
   const suffix = match(type, /^EVENT_TYPE_[A-Z][A-Z0-9_]{0,127}$/).slice(11);
   if (type === START && presentation.status !== '已绑定') return '启动 Workflow';
   if (type === ACCEPT && update === 'approve') return '接受候选合并批准';
+  if (type === ACCEPT && update === 'acceptReviewRisk') return '接受审查风险放行决定';
   if (['mergeCandidate', 'reconcileMerge'].includes(activity) && presentation.status === '已收到回执')
     return '取得合并回执';
   const title = types[suffix] ?? 'Temporal 事件 · ' + suffix;
