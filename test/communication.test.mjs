@@ -378,7 +378,7 @@ test('a confirmed V2 terminal Run frees its original main session for the next i
   assert.equal(consumeDeliveryTransitions(store), 1);
   assert.equal(store.threadDriveSnapshot(threadId).terminal, 'failed');
   assert.deepEqual(store.operation(REPO, workflowId), reservation);
-  assert.equal(store.latestTerminalDeliveryObservation(threadId), null);
+  assert.deepEqual(store.latestTerminalDeliveryObservation(threadId).delivery, {state: 'ended', phase: 'failed'});
   observeDeliveryTermination(filename, owner, 'TIMED_OUT');
   assert.equal(store.communicationThread(threadId).releasedAt, releasedAt);
 
@@ -390,7 +390,32 @@ test('a confirmed V2 terminal Run frees its original main session for the next i
   assert.equal(service.reserveLaunchOwner({repository: REPO, issue: 8, workflowId: next}, SESSION_A), SESSION_A);
   assert.ok(store.communicationThread(threadId).releasedAt);
   assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
-  assert.deepEqual(service.view(threadId, agent(SESSION_A)).events.map(event => event.eventId), [previous.eventId]);
+  const projection = service.view(threadId, agent(SESSION_A)).events;
+  assert.deepEqual(projection.map(event => [event.type, event.message?.text ?? event.delivery]), [
+    ['message.recorded', '原记录'], ['delivery.changed', {state: 'ended', phase: 'failed'}]]);
+  assert.equal(projection.at(-1).timelineOnly, true);
+  assert.deepEqual(store.pendingWakeOutbox(threadId), []);
+});
+
+test('the task conversation thread list is ordered by latest activity', async t => {
+  const {service, store} = await fixture(t);
+  const issueThread = service.bind({repository: REPO, issue: 7, session: SESSION_A}).threadId;
+  const taskThread = service.bind({repository: REPO, task: 'follow-up', session: SESSION_B}).threadId;
+  assert.deepEqual(service.threads({repository: REPO}).map(thread => thread.threadId), [taskThread, issueThread]);
+  service.message(issueThread, {operationKey: 'issue-progress', text: '交付进展'}, agent(SESSION_A));
+  assert.deepEqual(service.threads({repository: REPO}).map(thread => thread.threadId), [issueThread, taskThread]);
+
+  // 同一时间戳按 lastSequence 降序、threadId 升序稳定排序。
+  const frozen = communicationService(store, {now: () => '2026-11-28T01:00:00.000Z'});
+  frozen.message(taskThread, {operationKey: 'task-a', text: '任务进展'}, agent(SESSION_B));
+  frozen.message(taskThread, {operationKey: 'task-b', text: '任务进展'}, agent(SESSION_B));
+  assert.deepEqual(service.threads({repository: REPO}).map(thread => thread.threadId), [taskThread, issueThread]);
+  frozen.message(issueThread, {operationKey: 'issue-a', text: '交付进展'}, agent(SESSION_A));
+  frozen.message(issueThread, {operationKey: 'issue-b', text: '交付进展'}, agent(SESSION_A));
+  const summaries = service.threads({repository: REPO});
+  assert.deepEqual(summaries.map(thread => thread.threadId), [issueThread, taskThread]);
+  assert.deepEqual(summaries.map(thread => [thread.lastSequence, thread.updatedAt]),
+    [[3, '2026-11-28T01:00:00.000Z'], [2, '2026-11-28T01:00:00.000Z']]);
 });
 
 test('a confirmed V2 cancellation keeps the slot occupied while a request is open', async t => {

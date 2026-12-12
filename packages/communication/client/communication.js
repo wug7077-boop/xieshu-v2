@@ -382,7 +382,10 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
       element('p', 'text', `委托 ${delegationId} · 候选 ${sha} · ${findings} 项发现${breakdown}`));
   } else if (event.type === 'delivery.changed') {
     const {phase, pr, sha, mergeSha} = event.delivery;
-    const labels = {'awaiting-approval': '等待人工合并批准', merged: '已合入主线'};
+    const labels = {'evaluating-gates': '已发现候选，进入门禁评估', 'checking-ci': 'PR 已就绪，正在检查 CI',
+      'awaiting-repair-candidate': '候选已打回，等待返修', 'awaiting-base-sync': '需同步最新主线',
+      'awaiting-review-risk-decision': '审查停损，等待人工裁决', 'awaiting-approval': '等待人工合并批准',
+      merged: '已合入主线', cancelled: '交付已取消', closed: '交付已结项', failed: '交付执行失败'};
     item.append(element('h3', 'delivery-title', '交付状态更新'), element('p', 'text', labels[phase] ?? phase));
     if (pr) {
       const link = element('a', '', 'PR #' + pr);

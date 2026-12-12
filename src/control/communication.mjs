@@ -440,7 +440,10 @@ export function communicationService(store, {
         return thread ? [summary(thread)] : [];
       }
       registered(repository);
-      return store.communicationThreads(repository).map(summary);
+      // 最近活跃的事项排在最前；同一时刻沿事件序号和线程 ID 稳定排序。
+      const updatedAt = thread => Date.parse(thread.updatedAt) || 0;
+      return store.communicationThreads(repository).map(summary).sort((a, b) =>
+        updatedAt(b) - updatedAt(a) || b.lastSequence - a.lastSequence || a.threadId.localeCompare(b.threadId));
     },
 
     bind(input, authorize) {

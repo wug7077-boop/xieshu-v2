@@ -1350,7 +1350,7 @@ for (const {name, executor, registered = true, wakes = false} of [
       if (wakes) {
         assert.equal(sent.at(-1).owner, session);
         assert.match(sent.at(-1).mail.body, new RegExp(`事件 #${event.sequence} delivery:${event.sequence}`));
-        if (event.delivery.phase === 'merged') {
+        if (['merged', 'cancelled', 'closed', 'failed'].includes(event.delivery.phase)) {
           assert.equal(store.communicationThreadBySession(session), null);
           assert.match(sent.at(-1).mail.body, new RegExp(`show.*ack --sequence ${event.sequence}`));
           assert.equal((await command('show')).events.at(-1).eventId, event.eventId);
@@ -1364,15 +1364,20 @@ for (const {name, executor, registered = true, wakes = false} of [
     };
 
     transition('launching');
+    transition('evaluating-gates');
     transition('checking-ci');
     transition('awaiting-approval');
     transition('checking-ci');
     transition('awaiting-approval');
-    assert.equal(consumeDeliveryTransitions(store), 5);
+    assert.equal(consumeDeliveryTransitions(store), 6);
     assert.equal(consumeDeliveryTransitions(store), 0);
-    assert.deepEqual(milestones().map(({delivery: {phase, pr, sha}}) => ({phase, pr, sha})),
-      [{phase: 'awaiting-approval', pr: 17, sha}]);
-    const [approval] = milestones();
+    assert.deepEqual(milestones().map(event => event.delivery), [
+      {state: 'active', phase: 'evaluating-gates', sha},
+      {state: 'active', phase: 'checking-ci', pr: 17, sha},
+      {state: 'active', phase: 'awaiting-approval', pr: 17, sha},
+    ]);
+    assert.deepEqual(milestones().map(event => event.timelineOnly), [true, true, wakes ? undefined : true]);
+    const [, , approval] = milestones();
     assert.deepEqual(f.service.view(threadId).driveState.pending.map(item => item.id),
       wakes ? ['delivery:' + approval.sequence] : []);
     if (!wakes) assert.deepEqual((await command('read')).pending, []);
@@ -1382,18 +1387,101 @@ for (const {name, executor, registered = true, wakes = false} of [
     if (registered) assert.deepEqual(waiting.waiting, {kind: 'merge-approval', pr: 17, sha});
     assert.deepEqual(waiting.pending, []);
 
+    transition('awaiting-repair-candidate');
+    transition('awaiting-base-sync');
+    transition('checking-ci');
+    transition('awaiting-review-risk-decision', {verdict: 'block-for-human', reason: 'review-round-limit-reached',
+      reviewCircuitBreaker: {roundCount: 2, maxRounds: 2, sha, totalFindings: 3, acceptedDecision: undefined}});
+    assert.equal(consumeDeliveryTransitions(store), 4);
+    assert.equal(consumeDeliveryTransitions(store), 0);
+    const [, , , repair, baseSync, riskDecision] = milestones();
+    assert.deepEqual([repair, baseSync].map(event => [event.delivery, event.timelineOnly]), [
+      [{state: 'active', phase: 'awaiting-repair-candidate', sha}, true],
+      [{state: 'active', phase: 'awaiting-base-sync', sha}, true],
+    ]);
+    assert.deepEqual(riskDecision.delivery, {state: 'active', phase: 'awaiting-review-risk-decision', sha,
+      pr: 17, reviewCircuitBreaker: {roundCount: 2, maxRounds: 2, sha, totalFindings: 3, acceptedDecision: null}});
+    assert.equal(riskDecision.timelineOnly, wakes ? undefined : true);
+    await checkWake(riskDecision, wakes ? 2 : 0);
+    const riskWaiting = f.service.view(threadId).driveState;
+    assert.equal(riskWaiting.state, 'WAITING_HUMAN');
+    if (registered) assert.deepEqual(riskWaiting.waiting, {kind: 'review-risk-decision', sha});
+    assert.deepEqual(riskWaiting.pending, []);
+
     transition('rechecking-for-merge');
     transition('merged', {mergeSha});
     transition('merged', {mergeSha});
     assert.equal(consumeDeliveryTransitions(store), 3);
     assert.equal(consumeDeliveryTransitions(store), 0);
-    assert.equal(milestones().length, 2);
-    const [, merged] = milestones();
+    assert.equal(milestones().length, 7);
+    const [, , , , , , merged] = milestones();
     assert.deepEqual(merged.delivery, {state: 'ended', phase: 'merged', pr: 17, sha, mergeSha});
-    await checkWake(merged, 2);
+    await checkWake(merged, wakes ? 3 : 0);
     const terminal = f.service.view(threadId).driveState;
     assert.equal(terminal.state, 'TERMINAL');
     assert.deepEqual(terminal.pending, []);
+  });
+}
+
+for (const {name, executor, registered = true, wakes = false} of [
+  {name: 'independent coordinator', executor: '22222222-2222-4222-8222-222222222222', wakes: true},
+  {name: 'delivery executor', executor: session},
+  {name: 'no report id'},
+]) {
+  test(`V2 non-merge terminal milestones wake only an independent coordinator (${name})`, async t => {
+    const sent = [];
+    const f = await timedWakes(t, {transport: {
+      senderAvailable: async () => true,
+      locate: async () => ({state: 'idle', workspaceIdentity}),
+      send: async (owner, mail) => { sent.push({owner, mail}); return {messageId: 'msg_' + sent.length}; },
+    }});
+    const command = await agentCommand(t, f);
+    const {store, threadId} = f;
+    const runId = 'original-v2-run';
+    const workflowId = threadId + '-intake';
+    store.putOperation(repository, {id: workflowId, workflowId, runId, type: 'issueTaskIntake', state: 'reserved', engineVersion: 'v2'});
+    if (registered) {
+      const thread = store.communicationThread(threadId);
+      store.putCommunicationThread({...thread, continuation: {intakeRunId: runId, sessionId: session, workspaceIdentity}});
+    }
+    const sha = 'a'.repeat(40);
+    const target = executor ? {pr: 17, sha, reportId: `${executor}#entry:1:${sha}`} : undefined;
+    let sequence = 0;
+    const transition = phase => store.appendTransitionEvent({
+      stream: threadId, epoch: runId, workflowId, threadId, runId, repository, engineVersion: 'v2',
+      sequence: ++sequence, kind: 'delivery.' + phase,
+      payload: {state: {phase, ...(target && {target})}, continuation: {
+        mode: registered ? 'active' : 'unregistered', items: [], ...(registered && {sessionId: session})}},
+    });
+    const milestones = () => f.service.view(threadId).events.filter(event => event.type === 'delivery.changed');
+    const labels = {cancelled: '交付已取消', closed: '交付已结项', failed: '交付执行失败'};
+    for (const [index, phase] of ['cancelled', 'closed', 'failed'].entries()) {
+      transition(phase);
+      assert.equal(consumeDeliveryTransitions(store), 1);
+      assert.equal(consumeDeliveryTransitions(store), 0);
+      const milestone = milestones().find(event => event.delivery.phase === phase);
+      assert.deepEqual(milestone.delivery, {state: 'ended', phase, ...(executor && {pr: 17, sha})});
+      assert.equal(milestone.timelineOnly, wakes ? undefined : true);
+      assert.deepEqual(store.pendingWakeOutbox(threadId).map(row => [row.kind, row.sequence, row.sessionId]),
+        wakes ? [['delivery.changed', milestone.sequence, session]] : []);
+      await f.gateway.poll();
+      await f.gateway.poll();
+      assert.equal(sent.length, wakes ? index + 1 : 0);
+      if (wakes) {
+        assert.equal(sent.at(-1).owner, session);
+        assert.match(sent.at(-1).mail.body,
+          new RegExp(`${labels[phase]}.*show.*ack --sequence ${milestone.sequence}`, 's'));
+        assert.equal((await command('show')).events.at(-1).eventId, milestone.eventId);
+        await command('ack', '--sequence', String(milestone.sequence));
+        await f.gateway.poll();
+        assert.deepEqual(store.pendingWakeOutbox(threadId), []);
+      } else {
+        assert.deepEqual(f.service.view(threadId).driveState.pending, []);
+      }
+      const terminal = f.service.view(threadId).driveState;
+      assert.equal(terminal.state, 'TERMINAL');
+      assert.deepEqual(terminal.pending, []);
+    }
   });
 }
 
