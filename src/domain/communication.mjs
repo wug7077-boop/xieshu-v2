@@ -125,6 +125,10 @@ export function validateDecisionKey(key) {
   return identifier(key, '事项决定键');
 }
 
+export function validatePrincipal(principal) {
+  return identifier(principal, '授权主体标识');
+}
+
 export function validThreadId(threadId) {
   return typeof threadId === 'string' && (TASK_ID_PATTERN.test(threadId) || /^(task|instance)\.[a-f0-9]{64}$/.test(threadId));
 }
@@ -192,7 +196,7 @@ function normalizeDelivery(delivery) {
 }
 
 export function normalizeMessage(input) {
-  onlyFields(input, ['operationKey', 'text', 'replyTo', 'references', 'draftItem', 'delivery'], '消息');
+  onlyFields(input, ['operationKey', 'text', 'replyTo', 'references', 'draftItem', 'delivery', 'expectedPrincipal'], '消息');
   const references = input.references ?? [];
   if (!Array.isArray(references) || references.length > 8) {
     throw communicationError(400, 'invalid-reference', '消息最多引用 8 条正式记录');

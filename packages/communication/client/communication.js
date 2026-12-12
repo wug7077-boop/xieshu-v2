@@ -41,6 +41,8 @@ let renderedDrive = '';
 let anchor = /^#event-(\d+)$/.exec(location.hash ?? '')?.[1];
 // 每个未决用户操作按自身维度独立保存操作键、载荷与原授权主体，互不覆盖。
 const pendingOps = new Map();
+// 已成功登记手动催办的告警键：在服务端投影尚未切到 superseded/settled 前保持按钮禁用，防止重复点击。
+const settledRenudges = new Set();
 let proposal;
 const drafts = new Map();
 // 批准沿事项与决定 ID 隔离：提交期间同一决定的再次点击不重复发送，回执不明时再点仍回到同一决定。
@@ -87,8 +89,30 @@ function approvedBy({investigationApproval: {source}, actor}) {
 const answerText = answer => answer.type === 'choice' ? '选择「' + answer.option + '」' : answer.text;
 
 async function checked(response) {
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw Object.assign(new Error(result.error || '任务对话暂不可用'), {status: response.status, code: result.code});
+  let result;
+  try {
+    result = await response.json();
+  } catch {
+    throw Object.assign(new Error('控制端返回了无法解析的回执'), {
+      status: response.ok ? 502 : response.status,
+      code: 'bad-response',
+      uncertain: true,
+    });
+  }
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    throw Object.assign(new Error('控制端返回了无法识别的回执'), {
+      status: response.ok ? 502 : response.status,
+      code: 'bad-response',
+      uncertain: true,
+    });
+  }
+  if (!response.ok || result.code === 'bad-response') {
+    throw Object.assign(new Error(result.error || '任务对话暂不可用'), {
+      status: response.ok ? 502 : response.status,
+      code: result.code,
+      uncertain: !response.status || response.status >= 500 || result.code === 'bad-response',
+    });
+  }
   return result;
 }
 
@@ -117,11 +141,9 @@ function sameActor(left, right) {
     typeof left.principal === 'string' && left.principal.length > 0 && left.principal === right.principal);
 }
 
-// 显式重试仅允许同授权主体；若发起时记录了主体，重试时主体缺失或变化均禁止重投。
+// 显式重试必须明确核实原主体与当前授权主体一致；缺主体或主体变化均禁止重投。
 function actorMatchesForRetry(op, currentService) {
-  const current = actorOfService(currentService);
-  if (op.actor) return sameActor(op.actor, current);
-  return current === null;
+  return Boolean(op.actor && sameActor(op.actor, actorOfService(currentService)));
 }
 
 function proposalMatchesContent(currentProposal, content) {
@@ -154,6 +176,91 @@ function payloadMatchesEvent(op, event) {
     return actual?.type === 'text' && actual.text === expected.text;
   }
   return false;
+}
+
+const VALID_RENUDGE_STATUSES = new Set(['deferred', 'uncertain', 'delivered', 'claim-overdue', 'superseded', 'settled']);
+const TERMINAL_REJECTION_CODES = new Set(['request-not-open', 'target-invalid', 'delivery-merged', 'thread-released']);
+
+function verifyWriteReceipt(op, receipt) {
+  const invalid = (message = '控制端未返回有效回执') =>
+    Object.assign(new Error(message), {status: 502, code: 'invalid-receipt', uncertain: true});
+  const conflict = (message = '控制端回执与原提交的键、主体或载荷不一致') =>
+    Object.assign(new Error(message), {status: 409, code: 'receipt-mismatch', conflict: true});
+
+  if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt) || receipt.error || receipt.code) {
+    throw invalid(receipt?.error);
+  }
+  if (op.kind === 'renudge') {
+    if (receipt.operationKey === undefined || !VALID_RENUDGE_STATUSES.has(receipt.status) || !Array.isArray(receipt.itemIds)) {
+      throw invalid();
+    }
+    if (receipt.operationKey !== op.operationKey) throw conflict();
+    if (receipt.threadId !== undefined && receipt.threadId !== op.threadId) throw conflict();
+    return receipt;
+  }
+  const expectedType = op.kind === 'message' ? 'message.recorded' : 'input.resolved';
+  const payloadField = op.kind === 'message' ? 'message' : 'resolution';
+  if (!Number.isSafeInteger(receipt.sequence) || receipt.sequence < 1
+      || typeof receipt.threadId !== 'string'
+      || typeof receipt.type !== 'string'
+      || typeof receipt.operationKey !== 'string'
+      || !receipt[payloadField] || typeof receipt[payloadField] !== 'object') {
+    throw invalid();
+  }
+  if (receipt.threadId !== op.threadId || receipt.type !== expectedType || receipt.operationKey !== op.operationKey) {
+    throw conflict();
+  }
+  if (op.actor) {
+    if (!receipt.actor || typeof receipt.actor !== 'object') throw invalid();
+    if (!sameActor(op.actor, receipt.actor)) throw conflict();
+  }
+  if (!payloadMatchesEvent(op, {type: expectedType, [payloadField]: receipt[payloadField]})) {
+    throw conflict();
+  }
+  return receipt;
+}
+
+// 统一收敛写操作失败状态：不确定回执、408、身份冲突、键冲突及曾未决操作遭遇的非终结拒绝绝不销键。
+function settleOperationError(op, error) {
+  if (error.conflict || error.code === 'idempotency-payload-mismatch') {
+    op.state = 'conflict';
+    op.hadUncertain = true;
+    return {kind: 'conflict', keepPending: true};
+  }
+  if (error.code === 'principal-mismatch') {
+    op.state = 'principal-mismatch';
+    op.hadUncertain = true;
+    return {kind: 'principal-mismatch', keepPending: true};
+  }
+  if (error.uncertain || !error.status || error.status === 408 || error.status >= 500 || error.code === 'bad-response') {
+    op.state = 'pending-reconciliation';
+    op.hadUncertain = true;
+    return {kind: 'uncertain', keepPending: true};
+  }
+  // 一旦该操作键曾结果不明，后续重试遇 401/403/429 等非终结拒绝不得销键，避免恢复后新键重投导致双写。
+  if (op.hadUncertain && !(error.status === 409 && TERMINAL_REJECTION_CODES.has(error.code))) {
+    op.state = 'pending-reconciliation';
+    return {kind: 'uncertain', keepPending: true};
+  }
+  pendingOps.delete(op.slotKey);
+  return {kind: 'rejected', keepPending: false};
+}
+
+// 将当前屏幕上存活的表单与动作按钮禁用态同内存中的在途操作同步，避免时间线重建导致控件永久锁定。
+function syncInFlightControls() {
+  const currentThreadId = view?.thread?.threadId;
+  if (!currentThreadId) return;
+  for (const form of timeline.querySelectorAll('form[data-request]')) {
+    const busy = pendingOps.get('answer:' + currentThreadId + ':' + form.dataset.request)?.state === 'in-flight';
+    for (const control of form.querySelectorAll('button, textarea, input')) control.disabled = busy;
+  }
+  for (const button of timeline.querySelectorAll('button[data-renudge]')) {
+    const key = 'renudge:' + currentThreadId + ':' + button.dataset.renudge;
+    button.disabled = pendingOps.get(key)?.state === 'in-flight' || settledRenudges.has(key);
+  }
+  for (const button of timeline.querySelectorAll('button[data-approval]')) {
+    button.disabled = approving.has(button.dataset.approval);
+  }
 }
 
 // 优先复用当前事项的受权投影核对未决操作；必须严格核实原主体、原键与载荷，绝不靠身份或纯文本猜测。
@@ -213,11 +320,17 @@ function reconcilePendingWithView(threadView) {
 
 async function sendOperation(op) {
   invalidateStaleReads();
-  return checked(await fetch('api/' + op.pathname, {
+  const payload = {
+    operationKey: op.operationKey,
+    ...op.content,
+    ...(op.actor?.principal && {expectedPrincipal: op.actor.principal}),
+  };
+  const receipt = await checked(await fetch('api/' + op.pathname, {
     method: op.method,
     headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({operationKey: op.operationKey, ...op.content}),
+    body: JSON.stringify(payload),
   }));
+  return verifyWriteReceipt(op, receipt);
 }
 
 // 引用调查决定的消息和后续问题回到它的审批卡；其余引用只显示状态。
@@ -248,9 +361,10 @@ function dispatchProgress(status, reason) {
 function submitButton(label, primary, key, submit) {
   const button = element('button', primary ? 'btn primary' : 'btn', label);
   button.type = 'button';
+  button.dataset.approval = key;
   button.disabled = approving.has(key);
   button.addEventListener('click', () => {
-    if (!approving.has(key)) submit();
+    if (!approving.has(key)) return submit();
   });
   return button;
 }
@@ -262,6 +376,7 @@ async function approveInvestigation(event, revision) {
   const {decisionId} = event.investigation;
   const key = source + ':' + decisionId;
   approving.add(key);
+  syncInFlightControls();
   const inView = () => threadId === source && viewEpoch === sourceEpoch;
   if (inView()) showFeedback('正在提交调查批准…');
   const status = {delivered: ['已批准，调查已沿原决定派发。', 'ok'],
@@ -269,15 +384,21 @@ async function approveInvestigation(event, revision) {
     'pending-reconciliation': ['已批准，派发待核对。可点「核对派发状态」沿原决定重试，不会重复派发。', 'ok']};
   try {
     invalidateStaleReads();
+    const expectedPrincipal = actorOfService(service)?.principal;
     const result = await checked(await fetch('api/threads/' + source + '/investigation-approvals', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({decisionId, revision}),
+      body: JSON.stringify({decisionId, revision, ...(expectedPrincipal && {expectedPrincipal})}),
     }));
+    if (!result?.dispatch || typeof result.dispatch.status !== 'string' || !result.dispatch.status ||
+        (result.decisionId !== undefined && result.decisionId !== decisionId) ||
+        (result.revision !== undefined && result.revision !== revision)) {
+      throw Object.assign(new Error('控制端未返回有效的调查派发回执'), {status: 502, code: 'invalid-receipt', uncertain: true});
+    }
     const [message, kind] = status[result.dispatch.status] ?? ['已批准，但派发未完成：' + (result.dispatch.reason ?? '原因未说明'), 'error'];
     if (inView()) showFeedback(message, kind);
   } catch (error) {
-    const uncertain = !error.status || error.status >= 500;
+    const uncertain = Boolean(error.uncertain) || !error.status || error.status === 408 || error.status >= 500 || error.code === 'bad-response';
     if (inView()) {
       showFeedback(error.message + (uncertain
         ? ' 待核对：提交结果不明，再次点击沿同一决定核对，不会重复批准或派发。'
@@ -285,6 +406,7 @@ async function approveInvestigation(event, revision) {
     }
   } finally {
     approving.delete(key);
+    syncInFlightControls();
   }
   await refresh({reason: 'after-write'});
 }
@@ -384,7 +506,7 @@ function answerForm(request) {
   form.append(submit);
   form.addEventListener('submit', event => {
     event.preventDefault();
-    submitAnswer(form, request);
+    return submitAnswer(form, request);
   });
   form.addEventListener('keydown', event => {
     if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') form.requestSubmit();
@@ -464,9 +586,10 @@ function renderWakeAlert(item, event) {
   const slotKey = 'renudge:' + threadId + ':' + event.eventId;
   const button = element('button', '', '手动重发一次');
   button.type = 'button';
-  button.disabled = pendingOps.get(slotKey)?.state === 'in-flight';
+  button.dataset.renudge = event.eventId;
+  button.disabled = pendingOps.get(slotKey)?.state === 'in-flight' || settledRenudges.has(slotKey);
   button.addEventListener('click', async () => {
-    if (button.disabled || !canWrite() || view.thread.threadId !== threadId) return;
+    if (button.disabled || settledRenudges.has(slotKey) || !canWrite() || view.thread.threadId !== threadId) return;
     const source = threadId;
     const sourceEpoch = viewEpoch;
     const inView = () => threadId === source && viewEpoch === sourceEpoch;
@@ -476,10 +599,12 @@ function renderWakeAlert(item, event) {
       const check = inspectProjection(op, view);
       if (check.status === 'confirmed') {
         pendingOps.delete(slotKey);
+        settledRenudges.add(slotKey);
+        syncInFlightControls();
         if (inView()) showFeedback('手动唤醒已登记。', 'ok');
         return;
       }
-      if (!actorMatchesForRetry(op, service)) {
+      if (op.state === 'principal-mismatch' || !actorMatchesForRetry(op, service)) {
         if (inView()) showFeedback('当前工作台授权主体已变化或无法核实，手动唤醒保留待核对状态。', 'error');
         return;
       }
@@ -493,25 +618,28 @@ function renderWakeAlert(item, event) {
       pendingOps.set(slotKey, op);
     }
     op.state = 'in-flight';
-    button.disabled = true;
+    syncInFlightControls();
     let uncertainSlot = null;
     try {
       await sendOperation(op);
       pendingOps.delete(slotKey);
+      settledRenudges.add(slotKey);
       if (inView()) showFeedback('手动唤醒已登记。', 'ok');
     } catch (error) {
-      const uncertain = !error.status || error.status >= 500;
-      if (uncertain) {
-        op.state = 'pending-reconciliation';
-        uncertainSlot = slotKey;
-      } else {
-        pendingOps.delete(slotKey);
-      }
+      const outcome = settleOperationError(op, error);
+      if (outcome.keepPending) uncertainSlot = slotKey;
       if (inView()) {
-        showFeedback(error.message + (uncertain ? ' 待核对：提交结果不明，再次点击沿原告警键核对。' : ''), 'error');
+        const suffix = outcome.kind === 'uncertain'
+          ? ' 待核对：提交结果不明，再次点击沿原告警键核对。'
+          : outcome.kind === 'principal-mismatch'
+            ? ' 原手动唤醒已保留待核对状态。'
+            : outcome.kind === 'conflict'
+              ? ' 原操作键存在结果冲突，已保留待核对状态。'
+              : '';
+        showFeedback(error.message + suffix, 'error');
       }
-      button.disabled = false;
     }
+    syncInFlightControls();
     await refresh({reason: 'after-write', uncertainSlot});
   });
   item.append(button);
@@ -741,7 +869,10 @@ function renderThread() {
     thread.capabilities, canWrite(),
     events.filter(event => event.type === 'claim-overdue').map(event => [event.sequence, event.wakeStatus, event.pendingItemIds]),
     investigations.map(card => [card.decisionId, card.status, card.dispatches.at(-1), card.waitingReason])]);
-  if (signature === rendered) return;
+  if (signature === rendered) {
+    syncInFlightControls();
+    return;
+  }
   rendered = signature;
   const focused = document.activeElement?.closest('form[data-request]')?.dataset.request;
   for (const form of timeline.querySelectorAll('form[data-request]')) {
@@ -755,11 +886,9 @@ function renderThread() {
     const fields = [...form.querySelectorAll('input, textarea')];
     if (textarea) textarea.value = draft;
     else fields.find(radio => radio.value === draft)?.setAttribute('checked', '');
-    if (pendingOps.get('answer:' + thread.threadId + ':' + form.dataset.request)?.state === 'in-flight') {
-      for (const control of form.querySelectorAll('button, textarea, input')) control.disabled = true;
-    }
     if (form.dataset.request === focused) fields[0]?.focus();
   }
+  syncInFlightControls();
   // 从「调查详情」回到任务对话时定位到原审批事件；首次渲染前目标还不存在。
   if (anchor) {
     document.getElementById('event-' + anchor)?.scrollIntoView();
@@ -951,7 +1080,7 @@ async function submitAnswer(form, request) {
       if (inView()) showFeedback('该请求存在待核对的答复，不能更换内容重投；请先刷新核对或按原内容重试。', 'error');
       return;
     }
-    if (!actorMatchesForRetry(op, service)) {
+    if (op.state === 'principal-mismatch' || !actorMatchesForRetry(op, service)) {
       if (inView()) showFeedback('当前工作台授权主体已变化或无法核实，原答复保留待核对状态，不能沿原键重发。', 'error');
       return;
     }
@@ -965,8 +1094,7 @@ async function submitAnswer(form, request) {
     pendingOps.set(slotKey, op);
   }
   op.state = 'in-flight';
-  const fields = [...form.querySelectorAll('button, textarea, input')];
-  for (const field of fields) field.disabled = true;
+  syncInFlightControls();
   let uncertainSlot = null;
   try {
     const receipt = await sendOperation(op);
@@ -976,27 +1104,28 @@ async function submitAnswer(form, request) {
       showFeedback((receipt.duplicate ? '这份答复此前已保存。' : '答复已保存。') + '任务主 Agent 读取后会在这里显示。', 'ok');
     }
   } catch (error) {
-    const uncertain = !error.status || error.status >= 500;
-    if (uncertain) {
-      op.state = 'pending-reconciliation';
-      uncertainSlot = slotKey;
-    } else if (error.code === 'idempotency-payload-mismatch') {
-      op.state = 'conflict';
-    } else {
-      pendingOps.delete(slotKey);
-    }
-    // 409 表示这份答复已无法受理：请求状态或固定目标变了，旧草稿不再保留。
-    if (error.status === 409 && error.code !== 'idempotency-payload-mismatch') {
+    const outcome = settleOperationError(op, error);
+    if (outcome.keepPending) uncertainSlot = slotKey;
+    // 明确拒绝的 409 表示这份答复已无法受理：请求状态或固定目标变了，旧草稿不再保留。
+    if (!outcome.keepPending && error.status === 409) {
       drafts.delete(request.requestId);
-      if (inView() && form.parent) form.remove();
+      if (inView()) {
+        form.remove();
+        timeline.querySelector('form[data-request="' + request.requestId + '"]')?.remove();
+      }
     }
     if (inView()) {
-      showFeedback(error.message + (uncertain
+      const suffix = outcome.kind === 'uncertain'
         ? ' 待核对：提交结果不明，再次提交同一内容不会重复记录。'
-        : '。可刷新后查看最新进展。'), 'error');
+        : outcome.kind === 'principal-mismatch'
+          ? ' 原答复已保留待核对状态，不能沿原键重发。'
+          : outcome.kind === 'conflict'
+            ? ' 原操作键存在结果冲突，已保留待核对状态。'
+            : '。可刷新后查看最新进展。';
+      showFeedback(error.message + suffix, 'error');
     }
   }
-  for (const field of fields) field.disabled = false;
+  syncInFlightControls();
   await refresh({reason: 'after-write', uncertainSlot});
 }
 
@@ -1032,7 +1161,7 @@ byId('composer').addEventListener('submit', async event => {
       if (inView()) showFeedback('原操作键存在结果冲突，待核对状态已保留，不能沿原键重试。', 'error');
       return;
     }
-    if (!actorMatchesForRetry(op, service)) {
+    if (op.state === 'principal-mismatch' || !actorMatchesForRetry(op, service)) {
       if (inView()) showFeedback('当前工作台授权主体已变化或无法核实，原留言保留待核对状态，不能沿原键重发。', 'error');
       return;
     }
@@ -1059,19 +1188,17 @@ byId('composer').addEventListener('submit', async event => {
       showFeedback((receipt.duplicate ? '这条消息此前已记录。' : '消息已记录。') + '任务主 Agent 下次运行时读回。', 'ok');
     }
   } catch (error) {
-    const uncertain = !error.status || error.status >= 500;
-    if (uncertain) {
-      op.state = 'pending-reconciliation';
-      uncertainSlot = slotKey;
-    } else if (error.code === 'idempotency-payload-mismatch') {
-      op.state = 'conflict';
-    } else {
-      pendingOps.delete(slotKey);
-    }
+    const outcome = settleOperationError(op, error);
+    if (outcome.keepPending) uncertainSlot = slotKey;
     if (inView()) {
-      showFeedback(error.message + (uncertain
+      const suffix = outcome.kind === 'uncertain'
         ? ' 待核对：提交结果不明，再次提交同一内容不会重复记录。'
-        : ''), 'error');
+        : outcome.kind === 'principal-mismatch'
+          ? ' 原留言已保留待核对状态，不能沿原键重发。'
+          : outcome.kind === 'conflict'
+            ? ' 原操作键存在结果冲突，已保留待核对状态。'
+            : '';
+      showFeedback(error.message + suffix, 'error');
     }
   }
   renderComposer();

@@ -19,6 +19,7 @@ import {
   requestStage,
   validateDecisionKey,
   validateOperationKey,
+  validatePrincipal,
 } from '../domain/communication.mjs';
 import { normalizeWorkerNotice, normalizeWorkerReceipt } from '../domain/issue-worker-report.mjs';
 import { operatorInteractionChannel } from './config-read.mjs';
@@ -246,6 +247,14 @@ export function communicationService(store, {
     }
     if (actor.entry === 'main-agent' && actor.session && actor.session !== thread.sessionId) {
       throw communicationError(403, 'wrong-session', '当前会话不是该事项绑定的任务主 Agent');
+    }
+  }
+
+  function assertExpectedPrincipal(input, actor) {
+    if (input?.expectedPrincipal === undefined) return;
+    const expected = validatePrincipal(input.expectedPrincipal);
+    if (!actor?.principal || actor.principal !== expected) {
+      throw communicationError(409, 'principal-mismatch', '当前授权主体已变化，请核对原提交');
     }
   }
 
@@ -592,10 +601,12 @@ export function communicationService(store, {
 
     // 所有入口核对同一张卡，沿同一决定和原 Run 派发。
     investigationApproval(threadId, input, actor) {
-      onlyFields(input, ['decisionId', 'revision'], '调查批准');
+      onlyFields(input, ['decisionId', 'revision', 'expectedPrincipal'], '调查批准');
+      assertExpectedPrincipal(input, actor);
       const thread = threadFor(threadId);
       userEntry(thread, actor);
-      return approveInvestigationInThread({store, run}, thread, input, actor);
+      const {decisionId, revision} = input;
+      return approveInvestigationInThread({store, run}, thread, {decisionId, revision}, actor);
     },
 
     // 按游标补读：返回游标之后的事件与全部仍在待答的请求。
@@ -856,6 +867,7 @@ export function communicationService(store, {
         const thread = threadFor(threadId);
         if (actor?.role === 'agent') agentFor(thread, actor);
         else if (!['user','source'].includes(actor?.role)) throw communicationError(403, 'role-required', '发消息须带参与方身份');
+        assertExpectedPrincipal(input, actor);
         if (content.delivery) {
           agentFor(thread, actor);
           if (threadBusiness(store, thread).capabilities.includes('read-only-workspace')) {
@@ -916,10 +928,11 @@ export function communicationService(store, {
     },
 
     answer(threadId, requestId, input, actor) {
-      onlyFields(input, ['operationKey', 'answer'], '答复');
+      onlyFields(input, ['operationKey', 'answer', 'expectedPrincipal'], '答复');
       const operationKey = validateOperationKey(input.operationKey);
       const result = store.transaction(() => {
         const thread = threadFor(threadId);
+        assertExpectedPrincipal(input, actor);
         const request = requestOf(threadId, requestId);
         const answer = normalizeAnswer(input.answer, request);
         const content = { requestId, answer };

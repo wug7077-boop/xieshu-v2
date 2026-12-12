@@ -37,10 +37,10 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
         const tag = /^[a-z]+/.exec(bare)?.[0];
         const rest = bare.slice(tag?.length ?? 0);
         const attribute = /^\[([\w-]+)="([^"]*)"\]$/.exec(rest);
+        const dataPresence = /^\[data-([\w-]+)\]$/.exec(rest);
         return (!tag || this.tag === tag)
           && (!rest.startsWith('.') || this.className.split(' ').includes(rest.slice(1)))
-          && (rest !== '[data-request]' || 'request' in this.dataset)
-          && (rest !== '[data-filter]' || 'filter' in this.dataset)
+          && (!dataPresence || dataPresence[1] in this.dataset || ('data-' + dataPresence[1]) in this.attributes)
           && (!rest.startsWith('#') || this.id === rest.slice(1))
           && (!attribute || (attribute[1].startsWith('data-')
             ? (this.attributes[attribute[1]] ?? this.dataset[attribute[1].slice(5)]) === attribute[2]
@@ -63,7 +63,11 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
     closest(selector) { return this.matches(selector) ? this : this.parent?.closest(selector) ?? null; }
     focus() { document.activeElement = this; }
-    remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
+    remove() {
+      if (!this.parent) return;
+      this.parent.children = this.parent.children.filter(child => child !== this);
+      this.parent = null;
+    }
     requestSubmit() { return this.fire('submit'); }
     scrollIntoView() { this.scrolled = true; }
   }
