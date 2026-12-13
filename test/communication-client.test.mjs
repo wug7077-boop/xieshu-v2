@@ -1950,7 +1950,8 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
   const slot = page.node('thread-actions');
   assert.equal(slot.hidden, false);
   assert.equal(slot.dataset.availableActions, 'review-risk-acceptance');
-  assert.equal(slot.querySelectorAll('button').length, 0);
+  assert.equal(slot.querySelectorAll('button').length, 1);
+  assert.equal(slot.querySelectorAll('textarea').length, 1);
   assert.equal(page.node('thread-drive').querySelector('button'), null);
 
   availableActions = [];
@@ -2063,4 +2064,122 @@ test('合并批准操作区核对 PR 与完整 SHA，回执不明时沿用同一
   assert.equal(posts[2].sha, shaB);
   assert.notEqual(posts[2].decisionId, posts[0].decisionId);
   assert.notEqual(posts[2].operationKey, posts[0].operationKey);
+});
+
+test('审查停损风险放行操作区渲染理由输入框与按钮，原样展示校验错误，回执不明时锁理由沿原 decisionId 重试，换候选重新生成', async () => {
+  const shaA = 'a'.repeat(40);
+  const shaB = 'b'.repeat(40);
+  let currentSha = shaA;
+  let availableActions = ['review-risk-acceptance'];
+  let driveState = reviewRiskWait(currentSha);
+  const posts = [];
+  const replies = [
+    () => ({status: 400, body: {code: 'invalid-review-risk-acceptance', error: '风险接受理由须为不超过 1000 字符的非空安全文本'}}),
+    new Error('网络中断'),
+    body => ({body: {status: 'accepted', threadId: THREAD, sha: body.sha, decisionId: body.decisionId, reason: body.reason, source: 'operator-workbench'}}),
+    body => ({body: {status: 'accepted', threadId: THREAD, sha: body.sha, decisionId: body.decisionId, reason: body.reason, source: 'operator-workbench'}}),
+  ];
+  const summary = thread({
+    businessType: 'single-pr',
+    capabilities: ['communication-thread', 'pr-merge'],
+    lastSequence: 0,
+  });
+  const page = await openPage([
+    service(() => ({channel: 'parallel'})),
+    listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({
+      body: {
+        thread: summary,
+        channel: 'parallel',
+        requests: [],
+        references: {},
+        investigations: [],
+        events: [],
+        driveState,
+        availableActions,
+        capabilityLabels: {'communication-thread': '任务对话', 'pr-merge': 'PR 合并'},
+      },
+    })],
+    [new RegExp(`^api/threads/${THREAD}/review-risk-acceptances$`), body => {
+      posts.push(body);
+      const next = replies.shift();
+      return typeof next === 'function' ? next(body) : next;
+    }],
+  ], {search: `?thread=${THREAD}`});
+
+  const slot = page.node('thread-actions');
+  assert.equal(slot.hidden, false);
+  assert.equal(slot.dataset.availableActions, 'review-risk-acceptance');
+  assert.match(slot.textContent, new RegExp(shaA));
+  assert.equal(page.node('thread-drive').querySelector('button'), null);
+
+  const button = () => slot.querySelector('button');
+  const textarea = () => slot.querySelector('textarea');
+  assert.equal(button().textContent, '按风险放行');
+  assert.equal(button().disabled, false);
+  assert.equal(textarea().disabled, false);
+
+  // 空理由提交：原样展示服务端（validateReviewRiskAcceptance）返回的错误原因，输入框保持可编辑。
+  await button().fire('click');
+  await page.settle();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].sha, shaA);
+  assert.equal(posts[0].reason, '');
+  assert.match(slot.textContent, /风险接受理由须为不超过 1000 字符的非空安全文本/);
+  assert.equal(page.node('feedback').textContent, '风险接受理由须为不超过 1000 字符的非空安全文本');
+  assert.equal(textarea().disabled, false);
+
+  // 填写合法理由并触发 3 秒轮询，理由草稿不丢失。
+  textarea().value = '已逐项人工复核，确认按低风险放行';
+  await textarea().fire('input');
+  await page.tick();
+  assert.equal(textarea().value, '已逐项人工复核，确认按低风险放行');
+
+  // 首次合法提交网络中断（回执不明）：锁定理由并保留 decisionId 与 operationKey，提示重试。
+  await button().fire('click');
+  await page.settle();
+  assert.equal(posts.length, 2);
+  assert.equal(posts[1].sha, shaA);
+  assert.equal(posts[1].reason, '已逐项人工复核，确认按低风险放行');
+  assert.notEqual(posts[1].decisionId, posts[0].decisionId);
+  assert.equal(button().textContent, '沿原决定重试放行');
+  assert.equal(textarea().disabled, true);
+  assert.match(slot.textContent, new RegExp(posts[1].decisionId));
+
+  // 再次点击沿用同一 decisionId、operationKey 与原理由，受理后显示回执状态。
+  await button().fire('click');
+  await page.settle();
+  assert.equal(posts.length, 3);
+  assert.deepEqual(posts[2], posts[1]);
+  assert.equal(button().textContent, '已受理风险放行');
+  assert.equal(button().disabled, true);
+  assert.equal(textarea().disabled, true);
+  assert.match(slot.textContent, new RegExp('已受理风险放行.*' + posts[1].decisionId));
+  assert.match(page.node('feedback').textContent, /已受理审查停损风险放行/);
+
+  // 原 Run 进入 publishing 后 availableActions 变空，隐藏操作区。
+  availableActions = [];
+  driveState = {state: 'WAITING_EXTERNAL', phase: 'publishing', reason: '等待原交付 Workflow 发布候选', waiting: {kind: 'delivery'}};
+  await page.tick();
+  assert.equal(slot.hidden, true);
+  assert.equal(slot.querySelectorAll('button').length, 0);
+
+  // 返修后出现新候选 SHA 再次熔断，重新开放放行并生成新的 decisionId 与 operationKey。
+  currentSha = shaB;
+  availableActions = ['review-risk-acceptance'];
+  driveState = reviewRiskWait(shaB);
+  await page.tick();
+  assert.equal(slot.hidden, false);
+  assert.equal(button().textContent, '按风险放行');
+  assert.equal(button().disabled, false);
+  assert.equal(textarea().value, '');
+  textarea().value = '新候选人工复核放行';
+  await textarea().fire('input');
+  await button().fire('click');
+  await page.settle();
+  assert.equal(posts.length, 4);
+  assert.equal(posts[3].sha, shaB);
+  assert.equal(posts[3].reason, '新候选人工复核放行');
+  assert.notEqual(posts[3].decisionId, posts[1].decisionId);
+  assert.notEqual(posts[3].operationKey, posts[1].operationKey);
 });

@@ -143,7 +143,8 @@
   display: none;
 }
 
-.merge-approval-panel {
+.merge-approval-panel,
+.review-risk-panel {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -155,18 +156,28 @@
 }
 
 .merge-approval-meta,
-.merge-approval-controls {
+.merge-approval-controls,
+.review-risk-meta,
+.review-risk-controls {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
 }
 
-.merge-approval-status.is-ok {
+.review-risk-reason {
+  width: 100%;
+  padding: 8px 10px;
+  resize: vertical;
+}
+
+.merge-approval-status.is-ok,
+.review-risk-status.is-ok {
   color: var(--ok);
 }
 
-.merge-approval-status.is-error {
+.merge-approval-status.is-error,
+.review-risk-status.is-error {
   color: var(--bad);
 }
 

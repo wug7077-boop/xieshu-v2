@@ -102,6 +102,10 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `merge-approval-candidate-mismatch`、`merge-approval-not-awaiting`（409） | 原 Run 当前未处于待合并批准阶段，或提交的 PR/SHA 与原 Run 当前候选不一致；`approval.json` 不会被创建或改写 |
 | `merge-approval-conflict`（409） | 本候选已有其他 `decisionId` 的批准（含先经 CLI 写入的原件）或同一 `decisionId` 已用于其他候选，既有原件保持不变 |
 | `merge-approval-run-unavailable`（503） | 原 Run 暂不可达或 Update 回执不明；沿同一 `decisionId` 与 `operationKey` 重试，控制端重启后也会按原 `updateId` 恢复 |
+| `invalid-review-risk-acceptance`（400） | 审查停损风险放行的 `sha`、`decisionId` 或 `reason` 未通过 `validateReviewRiskAcceptance` 校验，响应原样返回领域校验原因 |
+| `review-risk-acceptance-candidate-mismatch`、`review-risk-acceptance-not-awaiting`（409） | 原 Run 当前未处于 `awaiting-review-risk-decision`，或提交的 `sha` 与当前熔断候选不一致，Run 状态保持不变 |
+| `review-risk-acceptance-conflict`（409） | 当前候选已有其他 `decisionId` 的风险接受决定或同一 `decisionId` 已用于其他候选 |
+| `review-risk-acceptance-run-unavailable`（503） | 原 Run 暂不可达或 `acceptReviewRisk` 回执不明；沿同一 `decisionId` 与 `operationKey` 重试，控制端重启后也会按原 `updateId` 恢复 |
 
 **重试。** 每次写入带操作键（命令行缺省生成）。回执不明时沿用原操作键重试：内容一致取回原回执并标记 `duplicate`，内容冲突由控制端拒绝。页面在提交结果不明时保留原操作键，同一内容再次提交不会重复记录。
 
@@ -141,6 +145,7 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 | 撤回或替换 | `POST /threads/{thread}/input-requests/{requestId}/close`，正文 `{operationKey, reason, replacement?, detail?}` |
 | 批准调查 | 工作台或代录明确批准的原主会话用 `POST /threads/{thread}/investigation-approvals` 提交 `{decisionId, revision}`。控制端返回批准回执和当前派发状态。绑定会话在后台领取，工作台自动显示后续回执 |
 | 合并批准 | 工作台或已显式获授 `merge-approval` 的来源凭据用 `POST /threads/{thread}/merge-approvals` 提交 `{operationKey, decisionId, pr, sha}`（拒绝 `reader`、未授权 `source`、`agent` 及 `x-xieshu-entry: main-agent`）。控制端回读原 `deliveryCoreV2` Run 实况确认处于 `awaiting-approval` 且候选匹配，原子写入 `approval.json` 后以确定性 `updateId` 发送 `approve` Update 并落本地回执；同键/同 `decisionId` 重放原回执，同键异载荷或本候选已有其他决定返回 409，控制端重启按原 `updateId` 恢复 |
+| 审查停损风险放行 | 工作台或已显式获授 `review-risk-acceptance` 的来源凭据用 `POST /threads/{thread}/review-risk-acceptances` 提交 `{operationKey, decisionId, sha, reason}`（拒绝 `reader`、未授权 `source`、`agent` 及 `x-xieshu-entry: main-agent`）。控制端沿用 `validateReviewRiskAcceptance` 校验字段并回读原 `deliveryCoreV2` Run 实况确认处于 `awaiting-review-risk-decision` 且熔断候选匹配，以确定性 `updateId` 发送 `acceptReviewRisk` Update 并落本地回执；同键/同 `decisionId` 重放原回执，同键异载荷或本候选已有其他决定返回 409，控制端重启按原 `updateId` 恢复 |
 | 确认已读 | `PUT /threads/{thread}/read-position`，正文 `{sequence}` |
 
 控制端只监听本机回环地址，并拒绝带 `Origin` 或改写 `Host` 的请求：浏览器只能经工作台页面的同源代理接入，代理一律按工作台的用户入口转发，不转交任务主会话的身份。宿主与控制端各自持有其机器权限。

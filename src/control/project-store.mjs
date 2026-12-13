@@ -144,6 +144,15 @@ const registrySchema = `
     CREATE INDEX IF NOT EXISTS merge_approval_commands_pending ON merge_approval_commands(status,updated_at);
     CREATE INDEX IF NOT EXISTS merge_approval_commands_decision ON merge_approval_commands(thread_id,run_id,decision_id);
     CREATE INDEX IF NOT EXISTS merge_approval_commands_candidate ON merge_approval_commands(thread_id,run_id,pr,sha);
+    CREATE TABLE IF NOT EXISTS review_risk_acceptance_commands(
+      thread_id TEXT NOT NULL, run_id TEXT NOT NULL, operation_key TEXT NOT NULL,
+      decision_id TEXT NOT NULL, sha TEXT NOT NULL,
+      update_id TEXT NOT NULL UNIQUE, payload_digest TEXT NOT NULL, payload_json TEXT NOT NULL,
+      status TEXT NOT NULL CHECK(status IN ('pending','applied','rejected')), result_json TEXT, updated_at TEXT NOT NULL,
+      PRIMARY KEY(thread_id,run_id,operation_key));
+    CREATE INDEX IF NOT EXISTS review_risk_acceptance_commands_pending ON review_risk_acceptance_commands(status,updated_at);
+    CREATE INDEX IF NOT EXISTS review_risk_acceptance_commands_decision ON review_risk_acceptance_commands(thread_id,run_id,decision_id);
+    CREATE INDEX IF NOT EXISTS review_risk_acceptance_commands_candidate ON review_risk_acceptance_commands(thread_id,run_id,sha);
     CREATE TABLE IF NOT EXISTS issue_continuation_attempts(operation_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_delegations(thread_id TEXT NOT NULL, operation_id TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(thread_id,operation_id));
@@ -1320,6 +1329,101 @@ function mergeApprovalStore(db, atomic, hasTable) {
   };
 }
 
+function reviewRiskAcceptanceStore(db, atomic, hasTable) {
+  const columns = `thread_id AS threadId, run_id AS runId, operation_key AS operationKey,
+    decision_id AS decisionId, sha, update_id AS updateId, payload_digest AS payloadDigest,
+    payload_json AS payloadJson, status, result_json AS resultJson, updated_at AS updatedAt`;
+  function decodeRow(row) {
+    if (!row) return null;
+    const {payloadJson, resultJson, ...rest} = row;
+    return {
+      ...rest,
+      payload: JSON.parse(payloadJson),
+      result: resultJson === null ? null : JSON.parse(resultJson),
+    };
+  }
+  function reviewRiskAcceptanceCommand({threadId, runId, operationKey}) {
+    if (!hasTable('review_risk_acceptance_commands')) return null;
+    return decodeRow(db.prepare(`SELECT ${columns} FROM review_risk_acceptance_commands
+      WHERE thread_id=? AND run_id=? AND operation_key=?`).get(threadId, runId, operationKey));
+  }
+  function reviewRiskAcceptanceByUpdateId(updateId) {
+    if (!hasTable('review_risk_acceptance_commands')) return null;
+    return decodeRow(db.prepare(`SELECT ${columns} FROM review_risk_acceptance_commands WHERE update_id=?`).get(updateId));
+  }
+  function reviewRiskAcceptanceByDecision({threadId, runId, decisionId}) {
+    if (!hasTable('review_risk_acceptance_commands')) return null;
+    return decodeRow(db.prepare(`SELECT ${columns} FROM review_risk_acceptance_commands
+      WHERE thread_id=? AND run_id=? AND decision_id=?`).get(threadId, runId, decisionId));
+  }
+  function reviewRiskAcceptanceForCandidate({threadId, runId, sha}) {
+    if (!hasTable('review_risk_acceptance_commands')) return null;
+    return decodeRow(db.prepare(`SELECT ${columns} FROM review_risk_acceptance_commands
+      WHERE thread_id=? AND run_id=? AND sha=? AND status IN ('pending','applied') LIMIT 1`)
+      .get(threadId, runId, sha));
+  }
+  function lookupReviewRiskAcceptance({threadId, runId, operationKey, decisionId, sha, reason}) {
+    const digest = payloadDigest({decisionId, sha, reason});
+    const byKey = reviewRiskAcceptanceCommand({threadId, runId, operationKey});
+    if (byKey) {
+      if (byKey.payloadDigest !== digest || byKey.decisionId !== decisionId ||
+          byKey.sha !== sha || byKey.payload.reason !== reason) {
+        throw Object.assign(lifecycleConflict('操作键已用于不同的审查停损风险放行载荷'), {code: 'idempotency-payload-mismatch'});
+      }
+      return {matchedBy: 'operationKey', row: byKey};
+    }
+    const byDecision = reviewRiskAcceptanceByDecision({threadId, runId, decisionId});
+    if (byDecision) {
+      if (byDecision.sha !== sha) {
+        throw Object.assign(lifecycleConflict('同一决定 ID 已用于不同的候选'), {code: 'review-risk-acceptance-conflict'});
+      }
+      return {matchedBy: 'decisionId', row: byDecision};
+    }
+    const forCandidate = reviewRiskAcceptanceForCandidate({threadId, runId, sha});
+    if (forCandidate) {
+      throw Object.assign(lifecycleConflict('当前候选已有原始风险接受决定'), {code: 'review-risk-acceptance-conflict'});
+    }
+    return null;
+  }
+  function reserveReviewRiskAcceptanceCommand({threadId, runId, operationKey, decisionId, sha, updateId, payload}) {
+    const digest = payloadDigest({decisionId, sha, reason: payload.reason});
+    return atomic(() => {
+      const existing = lookupReviewRiskAcceptance({threadId, runId, operationKey, decisionId, sha, reason: payload.reason});
+      if (existing) return existing;
+      db.prepare(`INSERT INTO review_risk_acceptance_commands(
+        thread_id, run_id, operation_key, decision_id, sha, update_id,
+        payload_digest, payload_json, status, result_json, updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,'pending',NULL,?)`)
+        .run(threadId, runId, operationKey, decisionId, sha, updateId, digest, JSON.stringify(payload), new Date().toISOString());
+      return {matchedBy: 'created', row: reviewRiskAcceptanceByUpdateId(updateId)};
+    });
+  }
+  function finishReviewRiskAcceptanceCommand(updateId, status, result) {
+    return atomic(() => {
+      db.prepare(`UPDATE review_risk_acceptance_commands SET status=?, result_json=?, updated_at=?
+        WHERE update_id=? AND status='pending'`)
+        .run(status, JSON.stringify(result), new Date().toISOString(), updateId);
+      const saved = reviewRiskAcceptanceByUpdateId(updateId);
+      if (!saved) throw new Error('审查停损风险放行裁决与原 Update 不符');
+      return saved;
+    });
+  }
+  function pendingReviewRiskAcceptanceCommands(limit = 8) {
+    if (!hasTable('review_risk_acceptance_commands')) return [];
+    return db.prepare(`SELECT ${columns} FROM review_risk_acceptance_commands
+      WHERE status='pending' ORDER BY updated_at, update_id LIMIT ?`).all(limit).map(decodeRow);
+  }
+  function deferReviewRiskAcceptanceCommand(updateId) {
+    db.prepare("UPDATE review_risk_acceptance_commands SET updated_at=? WHERE update_id=? AND status='pending'")
+      .run(new Date().toISOString(), updateId);
+  }
+  return {
+    reviewRiskAcceptanceCommand, reviewRiskAcceptanceByDecision, reviewRiskAcceptanceForCandidate,
+    lookupReviewRiskAcceptance, reserveReviewRiskAcceptanceCommand, finishReviewRiskAcceptanceCommand,
+    pendingReviewRiskAcceptanceCommands, deferReviewRiskAcceptanceCommand,
+  };
+}
+
 function commandStore(db, atomic) {
   function commandReceipt({scopeKey, actorScope, operationKey}) {
     const row = db.prepare(`SELECT command_type AS commandType, payload_digest AS payloadDigest, status,
@@ -1798,6 +1902,7 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
     ...changeStore(db, atomic, name => !readOnly || hasTable(name)),
     ...deliveryTransitionStore(db, atomic, name => !readOnly || hasTable(name), releaseThread),
     ...mergeApprovalStore(db, atomic, name => !readOnly || hasTable(name)),
+    ...reviewRiskAcceptanceStore(db, atomic, name => !readOnly || hasTable(name)),
     ...gateIntentStore(db, atomic, () => !readOnly || hasTable('gate_intents')),
     projectById: id => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
       JOIN project_identities i USING(repository) WHERE i.project_id=?`).get(id)),

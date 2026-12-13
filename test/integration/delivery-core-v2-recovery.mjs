@@ -19,8 +19,16 @@ import { deliveryCoreActivities } from '../../src/control/delivery-core-activiti
 import { consumeDeliveryTransitions } from '../../src/control/delivery-transition-consumer.mjs';
 import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../../src/control/issue-delivery-core.mjs';
 import { recoverMergeApprovalCommands } from '../../src/control/merge-approval-client.mjs';
+import {
+  recoverReviewRiskAcceptanceCommands,
+  reviewRiskAcceptanceUpdateId,
+} from '../../src/control/review-risk-acceptance-client.mjs';
 import { sliceDeliveryManifest } from '../../src/control/slice-pr-activities.mjs';
-import { parseGateManifest } from '../../src/domain/delivery-core.mjs';
+import {
+  REVIEW_RISK_REASON_LIMIT,
+  parseGateManifest,
+  validateReviewRiskAcceptance,
+} from '../../src/domain/delivery-core.mjs';
 import { issueTaskId, taskApprovalFile } from '../../src/domain/issue-task.mjs';
 import { matchesMergeApprovalRecord } from '../../src/domain/merge-approval.mjs';
 
@@ -2142,5 +2150,320 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     await rm(mergeApprovalTemp, {recursive: true, force: true});
   }
 
-  console.log('deliveryCoreV2 #328+: 32 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence & #420 4330 merge-approval + CLI conflict + restart recovery)');
+  // #421 integration: 4330 review-risk-acceptance end-to-end on real deliveryCoreV2 Runs (AC1–AC5).
+  const reviewRiskTemp = await mkdtemp(path.join(tmpdir(), 'xieshu-review-risk-int-'));
+  try {
+    const blockingFinding421 = {
+      severity: 'blocking',
+      location: 'src/demo.mjs:10',
+      problem: 'blocking review finding for circuit breaker',
+      impact: 'requires explicit risk acceptance',
+      suggestion: 'verify manually or fix',
+    };
+    const reviewRiskReads = (seen) => ({
+      'candidate-review'(context) {
+        if (seen) seen.push({gate: 'candidate-review', sha: context.target.sha, acceptance: context.reviewRiskAcceptance});
+        if (context.reviewRiskAcceptance?.sha === context.target.sha) return evidence(context, 'pass');
+        return {
+          ...evidence(context, 'reject-to-author'),
+          reason: 'review-findings',
+          receipt: {
+            kind: 'review',
+            delegationId: context.stageOutcomes['review-dispatch']?.receipt?.operationId,
+            sha: context.target.sha,
+            findings: [blockingFinding421],
+            totalFindings: 1,
+            omittedFindings: 0,
+          },
+        };
+      },
+      'merge-review'(context) {
+        if (seen) seen.push({gate: 'merge-review', sha: context.target.sha, acceptance: context.reviewRiskAcceptance});
+        return evidence(context, 'pass');
+      },
+    });
+
+    // AC1–AC4: real deliveryCoreV2 awaiting-review-risk-decision -> 4330 accept -> publishing -> merged.
+    const enteredPublishing65 = Promise.withResolvers();
+    const allowPublish65 = Promise.withResolvers();
+    const seenAcceptances65 = [];
+    await runIssue(65, async ({handle, runId, threadId, workflowId, service}) => {
+      const listening = await listenCommunication(service, {port: 0});
+      try {
+        await phase(handle, 'awaiting-review-risk-decision');
+        consumeDeliveryTransitions(store);
+        const envFor = name => ({XIESHU_COMMUNICATION_HOME: path.join(reviewRiskTemp, 'creds-65', name)});
+        const makeClient = (role, name, extra = {}) => {
+          const env = envFor(name);
+          grantAccess(store, {role, repository: repository.toLowerCase(), api: listening.url, env, ...extra});
+          const {token} = machineCredential(role, extra.session, env);
+          return communicationClient(listening.url, {token, session: extra.session});
+        };
+        const workbench = makeClient('workbench', 'wb');
+        const reader = makeClient('reader', 'reader', {threadId});
+        const sourceNoRisk = makeClient('source', 'source-plain', {threadId, userActions: ['merge-approval']});
+        const thread = store.communicationThread(threadId);
+        const agentClient = makeClient('agent', 'agent', {threadId, session: thread.sessionId});
+
+        // 主会话认领并完成熔断通知续办项后，线程投影转为 WAITING_HUMAN (review-risk-decision)，工作台获得 review-risk-acceptance 动作。
+        const beforeClaim = await workbench.view(threadId);
+        const cbItem = beforeClaim.driveState.pending.find(item => item.kind === 'continuation');
+        assert.ok(cbItem, 'expected continuation item notifying circuit break');
+        const claimed = await handle.executeUpdate('claimContinuation', {
+          args: [{id: cbItem.itemId, sessionId: thread.sessionId, commandKey: 'claim-cb-65'}],
+        });
+        assert.equal(claimed.status, 'claimed');
+        const reported = await agentClient.message(threadId, {
+          operationKey: claimed.claim.operationKey,
+          text: '发布前审查触发停损熔断，请在任务对话确认是否按风险放行。',
+        });
+        const finished = await handle.executeUpdate('finishContinuation', {
+          args: [{
+            id: cbItem.itemId,
+            sessionId: thread.sessionId,
+            commandKey: 'finish-cb-65',
+            operationKey: claimed.claim.operationKey,
+            sequence: reported.sequence,
+            outcome: 'completed',
+          }],
+        });
+        assert.equal(finished.status, 'settled');
+        consumeDeliveryTransitions(store);
+        const readyView = await workbench.view(threadId);
+        assert.deepEqual(readyView.driveState.waiting, {kind: 'review-risk-decision', sha: target.sha});
+        assert.deepEqual(readyView.availableActions, ['review-risk-acceptance']);
+
+        // AC4: reader / unauthorized source / main-agent rejected with 403.
+        const probeBody = {operationKey: 'int-risk-auth', decisionId: 'int-risk-auth-1', sha: target.sha, reason: '人工核对确认'};
+        await assert.rejects(reader.acceptReviewRisk(threadId, probeBody), {status: 403, code: 'scope-denied'});
+        await assert.rejects(sourceNoRisk.acceptReviewRisk(threadId, probeBody), {status: 403, code: 'scope-denied'});
+        await assert.rejects(agentClient.acceptReviewRisk(threadId, probeBody, {entry: 'main-agent'}), {status: 403, code: 'scope-denied'});
+
+        // AC2: mismatched sha, empty reason, overlong reason return 4xx matching validateReviewRiskAcceptance; Run unchanged.
+        const expectedShaMsg = validateReviewRiskAcceptance(
+          {repository, sha: 'f'.repeat(40), decisionId: 'bad-sha', reason: '人工核对确认'},
+          {repository, sha: target.sha},
+        ).reason;
+        const expectedReasonMsg = validateReviewRiskAcceptance(
+          {repository, sha: target.sha, decisionId: 'bad-reason', reason: ''},
+          {repository, sha: target.sha},
+        ).reason;
+        await assert.rejects(
+          workbench.acceptReviewRisk(threadId, {operationKey: 'int-bad-sha', decisionId: 'int-bad-1', sha: 'f'.repeat(40), reason: '人工核对确认'}),
+          {status: 409, code: 'review-risk-acceptance-candidate-mismatch', message: expectedShaMsg},
+        );
+        await assert.rejects(
+          workbench.acceptReviewRisk(threadId, {operationKey: 'int-empty-reason', decisionId: 'int-bad-2', sha: target.sha, reason: '   '}),
+          {status: 400, code: 'invalid-review-risk-acceptance', message: expectedReasonMsg},
+        );
+        await assert.rejects(
+          workbench.acceptReviewRisk(threadId, {operationKey: 'int-long-reason', decisionId: 'int-bad-3', sha: target.sha, reason: 'x'.repeat(REVIEW_RISK_REASON_LIMIT + 1)}),
+          {status: 400, code: 'invalid-review-risk-acceptance', message: expectedReasonMsg},
+        );
+        assert.equal((await handle.query('state')).phase, 'awaiting-review-risk-decision');
+        const countRiskUpdates = async () => (await handle.fetchHistory()).events.filter(event =>
+          event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'acceptReviewRisk').length;
+        assert.equal(await countRiskUpdates(), 0);
+
+        // AC1: workbench accepts current sha with valid reason -> accepted receipt & Run enters publishing.
+        const first = await workbench.acceptReviewRisk(threadId, {
+          operationKey: 'int-risk-65',
+          decisionId: 'int-risk-decision-65',
+          sha: target.sha,
+          reason: '已核对全部阻塞发现，确认按低风险放行',
+        });
+        assert.equal(first.status, 'accepted');
+        assert.equal(first.threadId, threadId);
+        assert.equal(first.workflowId, workflowId);
+        assert.equal(first.runId, runId);
+        assert.equal(first.repository, repository);
+        assert.equal(first.sha, target.sha);
+        assert.equal(first.decisionId, 'int-risk-decision-65');
+        assert.equal(first.reason, '已核对全部阻塞发现，确认按低风险放行');
+        assert.equal(first.source, 'operator-workbench');
+
+        await enteredPublishing65.promise;
+        const acceptedTransition65 = store.transitionEvents(threadId, runId)
+          .find(row => row.kind === 'delivery.review-risk-accepted');
+        assert.equal(acceptedTransition65?.payload?.state?.phase, 'publishing');
+        assert.equal(await countRiskUpdates(), 1);
+
+        // AC3: same decisionId retry replays exact receipt without sending another Update.
+        assert.deepEqual(await workbench.acceptReviewRisk(threadId, {
+          operationKey: 'int-risk-65',
+          decisionId: 'int-risk-decision-65',
+          sha: target.sha,
+          reason: '已核对全部阻塞发现，确认按低风险放行',
+        }), first);
+        assert.deepEqual(await workbench.acceptReviewRisk(threadId, {
+          operationKey: 'int-risk-65-retry-new-key',
+          decisionId: 'int-risk-decision-65',
+          sha: target.sha,
+          reason: '已核对全部阻塞发现，确认按低风险放行',
+        }), first);
+        assert.equal(await countRiskUpdates(), 1);
+
+        // AC3: different decisionId for same candidate returns 409.
+        await assert.rejects(workbench.acceptReviewRisk(threadId, {
+          operationKey: 'int-risk-65-other',
+          decisionId: 'int-risk-decision-65-other',
+          sha: target.sha,
+          reason: '另一个决定 ID',
+        }), {status: 409, code: 'review-risk-acceptance-conflict'});
+
+        allowPublish65.resolve();
+        await phase(handle, 'awaiting-approval');
+        await handle.executeUpdate('approve', {args: [approval]});
+        const finalState = await handle.result();
+        assert.equal(finalState.phase, 'merged');
+        assert.equal(finalState.mergeSha, mergeSha);
+        const mergeReviewSeen = seenAcceptances65.find(item => item.gate === 'merge-review');
+        assert.equal(mergeReviewSeen?.acceptance?.decisionId, 'int-risk-decision-65');
+        assert.equal(mergeReviewSeen?.acceptance?.reason, '已核对全部阻塞发现，确认按低风险放行');
+      } finally {
+        allowPublish65.resolve();
+        await listening.close();
+      }
+    }, {
+      inputOverrides: {maxReviewRounds: 1},
+      reads: reviewRiskReads(seenAcceptances65),
+      effects: {
+        'publish-candidate': {
+          async dispatch(_key, context) {
+            enteredPublishing65.resolve();
+            await allowPublish65.promise;
+            return applied({pr, head: context.target.sha});
+          },
+          reconcile: assert.fail,
+        },
+      },
+    });
+
+    // AC5: Update dispatched to real Temporal, 4330 restarts before persisting receipt -> recovery returns exact receipt without re-sending.
+    const enteredPublishing66 = Promise.withResolvers();
+    const allowPublish66 = Promise.withResolvers();
+    await runIssue(66, async ({handle, runId, threadId, workflowId, service}) => {
+      const listening = await listenCommunication(service, {port: 0});
+      try {
+        await phase(handle, 'awaiting-review-risk-decision');
+        const decisionId = 'int-risk-recover-66';
+        const operationKey = 'int-risk-recover-op-66';
+        const reason = '崩溃恢复测试：确认按风险放行';
+        const updateId = reviewRiskAcceptanceUpdateId(threadId, runId, target.sha, decisionId);
+        store.reserveReviewRiskAcceptanceCommand({
+          threadId,
+          runId,
+          operationKey,
+          decisionId,
+          sha: target.sha,
+          updateId,
+          payload: {repository, sha: target.sha, decisionId, reason, source: 'operator-workbench'},
+        });
+
+        // Simulate 4330 having sent acceptReviewRisk Update to Temporal before crashing prior to persisting receipt.
+        const directOutcome = await handle.executeUpdate('acceptReviewRisk', {
+          updateId,
+          args: [{repository, sha: target.sha, decisionId, reason}],
+        });
+        assert.deepEqual(directOutcome, {status: 'accepted', sha: target.sha, decisionId});
+        await enteredPublishing66.promise;
+        assert.equal(store.pendingReviewRiskAcceptanceCommands().some(row => row.updateId === updateId), true);
+
+        // Simulate 4330 restart recovery against real Temporal.
+        await recoverReviewRiskAcceptanceCommands(store);
+        assert.equal(store.pendingReviewRiskAcceptanceCommands().some(row => row.updateId === updateId), false);
+        const riskUpdateCount = (await handle.fetchHistory()).events.filter(event =>
+          event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'acceptReviewRisk').length;
+        assert.equal(riskUpdateCount, 1);
+
+        const env = {XIESHU_COMMUNICATION_HOME: path.join(reviewRiskTemp, 'creds-66')};
+        grantAccess(store, {role: 'workbench', repository: repository.toLowerCase(), api: listening.url, env});
+        const workbench = communicationClient(listening.url, {token: machineCredential('workbench', undefined, env).token});
+        const replayed = await workbench.acceptReviewRisk(threadId, {operationKey, decisionId, sha: target.sha, reason});
+        assert.deepEqual(replayed, {
+          status: 'accepted',
+          threadId,
+          workflowId,
+          runId,
+          repository,
+          sha: target.sha,
+          decisionId,
+          reason,
+          source: 'operator-workbench',
+          updateId,
+        });
+
+        allowPublish66.resolve();
+        await phase(handle, 'awaiting-approval');
+        await handle.executeUpdate('approve', {args: [approval]});
+        assert.equal((await handle.result()).phase, 'merged');
+      } finally {
+        allowPublish66.resolve();
+        await listening.close();
+      }
+    }, {
+      inputOverrides: {maxReviewRounds: 1},
+      reads: reviewRiskReads(),
+      effects: {
+        'publish-candidate': {
+          async dispatch(_key, context) {
+            enteredPublishing66.resolve();
+            await allowPublish66.promise;
+            return applied({pr, head: context.target.sha});
+          },
+          reconcile: assert.fail,
+        },
+      },
+    });
+
+    // AC3 (CLI-first): CLI accepts review risk on real Temporal, then 4330 rejects another decisionId with 409.
+    const enteredPublishing67 = Promise.withResolvers();
+    const allowPublish67 = Promise.withResolvers();
+    await runIssue(67, async ({handle, threadId, workflowId, service}) => {
+      const listening = await listenCommunication(service, {port: 0});
+      try {
+        await phase(handle, 'awaiting-review-risk-decision');
+        const cliDecision = {repository, sha: target.sha, decisionId: 'cli-risk-first-67', reason: 'CLI 放行'};
+        await execFileAsync(process.execPath, [deliveryCli, 'accept-review-risk', workflowId, JSON.stringify(cliDecision)], {
+          env: {...process.env, TEMPORAL_ADDRESS: address, XIESHU_PROJECT_STATE: filename},
+        });
+        await enteredPublishing67.promise;
+
+        const env = {XIESHU_COMMUNICATION_HOME: path.join(reviewRiskTemp, 'creds-67')};
+        grantAccess(store, {role: 'workbench', repository: repository.toLowerCase(), api: listening.url, env});
+        const workbench = communicationClient(listening.url, {token: machineCredential('workbench', undefined, env).token});
+        await assert.rejects(
+          workbench.acceptReviewRisk(threadId, {
+            operationKey: 'wb-after-cli-67', decisionId: 'wb-risk-67', sha: target.sha, reason: '工作台重复提交',
+          }),
+          {status: 409, code: 'review-risk-acceptance-conflict'},
+        );
+
+        allowPublish67.resolve();
+        await phase(handle, 'awaiting-approval');
+        await handle.executeUpdate('approve', {args: [approval]});
+        assert.equal((await handle.result()).phase, 'merged');
+      } finally {
+        allowPublish67.resolve();
+        await listening.close();
+      }
+    }, {
+      inputOverrides: {maxReviewRounds: 1},
+      reads: reviewRiskReads(),
+      effects: {
+        'publish-candidate': {
+          async dispatch(_key, context) {
+            enteredPublishing67.resolve();
+            await allowPublish67.promise;
+            return applied({pr, head: context.target.sha});
+          },
+          reconcile: assert.fail,
+        },
+      },
+    });
+  } finally {
+    await rm(reviewRiskTemp, {recursive: true, force: true});
+  }
+
+  console.log('deliveryCoreV2 #328+: 35 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence, #420 4330 merge-approval & #421 4330 review-risk-acceptance + CLI conflict + restart recovery)');
 }

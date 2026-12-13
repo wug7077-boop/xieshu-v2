@@ -50,6 +50,8 @@ const drafts = new Map();
 const approving = new Set();
 // 合并批准按线程与候选（PR + 完整 SHA）保存本次决定 ID 与操作键，回执不明时重试沿用同一决定 ID。
 const mergeApprovals = new Map();
+// 审查停损风险放行按线程与熔断候选（完整 SHA）保存理由草稿、本次决定 ID 与操作键，回执不明时重试沿用同一决定 ID。
+const reviewRiskAcceptances = new Map();
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -965,6 +967,75 @@ async function submitMergeApproval(sourceThreadId, pr, sha) {
   await refresh({reason: 'after-write'});
 }
 
+async function submitReviewRiskAcceptance(sourceThreadId, sha, reasonInput) {
+  if (!canWrite() || view?.thread?.threadId !== sourceThreadId) return;
+  const sourceEpoch = viewEpoch;
+  const inView = () => threadId === sourceThreadId && viewEpoch === sourceEpoch;
+  const key = sourceThreadId + ':' + sha;
+  let current = reviewRiskAcceptances.get(key);
+  if (!current) {
+    current = {
+      sha,
+      reason: '',
+      status: 'idle',
+      message: null,
+    };
+    reviewRiskAcceptances.set(key, current);
+  }
+  if (current.status === 'submitting' || current.status === 'accepted') return;
+  if (current.status !== 'uncertain') {
+    const rawReason = typeof reasonInput === 'string' ? reasonInput : (current.reason ?? '');
+    current.reason = rawReason;
+    current.submittedReason = rawReason;
+    current.operationKey = crypto.randomUUID();
+    current.decisionId = 'risk-' + crypto.randomUUID();
+    current.status = 'submitting';
+    current.message = '正在核对原 Run 并提交审查停损风险放行…';
+  } else {
+    current.status = 'submitting';
+    current.message = '正在沿原决定 ID（' + current.decisionId + '）重试风险放行…';
+  }
+  renderedActions = '';
+  renderThreadActions(view.availableActions, view.thread, view.driveState);
+  showFeedback(current.message);
+  try {
+    const receipt = await checked(await fetch('api/threads/' + sourceThreadId + '/review-risk-acceptances', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        operationKey: current.operationKey,
+        decisionId: current.decisionId,
+        sha,
+        reason: current.submittedReason,
+      }),
+    }));
+    current.status = 'accepted';
+    current.receipt = receipt;
+    current.message = '已受理风险放行 · 决定 ID ' + receipt.decisionId + ' · 候选 ' + receipt.sha.slice(0, 12);
+    if (inView()) {
+      showFeedback('已受理审查停损风险放行（决定 ID ' + receipt.decisionId + '），原 Run 正在发布候选。', 'ok');
+    }
+  } catch (error) {
+    if (!error.status || error.status >= 500) {
+      current.status = 'uncertain';
+      current.message = '提交结果不明，再次点击将沿用同一决定 ID（' + current.decisionId + '）核对，不会重复放行。';
+      if (inView()) {
+        showFeedback(error.message + ' 提交结果不明，再次点击将沿用同一决定 ID 核对，不会重复放行。', 'error');
+      }
+    } else {
+      current.status = 'rejected';
+      current.message = error.message;
+      if (inView()) {
+        showFeedback(error.message, 'error');
+      }
+    }
+  }
+  if (!inView()) return;
+  renderedActions = '';
+  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState);
+  await refresh({reason: 'after-write'});
+}
+
 // 按服务端下发的 availableActions 渲染线程级操作区。
 function renderThreadActions(availableActions, thread, driveState) {
   const actions = Array.isArray(availableActions) ? availableActions : [];
@@ -976,51 +1047,105 @@ function renderThreadActions(availableActions, thread, driveState) {
     waiting?.kind === 'merge-approval' &&
     Number.isSafeInteger(waiting.pr) && waiting.pr > 0 &&
     typeof waiting.sha === 'string' && waiting.sha.length > 0;
-  if (!canApproveMerge) {
-    if (renderedActions !== '') {
-      renderedActions = '';
-      slot.replaceChildren();
-    } else {
-      slot.replaceChildren();
-    }
+  const canAcceptReviewRisk = actions.includes('review-risk-acceptance') &&
+    waiting?.kind === 'review-risk-decision' &&
+    typeof waiting.sha === 'string' && waiting.sha.length > 0;
+  if (!canApproveMerge && !canAcceptReviewRisk) {
+    renderedActions = '';
+    slot.replaceChildren();
     return;
   }
-  const {pr, sha} = waiting;
-  const key = thread.threadId + ':' + pr + ':' + sha;
-  const current = mergeApprovals.get(key);
+  if (canApproveMerge) {
+    const {pr, sha} = waiting;
+    const key = thread.threadId + ':' + pr + ':' + sha;
+    const current = mergeApprovals.get(key);
+    const writable = canWrite();
+    const signature = JSON.stringify(['merge-approval', thread.threadId, actions, pr, sha, writable,
+      current?.status ?? null, current?.decisionId ?? null, current?.message ?? null]);
+    if (signature === renderedActions) return;
+    renderedActions = signature;
+    slot.replaceChildren();
+
+    const panel = element('div', 'merge-approval-panel');
+    const meta = element('div', 'merge-approval-meta');
+    meta.append(element('span', 'hint', '核对合并目标 '));
+    const pull = element('a', '', 'PR #' + pr);
+    pull.href = 'https://github.com/' + thread.repository + '/pull/' + pr;
+    pull.target = '_blank';
+    pull.rel = 'noopener noreferrer';
+    meta.append(pull, element('span', 'hint', ' · 完整候选 SHA '), element('code', 'reference', sha));
+    panel.append(meta);
+
+    const controls = element('div', 'merge-approval-controls');
+    const label = current?.status === 'submitting' ? '正在提交合并批准…'
+      : current?.status === 'accepted' ? '已受理合并批准'
+      : current?.status === 'uncertain' ? '沿原决定重试批准'
+      : '批准合并';
+    const button = element('button', 'btn primary', label);
+    button.type = 'button';
+    button.dataset.action = 'merge-approval';
+    button.disabled = !writable || current?.status === 'submitting' || current?.status === 'accepted';
+    button.addEventListener('click', () => {
+      submitMergeApproval(thread.threadId, pr, sha);
+    });
+    const tone = current?.status === 'accepted' ? ' is-ok'
+      : current?.status === 'uncertain' || current?.status === 'rejected' ? ' is-error' : '';
+    const statusText = current?.message ?? '核对 PR 与完整候选 SHA 后提交，控制端将原子写入批准原件并通知原 Run。';
+    controls.append(button, element('span', 'merge-approval-status hint' + tone, statusText));
+    panel.append(controls);
+    slot.append(panel);
+    return;
+  }
+
+  const {sha} = waiting;
+  const key = thread.threadId + ':' + sha;
+  const current = reviewRiskAcceptances.get(key);
   const writable = canWrite();
-  const signature = JSON.stringify([thread.threadId, actions, pr, sha, writable,
+  const signature = JSON.stringify(['review-risk-acceptance', thread.threadId, actions, sha, writable,
     current?.status ?? null, current?.decisionId ?? null, current?.message ?? null]);
   if (signature === renderedActions) return;
   renderedActions = signature;
   slot.replaceChildren();
 
-  const panel = element('div', 'merge-approval-panel');
-  const meta = element('div', 'merge-approval-meta');
-  meta.append(element('span', 'hint', '核对合并目标 '));
-  const pull = element('a', '', 'PR #' + pr);
-  pull.href = 'https://github.com/' + thread.repository + '/pull/' + pr;
-  pull.target = '_blank';
-  pull.rel = 'noopener noreferrer';
-  meta.append(pull, element('span', 'hint', ' · 完整候选 SHA '), element('code', 'reference', sha));
+  const panel = element('div', 'review-risk-panel');
+  const meta = element('div', 'review-risk-meta');
+  meta.append(element('span', 'hint', '核对审查停损候选 · 完整候选 SHA '), element('code', 'reference', sha));
   panel.append(meta);
 
-  const controls = element('div', 'merge-approval-controls');
-  const label = current?.status === 'submitting' ? '正在提交合并批准…'
-    : current?.status === 'accepted' ? '已受理合并批准'
-    : current?.status === 'uncertain' ? '沿原决定重试批准'
-    : '批准合并';
+  const locked = current?.status === 'submitting' || current?.status === 'accepted' || current?.status === 'uncertain';
+  const reasonField = element('textarea', 'field review-risk-reason');
+  reasonField.rows = 2;
+  reasonField.placeholder = '填写按风险接受放行的理由（不超过 1000 字符）';
+  reasonField.setAttribute('aria-label', '审查停损风险放行理由');
+  reasonField.dataset.action = 'review-risk-reason';
+  reasonField.value = locked ? (current?.submittedReason ?? current?.reason ?? '') : (current?.reason ?? '');
+  reasonField.disabled = !writable || locked;
+  reasonField.addEventListener('input', () => {
+    let entry = reviewRiskAcceptances.get(key);
+    if (!entry) {
+      entry = {sha, reason: '', status: 'idle', message: null};
+      reviewRiskAcceptances.set(key, entry);
+    }
+    entry.reason = reasonField.value;
+  });
+  panel.append(reasonField);
+
+  const controls = element('div', 'review-risk-controls');
+  const label = current?.status === 'submitting' ? '正在提交风险放行…'
+    : current?.status === 'accepted' ? '已受理风险放行'
+    : current?.status === 'uncertain' ? '沿原决定重试放行'
+    : '按风险放行';
   const button = element('button', 'btn primary', label);
   button.type = 'button';
-  button.dataset.action = 'merge-approval';
+  button.dataset.action = 'review-risk-acceptance';
   button.disabled = !writable || current?.status === 'submitting' || current?.status === 'accepted';
   button.addEventListener('click', () => {
-    submitMergeApproval(thread.threadId, pr, sha);
+    submitReviewRiskAcceptance(thread.threadId, sha, reasonField.value);
   });
   const tone = current?.status === 'accepted' ? ' is-ok'
     : current?.status === 'uncertain' || current?.status === 'rejected' ? ' is-error' : '';
-  const statusText = current?.message ?? '核对 PR 与完整候选 SHA 后提交，控制端将原子写入批准原件并通知原 Run。';
-  controls.append(button, element('span', 'merge-approval-status hint' + tone, statusText));
+  const statusText = current?.message ?? '核对完整候选 SHA 并填写理由后提交，控制端将向原 Run 发送风险接受放行决定。';
+  controls.append(button, element('span', 'review-risk-status hint' + tone, statusText));
   panel.append(controls);
   slot.append(panel);
 }
@@ -1422,6 +1547,7 @@ repositoryPicker.addEventListener('change', () => {
   drafts.clear();
   rendered = '';
   renderedDrive = '';
+  renderedActions = '';
   messageText.value = '';
   proposal = undefined;
   showFeedback();
