@@ -60,7 +60,12 @@ test('the task dialog page reaches the control end only as the workbench user en
   assert.match(html, /href="\/xieshu\/communication\/" aria-current="page"/);
   assert.doesNotMatch(html, /href="\/xieshu\/experiments\//);
   for (const asset of ['shell.css', 'communication.css', 'communication.js']) {
-    assert.equal((await fetch(origin + mount + asset)).status, 200, asset);
+    const response = await fetch(origin + mount + asset);
+    assert.equal(response.status, 200, asset);
+    if (asset === 'communication.js') {
+      const script = await response.text();
+      assert.doesNotMatch(script, /\bconst\s+capabilityLabels\s*=/);
+    }
   }
   assert.equal((await fetch(origin + mount + 'unknown.js')).status, 404);
 
@@ -87,7 +92,15 @@ test('the task dialog page reaches the control end only as the workbench user en
   const direct = communicationClient(listening.url,{session:SESSION,token:JSON.parse(await readFile(scoped('agent',{threadId,session:SESSION}).file)).token});
   const asked = await direct.request(threadId, { operationKey: 'ask-1', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent);
   assert.equal((await (await fetch(api + 'threads?repository=' + REPO)).json()).threads[0].openRequests, 1);
-  assert.equal((await (await fetch(api + 'threads/' + threadId)).json()).requests[0].stage, 'open');
+  const openView = await (await fetch(api + 'threads/' + threadId)).json();
+  assert.equal(openView.requests[0].stage, 'open');
+  assert.deepEqual(openView.availableActions, ['answer']);
+  assert.deepEqual(openView.capabilityLabels, {
+    'communication-thread': '任务对话',
+    'code-write': '代码派工',
+    'writer-claim': '工作树写入权',
+    'pr-merge': 'PR 合并',
+  });
 
   // 工作台的边界：同源、JSON、限长；控制端的核对结果原样带回。
   assert.equal((await fetch(api + 'service', { headers: { Origin: 'https://example.invalid' } })).status, 403);

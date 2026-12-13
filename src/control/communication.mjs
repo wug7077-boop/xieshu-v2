@@ -26,26 +26,47 @@ import { approveInvestigationInThread } from './investigation-approval.mjs';
 import { investigationCards, investigationReferable } from './investigation-events.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { recordIssueReview } from './issue-review.mjs';
-import { grantAccess, threadBusinessContext } from './communication-access.mjs';
+import { grantAccess, permitsAction, threadBusinessContext } from './communication-access.mjs';
 import { wakeAlertProjections } from './wake-gateway.mjs';
 import { communicationDrive, threadDeliveryTerminal } from './communication-drive.mjs';
 import { acceptanceDefinition } from '../business/acceptance/index.mjs';
+import {
+  capabilityActionsFor,
+  capabilityLabelsFor,
+  declareCapabilities,
+  waitingActionsFor,
+} from '../platform/contracts/capability-catalog.mjs';
+import { containerConfigContract } from '../platform/contracts/container-config.mjs';
 
-const communicationCapabilities = Object.freeze(['communication-thread']);
-const deliveryCapabilities = Object.freeze([...communicationCapabilities, 'code-write', 'writer-claim', 'pr-merge']);
+const defaultCommunicationCapabilities = declareCapabilities(['communication-thread']);
+const mainAgentDelegableActions = new Set(['answer', 'investigation-approval']);
 const endedDeliveryReportDelays = [15_000, 60_000, 300_000, 1_800_000];
 const reviewOwner = ({owner}) => JSON.stringify([owner.mainSessionId, owner.runId]);
 const alertMailKey = (threadId, messageId) => ({scopeKey: threadId, actorScope: '',
   operationKey: 'worker-alert-mail-' + createHash('sha256').update(messageId).digest('hex')});
 
-function businessCapabilities(businessType) {
-  if (businessType === acceptanceDefinition.businessType) return acceptanceDefinition.capabilities;
-  return businessType === 'single-pr' ? deliveryCapabilities : communicationCapabilities;
+export function businessCapabilities(businessType) {
+  return containerConfigContract(businessType)?.capabilities ?? defaultCommunicationCapabilities;
 }
 
 export function threadBusiness(store, thread) {
   const context = threadBusinessContext(store, thread);
   return {...context, capabilities: businessCapabilities(context.businessType)};
+}
+
+function availableActionsFor(thread, capabilities, driveState, actor, auth) {
+  if (thread.releasedAt || driveState?.state !== 'WAITING_HUMAN') return [];
+  const waitingActions = waitingActionsFor(driveState.waiting?.kind);
+  if (!waitingActions.length) return [];
+  const capabilityActions = new Set(capabilityActionsFor(capabilities));
+  const candidates = waitingActions.filter(action => capabilityActions.has(action));
+  if (!candidates.length) return [];
+  if (auth?.grant) return candidates.filter(action => permitsAction(auth.grant, auth.entry, action, thread));
+  if (actor?.role === 'user' && actor.entry === 'workbench') return candidates;
+  if (actor?.role === 'user' && actor.entry === 'main-agent') {
+    return candidates.filter(action => mainAgentDelegableActions.has(action));
+  }
+  return [];
 }
 
 // 正式记录须属于线程所在仓库。调查决定在待批准时须是主题的当前预览，批准后须未被更新的批准取代；
@@ -575,18 +596,21 @@ export function communicationService(store, {
       });
     },
 
-    view(threadId, actor) {
+    view(threadId, actor, auth) {
       const thread = threadFor(threadId);
       readAs(thread, actor);
       const {events, requests, lastSequence, driveState, agentStopped} = readThread(thread);
       const alerts = wakeAlertProjections(store, threadId, events);
-      return { thread: { ...thread, ...threadBusiness(store, thread), lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt }, channel: channel(),
+      const business = threadBusiness(store, thread);
+      return { thread: { ...thread, ...business, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt }, channel: channel(),
         entry: communicationEntry(),
         events: events.map(event => event.type === 'claim-overdue'
           ? {...publicEvent(event), ...alerts.get(event.alert.wakeKey)}
           : publicEvent(event)), references: referenceIndex(thread.repository, events),
         investigations: investigationCards(store, events),
         driveState, agentStopped,
+        availableActions: availableActionsFor(thread, business.capabilities, driveState, actor, auth),
+        capabilityLabels: capabilityLabelsFor(business.capabilities),
         requests: requests.map(request => ({ ...request, stage: requestStage(request, thread.readSequence) })) };
     },
 
@@ -599,15 +623,18 @@ export function communicationService(store, {
     },
 
     // 按游标补读：返回游标之后的事件与全部仍在待答的请求。
-    events(threadId, { after = 0 } = {}, actor) {
+    events(threadId, { after = 0 } = {}, actor, auth) {
       const thread = threadFor(threadId);
       readAs(thread, actor);
       if (!Number.isSafeInteger(after) || after < 0) {
         throw communicationError(400, 'invalid-sequence', '游标须为不小于 0 的事件序号');
       }
       const {events, requests, lastSequence, driveState, agentStopped} = readThread(thread);
+      const {capabilities} = threadBusiness(store, thread);
       return { threadId, readSequence: thread.readSequence, lastSequence,
         channel: channel(), entry: communicationEntry(), driveState, agentStopped,
+        availableActions: availableActionsFor(thread, capabilities, driveState, actor, auth),
+        capabilityLabels: capabilityLabelsFor(capabilities),
         openRequests: openRequestsOf(requests), events: events.filter(event => event.sequence > after).map(publicEvent),
         ...(thread.continuation && { continuationManaged: true }) };
     },
