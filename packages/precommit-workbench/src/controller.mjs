@@ -1,50 +1,47 @@
-import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import path from 'node:path';
-import { promisify } from 'node:util';
 import { createDaemonCommand } from '@xieshu-v2/daemon-client';
+import { badRequest, projectCommands, validateRepository } from '@xieshu-v2/project-console';
 import { deliveryReadback } from './delivery-readback.mjs';
-
-const exec = promisify(execFile);
 
 export function precommitWorkbench(config = {}, getRecords = () => undefined) {
   const {repository, statePath} = config;
-  if (typeof repository !== 'string' || !path.isAbsolute(repository) ||
-      (statePath !== undefined && (typeof statePath !== 'string' || !path.isAbsolute(statePath)))) {
-    throw new Error('提交前检查需要可信的协枢仓库和项目登记路径');
-  }
+  const commands = projectCommands(
+    {repository, statePath},
+    {
+      timeout: 60_000,
+      maxBuffer: 2 * 1024 * 1024,
+      allowGitHub: false,
+      allowOperatorCredential: false,
+      closeStdin: true,
+      structuredFailure: () => false,
+      configError: '提交前检查需要可信的协枢仓库和项目登记路径',
+      stoppingMessage: '提交前检查正在停止',
+      errorMessage: '提交前检查暂不可用',
+    },
+  );
 
   const writeAllowlist = createDaemonCommand(config, 'projects/path-allowlist');
   const active = new Set();
   let accepting = true;
-  async function invoke(args) {
-    try {
-      const pending = exec(process.execPath, [path.join(repository, 'bin/project.mjs'), ...args], {
-        cwd: repository, timeout: 60_000, maxBuffer: 2 * 1024 * 1024,
-        env: {...process.env, ...(statePath && {XIESHU_PROJECT_STATE: statePath})},
-      });
-      pending.child.stdin.end();
-      const {stdout} = await pending;
-      return JSON.parse(stdout);
-    } catch (error) {
-      throw Object.assign(new Error(error.stderr?.trim() || '提交前检查暂不可用'), {status: 422});
-    }
-  }
+  const invoke = args => commands.run(args);
 
   function run(action) {
     if (!accepting) throw Object.assign(new Error('提交前检查正在停止'), {status: 503});
-    const operation = Promise.resolve().then(action);
+    let operation;
+    try {
+      operation = Promise.resolve(action());
+    } catch (error) {
+      return Promise.reject(error);
+    }
     active.add(operation);
     return operation.finally(() => active.delete(operation));
   }
 
   async function dispose() {
     accepting = false;
-    await Promise.all([Promise.allSettled(active), writeAllowlist.dispose()]);
-  }
-
-  function badRequest(message) {
-    throw Object.assign(new Error(message), {status: 400});
+    const allowlistDone = writeAllowlist.dispose();
+    await Promise.allSettled(active);
+    await Promise.all([commands.dispose(), allowlistDone]);
   }
 
   /** 工作树指纹与真实交付记录里的绑定同一算法：页面据此把原 Run 的绑定核对到本项目唯一的工作树。 */
@@ -74,16 +71,6 @@ export function precommitWorkbench(config = {}, getRecords = () => undefined) {
     return writeAllowlist.run({repository, enabled: body.enabled, paths: body.paths,
       ...(body.operationKey !== undefined && {operationKey: body.operationKey}),
     }, requestOrigin);
-  }
-
-  function validateRepository(repo) {
-    if (
-      typeof repo !== 'string' ||
-      !/^[a-z0-9][a-z0-9-]{0,37}\/[a-z0-9._-]{1,100}$/i.test(repo)
-    ) {
-      badRequest('请填写 owner/repo');
-    }
-    return repo;
   }
 
   const delivery = deliveryReadback(getRecords, badRequest);

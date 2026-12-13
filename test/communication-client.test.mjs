@@ -1,19 +1,35 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { communicationService } from '../src/control/communication.mjs';
 import { openPage } from './fixtures/communication-page.mjs';
 
 const THREAD = 'issue-7-51b27da18999bff38e618463';
 const SESSION = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const AT = '2026-11-28T00:00:00.000Z';
 const agent = { role: 'agent', session: SESSION };
-const user = { role: 'user', entry: 'workbench' };
+const user = { role: 'user', entry: 'workbench', principal: 'workbench-fixture' };
 const thread = extra => ({ threadId: THREAD, repository: 'acme/demo', issue: 7, task: null, sessionId: SESSION,
   boundAt: AT, readSequence: 0, lastSequence: 0, updatedAt: AT, openRequests: 0, unread: 0, ...extra });
 // 控制端服务状态：给出入口时正常返回，入口为空时模拟控制端停机。
 const service = current => [/^api\/service$/, () => (current().channel
-  ? { body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: current().channel } }
+  ? { body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: current().channel, actor: user } }
   : { status: 503, body: { error: '控制端沟通接口未启动或不可达', code: 'control-end-unavailable' } })];
 const listing = summary => [/^api\/threads\?/, () => ({ body: { threads: [summary] } })];
+const messageReceipt = (threadId, body, sequence, { actor = user, duplicate = false } = {}) => ({
+  threadId, eventId: `evt-${sequence}`, sequence, type: 'message.recorded', at: AT,
+  operationKey: body.operationKey, actor, duplicate,
+  message: { text: body.text, replyTo: body.replyTo ?? null, references: [], ...(body.draftItem ? { draftItem: body.draftItem } : {}) },
+});
+const answerReceipt = (threadId, requestId, body, sequence, { actor = user, duplicate = false, requestSequence = 1 } = {}) => ({
+  threadId, eventId: `evt-${sequence}`, sequence, type: 'input.resolved', at: AT,
+  operationKey: body.operationKey, actor, duplicate,
+  resolution: { requestId, requestSequence, answer: 'option' in body.answer ? { type: 'choice', option: body.answer.option } : { type: 'text', text: body.answer.text } },
+});
+const renudgeReceipt = (body, { status = 'deferred', itemIds = ['user-message:2'] } = {}) => ({
+  operationKey: body.operationKey, status, reason: 'queued', itemIds, claimTimeoutMs: 300_000,
+});
 
 // 一条选择题请求从提出到回传结果的线程视图。
 function askedView(stage, channel) {
@@ -39,7 +55,7 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
     service(() => ({ channel: 'parallel' })), listing(thread({ openRequests: 1, unread: 1 })),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: recorded ? 1 : 0, readSequence }), channel: 'parallel', requests: [], references: {}, investigations: [],
       events: recorded ? [{ sequence: 1, type: 'message.recorded', at: AT, actor: user, message: { text: recorded.text, replyTo: null, references: [] } }] : [] } })],
-    [new RegExp(`^api/threads/${THREAD}/messages$`), body => { recorded = body; return { body: { sequence: 1, duplicate: false } }; }],
+    [new RegExp(`^api/threads/${THREAD}/messages$`), body => { recorded = body; return { body: messageReceipt(THREAD, body, 1) }; }],
   ]);
   assert.equal(page.node('channel-pill').textContent, '多端并行（工作台 + 主会话）');
   assert.equal(page.node('thread-count').textContent, '1');
@@ -56,7 +72,7 @@ test('页面列出已绑定的事项，留言按工作台用户入口记录并�
   page.node('message-text').value = '进展如何？';
   await page.node('composer').fire('submit');
   await page.settle();
-  assert.deepEqual(recorded, { operationKey: 'key-1', text: '进展如何？' });
+  assert.deepEqual(recorded, { operationKey: 'key-1', expectedPrincipal: user.principal, text: '进展如何？' });
   assert.equal(page.node('message-text').value, '');
   assert.match(page.node('feedback').textContent, /消息已记录/);
   assert.match(page.node('timeline').textContent, /用户 · 工作台#1.*进展如何？/s);
@@ -274,7 +290,7 @@ test('答复只提交一次，状态依次显示已保存、已读与已回传�
   const page = await openPage([
     service(() => ({ channel })), listing(thread()),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: askedView(stage, channel) })],
-    [new RegExp(`^api/threads/${THREAD}/input-requests/r1/answer$`), body => { answers.push(body); return { body: { sequence: 2, duplicate: false } }; }],
+    [new RegExp(`^api/threads/${THREAD}/input-requests/r1/answer$`), body => { answers.push(body); return { body: answerReceipt(THREAD, 'r1', body, 2) }; }],
   ], { search: `?thread=${THREAD}` });
   const timeline = page.node('timeline');
   const pills = () => timeline.querySelectorAll('.pill').map(node => node.textContent);
@@ -291,7 +307,7 @@ test('答复只提交一次，状态依次显示已保存、已读与已回传�
   assert.deepEqual(pills(), ['待答复']);
   assert.deepEqual(form().querySelectorAll('input').map(radio => radio.value), ['3 次', '5 次']);
   await submit('5 次');
-  assert.deepEqual(answers, [{ operationKey: 'key-1', answer: { option: '5 次' } }]);
+  assert.deepEqual(answers, [{ operationKey: 'key-1', expectedPrincipal: user.principal, answer: { option: '5 次' } }]);
   assert.match(page.node('feedback').textContent, /答复已保存。任务主 Agent 读取后会在这里显示。/);
 
   for (const [next, read, label] of [['saved', 1, '答复已保存'], ['read', 2, '任务主 Agent 已读'], ['result', 2, '已回传结果']]) {
@@ -335,7 +351,10 @@ test('回执不明时同一内容沿用原操作键，被拒的答复移除表�
   assert.equal(timeline.querySelector('textarea').value, '30 秒');
   await submit();
   assert.deepEqual(page.calls.filter(call => call.method === 'PUT').map(call => call.body),
-    [{ operationKey: 'key-1', answer: { text: '30 秒' } }, { operationKey: 'key-1', answer: { text: '30 秒' } }]);
+    [
+      { operationKey: 'key-1', expectedPrincipal: user.principal, answer: { text: '30 秒' } },
+      { operationKey: 'key-1', expectedPrincipal: user.principal, answer: { text: '30 秒' } },
+    ]);
   assert.equal(timeline.querySelector('form'), null);
   assert.match(page.node('feedback').textContent, /请求已答复，冲突答复不能再次终结请求。可刷新后查看最新进展。/);
 });
@@ -358,7 +377,7 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
     service(() => ({ channel })), listing(thread()),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: { thread: thread({ lastSequence: proposal ? 4 : 1, releasedAt }),
       channel, requests: [], references: {}, investigations: [], events: proposal ? revised() : [saved] } })],
-    [/\/messages$/, body => { proposal = body; return { body: { sequence: 2 } }; }],
+    [/\/messages$/, body => { proposal = body; return { body: messageReceipt(THREAD, body, 2) }; }],
   ], { search: `?thread=${THREAD}` });
   const timeline = page.node('timeline');
   assert.match(timeline.textContent, /草稿 v1 · 重试说明.*已定事项.*D1.*未决问题.*D2/s);
@@ -367,7 +386,7 @@ test('草稿条目的修改提议保留版本和条目，修订及交付可回�
   assert.equal(page.node('message-text'), page.context.document.activeElement);
   page.node('message-text').value = '请说明可配置';
   await page.node('composer').fire('submit');
-  assert.deepEqual(proposal, { operationKey: 'key-1', text: '请说明可配置', replyTo: 1, draftItem: 'D1' });
+  assert.deepEqual(proposal, { operationKey: 'key-1', expectedPrincipal: user.principal, text: '请说明可配置', replyTo: 1, draftItem: 'D1' });
   assert.equal(page.node('draft-proposal').hidden, true);
   assert.match(timeline.textContent, /草稿 v1.*提议修改条目 D1.*草稿 v2.*默认三次、可配置.*交付结果/s);
   assert.deepEqual(timeline.querySelectorAll('a').map(node => node.href), ['#event-1', '#event-2', merge]);
@@ -503,7 +522,7 @@ test('宿主权限调查卡显示执行方式和权限说明，批准沿原预�
   assert.ok(button);
   await button.fire('click');
   await page.settle();
-  assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION }]);
+  assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION, expectedPrincipal: user.principal }]);
 });
 
 test('工单定稿前同时开放留言、答复和调查审批，批准后只闭合对应的卡', async () => {
@@ -525,7 +544,7 @@ test('工单定稿前同时开放留言、答复和调查审批，批准后只�
   assert.equal(buttons('批准调查').length, 1);
   await buttons('批准调查')[0].fire('click');
   await page.settle();
-  assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION }]);
+  assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION, expectedPrincipal: user.principal }]);
   assert.match(timeline.querySelector('.investigation-card').textContent, /已批准.*用户 · 工作台 · 批准于/s);
   assert.equal(buttons('批准调查').length, 0);
   await page.tick();
@@ -569,7 +588,7 @@ test('审批卡直接批准，派发待核对时沿同一决定重试，后续�
   await buttons('批准调查')[0].fire('click');
   await page.settle();
   // 批准沿决定 ID 和预览版本提交，不带操作键；双击或回执不明后的重试是同一份正文。
-  assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION }]);
+  assert.deepEqual(sends, [{ decisionId: DECISION, revision: REVISION, expectedPrincipal: user.principal }]);
   assert.match(page.node('feedback').textContent, /已批准，派发待核对。可点「核对派发状态」沿原决定重试/);
   assert.match(card().textContent, /已批准.*派发待核对：模拟原生回读不可用/s);
   assert.equal(buttons('批准调查').length, 0);
@@ -597,7 +616,7 @@ test('批准一次后，审批卡自动回读等待原因和原 Run 派发回执
     [new RegExp('^api/threads/' + THREAD + '/investigation-approvals$'), () => {
       const waiting = { status: 'awaiting-session' };
       dispatches.push(waiting);
-      return { body: { dispatch: waiting } };
+      return { body: { threadId: THREAD, decisionId: DECISION, revision: REVISION, dispatch: waiting } };
     }],
   ];
   const page = await openPage(routes, { search: '?thread=' + THREAD });
@@ -623,7 +642,8 @@ test('批准一次后，审批卡自动回读等待原因和原 Run 派发回执
   assert.match(card().textContent, /已派发 · Run run_1 · Task task_1/);
   assert.doesNotMatch(card().textContent, /正在等待|核对派发状态/);
   assert.match(timeline.textContent, /控制端#4.*等待绑定.*控制端#5.*已派发.*ctx_1/s);
-  assert.deepEqual(page.calls.filter(call => call.method !== 'GET').map(call => call.body), [{ decisionId: DECISION, revision: REVISION }]);
+  assert.deepEqual(page.calls.filter(call => call.method !== 'GET').map(call => call.body),
+    [{ decisionId: DECISION, revision: REVISION, expectedPrincipal: user.principal }]);
 });
 
 test('调查详情只回读，清单沿同一决定更新原派发回执和调查记录', async () => {
@@ -785,7 +805,7 @@ test('认领超时卡展示送达时间、待办和交接命令，手动重发�
     service(() => ({channel: 'parallel'})), listing(summary),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, events, requests: [], references: {},
       channel: 'parallel', investigations: []}})],
-    [new RegExp(`^api/threads/${THREAD}/re-nudge$`), body => { posts.push(body); return {body: {status: 'deferred'}}; }],
+    [new RegExp(`^api/threads/${THREAD}/re-nudge$`), body => { posts.push(body); return { body: renudgeReceipt(body) }; }],
   ], {search: `?thread=${THREAD}`});
   const card = () => page.node('timeline').querySelector('.wake-overdue');
   assert.match(card().textContent, /认领超时.*送达时间.*user-message:1.*user-message:2.*communication read.*手动重发一次/);
@@ -797,7 +817,7 @@ test('认领超时卡展示送达时间、待办和交接命令，手动重发�
   const submit = card().querySelector('button');
   await submit.fire('click');
   await submit.fire('click');
-  assert.deepEqual(posts, [{operationKey: 're-nudge-alert-id', wakeKey: 'wake-1'}]);
+  assert.deepEqual(posts, [{operationKey: 're-nudge-alert-id', wakeKey: 'wake-1', expectedPrincipal: user.principal}]);
   assert.match(page.node('feedback').textContent, /已登记/);
   summary.releasedAt = AT;
   await page.tick();
@@ -814,7 +834,8 @@ test('只读实例显示能力，隐藏写操作，认领超时命令带上完�
   const summary = thread({threadId: explicit, projectId: 'project:acme/demo', containerId: 'acceptance', instanceId: 'issue:7',
     businessType: 'acceptance', capabilities: ['read-only-workspace', 'communication-thread', 'acceptance-report'],
     mergedDelivery: {mergeSha: 'a'.repeat(40)}, lastSequence: 3});
-  const body = {...investigationView({channel: 'parallel'}), thread: summary};
+  const body = {...investigationView({channel: 'parallel'}), thread: summary,
+    capabilityLabels: {'read-only-workspace': '只读工作树', 'communication-thread': '任务对话', 'acceptance-report': '验收报告'}};
   body.events[0] = {...preview, threadId: explicit, investigation: {...preview.investigation, executionMode: 'host-permissions'}};
   body.events.push({eventId: 'alert-id', sequence: 3, type: 'claim-overdue', actor: {role: 'control'}, at: AT,
     alert: {wakeKey: 'wake-1', deliveredAt: AT, itemIds: ['user-message:1']}, wakeStatus: 'settled'});
@@ -939,4 +960,1013 @@ test('调查详情自动回读主会话批准来源和派发状态', async () =>
   await page.tick();
   assert.match(receipts.textContent, /已批准于.*任务主 Agent 会话.*正在等待绑定/s);
   assert.doesNotMatch(receipts.textContent, /尚未批准/);
+});
+
+function deferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
+
+async function waitForCondition(check, label, maxTicks = 200) {
+  for (let i = 0; i < maxTicks; i++) {
+    if (check()) return;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.fail('等待条件超时: ' + label);
+}
+
+test('AC1 写入：A 落库丢回执（断连与 503），中途答复 B，A 仅一条事件与一次唤醒，缺主体保守阻止，确认后可同文新发', { timeout: 10_000 }, async () => {
+  const repository = 'acme/demo';
+  const session = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const actor = { role: 'user', entry: 'workbench', principal: 'workbench-principal-a' };
+
+  for (const [failureKind, detailUnavailable, includeActor] of [
+    ['disconnect', false, true],
+    ['503', false, true],
+    ['503', true, true],
+    ['disconnect', true, true],
+    ['503', false, false],
+  ]) {
+    const store = openProjectStore(':memory:');
+    try {
+      store.put({ profile: { repository }, state: 'active' });
+      const service = communicationService(store, { storePath: ':memory:' });
+      const { threadId } = service.bind({ repository, task: 'pending-interleave', session });
+      const { request } = service.request(threadId, {
+        operationKey: 'ask-id', kind: 'clarification', question: '确认吗？',
+      }, { role: 'agent', session });
+      const messageKeys = [];
+      let messageAttempts = 0;
+      let blockDetail = false;
+      const page = await openPage([
+        [/^api\/service$/, () => ({ body: {
+          service: 'xieshu-communication', repositories: [repository], channel: 'parallel',
+          ...(includeActor && { actor }),
+        } })],
+        [/^api\/threads\?/, () => ({ body: { threads: [service.view(threadId, actor).thread] } })],
+        [new RegExp('^api/threads/' + threadId + '$'), () => (blockDetail
+          ? { status: 503, body: { error: '详情读取超时', code: 'control-end-timeout' } }
+          : { body: service.view(threadId, actor) })],
+        [/\/messages$/, body => {
+          const receipt = service.message(threadId, body, actor);
+          messageKeys.push(body.operationKey);
+          messageAttempts++;
+          if (messageAttempts === 1) {
+            if (detailUnavailable) blockDetail = true;
+            return failureKind === 'disconnect'
+              ? new Error('连接中断')
+              : { status: 503, body: { error: '控制端响应超时，请核对原操作回执', code: 'control-end-timeout' } };
+          }
+          return { body: receipt };
+        }],
+        [/\/answer$/, body => ({ body: service.answer(threadId, request.requestId, body, actor) })],
+      ], { search: '?thread=' + threadId });
+
+      const submit = async form => {
+        await form.fire('submit');
+        await page.settle();
+      };
+      const draft = page.node('message-text');
+      draft.value = 'A';
+      await submit(page.node('composer'));
+      if (includeActor && !detailUnavailable) {
+        // 含受权主体且详情可读时，写后自动回读即可从投影确认 A，草稿清空且无需再次 POST。
+        assert.equal(draft.value, '');
+        assert.equal(messageKeys.length, 1);
+      } else {
+        assert.equal(draft.value, 'A');
+        assert.match(page.node('feedback').textContent, /待核对|提交结果不明/);
+      }
+
+      // 中途办理 B 答复（detailUnavailable 模式下不阻塞 B 的表单提交）。
+      const answerForm = page.node('timeline').querySelector('form');
+      answerForm.querySelector('textarea').value = 'B';
+      await submit(answerForm);
+      assert.equal(service.view(threadId, actor).requests[0].answer.text, 'B');
+
+      if (!includeActor) {
+        // 缺主体时保守阻止重投并保持待核对，避免跨主体重复记账。
+        assert.equal(draft.value, 'A');
+        await submit(page.node('composer'));
+        assert.deepEqual(messageKeys, ['key-1']);
+        assert.equal(draft.value, 'A');
+        assert.match(page.node('feedback').textContent, /主体已变化|无法核实/);
+        assert.equal(store.communicationEvents(threadId).filter(e => e.type === 'message.recorded').length, 1);
+        continue;
+      }
+
+      if (draft.value === 'A') {
+        // 同主体且详情回读失败后，显式重试沿原键同载荷幂等命中。
+        await submit(page.node('composer'));
+        assert.deepEqual(messageKeys, ['key-1', 'key-1']);
+      }
+      blockDetail = false;
+      await page.tick();
+
+      const eventsAfterA = store.communicationEvents(threadId).filter(e => e.type === 'message.recorded');
+      assert.deepEqual(eventsAfterA.map(e => [e.sequence, e.message.text]), [[2, 'A']]);
+      const wakesAfterA = store.pendingWakeOutbox(threadId).filter(row => row.itemIds.some(id => id.startsWith('user-message:')));
+      assert.equal(wakesAfterA.length, 1, `failure=${failureKind}, detailUnavailable=${detailUnavailable}`);
+
+      // A 已确认后，用户再次主动输入相同文本 'A' 属于全新留言，生成新键并记录第二条事件。
+      assert.equal(draft.value, '');
+      draft.value = 'A';
+      await submit(page.node('composer'));
+      const eventsAfterSecondA = store.communicationEvents(threadId).filter(e => e.type === 'message.recorded');
+      assert.equal(eventsAfterSecondA.length, 2);
+      assert.notEqual(eventsAfterSecondA[0].operationKey, eventsAfterSecondA[1].operationKey);
+    } finally {
+      store.close();
+    }
+  }
+});
+
+test('AC1 写入：同主体核实防身份猜测与凭据轮换，未落库丢回执不自动重发，交错答复与催办保键', { timeout: 10_000 }, async () => {
+  const repository = 'acme/demo';
+  const session = 'bbbbbbbb-1111-4111-8111-111111111111';
+  const actor1 = { role: 'user', entry: 'workbench', principal: 'principal-one' };
+  const actor2 = { role: 'user', entry: 'workbench', principal: 'principal-two' };
+  let currentActor = actor1;
+
+  const store = openProjectStore(':memory:');
+  try {
+    store.put({ profile: { repository }, state: 'active' });
+    const service = communicationService(store, { storePath: ':memory:' });
+    const { threadId } = service.bind({ repository, task: 'principal-guard', session });
+    const { request } = service.request(threadId, {
+      operationKey: 'ask-1', kind: 'clarification', question: '请确认方案',
+    }, { role: 'agent', session });
+    store.putWakeOutbox({
+      threadId, repository, operationKey: 'wake-overdue-1', status: 'claim-overdue', kind: 'message.recorded',
+      sessionId: session, sequence: 1, itemIds: ['user-message:1'], overdueKey: 'wake-overdue-1',
+    });
+    service.recordWakeOverdue(threadId, {
+      operationKey: 'wake-overdue-1', deliveredAt: AT, itemIds: ['user-message:1'],
+    });
+
+    let failFirstMessage = true;
+    const messagePosts = [];
+    const renudgePosts = [];
+    const page = await openPage([
+      [/^api\/service$/, () => ({ body: {
+        service: 'xieshu-communication', repositories: [repository], channel: 'parallel', actor: currentActor,
+      } })],
+      [/^api\/threads\?/, () => ({ body: { threads: [service.view(threadId, currentActor).thread] } })],
+      [new RegExp('^api/threads/' + threadId + '$'), () => ({ body: service.view(threadId, currentActor) })],
+      [/\/messages$/, body => {
+        messagePosts.push({ actor: currentActor, body });
+        if (failFirstMessage) {
+          failFirstMessage = false;
+          // 模拟请求未到达服务端就断连（数据库无该事件）
+          return { status: 503, body: { error: '控制端响应超时', code: 'control-end-timeout' } };
+        }
+        return { body: service.message(threadId, body, currentActor) };
+      }],
+      [/\/answer$/, body => ({ body: service.answer(threadId, request.requestId, body, currentActor) })],
+      [/\/re-nudge$/, body => { renudgePosts.push(body); return { body: renudgeReceipt(body) }; }],
+    ], { search: '?thread=' + threadId });
+
+    const draft = page.node('message-text');
+    draft.value = '待核对正文';
+    await page.node('composer').fire('submit');
+    await page.settle();
+    assert.equal(messagePosts.length, 1);
+    assert.equal(draft.value, '待核对正文');
+    assert.match(page.node('feedback').textContent, /待核对/);
+
+    // 另一主体写入了同文甚至同 operationKey 的事件，绝不能误判为 actor1 的操作已确认。
+    service.message(threadId, { operationKey: messagePosts[0].body.operationKey, text: '待核对正文' }, actor2);
+    await page.tick();
+    assert.equal(draft.value, '待核对正文');
+    assert.equal(messagePosts.length, 1, '绝不自动补发');
+
+    // 中途点催办和答复，不覆盖未决留言原键。
+    const nudgeBtn = page.node('timeline').querySelector('.wake-overdue').querySelector('button');
+    assert.ok(nudgeBtn);
+    await nudgeBtn.fire('click');
+    await page.settle();
+    assert.equal(renudgePosts.length, 1);
+    assert.match(renudgePosts[0].operationKey, /^re-nudge-/);
+
+    const form = page.node('timeline').querySelector('form.answer');
+    form.querySelector('textarea').value = 'B';
+    await form.fire('submit');
+    await page.settle();
+
+    // 授权主体切换为 actor2 后，尝试显式重试：必须拒绝沿原键重发，保持待核对状态。
+    currentActor = actor2;
+    await page.tick();
+    await page.node('composer').fire('submit');
+    await page.settle();
+    assert.equal(messagePosts.length, 1, '主体变更时禁止重发');
+    assert.match(page.node('feedback').textContent, /主体已变化|无法核实/);
+    assert.equal(draft.value, '待核对正文');
+
+    // 恢复原主体 actor1 后显式重试：允许沿原键原载荷完成提交。
+    currentActor = actor1;
+    await page.tick();
+    await page.node('composer').fire('submit');
+    await page.settle();
+    assert.equal(messagePosts.length, 2);
+    assert.equal(messagePosts[1].body.operationKey, messagePosts[0].body.operationKey);
+    assert.equal(draft.value, '');
+  } finally {
+    store.close();
+  }
+});
+
+test('AC1 写入：两张卡片并发乱序、切事项隔离迟到回执、明确拒绝清理与改稿防换键', { timeout: 10_000 }, async () => {
+  const THREAD_B = 'issue-8-51b27da18999bff38e618463';
+  const actor = { role: 'user', entry: 'workbench', principal: 'principal-concurrent' };
+  const req1 = { requestId: 'r1', kind: 'clarification', question: '问题一', target: null, sequence: 1, at: AT,
+    actor: agent, state: 'open', answer: null, resolution: null, closure: null, result: null, stage: 'open' };
+  const req2 = { requestId: 'r2', kind: 'clarification', question: '问题二', target: null, sequence: 2, at: AT,
+    actor: agent, state: 'open', answer: null, resolution: null, closure: null, result: null, stage: 'open' };
+  const views = {
+    [THREAD]: {
+      thread: thread({ lastSequence: 2, openRequests: 2 }), channel: 'parallel', references: {}, investigations: [],
+      requests: [req1, req2], events: [
+        { sequence: 1, type: 'input.requested', at: AT, actor: agent, request: { requestId: 'r1', kind: 'clarification', question: '问题一', target: null } },
+        { sequence: 2, type: 'input.requested', at: AT, actor: agent, request: { requestId: 'r2', kind: 'clarification', question: '问题二', target: null } },
+      ],
+    },
+    [THREAD_B]: {
+      thread: thread({ threadId: THREAD_B, issue: 8, lastSequence: 0 }), channel: 'parallel', references: {},
+      investigations: [], requests: [], events: [],
+    },
+  };
+
+  const gateR1 = deferred();
+  const gateR2 = deferred();
+  const enteredR1 = deferred();
+  const enteredR2 = deferred();
+  const gateMsgA = deferred();
+  const enteredMsgA = deferred();
+  const puts = [];
+  const posts = [];
+  const page = await openPage([
+    [/^api\/service$/, () => ({ body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel', actor } })],
+    [/^api\/threads\?/, () => ({ body: { threads: [views[THREAD].thread, views[THREAD_B].thread] } })],
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: views[THREAD] })],
+    [new RegExp(`^api/threads/${THREAD_B}$`), () => ({ body: views[THREAD_B] })],
+    [new RegExp(`^api/threads/${THREAD}/input-requests/r1/answer$`), async body => {
+      puts.push({ id: 'r1', body });
+      enteredR1.resolve();
+      return gateR1.promise;
+    }],
+    [new RegExp(`^api/threads/${THREAD}/input-requests/r2/answer$`), async body => {
+      puts.push({ id: 'r2', body });
+      enteredR2.resolve();
+      return gateR2.promise;
+    }],
+    [new RegExp(`^api/threads/${THREAD}/messages$`), async body => {
+      posts.push({ thread: THREAD, body });
+      if (posts.length === 1) {
+        enteredMsgA.resolve();
+        return gateMsgA.promise;
+      }
+      return { status: 400, body: { error: '明确拒绝：格式非法', code: 'invalid-text' } };
+    }],
+    [new RegExp(`^api/threads/${THREAD_B}/messages$`), body => {
+      posts.push({ thread: THREAD_B, body });
+      return { body: messageReceipt(THREAD_B, body, 1, { actor }) };
+    }],
+  ], { search: `?thread=${THREAD}` });
+
+  // 并发提交卡片 r1（挂起）和 r2（先返回）
+  const [form1, form2] = page.node('timeline').querySelectorAll('form.answer');
+  form1.querySelector('textarea').value = '答复一';
+  form2.querySelector('textarea').value = '答复二';
+  const p1 = form1.fire('submit');
+  const p2 = form2.fire('submit');
+  await Promise.all([enteredR1.promise, enteredR2.promise]);
+  assert.equal(puts.length, 2);
+  assert.notEqual(puts[0].body.operationKey, puts[1].body.operationKey);
+
+  // r2 先成功返回并完成时间线重建（屏幕只剩 r1 表单且 r1 仍在途禁用）
+  req2.state = 'resolved';
+  req2.stage = 'saved';
+  views[THREAD].events.push({ sequence: 3, type: 'input.resolved', at: AT, actor,
+    operationKey: puts[1].body.operationKey, resolution: { requestId: 'r2', requestSequence: 2, answer: { type: 'text', text: '答复二' } } });
+  views[THREAD].thread.lastSequence = 3;
+  gateR2.resolve({ body: answerReceipt(THREAD, 'r2', puts[1].body, 3, { actor, requestSequence: 2 }) });
+  await p2;
+  await waitForCondition(() => page.node('timeline').querySelectorAll('form.answer').length === 1, 'r2 完成后重建时间线');
+  const inFlightR1 = page.node('timeline').querySelector('form[data-request="r1"]');
+  assert.equal(inFlightR1.querySelector('textarea').disabled, true, 'r1 在途时重建后的表单保持禁用');
+
+  // r1 迟到返回 503：屏幕上现存 r1 表单控件必须立即解禁可操作且保留原稿；修改稿件仍禁止换键重投
+  gateR1.resolve({ status: 503, body: { error: '超时', code: 'control-end-timeout' } });
+  await p1;
+  await page.settle();
+  const r1Form = page.node('timeline').querySelector('form[data-request="r1"]');
+  assert.ok(r1Form);
+  assert.equal(r1Form.querySelector('textarea').disabled, false, 'r1 失败后现存输入框可操作');
+  assert.equal(r1Form.querySelector('button').disabled, false, 'r1 失败后现存按钮可操作');
+  assert.equal(r1Form.querySelector('textarea').value, '答复一', 'r1 原稿保留');
+  await page.tick();
+  const afterTickR1 = page.node('timeline').querySelector('form[data-request="r1"]');
+  assert.equal(afterTickR1.querySelector('textarea').disabled, false, '下一次 tick 后仍可操作');
+  assert.equal(afterTickR1.querySelector('button').disabled, false, '下一次 tick 后按钮仍可操作');
+  afterTickR1.querySelector('textarea').value = '改过的答复一';
+  await afterTickR1.fire('submit');
+  await page.settle();
+  assert.equal(puts.filter(item => item.id === 'r1').length, 1, '未决答复改稿禁止换键重投');
+  assert.match(page.node('feedback').textContent, /待核对/);
+
+  // 在 THREAD 发起留言 A（挂起），切到 THREAD_B：新事项不阻塞、可独立发言，迟到回执不覆盖 THREAD_B 的草稿和提示
+  page.node('message-text').value = '留在旧事项的草稿';
+  const msgPromise = page.node('composer').fire('submit');
+  await enteredMsgA.promise;
+  const [, threadBButton] = page.node('thread-list').querySelectorAll('button');
+  await threadBButton.fire('click');
+  await waitForCondition(() => page.node('thread-title').textContent === 'acme/demo#8', '切换至 THREAD_B');
+  assert.equal(page.node('send').disabled, false, '切事项后不被旧事项在途提交阻塞');
+  page.node('message-text').value = '新事项留言';
+  const msgBPromise = page.node('composer').fire('submit');
+  await msgBPromise;
+  assert.match(page.node('feedback').textContent, /消息已记录/);
+
+  // 放行旧事项 THREAD 的迟到失败回执：不能覆盖 THREAD_B 的反馈
+  gateMsgA.resolve({ status: 503, body: { error: '旧事项超时', code: 'control-end-timeout' } });
+  await msgPromise;
+  await page.settle();
+  assert.equal(page.node('thread-title').textContent, 'acme/demo#8');
+  assert.doesNotMatch(page.node('feedback').textContent, /旧事项超时/);
+
+  // 切回 THREAD，发一条明确被 400 拒绝的留言，未决记录被清理，下一次提交生成新键
+  const [threadAButton] = page.node('thread-list').querySelectorAll('button');
+  await threadAButton.fire('click');
+  await page.settle();
+  page.node('message-text').value = '会被拒绝';
+  await page.node('composer').fire('submit');
+  await page.settle();
+  assert.match(page.node('feedback').textContent, /明确拒绝/);
+  page.node('message-text').value = '会被拒绝';
+  await page.node('composer').fire('submit');
+  await page.settle();
+  const rejectedKeys = posts.filter(item => item.thread === THREAD && item.body.text === '会被拒绝').map(item => item.body.operationKey);
+  assert.equal(rejectedKeys.length, 2);
+  assert.notEqual(rejectedKeys[0], rejectedKeys[1], '4xx 明确拒绝后下次提交使用新键');
+});
+
+test('AC1 读取：连续五次慢请求推进读点，连点手动与恢复可见最多补一次，失败后恢复', { timeout: 10_000 }, async () => {
+  let readSequence = 0;
+  const detailGates = [];
+  let failNextService = false;
+  let serviceCalls = 0;
+
+  const page = await openPage([
+    [/^api\/service$/, () => {
+      serviceCalls++;
+      if (failNextService) {
+        failNextService = false;
+        return new Error('临时断连');
+      }
+      return { body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel' } };
+    }],
+    [/^api\/threads\?/, () => ({ body: { threads: [thread({ readSequence })] } })],
+    [new RegExp(`^api/threads/${THREAD}$`), () => {
+      if (detailGates.length) {
+        const entry = detailGates.shift();
+        entry.entered.resolve();
+        return entry.gate.promise;
+      }
+      return { body: { thread: thread({ readSequence, lastSequence: 1 }), channel: 'parallel',
+        requests: [], references: {}, investigations: [],
+        events: [{ sequence: 1, type: 'message.recorded', at: AT, actor: user, message: { text: '你好', replyTo: null, references: [] } }] } };
+    }],
+  ], { search: `?thread=${THREAD}` });
+
+  assert.match(page.node('thread-meta').textContent, /主 Agent 已读至事件 #0/);
+
+  // 连续 5 次慢详情请求，每次期间再触发 3 秒定时刷新，定时被跳过不挤掉慢查询，最终读点推进到最新。
+  for (let round = 1; round <= 5; round++) {
+    readSequence = round;
+    const entry = { gate: deferred(), entered: deferred() };
+    detailGates.push(entry);
+    const beforeCalls = serviceCalls;
+    page.fireTick();
+    await entry.entered.promise;
+    // 在途期间额外触发定时刷新，全部跳过
+    await page.fireTick();
+    await page.fireTick();
+    assert.equal(serviceCalls, beforeCalls + 1, `第 ${round} 次慢请求在途期间定时刷新应被跳过`);
+    entry.gate.resolve({ body: { thread: thread({ readSequence: round, lastSequence: 1 }), channel: 'parallel',
+      requests: [], references: {}, investigations: [],
+      events: [{ sequence: 1, type: 'message.recorded', at: AT, actor: user, message: { text: '你好', replyTo: null, references: [] } }] } });
+    await page.settle();
+    assert.match(page.node('thread-meta').textContent, new RegExp(`主 Agent 已读至事件 #${round}\\b`));
+  }
+
+  // 在途期间连点 3 次手动刷新 + 2 次 visibilitychange：结束后最多合并补刷 1 次。
+  const slow2 = { gate: deferred(), entered: deferred() };
+  detailGates.push(slow2);
+  const beforeMergeCalls = serviceCalls;
+  const click1 = page.node('refresh').fire('click');
+  await slow2.entered.promise;
+  const click2 = page.node('refresh').fire('click');
+  const click3 = page.node('refresh').fire('click');
+  const vis1 = page.context.document.fire('visibilitychange');
+  const vis2 = page.context.document.fire('visibilitychange');
+  assert.equal(serviceCalls, beforeMergeCalls + 1, '合并请求在途时不并发抢发');
+  readSequence = 6;
+  slow2.gate.resolve({ body: { thread: thread({ readSequence: 5, lastSequence: 1 }), channel: 'parallel',
+    requests: [], references: {}, investigations: [],
+    events: [{ sequence: 1, type: 'message.recorded', at: AT, actor: user, message: { text: '你好', replyTo: null, references: [] } }] } });
+  await Promise.all([click1, click2, click3, vis1, vis2]);
+  await page.settle();
+  assert.equal(serviceCalls, beforeMergeCalls + 2, '连点手动与恢复可见最多补刷 1 次');
+  assert.match(page.node('thread-meta').textContent, /主 Agent 已读至事件 #6\b/);
+
+  // 请求失败后能正常恢复
+  failNextService = true;
+  await page.node('refresh').fire('click');
+  await page.settle();
+  assert.match(page.node('feedback').textContent, /临时断连/);
+  readSequence = 7;
+  await page.tick();
+  assert.match(page.node('thread-meta').textContent, /主 Agent 已读至事件 #7\b/);
+});
+
+test('AC1 读取：切仓切事项旧请求晚到不覆盖新视图、写前快照不覆盖写后结果、主会话先答自动闭合', { timeout: 10_000 }, async () => {
+  const REPO_B = 'acme/second';
+  const THREAD_B = 'issue-9-51b27da18999bff38e618463';
+  const actor = { role: 'user', entry: 'workbench', principal: 'principal-read' };
+  let stage = 'open';
+  const messages = [];
+  let slowDetail = null;
+  let slowService = null;
+
+  const currentViewA = () => ({
+    thread: thread({ lastSequence: 1 + messages.length + (stage === 'open' ? 0 : 1), openRequests: stage === 'open' ? 1 : 0 }),
+    channel: 'parallel', references: {}, investigations: [],
+    requests: [{ requestId: 'r1', kind: 'clarification', question: '双入口测试？', target: null, sequence: 1, at: AT,
+      actor: agent, state: stage === 'open' ? 'open' : 'resolved', answer: stage === 'open' ? null : { type: 'text', text: '主会话已答' },
+      resolution: stage === 'open' ? null : { sequence: 2, at: AT, actor: { role: 'user', entry: 'main-agent' } },
+      closure: null, result: null, stage }],
+    events: [
+      { sequence: 1, type: 'input.requested', at: AT, actor: agent, request: { requestId: 'r1', kind: 'clarification', question: '双入口测试？', target: null } },
+      ...(stage === 'open' ? [] : [{ sequence: 2, type: 'input.resolved', at: AT, actor: { role: 'user', entry: 'main-agent' },
+        resolution: { requestId: 'r1', requestSequence: 1, answer: { type: 'text', text: '主会话已答' } } }]),
+      ...messages.map((text, index) => ({ sequence: 10 + index, type: 'message.recorded', at: AT, actor,
+        message: { text, replyTo: null, references: [] } })),
+    ],
+  });
+
+  const page = await openPage([
+    [/^api\/service$/, () => {
+      if (slowService) {
+        const entry = slowService;
+        slowService = null;
+        entry.entered.resolve();
+        return entry.gate.promise;
+      }
+      return { body: { service: 'xieshu-communication', repositories: ['acme/demo', REPO_B], channel: 'parallel', actor } };
+    }],
+    [/^api\/threads\?repository=acme%2Fdemo$/, () => ({ body: { threads: [currentViewA().thread] } })],
+    [/^api\/threads\?repository=acme%2Fsecond$/, () => ({ body: { threads: [thread({ threadId: THREAD_B, repository: REPO_B, issue: 9 })] } })],
+    [new RegExp(`^api/threads/${THREAD}$`), () => {
+      if (slowDetail) {
+        const entry = slowDetail;
+        slowDetail = null;
+        entry.entered.resolve();
+        return entry.gate.promise;
+      }
+      return { body: currentViewA() };
+    }],
+    [new RegExp(`^api/threads/${THREAD_B}$`), () => ({ body: {
+      thread: thread({ threadId: THREAD_B, repository: REPO_B, issue: 9 }), channel: 'parallel',
+      requests: [], references: {}, investigations: [], events: [],
+    } })],
+    [new RegExp(`^api/threads/${THREAD}/messages$`), body => {
+      messages.push(body.text);
+      return { body: messageReceipt(THREAD, body, 10 + messages.length - 1, { actor }) };
+    }],
+  ], { search: `?thread=${THREAD}` });
+
+  // 1) 防写前快照覆盖写后结果：先发出一个慢读（持有写前旧快照），再提交留言，最后放行写前旧快照。
+  const preWriteSnapshot = structuredClone(currentViewA());
+  const stalePoll = { gate: deferred(), entered: deferred() };
+  slowDetail = stalePoll;
+  page.fireTick();
+  await stalePoll.entered.promise;
+
+  page.node('message-text').value = '写后新消息';
+  await page.node('composer').fire('submit');
+  await waitForCondition(() => /写后新消息/.test(page.node('timeline').textContent), '写后新消息渲染');
+
+  // 放行写前慢快照：绝不能把写后新消息覆盖掉！
+  stalePoll.gate.resolve({ body: preWriteSnapshot });
+  await page.settle();
+  assert.match(page.node('timeline').textContent, /写后新消息/);
+
+  // 2) 双入口闭合：主会话先答复 r1，页面刷新自动移除表单并显示主会话答复。
+  assert.ok(page.node('timeline').querySelector('form[data-request="r1"]'));
+  stage = 'saved';
+  await page.tick();
+  assert.equal(page.node('timeline').querySelector('form[data-request="r1"]'), null);
+  assert.match(page.node('timeline').textContent, /主会话已答/);
+
+  // 3) 切仓时旧请求在 api/service 阶段挂起，切到 REPO_B 后旧请求晚到，绝不能覆盖新仓库视图。
+  const staleRepoService = { gate: deferred(), entered: deferred() };
+  slowService = staleRepoService;
+  page.fireTick();
+  await staleRepoService.entered.promise;
+
+  page.node('repository-select').value = REPO_B;
+  await page.node('repository-select').fire('change');
+  await waitForCondition(() => page.node('repository-select').value === REPO_B && /acme\/second#9/.test(page.node('thread-list').textContent), '切仓加载完成');
+
+  staleRepoService.gate.resolve({ body: { service: 'xieshu-communication', repositories: ['acme/demo', REPO_B], channel: 'parallel', actor } });
+  await page.settle();
+  assert.equal(page.node('repository-select').value, REPO_B);
+  assert.match(page.node('thread-list').textContent, /acme\/second#9/);
+  assert.equal(page.node('thread').hidden, true);
+});
+
+test('AC1 审查回归：首笔前/写后凭据轮换原子拦截不销键，408 超时与二次 403 失权保键不双写', { timeout: 10_000 }, async () => {
+  const repository = 'acme/demo';
+  const session = 'cccccccc-1111-4111-8111-111111111111';
+  const actorA = { role: 'user', entry: 'workbench', principal: 'principal-rot-a' };
+  const actorB = { role: 'user', entry: 'workbench', principal: 'principal-rot-b' };
+
+  for (const mode of ['pre-write-rotation', 'post-write-rotation', 'timeout-408', 'denied-second-403']) {
+    const store = openProjectStore(':memory:');
+    try {
+      store.put({ profile: { repository }, state: 'active' });
+      const service = communicationService(store, { storePath: ':memory:' });
+      const { threadId } = service.bind({ repository, task: 'audit-' + mode, session });
+      let currentActor = actorA;
+      let afterFirstWrite = false;
+      const posts = [];
+
+      const page = await openPage([
+        [/^api\/service$/, () => ({ body: {
+          service: 'xieshu-communication', repositories: [repository], channel: 'parallel', actor: currentActor,
+        } })],
+        [/^api\/threads\?/, () => ({ body: { threads: [service.view(threadId, currentActor).thread] } })],
+        [new RegExp('^api/threads/' + threadId + '$'), () => (afterFirstWrite
+          ? { status: 503, body: { error: '详情读取暂不可用', code: 'control-end-timeout' } }
+          : { body: service.view(threadId, currentActor) })],
+        [/\/messages$/, body => {
+          if (mode === 'pre-write-rotation' && !afterFirstWrite) currentActor = actorB;
+          afterFirstWrite = true;
+          posts.push({ principal: currentActor.principal, key: body.operationKey, expected: body.expectedPrincipal });
+          if (mode === 'denied-second-403' && posts.length === 2) {
+            return { status: 403, body: { error: '临时失去授权', code: 'scope-denied' } };
+          }
+          try {
+            const receipt = service.message(threadId, body, currentActor);
+            if (posts.length === 1 && mode === 'timeout-408') {
+              return { status: 408, body: { error: '请求超时', code: 'request-timeout' } };
+            }
+            if (posts.length === 1 && ['post-write-rotation', 'denied-second-403'].includes(mode)) {
+              return new Error('连接中断');
+            }
+            return { body: receipt };
+          } catch (error) {
+            return { status: error.status ?? 500, body: { error: error.message, code: error.code } };
+          }
+        }],
+      ], { search: '?thread=' + threadId });
+
+      const draft = page.node('message-text');
+      const submit = async () => { await page.node('composer').fire('submit'); await page.settle(); };
+      draft.value = '原子校验正文';
+      await submit();
+
+      if (mode === 'pre-write-rotation') {
+        // 首次提交前凭据已轮换：服务端原子拒写 409 principal-mismatch，零写入、不销键、保留草稿。
+        assert.equal(store.communicationEvents(threadId).length, 0);
+        assert.equal(draft.value, '原子校验正文');
+        assert.match(page.node('feedback').textContent, /主体已变化/);
+        await submit();
+        assert.equal(posts.length, 1, '冲突后保留未决状态，不以新主体重投');
+        assert.equal(store.communicationEvents(threadId).length, 0);
+      } else if (mode === 'post-write-rotation') {
+        // 首笔在 actorA 落账丢响应，详情 503，随后轮换到 actorB：显式重试被服务端原子拦截，不双写、不销键。
+        currentActor = actorB;
+        await submit();
+        assert.equal(posts.length, 2);
+        assert.equal(posts[1].key, posts[0].key);
+        assert.equal(posts[1].expected, actorA.principal);
+        assert.equal(store.communicationEvents(threadId).filter(e => e.type === 'message.recorded').length, 1);
+        assert.equal(draft.value, '原子校验正文');
+        assert.match(page.node('feedback').textContent, /主体已变化/);
+      } else if (mode === 'timeout-408') {
+        // 408 请求超时视为不确定结果，不销键；重试沿原键幂等命中，仅 1 条事件。
+        assert.equal(draft.value, '原子校验正文');
+        await submit();
+        assert.deepEqual(posts.map(p => p.key), ['key-1', 'key-1']);
+        assert.equal(store.communicationEvents(threadId).filter(e => e.type === 'message.recorded').length, 1);
+        assert.equal(draft.value, '');
+      } else if (mode === 'denied-second-403') {
+        // 首笔断连后次笔遇 403 临时失权不得销键；恢复后第三次仍沿原键幂等命中，仅 1 条事件。
+        assert.equal(draft.value, '原子校验正文');
+        await submit(); // 第 2 次 403
+        assert.equal(draft.value, '原子校验正文');
+        await submit(); // 第 3 次恢复 200 duplicate
+        assert.deepEqual(posts.map(p => p.key), ['key-1', 'key-1', 'key-1']);
+        assert.equal(store.communicationEvents(threadId).filter(e => e.type === 'message.recorded').length, 1);
+        assert.equal(draft.value, '');
+      }
+    } finally {
+      store.close();
+    }
+  }
+});
+
+test('AC1 审查回归：坏 JSON、残缺回执、冲突回执键与坏催办回执均保留原键与草稿，不误报成功', { timeout: 10_000 }, async () => {
+  const actor = { role: 'user', entry: 'workbench', principal: 'principal-receipt-check' };
+  const summary = thread({ lastSequence: 2, openRequests: 0 });
+  const alertEvent = {
+    eventId: 'alert-bad', sequence: 2, type: 'claim-overdue', actor: { role: 'control' }, at: AT,
+    alert: { wakeKey: 'wake-bad', deliveredAt: AT, itemIds: ['user-message:1'] },
+    wakeStatus: 'claim-overdue', pendingItemIds: ['user-message:1'],
+  };
+
+  for (const [label, reply, expectedFeedback] of [
+    ['bad-response', { status: 200, body: { error: '控制端沟通接口返回了无法识别的内容', code: 'bad-response' } }, /待核对/],
+    ['sequence-only', { status: 200, body: { sequence: 7 } }, /有效回执.*待核对/],
+    ['mismatched-key', { status: 200, body: messageReceipt(THREAD, { operationKey: 'other-key', text: '测试正文' }, 3, { actor }) }, /不一致.*冲突/],
+  ]) {
+    const sentKeys = [];
+    const page = await openPage([
+      [/^api\/service$/, () => ({ body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel', actor } })],
+      listing(summary),
+      [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: {
+        thread: summary, channel: 'parallel', requests: [], references: {}, investigations: [], events: [alertEvent],
+      } })],
+      [new RegExp(`^api/threads/${THREAD}/messages$`), body => {
+        sentKeys.push(body.operationKey);
+        return reply;
+      }],
+      [new RegExp(`^api/threads/${THREAD}/re-nudge$`), () => ({ status: 200, body: { status: 'invalid-status-value' } })],
+    ], { search: `?thread=${THREAD}` });
+
+    const draft = page.node('message-text');
+    draft.value = '测试正文';
+    await page.node('composer').fire('submit');
+    await page.settle();
+    assert.equal(draft.value, '测试正文', `${label} 不得清空草稿`);
+    assert.doesNotMatch(page.node('feedback').textContent, /消息已记录/, `${label} 不得误报成功`);
+    assert.match(page.node('feedback').textContent, expectedFeedback, label);
+
+    if (label === 'mismatched-key') {
+      // 冲突状态禁止重试
+      await page.node('composer').fire('submit');
+      await page.settle();
+      assert.equal(sentKeys.length, 1);
+    } else {
+      // 不确定坏回执保留原键
+      await page.node('composer').fire('submit');
+      await page.settle();
+      assert.deepEqual(sentKeys, ['key-1', 'key-1'], `${label} 保留原键`);
+    }
+
+    // 坏催办回执同样不得报成功，且按钮恢复可点
+    const nudgeBtn = page.node('timeline').querySelector('.wake-overdue').querySelector('button');
+    await nudgeBtn.fire('click');
+    await page.settle();
+    assert.doesNotMatch(page.node('feedback').textContent, /手动唤醒已登记/);
+    assert.equal(page.node('timeline').querySelector('.wake-overdue').querySelector('button').disabled, false);
+  }
+});
+
+test('AC1 审查回归：409 拒绝后遇详情读取失败仍用标准 remove 移除过期表单，且在途催办重绘后可恢复点击', { timeout: 10_000 }, async () => {
+  const actor = { role: 'user', entry: 'workbench', principal: 'principal-dom' };
+  let failDetail = false;
+  let lastSequence = 2;
+  const nudgeGate = deferred();
+  const nudgeEntered = deferred();
+  const alertEvent = {
+    eventId: 'alert-lock', sequence: 2, type: 'claim-overdue', actor: { role: 'control' }, at: AT,
+    alert: { wakeKey: 'wake-lock', deliveredAt: AT, itemIds: ['user-message:1'] },
+    wakeStatus: 'claim-overdue', pendingItemIds: ['user-message:1'],
+  };
+  const page = await openPage([
+    [/^api\/service$/, () => ({ body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel', actor } })],
+    listing(thread({ lastSequence })),
+    [new RegExp(`^api/threads/${THREAD}$`), () => (failDetail
+      ? { status: 503, body: { error: '详情读取失败' } }
+      : { body: {
+        thread: thread({ lastSequence, openRequests: 1 }), channel: 'parallel', references: {}, investigations: [],
+        requests: [{ requestId: 'r1', kind: 'clarification', question: '确认？', target: null, sequence: 1, at: AT,
+          actor: agent, state: 'open', answer: null, resolution: null, closure: null, result: null, stage: 'open' }],
+        events: [
+          { sequence: 1, type: 'input.requested', at: AT, actor: agent, request: { requestId: 'r1', kind: 'clarification', question: '确认？', target: null } },
+          alertEvent,
+        ],
+      } })],
+    [/\/re-nudge$/, async () => {
+      nudgeEntered.resolve();
+      return nudgeGate.promise;
+    }],
+    [/\/answer$/, () => {
+      failDetail = true;
+      return { status: 409, body: { error: '请求已关闭', code: 'request-not-open' } };
+    }],
+  ], { search: `?thread=${THREAD}` });
+
+  // 在途催办期间发生时间线重建（lastSequence 推进），催办失败后屏幕现存按钮必须恢复可点击
+  const beforeBtn = page.node('timeline').querySelector('.wake-overdue').querySelector('button');
+  const nudgePromise = beforeBtn.fire('click');
+  try {
+    await nudgeEntered.promise;
+    lastSequence = 3;
+    page.fireTick();
+    await waitForCondition(() => {
+      const current = page.node('timeline').querySelector('.wake-overdue')?.querySelector('button');
+      return Boolean(current && current !== beforeBtn);
+    }, '等待时间线重建替换催办按钮');
+    assert.equal(page.node('timeline').querySelector('.wake-overdue').querySelector('button').disabled, true);
+  } finally {
+    nudgeGate.resolve({ status: 503, body: { error: '催办超时' } });
+  }
+  await nudgePromise;
+  await page.settle();
+  assert.equal(page.node('timeline').querySelector('.wake-overdue').querySelector('button').disabled, false, '催办失败后现存按钮恢复可点');
+
+  // 409 拒绝后详情回读 503：标准 form.remove() 仍把过期表单从 DOM 移除
+  const form = page.node('timeline').querySelector('form[data-request="r1"]');
+  form.querySelector('textarea').value = '过期答复';
+  await form.fire('submit');
+  await page.settle();
+  assert.equal(page.node('timeline').querySelector('form[data-request="r1"]'), null);
+});
+
+test('AC1 审查回归：旧事项迟到写回调不作废新事项在途回读，原主体经刷新恢复后允许按原键重试', { timeout: 10_000 }, async () => {
+  const THREAD_B = 'issue-8-51b27da18999bff38e618463';
+  const actorA = { role: 'user', entry: 'workbench', principal: 'principal-stale-a' };
+  const actorB = { role: 'user', entry: 'workbench', principal: 'principal-stale-b' };
+
+  // 1) A 发留言未回，切到 B，B 首次详情在途；A 成功或 503 迟到回执都不得发起 B 的额外 after-write 回读。
+  for (const variant of ['late-failure', 'late-success']) {
+    let lookups = 0;
+    const bRead = deferred();
+    const bStarted = deferred();
+    const writeGate = deferred();
+    const aSent = deferred();
+    let posted;
+    const tA = thread({ threadId: THREAD, issue: 7 });
+    const tB = thread({ threadId: THREAD_B, issue: 8 });
+    const detailOf = item => ({ body: { thread: item, events: [], requests: [], investigations: [], references: {}, channel: 'parallel' } });
+    const page = await openPage([
+      [/^api\/service$/, () => ({ body: { repositories: ['acme/demo'], channel: 'parallel', actor: actorA } })],
+      [/^api\/threads\?/, () => ({ body: { threads: [tA, tB] } })],
+      [new RegExp(`^api/threads/${THREAD}$`), () => detailOf(tA)],
+      [new RegExp(`^api/threads/${THREAD_B}$`), () => {
+        if (++lookups === 1) {
+          bStarted.resolve();
+          return bRead.promise;
+        }
+        return { status: 503, body: { error: 'B 不应被二次打断' } };
+      }],
+      [new RegExp(`^api/threads/${THREAD}/messages$`), body => {
+        posted = body;
+        aSent.resolve();
+        return writeGate.promise;
+      }],
+    ], { search: `?thread=${THREAD}` });
+
+    page.node('message-text').value = 'A';
+    const submitPromise = page.node('composer').fire('submit');
+    try {
+      await aSent.promise;
+      await page.node('thread-list').querySelectorAll('button')[1].fire('click');
+      await bStarted.promise;
+      writeGate.resolve(variant === 'late-failure'
+        ? { status: 503, body: { error: 'A ack lost' } }
+        : { body: messageReceipt(THREAD, posted, 1, { actor: actorA }) });
+      await submitPromise;
+      bRead.resolve(detailOf(tB));
+      await page.settle();
+    } finally {
+      writeGate.resolve({ status: 503, body: { error: 'cleanup' } });
+      bRead.resolve(detailOf(tB));
+    }
+    assert.equal(lookups, 1, `${variant}: B 首次回读不得被 A 的迟到回调作废`);
+    assert.equal(page.node('thread-title').textContent, 'acme/demo#8');
+    assert.equal(page.node('send').disabled, false);
+  }
+
+  // 2) 首笔 POST 前身份轮换遭 409 principal-mismatch：未刷新/仍为异主体均拒绝；恢复原主体并成功刷新后，用户可沿原键完成重试。
+  const store = openProjectStore(':memory:');
+  try {
+    store.put({ profile: { repository: 'acme/demo' }, state: 'active' });
+    const svc = communicationService(store, { storePath: ':memory:' });
+    const { threadId } = svc.bind({ repository: 'acme/demo', task: 'recover-actor', session: SESSION });
+    let currentActor = actorA;
+    let firstAttempt = true;
+    const posts = [];
+    const page = await openPage([
+      [/^api\/service$/, () => ({ body: {
+        service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel',
+        ...(currentActor && { actor: currentActor }),
+      } })],
+      [/^api\/threads\?/, () => ({ body: { threads: [svc.view(threadId, currentActor ?? actorA).thread] } })],
+      [new RegExp(`^api/threads/${threadId}$`), () => ({ body: svc.view(threadId, currentActor ?? actorA) })],
+      [/\/messages$/, body => {
+        if (firstAttempt) {
+          firstAttempt = false;
+          currentActor = actorB;
+        }
+        posts.push({ principal: currentActor?.principal, key: body.operationKey, expected: body.expectedPrincipal });
+        try {
+          return { body: svc.message(threadId, body, currentActor) };
+        } catch (error) {
+          return { status: error.status ?? 500, body: { error: error.message, code: error.code } };
+        }
+      }],
+    ], { search: `?thread=${threadId}` });
+
+    const draft = page.node('message-text');
+    const submit = async () => { await page.node('composer').fire('submit'); await page.settle(); };
+    draft.value = '恢复原主体后再发';
+    await submit();
+    assert.equal(posts.length, 1);
+    assert.equal(store.communicationEvents(threadId).length, 0);
+    assert.equal(draft.value, '恢复原主体后再发');
+
+    // 未恢复原主体（仍为 actorB）时刷新后点击仍被拒
+    await page.tick();
+    await submit();
+    assert.equal(posts.length, 1);
+
+    // 缺身份刷新后点击仍被拒
+    currentActor = null;
+    await page.tick();
+    await submit();
+    assert.equal(posts.length, 1);
+
+    // 恢复为 actorA 但尚未刷新前点击仍被拒
+    currentActor = actorA;
+    await submit();
+    assert.equal(posts.length, 1);
+
+    // 成功刷新重新核实到 actorA 后，用户显式点击沿原键原载荷完成提交
+    await page.tick();
+    await submit();
+    assert.equal(posts.length, 2);
+    assert.equal(posts[1].key, posts[0].key);
+    assert.equal(posts[1].expected, actorA.principal);
+    assert.equal(store.communicationEvents(threadId).filter(e => e.type === 'message.recorded').length, 1);
+    assert.equal(draft.value, '');
+  } finally {
+    store.close();
+  }
+});
+
+test('AC1 审查回归：调查批准严核回执三元组与状态、待批准换主体禁重投、已获批后可核对派发，催办冲突禁重投', { timeout: 10_000 }, async () => {
+  // 1) 调查批准残缺回执、错事项回执、未知派发状态均不报已批准派发；503 后换主体禁止重投，已获批则允许核对派发。
+  for (const variant of ['partial', 'other-thread', 'unrecognized-status', 'changed-actor']) {
+    let principal = 'operator-1';
+    let approved = false;
+    const calls = [];
+    const page = await openPage([
+      [/^api\/service$/, () => ({ body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel', actor: { ...user, principal } } })],
+      listing(thread({ openRequests: 1 })),
+      [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: investigationView({
+        channel: 'parallel', status: approved ? 'approved' : 'pending',
+        dispatches: approved ? [pendingDispatch] : [],
+      }) })],
+      [new RegExp(`^api/threads/${THREAD}/investigation-approvals$`), input => {
+        calls.push([input.expectedPrincipal, input.decisionId]);
+        if (variant === 'changed-actor') {
+          if (approved) return { body: { threadId: THREAD, decisionId: DECISION, revision: REVISION, dispatch: { status: 'delivered' } } };
+          return { status: 503, body: { error: '模拟超时' } };
+        }
+        const dispatch = { status: variant === 'unrecognized-status' ? 'unknown' : 'delivered' };
+        const full = { threadId: variant === 'other-thread' ? 'unrelated-8' : THREAD, decisionId: DECISION, revision: REVISION, dispatch };
+        return { body: variant === 'partial' ? { dispatch } : full };
+      }],
+    ], { search: `?thread=${THREAD}` });
+
+    const clickLabel = async label => {
+      const btn = page.node('timeline').querySelectorAll('button').find(b => b.textContent === label);
+      assert.ok(btn, label);
+      await btn.fire('click');
+      await page.settle();
+    };
+    await clickLabel('批准调查');
+    assert.doesNotMatch(page.node('feedback').textContent, /已批准，调查已沿原决定派发/, variant);
+    if (variant === 'other-thread') {
+      assert.match(page.node('feedback').textContent, /冲突/);
+      await clickLabel('批准调查');
+      assert.equal(calls.length, 1, '回执冲突禁止再次盲目重投');
+    } else if (variant === 'changed-actor') {
+      principal = 'operator-2';
+      await page.tick();
+      await clickLabel('批准调查');
+      assert.equal(calls.length, 1, '待批准未核清前禁止以其他主体重投');
+      assert.match(page.node('feedback').textContent, /主体已变化/);
+      // 一旦卡片从投影核实已获批，允许沿原决定核对派发状态（保留双入口语义）。
+      approved = true;
+      await page.tick();
+      await clickLabel('核对派发状态');
+      assert.equal(calls.length, 2);
+      assert.match(page.node('feedback').textContent, /已沿原决定派发/);
+    } else {
+      assert.match(page.node('feedback').textContent, /待核对/);
+    }
+  }
+
+  // 2) 催办收到错键成功回执或 wake-conflict 错键拒绝后，禁止再次 POST；普通 503 超时后仍可沿原事件键手动重试。
+  for (const variant of ['nudge-conflict', 'wake-conflict-key', 'nudge-timeout']) {
+    const calls = [];
+    const summary = thread({ lastSequence: 2, openRequests: 0 });
+    const alertEvent = {
+      eventId: 'alert-nudge', sequence: 2, type: 'claim-overdue', actor: { role: 'control' }, at: AT,
+      alert: { wakeKey: 'wake-nudge', deliveredAt: AT, itemIds: ['user-message:1'] },
+      wakeStatus: 'claim-overdue', pendingItemIds: ['user-message:1'],
+    };
+    const page = await openPage([
+      [/^api\/service$/, () => ({ body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel', actor: user } })],
+      listing(summary),
+      [new RegExp(`^api/threads/${THREAD}$`), () => ({ body: {
+        thread: summary, channel: 'parallel', requests: [], references: {}, investigations: [], events: [alertEvent],
+      } })],
+      [new RegExp(`^api/threads/${THREAD}/re-nudge$`), body => {
+        calls.push(body.operationKey);
+        if (variant === 'nudge-conflict') return { body: { status: 'delivered', operationKey: 'wrong-key', itemIds: ['user-message:1'] } };
+        if (variant === 'wake-conflict-key') return { status: 409, body: { code: 'wake-conflict', error: '操作键已用于其他唤醒' } };
+        if (calls.length === 1) return { status: 503, body: { error: '催办超时' } };
+        return { body: renudgeReceipt(body) };
+      }],
+    ], { search: `?thread=${THREAD}` });
+
+    const clickNudge = async () => {
+      const btn = page.node('timeline').querySelector('.wake-overdue').querySelector('button');
+      await btn.fire('click');
+      await page.settle();
+    };
+    await clickNudge();
+    await clickNudge();
+    if (variant === 'nudge-timeout') {
+      assert.deepEqual(calls, ['re-nudge-alert-nudge', 're-nudge-alert-nudge']);
+      assert.match(page.node('feedback').textContent, /手动唤醒已登记/);
+    } else {
+      assert.deepEqual(calls, ['re-nudge-alert-nudge'], `${variant} 冲突后禁止重投`);
+      assert.match(page.node('feedback').textContent, /冲突/);
+    }
+  }
+});
+
+test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提供并按 availableActions 预留操作区', async () => {
+  const source = await readFile(new URL('../packages/communication/client/communication.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /\bconst\s+capabilityLabels\s*=/);
+  assert.doesNotMatch(source, /只读工作树|工作树写入权|代码派工/);
+
+  let availableActions = ['merge-approval'];
+  let listedThreads = [];
+  const summary = thread({
+    businessType: 'single-pr',
+    capabilities: ['communication-thread', 'pr-merge'],
+    lastSequence: 0,
+  });
+  listedThreads = [summary];
+  const page = await openPage([
+    service(() => ({channel: 'parallel'})),
+    [/^api\/threads\?/, () => ({ body: { threads: listedThreads } })],
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({
+      body: {
+        thread: summary,
+        channel: 'parallel',
+        requests: [],
+        references: {},
+        investigations: [],
+        events: [],
+        driveState: approvalWait(21, 'a'.repeat(40)),
+        availableActions,
+        capabilityLabels: {'communication-thread': '服务端对话能力', 'pr-merge': '服务端合并能力'},
+      },
+    })],
+  ], {search: `?thread=${THREAD}`});
+
+  assert.match(page.node('thread-meta').textContent, /服务端对话能力、服务端合并能力/);
+  const slot = page.node('thread-actions');
+  assert.equal(slot.hidden, false);
+  assert.equal(slot.dataset.availableActions, 'merge-approval');
+  assert.equal(slot.querySelectorAll('button').length, 0);
+  assert.equal(page.node('thread-drive').querySelector('button'), null);
+
+  availableActions = [];
+  await page.tick();
+  assert.equal(slot.hidden, true);
+  assert.equal(slot.dataset.availableActions, '');
+  assert.equal(slot.querySelectorAll('button').length, 0);
+
+  // 事项从线程列表消失后，外层隐藏且 #thread-actions 同步清空隐藏，不得残留原 merge-approval。
+  availableActions = ['merge-approval'];
+  await page.tick();
+  assert.equal(slot.hidden, false);
+  assert.equal(slot.dataset.availableActions, 'merge-approval');
+  listedThreads = [];
+  await page.tick();
+  assert.equal(page.node('thread').hidden, true);
+  assert.equal(slot.hidden, true);
+  assert.equal(slot.dataset.availableActions, '');
 });

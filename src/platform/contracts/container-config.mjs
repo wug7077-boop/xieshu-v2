@@ -1,4 +1,5 @@
 import { acceptanceDefinition } from '../../business/acceptance/definition.mjs';
+import { declareCapabilities } from './capability-catalog.mjs';
 import { mergeGuardFloor } from '../../domain/guard-floor.mjs';
 import { guardFloorViolation, mergePathPolicyFloor } from '../../domain/path-policy.mjs';
 import { isValidPath, parsePathAllowlist, validStoredPathFloor } from '../../domain/project.mjs';
@@ -16,14 +17,15 @@ const acceptanceRole = 'read-only-acceptance';
 const writerNodes = mergeGuardFloor({role: writerRole}).mandatoryNodes;
 const platformDeny = '.github/workflows/';
 const gitHooks = 'gitHooks.installationRequested';
-const writerCapabilities = ['communication-thread', 'code-write', 'writer-claim'];
+const writerCapabilities = declareCapabilities(['communication-thread', 'code-write', 'writer-claim']);
+const singlePrCapabilities = declareCapabilities([...writerCapabilities, 'pr-merge']);
 
 function contract(role, capabilities, fields) {
-  return Object.freeze({role, capabilities: Object.freeze(capabilities), fields: Object.freeze([...fields, 'guardFloor'])});
+  return Object.freeze({role, capabilities: declareCapabilities(capabilities), fields: Object.freeze([...fields, 'guardFloor'])});
 }
 
 export const CONTAINER_CONFIG_REGISTRY = Object.freeze({
-  'single-pr': contract(writerRole, [...writerCapabilities, 'pr-merge'], [
+  'single-pr': contract(writerRole, singlePrCapabilities, [
     'admission.requireApprovedRevision', 'candidates.dualCandidate', 'review.dispatchEnabled', 'review.maxReviewRounds', gitHooks,
   ]),
   [acceptanceDefinition.businessType]: contract(acceptanceRole, acceptanceDefinition.capabilities, []),

@@ -1754,3 +1754,131 @@ test('configuration HTTP rolls back Git Hook demand during an uninstall lease', 
   assert.equal(safe.status, 200);
   store.releaseInjectionLease(retired.leaseId);
 });
+
+test('AC1–AC3: thread view and events project availableActions and capabilityLabels by capability, waiting kind and caller grant', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-available-actions-'));
+  const store = openProjectStore(path.join(home, 'registry.sqlite'));
+  const service = communicationService(store);
+  const listening = await listenCommunication(service, {port: 0});
+  t.after(async () => {
+    await listening.close();
+    store.close();
+    await rm(home, {recursive: true, force: true});
+  });
+
+  const profile = {repository, baseBranch: 'main', containers: {acceptance: {}}, workflow: 'ci.yml', job: 'checks', allowedPaths: ['src/a']};
+  const {projectId} = store.put({state: 'active', profile, repositoryId: 9, onboardPlan: 'plan'});
+  store.putContainer({projectId, containerId: 'standalone-task', name: 'standalone', businessType: 'standalone-task', config: {}});
+
+  const third = '33333333-3333-4333-8333-333333333333';
+  const singlePr = service.bind({repository, issue: 7, session});
+  const acceptanceSubject = communicationThreadId(repository, {
+    issue: 8, projectId, containerId: 'acceptance', instanceId: 'issue:8',
+  });
+  store.putCommunicationThread({...acceptanceSubject, sessionId: other, boundAt: new Date().toISOString(), readSequence: 0});
+  const acceptance = store.communicationThread(acceptanceSubject.threadId);
+  const standalone = service.bind({
+    repository, task: 'local-1', projectId, containerId: 'standalone-task', instanceId: 'task:local-1', session: third,
+  });
+
+  const sha = 'a'.repeat(40);
+  const setWait = (thread, delivery) => {
+    const runId = 'v2-' + thread.threadId;
+    store.putCommunicationThread({...store.communicationThread(thread.threadId), continuation: {intakeRunId: runId, sessionId: thread.sessionId}});
+    store.putThreadDriveSnapshot(thread.threadId, {intakeRunId: runId, observedAt: Date.now(), engineVersion: 'v2', delivery});
+  };
+  const clientFor = (role, name, extra = {}) => {
+    const env = {XIESHU_COMMUNICATION_HOME: path.join(home, name)};
+    grantAccess(store, {role, repository, api: listening.url, env, ...extra});
+    const {token} = machineCredential(role, extra.session, env);
+    return communicationClient(listening.url, {token, session: extra.session});
+  };
+
+  const workbench = clientFor('workbench', 'workbench');
+  const reader = clientFor('reader', 'reader', {threadId: singlePr.threadId});
+  const sourcePlain = clientFor('source', 'source-plain', {threadId: singlePr.threadId, userActions: ['answer']});
+  const sourceMerge = clientFor('source', 'source-merge', {threadId: singlePr.threadId, userActions: ['merge-approval']});
+  const sourceRisk = clientFor('source', 'source-risk', {threadId: singlePr.threadId, userActions: ['review-risk-acceptance']});
+  const agent = clientFor('agent', 'agent', {threadId: singlePr.threadId, session});
+  const operator = clientFor('operator', 'operator');
+
+  // AC1 & AC2: single-pr thread waiting for merge-approval.
+  setWait(singlePr, {state: 'active', phase: 'awaiting-approval', pr: 17, sha});
+  const workbenchMergeView = await workbench.view(singlePr.threadId);
+  const workbenchMergeEvents = await workbench.events(singlePr.threadId, 0);
+  assert.deepEqual(workbenchMergeView.driveState.waiting, {kind: 'merge-approval', pr: 17, sha});
+  assert.deepEqual(workbenchMergeView.availableActions, ['merge-approval']);
+  assert.deepEqual(workbenchMergeEvents.availableActions, ['merge-approval']);
+  assert.deepEqual(workbenchMergeView.capabilityLabels, {
+    'communication-thread': '任务对话',
+    'code-write': '代码派工',
+    'writer-claim': '工作树写入权',
+    'pr-merge': 'PR 合并',
+  });
+  assert.deepEqual(workbenchMergeEvents.capabilityLabels, workbenchMergeView.capabilityLabels);
+
+  assert.deepEqual((await sourceMerge.view(singlePr.threadId)).availableActions, ['merge-approval']);
+  assert.deepEqual((await sourceMerge.events(singlePr.threadId, 0)).availableActions, ['merge-approval']);
+  for (const [label, read] of [
+    ['reader', () => reader.view(singlePr.threadId)],
+    ['reader-events', () => reader.events(singlePr.threadId, 0)],
+    ['source-without-merge', () => sourcePlain.view(singlePr.threadId)],
+    ['source-risk-only', () => sourceRisk.view(singlePr.threadId)],
+    ['agent-main-agent', () => agent.view(singlePr.threadId, {entry: 'main-agent'})],
+    ['agent-main-agent-events', () => agent.events(singlePr.threadId, 0, {entry: 'main-agent'})],
+    ['agent-direct', () => agent.view(singlePr.threadId)],
+    ['operator', () => operator.view(singlePr.threadId)],
+  ]) {
+    const result = await read();
+    assert.deepEqual(result.availableActions, [], label);
+  }
+
+  // AC3: single-pr thread waiting for review-risk-decision -> workbench gets only review-risk-acceptance.
+  setWait(singlePr, {state: 'active', phase: 'awaiting-review-risk-decision', sha});
+  const workbenchRiskView = await workbench.view(singlePr.threadId);
+  const workbenchRiskEvents = await workbench.events(singlePr.threadId, 0);
+  assert.deepEqual(workbenchRiskView.driveState.waiting, {kind: 'review-risk-decision', sha});
+  assert.deepEqual(workbenchRiskView.availableActions, ['review-risk-acceptance']);
+  assert.deepEqual(workbenchRiskEvents.availableActions, ['review-risk-acceptance']);
+  assert.deepEqual((await sourceRisk.view(singlePr.threadId)).availableActions, ['review-risk-acceptance']);
+  assert.deepEqual((await sourceMerge.view(singlePr.threadId)).availableActions, []);
+  assert.deepEqual((await reader.view(singlePr.threadId)).availableActions, []);
+  assert.deepEqual((await agent.view(singlePr.threadId, {entry: 'main-agent'})).availableActions, []);
+
+  // Waiting on an open request still grants 'answer' to workbench, main-agent, and answer-authorized source.
+  const asked = await agent.request(singlePr.threadId, {operationKey: 'ask-action', kind: 'clarification', question: '确认方案？'});
+  assert.deepEqual((await workbench.view(singlePr.threadId)).availableActions, ['answer']);
+  assert.deepEqual((await agent.view(singlePr.threadId, {entry: 'main-agent'})).availableActions, ['answer']);
+  assert.deepEqual((await sourcePlain.view(singlePr.threadId)).availableActions, ['answer']);
+  assert.deepEqual((await reader.view(singlePr.threadId)).availableActions, []);
+  await agent.close(singlePr.threadId, asked.request.requestId, {operationKey: 'close-action', reason: 'withdrawn'});
+
+  // AC3: acceptance & standalone-task (without pr-merge) never emit merge-approval or review-risk-acceptance.
+  for (const [label, target, expectedLabels] of [
+    ['acceptance', acceptance, {
+      'read-only-workspace': '只读工作树',
+      'communication-thread': '任务对话',
+      'acceptance-report': '验收报告',
+    }],
+    ['standalone-task', standalone, {
+      'communication-thread': '任务对话',
+      'code-write': '代码派工',
+      'writer-claim': '工作树写入权',
+    }],
+  ]) {
+    assert.deepEqual((await workbench.view(target.threadId)).capabilityLabels, expectedLabels, label);
+    for (const delivery of [
+      null,
+      {state: 'active', phase: 'awaiting-approval', pr: 17, sha},
+      {state: 'active', phase: 'awaiting-review-risk-decision', sha},
+    ]) {
+      setWait(target, delivery);
+      const view = await workbench.view(target.threadId);
+      const events = await workbench.events(target.threadId, 0);
+      assert.equal(view.availableActions.includes('merge-approval'), false, label);
+      assert.equal(view.availableActions.includes('review-risk-acceptance'), false, label);
+      assert.deepEqual(view.availableActions, [], label);
+      assert.deepEqual(events.availableActions, [], label);
+    }
+  }
+});

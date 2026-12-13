@@ -9,7 +9,7 @@ import * as communication from '@xieshu-v2/communication';
 import * as containerConfig from '@xieshu-v2/container-config';
 import * as investigations from '@xieshu-v2/investigations';
 import { acceptanceDefinition, acceptanceDigest, acceptanceSubject } from '../src/business/acceptance/index.mjs';
-import { grantAccess } from '../src/control/communication-access.mjs';
+import { digest, grantAccess } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
@@ -60,7 +60,12 @@ test('the task dialog page reaches the control end only as the workbench user en
   assert.match(html, /href="\/xieshu\/communication\/" aria-current="page"/);
   assert.doesNotMatch(html, /href="\/xieshu\/experiments\//);
   for (const asset of ['shell.css', 'communication.css', 'communication.js']) {
-    assert.equal((await fetch(origin + mount + asset)).status, 200, asset);
+    const response = await fetch(origin + mount + asset);
+    assert.equal(response.status, 200, asset);
+    if (asset === 'communication.js') {
+      const script = await response.text();
+      assert.doesNotMatch(script, /\bconst\s+capabilityLabels\s*=/);
+    }
   }
   assert.equal((await fetch(origin + mount + 'unknown.js')).status, 404);
 
@@ -68,9 +73,14 @@ test('the task dialog page reaches the control end only as the workbench user en
   const json = { Origin: origin, 'Content-type': 'application/json' };
   const write = (route, method, body, headers = json) => fetch(api + route, { method, headers, body: JSON.stringify(body) });
 
-  assert.deepEqual(await (await fetch(api + 'service')).json(), {
+  const workbenchToken = JSON.parse(await readFile(config.credentialFile, 'utf8')).token;
+  const workbenchGrant = store.communicationGrant(digest(workbenchToken));
+  const serviceInfo = await (await fetch(api + 'service')).json();
+  assert.deepEqual(serviceInfo, {
     service: 'xieshu-communication', version: 1, channel: 'parallel', entry: 'parallel', repositories: [REPO],
+    actor: { role: 'user', entry: 'workbench', principal: workbenchGrant.id },
   });
+  assert.equal('token' in serviceInfo, false);
   // 绑定、提问与确认已读由任务主会话办理，页面没有通往这些接口的代理。
   const bind = await write('threads', 'POST', { repository: REPO, issue: 7, session: SESSION });
   assert.equal(bind.status, 405);
@@ -87,7 +97,15 @@ test('the task dialog page reaches the control end only as the workbench user en
   const direct = communicationClient(listening.url,{session:SESSION,token:JSON.parse(await readFile(scoped('agent',{threadId,session:SESSION}).file)).token});
   const asked = await direct.request(threadId, { operationKey: 'ask-1', kind: 'choice', question: '采用哪个口径？', options: ['复用原结果', '重新执行'] }, agent);
   assert.equal((await (await fetch(api + 'threads?repository=' + REPO)).json()).threads[0].openRequests, 1);
-  assert.equal((await (await fetch(api + 'threads/' + threadId)).json()).requests[0].stage, 'open');
+  const openView = await (await fetch(api + 'threads/' + threadId)).json();
+  assert.equal(openView.requests[0].stage, 'open');
+  assert.deepEqual(openView.availableActions, ['answer']);
+  assert.deepEqual(openView.capabilityLabels, {
+    'communication-thread': '任务对话',
+    'code-write': '代码派工',
+    'writer-claim': '工作树写入权',
+    'pr-merge': 'PR 合并',
+  });
 
   // 工作台的边界：同源、JSON、限长；控制端的核对结果原样带回。
   assert.equal((await fetch(api + 'service', { headers: { Origin: 'https://example.invalid' } })).status, 403);
