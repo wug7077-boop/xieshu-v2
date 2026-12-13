@@ -19,6 +19,7 @@ import { communicationError, communicationThreadId } from '../src/domain/communi
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { containerConfigMigrationKey, openProjectStore } from '../src/control/project-store.mjs';
 import { putSetting } from './fixtures/config-settings.mjs';
+import { assertStopLatencyBudget, evaluateCommunicationStopLatency } from './fixtures/stop-latency-budget.mjs';
 import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
 
 const repository = 'acme/demo';
@@ -288,7 +289,10 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
     await add('隔离延迟测试待办');
     const runnable = await sample('block');
     t.diagnostic(`两组各 30 次用户级 xieshu-hook communication Stop（含冷启动与回环 HTTP）。放行 P95 ${parked.toFixed(1)} ms，阻断 P95 ${runnable.toFixed(1)} ms`);
-    assert.ok(Math.max(parked, runnable) < 200, 'Stop P95 应低于 200 ms');
+    assertStopLatencyBudget(
+      evaluateCommunicationStopLatency({ parkedP95: parked, runnableP95: runnable }),
+      { diagnostic: message => t.diagnostic(message) },
+    );
   }
 
   await agent.confirmRead(threadId, (await events()).lastSequence);
