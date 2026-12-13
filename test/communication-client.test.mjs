@@ -1915,12 +1915,12 @@ test('AC1 审查回归：调查批准严核回执三元组与状态、待批准�
   }
 });
 
-test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提供并按 availableActions 预留操作区', async () => {
+test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提供并按 availableActions 渲染操作区', async () => {
   const source = await readFile(new URL('../packages/communication/client/communication.js', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /\bconst\s+capabilityLabels\s*=/);
   assert.doesNotMatch(source, /只读工作树|工作树写入权|代码派工/);
 
-  let availableActions = ['merge-approval'];
+  let availableActions = ['review-risk-acceptance'];
   let listedThreads = [];
   const summary = thread({
     businessType: 'single-pr',
@@ -1939,7 +1939,7 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
         references: {},
         investigations: [],
         events: [],
-        driveState: approvalWait(21, 'a'.repeat(40)),
+        driveState: reviewRiskWait('a'.repeat(40)),
         availableActions,
         capabilityLabels: {'communication-thread': '服务端对话能力', 'pr-merge': '服务端合并能力'},
       },
@@ -1949,7 +1949,7 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
   assert.match(page.node('thread-meta').textContent, /服务端对话能力、服务端合并能力/);
   const slot = page.node('thread-actions');
   assert.equal(slot.hidden, false);
-  assert.equal(slot.dataset.availableActions, 'merge-approval');
+  assert.equal(slot.dataset.availableActions, 'review-risk-acceptance');
   assert.equal(slot.querySelectorAll('button').length, 0);
   assert.equal(page.node('thread-drive').querySelector('button'), null);
 
@@ -1969,4 +1969,98 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
   assert.equal(page.node('thread').hidden, true);
   assert.equal(slot.hidden, true);
   assert.equal(slot.dataset.availableActions, '');
+});
+
+test('合并批准操作区核对 PR 与完整 SHA，回执不明时沿用同一 decisionId，换候选重新生成', async () => {
+  const shaA = 'a'.repeat(40);
+  const shaB = 'b'.repeat(40);
+  let currentSha = shaA;
+  let availableActions = ['merge-approval'];
+  let driveState = approvalWait(21, currentSha);
+  const posts = [];
+  const replies = [
+    new Error('网络中断'),
+    body => ({body: {status: 'accepted', threadId: THREAD, pr: body.pr, sha: body.sha, decisionId: body.decisionId, source: 'operator-workbench'}}),
+    body => ({body: {status: 'accepted', threadId: THREAD, pr: body.pr, sha: body.sha, decisionId: body.decisionId, source: 'operator-workbench'}}),
+  ];
+  const summary = thread({
+    businessType: 'single-pr',
+    capabilities: ['communication-thread', 'pr-merge'],
+    lastSequence: 0,
+  });
+  const page = await openPage([
+    service(() => ({channel: 'parallel'})),
+    listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({
+      body: {
+        thread: summary,
+        channel: 'parallel',
+        requests: [],
+        references: {},
+        investigations: [],
+        events: [],
+        driveState,
+        availableActions,
+        capabilityLabels: {'communication-thread': '任务对话', 'pr-merge': 'PR 合并'},
+      },
+    })],
+    [new RegExp(`^api/threads/${THREAD}/merge-approvals$`), body => {
+      posts.push(body);
+      const next = replies.shift();
+      return typeof next === 'function' ? next(body) : next;
+    }],
+  ], {search: `?thread=${THREAD}`});
+
+  const slot = page.node('thread-actions');
+  assert.equal(slot.hidden, false);
+  assert.equal(slot.dataset.availableActions, 'merge-approval');
+  assert.match(slot.textContent, /PR #21/);
+  assert.match(slot.textContent, new RegExp(shaA));
+  assert.equal(page.node('thread-drive').querySelector('button'), null);
+
+  const button = () => slot.querySelector('button');
+  assert.equal(button().textContent, '批准合并');
+  assert.equal(button().disabled, false);
+
+  // 首次提交网络中断（回执不明）：保留 decisionId 与 operationKey，提示重试。
+  await button().fire('click');
+  await page.settle();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].pr, 21);
+  assert.equal(posts[0].sha, shaA);
+  assert.match(posts[0].decisionId, /^[a-z0-9][a-z0-9._:-]{0,127}$/i);
+  assert.equal(button().textContent, '沿原决定重试批准');
+  assert.match(slot.textContent, new RegExp(posts[0].decisionId));
+
+  // 再次点击沿用同一 decisionId 与 operationKey，受理后显示回执状态。
+  await button().fire('click');
+  await page.settle();
+  assert.equal(posts.length, 2);
+  assert.deepEqual(posts[1], posts[0]);
+  assert.equal(button().textContent, '已受理合并批准');
+  assert.equal(button().disabled, true);
+  assert.match(slot.textContent, new RegExp('已受理合并批准.*' + posts[0].decisionId));
+  assert.match(page.node('feedback').textContent, /已受理合并批准/);
+
+  // 原 Run 进入合并前复核后 availableActions 变空，隐藏操作区。
+  availableActions = [];
+  driveState = {state: 'WAITING_EXTERNAL', phase: 'rechecking-for-merge', reason: '等待合并前 CI 复核', waiting: {kind: 'delivery'}};
+  await page.tick();
+  assert.equal(slot.hidden, true);
+  assert.equal(slot.querySelectorAll('button').length, 0);
+
+  // 返修后出现新候选 SHA，重新开放批准并生成新的 decisionId 与 operationKey。
+  currentSha = shaB;
+  availableActions = ['merge-approval'];
+  driveState = approvalWait(21, shaB);
+  await page.tick();
+  assert.equal(slot.hidden, false);
+  assert.equal(button().textContent, '批准合并');
+  assert.equal(button().disabled, false);
+  await button().fire('click');
+  await page.settle();
+  assert.equal(posts.length, 3);
+  assert.equal(posts[2].sha, shaB);
+  assert.notEqual(posts[2].decisionId, posts[0].decisionId);
+  assert.notEqual(posts[2].operationKey, posts[0].operationKey);
 });

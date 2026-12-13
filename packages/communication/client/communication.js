@@ -37,6 +37,7 @@ let inFlightRefresh = null;
 let queuedRefresh = null;
 let rendered = '';
 let renderedDrive = '';
+let renderedActions = '';
 // 带 #event-N 打开时定位一次原审批事件；之后的刷新重建时间线不再抢回滚动位置。
 let anchor = /^#event-(\d+)$/.exec(location.hash ?? '')?.[1];
 // 每个未决用户操作按自身维度独立保存操作键、载荷与原授权主体，互不覆盖。
@@ -47,6 +48,8 @@ let proposal;
 const drafts = new Map();
 // 批准沿事项与决定 ID 隔离：提交期间同一决定的再次点击不重复发送，回执不明时再点仍回到同一决定。
 const approving = new Set();
+// 合并批准按线程与候选（PR + 完整 SHA）保存本次决定 ID 与操作键，回执不明时重试沿用同一决定 ID。
+const mergeApprovals = new Map();
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -899,13 +902,127 @@ function renderDeliveryWait(drive, thread, {waiting, reason}, label) {
   }
 }
 
-// 按服务端下发的 availableActions 预留线程级操作区；具体写入按钮由后续子单接入。
-function renderThreadActions(availableActions) {
+async function submitMergeApproval(sourceThreadId, pr, sha) {
+  if (!canWrite() || view?.thread?.threadId !== sourceThreadId) return;
+  const sourceEpoch = viewEpoch;
+  const inView = () => threadId === sourceThreadId && viewEpoch === sourceEpoch;
+  const key = sourceThreadId + ':' + pr + ':' + sha;
+  let current = mergeApprovals.get(key);
+  if (!current || current.status === 'rejected') {
+    current = {
+      operationKey: crypto.randomUUID(),
+      decisionId: 'merge-' + crypto.randomUUID(),
+      pr,
+      sha,
+      status: 'submitting',
+      message: '正在核对原 Run 并提交合并批准…',
+    };
+    mergeApprovals.set(key, current);
+  } else if (current.status === 'submitting' || current.status === 'accepted') {
+    return;
+  } else {
+    current.status = 'submitting';
+    current.message = '正在沿原决定 ID（' + current.decisionId + '）重试合并批准…';
+  }
+  renderedActions = '';
+  renderThreadActions(view.availableActions, view.thread, view.driveState);
+  showFeedback(current.message);
+  try {
+    const receipt = await checked(await fetch('api/threads/' + sourceThreadId + '/merge-approvals', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({
+        operationKey: current.operationKey,
+        decisionId: current.decisionId,
+        pr,
+        sha,
+      }),
+    }));
+    current.status = 'accepted';
+    current.receipt = receipt;
+    current.message = '已受理合并批准 · 决定 ID ' + receipt.decisionId + ' · PR #' + receipt.pr;
+    if (inView()) {
+      showFeedback('已受理合并批准（PR #' + receipt.pr + ' · 决定 ID ' + receipt.decisionId + '），原 Run 正在合并前复核。', 'ok');
+    }
+  } catch (error) {
+    if (!error.status || error.status >= 500) {
+      current.status = 'uncertain';
+      current.message = '提交结果不明，再次点击将沿用同一决定 ID（' + current.decisionId + '）核对，不会重复批准。';
+      if (inView()) {
+        showFeedback(error.message + ' 提交结果不明，再次点击将沿用同一决定 ID 核对，不会重复批准。', 'error');
+      }
+    } else {
+      current.status = 'rejected';
+      current.message = error.message;
+      if (inView()) {
+        showFeedback(error.message + '。可刷新后查看最新进展。', 'error');
+      }
+    }
+  }
+  if (!inView()) return;
+  renderedActions = '';
+  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState);
+  await refresh({reason: 'after-write'});
+}
+
+// 按服务端下发的 availableActions 渲染线程级操作区。
+function renderThreadActions(availableActions, thread, driveState) {
   const actions = Array.isArray(availableActions) ? availableActions : [];
   const slot = byId('thread-actions');
   slot.dataset.availableActions = actions.join(',');
   slot.hidden = !actions.length;
+  const waiting = driveState?.waiting;
+  const canApproveMerge = actions.includes('merge-approval') &&
+    waiting?.kind === 'merge-approval' &&
+    Number.isSafeInteger(waiting.pr) && waiting.pr > 0 &&
+    typeof waiting.sha === 'string' && waiting.sha.length > 0;
+  if (!canApproveMerge) {
+    if (renderedActions !== '') {
+      renderedActions = '';
+      slot.replaceChildren();
+    } else {
+      slot.replaceChildren();
+    }
+    return;
+  }
+  const {pr, sha} = waiting;
+  const key = thread.threadId + ':' + pr + ':' + sha;
+  const current = mergeApprovals.get(key);
+  const writable = canWrite();
+  const signature = JSON.stringify([thread.threadId, actions, pr, sha, writable,
+    current?.status ?? null, current?.decisionId ?? null, current?.message ?? null]);
+  if (signature === renderedActions) return;
+  renderedActions = signature;
   slot.replaceChildren();
+
+  const panel = element('div', 'merge-approval-panel');
+  const meta = element('div', 'merge-approval-meta');
+  meta.append(element('span', 'hint', '核对合并目标 '));
+  const pull = element('a', '', 'PR #' + pr);
+  pull.href = 'https://github.com/' + thread.repository + '/pull/' + pr;
+  pull.target = '_blank';
+  pull.rel = 'noopener noreferrer';
+  meta.append(pull, element('span', 'hint', ' · 完整候选 SHA '), element('code', 'reference', sha));
+  panel.append(meta);
+
+  const controls = element('div', 'merge-approval-controls');
+  const label = current?.status === 'submitting' ? '正在提交合并批准…'
+    : current?.status === 'accepted' ? '已受理合并批准'
+    : current?.status === 'uncertain' ? '沿原决定重试批准'
+    : '批准合并';
+  const button = element('button', 'btn primary', label);
+  button.type = 'button';
+  button.dataset.action = 'merge-approval';
+  button.disabled = !writable || current?.status === 'submitting' || current?.status === 'accepted';
+  button.addEventListener('click', () => {
+    submitMergeApproval(thread.threadId, pr, sha);
+  });
+  const tone = current?.status === 'accepted' ? ' is-ok'
+    : current?.status === 'uncertain' || current?.status === 'rejected' ? ' is-error' : '';
+  const statusText = current?.message ?? '核对 PR 与完整候选 SHA 后提交，控制端将原子写入批准原件并通知原 Run。';
+  controls.append(button, element('span', 'merge-approval-status hint' + tone, statusText));
+  panel.append(controls);
+  slot.append(panel);
 }
 
 // 只有事件、读点或入口变化时才重建时间线；重建前收起未提交的草稿，重建后放回原处。
@@ -949,7 +1066,7 @@ function renderThread() {
           : element('span', 'hint', driveState.reason));
     }
   }
-  renderThreadActions(availableActions);
+  renderThreadActions(availableActions, thread, driveState);
   // 审批卡失效或等待原因变化时可以没有新事件。
   const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.releasedAt,
     thread.capabilities, canWrite(),
@@ -1120,6 +1237,7 @@ function openThread(id) {
   threadId = id;
   rendered = '';
   renderedDrive = '';
+  renderedActions = '';
   messageText.value = '';
   proposal = undefined;
   showFeedback();
