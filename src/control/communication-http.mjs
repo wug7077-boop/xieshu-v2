@@ -174,7 +174,7 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
 export function createCommunicationServer(service, {
-  delegations, continuation, mergeApprovals, wakeGateway, workbenchCommands, agentProfiles, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
+  delegations, continuation, mergeApprovals, reviewRiskAcceptances, wakeGateway, workbenchCommands, agentProfiles, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
 } = {}) {
   const subscriptions = new Set();
   const server = createServer(async (req, res) => {
@@ -445,6 +445,17 @@ export function createCommunicationServer(service, {
         return send(200, await service.mergeApproval(threadId, body, actor));
       }
 
+      if (sub === 'review-risk-acceptances' && requestId === undefined) {
+        if (tail !== undefined) throw notFound();
+        if (method !== 'POST') throw methodNotAllowed('POST');
+        const actor = actorFor(grant, entry, 'review-risk-acceptance', binding);
+        onlyQuery(query, []);
+        const body = await readJson(req);
+        if (reviewRiskAcceptances) return send(200, await reviewRiskAcceptances(binding, body, actor));
+        if (!service.reviewRiskAcceptance) throw communicationError(503, 'review-risk-acceptance-unavailable', '审查停损风险放行入口未装配');
+        return send(200, await service.reviewRiskAcceptance(threadId, body, actor));
+      }
+
       // 线程内的写操作，answer 与 close 另带请求 ID。
       const leaf = { messages: 'POST', 'input-requests': 'POST', 'read-position': 'PUT', pause: 'POST', 'agent-stops': 'POST' };
       const nested = { answer: 'PUT', close: 'POST' };
@@ -613,6 +624,7 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     close: (id, requestId, body, actor) => call('POST', thread(id) + `/input-requests/${requestId}/close`, { body, actor }),
     approveInvestigation: (id, body, actor) => call('POST', thread(id) + '/investigation-approvals', { body, actor, deadline: 195_000 }),
     approveMerge: (id, body, actor) => call('POST', thread(id) + '/merge-approvals', { body, actor, deadline: 60_000 }),
+    acceptReviewRisk: (id, body, actor) => call('POST', thread(id) + '/review-risk-acceptances', { body, actor, deadline: 60_000 }),
     confirmRead: (id, sequence, actor) => call('PUT', thread(id) + '/read-position', { body: { sequence }, actor }),
   };
 }

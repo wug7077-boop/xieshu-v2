@@ -25,6 +25,7 @@ import { normalizeWorkerNotice, normalizeWorkerReceipt } from '../domain/issue-w
 import { operatorInteractionChannel } from './config-read.mjs';
 import { approveInvestigationInThread } from './investigation-approval.mjs';
 import { mergeApprovalClient } from './merge-approval-client.mjs';
+import { reviewRiskAcceptanceClient } from './review-risk-acceptance-client.mjs';
 import { investigationCards, investigationReferable } from './investigation-events.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { recordIssueReview } from './issue-review.mjs';
@@ -154,6 +155,7 @@ export function continuationCommunicationFacts(store, thread, registration, plan
 export function communicationService(store, {
   now = () => new Date().toISOString(), monotonicNow = () => performance.now(), storePath, run, observer, readMerge,
   mergeApprovals = mergeApprovalClient(store),
+  reviewRiskAcceptances = reviewRiskAcceptanceClient(store),
 } = {}) {
   const channel = () => operatorInteractionChannel(store);
   const reportBackoff = new Map();
@@ -648,6 +650,21 @@ export function communicationService(store, {
         throw communicationError(503, 'merge-approval-unavailable', '合并批准入口未装配');
       }
       return mergeApprovals(thread, input, actor);
+    },
+
+    // 审查停损风险放行只由工作台或已显式授权 review-risk-acceptance 的来源办理，不得经 main-agent 代录。
+    reviewRiskAcceptance(threadId, input, actor) {
+      const thread = threadFor(threadId);
+      if (actor?.role === 'user' && actor.entry === 'main-agent') {
+        throw communicationError(403, 'scope-denied', '主会话不得代录审查停损风险放行');
+      }
+      if (!threadBusiness(store, thread).capabilities.includes('pr-merge')) {
+        throw communicationError(403, 'capability-denied', '当前事项不支持审查停损风险放行');
+      }
+      if (!reviewRiskAcceptances) {
+        throw communicationError(503, 'review-risk-acceptance-unavailable', '审查停损风险放行入口未装配');
+      }
+      return reviewRiskAcceptances(thread, input, actor);
     },
 
     // 按游标补读：返回游标之后的事件与全部仍在待答的请求。
