@@ -12,7 +12,7 @@
     "test": "node --test test/*.test.mjs",
     "delivery": "node bin/delivery.mjs",
     "task": "node bin/run-task.mjs",
-    "test:integration": "node test/integration/read-only-acceptance.mjs && node test/integration/issue-continuation.mjs && node test/integration/delivery-core-v2.mjs && node test/integration/delivery-entrypoints.mjs",
+    "test:integration": "node scripts/run-integration.mjs",
     "experiment": "node bin/experiment.mjs",
     "experiment:setup": "bash bin/setup-experiment.sh",
     "workbench": "node bin/workbench.mjs",
