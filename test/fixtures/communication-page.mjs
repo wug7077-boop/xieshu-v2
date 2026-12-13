@@ -37,12 +37,14 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
         const tag = /^[a-z]+/.exec(bare)?.[0];
         const rest = bare.slice(tag?.length ?? 0);
         const attribute = /^\[([\w-]+)="([^"]*)"\]$/.exec(rest);
+        const dataPresence = /^\[data-([\w-]+)\]$/.exec(rest);
         return (!tag || this.tag === tag)
           && (!rest.startsWith('.') || this.className.split(' ').includes(rest.slice(1)))
-          && (rest !== '[data-request]' || 'request' in this.dataset)
-          && (rest !== '[data-filter]' || 'filter' in this.dataset)
+          && (!dataPresence || dataPresence[1] in this.dataset || ('data-' + dataPresence[1]) in this.attributes)
           && (!rest.startsWith('#') || this.id === rest.slice(1))
-          && (!attribute || this.attributes[attribute[1]] === attribute[2])
+          && (!attribute || (attribute[1].startsWith('data-')
+            ? (this.attributes[attribute[1]] ?? this.dataset[attribute[1].slice(5)]) === attribute[2]
+            : this.attributes[attribute[1]] === attribute[2]))
           && (!simple.endsWith(':checked') || this.checked === true);
       });
     }
@@ -61,7 +63,11 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
     querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
     closest(selector) { return this.matches(selector) ? this : this.parent?.closest(selector) ?? null; }
     focus() { document.activeElement = this; }
-    remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
+    remove() {
+      if (!this.parent) return;
+      this.parent.children = this.parent.children.filter(child => child !== this);
+      this.parent = null;
+    }
     requestSubmit() { return this.fire('submit'); }
     scrollIntoView() { this.scrolled = true; }
   }
@@ -98,7 +104,7 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
       try {
         const sent = body && JSON.parse(body);
         calls.push({ method, url, body: sent });
-        const reply = routes.find(([pattern]) => pattern.test(url))[1](sent);
+        const reply = await routes.find(([pattern]) => pattern.test(url))[1](sent, { method, url });
         if (reply instanceof Error) throw reply;
         const { status = 200, body: payload } = reply;
         return { ok: status < 400, status, json: async () => payload };
@@ -118,9 +124,10 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
     do { await new Promise(resolve => setImmediate(resolve)); } while (pending);
   };
   await settle();
+  const fireTick = () => Promise.all(intervals.map(listener => listener()));
   const tick = async () => {
-    await Promise.all(intervals.map(listener => listener()));
+    await fireTick();
     await settle();
   };
-  return { context, calls, settle, tick, node: id => document.getElementById(id) };
+  return { context, calls, settle, tick, fireTick, node: id => document.getElementById(id) };
 }

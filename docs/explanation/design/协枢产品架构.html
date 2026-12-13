@@ -1,0 +1,897 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="协枢产品架构：面向多 AI 编程助手的受控工程交付中枢——产品分层全景、人机协同旅程与核心保障说明。">
+<title>协枢产品架构</title>
+<style>
+*, *::before, *::after { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 18px;
+  background: var(--background, #f7f9f8);
+  color: var(--foreground, #152428);
+  font-family: var(--font-sans, "PingFang SC", "Noto Sans CJK SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif);
+  font-size: 13.5px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+.page {
+  --surf: var(--card, #ffffff);
+  --surf-soft: var(--muted, #eef3f1);
+  --ink: var(--foreground, #152428);
+  --muted-ink: var(--muted-foreground, #53666c);
+  --bd: var(--border, #d5dfdc);
+  --c-teal: var(--chart-2, #0f766e);
+  --c-blue: var(--chart-1, #2563eb);
+  --c-amber: var(--chart-3, #d97706);
+  --c-violet: var(--chart-4, #7c3aed);
+  --c-rose: var(--chart-5, #e11d48);
+  --c-ok: #15803d;
+  --r: var(--radius, 10px);
+  --r-sm: calc(var(--radius, 10px) - 4px);
+  max-width: 1200px;
+  margin: 0 auto;
+}
+h1, h2, h3, h4, p, ul { margin: 0; }
+
+/* Header */
+.hero {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: flex-end;
+  gap: 10px 16px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--bd);
+}
+.kicker {
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  color: var(--c-teal);
+  margin-bottom: 3px;
+}
+.hero h1 {
+  font-size: clamp(20px, 2.5vw, 26px);
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+}
+.hero p {
+  margin-top: 4px;
+  font-size: 12.8px;
+  color: var(--muted-ink);
+  max-width: 780px;
+}
+.tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--r);
+  border: 1px solid var(--bd);
+  background: var(--surf);
+}
+.tab-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  padding: 6px 12px;
+  border-radius: var(--r-sm);
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+.tab-btn:hover { background: var(--accent, #e7efec); color: var(--accent-foreground, #102a2e); }
+.tab-btn[aria-selected="true"] { background: var(--primary, #0f766e); color: var(--primary-foreground, #ffffff); }
+.tab-btn:focus-visible, .box:focus-visible, .pill-btn:focus-visible, .station:focus-visible {
+  outline: 2px solid var(--ring, #2563eb);
+  outline-offset: 2px;
+}
+.hidden { display: none; }
+
+/* Role Strip */
+.role-strip {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.role-card {
+  padding: 12px 14px;
+  border-radius: var(--r);
+  border: 1px solid var(--bd);
+  background: var(--surf);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.role-card.rc-human { border-top: 3.5px solid var(--c-blue); }
+.role-card.rc-ai { border-top: 3.5px solid var(--c-amber); }
+.role-card.rc-platform { border-top: 3.5px solid var(--c-teal); }
+.role-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.role-top strong { font-size: 13.2px; }
+.role-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 8px;
+  border-radius: 999px;
+}
+.rc-human .role-tag { background: color-mix(in srgb, var(--c-blue) 12%, transparent); color: var(--c-blue); }
+.rc-ai .role-tag { background: color-mix(in srgb, var(--c-amber) 14%, transparent); color: var(--c-amber); }
+.rc-platform .role-tag { background: color-mix(in srgb, var(--c-teal) 12%, transparent); color: var(--c-teal); }
+.role-card p { font-size: 12px; color: var(--muted-ink); }
+
+/* Product Architecture Stack */
+.arch-hint {
+  margin-top: 12px;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px 12px;
+  font-size: 12px;
+  color: var(--muted-ink);
+}
+.arch-stack {
+  margin-top: 8px;
+  display: grid;
+  gap: 9px;
+}
+.layer {
+  padding: 12px 14px;
+  border-radius: var(--r);
+  border: 1.5px solid var(--bd);
+  background: var(--surf);
+}
+.layer.ly-touch { border-left: 4.5px solid var(--c-blue); }
+.layer.ly-biz { border-left: 4.5px solid var(--c-amber); }
+.layer.ly-hub { border-left: 4.5px solid var(--c-teal); }
+.layer.ly-guard { border-left: 4.5px solid var(--c-violet); }
+.layer.ly-eco { border-left: 4.5px solid var(--muted-ink); }
+.layer-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 4px 12px;
+  margin-bottom: 9px;
+}
+.layer-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.layer-badge {
+  font-size: 10.5px;
+  font-weight: 750;
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.ly-touch .layer-badge { background: color-mix(in srgb, var(--c-blue) 13%, transparent); color: var(--c-blue); }
+.ly-biz .layer-badge { background: color-mix(in srgb, var(--c-amber) 14%, transparent); color: var(--c-amber); }
+.ly-hub .layer-badge { background: color-mix(in srgb, var(--c-teal) 13%, transparent); color: var(--c-teal); }
+.ly-guard .layer-badge { background: color-mix(in srgb, var(--c-violet) 13%, transparent); color: var(--c-violet); }
+.ly-eco .layer-badge { background: var(--surf-soft); color: var(--muted-ink); }
+.layer-title strong { font-size: 13.5px; }
+.layer-sub { font-size: 11.8px; color: var(--muted-ink); }
+
+.grid-4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
+.grid-6 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.box {
+  appearance: none;
+  border: 1.5px solid var(--bd);
+  border-radius: var(--r-sm);
+  background: var(--background, #f7f9f8);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 9px 11px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  transition: border-color 0.14s, background 0.14s, opacity 0.14s;
+}
+.box:hover { background: var(--accent, #e7efec); color: var(--accent-foreground, #102a2e); }
+.box[aria-selected="true"] {
+  border-color: var(--c-teal);
+  background: color-mix(in srgb, var(--c-teal) 10%, var(--surf));
+  box-shadow: 0 0 0 1px var(--c-teal);
+}
+.box.related {
+  border-color: color-mix(in srgb, var(--c-teal) 55%, var(--bd));
+  background: color-mix(in srgb, var(--c-teal) 6%, var(--surf));
+}
+.box.dim { opacity: 0.42; }
+.box-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.box strong { font-size: 12.6px; line-height: 1.3; }
+.box-mini {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--surf);
+  border: 1px solid var(--bd);
+  color: var(--muted-ink);
+  white-space: nowrap;
+}
+.box span { font-size: 11.3px; color: var(--muted-ink); line-height: 1.4; }
+.flow-arrow {
+  text-align: center;
+  font-size: 11px;
+  color: var(--muted-ink);
+  margin: -3px 0;
+}
+.flow-arrow i {
+  font-style: normal;
+  padding: 1px 10px;
+  border-radius: 999px;
+  background: var(--surf);
+  border: 1px solid var(--bd);
+}
+
+/* Inspector Card */
+.detail-card {
+  margin-top: 12px;
+  padding: 16px;
+  border-radius: var(--r);
+  border: 1.5px solid var(--c-teal);
+  background: var(--surf);
+}
+.detail-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 14px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid var(--bd);
+}
+.detail-head h2 {
+  font-size: 15.5px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.detail-grid {
+  margin-top: 10px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.d-col {
+  padding: 10px 12px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--bd);
+  background: var(--background, #f7f9f8);
+}
+.d-col.dc-why { border-left: 3.5px solid var(--c-amber); }
+.d-col.dc-how { border-left: 3.5px solid var(--c-blue); }
+.d-col.dc-safe { border-left: 3.5px solid var(--c-ok); }
+.d-col h3 { font-size: 11.5px; color: var(--muted-ink); margin-bottom: 4px; }
+.d-col p { font-size: 12.4px; }
+
+/* View 2: Journey */
+.panel {
+  margin-top: 12px;
+  padding: 16px;
+  border-radius: var(--r);
+  border: 1px solid var(--bd);
+  background: var(--surf);
+}
+.panel-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 6px 14px;
+  margin-bottom: 12px;
+}
+.panel-head h2 { font-size: 15px; }
+.panel-head span { font-size: 12px; color: var(--muted-ink); }
+
+.journey-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+.station {
+  appearance: none;
+  border: 1.5px solid var(--bd);
+  border-radius: var(--r-sm);
+  background: var(--background, #f7f9f8);
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  padding: 10px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.station:hover { background: var(--accent, #e7efec); color: var(--accent-foreground, #102a2e); }
+.station[aria-selected="true"] {
+  border-color: var(--c-teal);
+  background: color-mix(in srgb, var(--c-teal) 10%, var(--surf));
+  box-shadow: 0 0 0 1px var(--c-teal);
+}
+.st-num {
+  display: inline-block;
+  align-self: flex-start;
+  font-size: 10.5px;
+  font-weight: 750;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--c-teal) 14%, transparent);
+  color: var(--c-teal);
+}
+.station strong { font-size: 13px; line-height: 1.3; }
+.station p { font-size: 11.4px; color: var(--muted-ink); }
+.st-lanes {
+  margin-top: 12px;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.lane-card {
+  padding: 11px 13px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--bd);
+  background: var(--background, #f7f9f8);
+}
+.lane-card.l-human { border-top: 3px solid var(--c-blue); }
+.lane-card.l-ai { border-top: 3px solid var(--c-amber); }
+.lane-card.l-sys { border-top: 3px solid var(--c-teal); }
+.lane-card h4 { font-size: 12px; margin-bottom: 4px; }
+.lane-card p { font-size: 12.3px; color: var(--muted-ink); }
+
+.pill-row { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.pill-btn {
+  appearance: none;
+  border: 1px solid var(--bd);
+  background: var(--background, #f7f9f8);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  padding: 5px 11px;
+  border-radius: 999px;
+  cursor: pointer;
+}
+.pill-btn:hover { background: var(--accent, #e7efec); color: var(--accent-foreground, #102a2e); }
+.pill-btn[aria-pressed="true"] {
+  background: var(--primary, #0f766e);
+  color: var(--primary-foreground, #ffffff);
+  border-color: var(--primary, #0f766e);
+}
+.fallback-box {
+  padding: 12px 14px;
+  border-radius: var(--r-sm);
+  border-left: 4px solid var(--c-teal);
+  background: var(--surf-soft);
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.fb-col span { display: block; font-size: 11px; font-weight: 700; color: var(--muted-ink); margin-bottom: 3px; }
+.fb-col p { font-size: 12.3px; }
+
+/* View 3: Guarantees & Capability Map */
+.promise-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.promise-card {
+  padding: 13px 15px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--bd);
+  background: var(--background, #f7f9f8);
+  display: grid;
+  gap: 7px;
+}
+.promise-card h3 { font-size: 13.8px; color: var(--c-teal); }
+.contrast {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.c-box {
+  padding: 8px 10px;
+  border-radius: var(--r-sm);
+  background: var(--surf);
+  border: 1px solid var(--bd);
+  font-size: 12px;
+}
+.c-box.c-old { border-left: 3px solid var(--c-rose); }
+.c-box.c-new { border-left: 3px solid var(--c-ok); }
+.c-box b { display: block; font-size: 11px; margin-bottom: 2px; color: var(--muted-ink); }
+
+.cap-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12.3px;
+}
+.cap-table th, .cap-table td {
+  text-align: left;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--bd);
+  vertical-align: top;
+}
+.cap-table th {
+  font-size: 11.2px;
+  color: var(--muted-ink);
+  background: var(--surf-soft);
+}
+.cap-table tr:last-child td { border-bottom: 0; }
+
+@media (max-width: 960px) {
+  .grid-4, .grid-6, .journey-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .role-strip, .detail-grid, .st-lanes, .fallback-box, .promise-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  body { padding: 10px; }
+  .grid-4, .grid-6, .journey-grid, .contrast { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<main class="page">
+  <header class="hero">
+    <div>
+      <div class="kicker">协枢 · XIESHU 产品架构总览</div>
+      <h1>协枢产品架构</h1>
+      <p>面向多 AI 编程助手的<strong>受控工程交付中枢</strong>：让 AI 在隔离空间里放手干活，由平台守住安全护栏与流程秩序，关键拍板留在人手，从“聊清需求”一路透明交付到“合并上线”。</p>
+    </div>
+    <nav class="tabs" role="tablist" aria-label="切换产品视图">
+      <button type="button" class="tab-btn" role="tab" data-tab="overview" aria-selected="true">① 产品全景图</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="journey" aria-selected="false">② 从想法到上线旅程</button>
+      <button type="button" class="tab-btn" role="tab" data-tab="value" aria-selected="false">③ 四条底线与功能速查</button>
+    </nav>
+  </header>
+
+  <!-- VIEW 1: PRODUCT ARCHITECTURE OVERVIEW -->
+  <section id="view-overview">
+    <div class="role-strip">
+      <article class="role-card rc-human">
+        <div class="role-top"><strong>人（产品 / 维护者）</strong><span class="role-tag">把方向 · 做拍板</span></div>
+        <p>提出想法、澄清边界、批准方案定稿与最终代码合并；无需盯守过程，只在关键决策点介入。</p>
+      </article>
+      <article class="role-card rc-ai">
+        <div class="role-top"><strong>AI 协作团队</strong><span class="role-tag">分角色 · 并行干活</span></div>
+        <p>主会话协调拆解、实施助手写代码跑测试、独立审查助手换视角挑毛病、调查助手查证现状。</p>
+      </article>
+      <article class="role-card rc-platform">
+        <div class="role-top"><strong>协枢平台</strong><span class="role-tag">守护栏 · 保闭环</span></div>
+        <p>给每个任务配独立工作区与护栏，自动驱动审查、CI、返修与合并，断网重启可恢复、全程留证据。</p>
+      </article>
+    </div>
+
+    <div class="arch-hint">
+      <span><strong>点击图中任意能力模块</strong>：高亮它协作的上下游模块，并在底部展开通俗解读。</span>
+      <button type="button" class="pill-btn" id="btn-reset-focus" style="padding:3px 10px;font-size:11.5px;">恢复全部高亮</button>
+    </div>
+
+    <div class="arch-stack" id="arch-stack"></div>
+    <section class="detail-card" id="detail-card" aria-live="polite"></section>
+  </section>
+
+  <!-- VIEW 2: END-TO-END JOURNEY -->
+  <section id="view-journey" class="hidden">
+    <div class="panel">
+      <div class="panel-head">
+        <h2>一张需求从想法到上线的 6 站旅程</h2>
+        <span>点击任意一站，看清「人做什么 · AI 做什么 · 协枢守什么」</span>
+      </div>
+      <div class="journey-grid" id="journey-grid"></div>
+      <div class="st-lanes" id="station-lanes" aria-live="polite"></div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2>常见意外怎么兜底？</h2>
+        <span>交付过程不怕出错，关键是不返工、不丢进度、不乱推代码</span>
+      </div>
+      <div class="pill-row" id="fallback-pills"></div>
+      <div class="fallback-box" id="fallback-box" aria-live="polite"></div>
+    </div>
+  </section>
+
+  <!-- VIEW 3: FOUR GUARANTEES & CAPABILITY MAP -->
+  <section id="view-value" class="hidden">
+    <div class="panel">
+      <div class="panel-head">
+        <h2>为什么用协枢，而不是直接让 AI 写代码提 PR？</h2>
+        <span>把“靠自觉、碰运气”的 AI 编程，变成“有护栏、可审计、可规模化”的工程交付</span>
+      </div>
+      <div class="promise-grid">
+        <article class="promise-card">
+          <h3>① AI 放手干活，但绝不越界乱改乱推</h3>
+          <div class="contrast">
+            <div class="c-box c-old"><b>没有协枢</b>AI 在主分支直接改代码、误触敏感文件，甚至未经同意就强推远端。</div>
+            <div class="c-box c-new"><b>使用协枢</b>一任务一隔离工作树，三道护栏实时拦截越界写入与私自推送，只读验收零写权限。</div>
+          </div>
+        </article>
+        <article class="promise-card">
+          <h3>② 批准的永远是你亲眼审过的那份代码</h3>
+          <div class="contrast">
+            <div class="c-box c-old"><b>没有协枢</b>审完后代码又被悄悄改过，或主线已更新，合并上去才发现冲突或炸单测。</div>
+            <div class="c-box c-new"><b>使用协枢</b>审查、CI、批准严格绑定精确版本；合入前自动合并最新主线全量重测，一变即重验。</div>
+          </div>
+        </article>
+        <article class="promise-card">
+          <h3>③ 断网、重启、AI 中断都不丢进度、不重发</h3>
+          <div class="contrast">
+            <div class="c-box c-old"><b>没有协枢</b>一断线就要人工重来，容易重复建 PR、重复派审、上下文全部丢失。</div>
+            <div class="c-box c-new"><b>使用协枢</b>流程状态持久化保存；外部操作回执不明时先核对真实结果再续跑，零重复副作用。</div>
+          </div>
+        </article>
+        <article class="promise-card">
+          <h3>④ 人只在关键节点拍板，过程自动闭环</h3>
+          <div class="contrast">
+            <div class="c-box c-old"><b>没有协枢</b>人要当“传话筒”，反复把 CI 报错复制给 AI、催着改完再手动叫另一个 AI 审。</div>
+            <div class="c-box c-new"><b>使用协枢</b>自动派审、自动回传失败证据返修、自动唤醒主会话；人只拍板定稿与合并。</div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2>产品能力与控制台入口速查</h2>
+        <span>面向操作员与维护者的全部可见功能模块</span>
+      </div>
+      <table class="cap-table">
+        <thead>
+          <tr><th>功能板块</th><th>核心用途</th><th>日常使用场景</th><th>控制台入口</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><strong>项目管理与健康</strong></td><td>受管仓库接入、退出、权限配置与注入巡检</td><td>新项目接入协枢、检查本地护栏是否完整生效</td><td>项目管理 / 护栏配置</td></tr>
+          <tr><td><strong>任务对话与审批</strong></td><td>统一查看事项进展、留言沟通、审批调查与定稿</td><td>在工作台集中和多个任务的主会话协同决策</td><td>任务对话</td></tr>
+          <tr><td><strong>流程插件与 Agent 配置</strong></td><td>按仓库开关 10 项流程能力、选配各角色 AI 模型</td><td>给不同仓库指定审查 AI、开启双候选或需求澄清</td><td>流程插件 / Agent 配置</td></tr>
+          <tr><td><strong>工作树与调查详情</strong></td><td>盘点全环境任务工作树状态、回读前置调查结论</td><td>确认哪些树在施工、哪些可回收，回看查证证据</td><td>工作树 / 调查详情</td></tr>
+          <tr><td><strong>真实交付与试验对比</strong></td><td>回看每张工单全流程证据，离线对比流程改动</td><td>追溯某次合并的审查与检查记录，验收新版本流程</td><td>真实交付 / 迭代试验</td></tr>
+          <tr><td><strong>观察者与 CI 全景</strong></td><td>只读核对异常恢复状态、一屏总览多仓自动化检查</td><td>多仓库并行交付时快速定位卡点与失败检查</td><td>观察者情报 / CI 全景</td></tr>
+          <tr><td><strong>门禁诊断与文档治理</strong></td><td>隔离冒烟验证安全护栏、巡检并整理仓库文档结构</td><td>确认提交前防线有效、保持项目知识库整洁规范</td><td>门禁诊断 / 文档治理</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</main>
+
+<script>
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+
+const LAYERS = [
+  {
+    id: "touch", cls: "ly-touch", tag: "第一层 · 互动触点", title: "人和外部世界怎么与协枢交互", sub: "按习惯任选入口，权限清晰隔离，操作统一留痕", grid: "grid-4",
+    items: [
+      { id: "t-workbench", title: "可视化工作台", mini: "全局管控", desc: "管项目、聊任务、批调查、看真实交付证据与多仓 CI 大盘。",
+        why: "同时推进多个项目和工单时，需要一屏看清全部进展、集中审批与追溯证据。",
+        how: "浏览器访问即可使用，所有操作经安全代理转发，浏览器本地不存敏感凭据。",
+        safe: "按任务类型动态显示操作（如只读验收不出现代码合并按钮），重复点击防二次生效。",
+        links: ["h-comm", "h-obs", "g-plugins", "b-delivery", "b-readonly"] },
+      { id: "t-chat", title: "AI 主会话直连", mini: "边聊边办", desc: "在 Claude、Codex、Antigravity 主对话中直接澄清、定稿与协同。",
+        why: "开发者日常本来就在 AI 对话里工作，无缝衔接才能零切换成本。",
+        how: "开启需求澄清后自动提醒追问要点；任务状态变化时平台主动唤醒原会话继续办理。",
+        safe: "支持一键切换主管控入口（工作台或主对话），旧入口写入自动拦住防分叉。",
+        links: ["b-clarify", "h-comm", "e-ai", "e-orca"] },
+      { id: "t-cli", title: "开发者命令行", mini: "独立可控", desc: "支持本机启动交付、批准合并、巡检健康与离线回归验证。",
+        why: "即使不打开网页控制台，开发者和运维脚本也能完整控制交付与应急恢复。",
+        how: "提供统一命令行入口，日常启动工单、查看进度、合并授权一条命令即可完成。",
+        safe: "与服务端共用同一套原子事务与校验规则，写入变更实时同步到工作台。",
+        links: ["h-pipeline", "h-gate", "b-delivery", "b-slices"] },
+      { id: "t-im", title: "独立外部办公 IM", mini: "低权隔离", desc: "把任务动态卡片推送到外部聊天工具，支持只读查进度与普通留言。",
+        why: "离开电脑时也能及时收到关键进展提醒并补充意见，不必一直守在工作台前。",
+        how: "以独立低权限服务运行，将脱敏后的动态摘要发成通知卡片，支持消息去重与对账。",
+        safe: "与核心服务物理隔离，不能碰代码与核心凭据；外部已读不等于业务批准。",
+        links: ["h-comm", "b-delivery"] }
+    ]
+  },
+  {
+    id: "biz", cls: "ly-biz", tag: "第二层 · 六大业务场景", title: "协枢覆盖的 6 类日常研发工作", sub: "同一仓库、同一工单可按需组合不同业务，互不干扰", grid: "grid-6",
+    items: [
+      { id: "b-clarify", title: "需求澄清与前置查证", mini: "写前对齐", desc: "结构化追问定稿、只读或受控冒烟查证、交付后核对文档归档。",
+        why: "AI 写代码最快翻车的原因是需求没讲清或假设不成立；先把边界谈透再开工最省时。",
+        how: "草稿边聊边沉淀，需要动手验证现状时先整版预览获批再派调查助手，查完留证。",
+        safe: "澄清草稿独立存放不污染主代码，交付收口时逐项核对资料去向，防止漏归档。",
+        links: ["t-chat", "h-comm", "g-plugins", "e-orca"] },
+      { id: "b-delivery", title: "单工单自动交付", mini: "核心主力", desc: "建隔离树 → 实施交卷 → 独立审查 → 提 PR → CI → 批准重测 → 合入。",
+        why: "把琐碎且易出错的提 PR、看 CI、回传报错返修、合并前复查全部自动化闭环。",
+        how: "人只需确认定稿和最终批准合并；中间的独立审查、失败返修与重测由平台接力推进。",
+        safe: "每个代码版本严格绑定完整提交指纹，改动一点就自动重走审查、CI 与批准。",
+        links: ["t-workbench", "t-cli", "h-pipeline", "h-gate", "g-git", "g-pretool", "g-review", "e-gh"] },
+      { id: "b-dual", title: "双候选并行择优", mini: "A/B 对比", desc: "关键方案交由两路 AI 在独立空间同时实现，对比后再择优或整合交付。",
+        why: "面对复杂设计或高风险改动，同时看两套完整实现比单次盲改更有把握。",
+        how: "同一份定稿任务卡与代码基准下并行派工 A/B，由主会话汇总对比报告交人决策。",
+        safe: "两路实现各自隔离互不覆盖，选定最终版本后再走统一审查与受控发布。",
+        links: ["h-comm", "h-pipeline", "g-review", "e-orca", "e-ai"] },
+      { id: "b-slices", title: "双切片并行交付", mini: "大单拆解", desc: "一张大工单拆成两片互不重叠的子任务并行做，可分开发 PR 或合成单 PR。",
+        why: "大功能单线程推进太慢，但直接多人并发又容易互相改冲突。",
+        how: "开工先校验两片范围不重叠，收齐两份成果后自由选择分拆发布或自动合成一个提交。",
+        safe: "两片独立推进、独立返修；A 片先合入不影响 B 片沿原 PR 继续修完收口。",
+        links: ["t-cli", "h-pipeline", "h-gate", "g-git", "e-gh"] },
+      { id: "b-readonly", title: "只读验收与核查", mini: "零写权限", desc: "纯核对现状、验收环境或排查问题，不改代码、不提 PR，发结论即结案。",
+        why: "很多验收、巡检、上线后核对只需要“查清楚并给结论”，绝不该给它改代码的权限。",
+        how: "作为独立轻业务启动，无需代码交付配置；原主会话回传逐项核对结论即自动结案。",
+        safe: "系统级零写权隔离，可与同一工单的代码交付并行存在而互不撞线。",
+        links: ["t-workbench", "h-comm", "g-pretool", "e-orca"] },
+      { id: "b-docgov", title: "仓库文档治理", mini: "知识保鲜", desc: "巡检仓库资料目录规范、生成整理方案并派工清理，在本地核对收口。",
+        why: "项目一忙文档就散乱过时，人工整理枯燥又容易漏改引用链接。",
+        how: "独立后台流水线自动扫描目录差异，给出整理预览并由 AI 按白名单路径完成归位。",
+        safe: "严格限定允许修改的文档路径，任何计划外改动都会被核对拦截。",
+        links: ["t-workbench", "h-pipeline", "e-orca"] }
+    ]
+  },
+  {
+    id: "hub", cls: "ly-hub", tag: "第三层 · 流程与协同中枢", title: "协枢的核心大脑", sub: "管沟通流转、管断点续跑、管防重对账、管透明观测", grid: "grid-4",
+    items: [
+      { id: "h-comm", title: "人机协同与消息唤醒", mini: "统一中枢", desc: "承载所有任务对话、实时推送进展，并在有待办时自动唤醒原 AI 会话。",
+        why: "避免 AI 干完活没人接棒，也避免人在多窗口间来回复制粘贴消息。",
+        how: "统一记录人机每一步互动，工作台实时刷新；遇到任务终态自动收敛停止无谓打扰。",
+        safe: "每条指令带幂等校验防重复执行，唤醒失败可自动退避并在恢复后补齐。",
+        links: ["t-workbench", "t-chat", "t-im", "b-clarify", "b-dual", "b-readonly"] },
+      { id: "h-pipeline", title: "可靠交付流水线", mini: "断点续跑", desc: "单一可靠流程贯通任务全生命周期，重启机器也能从断点无缝接回。",
+        why: "一次研发交付往往跨越数小时甚至隔夜，进程重启或电脑休眠绝不能前功尽弃。",
+        how: "关键推进节点持久落盘，状态变更自动同步到工作台，不再靠高频空轮询耗资源。",
+        safe: "同一任务永远只有一个权威写入控制者，杜绝多进程抢写导致的“双脑”冲突。",
+        links: ["t-cli", "b-delivery", "b-dual", "b-slices", "b-docgov", "e-engine"] },
+      { id: "h-gate", title: "分离式门禁与只读对账", mini: "绝不盲重发", desc: "把“可重查的检查”与“有副作用的派工/发布”分开，断线先核对再决定。",
+        why: "网络超时往往分不清“对方没收到”还是“干完了回执丢了”，盲目重试会酿成双 PR 或重复派审。",
+        how: "先落操作意图再执行外部动作；回执不明时只读核查远端真实状态，确认一致直接续跑。",
+        safe: "读取失败或状态不明时诚实停在待核对态，绝不草率当成通过或误判拒稿。",
+        links: ["b-delivery", "b-slices", "g-review", "e-gh", "e-engine"] },
+      { id: "h-obs", title: "质量回归与透明观测", mini: "全程留证", desc: "16 场景离线回归验证、交付时间线回溯、跨仓库 CI 全景大盘。",
+        why: "流程本身也在持续演进，必须能一眼证明“新版本有没有改坏原有规则”以及“每单怎么合入的”。",
+        how: "每次流程改动都可跑离线对照试验，工作台按三层视角直观对比差异与定位事件。",
+        safe: "观测面彻底只读，与真实交付写入隔离，即使任务已结束也能离线回读全部证据。",
+        links: ["t-workbench", "e-gh", "e-engine"] }
+    ]
+  },
+  {
+    id: "guard", cls: "ly-guard", tag: "第四层 · 安全护栏与插件", title: "让 AI 放手干活的四道安全网", sub: "平台底线只紧不松，规则按仓按需启停", grid: "grid-4",
+    items: [
+      { id: "g-git", title: "项目级 Git 防线", mini: "提交/推送守门", desc: "提交前查路径越界、敏感文件与冲突标记，直接拦截私自 push。",
+        why: "防止 AI 改到范围外文件或绕过审查与 CI 直接把代码推到远端分支。",
+        how: "装在项目源仓，只对活跃受管任务树生效；开发者平时自己的普通分支完全不受打扰。",
+        safe: "安装卸载按需求方与指纹精准跟踪，自动保全仓库原有钩子不误删。",
+        links: ["b-delivery", "b-slices", "e-gh"] },
+      { id: "g-pretool", title: "工具执行前护栏", mini: "事前拦截", desc: "在 AI 读写文件或跑命令之前即时核验边界，拦下绕过门禁与越权动作。",
+        why: "事后发现删错文件或越权操作已经晚了，必须在工具真正执行前挡住。",
+        how: "对受管交付树毫秒级核对权限与白名单；平台与项目安全底线只允许收紧、不可被放宽。",
+        safe: "策略异常时默认保守拦截；普通未受管目录与澄清主题树按各自规则精准放行。",
+        links: ["b-delivery", "b-readonly", "e-ai", "e-orca"] },
+      { id: "g-review", title: "交卷自检与独立审查", mini: "换人复核", desc: "AI 结束干活前先自查干净度与提交指纹，交卷后自动派独立 AI 审查。",
+        why: "自己写自己审容易盲区，没提交干净就交卷会浪费整轮 CI 与人工时间。",
+        how: "交卷自检督促当场收尾；通过后自动由另一个配置的 AI 助手在隔离树里逐项复核。",
+        safe: "未经独立审查完整结论绝不放行发布；候选版本只要有修改就必须按新版本重审。",
+        links: ["b-delivery", "b-dual", "h-gate", "e-ai"] },
+      { id: "g-plugins", title: "10 项流程插件与模型配置", mini: "灵活装配", desc: "按仓库启停澄清、定稿核对、双候选、独立审查等能力，统一配置各角色 AI。",
+        why: "不同仓库成熟度不同——探索仓要轻快，核心生产仓要严守定稿核对与多轮审查。",
+        how: "在工作台可视化开关与选配模型/思维强度，只影响新开工任务，不打断已在途工单。",
+        safe: "核心交付验证为强制底线不可关闭，其余扩展按仓库独立生效、即改即用。",
+        links: ["t-workbench", "b-clarify", "e-ai"] }
+    ]
+  },
+  {
+    id: "eco", cls: "ly-eco", tag: "第五层 · 外部生态与底座", title: "连接现有研发工具，不绑架代码仓库", sub: "事实归各自权威工具，删除容器绝不误删仓库与历史", grid: "grid-4",
+    items: [
+      { id: "e-orca", title: "Orca 隔离工作区", mini: "一单独立一树", desc: "为每张工单、每次调查与审查提供独立工作树、隔离会话与收件箱。",
+        why: "多任务并行不互相污染文件，每个工单有清晰中文显示名，随时切进去围观或接管。",
+        how: "同一棵交付树同一时刻只允许一个写者；任务彻底结项核实后安全释放并回收。",
+        safe: "平台只记占用关系，回收流程先排空核验再退场，绝不误删未归档成果。",
+        links: ["t-chat", "b-clarify", "b-dual", "b-readonly", "b-docgov", "g-pretool"] },
+      { id: "e-ai", title: "多 AI 编程助手", mini: "不锁死一家", desc: "统一兼容 Claude Code、Codex CLI、Antigravity，按角色自由搭配。",
+        why: "不同模型各有所长，可以按仓库让一个模型主写、另一个模型独立把关审查。",
+        how: "统一封装会话启动、护栏注入、交卷格式与审查回报，换模型不改研发流程。",
+        safe: "角色模型配置集中在工作台统一管理，支持随时调整且对在途任务平滑兼容。",
+        links: ["t-chat", "b-dual", "g-pretool", "g-review", "g-plugins"] },
+      { id: "e-gh", title: "Git 与 GitHub", mini: "最终事实源", desc: "承接需求工单、代码提交、PR 评审、自动化检查与最终合并版本。",
+        why: "团队协作与上线发布始终以代码托管平台为准，协枢不另造封闭代码库。",
+        how: "推送、建 PR、查首验 CI、批准后合并快照重测与受控合并全部对齐 GitHub 事实。",
+        safe: "合并与否永远以 GitHub 真实合并提交为准，批准永远绑定仓库、PR 与完整版本。",
+        links: ["b-delivery", "b-slices", "h-gate", "h-obs", "g-git"] },
+      { id: "e-engine", title: "可靠状态与持久引擎", mini: "跨重启恢复", desc: "支撑长程流程持久化、断点重放与高并发下的数据一致性。",
+        why: "保证多仓、多任务并发运转时数据不打架、状态不漂移、重启不迷路。",
+        how: "任务状态与历史事件完整落盘，支持离线历史重放验证，确保升级不伤在途任务。",
+        safe: "各模块职责边界由自动化检查长期守护，退场或卸载仓库前强制核验在途任务。",
+        links: ["h-pipeline", "h-gate", "h-obs"] }
+    ]
+  }
+];
+
+const STATIONS = [
+  { id: "st1", num: "第 1 站", title: "聊清需求", short: "把模糊想法变成清晰共识",
+    human: "提出目标和约束，回答关键取舍问题；需要查证现状时，确认整版调查方案。",
+    ai: "主会话逐轮追问消除歧义、整理草稿；获批后派调查助手只读或受控复现问题并回写证据。",
+    sys: "独立管理澄清主题树与草稿版本；未获明确批准绝不越权派工或改主线代码。" },
+  { id: "st2", num: "第 2 站", title: "拍板定稿", short: "锁定范围、验收项与资料去向",
+    human: "复核正式工单的目标、范围、验收标准与文档去向，正式批准定稿并确认开工。",
+    ai: "把澄清结论整理为结构化任务卡与逐项验收清单，同步盘点配套资料去向。",
+    sys: "核对任务卡完整性与版本一致性；开工时把定稿快照与安全策略冻结进本单实例。" },
+  { id: "st3", num: "第 3 站", title: "隔离实施", short: "独立工作树编码与本地自测",
+    human: "无需全程盯盘；需要决策或出现前提冲突时才会收到明确提醒。",
+    ai: "在专属隔离树中编码、跑本地测试（复杂单可走双候选 A/B 并行），按规范交卷提交版本。",
+    sys: "分配排他写入权，全程开启项目 Git 防线、执行前护栏与交卷自检，严禁私自推送。" },
+  { id: "st4", num: "第 4 站", title: "换人审查", short: "独立 AI 挑毛病，不过就返修",
+    human: "过程自动闭环，可在工作台随时查看结构化审查意见，无需手动传话。",
+    ai: "另一个独立审查 AI 在隔离树中对照定稿与代码差异逐项审查；发现问题则原实施助手就地返修。",
+    sys: "强制按精确代码版本派审并防重复派审；未拿到完整通过结论绝不放行建 PR。" },
+  { id: "st5", num: "第 5 站", title: "验证发布", short: "提 PR → CI → 人批准 → 重测合入",
+    human: "在首轮 CI 通过后审阅结果并下达合并批准（一次拍板，锁定精确版本）。",
+    ai: "若 CI 或路径检查失败，收到平台回传的失败证据后沿原树、原 PR 自动修复再交卷。",
+    sys: "拆步推送与建 PR 防止重复；批准后先合并最新主线全量重测，全部绿灯才执行最终合并。" },
+  { id: "st6", num: "第 6 站", title: "归档收口", short: "落账证据、核对资料、回收环境",
+    human: "按需抽检真实交付时间线与目标环境验收结果，确认整单闭环。",
+    ai: "把合并版本、检查与归档记录回写到对应工单或主题资料中。",
+    sys: "逐项核对远端文档与读者入口，确认无本地唯一未归档副本后才放行回收工作树。" }
+];
+
+const FALLBACKS = [
+  { id: "ci-fail", label: "CI 检查跑挂了怎么办？",
+    what: "首轮 CI 失败或命中敏感路径限制，代码不能直接合入。",
+    how: "平台自动把失败日志送回原实施助手，原助手在同一棵树、同一个 PR 上修复后重新交卷，自动重走独立审查与 CI。",
+    result: "不新建 PR、不重开工作树、不丢上下文；旧版本审查与批准自动作废，按修复后的新版本重新确认。" },
+  { id: "main-moved", label: "代码写一半主线更新了？",
+    what: "准备发 PR 或准备合并时，发现目标主线已经有别人新合入的代码。",
+    how: "发 PR 前会提前拦截提醒同步主线（不浪费审查和 CI）；批准后合入前会自动基于最新主线做全量合并重测。",
+    result: "绝不会把基于过期主线的代码盲目合进去，彻底消除“单看绿灯、合完就炸”的隐患。" },
+  { id: "premise-bad", label: "做到一半发现需求前提错了？",
+    what: "实施助手在真实代码里查证出原定稿假设不成立，硬写代码无法满足原验收项。",
+    how: "实施助手主动停报并回传冲突证据，当前发布流程安全中止，不会强行凑代码推 PR。",
+    result: "原主会话带着证据找人重新修订定稿，新版本确认后再重新授权开工，原快照留档可查。" },
+  { id: "offline", label: "中途断网或电脑重启了？",
+    what: "推送、建 PR、派审或合并进行到一半时断网、超时或宿主机重启。",
+    how: "任务状态已持久化保存；恢复后不盲目重发写操作，而是先只读核对远端实际结果再从断点续跑。",
+    result: "绝不产生重复 PR、重复派审或重复合并；如果确实存在冲突，会明确停下并附上证据请人核对。" }
+];
+
+let activeTab = "overview";
+let selectedNodeId = "b-delivery";
+let selectedStationId = "st1";
+let selectedFallbackId = "ci-fail";
+
+const allNodes = new Map();
+for (const ly of LAYERS) {
+  for (const item of ly.items) allNodes.set(item.id, { ...item, layerTitle: ly.title, layerTag: ly.tag });
+}
+
+function getRelatedSet(id) {
+  const rel = new Set([id]);
+  const cur = allNodes.get(id);
+  if (cur?.links) for (const l of cur.links) rel.add(l);
+  for (const [otherId, other] of allNodes) {
+    if (other.links?.includes(id)) rel.add(otherId);
+  }
+  return rel;
+}
+
+function switchTab(id) {
+  activeTab = id;
+  document.querySelectorAll(".tab-btn").forEach(b => {
+    const on = b.dataset.tab === id;
+    b.setAttribute("aria-selected", String(on));
+  });
+  ["overview", "journey", "value"].forEach(v => {
+    document.getElementById(`view-${v}`).classList.toggle("hidden", v !== id);
+  });
+}
+
+function renderOverview() {
+  const related = selectedNodeId ? getRelatedSet(selectedNodeId) : null;
+  const stack = document.getElementById("arch-stack");
+  const arrows = [
+    "↕ 统一安全接入 · 人的决策与 AI 协同流向对应业务",
+    "↕ 按需组合业务流程 · 由协同与交付中枢统一调度与留痕",
+    "↕ 全程运行于四道安全护栏之内 · 平台安全底线只紧不松",
+    "↕ 对接隔离工作区、多 AI 助手、代码托管与可靠状态底座"
+  ];
+  stack.innerHTML = LAYERS.map((ly, idx) => `
+    <section class="layer ${ly.cls}">
+      <div class="layer-head">
+        <div class="layer-title"><span class="layer-badge">${esc(ly.tag)}</span><strong>${esc(ly.title)}</strong></div>
+        <span class="layer-sub">${esc(ly.sub)}</span>
+      </div>
+      <div class="${ly.grid}">
+        ${ly.items.map(it => {
+          const isSel = it.id === selectedNodeId;
+          const isRel = related && related.has(it.id) && !isSel;
+          const isDim = related && !related.has(it.id);
+          return `
+            <button type="button" class="box ${isRel ? "related" : ""} ${isDim ? "dim" : ""}" data-id="${it.id}" aria-selected="${isSel}">
+              <div class="box-top"><strong>${esc(it.title)}</strong><span class="box-mini">${esc(it.mini)}</span></div>
+              <span>${esc(it.desc)}</span>
+            </button>
+          `;
+        }).join("")}
+      </div>
+    </section>
+    ${idx < arrows.length ? `<div class="flow-arrow"><i>${esc(arrows[idx])}</i></div>` : ""}
+  `).join("");
+
+  stack.querySelectorAll(".box").forEach(btn => {
+    btn.addEventListener("click", () => {
+      selectedNodeId = btn.dataset.id;
+      renderOverview();
+    });
+  });
+
+  const cur = allNodes.get(selectedNodeId) || allNodes.get("b-delivery");
+  const linkedNames = [...getRelatedSet(cur.id)].filter(x => x !== cur.id).map(x => allNodes.get(x)?.title).filter(Boolean);
+  document.getElementById("detail-card").innerHTML = `
+    <div class="detail-head">
+      <h2><span>${esc(cur.title)}</span><span class="box-mini">${esc(cur.layerTag)} · ${esc(cur.mini)}</span></h2>
+      <span class="layer-sub">主要协同：${esc(linkedNames.join("、"))}</span>
+    </div>
+    <div class="detail-grid">
+      <div class="d-col dc-why"><h3>解决什么问题</h3><p>${esc(cur.why)}</p></div>
+      <div class="d-col dc-how"><h3>日常怎么运转</h3><p>${esc(cur.how)}</p></div>
+      <div class="d-col dc-safe"><h3>核心产品保障</h3><p>${esc(cur.safe)}</p></div>
+    </div>
+  `;
+}
+
+function renderJourney() {
+  const grid = document.getElementById("journey-grid");
+  grid.innerHTML = STATIONS.map(st => `
+    <button type="button" class="station" data-id="${st.id}" aria-selected="${st.id === selectedStationId}">
+      <span class="st-num">${esc(st.num)}</span>
+      <strong>${esc(st.title)}</strong>
+      <p>${esc(st.short)}</p>
+    </button>
+  `).join("");
+  grid.querySelectorAll(".station").forEach(btn => {
+    btn.addEventListener("click", () => { selectedStationId = btn.dataset.id; renderJourney(); });
+  });
+
+  const cur = STATIONS.find(s => s.id === selectedStationId) || STATIONS[0];
+  document.getElementById("station-lanes").innerHTML = `
+    <div class="lane-card l-human"><h4>👤 人在这一站做什么</h4><p>${esc(cur.human)}</p></div>
+    <div class="lane-card l-ai"><h4>🤖 AI 团队在这一站做什么</h4><p>${esc(cur.ai)}</p></div>
+    <div class="lane-card l-sys"><h4>🛡️ 协枢平台在这一站守什么</h4><p>${esc(cur.sys)}</p></div>
+  `;
+
+  const fPills = document.getElementById("fallback-pills");
+  fPills.innerHTML = FALLBACKS.map(f => `
+    <button type="button" class="pill-btn" data-id="${f.id}" aria-pressed="${f.id === selectedFallbackId}">${esc(f.label)}</button>
+  `).join("");
+  fPills.querySelectorAll(".pill-btn").forEach(btn => {
+    btn.addEventListener("click", () => { selectedFallbackId = btn.dataset.id; renderJourney(); });
+  });
+  const fb = FALLBACKS.find(f => f.id === selectedFallbackId) || FALLBACKS[0];
+  document.getElementById("fallback-box").innerHTML = `
+    <div class="fb-col"><span>发生了什么</span><p>${esc(fb.what)}</p></div>
+    <div class="fb-col"><span>协枢怎么处置</span><p>${esc(fb.how)}</p></div>
+    <div class="fb-col"><span>最终结果保障</span><p>${esc(fb.result)}</p></div>
+  `;
+}
+
+document.querySelectorAll(".tab-btn").forEach(btn => btn.addEventListener("click", () => switchTab(btn.dataset.tab)));
+document.getElementById("btn-reset-focus").addEventListener("click", () => {
+  selectedNodeId = selectedNodeId ? null : "b-delivery";
+  renderOverview();
+});
+
+switchTab("overview");
+renderOverview();
+renderJourney();
+</script>
+</body>
+</html>

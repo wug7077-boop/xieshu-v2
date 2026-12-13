@@ -9,7 +9,7 @@ import * as communication from '@xieshu-v2/communication';
 import * as containerConfig from '@xieshu-v2/container-config';
 import * as investigations from '@xieshu-v2/investigations';
 import { acceptanceDefinition, acceptanceDigest, acceptanceSubject } from '../src/business/acceptance/index.mjs';
-import { grantAccess } from '../src/control/communication-access.mjs';
+import { digest, grantAccess } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
@@ -73,9 +73,14 @@ test('the task dialog page reaches the control end only as the workbench user en
   const json = { Origin: origin, 'Content-type': 'application/json' };
   const write = (route, method, body, headers = json) => fetch(api + route, { method, headers, body: JSON.stringify(body) });
 
-  assert.deepEqual(await (await fetch(api + 'service')).json(), {
+  const workbenchToken = JSON.parse(await readFile(config.credentialFile, 'utf8')).token;
+  const workbenchGrant = store.communicationGrant(digest(workbenchToken));
+  const serviceInfo = await (await fetch(api + 'service')).json();
+  assert.deepEqual(serviceInfo, {
     service: 'xieshu-communication', version: 1, channel: 'parallel', entry: 'parallel', repositories: [REPO],
+    actor: { role: 'user', entry: 'workbench', principal: workbenchGrant.id },
   });
+  assert.equal('token' in serviceInfo, false);
   // 绑定、提问与确认已读由任务主会话办理，页面没有通往这些接口的代理。
   const bind = await write('threads', 'POST', { repository: REPO, issue: 7, session: SESSION });
   assert.equal(bind.status, 405);

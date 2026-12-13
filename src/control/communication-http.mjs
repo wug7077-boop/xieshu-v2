@@ -9,6 +9,7 @@ import {
   onlyFields,
   validThreadId,
   validateOperationKey,
+  validatePrincipal,
 } from '../domain/communication.mjs';
 
 export const DEFAULT_COMMUNICATION_API = 'http://127.0.0.1:4330';
@@ -211,6 +212,7 @@ export function createCommunicationServer(service, {
         onlyQuery(query, []);
         const { repositories, store, ...info } = service.service();
         return send(200,{ ...info, repositories:repositories.filter(repo => grant.scopes.some(s => s.repository === repo.toLowerCase())),
+          ...(grant.role === 'workbench' && {actor: {role: 'user', entry: 'workbench', principal: grant.id}}),
           ...(['operator','controller'].includes(grant.role) && {senderHealth: wakeGateway?.health() ?? {state: 'sender-unavailable'}}),
           ...(grant.role === 'operator' && store && {storeId: digest(store)}) });
       }
@@ -339,11 +341,14 @@ export function createCommunicationServer(service, {
         if (!['operator','workbench'].includes(grant.role) || entry) denied();
         if (method !== 'POST') throw methodNotAllowed('POST');
         onlyQuery(query, []);
-        const body = onlyFields(await readJson(req), ['operationKey','wakeKey'], '手动重发');
+        const body = onlyFields(await readJson(req), ['operationKey','wakeKey','expectedPrincipal'], '手动重发');
         validateOperationKey(body.operationKey);
         validateOperationKey(body.wakeKey);
+        if (body.expectedPrincipal !== undefined && validatePrincipal(body.expectedPrincipal) !== grant.id) {
+          throw communicationError(409, 'principal-mismatch', '当前授权主体已变化，请核对原提交');
+        }
         if (!wakeGateway) throw communicationError(503,'wake-gateway-unavailable','唤醒网关未就绪');
-        return send(200, await wakeGateway.renudge(threadId, body));
+        return send(200, await wakeGateway.renudge(threadId, {operationKey: body.operationKey, wakeKey: body.wakeKey}));
       }
       if (sub === 'continuation' && tail === undefined && continuation) {
         onlyQuery(query, []);
