@@ -6,21 +6,41 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { selectIntegration } from '../scripts/delivery-verification.mjs';
+import { runIntegrationSuites } from '../scripts/run-integration.mjs';
 
 const script = fileURLToPath(new URL('../scripts/delivery-verification.mjs', import.meta.url));
 
 test('验证选集按变更匹配，合并队列与重跑总是执行适用的完整集成', () => {
   const select = files => selectIntegration('pull_request', 1, files);
-  assert.equal(select(['README.md', 'docs/history/a.md']).mode, 'docs');
+  assert.equal(select(['README.md', 'AGENTS.md', 'docs/history/a.md', 'docs/how-to/delivery-cli.md', 'docs/agents/task-card.md',
+    'docs/explanation/design/协枢组件架构.html', 'docs/explanation/design/architecture-model.json', '.scratch/run/report.md']).mode, 'docs');
+  assert.equal(select(['packages/communication/client/communication.js', 'packages/container-config/src/index.mjs',
+    'test/communication-http.test.mjs', 'test/fixtures/communication-page.mjs', 'bin/stop-guard-hook.mjs',
+    'src/control/stop-guard-runtime.mjs', 'src/control/session-hook-runtime.mjs',
+    'src/control/clarification-hook-runtime.mjs', 'src/control/container-config.mjs', 'src/adapters/channels/client.mjs',
+    '.github/workflows/experiment.yml', 'scripts/check-architecture.mjs']).mode, 'unit-only');
   assert.deepEqual(select(['docs/other/work.md', 'src/control/issue-continuation-client.mjs']).suites,
     ['test/integration/delivery-core-v2.mjs', 'test/integration/issue-continuation.mjs', 'test/integration/read-only-acceptance.mjs']);
+  assert.deepEqual(select(['bin/communication-hook.mjs', 'src/control/communication-hook-runtime.mjs']).suites,
+    ['test/integration/issue-continuation.mjs']);
+  assert.deepEqual(select(['test/fixtures/config-settings.mjs']).suites,
+    ['test/integration/issue-continuation.mjs']);
+  assert.deepEqual(select(['src/business/acceptance/definition.mjs']).suites,
+    ['test/integration/delivery-core-v2.mjs', 'test/integration/issue-continuation.mjs', 'test/integration/read-only-acceptance.mjs']);
+  assert.deepEqual(select(['src/engine/issue-non-delivery.ts']).suites,
+    ['test/integration/issue-continuation.mjs', 'test/integration/read-only-acceptance.mjs']);
+  assert.deepEqual(select(['src/engine/slice-pr-delivery.ts']).suites,
+    ['test/integration/delivery-core-v2.mjs', 'test/integration/delivery-entrypoints.mjs']);
   assert.deepEqual(select(['test/integration/delivery-core-v2-recovery.mjs', 'test/integration/delivery-core-v2.mjs']).suites,
     ['test/integration/delivery-core-v2.mjs']);
   assert.deepEqual(select(['test/integration/issue-intake.mjs', 'test/integration/issue-intake-transport.mjs']).suites,
     ['test/integration/delivery-entrypoints.mjs', 'test/integration/read-only-acceptance.mjs']);
   assert.equal(select(['README.md', 'src/control/unknown.mjs']).mode, 'full');
+  assert.equal(select(['packages/new-unclassified-pkg/src/index.mjs']).mode, 'full');
+  assert.equal(select(['packages/experiment-records/src/live-deliveries.mjs']).mode, 'full');
+  assert.equal(select(['packages/experiment-trace/index.mjs']).mode, 'full');
+  assert.equal(select(['test/fixtures/new-shared-fixture.mjs']).mode, 'full');
   assert.equal(select(['docs/reference/dynamic-policy.json']).mode, 'full');
-  assert.equal(select(['docs/agents/task-card.md']).mode, 'full');
   assert.equal(select([]).mode, 'full');
   assert.equal(selectIntegration('pull_request', 2, ['README.md']).mode, 'full');
   assert.equal(selectIntegration('merge_group', 1, ['README.md']).mode, 'full');
@@ -246,4 +266,40 @@ test('重测 prepare 在 runner 内显式拉取最新目标分支与固定候选
     stdio: ['ignore', 'pipe', 'pipe'],
   }));
   assert.equal(existsSync(prepareOutput), false);
+});
+
+test('runIntegrationSuites 并行执行所选套件、传递入口并发度并在任一套件失败时返回 false', async t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'run-integration-test-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const markerA = path.join(dir, 'a.started');
+  const markerB = path.join(dir, 'b.started');
+  const envOut = path.join(dir, 'env.txt');
+  const scriptA = path.join(dir, 'suite-a.mjs');
+  const scriptB = path.join(dir, 'suite-b.mjs');
+  const scriptFail = path.join(dir, 'suite-fail.mjs');
+  writeFileSync(scriptA, `import { existsSync, writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(markerA)}, '1');
+writeFileSync(${JSON.stringify(envOut)}, process.env.XIESHU_ENTRYPOINTS_CONCURRENCY ?? '');
+const deadline = Date.now() + 5000;
+while (!existsSync(${JSON.stringify(markerB)}) && Date.now() < deadline) {
+  await new Promise(r => setTimeout(r, 20));
+}
+if (!existsSync(${JSON.stringify(markerB)})) process.exit(2);
+`);
+  writeFileSync(scriptB, `import { existsSync, writeFileSync } from 'node:fs';
+writeFileSync(${JSON.stringify(markerB)}, '1');
+const deadline = Date.now() + 5000;
+while (!existsSync(${JSON.stringify(markerA)}) && Date.now() < deadline) {
+  await new Promise(r => setTimeout(r, 20));
+}
+if (!existsSync(${JSON.stringify(markerA)})) process.exit(2);
+`);
+  writeFileSync(scriptFail, 'process.exit(1);\n');
+
+  const ok = await runIntegrationSuites([scriptA, scriptB], { ...process.env, XIESHU_INTEGRATION_CONCURRENCY: '2' });
+  assert.equal(ok, true);
+  assert.equal(readFileSync(envOut, 'utf8'), '2');
+
+  const failed = await runIntegrationSuites([scriptFail], { ...process.env, XIESHU_INTEGRATION_CONCURRENCY: '1' });
+  assert.equal(failed, false);
 });

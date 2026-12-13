@@ -103,6 +103,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     return calls.filter(({context}) => context.gate.id === id);
   }
 
+  const runRecoveryBatch1 = async () => {
   const ci = Promise.withResolvers();
   const allowCi = Promise.withResolvers();
   const review = Promise.withResolvers();
@@ -302,7 +303,9 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       }
     }});
   }
+  };
 
+  const runRecoveryBatch2 = async () => {
   const backoff = [5, 10, 20, 40, 60, 60];
   const effect = {...entries.find(({id}) => id === 'merge-candidate'), id: 'backoff-probe'};
   const polls = [];
@@ -430,6 +433,9 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       },
     },
   }});
+  };
+
+  const runRecoveryBatch3 = async () => {
   // TD-01b Scenario 1: Default 3-round review circuit breaker -> repairHistory -> CLI accept-review-risk -> full pre-publish/pre-merge -> merged.
   const cbSha1 = initial.sha;
   const cbSha2 = '1'.repeat(40);
@@ -761,8 +767,10 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       },
     },
   });
+  };
 
-  // TD-02 Integration Scenarios (run concurrently so the full 5->10->20->40->60->60 timer sequence overlaps with all other checks).
+  // TD-02 Integration Scenarios (run concurrently so the 5->10->20 live timer sequences overlap;
+  // full 5->10->20->40->60->60 cap progression is covered by run(37) and unit tests on nextReadUnavailableDelayMs).
   const decodeJsonPayload = payload => JSON.parse(Buffer.from(payload.data, 'base64').toString('utf8'));
   const td02CompactScenario = async () => {
     const promptSentinel = 'TD02_BULKY_PROMPT_SENTINEL_' + 'x'.repeat(25_000);
@@ -961,11 +969,11 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
         },
       },
     }, async ({handle}) => {
-      const expectedBackoff = [5, 10, 20, 40, 60, 60];
+      const expectedBackoff = [5, 10, 20];
       for (const [index, seconds] of expectedBackoff.entries()) {
         const timer = await until('td02 readonly backoff timer ' + index, async () =>
           (await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes)[index],
-          75_000);
+          30_000);
         assert.equal(Number(timer.timerStartedEventAttributes.startToFireTimeout.seconds), seconds);
         if (index === 0) {
           const current = await handle.query('state');
@@ -984,7 +992,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       const {events} = await handle.fetchHistory();
       assert.equal(events.filter(event => event.timerFiredEventAttributes).length, expectedBackoff.length - 1);
       assert.equal(events.filter(event => event.timerCanceledEventAttributes).length, 2);
-    }, undefined, 'COMPLETED', true, {}, 200_000);
+    }, undefined, 'COMPLETED', true, {}, 60_000);
   };
 
   const td02SideEffectBackoffScenario = async () => {
@@ -1884,6 +1892,9 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   };
 
   const td02Results = await Promise.allSettled([
+    runRecoveryBatch1(),
+    runRecoveryBatch2(),
+    runRecoveryBatch3(),
     td02CompactScenario(),
     td02ReadonlyBackoffScenario(),
     td02SideEffectBackoffScenario(),
@@ -1896,6 +1907,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   if (td02Failed) throw td02Failed.reason;
 
   // #420 integration: 4330 merge approval end-to-end on real deliveryCoreV2 Runs (AC1–AC6).
+  const runMergeApprovalIntegration = async () => {
   const mergeApprovalTemp = await mkdtemp(path.join(tmpdir(), 'xieshu-merge-approval-int-'));
   try {
     const mergeReview59 = Promise.withResolvers();
@@ -2149,8 +2161,10 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   } finally {
     await rm(mergeApprovalTemp, {recursive: true, force: true});
   }
+  };
 
   // #421 integration: 4330 review-risk-acceptance end-to-end on real deliveryCoreV2 Runs (AC1–AC5).
+  const runReviewRiskIntegration = async () => {
   const reviewRiskTemp = await mkdtemp(path.join(tmpdir(), 'xieshu-review-risk-int-'));
   try {
     const blockingFinding421 = {
@@ -2470,6 +2484,14 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   } finally {
     await rm(reviewRiskTemp, {recursive: true, force: true});
   }
+  };
+
+  const approvalResults = await Promise.allSettled([
+    runMergeApprovalIntegration(),
+    runReviewRiskIntegration(),
+  ]);
+  const approvalFailed = approvalResults.find(result => result.status === 'rejected');
+  if (approvalFailed) throw approvalFailed.reason;
 
   console.log('deliveryCoreV2 #328+: 35 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence, #420 4330 merge-approval & #421 4330 review-risk-acceptance + CLI conflict + restart recovery)');
 }

@@ -89,7 +89,7 @@ CLI 依次使用命令末尾的 `--approval-file <路径>`、环境变量 `PILOT
 
 收到 `accepted` 后，原 Run 继续重测、复核及合并。运行端在重测前再次核对批准原件，即使 CLI 无法解析本地路径也需要此项证据。原件暂不可用时，门禁保留原操作键等待重试，恢复原件后可继续。原件与批准绑定冲突时门禁阻断。用 `get` 查最终 `phase: "merged"` 与 `mergeSha`。[分离式门禁与原 Run](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
 
-在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。全量入口执行四套回归：独立只读验收、父单协调与唤醒网关、V2 交付核（含恢复场景）、工单及切片发布入口。测试启动隔离 Temporal，使用临时 SQLite、Git 工作树和 Orca、GitHub 响应夹具。正式迭代试验另按 16 个固定场景对照基线与候选。[迭代试验](#每次迭代的流程试验)
+在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。全量入口通过 `scripts/run-integration.mjs` 并行执行四套回归：独立只读验收、父单协调与唤醒网关、V2 交付核（含恢复场景）、工单及切片发布入口（可用 `XIESHU_INTEGRATION_CONCURRENCY`、`XIESHU_ENTRYPOINTS_CONCURRENCY` 调整并发度）。测试启动隔离 Temporal，使用临时 SQLite、Git 工作树和 Orca、GitHub 响应夹具。正式迭代试验另按 16 个固定场景对照基线与候选。[迭代试验](#每次迭代的流程试验)
 
 工单入口回归在回环端口 4328 和 4330 均无监听时验证受管工单默认开工、发布和原 Run 续办。若本机正在运行这两个服务，可在私有回环网络运行集成回归。
 
@@ -174,7 +174,7 @@ S14a 和 S14b 分别以 `split` 和 `combined` 发布一组已验收的切片。
 
 本地记录默认位于 `$(git rev-parse --path-format=absolute --git-common-dir)/experiments/`，同仓库的工作树共享，重跑产生独立目录。需要指定位置时传 `--out <新目录>`。其他平台可用 `TEMPORAL_CLI` 指向现有的兼容 CLI。运行未提交的流程改动前，请先提交一个本地候选，报告会精确绑定该提交。
 
-GitHub 在 PR 更新、推入 main 或手工触发时运行这组对照。新建或重新打开 PR 时与目标分支比较，随后每次更新优先与该 PR 的上一个候选比较。先前的提交通常可从 Git 历史取得；若强推后无法取得，使用目标分支并在 manifest 记录原因。main 推送使用推送前后的两个提交。完整证据包随 Actions 运行保留 90 天。默认分支启用归档工作流后，每次本仓 PR 或 main 试验的精简报告会追加到 `experiment-history` 分支，按提交、运行号与重试次数索引。
+GitHub 在触及交付核心、试验驱动或集成路径的 PR 更新、推入 main 或手工触发时运行这组对照。新建或重新打开 PR 时与目标分支比较，随后每次更新优先与该 PR 的上一个候选比较。先前的提交通常可从 Git 历史取得；若强推后无法取得，使用目标分支并在 manifest 记录原因。main 推送使用推送前后的两个提交。完整证据包随 Actions 运行保留 90 天。默认分支启用归档工作流后，每次本仓 PR 或 main 试验的精简报告会追加到 `experiment-history` 分支，按提交、运行号与重试次数索引。
 
 ### 平台化隔离基线
 

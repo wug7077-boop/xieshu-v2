@@ -9,28 +9,169 @@ const deliveryCore = 'test/integration/delivery-core-v2.mjs';
 const entrypoints = 'test/integration/delivery-entrypoints.mjs';
 const suites = new Set([readOnly, continuation, deliveryCore, entrypoints]);
 
+// Statically isolated UI / DSH / workbench packages (enforced by check:architecture).
+// Kept as an explicit allowlist so any newly added shared package fails closed to full integration.
+const isolatedPackages = new Set([
+  'agent-profiles',
+  'ci-panorama',
+  'communication',
+  'container-config',
+  'daemon-client',
+  'document-governance',
+  'experiment-runner',
+  'experiment-workbench',
+  'gate-diagnostics',
+  'investigations',
+  'issue-observer',
+  'precommit-workbench',
+  'project-admin',
+  'project-console',
+  'workbench-shell',
+  'worktrees',
+]);
+
+const nonIntegrationExact = new Set([
+  '.dependency-cruiser.cjs',
+  '.github/workflows/experiment.yml',
+  '.github/workflows/experiment-archive.yml',
+  'bin/clarification-hook.mjs',
+  'bin/experiment.mjs',
+  'bin/im-connector.mjs',
+  'bin/pretool-guard-hook.mjs',
+  'bin/product-flows.mjs',
+  'bin/stop-guard-hook.mjs',
+  'bin/workbench.mjs',
+  'packages/experiment-records/cordis.patch.yml',
+  'scripts/baseline-4449faf-hooks.mjs',
+  'scripts/baseline-4449faf-intake.mjs',
+  'scripts/baseline-4449faf.mjs',
+  'scripts/benchmark-hook-cold-start.mjs',
+  'scripts/check-architecture.mjs',
+  'scripts/generate-architecture-html.mjs',
+  'scripts/generate-governance-overview.mjs',
+  'scripts/hook-closure-baseline.json',
+  'scripts/hook-closure.mjs',
+  'src/agents/orca-model-catalog.mjs',
+  'src/control/gate-diagnostics.mjs',
+  'src/control/gate-publication-evidence.mjs',
+  'src/control/requirement-clarification.mjs',
+  'src/control/session-hook-config.mjs',
+  'src/control/session-hook-runtime.mjs',
+  'test/fixtures/clarification-control.mjs',
+  'test/fixtures/clarification-recover.mjs',
+  'test/fixtures/communication-page.mjs',
+  'test/fixtures/config-archive.mjs',
+  'test/fixtures/hook-db-lock.mjs',
+  'test/fixtures/project-injection.mjs',
+  'test/fixtures/replay-provenance.md',
+  'test/fixtures/stop-latency-budget.mjs',
+  'test/fixtures/structured-session.mjs',
+  'test/fixtures/workbench-control.mjs',
+  'test/integration/baseline-4449faf-hooks.test.mjs',
+  'test/integration/baseline-4449faf-independence.test.mjs',
+  'test/integration/delivery-core-v2-experiment-fixture.mjs',
+  'test/integration/delivery-core-v2-experiment.mjs',
+  'test/integration/writer-contention-transport.mjs',
+  'test/integration/writer-contention.mjs',
+]);
+
+function isDocPath(file) {
+  return file === 'README.md' ||
+    file === 'AGENTS.md' ||
+    /^docs\/.*\.md$/.test(file) ||
+    /^docs\/explanation\/design\/[^/]+\.html$/.test(file) ||
+    file === 'docs/explanation/design/architecture-model.json' ||
+    file.startsWith('.scratch/');
+}
+
+function isNonIntegrationPath(file) {
+  if (nonIntegrationExact.has(file)) return true;
+  if (/^test\/[^/]+\.test\.mjs$/.test(file)) return true;
+  if (/^test\/fixtures\/[^/]+\.json$/.test(file)) return true;
+  if (file.startsWith('packages/')) {
+    const pkg = file.split('/')[1];
+    if (isolatedPackages.has(pkg)) return true;
+    if (pkg === 'experiment-records' && file.startsWith('packages/experiment-records/client/')) return true;
+  }
+  if (file.startsWith('src/adapters/channels/') || file.startsWith('src/lab/')) return true;
+  return /^src\/(control|domain)\/(?:clarification|stop-guard|pretool-guard|agent-profiles|document-audit|document-governance|investigation)(?:-.*)?\.mjs$/.test(file) ||
+    /^src\/control\/(?:container-config|config-(?:inspect|migration|metadata|schema)|im-)(?:.*)\.mjs$/.test(file);
+}
+
 export function selectIntegration(event, attempt, files) {
   const full = reason => ({ mode: 'full', reason, suites: ['npm run test:integration'] });
   if (event === 'merge_group') return full('合并队列组合版本');
   if (attempt > 1) return full('重新执行 PR 验证');
   if (!files.length) return full('没有可用于选择测试的路径');
   const selected = new Set();
+  let onlyDocs = true;
   for (const file of files) {
-    if (file === 'README.md' || /^docs\/(?:explanation|history|other|reference)\/.*\.md$/.test(file)) continue;
+    if (isDocPath(file)) continue;
+    onlyDocs = false;
+    if (isNonIntegrationPath(file)) continue;
     if (suites.has(file)) selected.add(file);
     else if (file === 'test/integration/delivery-core-v2-recovery.mjs') selected.add(deliveryCore);
     else if (file === 'test/integration/issue-intake-transport.mjs') {
       selected.add(readOnly);
       selected.add(entrypoints);
-    } else if (file === 'test/integration/issue-intake.mjs') selected.add(entrypoints);
-    else if (/^src\/(control|domain)\/issue-continuation(?:-.*)?\.mjs$/.test(file)) {
+    } else if (
+      file === 'test/integration/issue-intake.mjs' ||
+      file === 'test/integration/slice-collection.mjs' ||
+      file === 'test/integration/slice-collection-transport.mjs' ||
+      file === 'test/integration/slice-pr-delivery.mjs' ||
+      file === 'test/integration/slice-pr-delivery-fixture.mjs' ||
+      file === 'test/integration/slice-pr-delivery-gh.cjs'
+    ) {
+      selected.add(entrypoints);
+    } else if (/^src\/(control|domain)\/issue-continuation(?:-.*)?\.mjs$/.test(file)) {
       selected.add(continuation);
       selected.add(deliveryCore);
       selected.add(readOnly);
+    } else if (
+      file === 'src/control/communication-hook.mjs' ||
+      file === 'src/control/communication-hook-runtime.mjs' ||
+      file === 'bin/communication-hook.mjs' ||
+      file === 'src/engine/issue-continuation.ts'
+    ) {
+      selected.add(continuation);
+    } else if (
+      file === 'src/control/communication-http.mjs' ||
+      file === 'src/control/communication-cli.mjs' ||
+      file === 'src/control/communication-drive.mjs' ||
+      file === 'src/control/communication-native-turn.mjs' ||
+      file === 'src/control/communication-schedule-guard.mjs' ||
+      file === 'src/control/issue-worker-mail.mjs'
+    ) {
+      selected.add(continuation);
+      selected.add(deliveryCore);
+      selected.add(readOnly);
+    } else if (file === 'test/fixtures/config-settings.mjs') {
+      selected.add(continuation);
+    } else if (file.startsWith('src/business/acceptance/')) {
+      selected.add(readOnly);
+      selected.add(continuation);
+      selected.add(deliveryCore);
+    } else if (file === 'src/engine/issue-non-delivery.ts') {
+      selected.add(readOnly);
+      selected.add(continuation);
+    } else if (
+      file === 'src/engine/parallel-slices.ts' ||
+      file === 'src/engine/slice-pr-delivery.ts' ||
+      file === 'src/domain/slice-delivery.mjs' ||
+      /^src\/control\/(?:run-slices|run-slice-pr-delivery|slice-pr)/.test(file)
+    ) {
+      selected.add(entrypoints);
+      selected.add(deliveryCore);
+    } else if (
+      file === 'packages/experiment-records/src/live-slice-collection.mjs' ||
+      file === 'packages/experiment-records/src/live-slice-pr-delivery.mjs'
+    ) {
+      selected.add(entrypoints);
     } else return full('包含共享代码、配置或未映射的变更');
   }
   if (selected.size) return { mode: 'selected', reason: '变更命中集成用例', suites: [...selected].sort() };
-  return { mode: 'docs', reason: '仅说明文档，基础检查已覆盖本轮必跑项', suites: [] };
+  if (onlyDocs) return { mode: 'docs', reason: '仅说明文档或设计快照，基础检查已覆盖本轮必跑项', suites: [] };
+  return { mode: 'unit-only', reason: '仅涉及独立工作台、单测或非交付集成模块，基础检查与全量单测已覆盖', suites: [] };
 }
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trimEnd();
@@ -135,7 +276,8 @@ function verify(env) {
     const cli = path.join(git('rev-parse', '--path-format=absolute', '--git-common-dir'), 'experiment-tools', 'temporal');
     const testEnv = { ...env, TEMPORAL_CLI: cli };
     if (selection.mode === 'full') run('npm', ['run', 'test:integration'], testEnv);
-    else for (const file of selection.suites) run(process.execPath, [file], testEnv);
+    else if (selection.suites.length > 1) run(process.execPath, ['scripts/run-integration.mjs', ...selection.suites], testEnv);
+    else run(process.execPath, [selection.suites[0]], testEnv);
   }
   writeFileSync(path.join(env.RUNNER_TEMP, 'delivery-verification.json'), JSON.stringify({
     ...receipt, status: 'passed', basicChecks: ['npm run check:architecture', 'npm test'],

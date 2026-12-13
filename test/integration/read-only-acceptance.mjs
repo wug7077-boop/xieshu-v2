@@ -75,7 +75,8 @@ async function startWorker(server, taskQueue, workflowsPath, activities) {
 }
 async function until(predicate, message, timeoutMs = 40_000) {
   for (const deadline = Date.now() + timeoutMs; Date.now() < deadline;) {
-    if (await predicate()) return;
+    const value = await predicate();
+    if (value) return value;
     await delay(100);
   }
   throw new Error(`等待超过 ${timeoutMs} 毫秒：${message}`);
@@ -339,12 +340,19 @@ async function main() {
       const handle = await server.client.workflow.start('readOnlyAcceptance',
         { workflowId: 'issue-27-intake', taskQueue, args: [request] });
       try {
+        const timer = await until(async () =>
+          (await historyOf(handle)).events.find(event => event.timerStartedEventAttributes),
+          '观察失败后登记 60 秒退避定时器');
+        assert.equal(Number(timer.timerStartedEventAttributes.startToFireTimeout.seconds), 60);
+        await handle.signal('recheckIssueWorktree');
         const result = await handle.result();
         assert.deepEqual(result, { phase: 'closed', acceptance: { status: 'read-back', sessionId: 'session-main',
           sequence: 9, eventId: 'event-9', at: '2026-11-29T00:00:00.000Z', operationKey: 'issue-27:conclusion' } });
         assert.equal(world.watches, 2, '失败的观察只重新发起一次');
         const history = await historyOf(handle);
         assert.equal(failuresOf(history, 'watchAcceptanceConclusion').length, 1, '失败的观察记入历史一次');
+        assert.equal(history.events.filter(event => event.timerCanceledEventAttributes).length, 1, '复核信号立即取消等待中的退避定时器');
+        await Worker.runReplayHistory({workflowsPath: nonDeliveryWorkflow}, await handle.fetchHistory(), handle.workflowId);
       } finally {
         await worker.stop();
       }

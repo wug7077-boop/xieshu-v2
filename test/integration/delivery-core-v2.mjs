@@ -121,75 +121,75 @@ try {
   }
 
   const checks = ['v1', 'v2'].map(version => ({...gate('check', 'readonly', version), evaluate: evidence}));
-  const versions = await Promise.all(checks.map((check, index) => {
-    return run(10 + index, [check], checks, async ({handle, threadId, runId}) => {
-      assert.equal((await handle.result()).phase, 'closed');
-      assert.ok(store.transitionEvents(threadId, runId).length >= 5);
-    });
-  }));
-  await saveFixture('manifest-versions', {histories: versions});
-
   const upstream = gate('upstream');
   const waiting = gate('waiting');
   const seen = [];
   const watcher = Promise.withResolvers();
   const cancelled = Promise.withResolvers();
-  const drift = await run(12, [upstream, waiting], {
-    upstream: {...upstream, evaluate(context) {
-      seen.push([context.target.sha, context.target.baseSha, context.target.pr, context.target.policyDigest]);
-      return evidence(context);
-    }},
-    waiting: {...waiting, async evaluate(context) {
-      if (context.target.baseSha === target.baseSha) return evidence(context, 'wait');
-      assert.equal(await cancelled.promise, true);
-      return evidence(context);
-    },
-      async watch(context) {
-        watcher.resolve();
-        try {
-          await delay(25_000, undefined, {signal: context.cancellationSignal});
-          return evidence(context, 'wait');
-        } finally { cancelled.resolve(context.cancellationSignal.aborted); }
-      }},
-  }, async ({handle}) => {
-    await watcher.promise;
-    assert.equal((await handle.query('state')).verdict, 'wait');
-    const changed = {...target, baseSha: 'c'.repeat(40)};
-    await handle.signal('deliveryTargetChanged', changed);
-    const result = await handle.result();
-    assert.equal(await cancelled.promise, true);
-    assert.equal(result.target.baseSha, changed.baseSha);
-    assert.deepEqual(seen, [target, changed].map(candidate =>
-      [candidate.sha, candidate.baseSha, candidate.pr, candidate.policyDigest]));
-  });
-  await saveFixture('target-drift', drift);
-
   const a = gate('first-effect', 'side-effect');
   const b = gate('second-effect', 'side-effect');
   const writes = [];
   const reconcile = [];
-  const lost = await run(13, [a, b], {
-    [a.id]: {...a, provider: a.id, dispatch(key) { writes.push([a.id, key]); return applied({ok: true}); }, reconcile: assert.fail},
-    [b.id]: {...b, provider: b.id, dispatch: assert.fail, reconcile(key) {
-      reconcile.push(key);
-      if (reconcile.length === 1) throw new Error('Original provider read unavailable');
-      return applied({ok: true});
-    }},
-  }, async ({handle, threadId, runId}) => {
-    assert.equal((await handle.result()).phase, 'closed');
-    assert.deepEqual(writes.map(([id]) => id), [a.id, b.id]);
-    assert.deepEqual(reconcile, [writes[1][1], writes[1][1]]);
-    assert.deepEqual(store.transitionEvents(threadId, runId).map(row => row.payload.state.verdict).filter(Boolean),
-      ['reconcile-required', 'read-unavailable', 'pass', 'pass', 'pass']);
-  }, activities => ({
-    async dispatchGateOnce(context, key) {
-      if (context.gate.id === a.id) return activities.dispatchGateOnce(context, key);
-      assert.equal(store.transitionGateIntent(key, 'dispatched').changed, true);
-      writes.push([b.id, key]);
-      throw ApplicationFailure.nonRetryable('External effect applied but the Activity receipt was lost', 'VerificationRerunUncertain');
-    },
-  }));
-  await saveFixture('lost-dispatch-receipt', lost);
+  const [versions, drift, lost] = await Promise.all([
+    Promise.all(checks.map((check, index) => run(10 + index, [check], checks, async ({handle, threadId, runId}) => {
+      assert.equal((await handle.result()).phase, 'closed');
+      assert.ok(store.transitionEvents(threadId, runId).length >= 5);
+    }))),
+    run(12, [upstream, waiting], {
+      upstream: {...upstream, evaluate(context) {
+        seen.push([context.target.sha, context.target.baseSha, context.target.pr, context.target.policyDigest]);
+        return evidence(context);
+      }},
+      waiting: {...waiting, async evaluate(context) {
+        if (context.target.baseSha === target.baseSha) return evidence(context, 'wait');
+        assert.equal(await cancelled.promise, true);
+        return evidence(context);
+      },
+        async watch(context) {
+          watcher.resolve();
+          try {
+            await delay(25_000, undefined, {signal: context.cancellationSignal});
+            return evidence(context, 'wait');
+          } finally { cancelled.resolve(context.cancellationSignal.aborted); }
+        }},
+    }, async ({handle}) => {
+      await watcher.promise;
+      assert.equal((await handle.query('state')).verdict, 'wait');
+      const changed = {...target, baseSha: 'c'.repeat(40)};
+      await handle.signal('deliveryTargetChanged', changed);
+      const result = await handle.result();
+      assert.equal(await cancelled.promise, true);
+      assert.equal(result.target.baseSha, changed.baseSha);
+      assert.deepEqual(seen, [target, changed].map(candidate =>
+        [candidate.sha, candidate.baseSha, candidate.pr, candidate.policyDigest]));
+    }),
+    run(13, [a, b], {
+      [a.id]: {...a, provider: a.id, dispatch(key) { writes.push([a.id, key]); return applied({ok: true}); }, reconcile: assert.fail},
+      [b.id]: {...b, provider: b.id, dispatch: assert.fail, reconcile(key) {
+        reconcile.push(key);
+        if (reconcile.length === 1) throw new Error('Original provider read unavailable');
+        return applied({ok: true});
+      }},
+    }, async ({handle, threadId, runId}) => {
+      assert.equal((await handle.result()).phase, 'closed');
+      assert.deepEqual(writes.map(([id]) => id), [a.id, b.id]);
+      assert.deepEqual(reconcile, [writes[1][1], writes[1][1]]);
+      assert.deepEqual(store.transitionEvents(threadId, runId).map(row => row.payload.state.verdict).filter(Boolean),
+        ['reconcile-required', 'read-unavailable', 'pass', 'pass', 'pass']);
+    }, activities => ({
+      async dispatchGateOnce(context, key) {
+        if (context.gate.id === a.id) return activities.dispatchGateOnce(context, key);
+        assert.equal(store.transitionGateIntent(key, 'dispatched').changed, true);
+        writes.push([b.id, key]);
+        throw ApplicationFailure.nonRetryable('External effect applied but the Activity receipt was lost', 'VerificationRerunUncertain');
+      },
+    })),
+  ]);
+  await Promise.all([
+    saveFixture('manifest-versions', {histories: versions}),
+    saveFixture('target-drift', drift),
+    saveFixture('lost-dispatch-receipt', lost),
+  ]);
 
   consumeDeliveryTransitions(store);
   const check = gate('human-check');
@@ -308,67 +308,6 @@ try {
         return activities.publishTransitionEvent(event);
       },
     }));
-  const expectedLatestVersions = new Map([
-    ['candidate-base', 'v1'],
-    ['review-dispatch', 'v1'],
-    ['candidate-review', 'v4'],
-    ['push-initial-candidate', 'v2'],
-    ['publish-candidate', 'v2'],
-    ['publication-readback', 'v1'],
-    ['candidate-verification', 'v2'],
-    ['merge-review', 'v4'],
-    ['verification-rerun', 'v1'],
-    ['verified-rerun', 'v3'],
-    ['merge-candidate', 'v1'],
-    ['author-feedback', 'v3'],
-  ]);
-  assert.deepEqual(
-    new Map(issueDeliveryManifest.entries.map(pin => [pin.id, pin.implementationVersion])),
-    expectedLatestVersions,
-  );
-  const pinAt = (entry, version) => ({...entry, implementationVersion: version,
-    paramsDigest: createHash('sha256').update(JSON.stringify([entry.id, version])).digest('hex')});
-  const legacyV1Entries = issueDeliveryManifest.entries.map(entry => pinAt(entry, 'v1'));
-  const legacyRerunV2Entries = legacyV1Entries.map(entry =>
-    entry.id === 'verified-rerun' ? pinAt(entry, 'v2') : entry);
-  const legacyReviewV2Entries = issueDeliveryManifest.entries.map(entry =>
-    ['candidate-review', 'merge-review', 'author-feedback'].includes(entry.id) ? pinAt(entry, 'v2') : entry);
-  const legacyReviewV3Entries = issueDeliveryManifest.entries.map(entry =>
-    ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v3')
-      : entry.id === 'author-feedback' ? pinAt(entry, 'v2') : entry);
-  for (const [issue, entries] of [
-    [20, legacyV1Entries],
-    [21, legacyRerunV2Entries],
-    [28, legacyReviewV2Entries],
-    [29, legacyReviewV3Entries],
-    [27, issueDeliveryManifest.entries],
-  ]) {
-    const manifestProviders = Object.fromEntries(entries.map(pin => [pin.id, pin.kind === 'readonly'
-      ? {...pin, evaluate: evidence}
-      : {...pin, provider: pin.id, dispatch: () => applied({ok: true}), reconcile: assert.fail}]));
-    await run(issue, entries, manifestProviders, async ({handle}) => {
-      assert.equal((await handle.result()).phase, 'closed');
-    }, (_activities, {threadId, runId}) => {
-      // The production factory must load all historical v1, verified-rerun@v2, review@v2, review@v3, and latest v4/v3 pins.
-      const {validateGateStage} = issueDeliveryCoreActivities({request: {workflowId: threadId, repository,
-        stateRoot: root, gateManifest: parseGateManifest(entries)}, project: profile, managed: {}, filename, runId});
-      return {validateGateStage};
-    });
-  }
-
-  // Startup validation rejects invalid maxReviewRounds or explicit maxReviewRounds paired with legacy review pins non-retryably.
-  for (const [issue, badRounds] of [[50, 0], [51, 21]]) {
-    await run(issue, [check], {[check.id]: {...check, evaluate: evidence}}, async ({handle}) => {
-      await assert.rejects(handle.result(), error => error?.cause?.type === 'DeliveryCoreAdmissionRejected');
-    }, undefined, 'FAILED', true, {maxReviewRounds: badRounds});
-  }
-  const legacyV3Providers = Object.fromEntries(legacyReviewV3Entries.map(pin => [pin.id, pin.kind === 'readonly'
-    ? {...pin, evaluate: evidence}
-    : {...pin, provider: pin.id, dispatch: () => applied({ok: true}), reconcile: assert.fail}]));
-  await run(52, legacyReviewV3Entries, legacyV3Providers, async ({handle}) => {
-    await assert.rejects(handle.result(), error => error?.cause?.type === 'DeliveryCoreAdmissionRejected');
-  }, undefined, 'FAILED', false, {maxReviewRounds: 3});
-
   // Watch-only verdicts must replace obsolete work. Cancellation must also persist its own terminal projection.
   const first = gate('first-block');
   const second = gate('watched-check');
@@ -395,177 +334,6 @@ try {
     assert.equal(store.pendingWakeOutbox(threadId).length, 0);
   }, undefined, 'CANCELED');
 
-  let cleared = false;
-  await run(19, [check], {[check.id]: {...check, evaluate: c => evidence(c, cleared ? 'pass' : 'block-for-human')}},
-    async ({handle, threadId, runId, service}) => {
-      const item = await until('claim before close', async () => (await handle.query('continuationState')).items[0]);
-      const thread = store.communicationThread(threadId);
-      const actor = {role: 'agent', session: thread.sessionId};
-      const continuation = issueContinuationClient(store);
-      const {claim} = await continuation(thread, 'claim', {id: item.id}, actor);
-      const message = await service.message(threadId, {operationKey: claim.operationKey, text: 'Result posted before closure'}, actor);
-      const body = {id: item.id, operationKey: claim.operationKey, sequence: message.sequence, outcome: 'completed'};
-      cleared = true;
-      await handle.signal('recheckIssueWorktree');
-      const end = await handle.result();
-      assert.equal(end.continuation.items[0].disposition, 'continuation-abandoned');
-      const late = await continuation(thread, 'result', body, actor);
-      assert.equal(late.reason, 'continuation-abandoned');
-      assert.deepEqual(await continuation(thread, 'result', body, actor), late);
-      assert.equal(store.continuationCommand({threadId, runId, action: 'finish', operationKey: claim.operationKey}).status, 'rejected');
-    });
-  let closeWithPending = false;
-  const closingOutage = await run(22, [check], {[check.id]: {...check, evaluate: c => evidence(c, closeWithPending ? 'pass' : 'block-for-human')}},
-    async ({handle, threadId, runId, service}) => {
-      const item = await until('claim before outage', async () => (await handle.query('continuationState')).items[0]);
-      const thread = store.communicationThread(threadId);
-      const actor = {role: 'agent', session: thread.sessionId};
-      let claim;
-      const offline = issueContinuationClient(store, {
-        async openV2(_reservation, action, command, updateId) {
-          if (action === 'claim') claim = (await handle.executeUpdate('claimContinuation', {updateId, args: [command]})).claim;
-          throw new Error('4330 unavailable after committing the command');
-        },
-      });
-      await assert.rejects(offline(thread, 'claim', {id: item.id}, actor), {status: 503});
-      const result = await service.message(threadId, {operationKey: claim.operationKey, text: 'Ready before 4330 outage'}, actor);
-      const finish = {id: item.id, operationKey: claim.operationKey, sequence: result.sequence, outcome: 'completed'};
-      const equivalent = {...finish, commandKey: 'same-result-sent-again'};
-      await assert.rejects(offline(thread, 'result', finish, actor), {status: 503});
-      await assert.rejects(offline(thread, 'result', equivalent, actor), {status: 503});
-      const finishKeys = [claim.operationKey, equivalent.commandKey].map(operationKey => ({threadId, runId, action: 'finish', operationKey}));
-      const pending = finishKeys.map(key => store.continuationCommand(key));
-      assert.deepEqual(pending.map(row => row.status), ['pending', 'pending']);
-      assert.notEqual(pending[0].updateId, pending[1].updateId);
-      closeWithPending = true;
-      await handle.signal('recheckIssueWorktree');
-      const ended = await handle.result();
-      const settlement = ended.continuation.items[0].result;
-      assert.equal(settlement.eventId, result.eventId);
-      const applied = finishKeys.map(key => store.continuationCommand(key));
-      assert.deepEqual(applied.map(row => row.status), ['applied', 'applied']);
-      assert.deepEqual(applied.map(row => row.result), [settlement, settlement].map(result => ({status: 'settled', result})));
-      assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'continuation.finished').length, 1);
-
-      const claimKey = {threadId, runId, action: 'claim', operationKey: item.id};
-      const transient = issueContinuationClient(store, {
-        openV2: (_reservation, _action, _body, updateId) => readClosedContinuationUpdate({
-          fetchHistory: () => handle.fetchHistory(),
-          getUpdateHandle: () => ({result() { throw new Error('transient receipt poll deadline'); }}),
-        }, updateId),
-      });
-      await assert.rejects(transient(thread, 'claim', {id: item.id}, actor), {status: 503});
-      assert.equal(store.continuationCommand(claimKey).status, 'pending');
-      const restored = await issueContinuationClient(store)(thread, 'claim', {id: item.id}, actor);
-      assert.deepEqual(restored.claim, claim);
-      assert.equal(restored.status, 'claimed');
-    });
-  assert.ok(closingOutage.events.some(event => event.timerFiredEventAttributes));
-  assert.ok(!closingOutage.events.some(event =>
-    event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'finishContinuation'));
-  await saveFixture('outage-continuation', {restart: outage, close: closingOutage});
-
-  const readingCanceledFinish = Promise.withResolvers();
-  const releaseCanceledFinish = Promise.withResolvers();
-  await run(26, [check], {[check.id]: {...check, evaluate: c => evidence(c, 'block-for-human')}},
-    async ({handle, threadId, runId}) => {
-      const item = await until('claim before canceling the Run', async () => (await handle.query('continuationState')).items[0]);
-      const thread = store.communicationThread(threadId);
-      const actor = {role: 'agent', session: thread.sessionId};
-      const continuation = issueContinuationClient(store);
-      const {claim} = await continuation(thread, 'claim', {id: item.id}, actor);
-      // No result message matches this sequence, so cutoff settlement cannot apply the command.
-      const finish = {id: item.id, operationKey: claim.operationKey, sequence: 1, outcome: 'completed'};
-      const firstAttempt = assert.rejects(continuation(thread, 'result', finish, actor), {status: 503});
-      try {
-        await readingCanceledFinish.promise;
-        await handle.cancel();
-        await assert.rejects(handle.result({followRuns: false}));
-        await firstAttempt;
-        const key = {threadId, runId, action: 'finish', operationKey: claim.operationKey};
-        const pending = store.continuationCommand(key);
-        assert.equal(pending.status, 'pending');
-        const {events} = await handle.fetchHistory();
-        const accepted = events.find(event =>
-          event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.meta?.updateId === pending.updateId);
-        assert.ok(accepted);
-        const receipt = events.map(event => event.workflowExecutionUpdateCompletedEventAttributes).find(receipt =>
-          receipt?.acceptedEventId?.toString() === accepted.eventId.toString());
-        assert.match(receipt?.outcome?.failure?.message ?? '', /activity cancelled/i);
-        assert.equal(store.latestTransitionEvent(threadId, runId).payload.continuation.items[0].disposition, 'continuation-abandoned');
-
-        const terminal = await continuation(thread, 'result', finish, actor);
-        assert.deepEqual(terminal, {status: 'blocked', reason: 'continuation-abandoned'});
-        assert.equal(store.continuationCommand(key).status, 'rejected');
-        assert.deepEqual(store.continuationCommand(key).result, terminal);
-        assert.deepEqual(await continuation(thread, 'result', finish, actor), terminal);
-      } finally { releaseCanceledFinish.resolve(); }
-    }, activities => ({
-      async readContinuationResult(...args) {
-        readingCanceledFinish.resolve();
-        await releaseCanceledFinish.promise;
-        return activities.readContinuationResult(...args);
-      },
-    }), 'CANCELED');
-
-  const verifyingFinish = Promise.withResolvers();
-  const releaseEvidence = Promise.withResolvers();
-  await run(25, [check], {[check.id]: {...check, evaluate: c => evidence(c, 'block-for-human')}},
-    async ({handle, threadId, runId, workflowId, service}) => {
-      const item = await until('claim before terminating Run', async () => (await handle.query('continuationState')).items[0]);
-      const thread = store.communicationThread(threadId);
-      const actor = {role: 'agent', session: thread.sessionId};
-      const continuation = issueContinuationClient(store);
-      const {claim} = await continuation(thread, 'claim', {id: item.id}, actor);
-      const result = await service.message(threadId, {operationKey: claim.operationKey, text: 'Result before termination'}, actor);
-      const finish = {id: item.id, operationKey: claim.operationKey, sequence: result.sequence, outcome: 'completed'};
-      const firstAttempt = continuation(thread, 'result', finish, actor).catch(error => error);
-      try {
-        await verifyingFinish.promise;
-        await handle.terminate('Interrupt the accepted finish before its Activity completes');
-        const {status} = await handle.describe();
-        assert.equal(status.name, 'TERMINATED');
-        observeDeliveryTermination(filename, {workflowId, runId, threadId, repository}, status.name);
-        assert.equal((await firstAttempt).status, 503);
-
-        const key = {threadId, runId, action: 'finish', operationKey: claim.operationKey};
-        const row = store.continuationCommand(key);
-        assert.equal(row.status, 'pending');
-        const {events} = await handle.fetchHistory();
-        assert.ok(events.some(event => event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.meta?.updateId === row.updateId));
-        assert.ok(!events.some(event => event.workflowExecutionUpdateCompletedEventAttributes?.meta?.updateId === row.updateId));
-        const terminal = await continuation(thread, 'result', finish, actor);
-        assert.deepEqual(terminal, {status: 'blocked', reason: 'continuation-abandoned'});
-        assert.equal(store.continuationCommand(key).status, 'rejected');
-        assert.deepEqual(await continuation(thread, 'result', finish, actor), terminal);
-      } finally { releaseEvidence.resolve(); }
-    }, activities => ({
-      async readContinuationResult(...args) {
-        verifyingFinish.resolve();
-        await releaseEvidence.promise;
-        return activities.readContinuationResult(...args);
-      },
-    }), 'TERMINATED');
-
-  const early = gate('early-read');
-  const expiring = gate('short-lived-rejection');
-  let deliveredWatch = false;
-  await run(23, [early, expiring], {
-    [early.id]: {...early, async evaluate(c) {
-      if (deliveredWatch) await delay(2600);
-      return evidence(c);
-    }},
-    [expiring.id]: {...expiring, evaluate: c => evidence(c, deliveredWatch ? 'pass' : 'wait'), watch(c) {
-      deliveredWatch = true;
-      return {...evidence(c, 'reject-to-author'), expiresAt: Date.now() + 2000};
-    }},
-  }, async ({handle, threadId, runId}) => {
-    assert.equal((await handle.result()).phase, 'closed');
-    assert.ok(deliveredWatch);
-    assert.ok(!store.transitionEvents(threadId, runId).some(row =>
-      ['reject-to-author', 'read-unavailable'].includes(row.payload.state.verdict)));
-  });
-
   let changedVerdict = 'block-for-human';
   await run(24, [check], {[check.id]: {...check, evaluate: c =>
     ({...evidence(c, changedVerdict), reason: changedVerdict === 'reject-to-author' ? 'Fix the candidate' : 'Check the binding'})}},
@@ -587,6 +355,268 @@ try {
       await handle.signal('deliveryTargetChanged', {...target, baseSha: 'd'.repeat(40)});
       assert.equal((await handle.result()).phase, 'closed');
     });
+
+  // Remaining scenarios use distinct issue/workflow IDs and do not assert global transition consumer counts,
+  // so the two 30s continuation-close grace timers (issues 19 & 22) overlap with manifest/edge checks and recovery scenarios.
+  const runManifestAndAdmissionChecks = async () => {
+    const expectedLatestVersions = new Map([
+      ['candidate-base', 'v1'],
+      ['review-dispatch', 'v1'],
+      ['candidate-review', 'v4'],
+      ['push-initial-candidate', 'v2'],
+      ['publish-candidate', 'v2'],
+      ['publication-readback', 'v1'],
+      ['candidate-verification', 'v2'],
+      ['merge-review', 'v4'],
+      ['verification-rerun', 'v1'],
+      ['verified-rerun', 'v3'],
+      ['merge-candidate', 'v1'],
+      ['author-feedback', 'v3'],
+    ]);
+    assert.deepEqual(
+      new Map(issueDeliveryManifest.entries.map(pin => [pin.id, pin.implementationVersion])),
+      expectedLatestVersions,
+    );
+    const pinAt = (entry, version) => ({...entry, implementationVersion: version,
+      paramsDigest: createHash('sha256').update(JSON.stringify([entry.id, version])).digest('hex')});
+    const legacyV1Entries = issueDeliveryManifest.entries.map(entry => pinAt(entry, 'v1'));
+    const legacyRerunV2Entries = legacyV1Entries.map(entry =>
+      entry.id === 'verified-rerun' ? pinAt(entry, 'v2') : entry);
+    const legacyReviewV2Entries = issueDeliveryManifest.entries.map(entry =>
+      ['candidate-review', 'merge-review', 'author-feedback'].includes(entry.id) ? pinAt(entry, 'v2') : entry);
+    const legacyReviewV3Entries = issueDeliveryManifest.entries.map(entry =>
+      ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v3')
+        : entry.id === 'author-feedback' ? pinAt(entry, 'v2') : entry);
+    const legacyV3Providers = Object.fromEntries(legacyReviewV3Entries.map(pin => [pin.id, pin.kind === 'readonly'
+      ? {...pin, evaluate: evidence}
+      : {...pin, provider: pin.id, dispatch: () => applied({ok: true}), reconcile: assert.fail}]));
+    await Promise.all([
+      ...[
+        [20, legacyV1Entries],
+        [21, legacyRerunV2Entries],
+        [28, legacyReviewV2Entries],
+        [29, legacyReviewV3Entries],
+        [27, issueDeliveryManifest.entries],
+      ].map(([issue, entries]) => {
+        const manifestProviders = Object.fromEntries(entries.map(pin => [pin.id, pin.kind === 'readonly'
+          ? {...pin, evaluate: evidence}
+          : {...pin, provider: pin.id, dispatch: () => applied({ok: true}), reconcile: assert.fail}]));
+        return run(issue, entries, manifestProviders, async ({handle}) => {
+          assert.equal((await handle.result()).phase, 'closed');
+        }, (_activities, {threadId, runId}) => {
+          // The production factory must load all historical v1, verified-rerun@v2, review@v2, review@v3, and latest v4/v3 pins.
+          const {validateGateStage} = issueDeliveryCoreActivities({request: {workflowId: threadId, repository,
+            stateRoot: root, gateManifest: parseGateManifest(entries)}, project: profile, managed: {}, filename, runId});
+          return {validateGateStage};
+        });
+      }),
+      // Startup validation rejects invalid maxReviewRounds or explicit maxReviewRounds paired with legacy review pins non-retryably.
+      ...[[50, 0], [51, 21]].map(([issue, badRounds]) =>
+        run(issue, [check], {[check.id]: {...check, evaluate: evidence}}, async ({handle}) => {
+          await assert.rejects(handle.result(), error => error?.cause?.type === 'DeliveryCoreAdmissionRejected');
+        }, undefined, 'FAILED', true, {maxReviewRounds: badRounds})),
+      run(52, legacyReviewV3Entries, legacyV3Providers, async ({handle}) => {
+        await assert.rejects(handle.result(), error => error?.cause?.type === 'DeliveryCoreAdmissionRejected');
+      }, undefined, 'FAILED', false, {maxReviewRounds: 3}),
+    ]);
+  };
+
+  const runClaimAbandonedClose = async () => {
+    let cleared = false;
+    await run(19, [check], {[check.id]: {...check, evaluate: c => evidence(c, cleared ? 'pass' : 'block-for-human')}},
+      async ({handle, threadId, runId, service}) => {
+        const item = await until('claim before close', async () => (await handle.query('continuationState')).items[0]);
+        const thread = store.communicationThread(threadId);
+        const actor = {role: 'agent', session: thread.sessionId};
+        const continuation = issueContinuationClient(store);
+        const {claim} = await continuation(thread, 'claim', {id: item.id}, actor);
+        const message = await service.message(threadId, {operationKey: claim.operationKey, text: 'Result posted before closure'}, actor);
+        const body = {id: item.id, operationKey: claim.operationKey, sequence: message.sequence, outcome: 'completed'};
+        cleared = true;
+        await handle.signal('recheckIssueWorktree');
+        const end = await handle.result();
+        assert.equal(end.continuation.items[0].disposition, 'continuation-abandoned');
+        const late = await continuation(thread, 'result', body, actor);
+        assert.equal(late.reason, 'continuation-abandoned');
+        assert.deepEqual(await continuation(thread, 'result', body, actor), late);
+        assert.equal(store.continuationCommand({threadId, runId, action: 'finish', operationKey: claim.operationKey}).status, 'rejected');
+      }, undefined, 'COMPLETED', true, {}, 90_000);
+  };
+
+  const runClosingOutage = async () => {
+    let closeWithPending = false;
+    const closingOutage = await run(22, [check], {[check.id]: {...check, evaluate: c => evidence(c, closeWithPending ? 'pass' : 'block-for-human')}},
+      async ({handle, threadId, runId, service}) => {
+        const item = await until('claim before outage', async () => (await handle.query('continuationState')).items[0]);
+        const thread = store.communicationThread(threadId);
+        const actor = {role: 'agent', session: thread.sessionId};
+        let claim;
+        const offline = issueContinuationClient(store, {
+          async openV2(_reservation, action, command, updateId) {
+            if (action === 'claim') claim = (await handle.executeUpdate('claimContinuation', {updateId, args: [command]})).claim;
+            throw new Error('4330 unavailable after committing the command');
+          },
+        });
+        await assert.rejects(offline(thread, 'claim', {id: item.id}, actor), {status: 503});
+        const result = await service.message(threadId, {operationKey: claim.operationKey, text: 'Ready before 4330 outage'}, actor);
+        const finish = {id: item.id, operationKey: claim.operationKey, sequence: result.sequence, outcome: 'completed'};
+        const equivalent = {...finish, commandKey: 'same-result-sent-again'};
+        await assert.rejects(offline(thread, 'result', finish, actor), {status: 503});
+        await assert.rejects(offline(thread, 'result', equivalent, actor), {status: 503});
+        const finishKeys = [claim.operationKey, equivalent.commandKey].map(operationKey => ({threadId, runId, action: 'finish', operationKey}));
+        const pending = finishKeys.map(key => store.continuationCommand(key));
+        assert.deepEqual(pending.map(row => row.status), ['pending', 'pending']);
+        assert.notEqual(pending[0].updateId, pending[1].updateId);
+        closeWithPending = true;
+        await handle.signal('recheckIssueWorktree');
+        const ended = await handle.result();
+        const settlement = ended.continuation.items[0].result;
+        assert.equal(settlement.eventId, result.eventId);
+        const applied = finishKeys.map(key => store.continuationCommand(key));
+        assert.deepEqual(applied.map(row => row.status), ['applied', 'applied']);
+        assert.deepEqual(applied.map(row => row.result), [settlement, settlement].map(result => ({status: 'settled', result})));
+        assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'continuation.finished').length, 1);
+
+        const claimKey = {threadId, runId, action: 'claim', operationKey: item.id};
+        const transient = issueContinuationClient(store, {
+          openV2: (_reservation, _action, _body, updateId) => readClosedContinuationUpdate({
+            fetchHistory: () => handle.fetchHistory(),
+            getUpdateHandle: () => ({result() { throw new Error('transient receipt poll deadline'); }}),
+          }, updateId),
+        });
+        await assert.rejects(transient(thread, 'claim', {id: item.id}, actor), {status: 503});
+        assert.equal(store.continuationCommand(claimKey).status, 'pending');
+        const restored = await issueContinuationClient(store)(thread, 'claim', {id: item.id}, actor);
+        assert.deepEqual(restored.claim, claim);
+        assert.equal(restored.status, 'claimed');
+      }, undefined, 'COMPLETED', true, {}, 90_000);
+    assert.ok(closingOutage.events.some(event => event.timerFiredEventAttributes));
+    assert.ok(!closingOutage.events.some(event =>
+      event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'finishContinuation'));
+    await saveFixture('outage-continuation', {restart: outage, close: closingOutage});
+  };
+
+  const runCanceledFinish = async () => {
+    const readingCanceledFinish = Promise.withResolvers();
+    const releaseCanceledFinish = Promise.withResolvers();
+    await run(26, [check], {[check.id]: {...check, evaluate: c => evidence(c, 'block-for-human')}},
+      async ({handle, threadId, runId}) => {
+        const item = await until('claim before canceling the Run', async () => (await handle.query('continuationState')).items[0]);
+        const thread = store.communicationThread(threadId);
+        const actor = {role: 'agent', session: thread.sessionId};
+        const continuation = issueContinuationClient(store);
+        const {claim} = await continuation(thread, 'claim', {id: item.id}, actor);
+        // No result message matches this sequence, so cutoff settlement cannot apply the command.
+        const finish = {id: item.id, operationKey: claim.operationKey, sequence: 1, outcome: 'completed'};
+        const firstAttempt = assert.rejects(continuation(thread, 'result', finish, actor), {status: 503});
+        try {
+          await readingCanceledFinish.promise;
+          await handle.cancel();
+          await assert.rejects(handle.result({followRuns: false}));
+          await firstAttempt;
+          const key = {threadId, runId, action: 'finish', operationKey: claim.operationKey};
+          const pending = store.continuationCommand(key);
+          assert.equal(pending.status, 'pending');
+          const {events} = await handle.fetchHistory();
+          const accepted = events.find(event =>
+            event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.meta?.updateId === pending.updateId);
+          assert.ok(accepted);
+          const receipt = events.map(event => event.workflowExecutionUpdateCompletedEventAttributes).find(receipt =>
+            receipt?.acceptedEventId?.toString() === accepted.eventId.toString());
+          assert.match(receipt?.outcome?.failure?.message ?? '', /activity cancelled/i);
+          assert.equal(store.latestTransitionEvent(threadId, runId).payload.continuation.items[0].disposition, 'continuation-abandoned');
+
+          const terminal = await continuation(thread, 'result', finish, actor);
+          assert.deepEqual(terminal, {status: 'blocked', reason: 'continuation-abandoned'});
+          assert.equal(store.continuationCommand(key).status, 'rejected');
+          assert.deepEqual(store.continuationCommand(key).result, terminal);
+          assert.deepEqual(await continuation(thread, 'result', finish, actor), terminal);
+        } finally { releaseCanceledFinish.resolve(); }
+      }, activities => ({
+        async readContinuationResult(...args) {
+          readingCanceledFinish.resolve();
+          await releaseCanceledFinish.promise;
+          return activities.readContinuationResult(...args);
+        },
+      }), 'CANCELED');
+  };
+
+  const runTerminatedFinish = async () => {
+    const verifyingFinish = Promise.withResolvers();
+    const releaseEvidence = Promise.withResolvers();
+    await run(25, [check], {[check.id]: {...check, evaluate: c => evidence(c, 'block-for-human')}},
+      async ({handle, threadId, runId, workflowId, service}) => {
+        const item = await until('claim before terminating Run', async () => (await handle.query('continuationState')).items[0]);
+        const thread = store.communicationThread(threadId);
+        const actor = {role: 'agent', session: thread.sessionId};
+        const continuation = issueContinuationClient(store);
+        const {claim} = await continuation(thread, 'claim', {id: item.id}, actor);
+        const result = await service.message(threadId, {operationKey: claim.operationKey, text: 'Result before termination'}, actor);
+        const finish = {id: item.id, operationKey: claim.operationKey, sequence: result.sequence, outcome: 'completed'};
+        const firstAttempt = continuation(thread, 'result', finish, actor).catch(error => error);
+        try {
+          await verifyingFinish.promise;
+          await handle.terminate('Interrupt the accepted finish before its Activity completes');
+          const {status} = await handle.describe();
+          assert.equal(status.name, 'TERMINATED');
+          observeDeliveryTermination(filename, {workflowId, runId, threadId, repository}, status.name);
+          assert.equal((await firstAttempt).status, 503);
+
+          const key = {threadId, runId, action: 'finish', operationKey: claim.operationKey};
+          const row = store.continuationCommand(key);
+          assert.equal(row.status, 'pending');
+          const {events} = await handle.fetchHistory();
+          assert.ok(events.some(event => event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.meta?.updateId === row.updateId));
+          assert.ok(!events.some(event => event.workflowExecutionUpdateCompletedEventAttributes?.meta?.updateId === row.updateId));
+          const terminal = await continuation(thread, 'result', finish, actor);
+          assert.deepEqual(terminal, {status: 'blocked', reason: 'continuation-abandoned'});
+          assert.equal(store.continuationCommand(key).status, 'rejected');
+          assert.deepEqual(await continuation(thread, 'result', finish, actor), terminal);
+        } finally { releaseEvidence.resolve(); }
+      }, activities => ({
+        async readContinuationResult(...args) {
+          verifyingFinish.resolve();
+          await releaseEvidence.promise;
+          return activities.readContinuationResult(...args);
+        },
+      }), 'TERMINATED');
+  };
+
+  const runShortLivedRejection = async () => {
+    const early = gate('early-read');
+    const expiring = gate('short-lived-rejection');
+    let deliveredWatch = false;
+    await run(23, [early, expiring], {
+      [early.id]: {...early, async evaluate(c) {
+        if (deliveredWatch) await delay(2600);
+        return evidence(c);
+      }},
+      [expiring.id]: {...expiring, evaluate: c => evidence(c, deliveredWatch ? 'pass' : 'wait'), watch(c) {
+        deliveredWatch = true;
+        return {...evidence(c, 'reject-to-author'), expiresAt: Date.now() + 2000};
+      }},
+    }, async ({handle, threadId, runId}) => {
+      assert.equal((await handle.result()).phase, 'closed');
+      assert.ok(deliveredWatch);
+      assert.ok(!store.transitionEvents(threadId, runId).some(row =>
+        ['reject-to-author', 'read-unavailable'].includes(row.payload.state.verdict)));
+    });
+  };
+
+  const coreStageResults = await Promise.allSettled([
+    runClaimAbandonedClose(),
+    runClosingOutage(),
+    (async () => {
+      await runManifestAndAdmissionChecks();
+      await Promise.all([
+        runCanceledFinish(),
+        runTerminatedFinish(),
+        runShortLivedRejection(),
+      ]);
+    })(),
+  ]);
+  const coreStageFailure = coreStageResults.find(result => result.status === 'rejected');
+  if (coreStageFailure) throw coreStageFailure.reason;
 
   await runDeliveryCoreRecoveryScenarios({run, target, until, store, address, workflowBundle, openPort, filename, repository, client, native});
   console.log('deliveryCoreV2: original Runs passed manifest coexistence, target drift, original-key recovery and offline continuation');
