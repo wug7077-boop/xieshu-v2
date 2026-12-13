@@ -245,3 +245,93 @@ test('查询在途切仓再切回后恢复可交互状态且不采纳迟到回�
   await inFlight;
   assert.equal(byId('issue-finalization-panels').hidden, true);
 });
+
+test('已有历史结果时在途查询切仓再切回，工单号、输入框、状态栏与面板统一回退到原工单', async t => {
+  const nodes = new Map();
+  function createNode(tag = 'div', textContent = '') {
+    return {
+      tag, textContent, className: '', value: '', hidden: false, disabled: false, dataset: {}, children: [],
+      replaceChildren() { this.children = []; },
+      append(...items) { this.children.push(...items); },
+      setAttribute(name, value) { this[name] = value; },
+    };
+  }
+  const byId = id => (nodes.has(id) ? nodes.get(id) : (nodes.set(id, createNode()), nodes.get(id)));
+  globalThis.document = { getElementById: byId, createElement: tag => createNode(tag) };
+  t.after(() => { delete globalThis.document; });
+  const textOf = node => [node.textContent, ...node.children.map(textOf)].filter(Boolean).join(' ');
+
+  const pendingResolvers = [];
+  const panel = issueFinalizationPanel({
+    request(body) {
+      if (body.issue === 10) {
+        if (body.action === 'issue-preview') {
+          return Promise.resolve({
+            repository: body.repository, issue: 10, state: 'open', status: 'ready',
+            card: { title: '工单十', revision: '1'.repeat(64), goal: '目标十', scope: '范围十', acceptanceItems: { AC1: '十' } },
+          });
+        }
+        if (body.action === 'issue-diff') {
+          return Promise.resolve({ repository: body.repository, issue: 10, status: 'matches', differences: [] });
+        }
+        return Promise.resolve({
+          decisionId: 'dec-10', repository: body.repository, issue: 10, revision: '1'.repeat(64),
+          decidedAt: '2026-12-01T00:00:00.000Z', source: { type: 'project-cli', command: 'issue-approve' },
+          card: { title: '工单十', goal: '目标十', scope: '范围十', acceptanceItems: { AC1: '十' } },
+        });
+      }
+      return new Promise(resolve => { pendingResolvers.push({ body, resolve }); });
+    },
+    add: (p, tag, text = '') => { const c = createNode(tag, text); p.append(c); return c; },
+    badge: (target, [label, tone]) => Object.assign(target, { textContent: label, className: tone }),
+    facts(parent, entries) {
+      parent.replaceChildren();
+      for (const [label, value] of entries) {
+        const div = createNode('div');
+        div.append(createNode('dt', label), createNode('dd', value ?? '—'));
+        parent.append(div);
+      }
+    },
+    githubLink: () => {},
+    stamp: value => value ?? '—',
+  });
+
+  const repoA = { project: { profile: { repository: 'acme/alpha' } } };
+  const repoB = { project: { profile: { repository: 'acme/beta' } } };
+  panel.render(repoA);
+  await panel.query('10');
+  assert.equal(byId('issue-number').value, '10');
+  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10（只读）。');
+  assert.match(textOf(byId('issue-readback-body')), /dec-10/);
+
+  // 场景 1：#20 在途切到 B，再切回 A（#20 在切回后才迟到返回）。
+  const flight1 = panel.query('20');
+  assert.equal(byId('issue-query-submit').disabled, true);
+  panel.render(repoB);
+  panel.render(repoA);
+  assert.equal(byId('issue-query-submit').disabled, false);
+  assert.equal(byId('issue-number').value, '10');
+  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10（只读）。');
+  assert.match(textOf(byId('issue-preview-body')), /#10.*工单十/);
+  assert.match(textOf(byId('issue-readback-body')), /dec-10/);
+
+  for (const item of pendingResolvers.splice(0)) {
+    item.resolve(item.body.action === 'issue-readback' ? { decisionId: 'dec-20', issue: 20, revision: '2'.repeat(64) } : { status: 'unapproved', issue: 20 });
+  }
+  await flight1;
+  assert.equal(byId('issue-number').value, '10');
+  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10（只读）。');
+  assert.doesNotMatch(textOf(byId('issue-readback-body')), /dec-20/);
+
+  // 场景 2：#20 在途切到 B，在 B 停留期间 #20 返回，随后切回 A 仍保持 #10。
+  const flight2 = panel.query('20');
+  panel.render(repoB);
+  for (const item of pendingResolvers.splice(0)) {
+    item.resolve(item.body.action === 'issue-readback' ? { decisionId: 'dec-20', issue: 20, revision: '2'.repeat(64) } : { status: 'unapproved', issue: 20 });
+  }
+  await flight2;
+  panel.render(repoA);
+  assert.equal(byId('issue-number').value, '10');
+  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10（只读）。');
+  assert.match(textOf(byId('issue-readback-body')), /dec-10/);
+});

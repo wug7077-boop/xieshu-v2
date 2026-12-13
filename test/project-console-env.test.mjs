@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { projectCommandEnv, projectCommands } from '@xieshu-v2/project-console';
+import { projectCommandEnv, projectCommands, validateRepository } from '@xieshu-v2/project-console';
+import { isValidRepository } from '../src/domain/project.mjs';
 import { gateController } from '../packages/gate-diagnostics/src/controller.mjs';
 import { precommitWorkbench } from '../packages/precommit-workbench/src/controller.mjs';
 
@@ -217,6 +218,39 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       GIT_CONFIG_VALUE_OLD: 'drop-stray',
     },
   }), { PATH: '/usr/bin' });
+});
+
+test('validateRepository 与领域规则 isValidRepository 对合法及非法仓库边界完全一致', () => {
+  const cases = [
+    'a/b',
+    'owner/repo',
+    'owner/repo.name_1-2',
+    'a'.repeat(39) + '/repo',
+    'a-b/repo',
+    'owner/.hidden',
+    'a'.repeat(40) + '/repo',
+    'owner-/repo',
+    '-owner/repo',
+    'owner/.',
+    'owner/..',
+    'owner/a..b',
+    'owner/..a',
+    'owner/a..',
+    'owner/repo/extra',
+    'owner',
+    '',
+    null,
+    undefined,
+    123,
+  ];
+  for (const candidate of cases) {
+    const expected = isValidRepository(candidate);
+    if (expected) {
+      assert.equal(validateRepository(candidate), candidate, String(candidate));
+    } else {
+      assert.throws(() => validateRepository(candidate), { status: 400 }, String(candidate));
+    }
+  }
 });
 
 test('AC2 三路保持输出上限、stdin、结构化失败回执、卸载排干语义且 4330 写入绝不回退本地 CLI', async t => {

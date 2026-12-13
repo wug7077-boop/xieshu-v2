@@ -314,15 +314,27 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
     renderReadback(entry);
   }
 
+  function cancelPending(repo) {
+    const current = cache.get(repo);
+    if (!current?.loading) return;
+    if (current.restore) cache.set(repo, current.restore);
+    else cache.delete(repo);
+  }
+
   async function query(rawIssue) {
     if (!repository) return;
     const repo = repository;
     const issueText = typeof rawIssue === 'string' ? rawIssue.trim() : String(rawIssue ?? '');
     const issue = parseIssueNumber(issueText);
     const previous = cache.get(repo);
+    const stablePrevious = previous?.loading
+      ? previous.restore
+      : previous?.hasResult
+        ? { ...previous, loading: false, validationError: undefined, restore: undefined }
+        : undefined;
     if (!issue) {
       cache.set(repo, {
-        ...previous,
+        ...(stablePrevious ?? {}),
         issueText,
         loading: false,
         validationError: '请输入正整数工单编号。',
@@ -332,10 +344,11 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
     }
     const runId = ++sequence;
     const pending = {
-      ...previous,
+      ...(stablePrevious ?? {}),
       issue,
       issueText: String(issue),
       loading: true,
+      restore: stablePrevious,
       validationError: undefined,
     };
     cache.set(repo, pending);
@@ -347,10 +360,7 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
       request({ action: 'issue-readback', repository: repo, issue }),
     ]);
     if (runId !== sequence) {
-      if (cache.get(repo) === pending) {
-        if (previous?.hasResult) cache.set(repo, { ...previous, loading: false });
-        else cache.delete(repo);
-      }
+      if (cache.get(repo) === pending) cancelPending(repo);
       return;
     }
     cache.set(repo, {
@@ -377,11 +387,7 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
     const nextRepo = row?.project?.profile?.repository;
     const switched = nextRepo !== repository;
     if (switched) {
-      if (repository && cache.get(repository)?.loading) {
-        const current = cache.get(repository);
-        if (current.hasResult) cache.set(repository, { ...current, loading: false });
-        else cache.delete(repository);
-      }
+      if (repository) cancelPending(repository);
       sequence++;
       repository = nextRepo;
     }

@@ -205,10 +205,17 @@ export function projectCommands(config, options = {}) {
 export function badRequest(message) {
   throw Object.assign(new Error(message), { status: 400 });
 }
+const ownerPattern = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?$/;
+const repositoryNamePattern = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
+
 export function validateRepository(repo) {
+  if (typeof repo !== 'string') badRequest('请填写 owner/repo');
+  const parts = repo.split('/');
   if (
-    typeof repo !== 'string' ||
-    !/^[a-z0-9][a-z0-9-]{0,37}\/[a-z0-9._-]{1,100}$/i.test(repo)
+    parts.length !== 2
+    || !ownerPattern.test(parts[0])
+    || !repositoryNamePattern.test(parts[1])
+    || parts[1].includes('..')
   ) {
     badRequest('请填写 owner/repo');
   }

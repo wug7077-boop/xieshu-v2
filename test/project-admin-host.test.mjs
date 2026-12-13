@@ -679,10 +679,20 @@ test('AC5: 工单只读查询在工单号非正整数、仓库格式非法或含
     for (const issue of [0, -1, 1.5, '17', '', null, undefined, true, Number.MAX_SAFE_INTEGER + 1]) {
       assert.equal((await post({ action, repository: tunnel, issue })).status, 400, `${action} issue=${String(issue)}`);
     }
-    for (const repository of ['', 'invalid-repo', '../bad/repo', 'a/b/c', '--help', null, undefined, 123]) {
+    for (const repository of [
+      '', 'invalid-repo', '../bad/repo', 'a/b/c', '--help', null, undefined, 123,
+      'owner/.', 'owner/..', 'owner/a..b', 'owner-/repo', '-owner/repo', 'a'.repeat(40) + '/repo',
+    ]) {
       assert.equal((await post({ action, repository, issue: 17 })).status, 400, `${action} repo=${String(repository)}`);
     }
     assert.equal((await post({ action, repository: tunnel, issue: 17, extra: true })).status, 400);
   }
   await assert.rejects(access(path.join(temp, 'calls')), { code: 'ENOENT' });
+
+  // 39 字符合法 GitHub owner 必须放行至对应只读 CLI 命令。
+  const longOwnerRepo = 'a'.repeat(39) + '/repo';
+  const ok = await post({ action: 'issue-preview', repository: longOwnerRepo, issue: 17 });
+  assert.equal(ok.status, 200);
+  const calls = await readFile(path.join(temp, 'calls'), 'utf8');
+  assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line)), [['issue-preview', longOwnerRepo, '17']]);
 });
