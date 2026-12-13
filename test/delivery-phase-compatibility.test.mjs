@@ -12,6 +12,8 @@ import proto from '@temporalio/proto';
 import ts from 'typescript';
 import { createLiveDeliverySource } from '../packages/experiment-records/src/live-deliveries.mjs';
 import { slicePrCoreState, slicePrProjection } from '../packages/experiment-records/src/live-slice-pr-delivery.mjs';
+import { deliveryReadback } from '../packages/precommit-workbench/src/delivery-readback.mjs';
+import { deliverySummary, phaseLabel, rules } from '../packages/precommit-workbench/client/gate-rules.js';
 import { credentialPath } from '../src/control/communication-access.mjs';
 import { threadDeliveryTerminal } from '../src/control/communication-drive.mjs';
 import { runCommunicationScheduleGuard } from '../src/control/communication-schedule-guard.mjs';
@@ -653,28 +655,34 @@ function buildSliceChildState(input, phase, { attempt = 1, sha = input.target.sh
   };
 }
 
-function makeSliceChildLiveSource({ mode = 'split', maxRepairs = 0 } = {}) {
+function makeSliceChildLiveSource({ mode = 'split', maxRepairs = 0, status = 'RUNNING', completedResult = null } = {}) {
   const { parentId, taskQueue, input } = makeSliceChildInput({ mode, maxRepairs });
-  const history = proto.temporal.api.history.v1.History.fromObject({
-    events: [{
-      eventId: '1',
-      eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED',
-      workflowExecutionStartedEventAttributes: {
-        workflowType: { name: 'deliveryCoreV2' },
-        taskQueue: { name: taskQueue },
-        originalExecutionRunId: RUN_ID,
-        parentWorkflowExecution: { workflowId: parentId, runId: ALT_RUN_ID },
-        input: payload(input),
-      },
-    }],
-  });
+  const events = [{
+    eventId: '1',
+    eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED',
+    workflowExecutionStartedEventAttributes: {
+      workflowType: { name: 'deliveryCoreV2' },
+      taskQueue: { name: taskQueue },
+      originalExecutionRunId: RUN_ID,
+      parentWorkflowExecution: { workflowId: parentId, runId: ALT_RUN_ID },
+      input: payload(input),
+    },
+  }];
+  if (status === 'COMPLETED' && completedResult !== null) {
+    events.push({
+      eventId: '2',
+      eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED',
+      workflowExecutionCompletedEventAttributes: { result: payload(completedResult) },
+    });
+  }
+  const history = proto.temporal.api.history.v1.History.fromObject({ events });
   let queryState = buildSliceChildState(input, 'registered');
   const execution = {
     workflowId: input.workflowId,
     runId: RUN_ID,
     type: 'deliveryCoreV2',
     taskQueue,
-    status: { name: 'RUNNING' },
+    status: { name: status },
     startTime: new Date('2026-12-10T10:00:00Z'),
   };
   const temporal = {
@@ -806,6 +814,92 @@ test('AC1.1 普通单 deliveryCoreV2 全部真实可达阶段均被 live-deliver
   assert.equal(terminal.phase, null);
   assert.equal(terminal.mergeSha, null);
   assert.equal(terminal.githubReadback, null);
+
+  // Joint-acceptance regression (#191-#196): conflicting/missing/unknown COMPLETED ordinary deliveryCoreV2
+  // must NEVER project phase='merged' into events, timeline, event detail, or precommit delivery-readback.
+  const validTarget = {
+    repository: REPO,
+    branch: 'feat/qa-real',
+    baseSha: SHA_B,
+    sha: SHA_A,
+    pr: 27,
+    policyDigest: HASH_P,
+    reportId: 'qa:' + SHA_A,
+  };
+  const validCompletedPayload = {
+    engineVersion: 'v2',
+    attempt: 1,
+    phase: 'merged',
+    sha: SHA_A,
+    pr: 27,
+    target: validTarget,
+    mergeSha: SHA_M,
+  };
+  const unverifiedTerminals = [
+    ['wrongPR', 191, { ...validCompletedPayload, target: { ...validTarget, pr: 73 } }],
+    ['wrongSHA', 192, { ...validCompletedPayload, target: { ...validTarget, sha: SHA_C } }],
+    ['missingMergeSha', 193, { ...validCompletedPayload, mergeSha: undefined }],
+    ['unknownPhase', 195, { engineVersion: 'v2', attempt: 1, phase: 'future-qa-check', sha: SHA_A, pr: 27, target: validTarget }],
+  ];
+  for (const [label, issueNumber, completedResult] of unverifiedTerminals) {
+    const h = makeOrdinaryV2Harness({ issue: issueNumber, status: 'COMPLETED', completedResult });
+    t.after(() => h.source.close());
+    const rec = await h.source.read(h.id, RUN_ID);
+    assert.equal(rec.phase, null, `${label}: 顶层 phase 必须为 null`);
+    assert.equal(rec.mergeSha, null, `${label}: 不得返回 mergeSha`);
+    assert.equal(rec.githubReadback, null, `${label}: 不得返回 githubReadback`);
+    assert.equal(
+      rec.events.some(event => event.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED'),
+      false,
+      `${label}: 核验失败的完成事件不得被投影进 events`,
+    );
+    const completionRow = rec.timeline.find(row => row.eventId === 6);
+    assert.ok(completionRow, `${label}: 时间线应保留可审计的完成事件行 #6`);
+    assert.equal(completionRow.highlighted, false, `${label}: 核验失败的完成事件不得高亮为业务终态`);
+    assert.notEqual(completionRow.presentation.status, '已合并', `${label}: 时间线不得展示“已合并”`);
+    const detail = await h.source.event(h.id, 6, RUN_ID);
+    assert.equal(detail.fields.phase, undefined, `${label}: 事件详情不得暴露未核验 phase`);
+    assert.equal(detail.fields.mergeSha, undefined, `${label}: 事件详情不得暴露未核验 mergeSha`);
+    assert.notEqual(detail.step?.output?.phase, 'merged', `${label}: step.output 不得暴露未核验 merged`);
+
+    // Precommit gate-run readback & gate-rules must also stay degraded (never merged).
+    const readback = deliveryReadback(() => h.source, message => { throw new Error(message); });
+    const run = await readback.run(REPO, h.id, RUN_ID);
+    assert.equal(run.status, 'available');
+    assert.equal(run.phase, null, `${label}: deliveryReadback 不得从 events 回退成 merged`);
+    assert.equal(phaseLabel(run), '运行已结束 · 状态待核对', `${label}: gate-rules 阶段应区分运行结束与业务待核对`);
+    const summary = deliverySummary(rules, {
+      task: { workflowId: h.id, runId: RUN_ID },
+      run,
+      deliveries: { status: 'available', runs: [] },
+    });
+    assert.notEqual(summary.title, '已签收合并，执行事件未保留', `${label}: 门禁检查不得误报已签收合并`);
+  }
+
+  // Positive control (#194 valid) and closed control (#196 stopped).
+  const validH = makeOrdinaryV2Harness({ issue: 194, status: 'COMPLETED', completedResult: validCompletedPayload });
+  t.after(() => validH.source.close());
+  const validRec = await validH.source.read(validH.id, RUN_ID);
+  assert.equal(validRec.phase, 'merged');
+  assert.equal(validRec.mergeSha, SHA_M);
+  assert.deepEqual(validRec.githubReadback, { merged: true, mergeSha: SHA_M });
+  assert.equal(validRec.timeline.find(row => row.eventId === 6).presentation.status, '已合并');
+  const validReadback = await deliveryReadback(() => validH.source, m => { throw new Error(m); }).run(REPO, validH.id, RUN_ID);
+  assert.equal(validReadback.phase, 'merged');
+  assert.equal(phaseLabel(validReadback), '已合并');
+
+  const closedH = makeOrdinaryV2Harness({
+    issue: 196,
+    status: 'COMPLETED',
+    completedResult: { engineVersion: 'v2', attempt: 1, phase: 'closed', sha: SHA_A, pr: 27, target: validTarget },
+  });
+  t.after(() => closedH.source.close());
+  const closedRec = await closedH.source.read(closedH.id, RUN_ID);
+  assert.equal(closedRec.phase, 'closed');
+  assert.equal(closedRec.mergeSha, null);
+  const closedReadback = await deliveryReadback(() => closedH.source, m => { throw new Error(m); }).run(REPO, closedH.id, RUN_ID);
+  assert.equal(closedReadback.phase, 'closed');
+  assert.equal(phaseLabel(closedReadback), '已关闭（未合并）');
 });
 
 test('AC1.2 切片父子 Run 区分固定与可修复差异，禁止开放不可达阶段，未知与异常状态安全降级', async t => {
@@ -936,6 +1030,29 @@ test('AC1.2 切片父子 Run 区分固定与可修复差异，禁止开放不可
     assert.equal(record.phase, null);
     assert.equal(record.mergeSha, null);
     assert.equal(record.githubReadback, null);
+  }
+
+  // Conflicting COMPLETED V2 slice child (wrong target.pr or target.sha) must not project merged in events/timeline/detail.
+  const baseSliceComplete = buildSliceChildState(repairable.input, 'merged');
+  for (const [label, completedResult] of [
+    ['slice-wrongPR', { ...baseSliceComplete, target: { ...baseSliceComplete.target, pr: 99 } }],
+    ['slice-wrongSHA', { ...baseSliceComplete, target: { ...baseSliceComplete.target, sha: SHA_C } }],
+  ]) {
+    const h = makeSliceChildLiveSource({ mode: 'split', maxRepairs: 1, status: 'COMPLETED', completedResult });
+    t.after(() => h.source.close());
+    const rec = await h.source.read(h.input.workflowId, RUN_ID);
+    assert.equal(rec.phase, null, `${label}: 切片子 Run 顶层 phase 必须为 null`);
+    assert.equal(rec.mergeSha, null);
+    assert.equal(rec.events.some(e => e.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED'), false,
+      `${label}: 核验失败的切片完成事件不得投影进 events`);
+    assert.notEqual(rec.timeline.find(row => row.eventId === 2).presentation.status, '已合并');
+    const detail = await h.source.event(h.input.workflowId, 2, RUN_ID);
+    assert.equal(detail.fields.phase, undefined);
+    assert.equal(detail.fields.mergeSha, undefined);
+    assert.notEqual(detail.step?.output?.phase, 'merged');
+    const rb = await deliveryReadback(() => h.source, m => { throw new Error(m); }).run(REPO, h.input.workflowId, RUN_ID);
+    assert.equal(rb.phase, null);
+    assert.equal(phaseLabel(rb), '运行已结束 · 状态待核对');
   }
 
   // Parent slicePrDelivery: AST-discovered mode-specific phases (split vs combined) & real createLiveDeliverySource readback.

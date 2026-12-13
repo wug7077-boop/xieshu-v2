@@ -438,3 +438,85 @@ test('项目接入入口缺席或读取失败时，真实交付页照常浏览',
   assert.match(malformed.byId('delivery-notice').textContent, /仓库名单格式不正确/);
   assert.deepEqual(malformed.options(), ['全部项目', legacy, product, pilot]);
 });
+
+test('真实交付页对 evaluating-gates/closed/cancelled/failed 显示清晰中文，且不将核验失败的完成态回退成已合并', async () => {
+  const cases = [
+    ['evaluating-gates', 'RUNNING', '核对交付门禁'],
+    ['closed', 'COMPLETED', '已关闭（未合并）'],
+    ['cancelled', 'CANCELED', '已取消'],
+    ['failed', 'FAILED', '执行失败'],
+  ];
+  for (const [phase, status, expectedLabel] of cases) {
+    const row = {
+      workflowId: 'issue-91-' + phase,
+      runId,
+      repository: pilot,
+      issue: 91,
+      status,
+      workflowType: 'deliveryCoreV2',
+      evidenceSource: 'live',
+    };
+    const source = {
+      listWithStatus: async () => ({ deliveries: [row], liveStatus: { status: 'online' } }),
+      read: async () => ({
+        ...row,
+        phase,
+        queryStatus: status === 'RUNNING' ? 'confirmed' : 'terminal',
+        events: [],
+        eventCount: 1,
+        timeline: [{
+          key: '1', eventId: 1, time: null, layer: 'engine', source: 'temporal', highlighted: false,
+          presentation: { tone: 'info', icon: '▶', status: '已启动', description: '启动' },
+        }],
+      }),
+      event: async () => ({ source: 'live', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', fields: {} }),
+    };
+    const page = await openPage(source, registered(pilot), '?delivery=' + row.workflowId);
+    const current = view(page);
+    assert.equal(current.byId('delivery-phase').textContent, expectedLabel, `${phase} 详情阶段标签应为中文`);
+    assert.notEqual(current.byId('delivery-phase').textContent, phase, `${phase} 不得直接暴露英文内部值`);
+    const summary = current.byId('delivery-list').querySelector('a[aria-current] [data-summary]');
+    assert.ok(summary.textContent.includes(expectedLabel), `${phase} 选中行摘要应包含 ${expectedLabel}: ${summary.textContent}`);
+    assert.ok(!summary.textContent.includes(phase), `${phase} 选中行摘要不得包含原始英文阶段`);
+  }
+
+  // Conflicting/unverified COMPLETED deliveryCoreV2 (even if events carried a legacy completion row):
+  // live record must NEVER fall back to completion.phase='merged' and must distinguish Run completion from verified merge.
+  const conflictRow = {
+    workflowId: 'issue-191-conflict',
+    runId,
+    repository: pilot,
+    issue: 191,
+    status: 'COMPLETED',
+    workflowType: 'deliveryCoreV2',
+    evidenceSource: 'live',
+  };
+  const conflictSource = {
+    listWithStatus: async () => ({ deliveries: [conflictRow], liveStatus: { status: 'online' } }),
+    read: async () => ({
+      ...conflictRow,
+      phase: null,
+      queryStatus: 'terminal',
+      mergeSha: null,
+      githubReadback: null,
+      events: [{
+        eventId: 9,
+        eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED',
+        phase: 'merged',
+        pr: 27,
+      }],
+      eventCount: 9,
+      timeline: [{
+        key: '9', eventId: 9, time: null, layer: 'engine', source: 'temporal', highlighted: false,
+        presentation: { tone: 'neutral', icon: '•', status: '已返回', description: '工作流执行结束并返回结果' },
+      }],
+    }),
+    event: async () => ({ source: 'live', eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED', fields: {} }),
+  };
+  const conflictPage = view(await openPage(conflictSource, registered(pilot), '?delivery=' + conflictRow.workflowId));
+  assert.equal(conflictPage.byId('delivery-phase').textContent, '运行已结束 · 状态待核对');
+  assert.ok(!conflictPage.byId('delivery-phase').textContent.includes('已合并'));
+  assert.ok(!conflictPage.byId('delivery-phase').textContent.includes('已批准'));
+  const conflictSummary = conflictPage.byId('delivery-list').querySelector('a[aria-current] [data-summary]');
+  assert.equal(conflictSummary.textContent, `${pilot} · Issue #191 · 运行已结束 · 状态待核对`);
+});

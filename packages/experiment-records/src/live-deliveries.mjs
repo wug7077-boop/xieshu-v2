@@ -632,13 +632,23 @@ export function createLiveDeliverySource({
       }
       const projected = safeRows(loaded.history);
       const detail = temporalEventDetail(loaded.history, { events: projected }, eventId);
+      let step = projectHistoryStep(loaded.history, eventId);
+      if (loaded.selected.type === 'deliveryCoreV2' &&
+          detail.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED' &&
+          loaded.state === null && step) {
+        step = {
+          ...step,
+          decision: '完成结果未通过绑定核验，不作为合并或终态业务结论。',
+          output: { status: 'unverified' },
+        };
+      }
       return {
         ...detail,
         evidenceFile: undefined,
         source: 'live',
         ...(isOrdinaryDeliveryCoreV2(loaded.selected) && { temporalWorkflowId: loaded.selected.workflowId }),
         repository: loaded.input.repository,
-        step: projectHistoryStep(loaded.history, eventId),
+        step,
       };
     },
 

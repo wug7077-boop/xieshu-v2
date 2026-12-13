@@ -55,12 +55,15 @@ export function deliveryReadback(getRecords, badRequest) {
           return {status: 'missing', reason: '该 Run 缺少属于此项目的交付候选证据'};
         }
         const {issue, evidenceSource, gateEvidence, candidateSha, pr, requiredJob, slicePrChild, mode,
-          sourceWorkflowId, sourceRunId, sourceSlices, slicePathScope} = row;
+          sourceWorkflowId, sourceRunId, sourceSlices, slicePathScope, workflowType} = row;
         const frozenPaths = slicePrChild ? await frozenScope(records, row) : undefined;
-        // 当前阶段与执行状态：在线历史取查询结果，签收记录没有执行状态，阶段取最后一个带阶段的事件。
-        const phase = row.phase ?? row.events?.findLast(event => event.phase)?.phase ?? null;
+        // 当前阶段与执行状态：在线历史只采信已核验的 row.phase，绝不从未核验事件回退；签收记录取最后一个带阶段的事件。
+        const phase = evidenceSource === 'live'
+          ? (row.phase ?? null)
+          : (row.phase ?? row.events?.findLast(event => event.phase)?.phase ?? null);
         return {status: 'available', workflowId, runId, issue, evidenceSource, gateEvidence, candidateSha, pr, requiredJob,
           phase, executionStatus: row.status ?? null,
+          ...(workflowType && {workflowType}),
           // 沿用真实交付公共投影的边界：只给出分支与工作树指纹，由页面和所选项目的工作树比对。
           ...(row.binding && {binding: {branch: row.binding.branch, workspaceFingerprint: row.binding.workspaceFingerprint}}),
           ...(slicePrChild && {slicePrChild, mode, sourceWorkflowId, sourceRunId, sourceSlices, slicePathScope, frozenPaths})};
