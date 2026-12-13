@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { runCommunicationHook } from '../src/control/communication-hook.mjs';
+import { runCommunicationHook } from '../src/control/communication-hook-runtime.mjs';
 const chunks = [];
 for await (const chunk of process.stdin) chunks.push(chunk);
 try {
