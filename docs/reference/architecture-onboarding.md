@@ -28,7 +28,7 @@
 
 登记库用 `change_stream.change_seq` 为项目、容器、实例与线程等订阅读模型的变更统一排序。变更记录与源数据在同一事务提交，本地 CLI 与 4330 共享这条序列。4330 的 `GET /v1/events` 从 SQLite 分页轮询，每个 `change` 帧以该条的 `change_seq` 为 SSE ID，并按写入时保存的载荷回放。验收报告随写入报告的 `instance.updated` 帧发送，也可通过当前快照读回。客户端可按 `repository`、`threadId` 限定范围，服务按授权过滤每条记录。`Last-Event-ID` 优先于 `afterSeq`，两者均表示已消费的非负整数游标。登记库的 `pruneChanges(keepLast)` 按全库最近的变更条数裁剪，传入零可清空增量历史。裁剪后无法补齐增量时，服务在一个读事务中取得授权快照及其水位，以该水位为 `snapshot` 帧 ID；后续只发送水位之后的变更。轮询间隔和网络发送均在事务外，断连即结束该连接的轮询。
 
-4330 的 `GET /v1/config/{global,project,container}` 与本地 `project config show` 共用控制端读用例。项目和容器请求带 `repository`，容器请求还带 `containerId`。返回值包括声明、覆盖、有效值、来源和覆盖修订号。有效修订号是解析后的值、来源和 Floor 的摘要。项目视图也列出可配置容器。仓级请求要求 `workbench` 或 `operator` 的登记仓授权。全局请求要求同类凭据有显式 `global` 授权。
+4330 的 `GET /v1/config/{global,project,container}` 与本地 `project config show` 共用控制端读用例。项目和容器请求带 `repository`，容器请求还带 `containerId`。返回值包括声明、覆盖、有效值、来源、覆盖修订号及仅含当前作用域或业务类型适用项的字段说明 `fields`（含 `path`、`label`、`kind`、`group`、`scopes` 等元数据）。有效修订号仍是解析后的值、来源和 Floor 的摘要；写回执与 `command_receipts` 不含 `fields`。项目视图也列出可配置容器。仓级请求要求 `workbench` 或 `operator` 的登记仓授权。全局请求要求同类凭据有显式 `global` 授权。
 
 `POST /v1/config/{global,project,container}` 和本地 `project config set|unset` 复用同一写用例。在同一短同步事务内先核对授权和迁移阶段，然后按身份和 `operationKey` 回读 `command_receipts`。同键同载荷回放原回执，同键异载荷返回 409。新操作按 `expectedRevision` 提交，冲突返回 `revision-conflict` 及当前 `revision`。仓级写入同时复核仍在生命周期内的子容器覆盖，冲突返回 422 和具体容器，整笔回滚。墓碑容器保留历史覆盖，项目写入跳过这些覆盖。全局偏好独立解析与保存，无需读取仓库或容器配置。无变化的写入只登记操作回执。清除末项时保存规范空配置并递增修订号。仅 `cutover-frozen` 和 `retired` 阶段接受修改。
 

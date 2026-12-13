@@ -8,13 +8,21 @@ import { openProjectStore, singlePrPathFloor, validateContainerFloor } from '../
 import { sliceClaimBinding } from '../src/control/run-slices.mjs';
 import { bindPathPolicy, bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import {
-  CONTAINER_CONFIG_SCHEMA_VERSION, applyContainerOverridePatch, containerConfigContract, parseContainerOverrides,
-  resolveContainerConfig, validateParentChangeImpact,
+  DEFAULT_MAX_REVIEW_ROUNDS as DELIVERY_DEFAULT_MAX_REVIEW_ROUNDS,
+  MAX_MAX_REVIEW_ROUNDS as DELIVERY_MAX_MAX_REVIEW_ROUNDS,
+  MIN_MAX_REVIEW_ROUNDS as DELIVERY_MIN_MAX_REVIEW_ROUNDS,
+} from '../src/domain/delivery-core.mjs';
+import {
+  CONTAINER_CONFIG_REGISTRY, CONTAINER_CONFIG_SCHEMA_VERSION, applyContainerOverridePatch,
+  containerConfigContract, containerConfigField, containerConfigFields, containerConfigFieldsFor,
+  parseContainerOverrides, resolveContainerConfig, validateParentChangeImpact,
 } from '../src/platform/contracts/container-config.mjs';
 import {
-  DEFAULT_GLOBAL_CONFIG, DEFAULT_PROJECT_CONFIG, GLOBAL_CONFIG_SCHEMA_VERSION, PROJECT_CONFIG_SCHEMA_VERSION,
-  applyGlobalConfigPatch, applyProjectConfigPatch, parseGlobalConfig, parseProjectConfig,
-  resolveGlobalConfig, resolveProjectConfig,
+  DEFAULT_GLOBAL_CONFIG, DEFAULT_MAX_REVIEW_ROUNDS, DEFAULT_PROJECT_CONFIG,
+  GLOBAL_CONFIG_PATHS, GLOBAL_CONFIG_SCHEMA_VERSION, MAX_MAX_REVIEW_ROUNDS, MIN_MAX_REVIEW_ROUNDS,
+  PLATFORM_SETTING_FIELDS, PROJECT_CONFIG_PATHS, PROJECT_CONFIG_SCHEMA_VERSION,
+  applyGlobalConfigPatch, applyProjectConfigPatch, globalConfigFields, parseGlobalConfig,
+  parseProjectConfig, platformSettingField, projectConfigFields, resolveGlobalConfig, resolveProjectConfig,
 } from '../src/platform/contracts/platform-settings.mjs';
 
 const v1 = {schemaVersion: 1};
@@ -673,4 +681,77 @@ test('a parent edit returns each conflicting child without modifying declaration
   assert.equal(nodeConflict.containerId, child.containerId);
   assert.equal(nodeConflict.code, violation.code);
   assert.match(nodeConflict.message, /extra/);
+});
+
+test('AC3: review.maxReviewRounds descriptor bounds match platform-settings and delivery-core constants', () => {
+  assert.equal(DEFAULT_MAX_REVIEW_ROUNDS, DELIVERY_DEFAULT_MAX_REVIEW_ROUNDS);
+  assert.equal(MIN_MAX_REVIEW_ROUNDS, DELIVERY_MIN_MAX_REVIEW_ROUNDS);
+  assert.equal(MAX_MAX_REVIEW_ROUNDS, DELIVERY_MAX_MAX_REVIEW_ROUNDS);
+  for (const descriptor of [
+    platformSettingField('review.maxReviewRounds'),
+    containerConfigField('review.maxReviewRounds'),
+    projectConfigFields().find(field => field.path === 'review.maxReviewRounds'),
+    containerConfigFields('single-pr').find(field => field.path === 'review.maxReviewRounds'),
+  ]) {
+    assert.ok(descriptor);
+    assert.equal(descriptor.kind, 'integer');
+    assert.equal(descriptor.min, MIN_MAX_REVIEW_ROUNDS);
+    assert.equal(descriptor.max, MAX_MAX_REVIEW_ROUNDS);
+    assert.equal(descriptor.group, 'orchestration');
+    assert.deepEqual(descriptor.scopes, ['project', 'container']);
+  }
+});
+
+test('AC4: every global, project and container registry field has a descriptor and missing descriptors fail', () => {
+  const validKinds = new Set(['boolean', 'integer', 'enum', 'floor-json']);
+  const validGroups = new Set(['orchestration', 'guards', 'clarification', 'preferences']);
+  function assertDescriptor(field, expectedPath, expectedScope) {
+    assert.ok(field, `missing descriptor for ${expectedPath}`);
+    assert.equal(field.path, expectedPath);
+    assert.equal(typeof field.label, 'string');
+    assert.ok(field.label.length > 0, expectedPath);
+    assert.ok(validKinds.has(field.kind), `${expectedPath}: invalid kind ${field.kind}`);
+    assert.ok(validGroups.has(field.group), `${expectedPath}: invalid group ${field.group}`);
+    assert.ok(Array.isArray(field.scopes) && field.scopes.includes(expectedScope), `${expectedPath}: missing scope ${expectedScope}`);
+  }
+
+  const globalPaths = Object.keys(resolveGlobalConfig().sources);
+  assert.deepEqual(GLOBAL_CONFIG_PATHS, globalPaths);
+  const globalFields = globalConfigFields();
+  assert.deepEqual(globalFields.map(field => field.path), globalPaths);
+  for (const path of globalPaths) {
+    assertDescriptor(platformSettingField(path), path, 'global');
+    assertDescriptor(PLATFORM_SETTING_FIELDS[path], path, 'global');
+  }
+  assert.equal(platformSettingField('orca.worktreeDisplayName').editable, true);
+  assert.equal(platformSettingField('interaction.operatorChannel').editable, false);
+
+  const projectPaths = Object.keys(resolveProjectConfig().sources);
+  assert.deepEqual(PROJECT_CONFIG_PATHS, projectPaths);
+  const projectFields = projectConfigFields();
+  assert.deepEqual(projectFields.map(field => field.path), projectPaths);
+  for (const path of projectPaths) {
+    assertDescriptor(platformSettingField(path), path, 'project');
+  }
+
+  for (const [businessType, definition] of Object.entries(CONTAINER_CONFIG_REGISTRY)) {
+    const fields = containerConfigFields(businessType);
+    assert.ok(Array.isArray(fields), businessType);
+    assert.deepEqual(fields.map(field => field.path), [...definition.fields], businessType);
+    for (const path of definition.fields) {
+      assertDescriptor(containerConfigField(path), path, 'container');
+    }
+  }
+  assert.equal(containerConfigField('guardFloor').kind, 'floor-json');
+  assert.deepEqual(containerConfigFields('acceptance').map(field => field.path), ['guardFloor']);
+  assert.equal(containerConfigFields('unknown-business'), undefined);
+
+  assert.throws(
+    () => containerConfigFieldsFor([...CONTAINER_CONFIG_REGISTRY['single-pr'].fields, 'undeclared.newField']),
+    invalidContainer,
+  );
+  assert.throws(
+    () => containerConfigFieldsFor(['clarification.enabled']),
+    invalidContainer,
+  );
 });

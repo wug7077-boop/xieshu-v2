@@ -13,9 +13,15 @@ const user = { role: 'user', entry: 'workbench', principal: 'workbench-fixture' 
 const thread = extra => ({ threadId: THREAD, repository: 'acme/demo', issue: 7, task: null, sessionId: SESSION,
   boundAt: AT, readSequence: 0, lastSequence: 0, updatedAt: AT, openRequests: 0, unread: 0, ...extra });
 // 控制端服务状态：给出入口时正常返回，入口为空时模拟控制端停机。
-const service = current => [/^api\/service$/, () => (current().channel
-  ? { body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: current().channel, actor: user } }
-  : { status: 503, body: { error: '控制端沟通接口未启动或不可达', code: 'control-end-unavailable' } })];
+const defaultWaitingLabels = {'merge-approval': '待合并批准', 'review-risk-decision': '待审查裁决'};
+const service = current => [/^api\/service$/, () => {
+  const info = current();
+  return info.channel
+    ? { body: { service: 'xieshu-communication', repositories: ['acme/demo'], channel: info.channel, actor: user,
+      ...('waitingLabels' in info ? (info.waitingLabels === undefined ? {} : {waitingLabels: info.waitingLabels})
+        : {waitingLabels: defaultWaitingLabels}) } }
+    : { status: 503, body: { error: '控制端沟通接口未启动或不可达', code: 'control-end-unavailable' } };
+}];
 const listing = summary => [/^api\/threads\?/, () => ({ body: { threads: [summary] } })];
 const messageReceipt = (threadId, body, sequence, { actor = user, duplicate = false } = {}) => ({
   threadId, eventId: `evt-${sequence}`, sequence, type: 'message.recorded', at: AT,
@@ -2182,4 +2188,41 @@ test('审查停损风险放行操作区渲染理由输入框与按钮，原样�
   assert.equal(posts[3].reason, '新候选人工复核放行');
   assert.notEqual(posts[3].decisionId, posts[1].decisionId);
   assert.notEqual(posts[3].operationKey, posts[1].operationKey);
+});
+
+test('AC9: 任务对话等待标签取自服务端视图，客户端无 deliveryWaitLabels，未知 kind 不显示标签', async () => {
+  const source = await readFile(new URL('../packages/communication/client/communication.js', import.meta.url), 'utf8');
+  assert.equal(source.includes('deliveryWaitLabels'), false);
+
+  const sha = 'a'.repeat(40);
+  const customLabels = {'merge-approval': '服务端合并标签', 'review-risk-decision': '服务端裁决标签'};
+  const unknownWait = {state: 'WAITING_HUMAN', phase: 'custom-wait', reason: '等待未知人工步骤', waiting: {kind: 'unknown-wait-kind'}};
+  let waitingLabels = customLabels;
+  let detailDrive = approvalWait(21, sha);
+  const page = await openPage([
+    service(() => ({channel: 'parallel', waitingLabels})),
+    [/^api\/threads\?/, () => ({body: {threads: [
+      thread({threadId: `${THREAD}-0`, issue: 7, driveState: approvalWait(21, sha)}),
+      thread({threadId: `${THREAD}-1`, issue: 8, driveState: reviewRiskWait(sha)}),
+      thread({threadId: `${THREAD}-2`, issue: 9, driveState: unknownWait}),
+    ]}})],
+    [new RegExp(`^api/threads/${THREAD}-0$`), () => ({body: {thread: thread({threadId: `${THREAD}-0`, issue: 7}), channel: 'parallel',
+      requests: [], references: {}, investigations: [], events: [], driveState: detailDrive}})],
+  ], {search: `?thread=${THREAD}-0`});
+
+  const badges = () => page.node('thread-list').querySelectorAll('button').map(button =>
+    button.querySelectorAll('.pill').map(pill => pill.textContent));
+  assert.deepEqual(badges(), [['服务端合并标签'], ['服务端裁决标签'], []]);
+  assert.match(page.node('thread-drive').textContent, /服务端合并标签/);
+
+  detailDrive = unknownWait;
+  await page.tick();
+  assert.doesNotMatch(page.node('thread-drive').textContent, /服务端合并标签|服务端裁决标签|待合并批准|待审查裁决/);
+  assert.match(page.node('thread-drive').textContent, /待用户交接.*等待未知人工步骤/);
+
+  waitingLabels = undefined;
+  detailDrive = approvalWait(21, sha);
+  await page.tick();
+  assert.deepEqual(badges(), [[], [], []]);
+  assert.doesNotMatch(page.node('thread-drive').textContent, /待合并批准|服务端合并标签/);
 });

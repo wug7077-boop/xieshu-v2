@@ -42,6 +42,10 @@ import {
 import { containerConfigContract } from '../platform/contracts/container-config.mjs';
 
 const defaultCommunicationCapabilities = declareCapabilities(['communication-thread']);
+const WAITING_LABELS = Object.freeze({
+  'merge-approval': '待合并批准',
+  'review-risk-decision': '待审查裁决',
+});
 const mainAgentDelegableActions = new Set(['answer', 'investigation-approval']);
 const endedDeliveryReportDelays = [15_000, 60_000, 300_000, 1_800_000];
 const reviewOwner = ({owner}) => JSON.stringify([owner.mainSessionId, owner.runId]);
@@ -472,6 +476,7 @@ export function communicationService(store, {
     permitsControllerRun,
     service() {
       return { service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION, channel: channel(), entry: communicationEntry(),
+        waitingLabels: WAITING_LABELS,
         repositories: store.projects().filter(project => project.state !== 'removed').map(project => project.profile.repository),
         ...(storePath ? { store: storePath } : {}) };
     },

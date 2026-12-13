@@ -5,7 +5,7 @@ import { guardFloorViolation, mergePathPolicyFloor } from '../../domain/path-pol
 import { isValidPath, parsePathAllowlist, validStoredPathFloor } from '../../domain/project.mjs';
 import {
   applyConfigPatch, configArray, configError, configObject, configValue, configValues,
-  parseConfigDocument, projectConfigField, resolveProjectConfig,
+  parseConfigDocument, platformSettingField, projectConfigField, resolveProjectConfig,
 } from './platform-settings.mjs';
 
 export const CONTAINER_CONFIG_SCHEMA_VERSION = 1;
@@ -32,12 +32,43 @@ export const CONTAINER_CONFIG_REGISTRY = Object.freeze({
   'standalone-task': contract(writerRole, writerCapabilities, [gitHooks]),
 });
 
+const CONTAINER_ONLY_FIELDS = Object.freeze({
+  guardFloor: Object.freeze({
+    path: 'guardFloor',
+    label: '容器 Floor 声明覆盖',
+    kind: 'floor-json',
+    group: 'guards',
+    scopes: Object.freeze(['container']),
+    editable: true,
+  }),
+});
+
 /** Read-side lookup. A named container with an unregistered type has no v1 contract. */
 export function containerConfigContract(businessType) {
   if (typeof businessType === 'string' && Object.hasOwn(CONTAINER_CONFIG_REGISTRY, businessType)) {
     return CONTAINER_CONFIG_REGISTRY[businessType];
   }
   return undefined;
+}
+
+export function containerConfigField(path) {
+  if (typeof path !== 'string') return undefined;
+  if (Object.hasOwn(CONTAINER_ONLY_FIELDS, path)) return CONTAINER_ONLY_FIELDS[path];
+  const field = platformSettingField(path);
+  return field?.scopes.includes('container') ? field : undefined;
+}
+
+export function containerConfigFieldsFor(fields) {
+  return Object.freeze(fields.map(path => {
+    const field = containerConfigField(path);
+    if (!field) throw configError(invalidContainer, `容器配置字段缺少说明：${path}`);
+    return field;
+  }));
+}
+
+export function containerConfigFields(businessType) {
+  const definition = containerConfigContract(businessType);
+  return definition ? containerConfigFieldsFor(definition.fields) : undefined;
 }
 
 function requireContract(businessType) {

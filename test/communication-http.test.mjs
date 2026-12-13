@@ -18,6 +18,10 @@ import { consumeDeliveryTransitions } from '../src/control/delivery-transition-c
 import { communicationError, communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { containerConfigMigrationKey, openProjectStore } from '../src/control/project-store.mjs';
+import { CONTAINER_CONFIG_REGISTRY } from '../src/platform/contracts/container-config.mjs';
+import {
+  MAX_MAX_REVIEW_ROUNDS, MIN_MAX_REVIEW_ROUNDS, PROJECT_CONFIG_PATHS,
+} from '../src/platform/contracts/platform-settings.mjs';
 import { putSetting } from './fixtures/config-settings.mjs';
 import { assertStopLatencyBudget, evaluateCommunicationStopLatency } from './fixtures/stop-latency-budget.mjs';
 import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
@@ -1880,5 +1884,86 @@ test('AC1–AC3: thread view and events project availableActions and capabilityL
       assert.deepEqual(view.availableActions, [], label);
       assert.deepEqual(events.availableActions, [], label);
     }
+  }
+});
+
+test('AC1, AC2, AC7: GET /v1/config/* returns scope-appropriate fields while POST receipts and effectiveRevision stay unchanged', async t => {
+  const {store, db, credential, get, post} = await workbenchControlFixture(t);
+  const full = credential('operator', repository, 'full');
+  credential('operator', 'global', 'full');
+  const {projectId} = store.save({
+    state: 'active',
+    profile: {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['src'], containers: {acceptance: {}}},
+  });
+  store.putContainer({projectId, containerId: 'standalone-task', name: 'standalone', businessType: 'standalone-task', config: {}});
+
+  // AC1: single-pr, acceptance, standalone-task container views
+  const singlePr = await get(full, 'config/container', {repository, containerId: configContainerId});
+  assert.equal(singlePr.status, 200);
+  assert.ok(Array.isArray(singlePr.body.fields));
+  for (const item of singlePr.body.fields) {
+    for (const key of ['path', 'label', 'kind', 'group', 'scopes']) {
+      assert.ok(Object.hasOwn(item, key), `missing ${key} on ${item.path}`);
+    }
+  }
+  assert.deepEqual(singlePr.body.fields.map(item => item.path), [...CONTAINER_CONFIG_REGISTRY['single-pr'].fields]);
+  const floorField = singlePr.body.fields.find(item => item.path === 'guardFloor');
+  assert.equal(floorField.kind, 'floor-json');
+  assert.equal(floorField.group, 'guards');
+  assert.deepEqual(floorField.scopes, ['container']);
+  const roundsField = singlePr.body.fields.find(item => item.path === 'review.maxReviewRounds');
+  assert.deepEqual([roundsField.kind, roundsField.min, roundsField.max], ['integer', MIN_MAX_REVIEW_ROUNDS, MAX_MAX_REVIEW_ROUNDS]);
+
+  const acceptance = await get(full, 'config/container', {repository, containerId: 'acceptance'});
+  assert.equal(acceptance.status, 200);
+  assert.deepEqual(acceptance.body.fields.map(item => [item.path, item.kind]), [['guardFloor', 'floor-json']]);
+
+  const standalone = await get(full, 'config/container', {repository, containerId: 'standalone-task'});
+  assert.equal(standalone.status, 200);
+  assert.deepEqual(standalone.body.fields.map(item => item.path), [...CONTAINER_CONFIG_REGISTRY['standalone-task'].fields]);
+
+  // AC2: project and global views
+  const project = await get(full, 'config/project', {repository});
+  assert.equal(project.status, 200);
+  assert.deepEqual(project.body.fields.map(item => item.path), [...PROJECT_CONFIG_PATHS]);
+  const global = await get(full, 'config/global', {});
+  assert.equal(global.status, 200);
+  assert.deepEqual(global.body.fields.map(item => [item.path, item.editable]), [
+    ['orca.worktreeDisplayName', true],
+    ['interaction.operatorChannel', false],
+  ]);
+
+  // AC7: effectiveRevision matches baseline hashes; POST receipts and command_receipts exclude fields
+  assert.equal(global.body.effectiveRevision, 'a9f23845afe25b1f461c2c0436473d5c4d4ea72ee970665ec09defd9d623e9e8');
+  assert.equal(project.body.effectiveRevision, '9d76cfac70155bb325600053d066488a57edb73a85dc8f0938a5b52b086ae58d');
+  assert.equal(singlePr.body.effectiveRevision, 'f4e351534049ff40bda73f1dd3bfd3a7b67fc1bfdc54cd304fd03c91ab777b73');
+
+  const globalWrite = await post(full, 'config/global', {
+    operationKey: 'ac7-global', expectedRevision: 0, set: {'orca.worktreeDisplayName': false},
+  });
+  const projectWrite = await post(full, 'config/project', {
+    operationKey: 'ac7-project', repository, expectedRevision: 0, set: {'review.maxReviewRounds': 5},
+  });
+  const containerWrite = await post(full, 'config/container', {
+    operationKey: 'ac7-container', repository, containerId: configContainerId, expectedRevision: 0, set: {'candidates.dualCandidate': true},
+  });
+  assert.equal(globalWrite.status, 200);
+  assert.equal(projectWrite.status, 200);
+  assert.equal(containerWrite.status, 200);
+  assert.equal(projectWrite.body.effectiveRevision, 'ad50c1d886e5eb7ea0b313ba51d1958faff3fea12d9ca808a36a44c89802fe6b');
+  assert.deepEqual(Object.keys(globalWrite.body), [
+    'authorityPhase', 'writable', 'scope', 'declared', 'effective', 'source', 'mandatoryNodes', 'overrides', 'revision', 'effectiveRevision', 'changed',
+  ]);
+  assert.deepEqual(Object.keys(projectWrite.body), [
+    'authorityPhase', 'writable', 'scope', 'repository', 'projectId', 'declared', 'effective', 'source', 'mandatoryNodes', 'containers', 'overrides', 'revision', 'effectiveRevision', 'changed',
+  ]);
+  assert.deepEqual(Object.keys(containerWrite.body), [
+    'authorityPhase', 'writable', 'scope', 'repository', 'projectId', 'containerId', 'businessType', 'declared', 'effective', 'source', 'mandatoryNodes', 'effectivePathFloor', 'overrides', 'revision', 'effectiveRevision', 'changed',
+  ]);
+  for (const key of ['ac7-global', 'ac7-project', 'ac7-container']) {
+    const row = db.prepare('SELECT receipt_json FROM command_receipts WHERE operation_key = ?').get(key);
+    assert.ok(row, key);
+    const receipt = JSON.parse(row.receipt_json);
+    assert.equal(Object.hasOwn(receipt, 'fields'), false, key);
   }
 });
