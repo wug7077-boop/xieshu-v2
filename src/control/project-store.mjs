@@ -134,6 +134,16 @@ const registrySchema = `
     CREATE TABLE IF NOT EXISTS continuation_finish_cutoffs(
       thread_id TEXT NOT NULL, run_id TEXT NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(thread_id,run_id));
     CREATE INDEX IF NOT EXISTS continuation_commands_pending ON continuation_commands(status,updated_at);
+    CREATE TABLE IF NOT EXISTS merge_approval_commands(
+      thread_id TEXT NOT NULL, run_id TEXT NOT NULL, operation_key TEXT NOT NULL,
+      decision_id TEXT NOT NULL, pr INTEGER NOT NULL CHECK(pr > 0), sha TEXT NOT NULL,
+      update_id TEXT NOT NULL UNIQUE, payload_digest TEXT NOT NULL, payload_json TEXT NOT NULL,
+      file_written INTEGER NOT NULL DEFAULT 0 CHECK(file_written IN (0, 1)),
+      status TEXT NOT NULL CHECK(status IN ('pending','applied','rejected')), result_json TEXT, updated_at TEXT NOT NULL,
+      PRIMARY KEY(thread_id,run_id,operation_key));
+    CREATE INDEX IF NOT EXISTS merge_approval_commands_pending ON merge_approval_commands(status,updated_at);
+    CREATE INDEX IF NOT EXISTS merge_approval_commands_decision ON merge_approval_commands(thread_id,run_id,decision_id);
+    CREATE INDEX IF NOT EXISTS merge_approval_commands_candidate ON merge_approval_commands(thread_id,run_id,pr,sha);
     CREATE TABLE IF NOT EXISTS issue_continuation_attempts(operation_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_delegations(thread_id TEXT NOT NULL, operation_id TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(thread_id,operation_id));
@@ -1203,6 +1213,113 @@ function deliveryTransitionStore(db, atomic, hasTable, releaseThread) {
     continuationCommand, reserveContinuationCommand, finishContinuationCommand, pendingContinuationCommands, sealContinuationFinishes, deferContinuationCommand};
 }
 
+function mergeApprovalStore(db, atomic, hasTable) {
+  const columns = `thread_id AS threadId, run_id AS runId, operation_key AS operationKey,
+    decision_id AS decisionId, pr, sha, update_id AS updateId, payload_digest AS payloadDigest,
+    payload_json AS payloadJson, file_written AS fileWritten, status, result_json AS resultJson,
+    updated_at AS updatedAt`;
+  function decodeRow(row) {
+    if (!row) return null;
+    const {payloadJson, resultJson, fileWritten, ...rest} = row;
+    return {
+      ...rest,
+      fileWritten: fileWritten === 1,
+      payload: JSON.parse(payloadJson),
+      result: resultJson === null ? null : JSON.parse(resultJson),
+    };
+  }
+  function mergeApprovalCommand({threadId, runId, operationKey}) {
+    if (!hasTable('merge_approval_commands')) return null;
+    return decodeRow(db.prepare(`SELECT ${columns} FROM merge_approval_commands
+      WHERE thread_id=? AND run_id=? AND operation_key=?`).get(threadId, runId, operationKey));
+  }
+  function mergeApprovalByUpdateId(updateId) {
+    if (!hasTable('merge_approval_commands')) return null;
+    return decodeRow(db.prepare(`SELECT ${columns} FROM merge_approval_commands WHERE update_id=?`).get(updateId));
+  }
+  function mergeApprovalByDecision({threadId, runId, decisionId}) {
+    if (!hasTable('merge_approval_commands')) return null;
+    return decodeRow(db.prepare(`SELECT ${columns} FROM merge_approval_commands
+      WHERE thread_id=? AND run_id=? AND decision_id=?`).get(threadId, runId, decisionId));
+  }
+  function mergeApprovalForCandidate({threadId, runId, pr, sha}) {
+    if (!hasTable('merge_approval_commands')) return null;
+    return decodeRow(db.prepare(`SELECT ${columns} FROM merge_approval_commands
+      WHERE thread_id=? AND run_id=? AND pr=? AND sha=? AND status IN ('pending','applied') LIMIT 1`)
+      .get(threadId, runId, pr, sha));
+  }
+  function lookupMergeApproval({threadId, runId, operationKey, decisionId, pr, sha}) {
+    const digest = payloadDigest({decisionId, pr, sha});
+    const byKey = mergeApprovalCommand({threadId, runId, operationKey});
+    if (byKey) {
+      if (byKey.payloadDigest !== digest || byKey.decisionId !== decisionId || byKey.pr !== pr || byKey.sha !== sha) {
+        throw Object.assign(lifecycleConflict('操作键已用于不同的合并批准载荷'), {code: 'idempotency-payload-mismatch'});
+      }
+      return {matchedBy: 'operationKey', row: byKey};
+    }
+    const byDecision = mergeApprovalByDecision({threadId, runId, decisionId});
+    if (byDecision) {
+      if (byDecision.pr !== pr || byDecision.sha !== sha) {
+        throw Object.assign(lifecycleConflict('同一决定 ID 已用于不同的候选'), {code: 'merge-approval-conflict'});
+      }
+      return {matchedBy: 'decisionId', row: byDecision};
+    }
+    const forCandidate = mergeApprovalForCandidate({threadId, runId, pr, sha});
+    if (forCandidate) {
+      throw Object.assign(lifecycleConflict('当前候选已有其他合并批准决定'), {code: 'merge-approval-conflict'});
+    }
+    return null;
+  }
+  function reserveMergeApprovalCommand({threadId, runId, operationKey, decisionId, pr, sha, updateId, payload}) {
+    const digest = payloadDigest({decisionId, pr, sha});
+    return atomic(() => {
+      const existing = lookupMergeApproval({threadId, runId, operationKey, decisionId, pr, sha});
+      if (existing) return existing;
+      db.prepare(`INSERT INTO merge_approval_commands(
+        thread_id, run_id, operation_key, decision_id, pr, sha, update_id,
+        payload_digest, payload_json, file_written, status, result_json, updated_at
+      ) VALUES(?,?,?,?,?,?,?,?,?,0,'pending',NULL,?)`)
+        .run(threadId, runId, operationKey, decisionId, pr, sha, updateId, digest, JSON.stringify(payload), new Date().toISOString());
+      return {matchedBy: 'created', row: mergeApprovalByUpdateId(updateId)};
+    });
+  }
+  function markMergeApprovalFileWritten(updateId) {
+    return atomic(() => {
+      db.prepare("UPDATE merge_approval_commands SET file_written=1, updated_at=? WHERE update_id=? AND status='pending'")
+        .run(new Date().toISOString(), updateId);
+      return mergeApprovalByUpdateId(updateId);
+    });
+  }
+  function cancelPendingMergeApproval(updateId) {
+    return atomic(() => db.prepare("DELETE FROM merge_approval_commands WHERE update_id=? AND status='pending' AND file_written=0")
+      .run(updateId).changes > 0);
+  }
+  function finishMergeApprovalCommand(updateId, status, result) {
+    return atomic(() => {
+      db.prepare(`UPDATE merge_approval_commands SET status=?, result_json=?, updated_at=?
+        WHERE update_id=? AND status='pending'`)
+        .run(status, JSON.stringify(result), new Date().toISOString(), updateId);
+      const saved = mergeApprovalByUpdateId(updateId);
+      if (!saved) throw new Error('合并批准裁决与原 Update 不符');
+      return saved;
+    });
+  }
+  function pendingMergeApprovalCommands(limit = 8) {
+    if (!hasTable('merge_approval_commands')) return [];
+    return db.prepare(`SELECT ${columns} FROM merge_approval_commands
+      WHERE status='pending' ORDER BY updated_at, update_id LIMIT ?`).all(limit).map(decodeRow);
+  }
+  function deferMergeApprovalCommand(updateId) {
+    db.prepare("UPDATE merge_approval_commands SET updated_at=? WHERE update_id=? AND status='pending'")
+      .run(new Date().toISOString(), updateId);
+  }
+  return {
+    mergeApprovalCommand, mergeApprovalByDecision, mergeApprovalForCandidate, lookupMergeApproval,
+    reserveMergeApprovalCommand, markMergeApprovalFileWritten, cancelPendingMergeApproval,
+    finishMergeApprovalCommand, pendingMergeApprovalCommands, deferMergeApprovalCommand,
+  };
+}
+
 function commandStore(db, atomic) {
   function commandReceipt({scopeKey, actorScope, operationKey}) {
     const row = db.prepare(`SELECT command_type AS commandType, payload_digest AS payloadDigest, status,
@@ -1680,6 +1797,7 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
     ...commandStore(db, atomic),
     ...changeStore(db, atomic, name => !readOnly || hasTable(name)),
     ...deliveryTransitionStore(db, atomic, name => !readOnly || hasTable(name), releaseThread),
+    ...mergeApprovalStore(db, atomic, name => !readOnly || hasTable(name)),
     ...gateIntentStore(db, atomic, () => !readOnly || hasTable('gate_intents')),
     projectById: id => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
       JOIN project_identities i USING(repository) WHERE i.project_id=?`).get(id)),

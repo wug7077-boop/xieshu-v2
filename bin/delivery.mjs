@@ -6,6 +6,11 @@ import { Client, Connection } from '@temporalio/client';
 import { issueTaskLocation } from '../src/control/issue-task-entry.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
+import {
+  ISSUE_INTAKE_WORKFLOW_PATTERN,
+  approvalTaskWorkflowId,
+  matchesMergeApprovalRecord,
+} from '../src/domain/merge-approval.mjs';
 
 const address = process.env.TEMPORAL_ADDRESS;
 const retiredCommands = new Set([
@@ -21,10 +26,8 @@ function parseJson(text, label) {
   catch { throw new Error(`${label} must be valid JSON`); }
 }
 
-const issueIntake = /^issue-([1-9]\d*)-[a-f0-9]{24}-intake$/;
-
 async function registeredApprovalFile(workflowId, repository) {
-  const issue = Number(issueIntake.exec(workflowId)?.[1]);
+  const issue = Number(ISSUE_INTAKE_WORKFLOW_PATTERN.exec(workflowId)?.[1]);
   if (!Number.isSafeInteger(issue) || typeof repository !== 'string' ||
       workflowId !== issueTaskId(repository, issue) + '-intake') return null;
 
@@ -37,9 +40,7 @@ async function registeredApprovalFile(workflowId, repository) {
 
 async function validateApprovalFile(file, workflowId, approval) {
   const filename = path.resolve(file);
-  const taskId = issueIntake.test(workflowId) ? workflowId.slice(0, -'-intake'.length) : workflowId;
-  const {repository, pr, sha, decisionId, source} = approval ?? {};
-  const expected = {action: 'merge', workflowId: taskId, repository, pr, sha, decisionId, source};
+  const taskId = approvalTaskWorkflowId(workflowId);
   const hint = JSON.stringify({action: 'merge', workflowId: taskId, repository: '<owner/repo>', pr: 123,
     sha: '<完整 40 位 SHA>', decisionId: '<原始决定 ID>', source: '<原始决定来源>'});
   const fail = reason => new Error(`批准文件${reason}：${filename}\n所需 JSON：${hint}\n` +
@@ -48,9 +49,7 @@ async function validateApprovalFile(file, workflowId, approval) {
   try { record = JSON.parse(await readFile(filename, 'utf8')); }
   catch { throw fail('缺失、不可读或 JSON 无效'); }
 
-  const text = value => typeof value === 'string' && value.trim().length > 0;
-  if (!text(repository) || !Number.isSafeInteger(pr) || pr <= 0 || !text(sha) || !/^[a-f0-9]{40}$/.test(sha) ||
-      !text(decisionId) || !text(source) || !Object.entries(expected).every(([key, value]) => record?.[key] === value)) {
+  if (!matchesMergeApprovalRecord(record, workflowId, approval)) {
     throw fail('与本次批准不匹配');
   }
 }

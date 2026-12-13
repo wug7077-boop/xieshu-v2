@@ -24,6 +24,7 @@ import {
 import { normalizeWorkerNotice, normalizeWorkerReceipt } from '../domain/issue-worker-report.mjs';
 import { operatorInteractionChannel } from './config-read.mjs';
 import { approveInvestigationInThread } from './investigation-approval.mjs';
+import { mergeApprovalClient } from './merge-approval-client.mjs';
 import { investigationCards, investigationReferable } from './investigation-events.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { recordIssueReview } from './issue-review.mjs';
@@ -152,6 +153,7 @@ export function continuationCommunicationFacts(store, thread, registration, plan
 // 可信控制端持有事项线程与事件序列。每次写入在一个事务内核对绑定、幂等与当前入口。
 export function communicationService(store, {
   now = () => new Date().toISOString(), monotonicNow = () => performance.now(), storePath, run, observer, readMerge,
+  mergeApprovals = mergeApprovalClient(store),
 } = {}) {
   const channel = () => operatorInteractionChannel(store);
   const reportBackoff = new Map();
@@ -631,6 +633,21 @@ export function communicationService(store, {
       userEntry(thread, actor);
       const {decisionId, revision} = input;
       return approveInvestigationInThread({store, run}, thread, {decisionId, revision}, actor);
+    },
+
+    // 合并批准只由工作台或已显式授权 merge-approval 的来源办理，不得经 main-agent 代录。
+    mergeApproval(threadId, input, actor) {
+      const thread = threadFor(threadId);
+      if (actor?.role === 'user' && actor.entry === 'main-agent') {
+        throw communicationError(403, 'scope-denied', '主会话不得代录合并批准');
+      }
+      if (!threadBusiness(store, thread).capabilities.includes('pr-merge')) {
+        throw communicationError(403, 'capability-denied', '当前事项不支持合并批准');
+      }
+      if (!mergeApprovals) {
+        throw communicationError(503, 'merge-approval-unavailable', '合并批准入口未装配');
+      }
+      return mergeApprovals(thread, input, actor);
     },
 
     // 按游标补读：返回游标之后的事件与全部仍在待答的请求。

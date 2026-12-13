@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -12,13 +12,17 @@ import { Client, Connection } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
 import { watchForChange } from '../../src/control/activity-watch.mjs';
+import { digest, grantAccess, machineCredential } from '../../src/control/communication-access.mjs';
+import { communicationClient, listenCommunication } from '../../src/control/communication-http.mjs';
 import { communicationService } from '../../src/control/communication.mjs';
 import { deliveryCoreActivities } from '../../src/control/delivery-core-activities.mjs';
 import { consumeDeliveryTransitions } from '../../src/control/delivery-transition-consumer.mjs';
 import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../../src/control/issue-delivery-core.mjs';
+import { recoverMergeApprovalCommands } from '../../src/control/merge-approval-client.mjs';
 import { sliceDeliveryManifest } from '../../src/control/slice-pr-activities.mjs';
 import { parseGateManifest } from '../../src/domain/delivery-core.mjs';
-import { issueTaskId } from '../../src/domain/issue-task.mjs';
+import { issueTaskId, taskApprovalFile } from '../../src/domain/issue-task.mjs';
+import { matchesMergeApprovalRecord } from '../../src/domain/merge-approval.mjs';
 
 const execFileAsync = promisify(execFile);
 const deliveryCli = fileURLToPath(new URL('../../bin/delivery.mjs', import.meta.url));
@@ -1883,5 +1887,260 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   const td02Failed = td02Results.find(result => result.status === 'rejected');
   if (td02Failed) throw td02Failed.reason;
 
-  console.log('deliveryCoreV2 #328+: 29 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start & TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence)');
+  // #420 integration: 4330 merge approval end-to-end on real deliveryCoreV2 Runs (AC1–AC6).
+  const mergeApprovalTemp = await mkdtemp(path.join(tmpdir(), 'xieshu-merge-approval-int-'));
+  try {
+    const mergeReview59 = Promise.withResolvers();
+    const allowMergeReview59 = Promise.withResolvers();
+    await runIssue(59, async ({handle, runId, threadId, workflowId, service, writes}) => {
+      const stateRoot = path.join(mergeApprovalTemp, 'state-59');
+      const approvalFile = taskApprovalFile(stateRoot, threadId);
+      const existingOp = store.operation(repository, workflowId);
+      store.putOperation(repository, {
+        ...existingOp,
+        repository,
+        intakeRequest: {workflowId: threadId, issue: 59, stateRoot},
+      });
+      const listening = await listenCommunication(service, {port: 0});
+      try {
+        await phase(handle, 'awaiting-approval');
+        consumeDeliveryTransitions(store);
+        const envFor = name => ({XIESHU_COMMUNICATION_HOME: path.join(mergeApprovalTemp, 'creds-59', name)});
+        const makeClient = (role, name, extra = {}) => {
+          const env = envFor(name);
+          grantAccess(store, {role, repository: repository.toLowerCase(), api: listening.url, env, ...extra});
+          const {token} = machineCredential(role, extra.session, env);
+          return communicationClient(listening.url, {token, session: extra.session});
+        };
+        const workbench = makeClient('workbench', 'wb');
+        const reader = makeClient('reader', 'reader', {threadId});
+        const sourceNoMerge = makeClient('source', 'source-plain', {threadId, userActions: ['answer']});
+        const thread = store.communicationThread(threadId);
+        const agentClient = makeClient('agent', 'agent', {threadId, session: thread.sessionId});
+
+        assert.deepEqual((await workbench.view(threadId)).availableActions, ['merge-approval']);
+
+        // AC5: reader / unauthorized source / main-agent rejected with 403.
+        const probeBody = {operationKey: 'int-auth', decisionId: 'int-auth-1', pr, sha: target.sha};
+        await assert.rejects(reader.approveMerge(threadId, probeBody), {status: 403, code: 'scope-denied'});
+        await assert.rejects(sourceNoMerge.approveMerge(threadId, probeBody), {status: 403, code: 'scope-denied'});
+        await assert.rejects(agentClient.approveMerge(threadId, probeBody, {entry: 'main-agent'}), {status: 403, code: 'scope-denied'});
+
+        // AC2: mismatched sha or pr returns 409 without creating approval.json.
+        await assert.rejects(
+          workbench.approveMerge(threadId, {operationKey: 'int-bad-sha', decisionId: 'int-bad-1', pr, sha: 'f'.repeat(40)}),
+          {status: 409, code: 'merge-approval-candidate-mismatch'},
+        );
+        await assert.rejects(
+          workbench.approveMerge(threadId, {operationKey: 'int-bad-pr', decisionId: 'int-bad-2', pr: pr + 1, sha: target.sha}),
+          {status: 409, code: 'merge-approval-candidate-mismatch'},
+        );
+        await assert.rejects(stat(approvalFile), {code: 'ENOENT'});
+
+        // AC1: workbench merge approval writes CLI-compatible approval.json and transitions Run to rechecking-for-merge.
+        const first = await workbench.approveMerge(threadId, {
+          operationKey: 'int-approve-59',
+          decisionId: 'int-decision-59',
+          pr,
+          sha: target.sha,
+        });
+        assert.equal(first.status, 'accepted');
+        assert.equal(first.pr, pr);
+        assert.equal(first.sha, target.sha);
+        assert.equal(first.decisionId, 'int-decision-59');
+        assert.equal(first.source, 'operator-workbench');
+        const fileJson = JSON.parse(await readFile(approvalFile, 'utf8'));
+        assert.deepEqual(fileJson, {
+          action: 'merge',
+          workflowId: threadId,
+          repository,
+          pr,
+          sha: target.sha,
+          decisionId: 'int-decision-59',
+          source: 'operator-workbench',
+        });
+        assert.equal(matchesMergeApprovalRecord(fileJson, workflowId, {
+          repository, pr, sha: target.sha, decisionId: 'int-decision-59', source: 'operator-workbench',
+        }), true);
+
+        await mergeReview59.promise;
+        assert.equal((await handle.query('state')).phase, 'rechecking-for-merge');
+        const countApproveUpdates = async () => (await handle.fetchHistory()).events.filter(event =>
+          event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'approve').length;
+        assert.equal(await countApproveUpdates(), 1);
+
+        // AC3: retrying with the same decisionId while in rechecking-for-merge replays identical receipt without new Update.
+        assert.deepEqual(await workbench.approveMerge(threadId, {
+          operationKey: 'int-approve-59', decisionId: 'int-decision-59', pr, sha: target.sha,
+        }), first);
+        assert.deepEqual(await workbench.approveMerge(threadId, {
+          operationKey: 'int-approve-59-retry-new-key', decisionId: 'int-decision-59', pr, sha: target.sha,
+        }), first);
+        assert.equal(await countApproveUpdates(), 1);
+
+        // AC4: another decisionId for the same candidate returns 409 and keeps approval.json untouched.
+        const rawOriginal = await readFile(approvalFile, 'utf8');
+        await assert.rejects(workbench.approveMerge(threadId, {
+          operationKey: 'int-approve-59-other', decisionId: 'int-decision-59-other', pr, sha: target.sha,
+        }), {status: 409, code: 'merge-approval-conflict'});
+        assert.equal(await readFile(approvalFile, 'utf8'), rawOriginal);
+
+        allowMergeReview59.resolve();
+        const finalState = await handle.result();
+        assert.equal(finalState.phase, 'merged');
+        assert.equal(finalState.mergeSha, mergeSha);
+        assert.deepEqual(gateCalls(writes, 'merge-candidate').map(({context}) => context.approval), [{
+          repository, pr, sha: target.sha, decisionId: 'int-decision-59', source: 'operator-workbench',
+        }]);
+      } finally {
+        allowMergeReview59.resolve();
+        await listening.close();
+      }
+    }, {reads: {
+      async 'merge-review'(context) {
+        mergeReview59.resolve();
+        await allowMergeReview59.promise;
+        return evidence(context);
+      },
+    }});
+
+    // AC6: Update dispatched to real Temporal, process restarts before receipt is persisted -> startup recovery fetches
+    // the exact receipt by original updateId without rewriting approval.json or sending a duplicate Update.
+    const mergeReview60 = Promise.withResolvers();
+    const allowMergeReview60 = Promise.withResolvers();
+    await runIssue(60, async ({handle, runId, threadId, workflowId, service}) => {
+      const stateRoot = path.join(mergeApprovalTemp, 'state-60');
+      const approvalFile = taskApprovalFile(stateRoot, threadId);
+      const existingOp = store.operation(repository, workflowId);
+      store.putOperation(repository, {
+        ...existingOp,
+        repository,
+        intakeRequest: {workflowId: threadId, issue: 60, stateRoot},
+      });
+      const listening = await listenCommunication(service, {port: 0});
+      try {
+        await phase(handle, 'awaiting-approval');
+        const decisionId = 'int-recover-60';
+        const operationKey = 'int-recover-op-60';
+        const updateId = 'merge-approval-' + digest(JSON.stringify([threadId, runId, pr, target.sha, decisionId]));
+        const approvalRecord = {
+          action: 'merge',
+          workflowId: threadId,
+          repository,
+          pr,
+          sha: target.sha,
+          decisionId,
+          source: 'operator-workbench',
+        };
+        store.reserveMergeApprovalCommand({
+          threadId, runId, operationKey, decisionId, pr, sha: target.sha, updateId,
+          payload: {repository, pr, sha: target.sha, decisionId, source: 'operator-workbench'},
+        });
+        await mkdir(path.dirname(approvalFile), {recursive: true});
+        const originalFileContent = JSON.stringify(approvalRecord, null, 2) + '\n';
+        await writeFile(approvalFile, originalFileContent, 'utf8');
+        store.markMergeApprovalFileWritten(updateId);
+        const beforeRestart = await stat(approvalFile);
+
+        // Simulate 4330 having sent the approve Update to Temporal before crashing prior to persisting the receipt.
+        const directOutcome = await handle.executeUpdate('approve', {
+          updateId,
+          args: [{repository, pr, sha: target.sha, decisionId, source: 'operator-workbench'}],
+        });
+        assert.deepEqual(directOutcome, {status: 'accepted', pr, sha: target.sha});
+        await mergeReview60.promise;
+        assert.equal(store.pendingMergeApprovalCommands().some(row => row.updateId === updateId), true);
+
+        // Simulate 4330 restart recovery against real Temporal.
+        await recoverMergeApprovalCommands(store);
+        assert.equal(store.pendingMergeApprovalCommands().some(row => row.updateId === updateId), false);
+        assert.equal(await readFile(approvalFile, 'utf8'), originalFileContent);
+        assert.equal((await stat(approvalFile)).mtimeMs, beforeRestart.mtimeMs);
+        const approveCount = (await handle.fetchHistory()).events.filter(event =>
+          event.workflowExecutionUpdateAcceptedEventAttributes?.acceptedRequest?.input?.name === 'approve').length;
+        assert.equal(approveCount, 1);
+
+        const env = {XIESHU_COMMUNICATION_HOME: path.join(mergeApprovalTemp, 'creds-60')};
+        grantAccess(store, {role: 'workbench', repository: repository.toLowerCase(), api: listening.url, env});
+        const workbench = communicationClient(listening.url, {token: machineCredential('workbench', undefined, env).token});
+        const replayed = await workbench.approveMerge(threadId, {operationKey, decisionId, pr, sha: target.sha});
+        assert.deepEqual(replayed, {
+          status: 'accepted',
+          threadId,
+          workflowId,
+          runId,
+          repository,
+          pr,
+          sha: target.sha,
+          decisionId,
+          source: 'operator-workbench',
+          updateId,
+        });
+
+        allowMergeReview60.resolve();
+        assert.equal((await handle.result()).phase, 'merged');
+      } finally {
+        allowMergeReview60.resolve();
+        await listening.close();
+      }
+    }, {reads: {
+      async 'merge-review'(context) {
+        mergeReview60.resolve();
+        await allowMergeReview60.promise;
+        return evidence(context);
+      },
+    }});
+
+    // AC4 (CLI-first): CLI writes approval.json and approves on real Temporal, then 4330 rejects another decisionId with 409 and preserves approval.json.
+    const mergeReview61 = Promise.withResolvers();
+    const allowMergeReview61 = Promise.withResolvers();
+    await runIssue(61, async ({handle, threadId, workflowId, service}) => {
+      const stateRoot = path.join(mergeApprovalTemp, 'state-61');
+      const approvalFile = taskApprovalFile(stateRoot, threadId);
+      const existingOp = store.operation(repository, workflowId);
+      store.putOperation(repository, {
+        ...existingOp,
+        repository,
+        intakeRequest: {workflowId: threadId, issue: 61, stateRoot},
+      });
+      const listening = await listenCommunication(service, {port: 0});
+      try {
+        await phase(handle, 'awaiting-approval');
+        const cliDecision = {repository, pr, sha: target.sha, decisionId: 'cli-first-61', source: 'operator-cli'};
+        const cliRecord = {action: 'merge', workflowId: threadId, ...cliDecision};
+        await mkdir(path.dirname(approvalFile), {recursive: true});
+        const cliFileContent = JSON.stringify(cliRecord, null, 2) + '\n';
+        await writeFile(approvalFile, cliFileContent, 'utf8');
+        await execFileAsync(process.execPath, [deliveryCli, 'approve', workflowId, JSON.stringify(cliDecision), '--approval-file', approvalFile], {
+          env: {...process.env, TEMPORAL_ADDRESS: address, XIESHU_PROJECT_STATE: filename},
+        });
+        await mergeReview61.promise;
+
+        const env = {XIESHU_COMMUNICATION_HOME: path.join(mergeApprovalTemp, 'creds-61')};
+        grantAccess(store, {role: 'workbench', repository: repository.toLowerCase(), api: listening.url, env});
+        const workbench = communicationClient(listening.url, {token: machineCredential('workbench', undefined, env).token});
+        await assert.rejects(
+          workbench.approveMerge(threadId, {operationKey: 'wb-after-cli-61', decisionId: 'wb-decision-61', pr, sha: target.sha}),
+          {status: 409},
+        );
+        assert.equal(await readFile(approvalFile, 'utf8'), cliFileContent);
+
+        allowMergeReview61.resolve();
+        assert.equal((await handle.result()).phase, 'merged');
+      } finally {
+        allowMergeReview61.resolve();
+        await listening.close();
+      }
+    }, {reads: {
+      async 'merge-review'(context) {
+        mergeReview61.resolve();
+        await allowMergeReview61.promise;
+        return evidence(context);
+      },
+    }});
+  } finally {
+    await rm(mergeApprovalTemp, {recursive: true, force: true});
+  }
+
+  console.log('deliveryCoreV2 #328+: 32 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence & #420 4330 merge-approval + CLI conflict + restart recovery)');
 }

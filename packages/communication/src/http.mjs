@@ -8,7 +8,7 @@ const assets = new Map([
   ['communication.js', ['communication.js', 'text/javascript']],
   ['communication.css', ['communication.css', 'text/css']],
 ]);
-// 页面只用到读进展、发消息、提交答复和批准调查；绑定、提问与撤回由任务主会话经命令行办理。
+// 页面只用到读进展、发消息、提交答复、批准调查和合并批准；绑定、提问与撤回由任务主会话经命令行办理。
 const routes = [
   ['GET', /^service$/],
   ['GET', /^threads$/],
@@ -19,6 +19,8 @@ const routes = [
   ['PUT', /^threads\/[^/]+\/input-requests\/[^/]+\/answer$/],
   // 批准后控制端沿原决定接续派发，按派发的时限等待它的回执。
   ['POST', /^threads\/[^/]+\/investigation-approvals$/, 195_000],
+  // 合并批准需核对原 Run 实况、原子写入批准原件并等待 approve Update 回执。
+  ['POST', /^threads\/[^/]+\/merge-approvals$/, 60_000],
 ];
 
 export function createHandler(ctx, config) {

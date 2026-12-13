@@ -14,6 +14,7 @@ import { communicationService } from './communication.mjs';
 import { issueDelegationClient } from './issue-delegation-client.mjs';
 import { consumeDeliveryTransitions } from './delivery-transition-consumer.mjs';
 import { recoverDeliveryContinuationCommands } from './delivery-continuation-client.mjs';
+import { mergeApprovalClient, recoverMergeApprovalCommands } from './merge-approval-client.mjs';
 import { issueContinuationClient } from './issue-continuation-client.mjs';
 import { readIssueMerge } from './issue-merge-readback.mjs';
 import { issueObserver } from './issue-observer.mjs';
@@ -110,7 +111,8 @@ async function serve(values) {
     integer(process.env.XIESHU_WAKE_CLAIM_TIMEOUT_MS, '唤醒认领时限（毫秒）');
   const store = openProjectStore(storePath);
   const observer = issueObserver(store);
-  const service = communicationService(store, {storePath, observer, readMerge: readIssueMerge});
+  const service = communicationService(store, {storePath, observer, readMerge: readIssueMerge,
+    mergeApprovals: mergeApprovalClient(store)});
   let listening;
   const gateway = wakeGateway(store, storePath, {api: () => listening.url, claimTimeoutMs,
     senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000, blockedLookupTtlMs: 8_000,
@@ -144,12 +146,19 @@ async function serve(values) {
   }
   process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
     url: listening.url, store: storePath, pid: process.pid }) + '\n');
-  let waking, recovering;
+  let waking, recovering, recoveringApprovals;
+  let startupApprovalRecovery = true;
   const pollWakes = () => {
     try { consumeDeliveryTransitions(store); }
     catch (error) { console.error('交付跃迁投影失败', error.message); }
     recovering ??= recoverDeliveryContinuationCommands(store)
       .catch(error => console.error('续办命令恢复失败', error.message)).finally(() => { recovering = undefined; });
+    if (!recoveringApprovals) {
+      const startup = startupApprovalRecovery;
+      startupApprovalRecovery = false;
+      recoveringApprovals = recoverMergeApprovalCommands(store, {startup})
+        .catch(error => console.error('合并批准恢复失败', error.message)).finally(() => { recoveringApprovals = undefined; });
+    }
     waking = gateway.poll().catch(error => console.error('任务唤醒核对失败', error.message));
   };
   pollWakes();
@@ -159,7 +168,7 @@ async function serve(values) {
   process.once('SIGTERM', stop);
   await once(listening.server, 'close');
   clearInterval(timer);
-  await Promise.all([waking, recovering]);
+  await Promise.all([waking, recovering, recoveringApprovals]);
   await observer.close();
   store.close();
   process.off('SIGINT', stop);
