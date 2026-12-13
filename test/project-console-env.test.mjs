@@ -18,6 +18,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       GITHUB_TOKEN, GH_TOKEN, GH_HOST, XIESHU_OPERATOR_CREDENTIAL, XIESHU_COMMUNICATION_HOME,
       XIESHU_PUSH_TOKEN, XIESHU_WORKBENCH_CREDENTIAL,
       ORCA_AGENT_SESSION_SPAWN_TOKEN, ORCA_AGENT_LAUNCH_TOKEN, ORCA_TERMINAL_HANDLE,
+      ORCA_AGENT_SESSION_ID, ORCA_WORKTREE_ID, ORCA_STRUCTURED_SESSION,
       NODE_AUTH_TOKEN, GIT_SERVICE_TOKEN, GH_UPLOAD_TOKEN, NODE_UNRELATED_VALUE,
       UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
       TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE,
@@ -28,6 +29,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       GITHUB_TOKEN, GH_TOKEN, GH_HOST, XIESHU_OPERATOR_CREDENTIAL, XIESHU_COMMUNICATION_HOME,
       XIESHU_PUSH_TOKEN, XIESHU_WORKBENCH_CREDENTIAL,
       ORCA_AGENT_SESSION_SPAWN_TOKEN, ORCA_AGENT_LAUNCH_TOKEN, ORCA_TERMINAL_HANDLE,
+      ORCA_AGENT_SESSION_ID, ORCA_WORKTREE_ID, ORCA_STRUCTURED_SESSION,
       NODE_AUTH_TOKEN, GIT_SERVICE_TOKEN, GH_UPLOAD_TOKEN, NODE_UNRELATED_VALUE,
       UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
       TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE,
@@ -54,6 +56,9 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     ORCA_AGENT_SESSION_SPAWN_TOKEN: 'fixture-spawn-token',
     ORCA_AGENT_LAUNCH_TOKEN: 'fixture-launch-token',
     ORCA_TERMINAL_HANDLE: 'term_fixture_1',
+    ORCA_AGENT_SESSION_ID: '11111111-1111-4111-8111-111111111111',
+    ORCA_WORKTREE_ID: 'wt::/tmp/fixture',
+    ORCA_STRUCTURED_SESSION: '1',
     UNRELATED_SERVICE_TOKEN: 'fixture-secret',
     AWS_SECRET_ACCESS_KEY: 'fixture-aws-secret',
     TEMPORAL_ADDRESS: 'inherited',
@@ -102,6 +107,27 @@ test('project CLI inherits runtime variables and configured overrides only', asy
   assert.deepEqual(await consoleCommands.run(['gate-diagnose', 'projects']), {
     argv: ['gate-diagnose', 'projects'],
     ORCA_CLI_COMMAND: 'fixture-cli',
+    GIT_AUTHOR_NAME: 'fixture-git',
+    XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
+    TEMPORAL_ADDRESS: 'configured',
+    XIESHU_PROJECT_STATE: statePath,
+  });
+  // 工单定稿只读命令显式剔除全部 ORCA_* 变量（含 ORCA_AGENT_SESSION_ID / ORCA_CLI_COMMAND），
+  // issue-preview / issue-diff 保留 GitHub 读取环境变量，issue-readback 不带 GitHub 或操作员凭据。
+  for (const command of ['issue-preview', 'issue-diff']) {
+    assert.deepEqual(await consoleCommands.run([command, 'test/repo', '419']), {
+      argv: [command, 'test/repo', '419'],
+      GIT_AUTHOR_NAME: 'fixture-git',
+      XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
+      GITHUB_TOKEN: 'fixture-github-token',
+      GH_TOKEN: 'fixture-gh-token',
+      GH_HOST: 'github.com',
+      TEMPORAL_ADDRESS: 'configured',
+      XIESHU_PROJECT_STATE: statePath,
+    });
+  }
+  assert.deepEqual(await consoleCommands.run(['issue-readback', 'test/repo', '419']), {
+    argv: ['issue-readback', 'test/repo', '419'],
     GIT_AUTHOR_NAME: 'fixture-git',
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
     TEMPORAL_ADDRESS: 'configured',

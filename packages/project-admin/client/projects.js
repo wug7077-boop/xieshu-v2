@@ -1,4 +1,5 @@
 import { injectionPanel } from './injection.js';
+import { issueFinalizationPanel } from './issue-finalization.js';
 
 const q = (selector) => document.querySelector(selector);
 const phases = {
@@ -105,6 +106,7 @@ const blocking = (row) =>
 const ready = (row) =>
   row.project.state === 'active' && !row.stale && !blocking(row);
 const injection = injectionPanel({ request, add, badge, onChange: renderList });
+const issueFinalization = issueFinalizationPanel({ request, add, badge, facts, githubLink, stamp });
 const injectionAlert = (row) => injectionEligible(row) && injection.attention(repositoryOf(row));
 const readyWithInjection = (row) => ready(row) && !injectionAlert(row);
 
@@ -493,6 +495,7 @@ function renderDetail(row) {
   for (const button of [stop, verify, resume, offboard])
     button.disabled = planning || scanning || reading;
   renderConfiguration(row);
+  issueFinalization.render(row);
   renderHealth(project, stale);
   if (governanceLink) governanceLink.href = governanceUrl(repository);
   renderEvidence(project.evidence);

@@ -12,7 +12,9 @@ function globalSetting(store, path) {
 }
 
 function projectSetting(store, repository, path, containerId) {
-  const projectId = store?.projectIdentity(repository)?.projectId;
+  const projectId = typeof store?.projectIdentity === 'function'
+    ? store.projectIdentity(repository)?.projectId
+    : undefined;
   const projectConfig = projectId ? store.projectConfig(projectId).document : undefined;
   const container = projectId && containerId && store.container(projectId, containerId);
   const definition = container && container.state !== 'tombstone' && containerConfigContract(container.businessType);
@@ -41,8 +43,15 @@ export async function readExecutionConfig(filename, read) {
   }
 }
 
+export function issueRevisionAdmissionSetting(store, repository, containerId = defaultContainer) {
+  return snapshot(store, () => {
+    const {value, source} = projectSetting(store, repository, 'admission.requireApprovedRevision', containerId);
+    return {value, source: source === 'explicit' ? 'project' : source};
+  });
+}
+
 export function isIssueRevisionAdmissionEnabled(store, repository, containerId = defaultContainer) {
-  return snapshot(store, () => projectSetting(store, repository, 'admission.requireApprovedRevision', containerId).value);
+  return issueRevisionAdmissionSetting(store, repository, containerId).value;
 }
 
 export function isRequirementClarificationEnabled(store, repository) {

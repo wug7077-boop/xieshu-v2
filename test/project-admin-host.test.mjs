@@ -13,8 +13,17 @@ import ExperimentRecords from '@xieshu-v2/experiment-records';
 import * as workbench from '@xieshu-v2/experiment-workbench';
 import * as governancePlugin from '@xieshu-v2/document-governance';
 import * as projectAdmin from '@xieshu-v2/project-admin';
-import { hookRuntimeDetail, itemLabel } from '../packages/project-admin/client/injection.js';
+import * as containerConfig from '@xieshu-v2/container-config';
+import { execFile } from 'node:child_process';
+import { chmod } from 'node:fs/promises';
+import { promisify } from 'node:util';
+import { itemLabel, hookRuntimeDetail } from '../packages/project-admin/client/injection.js';
+import { approveIssue } from '../src/control/issue-approval.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { issueTaskId } from '../src/domain/issue-task.mjs';
+import { setSetting } from './fixtures/config-settings.mjs';
+
+const execFileAsync = promisify(execFile);
 
 test('用户级注入清单和仅含 ID 的回执都能显示启动器、授权和通信事件名称', () => {
   assert.equal(itemLabel({id: 'hook-launcher'}), '用户级 Hook 启动器');
@@ -118,6 +127,10 @@ test('loads project administration alone and retains both registrations across d
   assert.equal((await fetch(origin + mount + 'projects.css')).status, 200);
   assert.equal((await fetch(origin + mount + 'projects.js')).status, 200);
   assert.equal((await fetch(origin + mount + 'injection.js')).status, 200);
+  assert.equal((await fetch(origin + mount + 'issue-finalization.js')).status, 200);
+  assert.match(home, /id="issue-finalization-card"/);
+  assert.match(home, /id="container-config-note"/);
+  assert.doesNotMatch(home, /id="container-config-link"/);
   const redirected = await fetch(oldDetail, { redirect: 'manual' });
   assert.equal(redirected.status, 308);
   assert.equal(
@@ -433,4 +446,243 @@ test('项目暂停通过工作台 HTTP 写入项目登记，重试返回原回�
 test('项目暂停在控制端超时或停机时返回 503 和原操作键，零子进程', async t => {
   await checkUnavailableControl(t, await host(t), projectAdmin, mount + 'api/projects',
     { action: 'pause', confirmed: true, repository: 'test/repo' }, '/v1/projects/pause');
+});
+
+async function installFakeGh(temp, fixturePath) {
+  const binDir = path.join(temp, 'fake-bin');
+  await mkdir(binDir, { recursive: true });
+  const ghPath = path.join(binDir, 'gh');
+  await writeFile(ghPath, `#!/usr/bin/env node
+import { readFileSync } from 'node:fs';
+const args = process.argv.slice(2);
+if (args[0] !== 'api') {
+  console.error('unexpected gh args: ' + args.join(' '));
+  process.exit(1);
+}
+const endpoint = args.find(arg => arg.startsWith('repos/'));
+const fixtures = JSON.parse(readFileSync(${JSON.stringify(fixturePath)}, 'utf8'));
+if (!endpoint || !Object.hasOwn(fixtures, endpoint)) {
+  console.error('HTTP 404: ' + args.join(' '));
+  process.exit(1);
+}
+process.stdout.write(JSON.stringify(fixtures[endpoint]));
+`);
+  await chmod(ghPath, 0o755);
+  return binDir;
+}
+
+test('AC1-AC3: 工单定稿只读接口支持未接入预览、三态差异和剥离宿主会话回读', async t => {
+  const { ctx, origin, temp } = await host(t);
+  const fixturePath = path.join(temp, 'gh-fixtures.json');
+  const binDir = await installFakeGh(temp, fixturePath);
+  const previousPath = process.env.PATH;
+  const previousSession = process.env.ORCA_AGENT_SESSION_ID;
+  const boundSession = '11111111-1111-4111-8111-111111111111';
+  process.env.PATH = `${binDir}:${previousPath ?? ''}`;
+  process.env.ORCA_AGENT_SESSION_ID = boundSession;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    if (previousSession === undefined) delete process.env.ORCA_AGENT_SESSION_ID;
+    else process.env.ORCA_AGENT_SESSION_ID = previousSession;
+  });
+
+  const unregisteredRepo = 'unregistered/preview-only';
+  const managedRepo = 'example/finalization';
+  const readyBody = '## 目标\n完成只读区\n## 范围\n项目接入页\n## 验收条件\n- AC1: 展示预览结果';
+  const incompleteBody = '## 目标\n缺少验收条件\n## 范围\n项目接入页';
+  const changedBody = '## 目标\n完成只读区\n## 范围\n项目接入页\n## 验收条件\n- AC1: 展示预览与差异结果';
+  const issuePayload = (repo, number, title, body) => ({
+    number, state: 'open', title,
+    html_url: `https://github.com/${repo}/issues/${number}`,
+    body,
+  });
+  await writeFile(fixturePath, JSON.stringify({
+    [`repos/${unregisteredRepo}/issues/17`]: issuePayload(unregisteredRepo, 17, 'Ready issue', readyBody),
+    [`repos/${unregisteredRepo}/issues/18`]: issuePayload(unregisteredRepo, 18, 'Incomplete issue', incompleteBody),
+    [`repos/${managedRepo}/issues/21`]: issuePayload(managedRepo, 21, 'Managed issue', readyBody),
+  }));
+
+  const statePath = path.join(temp, 'uncreated-registry.sqlite');
+  await ctx.plugin(projectAdmin, { repository: root, statePath });
+  const endpoint = origin + mount + 'api/projects';
+  const post = (body) => fetch(endpoint, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  // AC1: 未接入仓库预览返回与 bin/project.mjs issue-preview 一致的 ready / needs-attention 结构，且不创建登记库。
+  for (const [issue, expectedStatus] of [[17, 'ready'], [18, 'needs-attention']]) {
+    const response = await post({ action: 'issue-preview', repository: unregisteredRepo, issue });
+    assert.equal(response.status, 200);
+    const actual = await response.json();
+    assert.equal(actual.status, expectedStatus);
+    const { stdout } = await execFileAsync(process.execPath, [
+      path.join(root, 'bin/project.mjs'), 'issue-preview', unregisteredRepo, String(issue),
+    ], { cwd: root, env: { ...process.env, XIESHU_PROJECT_STATE: statePath } });
+    assert.deepEqual(actual, JSON.parse(stdout));
+  }
+  await assert.rejects(access(statePath), { code: 'ENOENT' });
+
+  // AC3 (无决定) + AC2 (未批准): 尚无定稿决定时 readback 返回 null，diff 返回 unapproved。
+  const emptyReadback = await post({ action: 'issue-readback', repository: managedRepo, issue: 21 });
+  assert.equal(emptyReadback.status, 200);
+  assert.equal(await emptyReadback.json(), null);
+
+  const unapprovedDiff = await post({ action: 'issue-diff', repository: managedRepo, issue: 21 });
+  assert.equal(unapprovedDiff.status, 200);
+  const unapproved = await unapprovedDiff.json();
+  assert.equal(unapproved.status, 'unapproved');
+  assert.equal(unapproved.current.status, 'ready');
+
+  // 写入项目登记、绑定会话线程并批准当前版本。
+  const store = openProjectStore(statePath);
+  try {
+    store.put({
+      profile: { repository: managedRepo, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['README.md'] },
+      state: 'active',
+      receipts: [],
+    });
+    store.putCommunicationThread({
+      threadId: issueTaskId(managedRepo, 21),
+      repository: managedRepo,
+      issue: 21,
+      task: null,
+      sessionId: boundSession,
+      boundAt: '2026-12-01T00:00:00.000Z',
+      readSequence: 0,
+    });
+  } finally {
+    store.close();
+  }
+  const approved = await approveIssue(managedRepo, 21, unapproved.current.card.revision, 'decision-419-v1', {
+    filename: statePath,
+    request: async () => issuePayload(managedRepo, 21, 'Managed issue', readyBody),
+  });
+
+  // 对照：直接运行 CLI 且带宿主 ORCA_AGENT_SESSION_ID 会附带 conversation 字段。
+  const directCli = await execFileAsync(process.execPath, [
+    path.join(root, 'bin/project.mjs'), 'issue-readback', managedRepo, '21',
+  ], { cwd: root, env: { ...process.env, XIESHU_PROJECT_STATE: statePath } });
+  assert.ok('conversation' in JSON.parse(directCli.stdout));
+
+  // AC3 (有决定且剥离宿主会话): 工作台回读返回 decisionId、revision、card，绝不附带 conversation。
+  const decidedReadback = await post({ action: 'issue-readback', repository: managedRepo, issue: 21 });
+  assert.equal(decidedReadback.status, 200);
+  const readback = await decidedReadback.json();
+  assert.equal(readback.decisionId, approved.decisionId);
+  assert.equal(readback.revision, approved.revision);
+  assert.deepEqual(readback.card, approved.card);
+  assert.equal('conversation' in readback, false);
+
+  // AC2 (已批准未变): diff 返回 matches。
+  const matchedDiff = await post({ action: 'issue-diff', repository: managedRepo, issue: 21 });
+  assert.equal(matchedDiff.status, 200);
+  const matched = await matchedDiff.json();
+  assert.equal(matched.status, 'matches');
+  assert.deepEqual(matched.differences, []);
+
+  // AC2 (已批准后正文改动): diff 返回 changed 与逐字段差异。
+  await writeFile(fixturePath, JSON.stringify({
+    [`repos/${managedRepo}/issues/21`]: issuePayload(managedRepo, 21, 'Managed issue', changedBody),
+  }));
+  const changedDiff = await post({ action: 'issue-diff', repository: managedRepo, issue: 21 });
+  assert.equal(changedDiff.status, 200);
+  const changed = await changedDiff.json();
+  assert.equal(changed.status, 'changed');
+  assert.ok(changed.differences.some(row =>
+    row.field === 'acceptanceItems.AC1'
+    && row.approved === '展示预览结果'
+    && row.current === '展示预览与差异结果'));
+});
+
+test('AC4: 项目列表返回 issuePolicy 与 admission.requireApprovedRevision 生效值和来源，容器配置链接跟随装配状态', async t => {
+  const { ctx, origin, temp } = await host(t);
+  const statePath = path.join(temp, 'admission.sqlite');
+  const defaultRepo = 'test/default-policy';
+  const store = openProjectStore(statePath);
+  try {
+    store.put({
+      profile: { repository: pilot, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['README.md'] },
+      state: 'active',
+      issuePolicy: 'required',
+      receipts: [],
+    });
+    store.put({
+      profile: {
+        repository: tunnel, baseBranch: 'main', workflow: 'ci.yml', job: 'checks',
+        allowedPaths: ['README.md'], issueAdmission: 'required',
+      },
+      state: 'active',
+      receipts: [],
+    });
+    store.put({
+      profile: { repository: defaultRepo, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['README.md'] },
+      state: 'active',
+      receipts: [],
+    });
+  } finally {
+    store.close();
+  }
+  await setSetting('admission.requireApprovedRevision', true, {
+    filename: statePath, repository: pilot, containerId: 'single-pr-default',
+  });
+  await setSetting('admission.requireApprovedRevision', true, {
+    filename: statePath, repository: tunnel,
+  });
+
+  await ctx.plugin(projectAdmin, { repository: root, statePath });
+  const rows = await (await fetch(origin + mount + 'api/projects')).json();
+  const byRepo = new Map(rows.map(row => [row.project.profile.repository, row.admission]));
+  assert.deepEqual(byRepo.get(pilot), {
+    issuePolicy: { value: 'required', source: 'project' },
+    requireApprovedRevision: { value: true, source: 'container' },
+  });
+  assert.deepEqual(byRepo.get(tunnel), {
+    issuePolicy: { value: 'required', source: 'profile' },
+    requireApprovedRevision: { value: true, source: 'project' },
+  });
+  assert.deepEqual(byRepo.get(defaultRepo), {
+    issuePolicy: { value: 'off', source: 'default' },
+    requireApprovedRevision: { value: false, source: 'default' },
+  });
+
+  const standalonePage = await (await fetch(origin + mount)).text();
+  assert.doesNotMatch(standalonePage, /id="container-config-link"/);
+  assert.match(standalonePage, /id="container-config-note"/);
+  // 排除项守卫：页面不出现第二个修订准入开关或定稿批准写操作。
+  assert.doesNotMatch(standalonePage, /type="checkbox"|issue-approve|issue-policy-save/);
+
+  const configFiber = await ctx.plugin(containerConfig, {});
+  const linkedPage = await (await fetch(origin + mount)).text();
+  assert.match(linkedPage, /id="container-config-link"[^>]*href="\/xieshu\/config\/"/);
+  await configFiber.dispose();
+  assert.doesNotMatch(await (await fetch(origin + mount)).text(), /id="container-config-link"/);
+});
+
+test('AC5: 工单只读查询在工单号非正整数、仓库格式非法或含额外字段时返回 400 且不调用 CLI', async t => {
+  const { ctx, origin, temp } = await host(t);
+  await mkdir(path.join(temp, 'bin'));
+  await writeFile(path.join(temp, 'bin/project.mjs'), `
+    import { appendFileSync } from 'node:fs';
+    appendFileSync('calls', JSON.stringify(process.argv.slice(2)) + '\\n');
+    console.log(JSON.stringify({ ok: true }));
+  `);
+  await ctx.plugin(projectAdmin, { repository: temp });
+  const endpoint = origin + mount + 'api/projects';
+  const post = (body) => fetch(endpoint, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  for (const action of ['issue-preview', 'issue-diff', 'issue-readback']) {
+    for (const issue of [0, -1, 1.5, '17', '', null, undefined, true, Number.MAX_SAFE_INTEGER + 1]) {
+      assert.equal((await post({ action, repository: tunnel, issue })).status, 400, `${action} issue=${String(issue)}`);
+    }
+    for (const repository of ['', 'invalid-repo', '../bad/repo', 'a/b/c', '--help', null, undefined, 123]) {
+      assert.equal((await post({ action, repository, issue: 17 })).status, 400, `${action} repo=${String(repository)}`);
+    }
+    assert.equal((await post({ action, repository: tunnel, issue: 17, extra: true })).status, 400);
+  }
+  await assert.rejects(access(path.join(temp, 'calls')), { code: 'ENOENT' });
 });

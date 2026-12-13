@@ -30,6 +30,8 @@ npm run project -- issue-policy owner/repo off
 
 预览可在接入前运行，读取开放或已关闭 GitHub Issue 的正文和可选方案。返回 `ready` 或 `needs-attention`，可据工单现有写法核对原因。已关闭工单可用来确认格式，新开工仍要求工单开放。预览只读 GitHub，准入模式的切换只写控制端项目登记。
 
+在「项目接入」页的「工单定稿」只读区，也可按所选项目输入正整数工单号，一次回读 `issue-preview` 预览结果、`issue-diff` 与已批准版本的逐字段差异，以及 `issue-readback` 当前定稿决定（显式不带宿主会话，不返回 `conversation`）。该区同时只读展示当前项目的 `issuePolicy` 与 `admission.requireApprovedRevision` 生效值和来源；修订准入开关仍在「容器配置」（`/xieshu/config/`）中统一修改，定稿批准仍由维护者通过 CLI 办理。
+
 项目通过接入验收后可设置 `required` 或 `off`。设置优先于项目清单里的 `issueAdmission`，同时适用于单 Issue 和双切片开工。`required` 在新登记前检查内容，`off` 关闭这一项检查。两种模式都遵循项目的暂停、退出和已有交付门禁。已经登记的任务沿原 Run 和任务卡续办。卸载仍须排空在途工作，历史保留，重接时由新接入配置决定准入模式。
 
 ### 暂停与卸载

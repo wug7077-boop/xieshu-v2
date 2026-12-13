@@ -6,7 +6,7 @@ import { inspectWorkflow, observeProject, proveCandidate } from '../github/proje
 import { readProjectChange, readRepoFile, refTip, repositoryInfo, submitProjectChange, workflowPath } from '../github/project-remote.mjs';
 import { inspectOperations, inspectProjectWriters, inspectWiring, isReadinessBlocker, observeBasicProject,
   projectHealth } from './project-health.mjs';
-import { isProjectGitHooksEnabled } from './config-read.mjs';
+import { isProjectGitHooksEnabled, issueRevisionAdmissionSetting } from './config-read.mjs';
 import { pathScopeHookUpgradeRequired, pathScopeNeedsCurrentHooks, requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 
 const fail = message => { throw new Error(message); };
@@ -485,8 +485,15 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     return rows.map(project => {
       const repo = project.profile.repository;
       const health = project.health;
+      const issuePolicy = project.issuePolicy !== undefined
+        ? {value: project.issuePolicy, source: 'project'}
+        : project.profile.issueAdmission !== undefined
+          ? {value: project.profile.issueAdmission, source: 'profile'}
+          : {value: 'off', source: 'default'};
+      const requireApprovedRevision = issueRevisionAdmissionSetting(store, repo);
       return {project, profileDigest: projectDigest(project.profile), stale: !health || Date.now() - Date.parse(health.checkedAt) > maxAgeMs,
-        outstanding: [...store.operations(repo).filter(held), ...(project.writers ?? [])], plans: store.plans(repo)};
+        outstanding: [...store.operations(repo).filter(held), ...(project.writers ?? [])], plans: store.plans(repo),
+        admission: {issuePolicy, requireApprovedRevision}};
     });
   }
   return {planOnboard, planOffboard, apply, verify, pause, doctor, list, discardSlices, updateOperations,

@@ -1,0 +1,247 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  diffStatusBadge,
+  formatFieldValue,
+  formatIssuePolicy,
+  formatRevisionAdmission,
+  issueFinalizationPanel,
+  parseIssueNumber,
+  previewStatusBadge,
+} from '../packages/project-admin/client/issue-finalization.js';
+
+test('工单编号与准入策略格式化覆盖全部来源与边界', () => {
+  assert.equal(parseIssueNumber('419'), 419);
+  assert.equal(parseIssueNumber(' 17 '), 17);
+  assert.equal(parseIssueNumber(8), 8);
+  for (const invalid of ['', '0', '-1', '1.5', '17a', null, undefined, 0, -3, 1.2]) {
+    assert.equal(parseIssueNumber(invalid), null);
+  }
+
+  assert.equal(
+    formatIssuePolicy({ admission: { issuePolicy: { value: 'required', source: 'project' } } }).text,
+    '开启（required） · 来源：项目策略',
+  );
+  assert.equal(
+    formatIssuePolicy({ admission: { issuePolicy: { value: 'required', source: 'profile' } } }).text,
+    '开启（required） · 来源：项目清单',
+  );
+  assert.equal(
+    formatIssuePolicy({ project: { profile: { repository: 'a/b' } } }).text,
+    '关闭（off） · 来源：默认',
+  );
+
+  assert.equal(
+    formatRevisionAdmission({ admission: { requireApprovedRevision: { value: true, source: 'container' } } }).text,
+    '开启（只读） · 来源：容器覆盖',
+  );
+  assert.equal(
+    formatRevisionAdmission({ admission: { requireApprovedRevision: { value: true, source: 'project' } } }).text,
+    '开启（只读） · 来源：项目配置',
+  );
+  assert.equal(
+    formatRevisionAdmission({ admission: { requireApprovedRevision: { value: false, source: 'default' } } }).text,
+    '关闭（只读） · 来源：平台默认',
+  );
+  assert.equal(formatRevisionAdmission({}).text, '待核实（只读）');
+
+  assert.deepEqual(previewStatusBadge('ready'), ['就绪', 'pass']);
+  assert.deepEqual(previewStatusBadge('needs-attention'), ['需关注', 'fail']);
+  assert.deepEqual(diffStatusBadge('matches'), ['与获批一致', 'pass']);
+  assert.deepEqual(diffStatusBadge('changed'), ['已变化', 'warn']);
+  assert.deepEqual(diffStatusBadge('unapproved'), ['未批准', 'warn']);
+  assert.equal(formatFieldValue(null), '（空）');
+  assert.equal(formatFieldValue('abc'), 'abc');
+  assert.equal(formatFieldValue({ a: 1 }), '{"a":1}');
+});
+
+test('工单定稿只读面板渲染准入摘要、预览、逐字段差异、当前决定，并在切仓时隔离状态', async t => {
+  const nodes = new Map();
+  function createNode(tag = 'div', textContent = '') {
+    return {
+      tag,
+      textContent,
+      className: '',
+      value: '',
+      hidden: false,
+      disabled: false,
+      dataset: {},
+      children: [],
+      replaceChildren() { this.children = []; },
+      append(...items) { this.children.push(...items); },
+      setAttribute(name, value) { this[name] = value; },
+    };
+  }
+  function byId(id) {
+    if (!nodes.has(id)) nodes.set(id, createNode('div'));
+    return nodes.get(id);
+  }
+  globalThis.document = {
+    getElementById: byId,
+    createElement: (tag) => createNode(tag),
+  };
+  t.after(() => { delete globalThis.document; });
+
+  const calls = [];
+  const responses = new Map([
+    ['issue-preview:acme/one:419', {
+      repository: 'acme/one', issue: 419, state: 'open', status: 'ready',
+      card: {
+        url: 'https://github.com/acme/one/issues/419',
+        title: '工单定稿只读区',
+        revision: 'a'.repeat(64),
+        goal: '只读查看',
+        scope: 'project-admin',
+        acceptanceItems: { AC1: '预览一致', AC4: '展示来源' },
+      },
+    }],
+    ['issue-diff:acme/one:419', {
+      repository: 'acme/one', issue: 419, status: 'changed',
+      differences: [{ field: 'acceptanceItems.AC1', approved: '旧文案', current: '预览一致' }],
+    }],
+    ['issue-readback:acme/one:419', {
+      decisionId: 'dec-419',
+      repository: 'acme/one',
+      issue: 419,
+      revision: 'b'.repeat(64),
+      decidedAt: '2026-12-01T00:00:00.000Z',
+      source: { type: 'project-cli', command: 'issue-approve' },
+      card: {
+        title: '工单定稿只读区',
+        goal: '只读查看',
+        scope: 'project-admin',
+        acceptanceItems: { AC1: '旧文案' },
+      },
+    }],
+  ]);
+
+  const panel = issueFinalizationPanel({
+    async request(body) {
+      calls.push(body);
+      const key = `${body.action}:${body.repository}:${body.issue}`;
+      if (!responses.has(key)) throw new Error('unexpected ' + key);
+      return responses.get(key);
+    },
+    add(parent, tag, text = '', className = '') {
+      const child = createNode(tag, text);
+      if (className) child.className = className;
+      parent.append(child);
+      return child;
+    },
+    badge(target, [label, tone]) {
+      Object.assign(target, { textContent: label, className: tone });
+    },
+    facts(parent, entries) {
+      parent.replaceChildren();
+      for (const [label, value] of entries) {
+        const div = createNode('div');
+        div.append(createNode('dt', label), createNode('dd', value ?? '—'));
+        parent.append(div);
+      }
+    },
+    githubLink(parent, label, url) {
+      const a = createNode('a', label);
+      a.href = url;
+      parent.append(a);
+    },
+    stamp(value) {
+      return value ?? '—';
+    },
+  });
+
+  const textOf = (node) => [node.textContent, ...node.children.map(textOf)].filter(Boolean).join(' ');
+
+  panel.render({
+    project: { profile: { repository: 'acme/one' } },
+    admission: {
+      issuePolicy: { value: 'required', source: 'project' },
+      requireApprovedRevision: { value: true, source: 'container' },
+    },
+  });
+  assert.equal(byId('issue-policy-value').textContent, '开启（required） · 来源：项目策略');
+  assert.equal(byId('revision-admission-value').textContent, '开启（只读） · 来源：容器覆盖');
+
+  // 非法编号在前端直接拦截，不发请求。
+  await panel.query('0');
+  assert.equal(calls.length, 0);
+  assert.equal(byId('issue-finalization-notice').dataset.state, 'error');
+
+  // 有效编号并行查询预览、差异和回读。
+  await panel.query('419');
+  assert.deepEqual(calls, [
+    { action: 'issue-preview', repository: 'acme/one', issue: 419 },
+    { action: 'issue-diff', repository: 'acme/one', issue: 419 },
+    { action: 'issue-readback', repository: 'acme/one', issue: 419 },
+  ]);
+  assert.equal(byId('issue-finalization-panels').hidden, false);
+  assert.equal(byId('issue-preview-state').textContent, '就绪');
+  assert.equal(byId('issue-diff-state').textContent, '已变化');
+  assert.equal(byId('issue-readback-state').textContent, '已定稿');
+  assert.match(textOf(byId('issue-preview-body')), /工单定稿只读区/);
+  assert.match(textOf(byId('issue-diff-body')), /acceptanceItems\.AC1.*旧文案.*预览一致/);
+  assert.match(textOf(byId('issue-readback-body')), /dec-419/);
+
+  // 切换至另一个仓库，展示该仓配置并隐藏旧仓面板。
+  panel.render({
+    project: { profile: { repository: 'acme/two' } },
+    admission: {
+      issuePolicy: { value: 'off', source: 'default' },
+      requireApprovedRevision: { value: false, source: 'default' },
+    },
+  });
+  assert.equal(byId('issue-policy-value').textContent, '关闭（off） · 来源：默认');
+  assert.equal(byId('revision-admission-value').textContent, '关闭（只读） · 来源：平台默认');
+  assert.equal(byId('issue-finalization-panels').hidden, true);
+  assert.equal(byId('issue-number').value, '');
+
+  // 同仓后台重绘（如注入扫描完成）不清空用户输入中的工单号。
+  byId('issue-number').value = '88';
+  panel.render({
+    project: { profile: { repository: 'acme/two' } },
+    admission: {
+      issuePolicy: { value: 'off', source: 'default' },
+      requireApprovedRevision: { value: false, source: 'default' },
+    },
+  });
+  assert.equal(byId('issue-number').value, '88');
+});
+
+test('查询在途切仓再切回后恢复可交互状态且不采纳迟到回执', async t => {
+  const nodes = new Map();
+  function createNode(tag = 'div', textContent = '') {
+    return {
+      tag, textContent, className: '', value: '', hidden: false, disabled: false, dataset: {}, children: [],
+      replaceChildren() { this.children = []; },
+      append(...items) { this.children.push(...items); },
+      setAttribute(name, value) { this[name] = value; },
+    };
+  }
+  const byId = id => (nodes.has(id) ? nodes.get(id) : (nodes.set(id, createNode()), nodes.get(id)));
+  globalThis.document = { getElementById: byId, createElement: tag => createNode(tag) };
+  t.after(() => { delete globalThis.document; });
+
+  const resolvers = [];
+  const panel = issueFinalizationPanel({
+    request: () => new Promise(resolve => { resolvers.push(resolve); }),
+    add: (p, tag, text = '') => { const c = createNode(tag, text); p.append(c); return c; },
+    badge: (target, [label, tone]) => Object.assign(target, { textContent: label, className: tone }),
+    facts: () => {},
+    githubLink: () => {},
+    stamp: value => value ?? '—',
+  });
+
+  const repoOne = { project: { profile: { repository: 'acme/one' } } };
+  const repoTwo = { project: { profile: { repository: 'acme/two' } } };
+  panel.render(repoOne);
+  const inFlight = panel.query('12');
+  assert.equal(byId('issue-query-submit').disabled, true);
+
+  panel.render(repoTwo);
+  panel.render(repoOne);
+  assert.equal(byId('issue-query-submit').disabled, false);
+  assert.equal(byId('issue-number').disabled, false);
+
+  for (const resolve of resolvers) resolve(null);
+  await inFlight;
+  assert.equal(byId('issue-finalization-panels').hidden, true);
+});

@@ -42,6 +42,10 @@ const githubKeys = new Set([
 const githubCommands = new Set([
   'doctor', 'plan', 'apply', 'verify',
   'governance', 'governance-progress', 'governance-dispatch',
+  'issue-preview', 'issue-diff',
+]);
+const noOrcaCommands = new Set([
+  'issue-preview', 'issue-diff', 'issue-readback',
 ]);
 const operatorCredentialCommands = new Set(['doctor', 'apply']);
 
@@ -91,13 +95,17 @@ export function projectCommandEnv({
   sourceEnv = process.env,
   allowGitHub = false,
   allowOperatorCredential = false,
+  allowOrca = true,
 } = {}) {
   return {
     ...Object.fromEntries(Object.entries(sourceEnv).filter(([key]) =>
-      runtimeKeys.has(key)
-      || runtimePrefixes.some(prefix => key.startsWith(prefix))
-      || (allowOperatorCredential && operatorCredentialKeys.has(key))
-      || (allowGitHub && githubKeys.has(key)),
+      (allowOrca || !key.startsWith('ORCA_'))
+      && (
+        runtimeKeys.has(key)
+        || runtimePrefixes.some(prefix => key.startsWith(prefix))
+        || (allowOperatorCredential && operatorCredentialKeys.has(key))
+        || (allowGitHub && githubKeys.has(key))
+      ),
     )),
     ...filterGitInlineConfig(sourceEnv),
     ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
@@ -137,6 +145,7 @@ export function projectCommands(config, options = {}) {
     allowOperatorCredential: typeof allowOperatorCredential === 'function'
       ? allowOperatorCredential(args)
       : allowOperatorCredential ?? commandNeedsOperatorCredential(args),
+    allowOrca: !noOrcaCommands.has(args[0]),
   });
 
   async function invoke(args, input) {
