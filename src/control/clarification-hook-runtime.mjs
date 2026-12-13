@@ -247,7 +247,7 @@ async function inspectStoreFacts({ topics, decisions, interactionChannel, plugin
 
   const isInvestigationTarget = decisions.some(decision => {
     if (decision?.binding?.repository?.toLowerCase() !== repository) return false;
-    const target = decision.binding?.targetTree;
+    const target = decision.binding?.target;
     if (target?.path && safeRealpath(target.path) === gitFacts.top) return true;
     if (target?.gitDir && safeRealpath(target.gitDir) === gitFacts.gitDir) return true;
     if (decision.delivery?.sessionId && sessions.has(decision.delivery.sessionId)) return true;

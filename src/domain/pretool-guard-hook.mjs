@@ -6,11 +6,28 @@ import path from 'node:path';
 const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*(?:\[.*\])?[+-]?=/;
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const WRAPPERS = new Set(['env', 'command', 'exec', 'nohup', 'timeout', 'time']);
-// 包装器里带一个值的选项：env 的 -u/-C，timeout 的 -k/-s，外部 time 命令的 -f/-o；其余选项不带值。
-const WRAPPER_VALUE_OPTIONS = new Set([
-  '-u', '--unset', '-k', '--kill-after', '-s', '--signal', '-C', '--chdir', '-f', '-o', '--format', '--output',
-]);
+// 各包装器带一个值的选项：env 的 -u/-C，exec 的 -a，timeout 的 -k/-s，外部 time 命令的 -f/-o；其余选项不带值。
+const WRAPPER_VALUE_OPTIONS = {
+  env: new Set(['-u', '--unset', '-C', '--chdir']),
+  exec: new Set(['-a']),
+  timeout: new Set(['-k', '--kill-after', '-s', '--signal']),
+  time: new Set(['-f', '-o', '--format', '--output']),
+};
 const WRITE_COMMANDS = new Set(['cp', 'mv', 'rm', 'rmdir', 'touch', 'mkdir', 'chmod', 'chown', 'chgrp', 'install', 'truncate', 'shred']);
+const READONLY_DENIED_PKG_SUBCOMMANDS = {
+  npm: new Set(['install', 'i', 'add', 'ci', 'update', 'up', 'upgrade', 'uninstall', 'remove', 'rm', 'un', 'link', 'unlink', 'rebuild', 'dedupe', 'prune']),
+  pnpm: new Set(['install', 'i', 'add', 'update', 'up', 'remove', 'rm', 'uninstall', 'link', 'unlink', 'rebuild', 'prune', 'dlx']),
+  yarn: new Set(['install', 'add', 'remove', 'upgrade', 'up', 'link', 'unlink', 'dlx']),
+  bun: new Set(['install', 'i', 'add', 'remove', 'rm', 'update', 'link', 'unlink', 'pm']),
+  pip: new Set(['install', 'uninstall']),
+  pip3: new Set(['install', 'uninstall']),
+  uv: new Set(['add', 'remove', 'sync', 'lock']),
+};
+const MAX_TRACKED_VARS = 64;
+const MAX_VAR_EXPANSION = 8192;
+const MAX_BRACE_EXPANSIONS = 32;
+const SIMPLE_ASSIGNMENT = /^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/s;
+const VAR_DECLARATIONS = new Set(['export', 'local', 'readonly', 'declare', 'typeset']);
 
 const deny = (rule, reason) => ({action: 'deny', rule, reason});
 const pass = () => ({action: 'pass'});
@@ -58,7 +75,7 @@ const KEYWORDS = new Set([...RESERVED, 'time']);
  * 每片保留词元（含是否被引号包裹）和重定向；重定向目标单独记录，不进入词元。here-doc 正文到结束行为止，其后仍是待判定的命令。
  * 命令替换里的命令交给递归的切分，与本层命令同等判定；嵌套超过 MAX_NESTING 层时抛出 RangeError。
  */
-export function splitShellCommands(text, depth = 0) {
+export function splitShellCommands(text, depth = 0, vars = null) {
   if (typeof text !== 'string' || !text) return [];
   if (depth > MAX_NESTING) throw new RangeError('命令替换嵌套超过 ' + MAX_NESTING + ' 层');
   const segments = [];
@@ -69,8 +86,40 @@ export function splitShellCommands(text, depth = 0) {
   // 当前片段是否还在命令名之前（只有关键字与赋值词）：决定 name[下标] 是否整体算一个词。
   let assignment = true;
 
+  const trackAssignments = () => {
+    if (!vars || !words.length) return;
+    let cursor = 0;
+    while (cursor < words.length && RESERVED.has(words[cursor].value)) cursor++;
+    if (cursor >= words.length) return;
+    if (words[cursor].value === 'unset') {
+      for (let i = cursor + 1; i < words.length; i++) {
+        const name = words[i].value;
+        if (!name.startsWith('-') && IDENTIFIER.test(name)) vars.delete(name);
+      }
+      return;
+    }
+    let declaration = false;
+    if (VAR_DECLARATIONS.has(words[cursor].value)) {
+      declaration = true;
+      cursor++;
+      while (cursor < words.length && words[cursor].value.startsWith('-')) cursor++;
+    }
+    const candidates = words.slice(cursor);
+    if (!candidates.length) return;
+    // 只在纯赋值语句或显式变量声明语句中记录字面量常量，避免把“临时环境变量前缀 FOO=1 cmd”泄露给后续语句。
+    if (!declaration && !candidates.every(word => SIMPLE_ASSIGNMENT.test(word.value))) return;
+    for (const word of candidates) {
+      const match = SIMPLE_ASSIGNMENT.exec(word.value);
+      if (!match) continue;
+      if (vars.size >= MAX_TRACKED_VARS && !vars.has(match[1])) continue;
+      if (match[2].length <= MAX_VAR_EXPANSION) vars.set(match[1], match[2]);
+    }
+  };
   const flush = () => {
-    if (words.length || redirects.length) segments.push({words, redirects});
+    if (words.length || redirects.length) {
+      trackAssignments();
+      segments.push({words, redirects});
+    }
     words = [];
     redirects = [];
     assignment = true;
@@ -86,7 +135,8 @@ export function splitShellCommands(text, depth = 0) {
     const close = scan(open, [backtick ? '`' : ')'], false);
     const inner = text.slice(open, close);
     // 逐个追加而不用 push(...segments)：实参展开有数量上限，超出会抛 RangeError 并落入入口的放行分支。
-    for (const segment of splitShellCommands(backtick ? inner.replace(/\\([\\`$])/g, '$1') : inner, depth + 1)) {
+    const innerVars = vars ? new Map(vars) : null;
+    for (const segment of splitShellCommands(backtick ? inner.replace(/\\([\\`$])/g, '$1') : inner, depth + 1, innerVars)) {
       segments.push(segment);
     }
     return Math.min(close + 1, text.length);
@@ -140,6 +190,17 @@ export function splitShellCommands(text, depth = 0) {
    * assignment 为真时当前位置还在命令名之前（只有关键字与赋值词）：name[下标] 整体属于同一个词，
    * 下标是算术表达式，其中的 <、> 不是重定向。
    */
+  const expandVar = (currentValue, name, raw) => {
+    if (!vars || !vars.has(name)) return raw;
+    const resolved = vars.get(name);
+    return currentValue.length + resolved.length <= MAX_VAR_EXPANSION ? resolved : raw;
+  };
+  const readSimpleVarName = start => {
+    if (!/[A-Za-z_]/.test(text[start] ?? '')) return '';
+    let cursor = start + 1;
+    while (cursor < text.length && /[A-Za-z0-9_]/.test(text[cursor])) cursor++;
+    return text.slice(start, cursor);
+  };
   const readWord = assignment => {
     let value = '';
     let quoted = false;
@@ -176,7 +237,21 @@ export function splitShellCommands(text, depth = 0) {
             value += next === '\n' ? '' : (ansi && ANSI_ESCAPES[next]) || next;
             index += 2;
           } else if (!ansi && substitutionAt(index)) index = enter(index);
-          else value += text[index++];
+          else if (!ansi && vars && text[index] === '$' && text[index + 1] === '{') {
+            const end = region(index + 2, ['}']);
+            const raw = text.slice(index, end);
+            const innerName = text.slice(index + 2, end - 1);
+            value += IDENTIFIER.test(innerName) ? expandVar(value, innerName, raw) : raw;
+            index = end;
+          } else if (!ansi && vars && text[index] === '$') {
+            const name = readSimpleVarName(index + 1);
+            if (name) {
+              value += expandVar(value, name, '$' + name);
+              index += 1 + name.length;
+            } else {
+              value += text[index++];
+            }
+          } else value += text[index++];
         }
         index++;
         quoted = true;
@@ -184,10 +259,21 @@ export function splitShellCommands(text, depth = 0) {
         index = enter(index);
         quoted = true;
       } else if (character === '$' && text[index + 1] === '{') {
-        // 保留 ${HOME} 这类展开的原文，由路径归一化识别；丢弃会让保护路径落到别处。其中的命令替换照常判定。
+        // 保留 ${HOME} 这类未追踪展开的原文，由路径归一化识别；已追踪的简单字面量变量直接展开。其中的命令替换照常判定。
         const end = region(index + 2, ['}']);
-        value += text.slice(index, end);
+        const raw = text.slice(index, end);
+        const innerName = text.slice(index + 2, end - 1);
+        value += vars && IDENTIFIER.test(innerName) ? expandVar(value, innerName, raw) : raw;
         index = end;
+      } else if (vars && character === '$') {
+        const name = readSimpleVarName(index + 1);
+        if (name) {
+          value += expandVar(value, name, '$' + name);
+          index += 1 + name.length;
+        } else {
+          value += character;
+          index++;
+        }
       } else if (assignment && character === '[' && IDENTIFIER.test(value)) {
         const end = region(index + 1, [']']);
         value += text.slice(index, end);
@@ -253,6 +339,13 @@ export function splitShellCommands(text, depth = 0) {
   return segments;
 }
 
+function envSplitOption(word, nextWord) {
+  if (word === '-S' || word === '--split-string') return typeof nextWord === 'string' ? {script: nextWord, consumed: 2} : null;
+  if (word.startsWith('-S') && word.length > 2) return {script: word.slice(2), consumed: 1};
+  if (word.startsWith('--split-string=')) return {script: word.slice('--split-string='.length), consumed: 1};
+  return null;
+}
+
 function normalizeSegment(segment) {
   const words = segment.words.map(word => word.value);
   let index = 0;
@@ -262,11 +355,24 @@ function normalizeSegment(segment) {
   while (index < words.length && ASSIGNMENT.test(words[index])) index++;
   while (index < words.length && WRAPPERS.has(words[index])) {
     const wrapper = words[index++];
+    const valueOptions = WRAPPER_VALUE_OPTIONS[wrapper];
     while (index < words.length) {
       const word = words[index];
       if (WRAPPERS.has(word)) break;
+      if (wrapper === 'env') {
+        const split = envSplitOption(word, words[index + 1]);
+        if (split) {
+          return {
+            name: '',
+            args: [],
+            redirects: segment.redirects,
+            envSplit: {script: split.script, tail: words.slice(index + split.consumed)},
+          };
+        }
+      }
       // 选项连同它的值跳过；粘连写法（--signal=KILL）与无值选项只占一个词元。
-      if (word.startsWith('-') || ASSIGNMENT.test(word)) { index += WRAPPER_VALUE_OPTIONS.has(word) ? 2 : 1; continue; }
+      if (word === '--') { index++; break; }
+      if (word.startsWith('-') || ASSIGNMENT.test(word)) { index += valueOptions?.has(word) ? 2 : 1; continue; }
       if (wrapper === 'timeout' && /^-?\d+(?:\.\d+)?[smhd]?$/.test(word)) { index += words[index + 1] === '--' ? 2 : 1; break; }
       break;
     }
@@ -276,31 +382,41 @@ function normalizeSegment(segment) {
 
 const SHELLS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh']);
 
-/** sh -c、bash -lc 这类写法里，c 后面的参数是要执行的脚本。 */
-function nestedShellCommands({name, args}) {
+/** sh -c、bash -lc、bash +x -c 与 env -S 这类写法里，提取内嵌待执行的命令片段。 */
+function nestedShellCommands({name, args, envSplit}, vars = null) {
+  if (envSplit) {
+    const parsed = splitShellCommands(envSplit.script, 0, vars ? new Map(vars) : null);
+    if (!parsed.length) return [];
+    const last = parsed.at(-1);
+    const tailWords = envSplit.tail.map(value => ({value, quoted: false}));
+    last.words = [...last.words, ...tailWords];
+    return parsed;
+  }
   if (!SHELLS.has(name)) return [];
-  for (let index = 0; index < args.length && args[index].startsWith('-') && args[index] !== '--'; index++) {
+  for (let index = 0; index < args.length && /^[+-]/.test(args[index]) && args[index] !== '--' && args[index] !== '-'; index++) {
     const word = args[index];
     if (word.startsWith('--')) { if (['--rcfile', '--init-file'].includes(word)) index++; continue; }
+    const plus = word.startsWith('+');
     const letters = [...word.slice(1)];
-    const option = letters.findIndex(letter => letter === 'c' || letter === 'o' || letter === 'O');
+    const option = letters.findIndex(letter => (!plus && letter === 'c') || letter === 'o' || letter === 'O');
     if (option < 0) continue;
-    // -o 与 -O 的值粘连在其后，否则占下一个参数。
+    // -o/+o 与 -O/+O 的值粘连在其后，否则占下一个参数。
     if (letters[option] !== 'c') { if (option === letters.length - 1) index++; continue; }
     // 脚本是下一个参数；-- 之后才是脚本时（bash -c -- '…'），Shell 跳过它。
     // 粘连在 c 后面的文本（-c'…'）在 bash 与 dash 里会被当作选项并报错，这里仍按脚本判定，宁多判不漏判其它 Shell。
     const script = option < letters.length - 1 ? word.slice(2 + option)
       : args[index + 1] === '--' ? args[index + 2] : args[index + 1];
-    return typeof script === 'string' ? splitShellCommands(script) : [];
+    return typeof script === 'string' ? splitShellCommands(script, 0, vars ? new Map() : null) : [];
   }
   return [];
 }
 
-/** 逐层展开嵌套脚本。每层脚本都比上一层短（至少少掉 Shell 名、-c 与分隔符），循环必然结束。 */
-function expandNested(segments) {
+/** 逐层展开嵌套脚本。每层脚本都比上一层短（至少少掉 Shell 名、-c/-S 与分隔符），循环必然结束。 */
+function expandNested(segments, vars = null) {
   const levels = [segments];
   for (let depth = 0; levels[depth].length; depth++) {
-    levels.push(levels[depth].flatMap(nestedShellCommands).map(normalizeSegment));
+    if (depth >= MAX_NESTING) throw new RangeError('嵌套脚本展开超过 ' + MAX_NESTING + ' 层');
+    levels.push(levels[depth].flatMap(segment => nestedShellCommands(segment, vars)).map(normalizeSegment));
   }
   return levels.flat();
 }
@@ -505,9 +621,87 @@ function protectedTargets(facts) {
   return {readOnly, write, agents, root: resolve(facts.treeRoot ?? base), temp: (facts.tempRoots ?? []).map(resolve)};
 }
 
+/** 有限静态花括号展开：处理形如 git-hook{s,}/push-token 的逗号列表，超过上限后停止展开。 */
+function expandBraces(value) {
+  if (!value.includes('{') || !value.includes(',')) return [value];
+  let current = [value];
+  for (let round = 0; round < 2; round++) {
+    const next = [];
+    let changed = false;
+    for (const item of current) {
+      const open = item.indexOf('{');
+      if (open < 0) { next.push(item); continue; }
+      const close = item.indexOf('}', open + 1);
+      if (close < 0) { next.push(item); continue; }
+      const body = item.slice(open + 1, close);
+      if (!body.includes(',') || body.includes('{')) { next.push(item); continue; }
+      changed = true;
+      const prefix = item.slice(0, open);
+      const suffix = item.slice(close + 1);
+      for (const option of body.split(',')) {
+        next.push(prefix + option + suffix);
+        if (next.length >= MAX_BRACE_EXPANSIONS) break;
+      }
+      if (next.length >= MAX_BRACE_EXPANSIONS) break;
+    }
+    current = next;
+    if (!changed || current.length >= MAX_BRACE_EXPANSIONS) break;
+  }
+  return current;
+}
+
+/** 线性无回溯单段通配符匹配（支持 * 与 ?）。 */
+function globSegmentMatches(pattern, text) {
+  let p = 0;
+  let t = 0;
+  let star = -1;
+  let match = 0;
+  while (t < text.length) {
+    if (p < pattern.length && (pattern[p] === '?' || pattern[p] === text[t])) {
+      p++;
+      t++;
+    } else if (p < pattern.length && pattern[p] === '*') {
+      star = p++;
+      match = t;
+    } else if (star >= 0) {
+      p = star + 1;
+      t = ++match;
+    } else {
+      return false;
+    }
+  }
+  while (p < pattern.length && pattern[p] === '*') p++;
+  return p === pattern.length;
+}
+
+function globMatchesPath(target, candidate, ancestors) {
+  if (!target.includes('*') && !target.includes('?')) return false;
+  const targetSegments = target.split(path.sep).filter(Boolean);
+  const candidateSegments = candidate.split(path.sep).filter(Boolean);
+  if (!targetSegments.length || !candidateSegments.length) return false;
+  if (targetSegments.length >= candidateSegments.length) {
+    return candidateSegments.every((seg, i) => globSegmentMatches(targetSegments[i], seg));
+  }
+  return ancestors && targetSegments.every((seg, i) => globSegmentMatches(seg, candidateSegments[i]));
+}
+
 /** 默认把保护路径的祖先也算命中：删除或改写祖先同样破坏受保护内容。只读核对只认保护路径本身与子路径。 */
 function matched(target, paths, ancestors = true) {
-  return paths.some(candidate => under(candidate, target) || (ancestors && under(target, candidate)));
+  const candidates = expandBraces(target);
+  return candidates.some(expanded => paths.some(candidate =>
+    under(candidate, expanded)
+    || (ancestors && under(expanded, candidate))
+    || globMatchesPath(expanded, candidate, ancestors)));
+}
+
+function packageManagerWritesInReadonly({name, args}) {
+  const denied = READONLY_DENIED_PKG_SUBCOMMANDS[name];
+  if (!denied) return false;
+  const positional = args.filter(word => !word.startsWith('-'));
+  const sub = positional[0];
+  if (!sub) return false;
+  if (name === 'uv' && sub === 'pip') return ['install', 'uninstall', 'sync'].includes(positional[1]);
+  return denied.has(sub);
 }
 
 /** Shell 片段中的写目标：输出重定向、明确改变文件系统状态的命令参数，以及 git config --file 指向的配置文件。 */
@@ -628,13 +822,21 @@ function evaluatePaths(payload, segments, facts, initialBase = facts.cwd) {
   const writes = [...toolWrites];
   const reads = toolReadTargets(payload, facts);
   let base = initialBase;
+  const dirStack = [];
   for (const segment of segments) {
     // 逐个追加而不用 push(...targets)：实参展开有数量上限。
     for (const target of shellWriteTargets(segment, facts, base)) writes.push(target);
     for (const target of shellReadTargets(segment, facts, base)) reads.push(target);
-    // cd 之后的相对路径按新目录解析。
+    // cd / pushd / popd 之后的相对路径按新目录解析。
     const operands = segment.args.filter(word => !word.startsWith('-'));
-    if (segment.name === 'cd' && operands.length === 1 && operands[0] !== '-') base = configPath(base, operands[0], facts.home);
+    if (segment.name === 'cd' && operands.length === 1 && operands[0] !== '-') {
+      base = configPath(base, operands[0], facts.home);
+    } else if (segment.name === 'pushd' && operands.length >= 1 && !segment.args.includes('-n')) {
+      dirStack.push(base);
+      base = configPath(base, operands[0], facts.home);
+    } else if (segment.name === 'popd' && !segment.args.includes('-n') && dirStack.length) {
+      base = dirStack.pop();
+    }
   }
   if (reads.some(target => matched(target, limits.readOnly, false))) {
     return deny('R2', '禁止读取受保护的凭据或澄清授权');
@@ -665,7 +867,8 @@ export function evaluatePreToolGuard({payload, facts}) {
   const text = typeof command === 'string' ? command : '';
   let segments;
   try {
-    segments = expandNested(splitShellCommands(text).map(normalizeSegment));
+    const vars = new Map();
+    segments = expandNested(splitShellCommands(text, 0, vars).map(normalizeSegment), vars);
   } catch (error) {
     // 命令替换嵌套过深时无法完成判定，按拒绝处理；入口对异常一律放行，所以不能让 RangeError 传出去。
     if (!(error instanceof RangeError)) throw error;
@@ -677,8 +880,9 @@ export function evaluatePreToolGuard({payload, facts}) {
       : ['Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'apply_patch'].includes(tool);
     const writingCommand = segments.some(segment => {
       const git = gitCommand(segment);
-      return shellWriteTargets(segment, facts, commandBase).length ||
-        git && gitWritesInReadonly(git);
+      return shellWriteTargets(segment, facts, commandBase).length
+        || (git && gitWritesInReadonly(git))
+        || packageManagerWritesInReadonly(segment);
     });
     if (writingTool || writingCommand) return deny('read-only-workspace', '只读验收工作树禁止写入');
   }

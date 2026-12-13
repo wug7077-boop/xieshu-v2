@@ -942,3 +942,115 @@ test('renders reviewFeedback block for pre-publish and pre-merge while reconcili
   assert.match(repairBodies[1], /repeatWarning:/);
   assert.match(repairBodies[1], /XIESHU_BLOCKED/);
 });
+
+test('sendFeedback releases newly reserved intent when pre-send checkWriter fails so retries succeed', async () => {
+  const receiptDir = path.join(root, 'receipts-checkwriter-rollback');
+  let checkCalls = 0;
+  let sendCalls = 0;
+  const runner = async (exe, args, options) => {
+    if (exe === 'git') {
+      if (args[0] === 'remote') return { stdout: `git@github.com:${repository}.git\n` };
+      return { stdout: execFileSync(exe, args, { ...options, encoding: 'utf8' }) };
+    }
+    if (args[0] === 'worktree' && args[1] === 'show') {
+      return JSON.stringify({ ok: true, result: { worktree: {
+        id: 'repo-id::/tmp/audit', identity: { key: identity }, repoId: 'repo-id',
+        projectId, path: tree, branch: `refs/heads/${branch}`, head,
+      } } });
+    }
+    if (args[0] === 'agent' && args[1] === 'list') {
+      return JSON.stringify({ ok: true, result: { truncated: false, agents: [
+        { orcaSessionId: sessionId, worktreeId: 'repo-id::/tmp/audit', state: 'done' },
+      ] } });
+    }
+    if (args[0] === 'agent' && args[1] === 'show') {
+      return JSON.stringify({ ok: true, result: { orcaSessionId: sessionId,
+        places: [{ worktreeId: 'repo-id::/tmp/audit', state: 'done' }] } });
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      return JSON.stringify({ ok: true, result: { orcaSessionId: sessionId, state: 'done', entries: [] } });
+    }
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      sendCalls++;
+      return JSON.stringify({ ok: true, result: { messageId: 'msg_recovered_after_checkwriter' } });
+    }
+    throw new Error(`unexpected command: ${exe} ${args.join(' ')}`);
+  };
+  const input = { workflowId, workspaceIdentity: identity, sessionId, repository, branch, commandRunner: runner };
+  const checkWriter = async () => {
+    checkCalls++;
+    if (checkCalls === 2) throw new Error('writer claim lost right before send');
+  };
+
+  await assert.rejects(
+    sendFeedback(input, { key: 'pre-send-checkwriter', sha: head }, { receiptDir, checkWriter }),
+    error => error.constructor.name === 'FeedbackTargetUnavailable' && /writer claim lost/.test(error.message),
+  );
+  assert.equal(sendCalls, 0);
+  const filesAfterFail = await readdir(receiptDir);
+  assert.deepEqual(filesAfterFail, []);
+
+  const retried = await sendFeedback(input, { key: 'pre-send-checkwriter', sha: head }, { receiptDir, checkWriter });
+  assert.deepEqual(retried, { messageId: 'msg_recovered_after_checkwriter' });
+  assert.equal(sendCalls, 1);
+});
+
+test('reconcileFeedback rejects truncated body, missing reply footer, or trailing appended text', async () => {
+  const receiptDir = path.join(root, 'receipts-envelope-integrity');
+  let sentBody = '';
+  let sentSubject = '';
+  let envelope = '';
+  const runner = async (exe, args, options) => {
+    if (exe === 'git') {
+      if (args[0] === 'remote') return { stdout: `git@github.com:${repository}.git\n` };
+      return { stdout: execFileSync(exe, args, { ...options, encoding: 'utf8' }) };
+    }
+    if (args[0] === 'worktree' && args[1] === 'show') {
+      return JSON.stringify({ ok: true, result: { worktree: {
+        id: 'repo-id::/tmp/audit', identity: { key: identity }, repoId: 'repo-id',
+        projectId, path: tree, branch: `refs/heads/${branch}`, head,
+      } } });
+    }
+    if (args[0] === 'agent' && args[1] === 'list') {
+      return JSON.stringify({ ok: true, result: { truncated: false, agents: [
+        { orcaSessionId: sessionId, worktreeId: 'repo-id::/tmp/audit', state: 'done' },
+      ] } });
+    }
+    if (args[0] === 'agent' && args[1] === 'show') {
+      return JSON.stringify({ ok: true, result: { orcaSessionId: sessionId,
+        places: [{ worktreeId: 'repo-id::/tmp/audit', state: 'done' }] } });
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      return JSON.stringify({ ok: true, result: { orcaSessionId: sessionId, state: 'done',
+        entries: [{ kind: 'message', role: 'user', text: envelope, messageId: 'msg_envelope_ok' }] } });
+    }
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      sentBody = args[args.indexOf('--body') + 1];
+      sentSubject = args[args.indexOf('--subject') + 1];
+      throw new Error('response lost');
+    }
+    throw new Error(`unexpected command: ${exe} ${args.join(' ')}`);
+  };
+  const input = { workflowId, workspaceIdentity: identity, sessionId, repository, branch, commandRunner: runner };
+  const fullEnvelope = (bodyText = sentBody) => [
+    '──── From: ORCA_SESSION_ID:SENDER (orca_session_id:sender) (status) ────',
+    `Subject: ${sentSubject}`,
+    bodyText,
+    `[Reply: orca orchestration reply --id msg_envelope_ok --from orca_session_id:${sessionId} --body "..."]`,
+    '────────────────────────────────────────────────────────────',
+  ].join('\n');
+
+  process.env.V2_RECEIPT_DIR = receiptDir;
+  await assert.rejects(sendFeedback(input, { key: 'envelope-key', sha: head }, { receiptDir }), /response lost/);
+
+  for (const [label, candidate] of [
+    ['truncated body', fullEnvelope(sentBody.slice(0, -6))],
+    ['missing reply footer', fullEnvelope().slice(0, fullEnvelope().indexOf('[Reply:'))],
+    ['appended trailing text', fullEnvelope() + '\nextra trailing content'],
+  ]) {
+    envelope = candidate;
+    assert.deepEqual(await reconcileFeedback(input, { key: 'envelope-key', sha: head }), { status: 'pending' }, label);
+  }
+  envelope = fullEnvelope();
+  assert.deepEqual(await reconcileFeedback(input, { key: 'envelope-key', sha: head }), { status: 'confirmed', messageId: 'msg_envelope_ok' });
+});

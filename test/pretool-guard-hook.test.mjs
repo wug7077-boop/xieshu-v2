@@ -1087,3 +1087,52 @@ test('AC2/AC4 Antigravity 状态库不可读 Fail-Closed 与只读验收树写�
     assert.deepEqual(fireAgy(tool, args), {decision: 'allow'}, tool);
   }
 });
+
+test('审计回归：pushd/popd 目录栈、exec -a / env -S / bash +x -c、字面量变量展开、通配符/花括号与只读包管理器拦截', () => {
+  const token = '/common/xieshu-v2/git-hooks/push-token';
+  const dirFacts = {...facts, protectedRead: ['/common/xieshu-v2/git-hooks', '/common/xieshu-v2/projects/clarification-authorities']};
+  // DM-A6: pushd / popd 跟踪目录切换（-n 不切换目录）
+  expectRule('R4', ['pushd ~/.claude >/dev/null && echo x > settings.json']);
+  expectRule('R2', ['pushd /common/xieshu-v2 >/dev/null && echo x > writer-claims.sqlite']);
+  expectRule('pass', [
+    'pushd -n ~/.claude >/dev/null && echo x > settings.json',
+    'pushd ~/.claude >/dev/null && popd >/dev/null && echo x > local.txt',
+  ]);
+  // DM-A7: exec -a / env -S / --split-string / bash +x -c / +o pipefail -c
+  expectRule('R1', [
+    'exec -a fake git push --no-verify',
+    'env -S "git push --no-verify"',
+    'env --split-string="git push --no-verify"',
+    'env -S "git push" --no-verify',
+    'bash +x -c "git push --no-verify"',
+    'bash +o pipefail -c "git commit -n -m x"',
+  ]);
+  expectRule('pass', ['exec -a fake git status', 'env -S "git status"', 'bash +x -c "npm test"', 'bash +c "git push --no-verify"']);
+  // DM-A1: 单命令内纯字面量变量常量传播（单引号与 unset 不展开）
+  expectRule('R2', [`t=${token}\ncat $t`, `t=${token}\ncat "\${t}"`], {facts: dirFacts});
+  expectRule('R4', ['d=$HOME/.claude\necho x > $d/settings.json']);
+  expectRule('R1', [
+    'o=verify\ngit push --no-$o',
+    'g=git; s=push; f=--no-verify; $g $s $f',
+  ]);
+  expectRule('R3', ['c=pr; s=merge; gh $c $s 4']);
+  expectRule('pass', [
+    `t=${token}\necho '$t'`,
+    'o=verify; unset o; git push --no-$o',
+  ], {facts: dirFacts});
+  // DM-A5: 静态花括号与通配符匹配受保护读路径，不误杀上级目录
+  expectRule('R2', [
+    'cat /common/xieshu-v2/git-hook*/push-token',
+    'cat /common/xieshu-v2/git-hook{s,}/push-token',
+  ], {facts: dirFacts});
+  expectRule('pass', ['ls /common/xieshu-v2', 'cat /tmp/*.log'], {facts: dirFacts});
+  // CG-A2: 只读验收工作树拦截明确写盘包管理器命令，放行只读测试/查询
+  const readonly = {...facts, readonly: true};
+  expectRule('read-only-workspace', [
+    'npm install', 'npm ci', 'pnpm add lodash', 'yarn install', 'pip install requests', 'uv sync', 'uv pip install foo',
+    'env -S "rm tracked"', 'exec -a fake rm tracked', 'bash +x -c "echo x > out.txt"',
+  ], {facts: readonly});
+  expectRule('pass', [
+    'npm test', 'npm run check:architecture', 'pnpm test', 'pip list',
+  ], {facts: readonly});
+});

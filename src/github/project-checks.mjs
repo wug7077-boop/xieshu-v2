@@ -29,9 +29,31 @@ export function inspectWorkflow(text, project) {
     if (Array.isArray(types) && (!types.includes('opened') || !types.includes('synchronize'))) {
       return 'pull_request 需覆盖首次开 PR 和候选更新';
     }
-    const literals = values => Array.isArray(values) && values.every(value => typeof value === 'string' && !/[*?+!\[\]\\]/.test(value));
-    if (literals(branches) && !branches.includes(project.baseBranch) ||
-        literals(ignored) && ignored.includes(project.baseBranch)) {
+    const supportedPattern = value => typeof value === 'string' && value.length > 0 && !/[+\[\]\\]/.test(value) &&
+      !value.slice(1).includes('!');
+    const matchPattern = (branch, raw) => {
+      const pattern = raw.startsWith('!') ? raw.slice(1) : raw;
+      const escaped = pattern.replace(/[.^$()|{}]/g, '\\$&')
+        .replace(/\*\*/g, '\0')
+        .replace(/\*/g, '[^/]*')
+        .replace(/\?/g, '[^/]')
+        .replace(/\0/g, '.*');
+      return new RegExp(`^${escaped}$`).test(branch);
+    };
+    const matchesFilter = (values, branch) => {
+      let matched = false;
+      for (const value of values) {
+        if (value.startsWith('!')) {
+          if (matchPattern(branch, value)) matched = false;
+        } else if (matchPattern(branch, value)) {
+          matched = true;
+        }
+      }
+      return matched;
+    };
+    const inspectable = values => Array.isArray(values) && values.length > 0 && values.every(supportedPattern);
+    if (inspectable(branches) && !matchesFilter(branches, project.baseBranch) ||
+        inspectable(ignored) && matchesFilter(ignored, project.baseBranch)) {
       return 'workflow 分支过滤排除了项目目标分支';
     }
   }

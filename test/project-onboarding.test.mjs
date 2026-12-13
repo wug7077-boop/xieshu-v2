@@ -637,3 +637,21 @@ test('Node 接入引导模板在重测时显式合并远端最新目标分支且
   }));
   assert.equal(existsSync(conflictOut), false);
 });
+
+test('inspectWorkflow evaluates wildcard branch filters while preserving negated inclusions', () => {
+  const makeYaml = filterBlock => [
+    'on:',
+    '  pull_request:',
+    filterBlock,
+    'jobs:',
+    '  check:',
+    '    name: required job',
+    '    runs-on: ubuntu-latest',
+  ].join('\n');
+
+  assert.match(inspectWorkflow(makeYaml('    branches:\n      - "release-*"'), profile) ?? '', /分支过滤/);
+  assert.match(inspectWorkflow(makeYaml('    branches-ignore:\n      - "ma*"'), profile) ?? '', /分支过滤/);
+  assert.match(inspectWorkflow(makeYaml('    branches:\n      - "**"\n      - "!main"'), profile) ?? '', /分支过滤/);
+  assert.equal(inspectWorkflow(makeYaml('    branches:\n      - "**"\n      - "!release/*"'), profile), null);
+  assert.equal(inspectWorkflow(makeYaml('    branches:\n      - "ma*"'), profile), null);
+});

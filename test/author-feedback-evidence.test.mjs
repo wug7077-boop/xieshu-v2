@@ -14,6 +14,7 @@ import { openProjectStore } from '../src/control/project-store.mjs';
 import {
   analyzeRepairRepeat,
   appendRepairHistory,
+  boundFeedbackText,
   buildRepairMemoryEntry,
   compactReviewFindings,
   DEFAULT_PATH_GATE_LIMITS,
@@ -1575,4 +1576,15 @@ test('TD-01b B3a: legacy author-feedback@v2 reconciles pre-upgrade persisted com
     operationKey: v3Intent.operationKey,
     receipt: { status: 'confirmed', messageId: 'msg_v3_wellformed_ok' },
   });
+});
+
+test('boundFeedbackText enforces default/custom limits, invalid limit fallback, and well-formed surrogate handling', () => {
+  assert.equal(boundFeedbackText('abc', 2), 'ab');
+  const long = 'x'.repeat(2000);
+  assert.equal(boundFeedbackText(long).length, 1000);
+  assert.equal(boundFeedbackText(long, 17).length, 17);
+  assert.equal(boundFeedbackText(long, 0).length, 1000);
+  const broken = 'a\uD800b';
+  assert.equal(boundFeedbackText(broken, 3).isWellFormed(), true);
+  assert.equal(boundFeedbackText(broken, 1), 'a');
 });

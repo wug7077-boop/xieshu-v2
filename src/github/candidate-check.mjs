@@ -145,7 +145,14 @@ export async function readCandidateCheck({repository, branch, base, workflow, jo
 }
 
 export async function requiredJob(repository, run, jobName, sha, request = api) {
-  const jobs = await request(repository, `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`);
-  const matches = Array.isArray(jobs.jobs) ? jobs.jobs.filter(item => item.name === jobName) : [];
+  const endpoint = `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`;
+  const first = await request(repository, endpoint);
+  const items = Array.isArray(first?.jobs) ? [...first.jobs] : [];
+  for (let page = 2; items.length < (first?.total_count ?? 0); page++) {
+    const next = await request(repository, `${endpoint}?page=${page}`);
+    if (!Array.isArray(next?.jobs) || !next.jobs.length) break;
+    items.push(...next.jobs);
+  }
+  const matches = items.filter(item => item.name === jobName);
   return matches.length === 1 && matches[0].head_sha === sha ? matches[0] : null;
 }

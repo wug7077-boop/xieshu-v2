@@ -397,6 +397,8 @@ export async function sendFeedback(input, receipt, runtime = {}) {
       }
     }
   }
+  const createdIntent = !record;
+  const priorRecord = record;
   if (!record) {
     const now = new Date().toISOString();
     record = {
@@ -423,8 +425,21 @@ export async function sendFeedback(input, receipt, runtime = {}) {
     throw new Error('feedback outcome is unresolved; original session/operation was reread and no resend was attempted');
   }
 
+  const releaseReservedAttempt = async () => {
+    if (createdIntent) await rm(operation.file, { force: true });
+    else await writeReceipt(operation.file, priorRecord);
+    await rm(operation.file + '.attempt', { force: true });
+  };
+
+  // Pre-send writer check still has zero external effects: release this newly reserved attempt on failure.
+  try {
+    await checkWriter();
+  } catch (error) {
+    await releaseReservedAttempt();
+    if (error instanceof FeedbackTargetUnavailable) throw error;
+    throw new FeedbackTargetUnavailable(error.message, { cause: error });
+  }
   // The initial intent remains pending if the send fails. A late error cannot roll back a matched receipt.
-  await checkWriter();
   const sendArgs = ['orchestration', 'send', '--to', target.session,
     ...(coordinator ? ['--from', coordinator] : []),
     '--type', 'status', '--subject', operation.subject, '--body', operation.body, '--json', '--full'];
@@ -440,8 +455,7 @@ export async function sendFeedback(input, receipt, runtime = {}) {
     const enriched = enrichNativeError(error, 'orca orchestration send');
     if (isUnsentSendError(enriched)) {
       // Explicit pre-send refusal with zero external effects: release this newly reserved attempt so retries can resend.
-      await rm(operation.file, { force: true });
-      await rm(operation.file + '.attempt', { force: true });
+      await releaseReservedAttempt();
       throw new FeedbackTargetUnavailable(enriched.message, { cause: enriched });
     }
     throw enriched;

@@ -90,6 +90,7 @@ const rejected = (verdict, reason, extra) => ({status: 'rejected', error: {verdi
 
 function readback(receipt, accepts, project = value => value) {
   if (receipt?.status === 'confirmed' && accepts(receipt)) return applied(project(receipt));
+  if (receipt?.status === 'conflict') return rejected('block-for-human', receipt.reason);
   if (receipt?.reason?.includes('unavailable')) throw new Error(receipt.reason);
   return pending();
 }

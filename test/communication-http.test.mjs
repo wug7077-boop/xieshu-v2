@@ -1992,3 +1992,104 @@ test('AC1, AC2, AC7: GET /v1/config/* returns scope-appropriate fields while POS
     assert.equal(Object.hasOwn(receipt, 'fields'), false, key);
   }
 });
+
+test('thread write routes reject prototype property segments with 404, reject null read-position body with 400, enforce cross-project thread scope, and check drive=1 before recording events', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-http-audit-reg-'));
+  const filename = path.join(temp, 'registry.sqlite');
+  const ALPHA = 'acme/alpha-reg';
+  const BETA = 'acme/beta-reg';
+  const S1 = 'aaaaaaaa-1111-4111-8111-111111111111';
+  const S2 = 'bbbbbbbb-2222-4222-8222-222222222222';
+  const S3 = 'cccccccc-3333-4333-8333-333333333333';
+
+  const seed = openProjectStore(filename);
+  for (const repoName of [ALPHA, BETA]) seed.put({ profile: { repository: repoName }, state: 'active' });
+  seed.close();
+
+  const store = openProjectStore(filename);
+  const service = communicationService(store, {
+    storePath: filename,
+    observer: {
+      read: async () => ({ ok: true }),
+      configure: async () => ({ ok: true }),
+      inbox: () => ({ checks: [] }),
+      resume: () => ({ observation: null }),
+    },
+  });
+  const listening = await listenCommunication(service, { port: 0 });
+  const env = { XIESHU_COMMUNICATION_HOME: temp };
+  const grant = input => grantAccess(store, { ...input, api: listening.url, env });
+  grant({ role: 'workbench', repository: BETA });
+  grant({ role: 'operator', repository: BETA });
+  const alpha = service.bind({ repository: ALPHA, issue: 1, session: S1 });
+  const alphaOther = service.bind({ repository: ALPHA, issue: 3, session: S3 });
+  const beta = service.bind({ repository: BETA, issue: 2, session: S2 });
+  grant({ role: 'agent', repository: ALPHA, threadId: alpha.threadId, issue: 1, session: S1 });
+  t.after(async () => { await listening.close(); store.close(); await rm(temp, { recursive: true, force: true }); });
+
+  const port = new URL(listening.url).port;
+  const rawSend = (method, pathname, role, session, rawBody) => new Promise((resolve, reject) => {
+    const outgoing = http.request({
+      host: '127.0.0.1',
+      port,
+      path: pathname,
+      method,
+      timeout: 5000,
+      headers: {
+        authorization: 'Bearer ' + machineCredential(role, session, env).token,
+        ...(rawBody === undefined ? {} : { 'content-type': 'application/json' }),
+        ...(session ? { 'x-xieshu-session': session } : {}),
+      },
+    }, incoming => {
+      const chunks = [];
+      incoming.on('data', chunk => chunks.push(chunk));
+      incoming.on('end', () => resolve({
+        status: incoming.statusCode,
+        headers: incoming.headers,
+        json: JSON.parse(Buffer.concat(chunks).toString('utf8')),
+      }));
+    });
+    outgoing.on('timeout', () => { outgoing.destroy(); reject(new Error('timeout')); });
+    outgoing.on('error', reject);
+    outgoing.end(rawBody);
+  });
+
+  // CC-A2: Object.prototype property names on action routes return 404 without Allow header leakage.
+  for (const suffix of ['/constructor', '/toString', '/input-requests/req-1/valueOf']) {
+    const res = await rawSend('POST', `/v1/threads/${alpha.threadId}${suffix}`, 'agent', S1, '{}');
+    assert.equal(res.status, 404, suffix);
+    assert.equal(res.headers.allow, undefined, suffix);
+  }
+
+  // CC-A3: PUT /read-position with JSON null body returns 400 invalid-sequence instead of 500.
+  const nullPos = await rawSend('PUT', `/v1/threads/${alpha.threadId}/read-position`, 'agent', S1, 'null');
+  assert.equal(nullPos.status, 400);
+  assert.equal(nullPos.json.code, 'invalid-sequence');
+
+  // B2-1: Cross-project workbench/operator credentials and cross-thread agent credentials are denied.
+  for (const [method, suffix, body] of [
+    ['GET', '', undefined],
+    ['GET', '/events', undefined],
+    ['POST', '/messages', JSON.stringify({ operationKey: 'cross-1', text: '越权留言' })],
+    ['PUT', '/observer/config', JSON.stringify({ enabled: true })],
+  ]) {
+    const denied = await rawSend(method, `/v1/threads/${alpha.threadId}${suffix}`, 'workbench', undefined, body);
+    assert.equal(denied.status, 403);
+    assert.equal(denied.json.code, 'scope-denied');
+  }
+  assert.equal(store.communicationEvents(alpha.threadId).length, 0);
+  assert.equal((await rawSend('POST', `/v1/threads/${alpha.threadId}/re-nudge`, 'operator', undefined,
+    JSON.stringify({ operationKey: 'k1', wakeKey: 'w1' }))).status, 403);
+  assert.equal((await rawSend('GET', `/v1/threads/${alphaOther.threadId}`, 'agent', S1)).status, 403);
+
+  // B2-4: Non-agent ?drive=1 and ?drive=true must reject before persisting any message event.
+  for (const [query, key] of [['?drive=1', 'k-drive-1'], ['?drive=true', 'k-drive-true']]) {
+    const denied = await rawSend('POST', `/v1/threads/${beta.threadId}/messages${query}`, 'workbench', undefined,
+      JSON.stringify({ operationKey: key, text: '留言' }));
+    assert.equal(denied.status, 403, query);
+    assert.equal(store.communicationEvents(beta.threadId).length, 0, query);
+  }
+  assert.equal((await rawSend('POST', `/v1/threads/${beta.threadId}/messages`, 'workbench', undefined,
+    JSON.stringify({ operationKey: 'k-plain', text: '本项目留言' }))).status, 200);
+  assert.equal(store.communicationEvents(beta.threadId).length, 1);
+});

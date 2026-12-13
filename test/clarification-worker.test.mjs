@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { readFile, stat } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { observeInvestigation, startInvestigation } from '../src/agents/clarification-worker.mjs';
+import { startOrcaWorker } from '../src/agents/worker-dispatch.mjs';
 
 const brief = '查明固定草稿的可信来源并给出证据。\n不要修改文件。';
 const runId = 'run_0123456789ab';
@@ -319,4 +320,22 @@ test('leaves missing task/dispatch identity pending when recovered Run has non-u
   });
   await assert.rejects(observeInvestigation({...intent, runId: null}, {requestId}, fixture.run), /没有唯一匹配/);
   assert.equal(fixture.calls.some(args => args[1] === 'worker-show'), false);
+});
+
+test('startOrcaWorker cleans up 0600 frozen brief directory when worker-start rejects', async () => {
+  let specFile;
+  await assert.rejects(
+    startOrcaWorker({operationKey: 'gap-operation', runId, brief, target, agent: 'claude'},
+      async (_program, args) => {
+        specFile = args[args.indexOf('--spec-file') + 1];
+        assert.equal(await readFile(specFile, 'utf8'), brief);
+        assert.equal((await stat(specFile)).mode & 0o777, 0o600);
+        throw Object.assign(new Error('worker-start timed out'), {killed: true});
+      }),
+    {message: 'worker-start timed out'},
+  );
+  const directory = path.dirname(specFile);
+  assert.match(directory, /xieshu-worker-/);
+  await assert.rejects(readdir(directory), {code: 'ENOENT'});
+  await assert.rejects(stat(specFile), {code: 'ENOENT'});
 });
