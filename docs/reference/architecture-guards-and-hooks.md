@@ -9,7 +9,7 @@
 | 工作树 | 身份与权限 |
 |---|---|
 | 交付、切片、治理 | 在源仓的 `writer-claims.sqlite` 登记 writer。切片和治理将固定 Floor 写入 `writer_bindings` 供共享钩子核对，并按它检查候选实际改动和提交历史（含子模块路径）。切片沿用登记时的简报以匹配原写权操作摘要。治理脚本的暂存路径也受固定 Floor 限制。 |
-| 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，同一事务在源仓 `readonly_workspaces` 写入 Git 私有目录摘要。Claude、Codex 和 Antigravity 三端均具备 PreToolUse 护栏，均可启动只读验收。Git Hook 拒绝提交和推送，PreTool 拒绝文件写入/编辑工具、写 Shell、`git diff/log/show --output` 及 Antigravity 的 `send_command_input`/`run_workflow`/`notebook_execution`，writer 申请在资源侧被拒绝。调用 Orca 前先持久化 `awaitingReceipt` 和稳定操作键，结案或取消后确认 Orca 工作树无附着会话再释放两端登记。 |
+| 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，同一事务在源仓 `readonly_workspaces` 写入 Git 私有目录摘要。Claude、Codex 和 Antigravity 三端均具备 PreToolUse 护栏，均可启动只读验收。Git Hook 拒绝提交和推送，PreTool 拒绝文件写入/编辑工具、写 Shell、明确写盘的包管理器子命令（如 `npm/pnpm/yarn/bun/pip/uv` 的 `install`/`add`/`remove`/`ci`/`sync` 等）、`git diff/log/show --output` 及 Antigravity 的 `send_command_input`/`run_workflow`/`notebook_execution`，writer 申请在资源侧被拒绝。调用 Orca 前先持久化 `awaitingReceipt` 和稳定操作键，结案或取消后确认 Orca 工作树无附着会话再释放两端登记。 |
 | 澄清 | 保存草稿、固定调查版本和记录调查事实均按独立传入的主题校验提交路径，仅能提交 `.scratch/<topic>/` 内的文件。PreTool 和 Stop 继续跳过澄清分支。 |
 
 严格白名单接受精确仓内相对路径和以单个 `/` 结尾的目录前缀。`src/foo/` 覆盖 `src/foo` 及其后代。`src/foobar/` 是独立范围。路径须按规范形式书写，拒绝空段、`.`、`..`、反斜杠、`.git` 段和从仓根开始的 `.github/workflows`。Floor 取交保留较窄的范围，拒绝项覆盖整个允许范围时返回 `guard-floor-violation`。部分拒绝的前缀仍可使用，实际改动继续逐路径核对拒绝项。PreTool 按同一规则校验固定范围与摘要，工具调用继续按 R1–R4 判定。
@@ -32,7 +32,7 @@ Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束�
 
 ## 工具执行前护栏（PreToolUse）
 
-已登记且未移除项目中的受管 `delivery`、`slice`、`governance` 写角色始终应用只读平台 Floor `pretool-r1-r4`。项目注入将其显示为只读条目（启用时 `pass`，已移除时 `disabled`，均跳过变更），不把该 Floor 当作共享底座引用；空闲时可独立卸载共享用户 Hook。护栏由 Claude Code（`Bash|Read|Write|Edit|NotebookEdit`）、Codex CLI（`Bash|apply_patch`）和 Antigravity（`xieshu-pretool-guard`，分组 `matcher` 覆盖命令、脚本、文件读写检索与 Notebook 工具）的用户级 `PreToolUse` 调用。领域层零 I/O：按 Shell 词法切分命令，展开 `sh -c`/`bash -c` 与命令替换（嵌套超过 32 层按拒绝输出），识别四类规则：
+已登记且未移除项目中的受管 `delivery`、`slice`、`governance` 写角色始终应用只读平台 Floor `pretool-r1-r4`。项目注入将其显示为只读条目（启用时 `pass`，已移除时 `disabled`，均跳过变更），不把该 Floor 当作共享底座引用；空闲时可独立卸载共享用户 Hook。护栏由 Claude Code（`Bash|Read|Write|Edit|NotebookEdit`）、Codex CLI（`Bash|apply_patch`）和 Antigravity（`xieshu-pretool-guard`，分组 `matcher` 覆盖命令、脚本、文件读写检索与 Notebook 工具）的用户级 `PreToolUse` 调用。领域层零 I/O：按 Shell 词法切分命令，剥离包装器（含 `exec -a` 与 `env -S/--split-string`），展开 `sh -c`/`bash -c`（含 `+` 开关选项）与命令替换（嵌套超过 32 层按拒绝输出），支持单命令内有限纯字面量变量常量传播、`cd`/`pushd`/`popd` 目录栈跟踪及有上限的静态花括号/通配符路径匹配，识别四类规则：
 - **R1**：绕过项目级 Git 钩子（提交 `-n`、`--no-verify` 及其唯一前缀缩写、`-c core.hooksPath=...` 与配置写入；保留推送 `-n/--dry-run`）；
 - **R2**：读写项目凭据与改写控制面状态；
 - **R3**：直接托管端写操作（`gh pr/issue/release` 写子命令与 `gh api` 有效写方法）；
