@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { initialPushStatus, mergeReceiptStatus, mergeReceiptReason } from '@xieshu-v2/experiment-trace';
 import { historyEventLayer, slicePrGateObservation } from '@xieshu-v2/experiment-trace/layers';
 import { describeTemporalEvents } from './temporal-event-presentation.mjs';
+import { validateDeliveryCoreV2State } from './v2-core-state.mjs';
 
 const START = 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED';
 const SCHEDULE = 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED';
@@ -487,48 +488,16 @@ function projectBusinessEvent(event, lookup) {
       const input = payload(startAttrs?.input);
       const workflowType = startAttrs?.workflowType?.name;
       const v2 = workflowType === 'deliveryCoreV2';
-      if (
-        !TERMINAL_PHASES.includes(result?.phase) ||
-        (v2
-          ? (result.attempt !== undefined && (!Number.isSafeInteger(result.attempt) || result.attempt < 0))
-          : (!Number.isSafeInteger(result?.attempt) || result.attempt < 0))
-      )
-        invalid();
-      const repo = repository(input?.repository);
       if (v2) {
-        if (result.engineVersion !== 'v2') invalid();
-        const target = result.target;
-        const hasTarget = target !== undefined && target !== null;
-        if (hasTarget) {
-          if (typeof target !== 'object' || Array.isArray(target) || target.repository !== input.repository) invalid();
-          if (target.sha !== undefined && (typeof target.sha !== 'string' || !SHA.test(target.sha))) invalid();
-          if (target.baseSha !== undefined && (typeof target.baseSha !== 'string' || !SHA.test(target.baseSha))) invalid();
-          if (target.branch !== undefined && typeof target.branch !== 'string') invalid();
-          if (target.policyDigest !== undefined && typeof target.policyDigest !== 'string') invalid();
-          if (target.pr !== undefined && target.pr !== null && !(Number.isSafeInteger(target.pr) && target.pr > 0)) invalid();
-        } else if (result.phase === 'merged' || input?.sliceDelivery) {
-          invalid();
-        }
-        if (result.sha !== undefined && result.sha !== null && (typeof result.sha !== 'string' || !SHA.test(result.sha))) invalid();
-        if (result.pr !== undefined && result.pr !== null && !(Number.isSafeInteger(result.pr) && result.pr > 0)) invalid();
-        if (result.mergeSha !== undefined && result.mergeSha !== null &&
-            (result.phase !== 'merged' || typeof result.mergeSha !== 'string' || !SHA.test(result.mergeSha))) invalid();
-        if (hasTarget && target.sha && result.sha && target.sha.toLowerCase() !== result.sha.toLowerCase()) invalid();
-        if (hasTarget && target.pr !== undefined && result.pr !== undefined && target.pr !== result.pr) invalid();
-        if (input?.sliceDelivery) {
-          const pin = input.target;
-          const repairable = input.sliceDelivery.mode === 'split' && input.maxRepairs === 1;
-          const repair = repairable && result.attempt === 2 && result.sha !== pin?.sha &&
-            typeof result.sha === 'string' && SHA.test(result.sha) &&
-            typeof target.reportId === 'string' && target.reportId.length > 0;
-          if (!pin || !['repository', 'branch', 'baseSha', 'policyDigest'].every(key => target[key] === pin[key]) ||
-              target.sha !== result.sha || target.pr !== result.pr ||
-              (result.reportId !== undefined && typeof result.reportId !== 'string') ||
-              !(repair || (result.attempt === 1 && result.sha === pin.sha && target.reportId === pin.reportId))) {
-            invalid();
-          }
-        }
+        if (!validateDeliveryCoreV2State(result, input) || !TERMINAL_PHASES.includes(result.phase)) invalid();
+      } else if (
+        !TERMINAL_PHASES.includes(result?.phase) ||
+        !Number.isSafeInteger(result.attempt) ||
+        result.attempt < 0
+      ) {
+        invalid();
       }
+      const repo = repository(input?.repository);
       const effectivePr = v2 ? (result.pr ?? result.target?.pr) : result.pr;
       const effectiveSha = v2 ? (result.sha ?? result.target?.sha) : result.sha;
       fields = {

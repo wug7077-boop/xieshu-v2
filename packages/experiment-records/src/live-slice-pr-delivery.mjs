@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { temporalTimeline } from './delivery-event.mjs';
 import { issueSliceSource } from './live-slice-collection.mjs';
 import { eventStatus } from './temporal-event-presentation.mjs';
+export { slicePrCoreState } from './v2-core-state.mjs';
 
 export const slicePrType = 'slicePrDelivery';
 export const slicePrChildTypes = Object.freeze(['autoSinglePr', 'deliveryCoreV2']);
@@ -15,11 +16,6 @@ const parentId = /^slice-pr-[a-f\d]{32}$/;
 const childId = /^(slice-pr-[a-f\d]{32})-(1|2|combined)$/;
 const commonParentPhases = new Set(['delivering', 'merged', 'needs-attention']);
 const combinedOnlyParentPhases = new Set(['preparing-integration', 'integration-blocked']);
-const fixedCorePhases = new Set([
-  'registered', 'discovering-candidate', 'evaluating-gates', 'publishing', 'confirming-created-pr',
-  'checking-ci', 'awaiting-approval', 'rechecking-for-merge', 'reconciliation-required', 'merged',
-]);
-const repairCorePhases = new Set(['sending-feedback', 'awaiting-repair-candidate']);
 
 function validParentPhase(mode, phase) {
   return commonParentPhases.has(phase) || (mode === 'combined' && combinedOnlyParentPhases.has(phase));
@@ -101,26 +97,6 @@ export function slicePrChild(info, start, input) {
   return suffix === 'combined' ? (input.sliceDelivery.mode === 'combined' && input.sessionId === undefined ? input : null)
     : (input.sliceDelivery.mode === 'split' && matches(runId, input.sessionId) &&
       candidateSha === input.sliceDelivery.slices[0].sha ? input : null);
-}
-
-export function slicePrCoreState(state, input) {
-  const repairable = input?.sliceDelivery?.mode === 'split' && input?.maxRepairs === 1;
-  if (state?.engineVersion !== 'v2' ||
-      !(fixedCorePhases.has(state.phase) || (repairable && repairCorePhases.has(state.phase)))) return null;
-  if (state.mergeSha !== undefined && state.mergeSha !== null &&
-      (state.phase !== 'merged' || !matches(sha, state.mergeSha))) return null;
-  const {target} = state;
-  if (!target) return ['registered', 'discovering-candidate'].includes(state.phase) ? state : null;
-  if (typeof target !== 'object' || Array.isArray(target)) return null;
-  const pin = input.target;
-  const repair = repairable && state.attempt === 2 && state.sha !== pin.sha && matches(sha, state.sha) &&
-    typeof target.reportId === 'string' && target.reportId.length > 0;
-  const prValid = target.pr === null ? state.phase !== 'merged' : (Number.isSafeInteger(target.pr) && target.pr > 0);
-  const mergeValid = state.phase !== 'merged' || matches(sha, state.mergeSha);
-  return ['repository', 'branch', 'baseSha', 'policyDigest'].every(key => target[key] === pin[key]) &&
-    target.sha === state.sha && target.pr === state.pr && prValid && mergeValid &&
-    (state.reportId === undefined || typeof state.reportId === 'string') &&
-    (repair || (state.attempt === 1 && state.sha === pin.sha && target.reportId === pin.reportId)) ? state : null;
 }
 
 export function slicePrProjection(history, input, decode, state) {

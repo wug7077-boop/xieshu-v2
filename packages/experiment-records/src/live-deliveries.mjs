@@ -11,8 +11,9 @@ import {
 import { orderedTimeline } from './deliveries.mjs';
 import { intakePhases, registrationEvents } from './live-issue-registration.mjs';
 import { sliceCollectionInput, sliceCollectionProjection, sliceCollectionQueue, sliceCollectionType } from './live-slice-collection.mjs';
-import { slicePrChild, slicePrChildQueue, slicePrChildTypes, slicePrCoreState, slicePrParent, slicePrProjection, slicePrQueue,
+import { slicePrChild, slicePrChildQueue, slicePrChildTypes, slicePrParent, slicePrProjection, slicePrQueue,
   slicePrType } from './live-slice-pr-delivery.mjs';
+import { ordinaryDeliveryCoreState, slicePrCoreState } from './v2-core-state.mjs';
 
 const WORKFLOW_ID = /^[a-zA-Z0-9][\w.-]{0,99}$/;
 const RUN_ID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
@@ -24,12 +25,6 @@ const RPC_DEADLINE_MS = 4_000;
 const registrationTypes = ['issueTaskIntake', 'readOnlyAcceptance', 'issueCoordination'];
 const liveTypes = [...registrationTypes, sliceCollectionType, slicePrType, ...slicePrChildTypes];
 const readonlyCapabilities = Object.freeze(['read-only-workspace', 'communication-thread', 'acceptance-report']);
-const ordinaryCorePhases = new Set([
-  'registered', 'awaiting-worktree-plan', 'launching', 'awaiting-worktree-reconciliation', 'awaiting-task-conversation',
-  'coordinating', 'discovering-candidate', 'evaluating-gates', 'publishing', 'confirming-created-pr', 'checking-ci',
-  'awaiting-review', 'awaiting-approval', 'awaiting-review-risk-decision', 'rechecking-for-merge', 'sending-feedback',
-  'awaiting-repair-candidate', 'reconciliation-required', 'merged', 'closed', 'cancelled', 'failed',
-]);
 const PUBLIC_REASON_CODE = /^[a-z][a-z0-9-]{0,63}$/;
 const SAFE_SINGLE_LINE = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
 const UNSAFE_TEXT_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
@@ -168,37 +163,6 @@ function isOrdinaryDeliveryCoreV2(info) {
   return info.type === 'deliveryCoreV2' &&
     typeof info.workflowId === 'string' && info.workflowId.endsWith('-intake') &&
     info.taskQueue === 'xieshu-v2-' + info.workflowId;
-}
-
-function ordinaryDeliveryCoreState(state, input) {
-  if (state?.engineVersion !== 'v2' || !ordinaryCorePhases.has(state.phase)) return null;
-  if (state.target !== undefined && state.target !== null) {
-    if (typeof state.target !== 'object' || Array.isArray(state.target) || state.target.repository !== input.repository) return null;
-    if (state.target.sha !== undefined && !isSha(state.target.sha)) return null;
-    if (state.target.baseSha !== undefined && !isSha(state.target.baseSha)) return null;
-    if (state.target.branch !== undefined && typeof state.target.branch !== 'string') return null;
-    if (state.target.policyDigest !== undefined && typeof state.target.policyDigest !== 'string') return null;
-    if (state.target.pr !== undefined && state.target.pr !== null &&
-        !(Number.isSafeInteger(state.target.pr) && state.target.pr > 0)) return null;
-  }
-  if (state.sha !== undefined && state.sha !== null && !isSha(state.sha)) return null;
-  if (state.pr !== undefined && state.pr !== null && !(Number.isSafeInteger(state.pr) && state.pr > 0)) return null;
-  if (state.mergeSha !== undefined && state.mergeSha !== null &&
-      (state.phase !== 'merged' || !isSha(state.mergeSha))) return null;
-  if (state.target?.sha && state.sha && state.target.sha.toLowerCase() !== state.sha.toLowerCase()) return null;
-  if (state.target?.pr !== undefined && state.pr !== undefined && state.target.pr !== state.pr) return null;
-  if (state.phase === 'merged') {
-    const mergedPr = state.pr ?? state.target?.pr;
-    const mergedSha = state.sha ?? state.target?.sha;
-    if (!isSha(state.mergeSha) || !isSha(mergedSha) ||
-        !(Number.isSafeInteger(mergedPr) && mergedPr > 0)) return null;
-  }
-  if (state.reviewCircuitBreaker !== undefined && state.reviewCircuitBreaker !== null &&
-      (typeof state.reviewCircuitBreaker !== 'object' || Array.isArray(state.reviewCircuitBreaker) ||
-        (state.reviewCircuitBreaker.sha !== undefined && !isSha(state.reviewCircuitBreaker.sha)))) {
-    return null;
-  }
-  return state;
 }
 
 function publicReason(reason, phase) {
@@ -634,13 +598,19 @@ export function createLiveDeliverySource({
       const detail = temporalEventDetail(loaded.history, { events: projected }, eventId);
       let step = projectHistoryStep(loaded.history, eventId);
       if (loaded.selected.type === 'deliveryCoreV2' &&
-          detail.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED' &&
-          loaded.state === null && step) {
-        step = {
-          ...step,
-          decision: '完成结果未通过绑定核验，不作为合并或终态业务结论。',
-          output: { status: 'unverified' },
-        };
+          detail.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED' && step) {
+        if (loaded.state === null) {
+          step = {
+            ...step,
+            decision: '完成结果未通过绑定核验，不作为合并或终态业务结论。',
+            output: { status: 'unverified' },
+          };
+        } else if (typeof loaded.state.phase === 'string') {
+          step = {
+            ...step,
+            output: { ...(step.output ?? {}), phase: loaded.state.phase },
+          };
+        }
       }
       return {
         ...detail,

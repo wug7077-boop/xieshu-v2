@@ -840,6 +840,10 @@ test('AC1.1 普通单 deliveryCoreV2 全部真实可达阶段均被 live-deliver
     ['wrongSHA', 192, { ...validCompletedPayload, target: { ...validTarget, sha: SHA_C } }],
     ['missingMergeSha', 193, { ...validCompletedPayload, mergeSha: undefined }],
     ['unknownPhase', 195, { engineVersion: 'v2', attempt: 1, phase: 'future-qa-check', sha: SHA_A, pr: 27, target: validTarget }],
+    ['badBreaker', 201, { ...validCompletedPayload, reviewCircuitBreaker: { sha: [SHA_A] } }],
+    ['badShape', 202, { ...validCompletedPayload, reviewCircuitBreaker: true }],
+    ['invalidOldPhase', 205, { engineVersion: 'v2', attempt: 1, phase: 'repair-budget-exhausted', sha: SHA_A, pr: 27, target: validTarget }],
+    ['badAttempt', 206, { ...validCompletedPayload, attempt: -1 }],
   ];
   for (const [label, issueNumber, completedResult] of unverifiedTerminals) {
     const h = makeOrdinaryV2Harness({ issue: issueNumber, status: 'COMPLETED', completedResult });
@@ -876,17 +880,28 @@ test('AC1.1 普通单 deliveryCoreV2 全部真实可达阶段均被 live-deliver
     assert.notEqual(summary.title, '已签收合并，执行事件未保留', `${label}: 门禁检查不得误报已签收合并`);
   }
 
-  // Positive control (#194 valid) and closed control (#196 stopped).
-  const validH = makeOrdinaryV2Harness({ issue: 194, status: 'COMPLETED', completedResult: validCompletedPayload });
-  t.after(() => validH.source.close());
-  const validRec = await validH.source.read(validH.id, RUN_ID);
-  assert.equal(validRec.phase, 'merged');
-  assert.equal(validRec.mergeSha, SHA_M);
-  assert.deepEqual(validRec.githubReadback, { merged: true, mergeSha: SHA_M });
-  assert.equal(validRec.timeline.find(row => row.eventId === 6).presentation.status, '已合并');
-  const validReadback = await deliveryReadback(() => validH.source, m => { throw new Error(m); }).run(REPO, validH.id, RUN_ID);
-  assert.equal(validReadback.phase, 'merged');
-  assert.equal(phaseLabel(validReadback), '已合并');
+  // Positive controls: #194 valid (both outer & inner), #203 onlyOuter (no target), #204 onlyInner (target only), and #196 stopped.
+  for (const [label, issueNumber, completedResult] of [
+    ['valid', 194, validCompletedPayload],
+    ['onlyOuter', 203, { engineVersion: 'v2', attempt: 1, phase: 'merged', pr: 27, sha: SHA_A, mergeSha: SHA_M }],
+    ['onlyInner', 204, { engineVersion: 'v2', attempt: 1, phase: 'merged', target: validTarget, mergeSha: SHA_M }],
+  ]) {
+    const validH = makeOrdinaryV2Harness({ issue: issueNumber, status: 'COMPLETED', completedResult });
+    t.after(() => validH.source.close());
+    const validRec = await validH.source.read(validH.id, RUN_ID);
+    assert.equal(validRec.phase, 'merged', `${label}: 顶层 phase 应为 merged`);
+    assert.equal(validRec.mergeSha, SHA_M, `${label}: 应保留 mergeSha`);
+    assert.deepEqual(validRec.githubReadback, { merged: true, mergeSha: SHA_M });
+    assert.equal(validRec.events.find(e => e.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED')?.phase, 'merged',
+      `${label}: 有效完成态应在 events 中投影为 merged`);
+    assert.equal(validRec.timeline.find(row => row.eventId === 6).presentation.status, '已合并');
+    const validDetail = await validH.source.event(validH.id, 6, RUN_ID);
+    assert.equal(validDetail.fields.phase, 'merged');
+    assert.equal(validDetail.step?.output?.phase, 'merged');
+    const validReadback = await deliveryReadback(() => validH.source, m => { throw new Error(m); }).run(REPO, validH.id, RUN_ID);
+    assert.equal(validReadback.phase, 'merged');
+    assert.equal(phaseLabel(validReadback), '已合并');
+  }
 
   const closedH = makeOrdinaryV2Harness({
     issue: 196,
@@ -897,6 +912,8 @@ test('AC1.1 普通单 deliveryCoreV2 全部真实可达阶段均被 live-deliver
   const closedRec = await closedH.source.read(closedH.id, RUN_ID);
   assert.equal(closedRec.phase, 'closed');
   assert.equal(closedRec.mergeSha, null);
+  const closedDetail = await closedH.source.event(closedH.id, 6, RUN_ID);
+  assert.equal(closedDetail.step?.output?.phase, 'closed', '已核验合法 closed 完成事件的 step.output.phase 应为 closed，不得带 unrecognized: 前缀');
   const closedReadback = await deliveryReadback(() => closedH.source, m => { throw new Error(m); }).run(REPO, closedH.id, RUN_ID);
   assert.equal(closedReadback.phase, 'closed');
   assert.equal(phaseLabel(closedReadback), '已关闭（未合并）');
