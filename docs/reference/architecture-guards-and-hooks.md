@@ -28,7 +28,7 @@
 
 Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束前执行。领域模块核对干净度、建树基准和候选末行的任务 ID 与完整 HEAD SHA，按 Claude Code、Codex CLI 或 Antigravity 协议给出放行或续办结果。用户级调用先只读检查同 Agent 仓级配置，发现已启用受管 Stop 条目时让位（Codex 另核对项目/处理器信任与同库一致）。控制端从源仓 `writer-claims.sqlite` 按 Git 管理目录指纹匹配活跃持有者；主树、澄清分支、未绑定树、插件停用或登记库缺失时放行；需要自检但状态库不可读时暂缓交卷。
 
-前提失效时，执行会话可在末行写 `XIESHU_BLOCKED <expectedId> <具体原因>`。自检在 Git 私有目录的 `0600` 会话文件中按 HEAD、porcelain 状态与交卷末行 SHA-256 指纹保存连续阻断次数；累计两次不同指纹阻断后第三次放行并向 stderr 输出结构化告警，合规交卷或报告阻塞清零。单次调用 P95 < 200ms 在负载可控的运行器（CI 或 `XIESHU_STOP_GUARD_LATENCY=1`）测量。[领域判定](../../src/domain/stop-guard-hook.mjs) · [运行时采集和安装](../../src/control/stop-guard-hook.mjs) · [开关与安装](../how-to/project-onboarding.md#受管项目注入)
+前提失效时，执行会话可在末行写 `XIESHU_BLOCKED <expectedId> <具体原因>`。自检在 Git 私有目录的 `0600` 会话文件中按 HEAD、porcelain 状态与交卷末行 SHA-256 指纹保存连续阻断次数；累计两次不同指纹阻断后第三次放行并向 stderr 输出结构化告警，合规交卷或报告阻塞清零。性能验收在负载可控的运行器（`CI=true` 或 `XIESHU_STOP_GUARD_LATENCY=1`）执行 5 轮各 10 次调用并取各轮 P95 的中位数：优化目标 200ms（≤200ms 正常，>200ms 且 ≤300ms 输出可见 `[性能告警]` 并通过，严格 >300ms 失败）；单跑命令：`XIESHU_STOP_GUARD_LATENCY=1 node --test --test-name-pattern="Stop 门禁单次调用的 P95 中位数目标 200ms、上限 300ms" test/stop-guard-hook.test.mjs`。[领域判定](../../src/domain/stop-guard-hook.mjs) · [运行时采集和安装](../../src/control/stop-guard-hook.mjs) · [开关与安装](../how-to/project-onboarding.md#受管项目注入)
 
 ## 工具执行前护栏（PreToolUse）
 
@@ -44,7 +44,7 @@ Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束�
 
 ## 任务通信 Hook
 
-任务通信 Hook 在写入本地轮次或访问控制端前按工作树核对当前 Agent 与事件。三端在原生会话本地回执保存启动投递摘要，首请求摘要相同时去重，Stop 清除回执。Antigravity 通过 `PreInvocation` 接收上下文、`Stop` 按同一推进态守门；跨启动实例恢复已有对话（`PreInvocation(invocationNum: 0)` 且 `initialNumSteps > 1`，同时兼容显式 `SessionStart(source: "resume")`）时按进程级启动边界生成稳定幂等 `resume-<digest>` 键触发恢复观察者；执行 `schedule` 前通信 Hook 读取绑定主会话的等待对象，只剩等 Worker/审查回信时拒绝调度并提示结束本轮。已启用的仓级受管命令可执行（判断便携命令是否在启动 shell 目录下定位到实际检出与脚本，仅有载荷工作树目录仍由用户级处理；Codex 另须获信任）时用户级调用让位。工作树不可用时，显式 Orca 会话 ID 或终端回执仍可核验原会话与机器凭据并完成投递、归档与停止守门；按工作树查找会话须具备有效 Git 检出。`SessionEnd`、`Interrupt` 和 `StopFailure` 宿主时限为 3 秒，已有显式会话 ID 或终端句柄时直接核验，仓级交接按需探测工作树（总预算 1 秒）；常规 Stop 按解析出的工作树核对已确认的交付 Writer。[通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
+任务通信 Hook 在写入本地轮次或访问控制端前按工作树核对当前 Agent 与事件。三端在原生会话本地回执保存启动投递摘要，首请求摘要相同时去重，Stop 清除回执。Antigravity 通过 `PreInvocation` 接收上下文、`Stop` 按同一推进态守门；跨启动实例恢复已有对话（`PreInvocation(invocationNum: 0)` 且 `initialNumSteps > 1`，同时兼容显式 `SessionStart(source: "resume")`）时按进程级启动边界生成稳定幂等 `resume-<digest>` 键触发恢复观察者；执行 `schedule` 前通信 Hook 读取绑定主会话的等待对象，只剩等 Worker/审查回信时拒绝调度并提示结束本轮。已启用的仓级受管命令可执行（判断便携命令是否在启动 shell 目录下定位到实际检出与脚本，仅有载荷工作树目录仍由用户级处理；Codex 另须获信任）时用户级调用让位。工作树不可用时，显式 Orca 会话 ID 或终端回执仍可核验原会话与机器凭据并完成投递、归档与停止守门；按工作树查找会话须具备有效 Git 检出。`SessionEnd`、`Interrupt` 和 `StopFailure` 宿主时限为 3 秒，已有显式会话 ID 或终端句柄时直接核验，仓级交接按需探测工作树（总预算 1 秒）；常规 Stop 按解析出的工作树核对已确认的交付 Writer。沟通 Stop 性能验收仅在显式设置 `XIESHU_TEST_STOP_P95=1` 时启用，对放行与阻断路径各执行 30 次冷启动并取两条路径 P95 的较大值（不取平均）：优化目标 200ms（≤200ms 正常，>200ms 且 ≤500ms 输出可见 `[性能告警]` 并通过，严格 >500ms 失败）；单跑命令：`XIESHU_TEST_STOP_P95=1 node --test --test-name-pattern="Stop gates SQLite work" test/communication-http.test.mjs`。[通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
 
 ## 门禁诊断
 

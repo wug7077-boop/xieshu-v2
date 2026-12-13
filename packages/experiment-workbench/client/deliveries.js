@@ -106,6 +106,7 @@ const phaseNames = {
   "integration-blocked": "整合待核对",
   "needs-attention": "发布待处理",
   "discovering-candidate": "等待候选",
+  "evaluating-gates": "核对交付门禁",
   "awaiting-review": "等待独立审查",
   publishing: "发布候选",
   "checking-ci": "等待 CI",
@@ -114,6 +115,9 @@ const phaseNames = {
   "rechecking-for-merge": "合并前复核",
   merging: "正在合并",
   merged: "已合并",
+  closed: "已关闭（未合并）",
+  cancelled: "已取消",
+  failed: "执行失败",
   "sending-feedback": "发送失败反馈",
   "awaiting-feedback-reconciliation": "等待反馈回执核对",
   "awaiting-repair-candidate": "等待返修候选",
@@ -266,6 +270,15 @@ function addVerification(list, stage, receipt) {
   addFact(list, stage + "基线 SHA", receipt.baseSha);
 }
 
+const phaseText = (phase) =>
+  typeof phase === "string" && Object.hasOwn(phaseNames, phase) ? phaseNames[phase] : null;
+
+const liveFallbackPhase = (row, status) => {
+  if (status === "RUNNING") return "状态暂不可用";
+  if (row?.workflowType === "deliveryCoreV2" && status === "COMPLETED") return "运行已结束 · 状态待核对";
+  return executionNames[status];
+};
+
 const publicationMode = {split: "分开发布", combined: "合成发布"};
 
 function renderRecord() {
@@ -289,9 +302,11 @@ function renderRecord() {
   const completion = events.find(
     (e) => e.eventType === "EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED",
   );
-  const phase = record.phase || completion?.phase;
-  byId("delivery-phase").textContent = phaseNames[phase] || phase ||
-    (record.evidenceSource === "live" ? (record.status === "RUNNING" ? "状态暂不可用" : executionNames[record.status]) : "已签收");
+  const phase = record.evidenceSource === "live"
+    ? record.phase
+    : (record.phase || completion?.phase);
+  byId("delivery-phase").textContent = phaseText(phase) || phase ||
+    (record.evidenceSource === "live" ? liveFallbackPhase(record, record.status) : "已签收");
   const selector = byId("delivery-run");
   selector.replaceChildren();
   const runs = [];
@@ -969,6 +984,11 @@ function showLoadError(error) {
 }
 
 function taskSummary(row, status) {
+  const hasPhase = Object.hasOwn(row, "phase");
+  const statusLabel = phaseText(row.phase) || row.phase ||
+    (hasPhase && row.phase == null && row.evidenceSource === "live"
+      ? liveFallbackPhase(row, status)
+      : (row.registration && status === "RUNNING" ? "工单登记中" : executionNames[status]));
   return [
     row.repository,
     row.issue && `Issue #${row.issue}`,
@@ -977,7 +997,7 @@ function taskSummary(row, status) {
     row.slicePrDelivery && publicationMode[row.mode],
     row.slicePrChild && "发布子任务",
     row.pr && "PR #" + row.pr.split("/").at(-1),
-    phaseNames[row.phase] || row.phase || (row.registration && status === "RUNNING" ? "工单登记中" : executionNames[status]),
+    statusLabel,
   ].filter(Boolean).join(" · ");
 }
 

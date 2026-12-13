@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { temporalTimeline } from './delivery-event.mjs';
 import { issueSliceSource } from './live-slice-collection.mjs';
 import { eventStatus } from './temporal-event-presentation.mjs';
+import { slicePrCoreState } from './v2-core-state.mjs';
+export { slicePrCoreState };
 
 export const slicePrType = 'slicePrDelivery';
 export const slicePrChildTypes = Object.freeze(['autoSinglePr', 'deliveryCoreV2']);
@@ -13,10 +15,12 @@ const hash = /^[a-f0-9]{64}$/;
 const branch = /^(?!.*\.\.)(?!.*\/\/)[\w-][\w./-]{0,199}$/;
 const parentId = /^slice-pr-[a-f\d]{32}$/;
 const childId = /^(slice-pr-[a-f\d]{32})-(1|2|combined)$/;
-const phases = new Set(['preparing-integration', 'integration-blocked', 'delivering', 'merged', 'needs-attention']);
-const corePhases = new Set(['registered', 'discovering-candidate', 'evaluating-gates', 'publishing', 'confirming-created-pr',
-  'checking-ci', 'awaiting-approval', 'awaiting-review-risk-decision', 'rechecking-for-merge', 'sending-feedback', 'awaiting-repair-candidate',
-  'reconciliation-required', 'merged']);
+const commonParentPhases = new Set(['delivering', 'merged', 'needs-attention']);
+const combinedOnlyParentPhases = new Set(['preparing-integration', 'integration-blocked']);
+
+function validParentPhase(mode, phase) {
+  return commonParentPhases.has(phase) || (mode === 'combined' && combinedOnlyParentPhases.has(phase));
+}
 
 function matches(regex, value) {
   return typeof value === 'string' && regex.test(value);
@@ -96,24 +100,50 @@ export function slicePrChild(info, start, input) {
       candidateSha === input.sliceDelivery.slices[0].sha ? input : null);
 }
 
-export function slicePrCoreState(state, input) {
-  if (state?.engineVersion !== 'v2' || !corePhases.has(state.phase)) return null;
-  const {target} = state;
-  if (!target) return ['registered', 'discovering-candidate'].includes(state.phase) ? state : null;
-  const pin = input.target;
-  const repair = input.maxRepairs === 1 && state.attempt === 2 && state.sha !== pin.sha && matches(sha, state.sha);
-  return ['repository', 'branch', 'baseSha', 'policyDigest'].every(key => target[key] === pin[key]) &&
-    target.sha === state.sha && target.pr === state.pr && (target.pr === null || (Number.isSafeInteger(target.pr) && target.pr > 0)) &&
-    (repair || (state.attempt === 1 && state.sha === pin.sha && target.reportId === pin.reportId)) ? state : null;
+function sameSliceList(actual, expected) {
+  return Array.isArray(actual) && Array.isArray(expected) && actual.length === expected.length &&
+    actual.every((slice, index) => slice?.id === expected[index]?.id && slice?.sha === expected[index]?.sha);
+}
+
+function childArgsMatchParent(args, type, delivery, input, registered) {
+  if (input.repository && args.repository !== input.repository) return false;
+  if (args.sliceDelivery && args.sliceDelivery.mode !== input.mode) return false;
+  if (type === 'deliveryCoreV2') {
+    if (args.sliceDelivery?.mode !== input.mode) return false;
+    if (input.sourceWorkflowId && args.sliceDelivery?.sourceWorkflowId !== input.sourceWorkflowId) return false;
+    if (input.sourceRunId && args.sliceDelivery?.sourceRunId !== input.sourceRunId) return false;
+    if (input.issue !== undefined && args.sliceDelivery?.issue !== input.issue) return false;
+    if (delivery.sourceSlices && !sameSliceList(args.sliceDelivery?.slices, delivery.sourceSlices)) return false;
+  }
+  if (!registered) return true;
+  if (args.repository !== registered.repository || args.branch !== registered.branch ||
+      args.baseBranch !== registered.baseBranch || args.baseSha !== registered.baseSha ||
+      args.profileDigest !== registered.profileDigest || args.maxRepairs !== registered.maxRepairs) return false;
+  if (type === 'deliveryCoreV2') {
+    if (args.gateManifest?.manifestDigest !== registered.gateManifest?.manifestDigest) return false;
+    if (input.mode === 'split' && args.target?.reportId !== registered.target?.reportId) return false;
+  }
+  return true;
 }
 
 export function slicePrProjection(history, input, decode, state) {
   const deliveries = new Map(input.deliveries.map(delivery => [delivery.workflowId, {...delivery}]));
   const highlights = new Map();
   const repairableChildren = new Set();
+  const childStartInputs = new Map();
+  const registeredChildren = new Map();
+  const startRaw = decode(history.events?.[0]?.workflowExecutionStartedEventAttributes?.input);
+  if (Array.isArray(startRaw?.deliveries)) {
+    for (const item of startRaw.deliveries) {
+      if (item?.input?.workflowId && deliveries.has(item.input.workflowId)) {
+        registeredChildren.set(item.input.workflowId, item.input);
+      }
+    }
+  }
   const matchingState = state?.workflowId === input.workflowId && state.sourceRunId === input.sourceRunId &&
     state.mode === input.mode;
-  let phase = matchingState && phases.has(state.phase) ? state.phase : null;
+  let phase = matchingState && validParentPhase(input.mode, state.phase) ? state.phase : null;
+  let completedObserved = false;
   let integrationSha;
 
   function add(event, title, status, description, fields = {}, relatedEventIds = []) {
@@ -160,9 +190,11 @@ export function slicePrProjection(history, input, decode, state) {
           slicePrChildTypes.includes(type) && (!delivery.workflowType || type === delivery.workflowType) &&
           (!scheduled?.workflowType || scheduled.workflowType.name === type) && scheduled?.workflowId === delivery.workflowId &&
           args?.workflowId === delivery.workflowId && args.branch === delivery.branch &&
-          (type === 'deliveryCoreV2' ? pinnedSliceTarget(args, candidate) : args.candidateSha === candidate)) {
+          (type === 'deliveryCoreV2' ? pinnedSliceTarget(args, candidate) : args.candidateSha === candidate) &&
+          childArgsMatchParent(args, type, delivery, input, registeredChildren.get(delivery.workflowId))) {
         Object.assign(delivery, {runId: started.workflowExecution.runId, workflowType: type, sha: candidate, eventId});
         if (input.mode === 'split' && args.maxRepairs === 1) repairableChildren.add(delivery.workflowId);
+        if (type === 'deliveryCoreV2') childStartInputs.set(delivery.workflowId, args);
         add(event, '启动交付子 Run', '已登记', '可打开该发布子 Run，回读 PR、CI、批准和合并。',
           {workflowId: delivery.workflowId, runId: delivery.runId, workflowType: type, candidateSha: candidate, branch: delivery.branch}, [1]);
       }
@@ -177,11 +209,12 @@ export function slicePrProjection(history, input, decode, state) {
         matches(sha, result.sha) && result.sha !== delivery.sha;
       const typeMatches = completed.workflowType?.name === delivery?.workflowType ||
         (!completed.workflowType && delivery?.workflowType === 'autoSinglePr');
-      const coreMatches = delivery?.workflowType !== 'deliveryCoreV2' || (result?.engineVersion === 'v2' &&
-        result.target?.sha === result.sha && result.target.pr === result.pr && result.target.branch === delivery.branch);
+      const childInput = childStartInputs.get(delivery?.workflowId);
+      const coreMatches = delivery?.workflowType !== 'deliveryCoreV2' ||
+        Boolean(childInput && slicePrCoreState(result, childInput));
       if (delivery?.runId && completed.workflowExecution.runId === delivery.runId && typeMatches && coreMatches &&
           (result?.sha === delivery.sha || repaired) &&
-          result.phase === 'merged' && Number.isSafeInteger(result.pr) && result.pr > 0 && matches(sha, result.mergeSha)) {
+          result?.phase === 'merged' && Number.isSafeInteger(result.pr) && result.pr > 0 && matches(sha, result.mergeSha)) {
         Object.assign(delivery, {pr: result.pr, mergeSha: result.mergeSha, completionEventId: eventId,
           ...(repaired && {repairedSha: result.sha})});
         add(event, '取得交付子 Run 的合并回执', '已合并',
@@ -190,14 +223,21 @@ export function slicePrProjection(history, input, decode, state) {
       }
     }
     if (event.workflowExecutionCompletedEventAttributes) {
+      completedObserved = true;
       const result = decode(event.workflowExecutionCompletedEventAttributes.result);
       const valid = result?.workflowId === input.workflowId && result.sourceRunId === input.sourceRunId && result.mode === input.mode;
-      phase = valid && phases.has(result.phase) ? result.phase : null;
-      if (phase === 'merged' && [...deliveries.values()].some(delivery => !delivery.mergeSha)) phase = 'needs-attention';
+      phase = valid && validParentPhase(input.mode, result.phase) ? result.phase : null;
+      if (phase === 'merged' && (deliveries.size === 0 || [...deliveries.values()].some(delivery => !delivery.mergeSha))) {
+        phase = 'needs-attention';
+      }
       if (phase) add(event, '发布父 Run 结束', phase === 'merged' ? '已合并' : '需核对',
         phase === 'merged' ? '发布父 Run 已取得全部交付子的合并回执。' : '发布父 Run 返回待处理状态。',
         {phase, deliveryCount: deliveries.size}, [...deliveries.values()].flatMap(delivery => delivery.completionEventId ?? []));
     }
+  }
+  if (!completedObserved && phase === 'merged' &&
+      (deliveries.size === 0 || [...deliveries.values()].some(delivery => !delivery.mergeSha))) {
+    phase = null;
   }
   return {phase, deliveries: [...deliveries.values()], timeline: temporalTimeline(history, {events: []}).map(row => {
     const patch = highlights.get(row.eventId);

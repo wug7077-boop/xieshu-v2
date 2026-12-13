@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { initialPushStatus, mergeReceiptStatus, mergeReceiptReason } from '@xieshu-v2/experiment-trace';
 import { historyEventLayer, slicePrGateObservation } from '@xieshu-v2/experiment-trace/layers';
 import { describeTemporalEvents } from './temporal-event-presentation.mjs';
+import { validateDeliveryCoreV2State } from './v2-core-state.mjs';
 
 const START = 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED';
 const SCHEDULE = 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED';
@@ -482,26 +483,33 @@ function projectBusinessEvent(event, lookup) {
     }
     case 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED': {
       const result = payload(event.workflowExecutionCompletedEventAttributes?.result);
-      if (
+      const start = previous(1, START);
+      const startAttrs = start.workflowExecutionStartedEventAttributes;
+      const input = payload(startAttrs?.input);
+      const workflowType = startAttrs?.workflowType?.name;
+      const v2 = workflowType === 'deliveryCoreV2';
+      if (v2) {
+        if (!validateDeliveryCoreV2State(result, input) || !TERMINAL_PHASES.includes(result.phase)) invalid();
+      } else if (
         !TERMINAL_PHASES.includes(result?.phase) ||
         !Number.isSafeInteger(result.attempt) ||
         result.attempt < 0
-      )
+      ) {
         invalid();
-      const start = previous(1, START);
-      const input = payload(start.workflowExecutionStartedEventAttributes?.input);
+      }
       const repo = repository(input?.repository);
+      const effectivePr = v2 ? (result.pr ?? result.target?.pr) : result.pr;
+      const effectiveSha = v2 ? (result.sha ?? result.target?.sha) : result.sha;
       fields = {
         repository: repo,
         phase: result.phase,
-        attempt: result.attempt,
+        ...(Number.isSafeInteger(result.attempt) && { attempt: result.attempt }),
         ...ciLink(result.checkUrl, repo),
       };
-      if (start.workflowExecutionStartedEventAttributes?.workflowType?.name === 'deliveryCoreV2' &&
-          result.verdict === 'block-for-human') fields.verdict = result.verdict;
-      if (result.pr != null || result.phase === 'merged') fields.pr = integer(result.pr);
-      if (result.sha != null || result.phase === 'merged')
-        fields.candidateSha = match(result.sha, SHA);
+      if (v2 && result.verdict === 'block-for-human') fields.verdict = result.verdict;
+      if (effectivePr != null || result.phase === 'merged') fields.pr = integer(effectivePr);
+      if (effectiveSha != null || result.phase === 'merged')
+        fields.candidateSha = match(effectiveSha, SHA);
       if (result.mergeSha != null || result.phase === 'merged')
         fields.mergeSha = match(result.mergeSha, SHA);
       break;

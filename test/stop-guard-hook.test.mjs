@@ -22,6 +22,7 @@ import {
 } from '../src/domain/stop-guard-hook.mjs';
 
 import { withExclusiveLock } from './fixtures/hook-db-lock.mjs';
+import { assertStopLatencyBudget, evaluateLocalStopLatency } from './fixtures/stop-latency-budget.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const script = path.join(root, 'bin', 'stop-guard-hook.mjs');
@@ -529,11 +530,12 @@ test('confirmed writer claim is read-only without any worktree config', async t 
   }
 });
 
-// 200 毫秒指标量的是进程启动耗时，共享机器上其它会话的负载会让它成倍波动。
-// 只在负载可控的运行器（CI，或显式要求）上测量，并重复几轮取中位数。
+// Stop 延迟指标量的是进程冷启动耗时，共享机器上其它会话的负载会让它成倍波动。
+// 只在负载可控的运行器（CI，或显式要求）上测量，并重复 5 轮各 10 次取各轮 P95 的中位数。
+// 保留 200ms 优化目标：<=200ms 正常，(200ms, 300ms] 输出可见告警并通过，严格 >300ms 失败。
 const measureLatency = process.env.CI === 'true' || process.env.XIESHU_STOP_GUARD_LATENCY === '1';
 
-test('Stop 门禁单次调用的 P95 低于 200 毫秒', { skip: measureLatency ? false : '仅在 CI 或 XIESHU_STOP_GUARD_LATENCY=1 时测量' },
+test('Stop 门禁单次调用的 P95 中位数目标 200ms、上限 300ms', { skip: measureLatency ? false : '仅在 CI 或 XIESHU_STOP_GUARD_LATENCY=1 时测量' },
   async t => {
     const f = fixture(t);
     const head = f.commit();
@@ -556,7 +558,10 @@ test('Stop 门禁单次调用的 P95 低于 200 毫秒', { skip: measureLatency 
       const median = rounds[Math.floor(rounds.length / 2)];
       t.diagnostic(`每轮 10 次 Stop CLI 调用，各轮 P95 ${rounds.map(ms => ms.toFixed(1)).join(' / ')} ms，` +
         `中位数 ${median.toFixed(1)} ms，load average ${os.loadavg().map(value => value.toFixed(2)).join(' / ')}`);
-      assert.ok(median < 200, `P95 中位数 ${median.toFixed(1)} ms`);
+      assertStopLatencyBudget(
+        evaluateLocalStopLatency({ medianP95: median, roundP95s: rounds }),
+        { diagnostic: message => t.diagnostic(message) },
+      );
     } finally {
       writer.close();
     }

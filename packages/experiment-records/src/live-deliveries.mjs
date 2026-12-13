@@ -11,8 +11,9 @@ import {
 import { orderedTimeline } from './deliveries.mjs';
 import { intakePhases, registrationEvents } from './live-issue-registration.mjs';
 import { sliceCollectionInput, sliceCollectionProjection, sliceCollectionQueue, sliceCollectionType } from './live-slice-collection.mjs';
-import { slicePrChild, slicePrChildQueue, slicePrChildTypes, slicePrCoreState, slicePrParent, slicePrProjection, slicePrQueue,
+import { slicePrChild, slicePrChildQueue, slicePrChildTypes, slicePrParent, slicePrProjection, slicePrQueue,
   slicePrType } from './live-slice-pr-delivery.mjs';
+import { ordinaryDeliveryCoreState, slicePrCoreState } from './v2-core-state.mjs';
 
 const WORKFLOW_ID = /^[a-zA-Z0-9][\w.-]{0,99}$/;
 const RUN_ID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
@@ -24,16 +25,22 @@ const RPC_DEADLINE_MS = 4_000;
 const registrationTypes = ['issueTaskIntake', 'readOnlyAcceptance', 'issueCoordination'];
 const liveTypes = [...registrationTypes, sliceCollectionType, slicePrType, ...slicePrChildTypes];
 const readonlyCapabilities = Object.freeze(['read-only-workspace', 'communication-thread', 'acceptance-report']);
-const ordinaryCorePhases = new Set([
-  'registered', 'awaiting-worktree-plan', 'launching', 'awaiting-worktree-reconciliation', 'awaiting-task-conversation',
-  'coordinating', 'discovering-candidate', 'evaluating-gates', 'publishing', 'confirming-created-pr', 'checking-ci',
-  'awaiting-review', 'awaiting-approval', 'awaiting-review-risk-decision', 'rechecking-for-merge', 'sending-feedback',
-  'awaiting-repair-candidate', 'reconciliation-required', 'merged', 'closed', 'cancelled', 'failed',
-]);
 const PUBLIC_REASON_CODE = /^[a-z][a-z0-9-]{0,63}$/;
 const SAFE_SINGLE_LINE = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
 const UNSAFE_TEXT_CONTROL = /[\u0000-\u0008\u000b-\u001f\u007f]/u;
 const workspaceBindActivities = new Set(['launchIssueWorkspace', 'recoverIssueWorkspace']);
+
+function matches(pattern, value) {
+  return typeof value === 'string' && pattern.test(value);
+}
+
+function isSha(value) {
+  return matches(SHA, value);
+}
+
+function isHash(value) {
+  return matches(HASH, value);
+}
 
 function problem(status, message) {
   return Object.assign(new Error(message), { status });
@@ -65,9 +72,9 @@ function inputFor(info, history, expectedId) {
   const start = history.events?.[0]?.workflowExecutionStartedEventAttributes;
   const input = decode(start?.input);
   if (registrationTypes.includes(info.type)) {
-    if (!input || typeof input.repository !== 'string' || !REPOSITORY.test(input.repository) ||
-        typeof input.baseBranch !== 'string' || !BRANCH.test(input.baseBranch) ||
-        !Number.isSafeInteger(input.issue) || input.issue <= 0 || !HASH.test(input.profileDigest)) return null;
+    if (!input || !matches(REPOSITORY, input.repository) ||
+        !matches(BRANCH, input.baseBranch) ||
+        !Number.isSafeInteger(input.issue) || input.issue <= 0 || !isHash(input.profileDigest)) return null;
     if (info.type === 'readOnlyAcceptance' &&
         (input.acceptance !== 'read-only' || input.coordinationOnly || input.engineVersion === 'v2')) return null;
     if (info.type === 'issueCoordination' &&
@@ -98,15 +105,15 @@ function inputFor(info, history, expectedId) {
       REPOSITORY.test(input.repository) ? slicePrParent(info, start, input) : null;
   }
   if (slicePrChildTypes.includes(info.type) && info.taskQueue === slicePrChildQueue(expectedId)) {
-    return info.workflowId === expectedId && REPOSITORY.test(input?.repository) ? slicePrChild(info, start, input) : null;
+    return info.workflowId === expectedId && matches(REPOSITORY, input?.repository) ? slicePrChild(info, start, input) : null;
   }
   if (isOrdinaryDeliveryCoreV2(info)) {
     if (!input || input.engineVersion !== 'v2' || input.sliceDelivery || input.target ||
-        typeof input.repository !== 'string' || !REPOSITORY.test(input.repository) ||
-        typeof input.baseBranch !== 'string' || !BRANCH.test(input.baseBranch) ||
+        !matches(REPOSITORY, input.repository) ||
+        !matches(BRANCH, input.baseBranch) ||
         !Number.isSafeInteger(input.issue) || input.issue <= 0 ||
-        !HASH.test(input.profileDigest) ||
-        !HASH.test(input.gateManifest?.manifestDigest) || !Array.isArray(input.gateManifest?.entries)) {
+        !isHash(input.profileDigest) ||
+        !isHash(input.gateManifest?.manifestDigest) || !Array.isArray(input.gateManifest?.entries)) {
       return null;
     }
     const key = createHash('sha256').update(input.repository.toLowerCase()).digest('hex').slice(0, 24);
@@ -128,9 +135,9 @@ function inputFor(info, history, expectedId) {
     typeof input.branch === 'string' && BRANCH.test(input.branch) &&
     typeof input.baseBranch === 'string' && BRANCH.test(input.baseBranch) &&
     typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0 &&
-    RUN_ID.test(input.sessionId) &&
-    typeof input.baseSha === 'string' && SHA.test(input.baseSha) &&
-    (HASH.test(input.profileDigest) || (input.profileDigest === undefined &&
+    matches(RUN_ID, input.sessionId) &&
+    isSha(input.baseSha) &&
+    (isHash(input.profileDigest) || (input.profileDigest === undefined &&
       input.repository === 'wug7077-boop/xieshu-v2-pilot' && input.baseBranch === 'main' &&
       input.workspaceIdentity.startsWith('wt2:') && input.maxRepairs === undefined));
   return valid ? input : null;
@@ -156,27 +163,6 @@ function isOrdinaryDeliveryCoreV2(info) {
   return info.type === 'deliveryCoreV2' &&
     typeof info.workflowId === 'string' && info.workflowId.endsWith('-intake') &&
     info.taskQueue === 'xieshu-v2-' + info.workflowId;
-}
-
-function ordinaryDeliveryCoreState(state, input) {
-  if (state?.engineVersion !== 'v2' || !ordinaryCorePhases.has(state.phase)) return null;
-  if (state.target !== undefined && state.target !== null) {
-    if (typeof state.target !== 'object' || state.target.repository !== input.repository) return null;
-    if (state.target.sha !== undefined && !SHA.test(state.target.sha)) return null;
-    if (state.target.pr !== undefined && state.target.pr !== null &&
-        !(Number.isSafeInteger(state.target.pr) && state.target.pr > 0)) return null;
-  }
-  if (state.sha !== undefined && state.sha !== null && !SHA.test(state.sha)) return null;
-  if (state.pr !== undefined && state.pr !== null && !(Number.isSafeInteger(state.pr) && state.pr > 0)) return null;
-  if (state.mergeSha !== undefined && state.mergeSha !== null && !SHA.test(state.mergeSha)) return null;
-  if (state.target?.sha && state.sha && state.target.sha.toLowerCase() !== state.sha.toLowerCase()) return null;
-  if (state.target?.pr !== undefined && state.pr !== undefined && state.target.pr !== state.pr) return null;
-  if (state.reviewCircuitBreaker !== undefined && state.reviewCircuitBreaker !== null &&
-      (typeof state.reviewCircuitBreaker !== 'object' || Array.isArray(state.reviewCircuitBreaker) ||
-        (state.reviewCircuitBreaker.sha !== undefined && !SHA.test(state.reviewCircuitBreaker.sha)))) {
-    return null;
-  }
-  return state;
 }
 
 function publicReason(reason, phase) {
@@ -273,7 +259,7 @@ function observedOrdinaryCandidate(history, repository) {
     const scheduled = byId.get(Number(completed.scheduledEventId))?.activityTaskScheduledEventAttributes;
     if (scheduled?.activityType?.name !== 'watchDeliveryTarget') continue;
     const result = decode(completed.result);
-    if (result?.repository === repository && SHA.test(result?.sha ?? '')) return result.sha;
+    if (result?.repository === repository && isSha(result?.sha)) return result.sha;
   }
   return null;
 }
@@ -374,7 +360,7 @@ export function createLiveDeliverySource({
   }
 
   async function chosenRun(id, requestedRunId) {
-    if (requestedRunId !== undefined && !RUN_ID.test(requestedRunId))
+    if (requestedRunId !== undefined && !matches(RUN_ID, requestedRunId))
       throw problem(404, '没有此 Workflow Run');
     const rows = latestFirst(await executions(id));
     const selected = requestedRunId
@@ -480,8 +466,9 @@ export function createLiveDeliverySource({
       }
       if (selected.type === slicePrType) {
         const release = slicePrProjection(history, input, decode, state);
+        const effectiveQueryStatus = queryStatus === 'confirmed' && release.phase === null ? 'unavailable' : queryStatus;
         return {workflowId: id, ...runSummary(selected), temporalWorkflowId: selected.workflowId,
-          runs: rows.map(runSummary), repository: input.repository, status: description.status.name, queryStatus,
+          runs: rows.map(runSummary), repository: input.repository, status: description.status.name, queryStatus: effectiveQueryStatus,
           ...(input.issue !== undefined && {issue: input.issue}),
           evidenceSource: 'live', sourceWorkflowId: input.sourceWorkflowId, sourceRunId: input.sourceRunId,
           phase: release.phase, deliveries: release.deliveries, eventCount: history.events.length,
@@ -531,12 +518,14 @@ export function createLiveDeliverySource({
           row.fields.update === 'approve' && row.fields.repository === input.repository && row.fields.decisionId === fields.decisionId);
       });
       const check = ciEvent?.fields;
-      const mergeSha = mergeEvent?.fields.mergeSha ?? (ordinaryCore && SHA.test(state?.mergeSha ?? '') ? state.mergeSha : null);
+      const mergeSha = mergeEvent?.fields.mergeSha ??
+        (ordinaryCore && state?.phase === 'merged' && Number.isSafeInteger(prNumber) && prNumber > 0 &&
+          isSha(candidate) && isSha(state?.mergeSha) ? state.mergeSha : null);
       const runHistory = temporalTimeline(history, index);
       const issue = input.issue ?? input.sliceDelivery?.issue;
       const pr = Number.isSafeInteger(prNumber) && prNumber > 0
         ? `https://github.com/${input.repository}/pull/${prNumber}` : null;
-      const candidateSha = SHA.test(candidate) ? candidate : null;
+      const candidateSha = isSha(candidate) ? candidate : null;
       const reason = core ? publicReason(state?.reason, phase) : undefined;
       const reviewCircuitBreaker = core ? publicReviewCircuitBreaker(state?.reviewCircuitBreaker) : undefined;
       return {
@@ -607,13 +596,29 @@ export function createLiveDeliverySource({
       }
       const projected = safeRows(loaded.history);
       const detail = temporalEventDetail(loaded.history, { events: projected }, eventId);
+      let step = projectHistoryStep(loaded.history, eventId);
+      if (loaded.selected.type === 'deliveryCoreV2' &&
+          detail.eventType === 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED' && step) {
+        if (loaded.state === null) {
+          step = {
+            ...step,
+            decision: '完成结果未通过绑定核验，不作为合并或终态业务结论。',
+            output: { status: 'unverified' },
+          };
+        } else if (typeof loaded.state.phase === 'string') {
+          step = {
+            ...step,
+            output: { ...(step.output ?? {}), phase: loaded.state.phase },
+          };
+        }
+      }
       return {
         ...detail,
         evidenceFile: undefined,
         source: 'live',
         ...(isOrdinaryDeliveryCoreV2(loaded.selected) && { temporalWorkflowId: loaded.selected.workflowId }),
         repository: loaded.input.repository,
-        step: projectHistoryStep(loaded.history, eventId),
+        step,
       };
     },
 

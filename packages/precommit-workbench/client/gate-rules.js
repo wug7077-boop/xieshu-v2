@@ -25,6 +25,7 @@ const phaseNames = Object.freeze({
   'integration-blocked': '整合待核对',
   'needs-attention': '发布待处理',
   'discovering-candidate': '等待候选',
+  'evaluating-gates': '核对交付门禁',
   'awaiting-review': '等待独立审查',
   publishing: '发布候选',
   'checking-ci': '等待 CI',
@@ -33,6 +34,9 @@ const phaseNames = Object.freeze({
   'rechecking-for-merge': '合并前复核',
   merging: '正在合并',
   merged: '已合并',
+  closed: '已关闭（未合并）',
+  cancelled: '已取消',
+  failed: '执行失败',
   'sending-feedback': '发送失败反馈',
   'awaiting-feedback-reconciliation': '等待反馈回执核对',
   'awaiting-repair-candidate': '等待返修候选',
@@ -550,9 +554,14 @@ export function projectEntries(catalog, state) {
 
 export function phaseLabel(run) {
   if (run?.status !== 'available') return '';
-  return phaseNames[run.phase] || run.phase || (run.evidenceSource === 'live'
-    ? (run.executionStatus === 'RUNNING' ? '状态暂不可用' : executionNames[run.executionStatus] ?? run.executionStatus)
-    : '已签收');
+  if (typeof run.phase === 'string' && Object.hasOwn(phaseNames, run.phase)) return phaseNames[run.phase];
+  if (run.phase) return run.phase;
+  if (run.evidenceSource === 'live') {
+    if (run.executionStatus === 'RUNNING') return '状态暂不可用';
+    if (run.workflowType === 'deliveryCoreV2' && run.executionStatus === 'COMPLETED') return '运行已结束 · 状态待核对';
+    return executionNames[run.executionStatus] ?? run.executionStatus;
+  }
+  return '已签收';
 }
 
 /** 首屏汇总：按规则顺序取第一条阻断，否则第一条等待；都不存在时如实说明，不把无证据算作通过。 */

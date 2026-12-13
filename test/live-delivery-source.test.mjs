@@ -500,10 +500,10 @@ test('发布父 Run 认出同一可返修子 Run 的新 SHA 与合并回执', ()
   const event = (eventId, eventType, field, attributes) => ({eventId: String(eventId), eventType: 'EVENT_TYPE_' + eventType, [field]: attributes});
   const repaired = {phase: 'merged', sha: 'b'.repeat(40), pr: 13, mergeSha: 'c'.repeat(40), attempt: 2};
   const ending = {workflowId: input.workflowId, sourceRunId: input.sourceRunId, mode: input.mode, phase: 'merged'};
-  function observe(maxRepairs, result = repaired, completedRun = activeRunId, type = 'autoSinglePr') {
+  function observe(maxRepairs, result = repaired, completedRun = activeRunId, type = 'autoSinglePr', sliceSource = {sourceRunId: input.sourceRunId}) {
     const v2 = type === 'deliveryCoreV2';
     const core = {engineVersion: 'v2', gateManifest: {manifestDigest: 'f'.repeat(64), entries: []},
-      sliceDelivery: {mode: 'split'}, profileDigest: 'd'.repeat(64), baseSha: 'e'.repeat(40), repository: 'local/mock'};
+      sliceDelivery: {mode: 'split', ...sliceSource}, profileDigest: 'd'.repeat(64), baseSha: 'e'.repeat(40), repository: 'local/mock'};
     const target = {pr: null, sha: item.sha, reportId: 'fixture-A', branch: item.branch, repository: core.repository,
       baseSha: core.baseSha, policyDigest: core.profileDigest};
     const history = {events: [
@@ -535,6 +535,8 @@ test('发布父 Run 认出同一可返修子 Run 的新 SHA 与合并回执', ()
   assert.equal(completeV2.deliveries[0].workflowType, 'deliveryCoreV2');
   assert.equal(completeV2.deliveries[0].repairedSha, repaired.sha);
   assert.equal(observe(0, repaired, activeRunId, 'deliveryCoreV2').phase, 'needs-attention');
+  assert.equal(observe(1, repaired, activeRunId, 'deliveryCoreV2', {}).phase, 'needs-attention');
+  assert.equal(observe(1, repaired, activeRunId, 'deliveryCoreV2', {sourceRunId: activeRunId}).phase, 'needs-attention');
 });
 
 test('工作台从原发布队列回读 v2 子 Run 的查询、批准回执和独立的重测及合并证据', async () => {
