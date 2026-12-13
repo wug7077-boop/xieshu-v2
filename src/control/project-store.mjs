@@ -1377,6 +1377,9 @@ function reviewRiskAcceptanceStore(db, atomic, hasTable) {
       if (byDecision.sha !== sha) {
         throw Object.assign(lifecycleConflict('同一决定 ID 已用于不同的候选'), {code: 'review-risk-acceptance-conflict'});
       }
+      if (byDecision.payloadDigest !== digest || byDecision.payload.reason !== reason) {
+        throw Object.assign(lifecycleConflict('同一决定 ID 已用于不同的风险接受理由'), {code: 'review-risk-acceptance-conflict'});
+      }
       return {matchedBy: 'decisionId', row: byDecision};
     }
     const forCandidate = reviewRiskAcceptanceForCandidate({threadId, runId, sha});

@@ -91,9 +91,13 @@ function confirmOriginalReservation(store, thread) {
 function validateAwaitingReviewRiskState(state, threadRepository, input) {
   const target = state?.target;
   const breaker = state?.reviewCircuitBreaker;
-  if (breaker?.acceptedDecision && breaker.sha === input.sha &&
-      breaker.acceptedDecision.decisionId !== input.decisionId) {
-    throw communicationError(409, 'review-risk-acceptance-conflict', '当前候选已有原始风险接受决定');
+  if (breaker?.acceptedDecision && breaker.sha === input.sha) {
+    if (breaker.acceptedDecision.decisionId !== input.decisionId) {
+      throw communicationError(409, 'review-risk-acceptance-conflict', '当前候选已有原始风险接受决定');
+    }
+    if (breaker.acceptedDecision.reason !== input.reason) {
+      throw communicationError(409, 'review-risk-acceptance-conflict', '同一决定 ID 已用于不同的风险接受理由');
+    }
   }
   if (state?.phase !== 'awaiting-review-risk-decision') {
     throw communicationError(409, 'review-risk-acceptance-not-awaiting', '风险接受决定须对应当前处于审查停损待人工裁决状态的候选');
@@ -242,8 +246,11 @@ export function reviewRiskAcceptanceClient(store, {
       });
       if (checked?.row.status === 'applied') return checked.row.result;
       if (checked?.row.status === 'rejected') rejectFromRow(checked.row);
-      if (active.kind === 'request' && active.operationKey === input.operationKey && active.reason !== input.reason) {
-        throw communicationError(409, 'idempotency-payload-mismatch', '操作键已用于不同的审查停损风险放行载荷');
+      if (active.kind === 'request' && active.reason !== input.reason) {
+        if (active.operationKey === input.operationKey) {
+          throw communicationError(409, 'idempotency-payload-mismatch', '操作键已用于不同的审查停损风险放行载荷');
+        }
+        throw communicationError(409, 'review-risk-acceptance-conflict', '同一决定 ID 已用于不同的风险接受理由');
       }
       if (active.kind === 'request' && active.source === source) return active.promise;
       await active.promise.catch(() => {});

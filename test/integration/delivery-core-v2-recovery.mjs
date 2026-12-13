@@ -2301,6 +2301,12 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           sha: target.sha,
           reason: '已核对全部阻塞发现，确认按低风险放行',
         }), first);
+        await assert.rejects(workbench.acceptReviewRisk(threadId, {
+          operationKey: 'int-risk-65-diff-reason',
+          decisionId: 'int-risk-decision-65',
+          sha: target.sha,
+          reason: '同一决定换了不同理由',
+        }), {status: 409, code: 'review-risk-acceptance-conflict'});
         assert.equal(await countRiskUpdates(), 1);
 
         // AC3: different decisionId for same candidate returns 409.

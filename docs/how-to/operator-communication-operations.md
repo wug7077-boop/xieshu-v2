@@ -104,7 +104,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `merge-approval-run-unavailable`（503） | 原 Run 暂不可达或 Update 回执不明；沿同一 `decisionId` 与 `operationKey` 重试，控制端重启后也会按原 `updateId` 恢复 |
 | `invalid-review-risk-acceptance`（400） | 审查停损风险放行的 `sha`、`decisionId` 或 `reason` 未通过 `validateReviewRiskAcceptance` 校验，响应原样返回领域校验原因 |
 | `review-risk-acceptance-candidate-mismatch`、`review-risk-acceptance-not-awaiting`（409） | 原 Run 当前未处于 `awaiting-review-risk-decision`，或提交的 `sha` 与当前熔断候选不一致，Run 状态保持不变 |
-| `review-risk-acceptance-conflict`（409） | 当前候选已有其他 `decisionId` 的风险接受决定或同一 `decisionId` 已用于其他候选 |
+| `review-risk-acceptance-conflict`（409） | 当前候选已有其他 `decisionId` 的风险接受决定，或同一 `decisionId` 已用于其他候选或不同理由 |
 | `review-risk-acceptance-run-unavailable`（503） | 原 Run 暂不可达或 `acceptReviewRisk` 回执不明；沿同一 `decisionId` 与 `operationKey` 重试，控制端重启后也会按原 `updateId` 恢复 |
 
 **重试。** 每次写入带操作键（命令行缺省生成）。回执不明时沿用原操作键重试：内容一致取回原回执并标记 `duplicate`，内容冲突由控制端拒绝。页面在提交结果不明时保留原操作键，同一内容再次提交不会重复记录。

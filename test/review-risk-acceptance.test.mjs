@@ -260,16 +260,25 @@ test('AC1–AC3: 核对熔断候选、错误原因与 validateReviewRiskAcceptan
     {status: 409, code: 'idempotency-payload-mismatch'},
   );
 
-  // AC3: Run 进入 publishing 后，同一 decisionId 用原 operationKey 或新 operationKey 重试均返回原回执，不再向 Temporal 发 Update。
+  // AC3: Run 进入 publishing 后，同一 decisionId 同理由（原/新 operationKey）重试均返回原回执，不再向 Temporal 发 Update。
   const callsBeforeRetry = openCalls.length;
   const retrySameKey = await workbench.acceptReviewRisk(fixture.thread.threadId, {
     operationKey: 'op-risk-1', decisionId: 'dec-risk-1', sha: SHA_A, reason: '已逐项核对审查发现，按低风险放行',
   });
   const retryNewKey = await workbench.acceptReviewRisk(fixture.thread.threadId, {
-    operationKey: 'op-risk-1-retry', decisionId: 'dec-risk-1', sha: SHA_A, reason: '已逐项核对审查发现，按低风险放行',
+    operationKey: 'op-risk-1-retry', decisionId: 'dec-risk-1', sha: SHA_A, reason: '  已逐项核对审查发现，按低风险放行  ',
   });
   assert.deepEqual(retrySameKey, first);
   assert.deepEqual(retryNewKey, first);
+  assert.equal(openCalls.length, callsBeforeRetry);
+
+  // 同 decisionId、异 operationKey、异 reason 不得静默重放原回执，须返回 409。
+  await assert.rejects(
+    workbench.acceptReviewRisk(fixture.thread.threadId, {
+      operationKey: 'op-risk-1-diff-reason', decisionId: 'dec-risk-1', sha: SHA_A, reason: '换了不同理由',
+    }),
+    {status: 409, code: 'review-risk-acceptance-conflict'},
+  );
   assert.equal(openCalls.length, callsBeforeRetry);
 
   // AC3: 同一候选换 decisionId 提交返回 409。
@@ -320,6 +329,12 @@ test('AC3 (CLI 先行): 先经 CLI 放行同一候选时，4330 拒绝另一 dec
   await assert.rejects(
     workbench.acceptReviewRisk(fixture.thread.threadId, {
       operationKey: 'op-after-cli', decisionId: 'wb-risk-1', sha: SHA_A, reason: 'workbench retry',
+    }),
+    {status: 409, code: 'review-risk-acceptance-conflict'},
+  );
+  await assert.rejects(
+    workbench.acceptReviewRisk(fixture.thread.threadId, {
+      operationKey: 'op-after-cli-same-id-diff-reason', decisionId: 'cli-risk-1', sha: SHA_A, reason: 'different reason',
     }),
     {status: 409, code: 'review-risk-acceptance-conflict'},
   );
@@ -625,6 +640,15 @@ test('轮询恢复与同决定并发请求不会双发在途的审查停损风�
     }),
     {status: 409, code: 'idempotency-payload-mismatch'},
   );
+  await assert.rejects(
+    workbench.acceptReviewRisk(fixture.thread.threadId, {
+      operationKey: 'op-race-1-diff-reason',
+      decisionId: 'dec-race-1',
+      sha: SHA_A,
+      reason: '异键异理由的并发请求',
+    }),
+    {status: 409, code: 'review-risk-acceptance-conflict'},
+  );
 
   allowAcceptFinish.resolve();
   const [first, second, third] = await Promise.all([firstPromise, concurrentSame, concurrentSameDecision]);
@@ -634,4 +658,77 @@ test('轮询恢复与同决定并发请求不会双发在途的审查停损风�
   assert.equal(acceptCount, 1);
   assert.equal(recoverCount, 0);
   assert.deepEqual(fixture.store.pendingReviewRiskAcceptanceCommands(), []);
+});
+
+test('首请求仍在 inspect 尚未落库时，同 decisionId 异理由并发请求返回 409 而非静默复用在途回执', async t => {
+  const inspectStarted = Promise.withResolvers();
+  const allowInspectFinish = Promise.withResolvers();
+  let inspectCount = 0;
+  let acceptCount = 0;
+
+  const fixture = await setupFixture(t, {
+    async open(_reservation, action, args) {
+      if (action === 'inspect') {
+        inspectCount += 1;
+        inspectStarted.resolve();
+        await allowInspectFinish.promise;
+        return {
+          phase: 'awaiting-review-risk-decision',
+          target: {repository: REPO, pr: null, sha: SHA_A},
+          targetChanged: false,
+          reviewCircuitBreaker: {sha: SHA_A},
+        };
+      }
+      if (action === 'accept') {
+        acceptCount += 1;
+        return {status: 'accepted', sha: args.decision.sha, decisionId: args.decision.decisionId};
+      }
+      throw new Error('unexpected ' + action);
+    },
+  });
+
+  const workbench = fixture.clientFor('workbench', 'wb-inspect-race').client;
+  const firstPromise = workbench.acceptReviewRisk(fixture.thread.threadId, {
+    operationKey: 'op-inspect-1',
+    decisionId: 'dec-inspect-1',
+    sha: SHA_A,
+    reason: '原始审计理由',
+  });
+  await inspectStarted.promise;
+
+  // 尚未落盘时，同 source + 同 decisionId + 异 operationKey + 异 reason 必须 409，不得复用 firstPromise。
+  await assert.rejects(
+    workbench.acceptReviewRisk(fixture.thread.threadId, {
+      operationKey: 'op-inspect-2',
+      decisionId: 'dec-inspect-1',
+      sha: SHA_A,
+      reason: '篡改后的理由',
+    }),
+    {status: 409, code: 'review-risk-acceptance-conflict'},
+  );
+  // 同 operationKey + 异 reason 返回 409 idempotency-payload-mismatch。
+  await assert.rejects(
+    workbench.acceptReviewRisk(fixture.thread.threadId, {
+      operationKey: 'op-inspect-1',
+      decisionId: 'dec-inspect-1',
+      sha: SHA_A,
+      reason: '同键篡改后的理由',
+    }),
+    {status: 409, code: 'idempotency-payload-mismatch'},
+  );
+  // 同 decisionId + 异 operationKey + 同理由（含首尾空白归一化后一致）可并发复用原在途回执。
+  const concurrentSameReason = workbench.acceptReviewRisk(fixture.thread.threadId, {
+    operationKey: 'op-inspect-3',
+    decisionId: 'dec-inspect-1',
+    sha: SHA_A,
+    reason: '  原始审计理由  ',
+  });
+
+  allowInspectFinish.resolve();
+  const [first, joined] = await Promise.all([firstPromise, concurrentSameReason]);
+  assert.equal(first.status, 'accepted');
+  assert.equal(first.reason, '原始审计理由');
+  assert.deepEqual(joined, first);
+  assert.equal(inspectCount, 1);
+  assert.equal(acceptCount, 1);
 });
