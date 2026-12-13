@@ -1163,8 +1163,9 @@ test('AC1.2 切片父子 Run 区分固定与可修复差异，禁止开放不可
   assert.equal(validCompleted.queryStatus, 'terminal');
   assert.equal(validCompleted.deliveries.filter(item => item.mergeSha).length, 1);
 
-  // 3b) Corrupted or contradictory child completion receipts on the real combined fixture must NEVER throw
-  //     and must downgrade parent merged to needs-attention with zero accepted child merge receipts.
+  // 3b) Corrupted or contradictory child completion receipts on the real combined fixture must NEVER throw,
+  //     must agree with slicePrCoreState, and must downgrade completed parent to needs-attention and running
+  //     parent query phase='merged' to phase=null / queryStatus='unavailable' with zero merge presentation.
   const childMutations = [
     ['missing-target-sha', res => { delete res.target; delete res.sha; }],
     ['different-repo', res => { res.target.repository = 'example/not-this-project'; }],
@@ -1174,21 +1175,315 @@ test('AC1.2 切片父子 Run 区分固定与可修复差异，禁止开放不可
     ['corrupt-sha', res => { res.sha = [res.sha]; }],
     ['unknown-phase', res => { res.phase = 'new-phase'; }],
     ['wrong-pr', res => { res.target.pr = res.pr + 1; }],
+    ['target-report-mismatch', res => { res.target.reportId = 'other-report-id'; }],
+    ['negative-attempt', res => { res.attempt = -1; }],
+    ['string-attempt', res => { res.attempt = '1'; }],
+    ['missing-attempt', res => { delete res.attempt; }],
+    ['extra-repair-round', res => { res.attempt = 2; }],
+    ['array-top-reportId', res => { res.reportId = [res.target.reportId]; }],
+    ['mismatched-top-reportId', res => { res.reportId = 'different-top-report-id'; }],
+    ['array-target-reportId', res => { res.target.reportId = [res.target.reportId]; }],
     ['stale-run', (_res, completedAttr) => { completedAttr.workflowExecution.runId = 'bcded7d3-1111-4044-a111-012345678901'; }],
   ];
+  const combinedChildStartInput = JSON.parse(Buffer.from(
+    combinedFixture.events.find(e => e.startChildWorkflowExecutionInitiatedEventAttributes)
+      .startChildWorkflowExecutionInitiatedEventAttributes.input.payloads[0].data,
+    'base64',
+  ).toString('utf8'));
   for (const [label, mutate] of childMutations) {
     const mutatedEvents = structuredClone(combinedFixture.events);
-    const completedAttr = mutatedEvents.find(e => e.childWorkflowExecutionCompletedEventAttributes)
-      .childWorkflowExecutionCompletedEventAttributes;
+    const completedEvent = mutatedEvents.find(e => e.childWorkflowExecutionCompletedEventAttributes);
+    const completedAttr = completedEvent.childWorkflowExecutionCompletedEventAttributes;
     const rawPayload = completedAttr.result.payloads[0];
     const parsed = JSON.parse(Buffer.from(rawPayload.data, 'base64').toString('utf8'));
     mutate(parsed, completedAttr);
+    if (label !== 'stale-run') {
+      assert.equal(slicePrCoreState(parsed, combinedChildStartInput), null, `子单 slicePrCoreState 应拒绝 ${label}`);
+    }
     rawPayload.data = Buffer.from(JSON.stringify(parsed)).toString('base64');
+
+    // Completed parent degrades to needs-attention with 0 receipts and no merged presentation on the child completion event.
+    combinedParentRun.status = { name: 'COMPLETED' };
     parentHistoryEvents = mutatedEvents;
     const tampered = await parentSource.read(combinedParentRun.workflowId, combinedParentRun.runId);
-    assert.equal(tampered.phase, 'needs-attention', `子完成回执异常 (${label}) 必须降级为 needs-attention`);
+    assert.equal(tampered.phase, 'needs-attention', `终态父单遇到异常子回执 (${label}) 必须降级为 needs-attention`);
     assert.equal(tampered.queryStatus, 'terminal');
-    assert.equal(tampered.deliveries.filter(item => item.mergeSha).length, 0, `子完成回执异常 (${label}) 不得计入合并回执`);
+    assert.equal(tampered.deliveries.filter(item => item.mergeSha).length, 0, `终态父单异常子回执 (${label}) 不得计入合并回执`);
+    const childRow = tampered.timeline.find(row => row.eventId === Number(completedEvent.eventId));
+    assert.notEqual(childRow?.presentation?.status, '已合并', `异常子回执 (${label}) 时间线不得残留“已合并”`);
+
+    // Running parent claiming merged degrades to phase=null & queryStatus='unavailable'.
+    combinedParentRun.status = { name: 'RUNNING' };
+    parentHistoryEvents = mutatedEvents.slice(0, -1);
+    parentQueryState = makeParentState('merged');
+    const tamperedRunning = await parentSource.read(combinedParentRun.workflowId, combinedParentRun.runId);
+    assert.equal(tamperedRunning.phase, null, `运行中父单遇到异常子回执 (${label}) 不得确认 merged`);
+    assert.equal(tamperedRunning.queryStatus, 'unavailable');
+    assert.equal(tamperedRunning.deliveries.filter(item => item.mergeSha).length, 0);
+  }
+
+  // 3c) Self-consistent child start + completion whose start args contradict parent's registration
+  //     (wrong repository, baseSha, profileDigest, maxRepairs, or manifestDigest) must NOT be accepted.
+  for (const [label, tamperStartAndResult] of [
+    ['child-start-wrong-repo', (startArgs, res) => {
+      startArgs.repository = 'other/repo';
+      startArgs.target.repository = 'other/repo';
+      res.target.repository = 'other/repo';
+    }],
+    ['child-start-wrong-baseSha', (startArgs, res) => {
+      startArgs.baseSha = '9'.repeat(40);
+      startArgs.target.baseSha = '9'.repeat(40);
+      res.target.baseSha = '9'.repeat(40);
+    }],
+    ['child-start-wrong-policy', (startArgs, res) => {
+      startArgs.profileDigest = '8'.repeat(64);
+      startArgs.target.policyDigest = '8'.repeat(64);
+      res.target.policyDigest = '8'.repeat(64);
+    }],
+    ['child-start-wrong-manifest', (startArgs) => {
+      startArgs.gateManifest.manifestDigest = '7'.repeat(64);
+    }],
+  ]) {
+    const mutatedEvents = structuredClone(combinedFixture.events);
+    const initiatedPayload = mutatedEvents.find(e => e.startChildWorkflowExecutionInitiatedEventAttributes)
+      .startChildWorkflowExecutionInitiatedEventAttributes.input.payloads[0];
+    const completedPayload = mutatedEvents.find(e => e.childWorkflowExecutionCompletedEventAttributes)
+      .childWorkflowExecutionCompletedEventAttributes.result.payloads[0];
+    const startArgs = JSON.parse(Buffer.from(initiatedPayload.data, 'base64').toString('utf8'));
+    const res = JSON.parse(Buffer.from(completedPayload.data, 'base64').toString('utf8'));
+    tamperStartAndResult(startArgs, res);
+    initiatedPayload.data = Buffer.from(JSON.stringify(startArgs)).toString('base64');
+    completedPayload.data = Buffer.from(JSON.stringify(res)).toString('base64');
+    combinedParentRun.status = { name: 'COMPLETED' };
+    parentHistoryEvents = mutatedEvents;
+    const tampered = await parentSource.read(combinedParentRun.workflowId, combinedParentRun.runId);
+    assert.equal(tampered.phase, 'needs-attention', `子启动绑定与父单登记冲突 (${label}) 必须降级为 needs-attention`);
+    assert.equal(tampered.deliveries.filter(item => item.mergeSha).length, 0);
+  }
+
+  // 3d) Split parent cross-consistency: valid round-1, valid repair round-2, and abnormal child rejection (both completed & running).
+  {
+    const sourceWorkflowId = 'split-cross-source';
+    const sourceRunId = ALT_RUN_ID;
+    const splitParentId = 'slice-pr-' + createHash('sha256').update(JSON.stringify([sourceWorkflowId, sourceRunId])).digest('hex').slice(0, 32);
+    const splitChild1Id = `${splitParentId}-1`;
+    const splitChild2Id = `${splitParentId}-2`;
+    const childRun1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1';
+    const childRun2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2';
+    const makeSplitChildStart = (wfId, sliceId, branchName, shaValue, maxRepairs) => ({
+      engineVersion: 'v2',
+      workflowId: wfId,
+      repository: REPO,
+      baseBranch: 'main',
+      branch: branchName,
+      baseSha: SHA_B,
+      profileDigest: HASH_P,
+      workspaceIdentity: `wt2:local:/tmp/${sliceId}`,
+      sessionId: '33333333-3333-4333-8333-333333333333',
+      maxRepairs,
+      gateManifest: sliceDeliveryManifest(maxRepairs),
+      sliceDelivery: { mode: 'split', sourceWorkflowId, sourceRunId, slices: [{ id: sliceId, sha: shaValue }] },
+      target: {
+        repository: REPO,
+        pr: null,
+        branch: branchName,
+        sha: shaValue,
+        baseSha: SHA_B,
+        policyDigest: HASH_P,
+        reportId: `${wfId}:${shaValue}`,
+      },
+    });
+    const buildSplitScenario = ({ maxRepairs1 = 0, child1ResultPatch, running = false } = {}) => {
+      const c1 = makeSplitChildStart(splitChild1Id, 'A', 'slice/A', SHA_A, maxRepairs1);
+      const c2 = makeSplitChildStart(splitChild2Id, 'B', 'slice/B', SHA_C, 0);
+      const pInput = {
+        workflowId: splitParentId,
+        sourceWorkflowId,
+        sourceRunId,
+        repository: REPO,
+        mode: 'split',
+        resourceDigest: HASH_M,
+        deliveries: [
+          { id: 'A', sha: SHA_A, input: c1 },
+          { id: 'B', sha: SHA_C, input: c2 },
+        ],
+      };
+      const baseC1Result = {
+        engineVersion: 'v2',
+        attempt: 1,
+        phase: 'merged',
+        pr: 31,
+        sha: SHA_A,
+        mergeSha: SHA_M,
+        reportId: c1.target.reportId,
+        target: { ...c1.target, pr: 31 },
+      };
+      const finalC1Result = child1ResultPatch ? child1ResultPatch(structuredClone(baseC1Result), c1) : baseC1Result;
+      const finalC2Result = {
+        engineVersion: 'v2',
+        attempt: 1,
+        phase: 'merged',
+        pr: 32,
+        sha: SHA_C,
+        mergeSha: 'e'.repeat(40),
+        reportId: c2.target.reportId,
+        target: { ...c2.target, pr: 32 },
+      };
+      const events = [
+        {
+          eventId: '1',
+          eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED',
+          workflowExecutionStartedEventAttributes: {
+            workflowType: { name: 'slicePrDelivery' },
+            taskQueue: { name: `xieshu-v2-slice-pr/${splitParentId}` },
+            originalExecutionRunId: RUN_ID,
+            input: payload(pInput),
+          },
+        },
+        {
+          eventId: '2',
+          eventType: 'EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED',
+          startChildWorkflowExecutionInitiatedEventAttributes: {
+            workflowId: splitChild1Id,
+            workflowType: { name: 'deliveryCoreV2' },
+            input: payload(c1),
+          },
+        },
+        {
+          eventId: '3',
+          eventType: 'EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED',
+          childWorkflowExecutionStartedEventAttributes: {
+            initiatedEventId: '2',
+            workflowType: { name: 'deliveryCoreV2' },
+            workflowExecution: { workflowId: splitChild1Id, runId: childRun1 },
+          },
+        },
+        {
+          eventId: '4',
+          eventType: 'EVENT_TYPE_START_CHILD_WORKFLOW_EXECUTION_INITIATED',
+          startChildWorkflowExecutionInitiatedEventAttributes: {
+            workflowId: splitChild2Id,
+            workflowType: { name: 'deliveryCoreV2' },
+            input: payload(c2),
+          },
+        },
+        {
+          eventId: '5',
+          eventType: 'EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_STARTED',
+          childWorkflowExecutionStartedEventAttributes: {
+            initiatedEventId: '4',
+            workflowType: { name: 'deliveryCoreV2' },
+            workflowExecution: { workflowId: splitChild2Id, runId: childRun2 },
+          },
+        },
+        {
+          eventId: '6',
+          eventType: 'EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED',
+          childWorkflowExecutionCompletedEventAttributes: {
+            workflowType: { name: 'deliveryCoreV2' },
+            workflowExecution: { workflowId: splitChild1Id, runId: childRun1 },
+            result: payload(finalC1Result),
+          },
+        },
+        {
+          eventId: '7',
+          eventType: 'EVENT_TYPE_CHILD_WORKFLOW_EXECUTION_COMPLETED',
+          childWorkflowExecutionCompletedEventAttributes: {
+            workflowType: { name: 'deliveryCoreV2' },
+            workflowExecution: { workflowId: splitChild2Id, runId: childRun2 },
+            result: payload(finalC2Result),
+          },
+        },
+      ];
+      if (!running) {
+        events.push({
+          eventId: '8',
+          eventType: 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED',
+          workflowExecutionCompletedEventAttributes: {
+            result: payload({ workflowId: splitParentId, sourceRunId, mode: 'split', phase: 'merged' }),
+          },
+        });
+      }
+      const splitExec = {
+        workflowId: splitParentId,
+        runId: RUN_ID,
+        type: 'slicePrDelivery',
+        taskQueue: `xieshu-v2-slice-pr/${splitParentId}`,
+        status: { name: running ? 'RUNNING' : 'COMPLETED' },
+        startTime: new Date('2026-12-12T10:00:00Z'),
+      };
+      const hist = proto.temporal.api.history.v1.History.fromObject({ events });
+      return createLiveDeliverySource({
+        address: 'unused-split-cross',
+        connectionFactory: fakeConnection,
+        clientFactory: () => ({
+          workflow: {
+            options: { namespace: 'default' },
+            async withDeadline(_d, cb) { return cb(); },
+            async *list() { yield splitExec; },
+            workflowService: { async getWorkflowExecutionHistory() { return { history: { events: [hist.events[0]] } }; } },
+            getHandle() {
+              return {
+                async describe() { return splitExec; },
+                async fetchHistory() { return hist; },
+                async query() { return { workflowId: splitParentId, sourceRunId, mode: 'split', phase: 'merged' }; },
+              };
+            },
+          },
+        }),
+      });
+    };
+
+    // Valid split round 1
+    const okSplit = buildSplitScenario();
+    t.after(() => okSplit.close());
+    const okRec = await okSplit.read(splitParentId, RUN_ID);
+    assert.equal(okRec.phase, 'merged');
+    assert.equal(okRec.deliveries.filter(d => d.mergeSha).length, 2);
+
+    // Valid split repair round 2 (maxRepairs=1, new sha, matching target.reportId)
+    const repairSha = 'f'.repeat(40);
+    const repairedSplit = buildSplitScenario({
+      maxRepairs1: 1,
+      child1ResultPatch: (res) => ({
+        ...res,
+        attempt: 2,
+        sha: repairSha,
+        reportId: 'repair:' + repairSha,
+        target: { ...res.target, sha: repairSha, reportId: 'repair:' + repairSha },
+      }),
+    });
+    t.after(() => repairedSplit.close());
+    const repairedRec = await repairedSplit.read(splitParentId, RUN_ID);
+    assert.equal(repairedRec.phase, 'merged');
+    assert.equal(repairedRec.deliveries[0].repairedSha, repairSha);
+    assert.equal(repairedRec.deliveries.filter(d => d.mergeSha).length, 2);
+
+    // Abnormal split child results (both completed and running) must fail consistently.
+    const splitBadPatches = [
+      ['split-badAttempt', res => ({ ...res, attempt: -1 })],
+      ['split-stringAttempt', res => ({ ...res, attempt: '1' })],
+      ['split-noAttempt', res => { delete res.attempt; return res; }],
+      ['split-extraRepairOnFixed', res => ({ ...res, attempt: 2, sha: repairSha, target: { ...res.target, sha: repairSha } })],
+      ['split-badReportId', res => ({ ...res, target: { ...res.target, reportId: 'wrong-report' } })],
+      ['split-arrayReportId', res => ({ ...res, reportId: [res.target.reportId] })],
+      ['split-targetArrayReport', res => ({ ...res, target: { ...res.target, reportId: [res.target.reportId] } })],
+    ];
+    for (const [label, patch] of splitBadPatches) {
+      const doneSrc = buildSplitScenario({ child1ResultPatch: patch, running: false });
+      t.after(() => doneSrc.close());
+      const doneRec = await doneSrc.read(splitParentId, RUN_ID);
+      assert.equal(doneRec.phase, 'needs-attention', `${label} 终态父单应降级为 needs-attention`);
+      assert.equal(doneRec.deliveries[0].mergeSha, undefined, `${label} 异常子单不得计入合并回执`);
+      assert.notEqual(doneRec.timeline.find(row => row.eventId === 6)?.presentation?.status, '已合并');
+
+      const runSrc = buildSplitScenario({ child1ResultPatch: patch, running: true });
+      t.after(() => runSrc.close());
+      const runRec = await runSrc.read(splitParentId, RUN_ID);
+      assert.equal(runRec.phase, null, `${label} 运行中父单不得确认 merged`);
+      assert.equal(runRec.queryStatus, 'unavailable');
+      assert.equal(runRec.deliveries[0].mergeSha, undefined);
+    }
   }
 
   // 4) Split parent mode: accepts split reachable phases, rejects combined-only preparing-integration / integration-blocked,

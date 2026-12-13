@@ -70,7 +70,7 @@ export function slicePrCoreState(state, input) {
   const mergeValid = state.phase !== 'merged' || matches(LOWER_SHA, state.mergeSha);
   return ['repository', 'branch', 'baseSha', 'policyDigest'].every(key => target[key] === pin[key]) &&
     target.sha === state.sha && target.pr === state.pr && prValid && mergeValid &&
-    (state.reportId === undefined || typeof state.reportId === 'string') &&
+    (state.reportId === undefined || state.reportId === target.reportId) &&
     (repair || (state.attempt === 1 && state.sha === pin.sha && target.reportId === pin.reportId)) ? state : null;
 }
 
