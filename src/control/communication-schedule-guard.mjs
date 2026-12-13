@@ -6,7 +6,7 @@ import { hookWorkspaceCandidates } from '../domain/clarification-hook.mjs';
 import { machineCredential } from './communication-access.mjs';
 import { communicationClient } from './communication-http.mjs';
 import { legacyWriterRole } from '../domain/issue-task.mjs';
-import { linkedSessionHookLocation } from './session-hook-config.mjs';
+import { linkedSessionHookLocation } from './session-hook-runtime.mjs';
 
 const workerDeliveryPhases = new Set([
   'discovering-candidate', 'awaiting-repair-candidate', 'awaiting-base-sync', 'awaiting-review',

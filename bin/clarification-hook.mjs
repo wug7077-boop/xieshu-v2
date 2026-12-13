@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from 'node:util';
-import { runClarificationHook } from '../src/control/clarification-hook.mjs';
+import { runClarificationHook } from '../src/control/clarification-hook-runtime.mjs';
 
 async function readStdin() {
   if (process.stdin.isTTY) return '';

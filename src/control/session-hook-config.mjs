@@ -11,28 +11,19 @@ import { codexHookEventFields, codexHookFileFields, codexHookGroupFields, inspec
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
 import { pathSelectsRunningNode, shebangInterpreter, shellPathEntry } from './node-runtime.mjs';
 import { timeoutChildIndex } from './timeout-command.mjs';
+import { linkedSessionHookLocation } from './session-hook-runtime.mjs';
 import {
   codexHookState, codexHookTrust, codexRepoHookRoot, codexRepoHookSource,
   codexTrustConfigPath, codexWorkspaceTrust, readCodexHookTrust, readCodexToml,
 } from './codex-hook-trust.mjs';
+
+export { linkedSessionHookLocation };
 
 const repoConfigPaths = {
   claude: '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
 };
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
 const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
-
-export function linkedSessionHookLocation(cwd) {
-  const [gitDir, common, top, ref] = execFileSync('git', [
-    '--no-optional-locks', '-c', 'core.fsmonitor=false', 'rev-parse', '--path-format=absolute',
-    '--git-dir', '--git-common-dir', '--show-toplevel', '--symbolic-full-name', 'HEAD',
-  ], { cwd, encoding: 'utf8', timeout: 1000, stdio: ['ignore', 'pipe', 'pipe'] }).trimEnd().split('\n');
-  const privateDir = realpathSync.native(gitDir);
-  const commonDir = realpathSync.native(common);
-  if (path.dirname(privateDir) !== path.join(commonDir, 'worktrees') ||
-      ref?.startsWith('refs/heads/xieshu/clarification/')) return null;
-  return { gitDir: privateDir, commonDir, top };
-}
 
 function isFile(filename) {
   return Boolean(statSync(filename, { throwIfNoEntry: false })?.isFile());

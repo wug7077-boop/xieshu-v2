@@ -337,8 +337,8 @@ async function runSingleRound(roundIndex, samples, fixture, httpServer, claimInf
 
   // 2. Entry module cold load
   const imports = {
-    'communication-hook': measureImportInFreshNode('src/control/communication-hook.mjs', samples, baseEnv, tree),
-    'stop-guard-hook': measureImportInFreshNode('src/control/stop-guard-hook.mjs', samples, baseEnv, tree),
+    'communication-hook': measureImportInFreshNode('src/control/communication-hook-runtime.mjs', samples, baseEnv, tree),
+    'stop-guard-hook': measureImportInFreshNode('src/control/stop-guard-runtime.mjs', samples, baseEnv, tree),
     'pretool-guard-runtime': measureImportInFreshNode('src/control/pretool-guard-runtime.mjs', samples, baseEnv, tree),
   };
 
@@ -432,7 +432,7 @@ async function runSingleRound(roundIndex, samples, fixture, httpServer, claimInf
     e2eCommParked.push(ms);
   }
   const pairedCommParked = await measurePairedHook({
-    moduleRelativePath: 'src/control/communication-hook.mjs',
+    moduleRelativePath: 'src/control/communication-hook-runtime.mjs',
     exportName: 'runCommunicationHook',
     callExpr: JSON.stringify({
       agent: 'claude',
@@ -491,7 +491,7 @@ async function runSingleRound(roundIndex, samples, fixture, httpServer, claimInf
     e2eCommRunnable.push(ms);
   }
   const pairedCommRunnable = await measurePairedHook({
-    moduleRelativePath: 'src/control/communication-hook.mjs',
+    moduleRelativePath: 'src/control/communication-hook-runtime.mjs',
     exportName: 'runCommunicationHook',
     callExpr: JSON.stringify({
       agent: 'claude',
@@ -547,7 +547,7 @@ async function runSingleRound(roundIndex, samples, fixture, httpServer, claimInf
     e2eStopUnmanaged.push(u.ms);
   }
   const pairedStopAllow = await measurePairedHook({
-    moduleRelativePath: 'src/control/stop-guard-hook.mjs',
+    moduleRelativePath: 'src/control/stop-guard-runtime.mjs',
     exportName: 'runStopGuardHook',
     callExpr: JSON.stringify({ stdinText: stopAllowInput, agent: 'claude', scope: 'directory' }),
     env: guardEnv,

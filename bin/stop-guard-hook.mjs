@@ -10,7 +10,7 @@ try {
   agent = values.agent;
   const scope = values.scope ?? 'directory';
   if (scope === 'user' || scope === 'directory') {
-    const { runStopGuardHook } = await import('../src/control/stop-guard-hook.mjs');
+    const { runStopGuardHook } = await import('../src/control/stop-guard-runtime.mjs');
     decision = await runStopGuardHook({ stdinText: readFileSync(0, 'utf8'), agent, scope });
   }
 } catch {
