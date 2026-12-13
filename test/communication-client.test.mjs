@@ -1921,14 +1921,16 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
   assert.doesNotMatch(source, /只读工作树|工作树写入权|代码派工/);
 
   let availableActions = ['merge-approval'];
+  let listedThreads = [];
   const summary = thread({
     businessType: 'single-pr',
     capabilities: ['communication-thread', 'pr-merge'],
     lastSequence: 0,
   });
+  listedThreads = [summary];
   const page = await openPage([
     service(() => ({channel: 'parallel'})),
-    listing(summary),
+    [/^api\/threads\?/, () => ({ body: { threads: listedThreads } })],
     [new RegExp(`^api/threads/${THREAD}$`), () => ({
       body: {
         thread: summary,
@@ -1956,4 +1958,15 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
   assert.equal(slot.hidden, true);
   assert.equal(slot.dataset.availableActions, '');
   assert.equal(slot.querySelectorAll('button').length, 0);
+
+  // 事项从线程列表消失后，外层隐藏且 #thread-actions 同步清空隐藏，不得残留原 merge-approval。
+  availableActions = ['merge-approval'];
+  await page.tick();
+  assert.equal(slot.hidden, false);
+  assert.equal(slot.dataset.availableActions, 'merge-approval');
+  listedThreads = [];
+  await page.tick();
+  assert.equal(page.node('thread').hidden, true);
+  assert.equal(slot.hidden, true);
+  assert.equal(slot.dataset.availableActions, '');
 });
