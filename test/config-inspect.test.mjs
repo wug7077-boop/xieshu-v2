@@ -100,6 +100,18 @@ test('local configuration CLI reads and patches the registry without a workbench
   assert.equal(initial.authorityPhase, 'retired');
   assert.equal(initial.writable, true);
   assert.equal(initial.projectId, projectId);
+  assert.equal(initial.effectiveRevision, 'f4e351534049ff40bda73f1dd3bfd3a7b67fc1bfdc54cd304fd03c91ab777b73');
+  assert.ok(Array.isArray(initial.fields));
+  assert.ok(initial.fields.some(item => item.path === 'guardFloor' && item.kind === 'floor-json'));
+  assert.ok(initial.fields.some(item => item.path === 'review.maxReviewRounds' && item.kind === 'integer'));
+  const initialProject = await config('show', ...project);
+  assert.equal(initialProject.effectiveRevision, '9d76cfac70155bb325600053d066488a57edb73a85dc8f0938a5b52b086ae58d');
+  assert.ok(Array.isArray(initialProject.fields) && initialProject.fields.length === 7);
+  const initialGlobal = await config('show', '--global');
+  assert.equal(initialGlobal.effectiveRevision, 'a9f23845afe25b1f461c2c0436473d5c4d4ea72ee970665ec09defd9d623e9e8');
+  assert.deepEqual(initialGlobal.fields.map(item => [item.path, item.editable]), [
+    ['orca.worktreeDisplayName', true], ['interaction.operatorChannel', false],
+  ]);
   assert.equal(store.globalConfig().revision, 0);
 
   store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
@@ -115,15 +127,18 @@ test('local configuration CLI reads and patches the registry without a workbench
   assert.equal(store.globalConfig().revision, 0);
   const global = await config(...globalSet);
   assert.equal(global.effective.interaction.operatorChannel, 'parallel');
+  assert.equal(Object.hasOwn(global, 'fields'), false);
   assert.deepEqual(await config(...globalSet), global);
   const globalChanges = store.readChanges({afterSeq: oldCursor}).events;
   assert.deepEqual(globalChanges.map(event => [event.entityKind, event.data.revision]), [['global-config', 1]]);
   const settings = await config(...projectSet);
   assert.equal(settings.effective.review.dispatchEnabled, false);
+  assert.equal(Object.hasOwn(settings, 'fields'), false);
   const override = await config(...containerSet);
   assert.equal(override.effective.candidates.dualCandidate, true);
   assert.equal(override.effective.review.dispatchEnabled, false);
   assert.equal(override.source['review.dispatchEnabled'], 'project');
+  assert.equal(Object.hasOwn(override, 'fields'), false);
   await rejectConfig([...containerSet.slice(0, -1), 'local-stale'], /revision-conflict/);
   const clear = await config('unset', ...container, 'candidates.dualCandidate',
     '--expected-revision', '1', '--operation-key', 'local-unset');

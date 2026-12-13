@@ -158,8 +158,11 @@ test('a delayed save preserves a newer edit and submits it against the confirmed
   const script = await readFile(new URL('../packages/container-config/client/container-config.js', import.meta.url), 'utf8');
   const requests = [];
   const result = runInNewContext(script + `
-    const view = { writable: true, revision: 0, overrides: {}, effective: { review: { dispatchEnabled: true } } };
-    renderPanel('container-orchestration', 'container', '容器覆盖', {'review.dispatchEnabled': '派审'}, view, '', {});
+    const view = {
+      writable: true, revision: 0, overrides: {}, effective: { review: { dispatchEnabled: true } },
+      fields: [{ path: 'review.dispatchEnabled', label: '派审', kind: 'boolean', group: 'orchestration', scopes: ['container'], editable: true }],
+    };
+    renderPanel('container-orchestration', 'container', '容器覆盖', 'orchestration', view, '', {});
     byId('container-orchestration');
   `, {
     document,
@@ -251,7 +254,7 @@ test('review round limit control saves a number and supports inheritance', async
     const form = document.createElement('form');
     const view = {writable: true, overrides: {review: {maxReviewRounds: 7}},
       effective: {review: {maxReviewRounds: 7}}, source: {'review.maxReviewRounds': 'container'}};
-    const control = field('review.maxReviewRounds', '审查停损轮次上限', view, form);
+    const control = field({path: 'review.maxReviewRounds', label: '审查停损轮次上限', kind: 'integer', min: 1, max: 20}, view, form);
     ({form, control});
   `, {
     document: {getElementById: () => new Element(), createElement: () => new Element()},

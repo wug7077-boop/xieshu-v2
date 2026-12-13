@@ -24,7 +24,6 @@ const detailsPage = document.querySelector('a[href="/xieshu/investigations/"]')
 const workerStates = {checkpoint: '阶段进展', needs_input: '待输入', stuck: '受阻', done: 'Worker 已交卷'};
 const noticeLabels = {'user-decision': '需要用户决定', 'commitment-at-risk': '原交付承诺受影响', 'issue-ready': '整单可交付'};
 const driveLabels = {RUNNABLE: '推进中', WAITING_EXTERNAL: '等待外部', WAITING_HUMAN: '待用户交接', TERMINAL: '已结束'};
-const deliveryWaitLabels = {'merge-approval': '待合并批准', 'review-risk-decision': '待审查裁决'};
 const stopReasons = {'block-limit': '连续阻断达到上限', 'native-exit': '主会话退出', interrupted: '原生回合中断', 'api-error': '原生 API 调用失败'};
 let service;
 let threads = [];
@@ -71,8 +70,13 @@ const readOnly = thread => thread?.capabilities?.includes('read-only-workspace')
 const mergeReceipt = thread => thread?.capabilities?.includes('pr-merge') === false ? null : thread?.mergedDelivery;
 const canWrite = () => Boolean(service && view && view.thread.threadId === threadId &&
   !mergeReceipt(view.thread) && !view.thread.releasedAt);
-const deliveryWaitLabel = drive => drive?.state === 'WAITING_HUMAN' && Object.hasOwn(deliveryWaitLabels, drive.waiting?.kind)
-  ? deliveryWaitLabels[drive.waiting.kind] : '';
+const waitingLabelOf = drive => {
+  const labels = service?.waitingLabels;
+  const kind = drive?.waiting?.kind;
+  return drive?.state === 'WAITING_HUMAN' && labels && typeof labels === 'object' &&
+    typeof kind === 'string' && Object.hasOwn(labels, kind) && typeof labels[kind] === 'string'
+    ? labels[kind] : '';
+};
 const timeOf = value => new Date(value).toLocaleString('zh-CN', {hour12: false});
 
 function whoOf(actor) {
@@ -1175,10 +1179,10 @@ function renderThread() {
   }
   const drive = byId('thread-drive');
   const driveLabel = driveLabels[driveState?.state];
-  const driveSignature = JSON.stringify([thread.threadId, driveLabel, driveState?.reason, driveState?.waiting, agentStopped]);
+  const waitingLabel = !agentStopped && waitingLabelOf(driveState);
+  const driveSignature = JSON.stringify([thread.threadId, driveLabel, waitingLabel, driveState?.reason, driveState?.waiting, agentStopped]);
   if (driveSignature !== renderedDrive) {
     renderedDrive = driveSignature;
-    const waitingLabel = !agentStopped && deliveryWaitLabel(driveState);
     drive.className = waitingLabel ? 'thread-drive feedback' : 'thread-drive';
     drive.hidden = !driveLabel;
     drive.replaceChildren();
@@ -1255,7 +1259,7 @@ function renderThreads() {
     const state = element('span', 'thread-state');
     if (readOnly(thread)) state.append(element('span', 'pill', '只读验收'));
     if (thread.agentStopped) state.append(element('span', 'pill is-stopped', '异常已停止'));
-    const waitingLabel = deliveryWaitLabel(thread.driveState);
+    const waitingLabel = waitingLabelOf(thread.driveState);
     if (waitingLabel) state.append(element('span', 'pill is-wait', waitingLabel));
     if (thread.openRequests) state.append(element('span', 'pill is-wait', thread.openRequests + ' 项待答'));
     if (thread.unread) state.append(element('span', 'count', thread.unread + ' 条待主 Agent 读取'));

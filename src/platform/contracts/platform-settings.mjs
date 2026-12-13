@@ -8,36 +8,165 @@ export function isValidMaxReviewRounds(value) {
   return Number.isSafeInteger(value) && value >= MIN_MAX_REVIEW_ROUNDS && value <= MAX_MAX_REVIEW_ROUNDS;
 }
 
-const globalDefaults = {
-  'orca.worktreeDisplayName': true,
-  'interaction.operatorChannel': 'parallel',
-};
-const projectDefaults = {
-  'clarification.enabled': false,
-  'guards.stop.enabled': true,
-  'gitHooks.installationRequested': true,
-  'admission.requireApprovedRevision': false,
-  'candidates.dualCandidate': false,
-  'review.dispatchEnabled': true,
-  'review.maxReviewRounds': DEFAULT_MAX_REVIEW_ROUNDS,
-};
+const OPERATOR_CHANNELS = Object.freeze(['parallel', 'workbench', 'main-agent']);
+
+function operatorChannelConfigField(value, fail) {
+  if (!OPERATOR_CHANNELS.includes(value)) fail('须为 parallel、workbench 或 main-agent');
+  return value;
+}
+
+function freezeFieldDescriptor({
+  path, label, kind, group, scopes, editable = true, min, max, options, valueLabels,
+}) {
+  return Object.freeze({
+    path,
+    label,
+    kind,
+    group,
+    scopes: Object.freeze([...scopes]),
+    editable,
+    ...(min !== undefined && {min}),
+    ...(max !== undefined && {max}),
+    ...(options !== undefined && {options: Object.freeze([...options])}),
+    ...(valueLabels !== undefined && {valueLabels: Object.freeze({...valueLabels})}),
+  });
+}
+
+const globalFieldSpecs = Object.freeze([
+  {
+    path: 'orca.worktreeDisplayName',
+    defaultValue: true,
+    validator: booleanConfigField,
+    label: '设置 Orca 工作树显示名',
+    kind: 'boolean',
+    group: 'preferences',
+    scopes: ['global'],
+    editable: true,
+  },
+  {
+    path: 'interaction.operatorChannel',
+    defaultValue: 'parallel',
+    validator: operatorChannelConfigField,
+    label: '操作员交互入口',
+    kind: 'enum',
+    group: 'preferences',
+    scopes: ['global'],
+    editable: false,
+    options: OPERATOR_CHANNELS,
+    valueLabels: {parallel: '多端并行（工作台 + 主会话）'},
+  },
+]);
+
+const projectFieldSpecs = Object.freeze([
+  {
+    path: 'clarification.enabled',
+    defaultValue: false,
+    validator: booleanConfigField,
+    label: '启用需求澄清',
+    kind: 'boolean',
+    group: 'clarification',
+    scopes: ['project'],
+    editable: true,
+  },
+  {
+    path: 'guards.stop.enabled',
+    defaultValue: true,
+    validator: booleanConfigField,
+    label: '启用会话停止护栏',
+    kind: 'boolean',
+    group: 'guards',
+    scopes: ['project'],
+    editable: true,
+  },
+  {
+    path: 'gitHooks.installationRequested',
+    defaultValue: true,
+    validator: booleanConfigField,
+    label: '请求安装 Git Hook',
+    kind: 'boolean',
+    group: 'guards',
+    scopes: ['project', 'container'],
+    editable: true,
+  },
+  {
+    path: 'admission.requireApprovedRevision',
+    defaultValue: false,
+    validator: booleanConfigField,
+    label: '准入要求已批准修订',
+    kind: 'boolean',
+    group: 'orchestration',
+    scopes: ['project', 'container'],
+    editable: true,
+  },
+  {
+    path: 'candidates.dualCandidate',
+    defaultValue: false,
+    validator: booleanConfigField,
+    label: '启用双候选',
+    kind: 'boolean',
+    group: 'orchestration',
+    scopes: ['project', 'container'],
+    editable: true,
+  },
+  {
+    path: 'review.dispatchEnabled',
+    defaultValue: true,
+    validator: booleanConfigField,
+    label: '派发候选独立审查',
+    kind: 'boolean',
+    group: 'orchestration',
+    scopes: ['project', 'container'],
+    editable: true,
+  },
+  {
+    path: 'review.maxReviewRounds',
+    defaultValue: DEFAULT_MAX_REVIEW_ROUNDS,
+    validator: reviewRoundsConfigField,
+    label: '审查停损轮次上限',
+    kind: 'integer',
+    min: MIN_MAX_REVIEW_ROUNDS,
+    max: MAX_MAX_REVIEW_ROUNDS,
+    group: 'orchestration',
+    scopes: ['project', 'container'],
+    editable: true,
+  },
+]);
+
+const globalDefaults = Object.fromEntries(globalFieldSpecs.map(spec => [spec.path, spec.defaultValue]));
+const projectDefaults = Object.fromEntries(projectFieldSpecs.map(spec => [spec.path, spec.defaultValue]));
 
 const globalSchema = {
   version: GLOBAL_CONFIG_SCHEMA_VERSION,
   code: 'invalid-global-config',
-  fields: {
-    'orca.worktreeDisplayName': booleanConfigField,
-    'interaction.operatorChannel': (value, fail) => {
-      if (!['parallel', 'workbench', 'main-agent'].includes(value)) fail('须为 parallel、workbench 或 main-agent');
-      return value;
-    },
-  },
+  fields: Object.fromEntries(globalFieldSpecs.map(spec => [spec.path, spec.validator])),
 };
 const projectSchema = {
   version: PROJECT_CONFIG_SCHEMA_VERSION,
   code: 'invalid-project-config',
-  fields: Object.fromEntries(Object.keys(projectDefaults).map(path => [path, projectConfigField(path)])),
+  fields: Object.fromEntries(projectFieldSpecs.map(spec => [spec.path, spec.validator])),
 };
+
+const globalFieldDescriptors = Object.freeze(globalFieldSpecs.map(freezeFieldDescriptor));
+const projectFieldDescriptors = Object.freeze(projectFieldSpecs.map(freezeFieldDescriptor));
+
+export const GLOBAL_CONFIG_PATHS = Object.freeze(Object.keys(globalSchema.fields));
+export const PROJECT_CONFIG_PATHS = Object.freeze(Object.keys(projectSchema.fields));
+export const PLATFORM_SETTING_FIELDS = Object.freeze(Object.fromEntries(
+  [...globalFieldDescriptors, ...projectFieldDescriptors].map(field => [field.path, field]),
+));
+
+export function globalConfigFields() {
+  return globalFieldDescriptors;
+}
+
+export function projectConfigFields() {
+  return projectFieldDescriptors;
+}
+
+export function platformSettingField(path) {
+  return typeof path === 'string' && Object.hasOwn(PLATFORM_SETTING_FIELDS, path)
+    ? PLATFORM_SETTING_FIELDS[path] : undefined;
+}
 
 export const DEFAULT_GLOBAL_CONFIG = freezeDefaults(Object.entries(globalDefaults));
 export const DEFAULT_PROJECT_CONFIG = freezeDefaults(Object.entries(projectDefaults));
@@ -112,7 +241,8 @@ export function booleanConfigField(value, fail) {
 }
 
 export function projectConfigField(path) {
-  return path === 'review.maxReviewRounds' ? reviewRoundsConfigField : booleanConfigField;
+  return typeof path === 'string' && Object.hasOwn(projectSchema.fields, path)
+    ? projectSchema.fields[path] : booleanConfigField;
 }
 
 function reviewRoundsConfigField(value, fail) {

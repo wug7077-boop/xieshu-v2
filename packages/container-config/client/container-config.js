@@ -5,22 +5,13 @@ const reload = byId('reload');
 const status = byId('status');
 const notice = byId('notice');
 
-const orchestration = {
-  'admission.requireApprovedRevision': '准入要求已批准修订',
-  'candidates.dualCandidate': '启用双候选',
-  'review.dispatchEnabled': '派发候选独立审查',
-  'review.maxReviewRounds': '审查停损轮次上限',
-};
-const gitHooks = { 'gitHooks.installationRequested': '请求安装 Git Hook' };
 const panels = [
-  ['container-orchestration', 'container', '容器覆盖', orchestration],
-  ['project-orchestration', 'project', '项目默认', orchestration],
-  ['container-guards', 'container', '容器覆盖', { ...gitHooks, guardFloor: '容器 Floor 声明覆盖' }],
-  ['project-guards', 'project', '项目护栏', { 'guards.stop.enabled': '启用会话停止护栏', ...gitHooks }],
-  ['project-clarification', 'project', '项目澄清', { 'clarification.enabled': '启用需求澄清' }],
-  ['global-preferences', 'global', '平台偏好', {
-    'orca.worktreeDisplayName': '设置 Orca 工作树显示名',
-  }],
+  ['container-orchestration', 'container', '容器覆盖', 'orchestration'],
+  ['project-orchestration', 'project', '项目默认', 'orchestration'],
+  ['container-guards', 'container', '容器覆盖', 'guards'],
+  ['project-guards', 'project', '项目护栏', 'guards'],
+  ['project-clarification', 'project', '项目澄清', 'clarification'],
+  ['global-preferences', 'global', '平台偏好', 'preferences'],
 ];
 const authority = {
   legacy: '旧权威', shadow: '影子迁移', 'cutover-frozen': '切权冻结', retired: '旧权威退役',
@@ -72,27 +63,40 @@ function setNotice(text) {
   notice.textContent = text;
 }
 
-function field(path, title, view, form) {
+function displayValue(descriptor, value) {
+  const labels = descriptor?.valueLabels;
+  if (labels && typeof labels === 'object' && Object.hasOwn(labels, String(value))) {
+    return labels[String(value)];
+  }
+  return display(value);
+}
+
+function fieldAppliesToScope(descriptor, scope) {
+  return !Array.isArray(descriptor.scopes) || descriptor.scopes.includes(scope);
+}
+
+function field(descriptor, view, form) {
+  const { path, label: title, kind } = descriptor;
   const value = valueAt(view.overrides, path);
   const effective = valueAt(view.effective, path);
   const source = view.source?.[path];
   const row = element('label', undefined, 'field');
   const label = element('span', title);
-  if (path !== 'guardFloor') {
-    label.append(element('small', '有效值 ' + display(effective) + (source ? ' · ' + (sourceNames[source] ?? source) : '')));
+  if (kind !== 'floor-json') {
+    label.append(element('small', '有效值 ' + displayValue(descriptor, effective) + (source ? ' · ' + (sourceNames[source] ?? source) : '')));
   }
   row.append(label);
   let read;
   if (view.writable) {
-    const select = element('select');
-    select.setAttribute('aria-label', title);
-    select.add(new Option('继承', ''));
-    row.append(select);
-    if (path === 'guardFloor') {
+    if (kind === 'floor-json') {
+      const select = element('select');
+      select.setAttribute('aria-label', title);
+      select.add(new Option('继承', ''));
       select.add(new Option('自定义', 'override'));
       select.value = value === undefined ? '' : 'override';
+      row.append(select);
       const input = element('textarea');
-      input.setAttribute('aria-label', '容器 Floor 覆盖 JSON');
+      input.setAttribute('aria-label', title + ' JSON');
       input.placeholder = '{"deny":["path/"]}';
       const initial = value === undefined ? '' : JSON.stringify(value, null, 2);
       input.value = initial;
@@ -100,20 +104,47 @@ function field(path, title, view, form) {
       select.addEventListener('change', () => { input.hidden = !select.value; });
       row.append(input);
       read = () => !select.value ? undefined : input.value === initial && value !== undefined ? value : JSON.parse(input.value);
-    } else {
-      const options = path === 'review.maxReviewRounds' ? Array.from({length: 20}, (_, index) => index + 1) : [true, false];
+    } else if (kind === 'integer') {
+      const select = element('select');
+      select.setAttribute('aria-label', title);
+      select.add(new Option('继承', ''));
+      const min = Number.isSafeInteger(descriptor.min) ? descriptor.min : 1;
+      const max = Number.isSafeInteger(descriptor.max) && descriptor.max >= min ? descriptor.max : min;
+      const options = Array.from({ length: max - min + 1 }, (_, index) => min + index);
       for (const option of options) select.add(new Option(display(option), String(option)));
       select.value = value === undefined ? '' : String(value);
+      row.append(select);
       read = () => options.find(option => String(option) === select.value);
+    } else if (kind === 'boolean') {
+      const select = element('select');
+      select.setAttribute('aria-label', title);
+      select.add(new Option('继承', ''));
+      const options = [true, false];
+      for (const option of options) select.add(new Option(display(option), String(option)));
+      select.value = value === undefined ? '' : String(value);
+      row.append(select);
+      read = () => options.find(option => String(option) === select.value);
+    } else if (kind === 'enum' && Array.isArray(descriptor.options)) {
+      const select = element('select');
+      select.setAttribute('aria-label', title);
+      select.add(new Option('继承', ''));
+      const options = descriptor.options;
+      for (const option of options) select.add(new Option(displayValue(descriptor, option), String(option)));
+      select.value = value === undefined ? '' : String(value);
+      row.append(select);
+      read = () => options.find(option => String(option) === select.value);
+    } else {
+      row.append(element('span', value === undefined ? '继承' : displayValue(descriptor, value)));
+      read = () => value;
     }
   } else {
-    row.append(element('span', value === undefined ? '继承' : path === 'guardFloor' ? JSON.stringify(value) : display(value)));
+    row.append(element('span', value === undefined ? '继承' : kind === 'floor-json' ? JSON.stringify(value) : displayValue(descriptor, value)));
   }
   form.append(row);
   return { path, value, read };
 }
 
-function renderPanel(id, scope, heading, definitions, view, unavailable, target) {
+function renderPanel(id, scope, heading, group, view, unavailable, target) {
   const root = byId(id);
   const title = element('div', undefined, 'scope-heading');
   title.append(element('h3', heading));
@@ -122,15 +153,26 @@ function renderPanel(id, scope, heading, definitions, view, unavailable, target)
     root.append(element('p', unavailable));
     return;
   }
-  if (scope === 'global') root.append(element('p', '操作员交互入口：多端并行（工作台 + 主会话）'));
   title.append(element('small', '修订 ' + view.revision + (view.writable ? '' : ' · 只读')));
-  const paths = Object.entries(definitions).filter(([path]) => path === 'guardFloor' || valueAt(view.effective, path) !== undefined);
-  if (!paths.length) {
-    root.append(element('p', '此容器类型无该区块的可配置字段。'));
+  if (!Array.isArray(view.fields)) {
+    root.append(element('p', '控制端未返回字段说明，当前区块已降级，请升级控制端后再编辑。'));
+    return;
+  }
+  const matched = view.fields.filter(item =>
+    item && typeof item === 'object' && typeof item.path === 'string' &&
+    item.group === group && fieldAppliesToScope(item, scope));
+  const readonlyFields = matched.filter(item => item.editable === false);
+  const editableFields = matched.filter(item => item.editable !== false);
+  for (const descriptor of readonlyFields) {
+    const effective = valueAt(view.effective, descriptor.path);
+    root.append(element('p', descriptor.label + '：' + displayValue(descriptor, effective)));
+  }
+  if (!editableFields.length) {
+    if (!readonlyFields.length) root.append(element('p', '此容器类型无该区块的可配置字段。'));
     return;
   }
   const form = element('form');
-  const fields = paths.map(([path, label]) => field(path, label, view, form));
+  const fields = editableFields.map(descriptor => field(descriptor, view, form));
   root.append(form);
   if (!view.writable) return;
   const footer = element('footer');
@@ -158,7 +200,8 @@ function renderFloor(view, unavailable) {
     root.append(element('p', unavailable));
     return;
   }
-  const floor = view.effectivePathFloor ?? valueAt(view.effective, 'guardFloor');
+  const floorField = Array.isArray(view.fields) ? view.fields.find(item => item?.kind === 'floor-json') : undefined;
+  const floor = view.effectivePathFloor ?? (floorField ? valueAt(view.effective, floorField.path) : undefined);
   const list = element('dl');
   for (const [label, text] of [
     ['业务类型', view.businessType],
@@ -214,10 +257,13 @@ async function load({ refresh = false } = {}) {
   if (container.value) await loadView('container', containerTarget);
   if (id !== readId) return;
   const targets = { global: {}, project: projectTarget, container: containerTarget };
-  for (const [panelId, scope, heading, definitions] of panels) {
-    renderPanel(panelId, scope, heading, definitions, views[scope], unavailable[scope], targets[scope]);
+  for (const [panelId, scope, heading, group] of panels) {
+    renderPanel(panelId, scope, heading, group, views[scope], unavailable[scope], targets[scope]);
   }
   renderFloor(views.container, unavailable.container);
+  if (Object.values(views).some(item => item && !Array.isArray(item.fields))) {
+    setNotice('控制端未返回配置字段说明，页面已降级为只读提示，请升级控制端。');
+  }
   const view = views.container ?? views.project ?? views.global;
   status.textContent = view ? (authority[view.authorityPhase] ?? view.authorityPhase) +
     (view.writable ? ' · 可编辑' : ' · 只读。切权后可在此修改配置。') : unavailable.project;

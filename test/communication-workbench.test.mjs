@@ -65,6 +65,7 @@ test('the task dialog page reaches the control end only as the workbench user en
     if (asset === 'communication.js') {
       const script = await response.text();
       assert.doesNotMatch(script, /\bconst\s+capabilityLabels\s*=/);
+      assert.equal(script.includes('deliveryWaitLabels'), false);
     }
   }
   assert.equal((await fetch(origin + mount + 'unknown.js')).status, 404);
@@ -78,6 +79,7 @@ test('the task dialog page reaches the control end only as the workbench user en
   const serviceInfo = await (await fetch(api + 'service')).json();
   assert.deepEqual(serviceInfo, {
     service: 'xieshu-communication', version: 1, channel: 'parallel', entry: 'parallel', repositories: [REPO],
+    waitingLabels: { 'merge-approval': '待合并批准', 'review-risk-decision': '待审查裁决' },
     actor: { role: 'user', entry: 'workbench', principal: workbenchGrant.id },
   });
   assert.equal('token' in serviceInfo, false);

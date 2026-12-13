@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { communicationError, communicationRepository, validateOperationKey } from '../domain/communication.mjs';
-import { containerConfigContract, resolveContainerConfig } from '../platform/contracts/container-config.mjs';
+import { containerConfigContract, containerConfigFields, resolveContainerConfig } from '../platform/contracts/container-config.mjs';
 import {
-  DEFAULT_GLOBAL_CONFIG, DEFAULT_PROJECT_CONFIG, configError, configValue, resolveGlobalConfig, resolveProjectConfig,
+  DEFAULT_GLOBAL_CONFIG, DEFAULT_PROJECT_CONFIG, configError, configValue,
+  globalConfigFields, projectConfigFields, resolveGlobalConfig, resolveProjectConfig,
 } from '../platform/contracts/platform-settings.mjs';
 import { isConfigAuthoritative } from './config-authority.mjs';
 
@@ -81,12 +82,19 @@ function configView(scope, target, phase, {document, revision}) {
   return {...phase, scope, ...view, overrides: document, revision, effectiveRevision};
 }
 
+function fieldsForView(scope, view) {
+  if (scope === 'global') return globalConfigFields();
+  if (scope === 'project') return projectConfigFields();
+  return containerConfigFields(view.businessType);
+}
+
 export function readContainerConfig(store, scope, input = {}, authorize) {
   return store.readSnapshot(() => {
     authorize?.();
     const phase = authority(store);
     const target = configTarget(store, scope, input, phase);
-    return configView(scope, target, phase, target.current());
+    const view = configView(scope, target, phase, target.current());
+    return {...view, fields: fieldsForView(scope, view)};
   });
 }
 
