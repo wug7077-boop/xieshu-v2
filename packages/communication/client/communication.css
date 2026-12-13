@@ -131,6 +131,18 @@
   font-size: 12px;
 }
 
+.thread-actions:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 8px 0 0;
+}
+
+.thread-actions:empty {
+  display: none;
+}
+
 .timeline {
   display: flex;
   flex-direction: column;

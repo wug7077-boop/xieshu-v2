@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { communicationService } from '../src/control/communication.mjs';
@@ -833,7 +834,8 @@ test('只读实例显示能力，隐藏写操作，认领超时命令带上完�
   const summary = thread({threadId: explicit, projectId: 'project:acme/demo', containerId: 'acceptance', instanceId: 'issue:7',
     businessType: 'acceptance', capabilities: ['read-only-workspace', 'communication-thread', 'acceptance-report'],
     mergedDelivery: {mergeSha: 'a'.repeat(40)}, lastSequence: 3});
-  const body = {...investigationView({channel: 'parallel'}), thread: summary};
+  const body = {...investigationView({channel: 'parallel'}), thread: summary,
+    capabilityLabels: {'read-only-workspace': '只读工作树', 'communication-thread': '任务对话', 'acceptance-report': '验收报告'}};
   body.events[0] = {...preview, threadId: explicit, investigation: {...preview.investigation, executionMode: 'host-permissions'}};
   body.events.push({eventId: 'alert-id', sequence: 3, type: 'claim-overdue', actor: {role: 'control'}, at: AT,
     alert: {wakeKey: 'wake-1', deliveredAt: AT, itemIds: ['user-message:1']}, wakeStatus: 'settled'});
@@ -1911,4 +1913,47 @@ test('AC1 审查回归：调查批准严核回执三元组与状态、待批准�
       assert.match(page.node('feedback').textContent, /冲突/);
     }
   }
+});
+
+test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提供并按 availableActions 预留操作区', async () => {
+  const source = await readFile(new URL('../packages/communication/client/communication.js', import.meta.url), 'utf8');
+  assert.doesNotMatch(source, /\bconst\s+capabilityLabels\s*=/);
+  assert.doesNotMatch(source, /只读工作树|工作树写入权|代码派工/);
+
+  let availableActions = ['merge-approval'];
+  const summary = thread({
+    businessType: 'single-pr',
+    capabilities: ['communication-thread', 'pr-merge'],
+    lastSequence: 0,
+  });
+  const page = await openPage([
+    service(() => ({channel: 'parallel'})),
+    listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({
+      body: {
+        thread: summary,
+        channel: 'parallel',
+        requests: [],
+        references: {},
+        investigations: [],
+        events: [],
+        driveState: approvalWait(21, 'a'.repeat(40)),
+        availableActions,
+        capabilityLabels: {'communication-thread': '服务端对话能力', 'pr-merge': '服务端合并能力'},
+      },
+    })],
+  ], {search: `?thread=${THREAD}`});
+
+  assert.match(page.node('thread-meta').textContent, /服务端对话能力、服务端合并能力/);
+  const slot = page.node('thread-actions');
+  assert.equal(slot.hidden, false);
+  assert.equal(slot.dataset.availableActions, 'merge-approval');
+  assert.equal(slot.querySelectorAll('button').length, 0);
+  assert.equal(page.node('thread-drive').querySelector('button'), null);
+
+  availableActions = [];
+  await page.tick();
+  assert.equal(slot.hidden, true);
+  assert.equal(slot.dataset.availableActions, '');
+  assert.equal(slot.querySelectorAll('button').length, 0);
 });

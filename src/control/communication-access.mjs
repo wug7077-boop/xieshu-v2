@@ -4,7 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { communicationError, communicationThreadId, normalizeSessionId, validThreadId } from '../domain/communication.mjs';
 
-const sourceActions = ['answer', 'investigation-approval'];
+const mainAgentActions = ['messages', 'answer', 'investigation-approval'];
+export const SOURCE_USER_ACTIONS = Object.freeze(['answer', 'investigation-approval', 'merge-approval', 'review-risk-acceptance']);
+const workbenchActions = ['read', 'messages', ...SOURCE_USER_ACTIONS];
 
 // 旧事项按开工记录识别只读验收，新实例按绑定容器识别业务。
 export function threadBusinessContext(store, thread) {
@@ -49,7 +51,7 @@ function writeGrant(store, { role, repository, threadId, issue, session, api, en
   }
   // 存量 IM 凭据只具备普通留言权限。扩展的用户操作必须逐事项显式授权。
   if (userActions !== undefined && (role !== 'source' || !threadId || !Array.isArray(userActions) ||
-      userActions.some(action => !sourceActions.includes(action)))) deny();
+      userActions.some(action => !SOURCE_USER_ACTIONS.includes(action)))) deny();
   const bound = threadId && store.communicationThread(threadId);
   if (role === 'agent') {
     session = normalizeSessionId(session);
@@ -109,14 +111,16 @@ export function permitsGlobalConfig(grant) {
 export function actorFor(grant, entry, action, thread) {
   const principal = grant.id;
   if (grant.role === 'agent') {
-    if (entry === 'main-agent' && ['messages','answer','investigation-approval'].includes(action)) return {role:'user',entry,principal,session:grant.session};
-    if (entry || action === 'answer' || action === 'investigation-approval') deny();
+    if (entry === 'main-agent' && mainAgentActions.includes(action)) return {role:'user',entry,principal,session:grant.session};
+    if (entry || SOURCE_USER_ACTIONS.includes(action)) deny();
     return {role:'agent',session:grant.session,principal};
   }
-  if (grant.role === 'workbench' && ['read','messages','answer','investigation-approval'].includes(action)) return {role:'user',entry:'workbench',principal};
+  if (grant.role === 'workbench' && entry === undefined && workbenchActions.includes(action)) {
+    return {role:'user',entry:'workbench',principal};
+  }
   if (grant.role === 'source' && entry === undefined) {
     if (action === 'messages') return {role: 'source', principal};
-    if (thread && sourceActions.includes(action) && grant.scopes.some(scope =>
+    if (thread && SOURCE_USER_ACTIONS.includes(action) && grant.scopes.some(scope =>
       scope.repository === thread.repository && scope.threadId === thread.threadId &&
       Array.isArray(scope.userActions) && scope.userActions.includes(action))) {
       return {role: 'source', principal};
@@ -124,6 +128,17 @@ export function actorFor(grant, entry, action, thread) {
   }
   if (action === 'read') return {role:grant.role,principal};
   deny();
+}
+
+export function permitsAction(grant, entry, action, thread) {
+  if (!grant) return false;
+  try {
+    actorFor(grant, entry, action, thread);
+    return true;
+  } catch (error) {
+    if (error?.status === 403) return false;
+    throw error;
+  }
 }
 
 export function machineCredential(role, session, env) {

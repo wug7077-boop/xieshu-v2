@@ -394,12 +394,12 @@ export function createCommunicationServer(service, {
         onlyQuery(query, []);
         const actor = actorFor(grant, undefined, 'read');
         await service.refreshMergedDelivery?.(threadId, actor);
-        return send(200, await service.view(threadId, actor));
+        return send(200, await service.view(threadId, actor, {grant, entry}));
       }
       if (sub === 'events' && requestId === undefined) {
         if (!read) throw methodNotAllowed('GET, HEAD');
         onlyQuery(query, ['after']);
-        return send(200, await service.events(threadId, { after: integerQuery(query, 'after') }, actorFor(grant,undefined,'read')));
+        return send(200, await service.events(threadId, { after: integerQuery(query, 'after') }, actorFor(grant, undefined, 'read'), {grant, entry}));
       }
       if (sub === 'decisions' && requestId === undefined) {
         if (!read) throw methodNotAllowed('GET, HEAD');

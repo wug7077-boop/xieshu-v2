@@ -113,7 +113,7 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 
 ## 接口一览
 
-各入口使用 `/v1`。写入使用 JSON，正文上限 64 KiB。控制端按机器 Bearer 凭据查找角色与仓库、事项范围；Agent 还须提交与登记相符的 `x-xieshu-session`。现有 IM 连接器只查询和留言。未来来源可由控制端通过 `grantAccess` 的 `userActions` 对已绑定线程逐项授权 `answer` 或 `investigation-approval`，普通来源凭据不会自动获得这些权限。主会话代录用户输入时指定 `x-xieshu-entry: main-agent`。服务信息、列表、线程和读点均按接入身份核对。工作台代理从私有文件取机器凭据，浏览器只向同源工作台提交。
+各入口使用 `/v1`。写入使用 JSON，正文上限 64 KiB。控制端按机器 Bearer 凭据查找角色与仓库、事项范围；Agent 还须提交与登记相符的 `x-xieshu-session`。现有 IM 连接器只查询和留言。未来来源可由控制端通过 `grantAccess` 的 `userActions` 对已绑定线程逐项授权 `answer`、`investigation-approval`、`merge-approval` 或 `review-risk-acceptance`，普通来源凭据不会自动获得这些权限。主会话代录用户输入时指定 `x-xieshu-entry: main-agent`（不得获得 `merge-approval` 与 `review-risk-acceptance`）。服务信息、列表、线程和读点均按接入身份核对。工作台代理从私有文件取机器凭据，浏览器只向同源工作台提交。
 
 | 能力 | 请求 |
 |---|---|
@@ -121,8 +121,8 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 | 列出事项对话 | `GET /threads?repository=<owner/repo>` 或 `GET /threads?session=<会话 ID>` |
 | 绑定 | `POST /threads`，正文 `{repository, issue 或 task, session}` |
 | 提交工单草稿并沿授权绑定 | `POST /issue-drafts`，正文 `{repository, issue, operationKey, expectedVersion, draft, replyTo?}` |
-| 线程全貌 | `GET /threads/{thread}`。`channel` 与 `entry` 均为 `parallel`；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号 |
-| 按游标补读 | `GET /threads/{thread}/events?after=<游标>`，同时返回当前入口和 `driveState` |
+| 线程全貌 | `GET /threads/{thread}`。`channel` 与 `entry` 均为 `parallel`；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号；`capabilityLabels` 给出线程能力的展示名称，`availableActions` 按能力目录、当前 `driveState.waiting.kind` 与调用方授权投影当前可办用户操作 |
+| 按游标补读 | `GET /threads/{thread}/events?after=<游标>`，同时返回当前入口、`driveState`、`availableActions` 与 `capabilityLabels` |
 | 读取 Stop 所需事实 | 原主会话用 `GET /active-thread` 取当前绑定线程、待办及 `driveState` |
 | 申报与汇报停止 | 原主会话在仍活跃的事项用 `POST /threads/{thread}/pause` 传 `{operationKey, reason}`。Hook 用 `POST /threads/{thread}/agent-stops` 传 `{operationKey, fingerprint, reason}`。已释放事项的新停止报告返回 `409 thread-released`，原报告可沿同键回读 |
 | 发消息 | `POST /threads/{thread}/messages`，正文 `{operationKey, text, replyTo?, references?, draftItem?, delivery?}`。用户指定 `draftItem` 时，`replyTo` 为草稿事件序号。主 Agent 的 `delivery` 可带 `receipts: [{kind, url}]`，种类为 `merge` 或 `deployment` |

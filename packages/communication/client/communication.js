@@ -68,8 +68,6 @@ const canWrite = () => Boolean(service && view && view.thread.threadId === threa
   !mergeReceipt(view.thread) && !view.thread.releasedAt);
 const deliveryWaitLabel = drive => drive?.state === 'WAITING_HUMAN' && Object.hasOwn(deliveryWaitLabels, drive.waiting?.kind)
   ? deliveryWaitLabels[drive.waiting.kind] : '';
-const capabilityLabels = {'read-only-workspace': '只读工作树', 'communication-thread': '任务对话', 'acceptance-report': '验收报告',
-  'pr-merge': 'PR 合并', 'code-write': '代码派工', 'writer-claim': '工作树写入权'};
 const timeOf = value => new Date(value).toLocaleString('zh-CN', {hour12: false});
 
 function whoOf(actor) {
@@ -901,16 +899,29 @@ function renderDeliveryWait(drive, thread, {waiting, reason}, label) {
   }
 }
 
+// 按服务端下发的 availableActions 预留线程级操作区；具体写入按钮由后续子单接入。
+function renderThreadActions(availableActions) {
+  const actions = Array.isArray(availableActions) ? availableActions : [];
+  const slot = byId('thread-actions');
+  slot.dataset.availableActions = actions.join(',');
+  slot.hidden = !actions.length;
+  slot.replaceChildren();
+}
+
 // 只有事件、读点或入口变化时才重建时间线；重建前收起未提交的草稿，重建后放回原处。
 function renderThread() {
   section.hidden = !view;
-  if (!view) return;
-  const {thread, events, requests, references, investigations, driveState, agentStopped} = view;
+  if (!view) {
+    renderThreadActions([]);
+    return;
+  }
+  const {thread, events, requests, references, investigations, driveState, agentStopped, availableActions} = view;
+  const labels = view.capabilityLabels && typeof view.capabilityLabels === 'object' ? view.capabilityLabels : {};
   byId('thread-title').textContent = subjectOf(thread);
   byId('thread-meta').textContent = '任务主会话 ' + thread.sessionId + ' · 主 Agent 已读至事件 #' + thread.readSequence +
     ' · 最近更新 ' + timeOf(thread.updatedAt);
   if (thread.capabilities?.length) byId('thread-meta').append(' · ' +
-    (readOnly(thread) ? '只读验收 · ' : '') + thread.capabilities.map(value => capabilityLabels[value] ?? value).join('、'));
+    (readOnly(thread) ? '只读验收 · ' : '') + thread.capabilities.map(value => Object.hasOwn(labels, value) ? labels[value] : value).join('、'));
   if (thread.acceptanceReport?.sequence) {
     byId('thread-meta').append(' · ', pointer(thread.acceptanceReport.sequence, '验收报告'));
   }
@@ -938,6 +949,7 @@ function renderThread() {
           : element('span', 'hint', driveState.reason));
     }
   }
+  renderThreadActions(availableActions);
   // 审批卡失效或等待原因变化时可以没有新事件。
   const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.releasedAt,
     thread.capabilities, canWrite(),
