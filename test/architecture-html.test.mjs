@@ -200,6 +200,20 @@ test('generated 协枢组件架构.html stays byte-identical to model + live cod
   assert.match(result.html, /scope-extensions\.sqlite/);
   assert.match(result.html, /经 Activity 执行/);
 
+  // 校验区域标题/副标题防连线遮挡：绘于连线之后、节点与边标签之前，具不透明背景描边（浅深色共用 --zone-bg）且不拦截交互。
+  const svgTemplate = result.html.slice(result.html.indexOf('svg.innerHTML ='), result.html.indexOf('svg.querySelectorAll(".e-lbl")'));
+  const zoneBoxPos = svgTemplate.indexOf('class="z-box"');
+  const edgePos = svgTemplate.indexOf('class="c-edge');
+  const captionPos = svgTemplate.indexOf('class="z-captions"');
+  const nodePos = svgTemplate.indexOf('class="c-node');
+  const edgeLabelPos = svgTemplate.indexOf('class="e-lbl');
+  assert.ok(zoneBoxPos >= 0 && edgePos > zoneBoxPos && captionPos > edgePos && nodePos > captionPos && edgeLabelPos > nodePos,
+    'SVG 分层顺序须为 z-box < c-edge < z-captions < c-node < e-lbl');
+  assert.match(result.html, /\.z-captions\s*\{\s*pointer-events:\s*none;\s*\}/);
+  assert.match(result.html, /\.z-box\s*\{[^}]*fill:\s*var\(--zone-bg\)/);
+  assert.match(result.html, /\.z-lbl,\s*\.z-sub\s*\{[^}]*paint-order:\s*stroke fill;[^}]*stroke:\s*var\(--zone-bg\);/s);
+  assert.doesNotMatch(result.html, /\.z-sub\s*\{[^}]*opacity:/, 'z-sub 不得使用元素级 opacity 导致背景描边半透明');
+
   // 校验两份历史快照页面已显式标注适用版本与现行入口
   for (const legacyFile of ['协枢平台架构.html', '全项目构件全景与解耦.html']) {
     const html = readFileSync(path.join(rootDir, 'docs/explanation/design', legacyFile), 'utf8');

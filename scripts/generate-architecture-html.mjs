@@ -585,6 +585,7 @@ body {
 .page {
   --surf: var(--card, #ffffff);
   --surf-soft: var(--muted, #eef3f1);
+  --zone-bg: var(--background, #f8faf9);
   --ink: var(--foreground, #152428);
   --muted-ink: var(--muted-foreground, #53666c);
   --bd: var(--border, #d2ddd9);
@@ -710,9 +711,16 @@ code {
   overflow: hidden;
 }
 .arch-svg { width: 100%; height: auto; display: block; }
-.z-box { fill: var(--background, #f8faf9); stroke: var(--bd); stroke-width: 1.15; stroke-dasharray: 5 4; }
-.z-lbl { fill: var(--muted-ink); font-size: 11.2px; font-weight: 750; }
-.z-sub { fill: var(--muted-ink); font-size: 10px; opacity: 0.85; }
+.z-box { fill: var(--zone-bg); stroke: var(--bd); stroke-width: 1.15; stroke-dasharray: 5 4; }
+.z-captions { pointer-events: none; }
+.z-lbl, .z-sub {
+  paint-order: stroke fill;
+  stroke: var(--zone-bg);
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.z-lbl { fill: var(--muted-ink); font-size: 11.2px; font-weight: 750; stroke-width: 4px; }
+.z-sub { fill: color-mix(in srgb, var(--muted-ink) 88%, var(--zone-bg)); font-size: 10px; stroke-width: 3.5px; }
 
 .c-edge { fill: none; stroke-width: 1.75; transition: opacity 0.16s, stroke-width 0.16s; }
 .c-edge.dim { opacity: 0.08; }
@@ -953,10 +961,14 @@ function render() {
     </defs>
     \${ZONES.map(z => \`
       <rect x="\${z.x}" y="\${z.y}" width="\${z.w}" height="\${z.h}" rx="10" class="z-box"/>
-      <text x="\${z.x + 12}" y="\${z.y + 18}" class="z-lbl">\${esc(z.lbl)}</text>
-      <text x="\${z.x + z.w - 12}" y="\${z.y + 18}" text-anchor="end" class="z-sub">\${esc(z.sub)}</text>
     \`).join("")}
     \${EDGES.map(e => \`<path d="\${e.d}" class="c-edge ec-\${e.kind} em-\${e.mechanism || "direct"} \${activeEdges.has(e.id) ? "hi" : "dim"}" marker-end="url(#mk-\${e.kind})"/>\`).join("")}
+    <g class="z-captions">
+      \${ZONES.map(z => \`
+        <text x="\${z.x + 12}" y="\${z.y + 18}" class="z-lbl">\${esc(z.lbl)}</text>
+        <text x="\${z.x + z.w - 12}" y="\${z.y + 18}" text-anchor="end" class="z-sub">\${esc(z.sub)}</text>
+      \`).join("")}
+    </g>
     \${NODES.map(n => \`
       <g class="c-node \${n.cls} \${activeNodes.has(n.id) ? "" : "dim"} \${n.id === selectedNodeId ? "sel" : ""}" data-id="\${n.id}" tabindex="0" role="button" aria-label="\${esc(n.title)}">
         <rect x="\${n.x}" y="\${n.y}" width="\${n.w}" height="\${n.h}"/>
