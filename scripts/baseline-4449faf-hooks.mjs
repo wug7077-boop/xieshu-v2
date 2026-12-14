@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -32,18 +33,29 @@ async function prepareFixture(scratch, product) {
 
   const moduleUrl = relative => pathToFileURL(path.join(product, relative)).href;
   const { openProjectStore } = await import(moduleUrl('src/control/project-store.mjs'));
-  const { setFlowPluginEnabled } = await import(moduleUrl('src/control/flow-plugins.mjs'));
+  const legacyFlowPlugins = path.join(product, 'src/control/flow-plugins.mjs');
+  const useLegacyFlowPlugins = existsSync(legacyFlowPlugins);
   const store = openProjectStore(registry);
   try {
     store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
     store.putClarificationTopic({
       repository, sessionId, topic: 'baseline-topic', draft: { title: 'Baseline topic' }, needsClarification: true,
     });
+    if (!useLegacyFlowPlugins) {
+      const { projectId } = store.projectIdentity(repository);
+      const current = store.projectConfig(projectId);
+      store.putProjectConfig(projectId, {
+        set: { 'guards.stop.enabled': true, 'clarification.enabled': true },
+      }, { expectedRevision: current.revision });
+    }
   } finally {
     store.close();
   }
-  await setFlowPluginEnabled('agent-stop-guard', true, { filename: registry, repository });
-  await setFlowPluginEnabled('requirement-clarification', true, { filename: registry, repository });
+  if (useLegacyFlowPlugins) {
+    const { setFlowPluginEnabled } = await import(pathToFileURL(legacyFlowPlugins).href);
+    await setFlowPluginEnabled('agent-stop-guard', true, { filename: registry, repository });
+    await setFlowPluginEnabled('requirement-clarification', true, { filename: registry, repository });
+  }
 
   const { openWriterClaims } = await import(moduleUrl('src/agents/writer-claims.mjs'));
   const { bindWorktreeScope } = await import(moduleUrl('src/domain/path-policy.mjs'));

@@ -173,3 +173,70 @@ test('路径范围检查只核对严格白名单的发布记录，一般路径�
   const legacy = await allowedPaths.health({...context(policy), readHistory: readFixture(blocked())});
   assert.deepEqual([legacy.status, legacy.evidence.mode, legacy.evidence.policyVersion], ['healthy', 'legacy', policy.version]);
 });
+
+test('V2 普通工单 deliveryCoreV2 的门禁健康探针区分待验证、已核对与绑定不一致', async () => {
+  const strict = bindPathPolicy(repository, taskId, {rules: policy.rules, exceptions: policy.exceptions},
+    {mode: 'strict', paths: ['README.md']});
+  const v2Start = (bound = strict) => ({
+    eventId: '1',
+    workflowExecutionStartedEventAttributes: {
+      originalExecutionRunId: parentRunId,
+      workflowType: {name: 'deliveryCoreV2'},
+      input: payloads({...intakeScope, engineVersion: 'v2', pathPolicyDigest: bound.digest}),
+    },
+  });
+  const v2Context = (gateId, shaHex, bound = strict) => ({
+    instanceId: parentRunId,
+    gate: {id: gateId, timing: 'pre-publish', kind: 'side-effect', implementationVersion: 'v2'},
+    target: {repository, pr: null, branch: scope.branch, sha: shaHex, baseSha: 'd'.repeat(40), policyDigest: bound.digest},
+    task: {input: {...scope, pathPolicyDigest: bound.digest}},
+  });
+  const v2Blocked = [
+    {eventId: '4', activityTaskScheduledEventAttributes: {activityType: {name: 'dispatchGateOnce'},
+      input: payloads(v2Context('push-initial-candidate', 'a'.repeat(40)), 'delivery-gate:' + '1'.repeat(64))}},
+    {eventId: '5', eventTime: '2026-12-14T08:00:00.000000123Z', activityTaskCompletedEventAttributes: {scheduledEventId: '4',
+      result: payloads({verdict: 'reject-to-author', reason: '敏感路径被拒', receipt: {kind: 'path-gate', pathGate: {
+        sha: 'a'.repeat(40), baseSha: 'd'.repeat(40), version: strict.version,
+        violations: [{path: 'private/key', rule: 'project.private'}],
+      }}})}},
+  ];
+  const v2Passed = [
+    {eventId: '6', activityTaskScheduledEventAttributes: {activityType: {name: 'dispatchGateOnce'},
+      input: payloads(v2Context('publish-candidate', 'b'.repeat(40)), 'delivery-gate:' + '2'.repeat(64))}},
+    {eventId: '7', eventTime: '2026-12-14T08:01:00.000000456Z', activityTaskCompletedEventAttributes: {scheduledEventId: '6',
+      result: payloads({verdict: 'pass', receipt: {head: 'b'.repeat(40), pr: 19}})}},
+  ];
+  const makeContext = events => ({
+    registration: {profile, onboardPlan: 'plan'},
+    tree,
+    readOperation: () => ({type: 'issueTaskIntake', engineVersion: 'v2', onboardPlan: 'plan', managed: {pathPolicy: strict}}),
+    readHistory: async id => {
+      assert.equal(id, parentId);
+      return events;
+    },
+  });
+
+  // 刚启动尚无发布活动：pending 而非 invalid。
+  const emptySensitive = await sensitivePath.health(makeContext([v2Start()]));
+  const emptyAllowed = await allowedPaths.health(makeContext([v2Start()]));
+  assert.equal(emptySensitive.status, 'pending');
+  assert.equal(emptyAllowed.status, 'pending');
+
+  // 有阻断与通过记录：healthy 并保留两条证据。
+  const verified = await sensitivePath.health(makeContext([v2Start(), ...v2Blocked, ...v2Passed]));
+  assert.equal(verified.status, 'healthy');
+  assert.deepEqual(verified.evidence.publication.events.map(row => row.outcome), ['blocked', 'passed']);
+  assert.equal(verified.evidence.publication.events[0].type, 'SensitivePathsBlocked');
+  assert.equal(verified.evidence.publication.events[1].activity, 'publishCandidate');
+
+  // 路径策略摘要不匹配：仍判 invalid。
+  const badStart = {
+    ...v2Start(),
+    workflowExecutionStartedEventAttributes: {
+      ...v2Start().workflowExecutionStartedEventAttributes,
+      input: payloads({...intakeScope, engineVersion: 'v2', pathPolicyDigest: '0'.repeat(64)}),
+    },
+  };
+  const mismatched = await sensitivePath.health(makeContext([badStart]));
+  assert.equal(mismatched.status, 'invalid');
+});

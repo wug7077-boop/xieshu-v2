@@ -86,7 +86,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `target-invalid`（409） | 请求固定的正式记录已变化，请求随之为关闭，答复未受理 |
 | `draft-version-changed`（409） | 当前草稿版本已变化，回读后基于当前版本修订 |
 | `decision-key-conflict`（409） | 决定键已有另一条请求，回读并沿原请求办理 |
-| `operation-key-conflict`（409） | 同一操作键用于了不同的内容，换用新的操作键 |
+| `idempotency-payload-mismatch`（409） | 同一操作键用于了不同的内容，换用新的操作键 |
 | `invalid-investigation`（400） | 批准调查的决定 ID 或 64 位预览版本格式无效 |
 | `investigation-thread-mismatch`（409） | 调查不属于这条对话：决定没有关联到它，或没有审批卡。到所属对话的审批卡上办理 |
 | `investigation-stale`、`investigation-preview-changed`（409） | 预览已失效，或决定 ID 与审批卡的预览版本不符。刷新后沿当前审批卡办理；已失效的回 A 重新回读 |
@@ -98,7 +98,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `review-conclusion-recorded`（409） | 原审查委托已有结论，不能再撤回或改交另一版；沿原回执核对 |
 | `delegation-action-unsupported`（422） | 撤回只用于审查委托；其他委托沿原派发办理 |
 | `delegation-not-found`（404） | 该委托不属于本单当前主 Run，回读 `delegations` 核对委托 ID |
-| `invalid-decision-id`、`invalid-pr`、`invalid-sha`（400） | 合并批准的 `decisionId`（1–128 位单行标识，匹配 `^[a-z0-9][a-z0-9._:-]{0,127}$`）、正整数 `pr` 或完整 40 位小写 `sha` 格式不合法 |
+| `invalid-decision-id`、`invalid-pr`、`invalid-sha`（400） | 合并批准的 `decisionId`（1–128 位单行标识，匹配 `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`（不区分大小写））、正整数 `pr` 或完整 40 位小写 `sha` 格式不合法 |
 | `merge-approval-candidate-mismatch`、`merge-approval-not-awaiting`（409） | 原 Run 当前未处于待合并批准阶段，或提交的 PR/SHA 与原 Run 当前候选不一致；`approval.json` 不会被创建或改写 |
 | `merge-approval-conflict`（409） | 本候选已有其他 `decisionId` 的批准（含先经 CLI 写入的原件）或同一 `decisionId` 已用于其他候选，既有原件保持不变 |
 | `merge-approval-run-unavailable`（503） | 原 Run 暂不可达或 Update 回执不明；沿同一 `decisionId` 与 `operationKey` 重试，控制端重启后也会按原 `updateId` 恢复 |

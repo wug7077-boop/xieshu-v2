@@ -109,32 +109,30 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   const runner = await ctx.plugin(ExperimentRunner, { repository: dir });
   assert.equal((await (await fetch(experiment)).json()).state, 'idle');
   assert.equal((await fetch(experiment, { method: 'HEAD' })).status, 200);
-  assert.equal(
-    (await post({ 'Content-Type': 'application/json' })).status,
-    403,
+  const missingOrigin = await post({ 'Content-Type': 'application/json' });
+  assert.equal(missingOrigin.status, 403);
+  const missingOriginBody = await missingOrigin.json();
+  assert.equal(typeof missingOriginBody.error, 'string');
+  assert.ok(missingOriginBody.error.length > 0);
+  assert.equal(missingOriginBody.message, undefined);
+
+  const foreignOrigin = await post({
+    Origin: 'https://example.invalid',
+    'Content-Type': 'application/json',
+  });
+  assert.equal(foreignOrigin.status, 403);
+  assert.equal(typeof (await foreignOrigin.json()).error, 'string');
+
+  const badType = await post({ Origin: origin, 'Content-Type': 'text/plain' });
+  assert.equal(badType.status, 415);
+  assert.equal(typeof (await badType.json()).error, 'string');
+
+  const badBody = await post(
+    { Origin: origin, 'Content-Type': 'application/json' },
+    '{"revision":"other"}',
   );
-  assert.equal(
-    (
-      await post({
-        Origin: 'https://example.invalid',
-        'Content-Type': 'application/json',
-      })
-    ).status,
-    403,
-  );
-  assert.equal(
-    (await post({ Origin: origin, 'Content-Type': 'text/plain' })).status,
-    415,
-  );
-  assert.equal(
-    (
-      await post(
-        { Origin: origin, 'Content-Type': 'application/json' },
-        '{"revision":"other"}',
-      )
-    ).status,
-    400,
-  );
+  assert.equal(badBody.status, 400);
+  assert.equal(typeof (await badBody.json()).error, 'string');
 
   await runner.dispose();
   assert.equal((await fetch(experiment)).status, 404);

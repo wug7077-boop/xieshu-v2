@@ -3,7 +3,8 @@ import { slicePrGateObservation, slicePrScenarios, slicePrTrace } from './slice-
 export { slicePrGateObservation };
 import { WRITER_CONTENTION, writerTrace } from './writer-contention.mjs';
 import { ISSUE_INTAKE, issueIntakeRows } from './issue-intake.mjs';
-import { DELIVERY_CORE, deliveryCoreActivityRow, deliveryCoreRows } from './delivery-core.mjs';
+import { DELIVERY_CORE, deliveryCoreActivityRow, deliveryCoreRows, ordinaryDeliveryGateObservation } from './delivery-core.mjs';
+export { ordinaryDeliveryGateObservation };
 import { approvedCiCheckEvidence, approvedCiReplayEvidence } from './approved-ci-replay.mjs';
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';

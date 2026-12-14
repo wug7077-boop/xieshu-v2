@@ -126,6 +126,7 @@ export function selectIntegration(event, attempt, files) {
     } else if (/^src\/(control|domain)\/issue-continuation(?:-.*)?\.mjs$/.test(file)) {
       selected.add(continuation);
       selected.add(deliveryCore);
+      selected.add(entrypoints);
       selected.add(readOnly);
     } else if (
       file === 'src/control/communication-hook.mjs' ||
