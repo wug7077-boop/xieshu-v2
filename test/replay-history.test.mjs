@@ -230,3 +230,38 @@ test('replays durable v2 transitions followed by claim and finish on the origina
     assert.deepEqual(acknowledged.response, journal.response);
   });
 });
+
+test('replays v2 workspace launch recovery: legacy pending reconciles, explicit pre-create read failure retries frozen plan', async () => {
+  const {legacyPending, preCreateRecovery} = JSON.parse(
+    await readFile(path.join(here, 'fixtures/delivery-core-v2-workspace-launch-recovery.json'), 'utf8'),
+  );
+  await replayHistory(legacyPending, 'delivery-core-v2.ts', 'deliveryCoreV2', events => {
+    const launches = activityResults(events, 'launchIssueWorkspace');
+    const recovers = activityResults(events, 'recoverIssueWorkspace');
+    assert.equal(launches.length, 1);
+    assert.equal(launches[0].status, 'pending');
+    assert.equal(launches[0].preCreateReadUnavailable, undefined);
+    assert.equal(recovers.length, 1);
+    assert.equal(recovers[0].status, 'bound');
+    assert.ok(!events.some(event => {
+      const marker = event.markerRecordedEventAttributes;
+      return marker?.markerName === 'core_patch' &&
+        decodePayload(marker.details['patch-data'].payloads[0]).id === 'delivery-core-v2-pre-create-launch-retry-v1';
+    }), 'legacy pending without pre-create evidence must stay on the old reconciliation path');
+  });
+  await replayHistory(preCreateRecovery, 'delivery-core-v2.ts', 'deliveryCoreV2', events => {
+    patchEvent(events, 'delivery-core-v2-pre-create-launch-retry-v1');
+    const [planned] = activityResults(events, 'planIssueWorkspace');
+    const launchArgs = activityInputs(events, 'launchIssueWorkspace');
+    const launches = activityResults(events, 'launchIssueWorkspace');
+    assert.equal(launchArgs.length, 2);
+    assert.deepEqual(launchArgs[0], [planned]);
+    assert.deepEqual(launchArgs[1], [planned]);
+    assert.equal(launches[0].status, 'pending');
+    assert.equal(launches[0].preCreateReadUnavailable, true);
+    assert.equal(launches[0].preCreateReadStage, 'orca-repo-list');
+    assert.equal(launches[1].status, 'bound');
+    assert.equal(activityInputs(events, 'recoverIssueWorkspace').length, 0);
+    assert.ok(events.some(event => event.timerFiredEventAttributes));
+  });
+});
