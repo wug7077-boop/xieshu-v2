@@ -858,7 +858,7 @@
       "from": "ui4328",
       "to": "bus4330",
       "lbl": "HTTP 写控 + SSE",
-      "detail": "4328 经 @xieshu-v2/daemon-client 同源代理调用 4330（6 类写控命令、任务对话 3s 刷新与未决原键核对、容器配置页 EventSource 订阅 SSE），机器凭据留在宿主服务端。",
+      "detail": "4328 经 @xieshu-v2/daemon-client 同源代理调用 4330（{{workbenchCmdCount}} 类写控命令、任务对话 3s 刷新与未决原键核对、容器配置页 EventSource 订阅 SSE），机器凭据留在宿主服务端。",
       "d": "M150 114 L150 138 L535 138 L535 114",
       "lx": 335,
       "ly": 138,
@@ -1330,7 +1330,7 @@
     {
       "id": "notify",
       "label": "② 事件通知、SSE 与自动唤醒",
-      "desc": "工作台（6 类 HTTP 写控、对话 3s 刷新、配置页 SSE，以及受限最小环境 CLI 子进程 e40）、CLI（写主库与扩窗库）、外部 IM、沟通 Hook（仅回环 4330）与 deliveryCoreV2 Activity 跃迁统一落库并推进 change_seq；4330 每 3.5 秒巡检待收委托并经同进程 Wake Gateway 唤醒主协调 Agent。"
+      "desc": "工作台（{{workbenchCmdCount}} 类 HTTP 写控、对话 3s 刷新、配置页 SSE，以及受限最小环境 CLI 子进程 e40）、CLI（写主库与扩窗库）、外部 IM、沟通 Hook（仅回环 4330）与 deliveryCoreV2 Activity 跃迁统一落库并推进 change_seq；4330 每 3.5 秒巡检待收委托并经同进程 Wake Gateway 唤醒主协调 Agent。"
     },
     {
       "id": "clarify",

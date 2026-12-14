@@ -25,7 +25,7 @@
 以下子命令均以 `npm run project --` 为前缀：
 
 1. 更新 GitHub Issue 后运行 `issue-preview <owner/repo> <编号>`，确认解析为 `ready` 后交维护者审阅（独立方案随卡固定提交、路径和 blob）。
-2. 维护者运行 `issue-approve <owner/repo> <编号> "$reviewed_revision" "$decision_id"` 批准审阅过的 `card.revision`；重试沿用同一决定 ID，批准新版使用新 ID。回读当前决定用 `issue-readback <owner/repo> <编号>`。
+2. 维护者可运行 `issue-approve <owner/repo> <编号> "$reviewed_revision" "$decision_id"` 批准审阅过的 `card.revision`（`source.type` 为 `project-cli`），或在工作台「项目接入」页的「工单定稿」区审阅 `ready` 预览后点击批准（经 4330 `POST /v1/projects/issue-approval` 写入，`source.type` 为 `workbench` 并记录批准人，同时按 `issueTaskId` 显式推进对应任务对话的 `thread.finalization`）。重试沿用同一决定 ID，批准新版使用新 ID；回读当前决定用 `issue-readback <owner/repo> <编号>`。
 3. 启用修订核对的仓库在登记前若与获批版本有差异或字段解析失败，运行 `issue-diff <owner/repo> <编号>` 查看差异并回到预览重审；已取得预留的任务继续沿原始输入办理。
 
 按仓启用方法见[单 PR 自动交付指南](../how-to/delivery-cli.md#从已有-github-issue-开工)。双切片遵循项目通用工单准入策略；PR 合并另按仓库、PR 和完整候选 SHA 批准。

@@ -301,7 +301,7 @@ test('已有历史结果时在途查询切仓再切回，工单号、输入框�
   panel.render(repoA);
   await panel.query('10');
   assert.equal(byId('issue-number').value, '10');
-  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10（只读）。');
+  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10。');
   assert.match(textOf(byId('issue-readback-body')), /dec-10/);
 
   // 场景 1：#20 在途切到 B，再切回 A（#20 在切回后才迟到返回）。
@@ -311,7 +311,7 @@ test('已有历史结果时在途查询切仓再切回，工单号、输入框�
   panel.render(repoA);
   assert.equal(byId('issue-query-submit').disabled, false);
   assert.equal(byId('issue-number').value, '10');
-  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10（只读）。');
+  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10。');
   assert.match(textOf(byId('issue-preview-body')), /#10.*工单十/);
   assert.match(textOf(byId('issue-readback-body')), /dec-10/);
 
@@ -320,7 +320,7 @@ test('已有历史结果时在途查询切仓再切回，工单号、输入框�
   }
   await flight1;
   assert.equal(byId('issue-number').value, '10');
-  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10（只读）。');
+  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10。');
   assert.doesNotMatch(textOf(byId('issue-readback-body')), /dec-20/);
 
   // 场景 2：#20 在途切到 B，在 B 停留期间 #20 返回，随后切回 A 仍保持 #10。
@@ -332,6 +332,292 @@ test('已有历史结果时在途查询切仓再切回，工单号、输入框�
   await flight2;
   panel.render(repoA);
   assert.equal(byId('issue-number').value, '10');
-  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10（只读）。');
+  assert.equal(byId('issue-finalization-notice').textContent, '已回读 acme/alpha #10。');
   assert.match(textOf(byId('issue-readback-body')), /dec-10/);
+});
+
+test('工单定稿批准在预览 ready 后显示按钮、回执不明沿原决定 ID 重放，并渲染工作台批准人', async t => {
+  const nodes = new Map();
+  function createNode(tag = 'div', textContent = '') {
+    return {
+      tag, textContent, className: '', value: '', hidden: false, disabled: false, dataset: {}, children: [],
+      replaceChildren() { this.children = []; },
+      append(...items) { this.children.push(...items); },
+      setAttribute(name, value) { this[name] = value; },
+    };
+  }
+  const byId = id => (nodes.has(id) ? nodes.get(id) : (nodes.set(id, createNode()), nodes.get(id)));
+  globalThis.document = { getElementById: byId, createElement: tag => createNode(tag) };
+  t.after(() => { delete globalThis.document; });
+  const textOf = node => [node.textContent, ...node.children.map(textOf)].filter(Boolean).join(' ');
+
+  const rev = 'c'.repeat(64);
+  let idSeq = 0;
+  const approveCalls = [];
+  let approveHandler;
+  let currentReadback = null;
+  let currentDiffStatus = 'unapproved';
+
+  const panel = issueFinalizationPanel({
+    randomId: () => `uuid-${++idSeq}`,
+    async request(body) {
+      if (body.action === 'issue-preview') {
+        if (body.issue === 50) {
+          return {
+            repository: body.repository, issue: 50, state: 'open', status: 'needs-attention',
+            reason: '缺少验收条件', revision: 'd'.repeat(64), fields: { title: '未就绪' },
+          };
+        }
+        return {
+          repository: body.repository, issue: body.issue, state: 'open', status: 'ready',
+          card: {
+            title: '可批准工单', revision: rev, goal: '批准', scope: '工作台',
+            acceptanceItems: { AC1: '通过' },
+          },
+        };
+      }
+      if (body.action === 'issue-diff') {
+        return { repository: body.repository, issue: body.issue, status: currentDiffStatus, differences: [] };
+      }
+      if (body.action === 'issue-readback') {
+        return currentReadback;
+      }
+      if (body.action === 'issue-approve') {
+        approveCalls.push(body);
+        return approveHandler(body);
+      }
+      throw new Error('unexpected action ' + body.action);
+    },
+    add: (p, tag, text = '') => { const c = createNode(tag, text); p.append(c); return c; },
+    badge: (target, [label, tone]) => Object.assign(target, { textContent: label, className: tone }),
+    facts(parent, entries) {
+      parent.replaceChildren();
+      for (const [label, value] of entries) {
+        const div = createNode('div');
+        div.append(createNode('dt', label), createNode('dd', value ?? '—'));
+        parent.append(div);
+      }
+    },
+    githubLink: () => {},
+    stamp: value => value ?? '—',
+  });
+
+  panel.render({ project: { state: 'active', profile: { repository: 'acme/app' } } });
+
+  // 非 ready 工单隐藏批准区。
+  await panel.query('50');
+  assert.equal(byId('issue-approve-bar').hidden, true);
+  assert.equal(byId('issue-approve-submit').disabled, true);
+
+  // ready 工单展示批准区与审阅版本。
+  await panel.query('42');
+  assert.equal(byId('issue-approve-bar').hidden, false);
+  assert.equal(byId('issue-approve-revision').textContent, rev);
+  assert.equal(byId('issue-approve-submit').disabled, false);
+
+  // 首次提交返回 503 超时（回执不明），再次点击必须沿用同一 decisionId 与 operationKey。
+  approveHandler = async () => {
+    throw Object.assign(new Error('控制端响应超时'), { status: 503, code: 'control-end-timeout' });
+  };
+  await panel.approve();
+  assert.equal(approveCalls.length, 1);
+  assert.equal(approveCalls[0].confirmed, true);
+  assert.equal(approveCalls[0].revision, rev);
+  assert.equal(byId('issue-approve-status').dataset.state, 'error');
+  assert.match(byId('issue-approve-submit').textContent, /重试/);
+
+  const expectedDecisionId = approveCalls[0].decisionId;
+  const expectedOperationKey = approveCalls[0].operationKey;
+  approveHandler = async (body) => {
+    const receipt = {
+      decisionId: body.decisionId,
+      repository: body.repository,
+      issue: body.issue,
+      revision: body.revision,
+      decidedAt: '2026-12-14T00:00:00.000Z',
+      source: { type: 'workbench', actorScope: 'wb-principal-99' },
+      card: { title: '可批准工单', revision: rev, goal: '批准', scope: '工作台', acceptanceItems: { AC1: '通过' } },
+    };
+    currentReadback = receipt;
+    currentDiffStatus = 'matches';
+    return receipt;
+  };
+  await panel.approve();
+  assert.equal(approveCalls.length, 2);
+  assert.equal(approveCalls[1].decisionId, expectedDecisionId);
+  assert.equal(approveCalls[1].operationKey, expectedOperationKey);
+  assert.equal(byId('issue-diff-state').textContent, '与获批一致');
+  assert.equal(byId('issue-readback-state').textContent, '已定稿');
+  assert.match(textOf(byId('issue-readback-body')), /工作台（workbench）/);
+  assert.match(textOf(byId('issue-readback-body')), /wb-principal-99/);
+  // 同一版本已由工作台批准后禁用按钮，不再发重复批准。
+  assert.equal(byId('issue-approve-submit').disabled, true);
+  assert.equal(byId('issue-approve-submit').textContent, '当前版本已批准定稿');
+  await panel.approve();
+  assert.equal(approveCalls.length, 2);
+
+  // 未批准工单 4xx 拒绝后，下次提交生成新的 decisionId 和 operationKey。
+  currentReadback = null;
+  currentDiffStatus = 'unapproved';
+  await panel.query('45');
+  approveHandler = async () => {
+    throw Object.assign(new Error('工单版本已变化'), { status: 409, code: 'revision-mismatch' });
+  };
+  await panel.approve();
+  assert.equal(approveCalls.length, 3);
+  const rejectedDecisionId = approveCalls[2].decisionId;
+  const rejectedOperationKey = approveCalls[2].operationKey;
+  assert.equal(byId('issue-approve-status').dataset.state, 'error');
+  await panel.approve();
+  assert.equal(approveCalls.length, 4);
+  assert.notEqual(approveCalls[3].decisionId, rejectedDecisionId);
+  assert.notEqual(approveCalls[3].operationKey, rejectedOperationKey);
+
+  // 已卸载项目禁用批准按钮且不发请求。
+  panel.render({ project: { state: 'removed', profile: { repository: 'acme/app' } } });
+  assert.equal(byId('issue-approve-submit').disabled, true);
+  await panel.approve();
+  assert.equal(approveCalls.length, 4);
+});
+
+test('回执不明在刷新工作台或预览变化后仍保留原操作键与决定 ID，直到核对落库或确认未落库', async t => {
+  const nodes = new Map();
+  function createNode(tag = 'div', textContent = '') {
+    return {
+      tag, textContent, className: '', value: '', hidden: false, disabled: false, dataset: {}, children: [],
+      replaceChildren() { this.children = []; },
+      append(...items) { this.children.push(...items); },
+      setAttribute(name, value) { this[name] = value; },
+    };
+  }
+  const byId = id => (nodes.has(id) ? nodes.get(id) : (nodes.set(id, createNode()), nodes.get(id)));
+  globalThis.document = { getElementById: byId, createElement: tag => createNode(tag) };
+  t.after(() => { delete globalThis.document; });
+
+  const kv = new Map();
+  const storage = {
+    getItem: key => (kv.has(key) ? kv.get(key) : null),
+    setItem: (key, value) => { kv.set(key, String(value)); },
+    removeItem: key => { kv.delete(key); },
+  };
+
+  const rev1 = 'a'.repeat(64);
+  const rev2 = 'b'.repeat(64);
+  let idSeq = 0;
+  let currentPreview = {
+    repository: 'acme/app', issue: 42, state: 'open', status: 'ready',
+    card: { title: '工单 R1', revision: rev1, goal: '目标', scope: '范围', acceptanceItems: { AC1: '通过' } },
+  };
+  let currentReadback = null;
+  let currentDiffStatus = 'unapproved';
+  const approveCalls = [];
+  let approveHandler;
+
+  const makePanel = () => {
+    const panel = issueFinalizationPanel({
+      storage,
+      randomId: () => `reload-uuid-${++idSeq}`,
+      async request(body) {
+        if (body.action === 'issue-preview') return currentPreview;
+        if (body.action === 'issue-diff') return { repository: body.repository, issue: body.issue, status: currentDiffStatus, differences: [] };
+        if (body.action === 'issue-readback') return currentReadback;
+        if (body.action === 'issue-approve') {
+          approveCalls.push(body);
+          return approveHandler(body);
+        }
+        throw new Error('unexpected ' + body.action);
+      },
+      add: (p, tag, text = '') => { const c = createNode(tag, text); p.append(c); return c; },
+      badge: (target, [label, tone]) => Object.assign(target, { textContent: label, className: tone }),
+      facts(parent, entries) {
+        parent.replaceChildren();
+        for (const [label, value] of entries) {
+          const div = createNode('div');
+          div.append(createNode('dt', label), createNode('dd', value ?? '—'));
+          parent.append(div);
+        }
+      },
+      githubLink: () => {},
+      stamp: value => value ?? '—',
+    });
+    panel.render({ project: { state: 'active', profile: { repository: 'acme/app' } } });
+    return panel;
+  };
+
+  // 场景 1：503 回执不明后刷新工作台（新建 panel 实例），再查 #42 并点击批准，仍沿用原 operationKey 与 decisionId。
+  const panel1 = makePanel();
+  await panel1.query('42');
+  approveHandler = async () => {
+    throw Object.assign(new Error('控制端响应超时'), { status: 503, code: 'control-end-timeout' });
+  };
+  await panel1.approve();
+  assert.equal(approveCalls.length, 1);
+  const firstOpKey = approveCalls[0].operationKey;
+  const firstDecId = approveCalls[0].decisionId;
+  assert.ok(kv.size > 0, 'uncertain attempt should be persisted in storage');
+
+  // 模拟浏览器刷新：新建独立 panel 实例，仅共享 storage。
+  const panel2 = makePanel();
+  await panel2.query('42');
+  assert.equal(byId('issue-approve-bar').hidden, false);
+  assert.equal(byId('issue-approve-revision').textContent, rev1);
+  assert.match(byId('issue-approve-submit').textContent, /重试/);
+  assert.equal(byId('issue-approve-status').dataset.state, 'error');
+
+  // 场景 2：如果此时工单预览已变为 R2，原待决尝试不会消失，仍要求先沿原键核对 R1，不能直接生成新 ID 批准 R2。
+  currentPreview = {
+    repository: 'acme/app', issue: 42, state: 'open', status: 'ready',
+    card: { title: '工单 R2', revision: rev2, goal: '目标2', scope: '范围', acceptanceItems: { AC1: '通过' } },
+  };
+  await panel2.query('42');
+  assert.equal(byId('issue-approve-bar').hidden, false);
+  assert.equal(byId('issue-approve-revision').textContent, rev1);
+  assert.match(byId('issue-approve-submit').textContent, /核对原待决批准回执/);
+
+  // 点击核对发送原 (R1, firstDecId, firstOpKey)；若服务端返回 409 证明首次未落库，则清除待决并解锁 R2。
+  approveHandler = async () => {
+    throw Object.assign(new Error('工单版本已变化，请重新预览并定稿'), { status: 409, code: 'revision-mismatch' });
+  };
+  await panel2.approve();
+  assert.equal(approveCalls.length, 2);
+  assert.equal(approveCalls[1].revision, rev1);
+  assert.equal(approveCalls[1].decisionId, firstDecId);
+  assert.equal(approveCalls[1].operationKey, firstOpKey);
+  assert.equal(kv.size, 0, '4xx confirms original attempt did not land and clears persisted record');
+  assert.equal(byId('issue-approve-revision').textContent, rev2);
+  assert.equal(byId('issue-approve-submit').textContent, '批准当前版本定稿');
+  assert.match(byId('issue-approve-status').textContent, /已确认原待决批准未落库/);
+
+  // 现在批准 R2，使用全新的 operationKey 与 decisionId，并模拟首次响应丢失但实际已落库。
+  let landedReceipt;
+  approveHandler = async (body) => {
+    landedReceipt = {
+      decisionId: body.decisionId,
+      repository: body.repository,
+      issue: body.issue,
+      revision: body.revision,
+      decidedAt: '2026-12-14T00:05:00.000Z',
+      source: { type: 'workbench', actorScope: 'wb-principal-99' },
+      card: currentPreview.card,
+    };
+    throw new Error('Failed to fetch');
+  };
+  await panel2.approve();
+  assert.equal(approveCalls.length, 3);
+  assert.equal(approveCalls[2].revision, rev2);
+  assert.notEqual(approveCalls[2].decisionId, firstDecId);
+  assert.notEqual(approveCalls[2].operationKey, firstOpKey);
+  assert.ok(kv.size > 0);
+
+  // 刷新工作台后，服务端 readback 已返回该 decisionId：自动核对完成、清掉持久化待办并禁用重复批准。
+  currentReadback = landedReceipt;
+  currentDiffStatus = 'matches';
+  const panel3 = makePanel();
+  await panel3.query('42');
+  assert.equal(kv.size, 0, 'matching readback decisionId reconciles and clears persisted attempt');
+  assert.equal(byId('issue-approve-submit').disabled, true);
+  assert.equal(byId('issue-approve-submit').textContent, '当前版本已批准定稿');
+  assert.match(byId('issue-approve-status').textContent, /已核对原定稿批准已落库/);
+  await panel3.approve();
+  assert.equal(approveCalls.length, 3);
 });

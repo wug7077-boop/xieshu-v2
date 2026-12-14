@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createDaemonProxy, isControlEnd } from '@xieshu-v2/daemon-client';
+import { createDaemonCommand, createDaemonProxy, isControlEnd } from '@xieshu-v2/daemon-client';
 
 const origin = 'http://127.0.0.1:4328';
 const api = 'http://127.0.0.1:4330';
@@ -120,4 +120,21 @@ test('redirects and timeouts are unavailable, malformed JSON preserves upstream 
   assert.ok(!requests.includes('/redirect-target'));
   const invalid = await proxy({ route: 'invalid', method: 'GET' });
   assert.deepEqual(invalid, { status: 502, body: { error: '控制端沟通接口返回了无法识别的内容', code: 'bad-response' } });
+});
+
+test('createDaemonCommand honors per-route write timeout and validates invalid values', async t => {
+  const { file } = await credential(t, api);
+  assert.throws(() => createDaemonCommand({ origin, api, credentialFile: file }, 'projects/issue-approval', { timeout: 0 }), RangeError);
+  assert.throws(() => createDaemonCommand({ origin, api, credentialFile: file }, 'projects/issue-approval', { timeout: -5 }), RangeError);
+
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ ok: true }, { status: 200 }));
+
+  const defaultCmd = createDaemonCommand({ origin, api, credentialFile: file }, 'projects/pause');
+  await defaultCmd.run({ repository: 'owner/repo', operationKey: 'op-default' }, origin);
+  assert.deepEqual(timeout.mock.calls[0].arguments, [10_000]);
+
+  const slowCmd = createDaemonCommand({ origin, api, credentialFile: file }, 'projects/issue-approval', { timeout: 240_000 });
+  await slowCmd.run({ repository: 'owner/repo', operationKey: 'op-slow' }, origin);
+  assert.deepEqual(timeout.mock.calls[1].arguments, [240_000]);
 });

@@ -120,7 +120,10 @@ export function createDaemonEventProxy({
 }
 
 // 静态写路由与命令行执行器生命周期独立；卸载时等待已经受理的 HTTP 回执。
-export function createDaemonCommand(config, route) {
+export function createDaemonCommand(config, route, { timeout } = {}) {
+  if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0)) {
+    throw new RangeError('控制端写路由超时须为正数毫秒');
+  }
   const active = new Set();
   let accepting = true;
   async function submit(body, requestOrigin) {
@@ -129,7 +132,8 @@ export function createDaemonCommand(config, route) {
       code: 'control-end-unavailable', operationKey });
     let proxy;
     try {
-      proxy = createDaemonProxy({ ...config, routes: [['POST', route]], label: route });
+      const routeRule = timeout === undefined ? ['POST', route] : ['POST', route, timeout];
+      proxy = createDaemonProxy({ ...config, routes: [routeRule], label: route });
     } catch {
       throw Object.assign(new Error('控制端沟通接口地址须为有效的本机回环地址'), { status: 503,
         code: 'control-end-unavailable', operationKey });

@@ -92,7 +92,13 @@ async function request(body, endpoint = 'api/projects') {
       : {},
   );
   const data = await response.json();
-  if (!response.ok) throw Object.assign(new Error(data.error), { status: response.status });
+  if (!response.ok) {
+    throw Object.assign(new Error(data.error || '请求失败'), {
+      status: response.status,
+      ...(data.code !== undefined && { code: data.code }),
+      ...(data.operationKey !== undefined && { operationKey: data.operationKey }),
+    });
+  }
   return data;
 }
 
