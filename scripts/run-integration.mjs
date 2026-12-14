@@ -15,11 +15,16 @@ function parsePositiveInt(value) {
   return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+export function suiteCommand(spec) {
+  const match = /^(.+\.mjs):(\d+\/\d+)$/.exec(spec);
+  return match ? [match[1], '--shard', match[2]] : [spec];
+}
+
 function runOne(suite, env, active) {
   const startedAt = Date.now();
   return new Promise(resolve => {
     const detached = process.platform !== 'win32';
-    const child = spawn(process.execPath, [suite], {
+    const child = spawn(process.execPath, suiteCommand(suite), {
       env,
       detached,
       stdio: ['ignore', 'pipe', 'pipe'],

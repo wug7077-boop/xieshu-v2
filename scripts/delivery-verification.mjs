@@ -175,8 +175,31 @@ export function selectIntegration(event, attempt, files) {
 }
 
 const git = (...args) => execFileSync('git', args, { encoding: 'utf8' }).trimEnd();
+const gitWithEnv = (env, ...args) => execFileSync('git', args, { encoding: 'utf8', env }).trimEnd();
 
 const hex = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
+
+export function expandMatrixSuites(selection) {
+  if (!selection || !Array.isArray(selection.suites) || !selection.suites.length) return [];
+  if (selection.mode === 'full') {
+    return [
+      readOnly,
+      continuation,
+      deliveryCore,
+      `${entrypoints}:1/2`,
+      `${entrypoints}:2/2`,
+    ];
+  }
+  const expanded = [];
+  for (const suite of selection.suites) {
+    if (suite === entrypoints) {
+      expanded.push(`${entrypoints}:1/2`, `${entrypoints}:2/2`);
+    } else {
+      expanded.push(suite);
+    }
+  }
+  return expanded;
+}
 
 function gitAuthArgs(env) {
   if (!env.GITHUB_TOKEN) return [];
@@ -197,25 +220,54 @@ export function prepareRerunMerge(env) {
   if (typeof baseRef !== 'string' || !baseRef.length || !hex(headSha)) {
     throw new Error('缺少重测所需的目标分支或候选 SHA');
   }
+  const pinnedBaseSha = env.RERUN_BASE_SHA || '';
+  if (pinnedBaseSha && !hex(pinnedBaseSha)) {
+    throw new Error('指定的重测目标分支 SHA 格式无效');
+  }
   git('check-ref-format', 'refs/heads/' + baseRef);
   const authArgs = gitAuthArgs(env);
+  if (git('rev-parse', '--is-shallow-repository') === 'true') {
+    git(...authArgs, 'fetch', '--no-tags', '--unshallow', 'origin');
+  }
   git(...authArgs, 'fetch', '--no-tags', 'origin', 'refs/heads/' + baseRef);
-  const baseSha = git('rev-parse', '--verify', 'FETCH_HEAD^{commit}');
+  let baseSha;
+  if (pinnedBaseSha) {
+    try {
+      baseSha = git('rev-parse', '--verify', pinnedBaseSha + '^{commit}');
+    } catch {
+      git(...authArgs, 'fetch', '--no-tags', 'origin', pinnedBaseSha);
+      baseSha = git('rev-parse', '--verify', pinnedBaseSha + '^{commit}');
+    }
+    if (baseSha !== pinnedBaseSha) {
+      throw new Error('无法定位指定的重测目标分支提交');
+    }
+  } else {
+    baseSha = git('rev-parse', '--verify', 'FETCH_HEAD^{commit}');
+  }
   git(...authArgs, 'fetch', '--no-tags', 'origin', headSha);
   git('rev-parse', '--verify', headSha + '^{commit}');
   git('checkout', '--detach', baseSha);
-  git('-c', 'user.name=xieshu-ci', '-c', 'user.email=xieshu-ci@users.noreply.github.com',
+  const mergeDate = env.RERUN_MERGE_DATE || `${Math.floor(Date.now() / 1000)} +0000`;
+  gitWithEnv(
+    { ...env, GIT_AUTHOR_DATE: mergeDate, GIT_COMMITTER_DATE: mergeDate },
+    '-c', 'user.name=xieshu-ci', '-c', 'user.email=xieshu-ci@users.noreply.github.com',
     '-c', 'commit.gpgSign=false', '-c', 'core.hooksPath=/dev/null',
-    'merge', '--no-ff', '--no-edit', '-m', 'Xieshu rerun verification merge', headSha);
+    'merge', '--no-ff', '--no-edit', '-m', 'Xieshu rerun verification merge', headSha,
+  );
   const testedSha = git('rev-parse', 'HEAD');
   const parents = git('show', '-s', '--format=%P', testedSha).split(' ');
   if (parents.length !== 2 || parents[0] !== baseSha || parents[1] !== headSha) {
     throw new Error('重测本地合并结果与最新目标分支或批准的候选版本不符');
   }
-  if (env.GITHUB_OUTPUT) {
-    appendFileSync(env.GITHUB_OUTPUT, `base=${baseSha}\ncommit=${testedSha}\n`);
+  if (env.EXPECTED_TESTED_SHA) {
+    if (!hex(env.EXPECTED_TESTED_SHA) || testedSha !== env.EXPECTED_TESTED_SHA) {
+      throw new Error('重测本地合并结果与计划阶段的验证提交不一致');
+    }
   }
-  return { baseSha, headSha, testedSha };
+  if (env.GITHUB_OUTPUT) {
+    appendFileSync(env.GITHUB_OUTPUT, `base=${baseSha}\ncommit=${testedSha}\nmerge_date=${mergeDate}\n`);
+  }
+  return { baseSha, headSha, testedSha, mergeDate };
 }
 
 function verificationInput(event, payload, eventSha, testedSha, attempt, mergedBaseSha = '') {
@@ -259,7 +311,7 @@ function run(command, args, env) {
   if (result.status !== 0) throw new Error(command + ' ' + args.join(' ') + ' 执行失败：' + (result.status ?? result.signal));
 }
 
-function verify(env) {
+function buildPlan(env) {
   const event = env.GITHUB_EVENT_NAME;
   const payload = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, 'utf8'));
   const attempt = Number(env.GITHUB_RUN_ATTEMPT);
@@ -269,6 +321,81 @@ function verify(env) {
   const files = git('diff', '--no-renames', '--name-only', '-z', versions.baseSha, versions.testedSha).split('\0').filter(Boolean);
   const selection = selectIntegration(event, attempt, files);
   const receipt = { repository: env.GITHUB_REPOSITORY, event, runId: env.GITHUB_RUN_ID, attempt, ...versions, ...selection };
+  const artifact = ['delivery-verification', receipt.runId, attempt, versions.headSha, versions.baseSha, versions.testedSha].join('-');
+  const matrixSuites = expandMatrixSuites(selection);
+  return { versions, selection, receipt, artifact, matrixSuites };
+}
+
+export function planVerification(env) {
+  const { versions, selection, receipt, artifact, matrixSuites } = buildPlan(env);
+  if (env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(env.GITHUB_STEP_SUMMARY,
+      `### 交付验证计划\n\n候选 \`${versions.headSha}\`，目标 \`${versions.baseSha}\`，实际检出 \`${versions.testedSha}\`。\n\n${selection.reason}。集成用例：${selection.suites.join('、') || '本次不适用'}。\n`);
+  }
+  if (env.GITHUB_OUTPUT) {
+    const lines = [
+      `head_sha=${versions.headSha}`,
+      `base_sha=${versions.baseSha}`,
+      `tested_sha=${versions.testedSha}`,
+      `mode=${selection.mode}`,
+      `artifact=${artifact}`,
+      `has_integration=${matrixSuites.length > 0 ? 'true' : 'false'}`,
+      `suites_json=${JSON.stringify(matrixSuites)}`,
+      `receipt_json=${JSON.stringify(receipt)}`,
+    ];
+    appendFileSync(env.GITHUB_OUTPUT, lines.join('\n') + '\n');
+  }
+  return { versions, selection, receipt, artifact, matrixSuites };
+}
+
+export function finalizeVerification(env) {
+  if (env.PREPARE_RESULT !== 'success') {
+    throw new Error('前置准备或架构检查未通过：' + (env.PREPARE_RESULT || 'unknown'));
+  }
+  let receipt;
+  try {
+    receipt = JSON.parse(env.RECEIPT_JSON || '');
+  } catch {
+    throw new Error('缺少或无法解析验证计划回执');
+  }
+  if (!receipt || typeof receipt !== 'object' ||
+      !/^\d+$/.test(String(receipt.runId ?? '')) ||
+      !Number.isSafeInteger(receipt.attempt) || receipt.attempt < 1 ||
+      ![receipt.headSha, receipt.baseSha, receipt.testedSha].every(hex) ||
+      !Array.isArray(receipt.suites)) {
+    throw new Error('验证计划回执字段不完整');
+  }
+  if (env.UNIT_RESULT !== 'success') {
+    throw new Error('全量单测未通过：' + (env.UNIT_RESULT || 'unknown'));
+  }
+  const needsIntegration = receipt.suites.length > 0;
+  if (env.HAS_INTEGRATION && (env.HAS_INTEGRATION === 'true') !== needsIntegration) {
+    throw new Error('集成验证标记与计划回执不一致');
+  }
+  const integrationResult = env.INTEGRATION_RESULT || '';
+  if (needsIntegration) {
+    if (integrationResult !== 'success') {
+      throw new Error('集成验证未通过：' + (integrationResult || 'unknown'));
+    }
+  } else if (integrationResult !== 'skipped' && integrationResult !== 'success') {
+    throw new Error('集成验证状态异常：' + (integrationResult || 'unknown'));
+  }
+  const artifact = ['delivery-verification', receipt.runId, receipt.attempt, receipt.headSha, receipt.baseSha, receipt.testedSha].join('-');
+  writeFileSync(path.join(env.RUNNER_TEMP, 'delivery-verification.json'), JSON.stringify({
+    ...receipt, status: 'passed', basicChecks: ['npm run check:architecture', 'npm test'],
+  }, null, 2) + '\n');
+  if (env.GITHUB_OUTPUT) {
+    appendFileSync(env.GITHUB_OUTPUT, 'artifact=' + artifact + '\n');
+  }
+  if (env.GITHUB_STEP_SUMMARY) {
+    appendFileSync(env.GITHUB_STEP_SUMMARY,
+      `### 交付验证\n\n候选 \`${receipt.headSha}\`，目标 \`${receipt.baseSha}\`，实际检出 \`${receipt.testedSha}\`。\n\n${receipt.reason}。集成用例：${receipt.suites.join('、') || '本次不适用'}。\n\n本轮所选检查全部通过。\n`);
+  }
+  return { receipt, artifact };
+}
+
+function verify(env) {
+  const { versions, selection, receipt, artifact } = buildPlan(env);
   appendFileSync(env.GITHUB_STEP_SUMMARY,
     `### 交付验证\n\n候选 \`${versions.headSha}\`，目标 \`${versions.baseSha}\`，实际检出 \`${versions.testedSha}\`。\n\n${selection.reason}。集成用例：${selection.suites.join('、') || '本次不适用'}。\n`);
   if (selection.suites.length) {
@@ -282,13 +409,14 @@ function verify(env) {
   writeFileSync(path.join(env.RUNNER_TEMP, 'delivery-verification.json'), JSON.stringify({
     ...receipt, status: 'passed', basicChecks: ['npm run check:architecture', 'npm test'],
   }, null, 2) + '\n');
-  const name = ['delivery-verification', receipt.runId, attempt, versions.headSha, versions.baseSha, versions.testedSha].join('-');
-  appendFileSync(env.GITHUB_OUTPUT, 'artifact=' + name + '\n');
+  appendFileSync(env.GITHUB_OUTPUT, 'artifact=' + artifact + '\n');
   appendFileSync(env.GITHUB_STEP_SUMMARY, '\n本轮所选检查全部通过。\n');
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
   if (process.argv[2] === 'prepare') prepareRerunMerge(process.env);
+  else if (process.argv[2] === 'plan') planVerification(process.env);
+  else if (process.argv[2] === 'finalize') finalizeVerification(process.env);
   else if (process.argv[2] === undefined) verify(process.env);
   else throw new Error('不支持的验证子命令 ' + process.argv[2]);
 }

@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url';
 import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { Client, Connection } from '@temporalio/client';
-import { NativeConnection, Worker } from '@temporalio/worker';
+import { NativeConnection, Worker, bundleWorkflowCode } from '@temporalio/worker';
 import proto from '@temporalio/proto';
 import { watchForChange } from '../../src/control/activity-watch.mjs';
 import { acceptanceDefinition, acceptanceDigest, acceptanceSubject } from '../../src/business/acceptance/index.mjs';
@@ -67,9 +67,21 @@ async function startServer() {
     },
   };
 }
+const bundleCache = new Map();
+function workflowBundleFor(workflowsPath) {
+  let pending = bundleCache.get(workflowsPath);
+  if (!pending) {
+    pending = bundleWorkflowCode({ workflowsPath });
+    bundleCache.set(workflowsPath, pending);
+  }
+  return pending;
+}
 async function startWorker(server, taskQueue, workflowsPath, activities) {
-  const native = await NativeConnection.connect({ address: server.address });
-  const worker = await Worker.create({ connection: native, taskQueue, workflowsPath, activities });
+  const [native, workflowBundle] = await Promise.all([
+    NativeConnection.connect({ address: server.address }),
+    workflowBundleFor(workflowsPath),
+  ]);
+  const worker = await Worker.create({ connection: native, taskQueue, workflowBundle, activities });
   const running = worker.run();
   return { async stop() { worker.shutdown(); await running; await native.close(); } };
 }
@@ -302,7 +314,7 @@ async function main() {
         assert.equal(history.events.filter(event =>
           ['pushInitialCandidate', 'publishCandidate', 'mergeCandidate'].includes(
             event.activityTaskScheduledEventAttributes?.activityType?.name)).length, 0, '没有推送或建 PR 活动');
-        await Worker.runReplayHistory({workflowsPath: nonDeliveryWorkflow}, await handle.fetchHistory(), handle.workflowId);
+        await Worker.runReplayHistory({workflowBundle: await workflowBundleFor(nonDeliveryWorkflow)}, await handle.fetchHistory(), handle.workflowId);
         const invalid = await server.client.workflow.start('readOnlyAcceptance', {
           workflowId: 'invalid-read-only-intake', taskQueue, args: [{...request, acceptance: undefined}],
         });
@@ -352,7 +364,7 @@ async function main() {
         const history = await historyOf(handle);
         assert.equal(failuresOf(history, 'watchAcceptanceConclusion').length, 1, '失败的观察记入历史一次');
         assert.equal(history.events.filter(event => event.timerCanceledEventAttributes).length, 1, '复核信号立即取消等待中的退避定时器');
-        await Worker.runReplayHistory({workflowsPath: nonDeliveryWorkflow}, await handle.fetchHistory(), handle.workflowId);
+        await Worker.runReplayHistory({workflowBundle: await workflowBundleFor(nonDeliveryWorkflow)}, await handle.fetchHistory(), handle.workflowId);
       } finally {
         await worker.stop();
       }

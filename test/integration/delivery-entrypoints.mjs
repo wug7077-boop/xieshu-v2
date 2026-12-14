@@ -3,19 +3,42 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 
-// Ordered longest-first (LPT) so concurrent execution minimizes tail wall-clock time.
+// Ordered longest-first (LPT) so concurrent execution and sharding minimize tail wall-clock time.
 const scenarios = [
-  ['slice-pr-delivery.mjs', 'split-repair-lost-feedback', ['split-repair'], {XIESHU_SLICE_LOST_FEEDBACK_TRIAL: '1'}],
-  ['slice-pr-delivery.mjs', 'combined-pr', ['combined'], {}],
-  ['issue-intake.mjs', 'review-plugin-toggle', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'plugin-toggle'}],
-  ['issue-intake.mjs', 'managed-default-v2', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1'}],
-  ['issue-intake.mjs', 'review-paused', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'paused'}],
-  ['issue-intake.mjs', 'managed-intake-recovery', [], {}],
-  ['issue-intake.mjs', 'review-stale-head', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'stale-head'}],
-  ['issue-intake.mjs', 'managed-issue-revision', [], {XIESHU_ISSUE_ADMISSION_TRIAL: 'revision'}],
-  ['issue-intake.mjs', 'managed-hook-preflight', [], {XIESHU_ISSUE_ADMISSION_TRIAL: 'hook-preflight'}],
+  ['slice-pr-delivery.mjs', 'split-repair-lost-feedback', ['split-repair'], {XIESHU_SLICE_LOST_FEEDBACK_TRIAL: '1'}, 67],
+  ['slice-pr-delivery.mjs', 'combined-pr', ['combined'], {}, 55],
+  ['issue-intake.mjs', 'review-plugin-toggle', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'plugin-toggle'}, 36],
+  ['issue-intake.mjs', 'managed-default-v2', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1'}, 35],
+  ['issue-intake.mjs', 'review-paused', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'paused'}, 34],
+  ['issue-intake.mjs', 'managed-intake-recovery', [], {}, 30],
+  ['issue-intake.mjs', 'review-stale-head', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'stale-head'}, 13],
+  ['issue-intake.mjs', 'managed-issue-revision', [], {XIESHU_ISSUE_ADMISSION_TRIAL: 'revision'}, 12],
+  ['issue-intake.mjs', 'managed-hook-preflight', [], {XIESHU_ISSUE_ADMISSION_TRIAL: 'hook-preflight'}, 7],
 ];
 
+function selectShard(allScenarios) {
+  const shardFlagIndex = process.argv.indexOf('--shard');
+  const raw = shardFlagIndex >= 0 ? process.argv[shardFlagIndex + 1] : process.env.XIESHU_ENTRYPOINTS_SHARD;
+  if (!raw) return allScenarios;
+  const match = /^(\d+)\/(\d+)$/.exec(raw);
+  const index = match ? Number(match[1]) : NaN;
+  const total = match ? Number(match[2]) : NaN;
+  if (!Number.isSafeInteger(total) || total < 1 || !Number.isSafeInteger(index) || index < 1 || index > total) {
+    throw new Error(`Invalid delivery-entrypoints shard: ${raw}`);
+  }
+  const bins = Array.from({length: total}, () => ({load: 0, items: []}));
+  for (const item of allScenarios) {
+    let best = bins[0];
+    for (let i = 1; i < bins.length; i++) {
+      if (bins[i].load < best.load) best = bins[i];
+    }
+    best.items.push(item);
+    best.load += item[4];
+  }
+  return bins[index - 1].items;
+}
+
+const selectedScenarios = selectShard(scenarios);
 const scratch = await mkdtemp(path.join(tmpdir(), 'xieshu-delivery-entrypoints-'));
 const baseEnv = {...process.env, XIESHU_ISSUE_CORE_V2_TRIAL: '', XIESHU_REVIEW_RECOVERY_TRIAL: '', XIESHU_ISSUE_ADMISSION_TRIAL: ''};
 delete baseEnv.XIESHU_DELIVERY_ENGINE;
@@ -23,8 +46,8 @@ delete baseEnv.XIESHU_DELIVERY_ENGINE;
 const parsedConcurrency = Number(process.env.XIESHU_ENTRYPOINTS_CONCURRENCY);
 const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
 const concurrency = Number.isSafeInteger(parsedConcurrency) && parsedConcurrency > 0
-  ? Math.min(scenarios.length, parsedConcurrency)
-  : Math.min(scenarios.length, Math.min(4, Math.max(2, cpus)));
+  ? Math.min(selectedScenarios.length, parsedConcurrency)
+  : Math.min(selectedScenarios.length, Math.min(4, Math.max(2, cpus)));
 
 const active = new Set();
 const terminate = (signal = 'SIGTERM') => {
@@ -72,9 +95,9 @@ function runScenario([script, name, args, env]) {
 }
 
 try {
-  const queue = [...scenarios];
+  const queue = [...selectedScenarios];
   const failures = [];
-  const workers = Array.from({length: concurrency}, async () => {
+  const workers = Array.from({length: Math.max(1, concurrency)}, async () => {
     while (queue.length && !failures.length) {
       const next = queue.shift();
       try {

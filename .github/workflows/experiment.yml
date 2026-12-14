@@ -61,6 +61,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   experiment:
     name: Run iteration experiment
@@ -97,12 +101,36 @@ jobs:
         uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: 'npm'
+
+      - name: Cache Temporal CLI
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/xieshu-temporal-cli
+          key: temporal-cli-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bin/setup-experiment.sh') }}
+
+      - name: Cache Node compile cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/xieshu-node-compile-cache
+          key: node-compile-cache-exp-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            node-compile-cache-exp-${{ runner.os }}-${{ runner.arch }}-node24-
+            node-compile-cache-
 
       - name: Install dependencies without lifecycle scripts
-        run: npm ci --ignore-scripts
+        run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
 
       - name: Install pinned Temporal CLI
-        run: npm run experiment:setup
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEMPORAL_CLI="$HOME/.cache/xieshu-temporal-cli/temporal" npm run experiment:setup
+          mkdir -p "$HOME/.cache/xieshu-temporal-cli"
+          cli="$(git rev-parse --path-format=absolute --git-common-dir)/experiment-tools/temporal"
+          if [[ ! -f "$HOME/.cache/xieshu-temporal-cli/temporal" ]]; then
+            install -m 755 "$cli" "$HOME/.cache/xieshu-temporal-cli/temporal"
+          fi
 
       - name: Run experiment
         shell: bash
@@ -144,7 +172,7 @@ jobs:
           [[ "$base" =~ ^[0-9a-f]{40}$ ]] || { echo "base control is not a full commit SHA" >&2; exit 1; }
           git cat-file -e "${base}^{commit}"
 
-          XIESHU_BASE_SELECTION="$selection" npm run experiment -- --base "$base" --out "$out"
+          NODE_COMPILE_CACHE="$HOME/.cache/xieshu-node-compile-cache" XIESHU_BASE_SELECTION="$selection" npm run experiment -- --base "$base" --out "$out"
 
       - name: Generate product flow document for main
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

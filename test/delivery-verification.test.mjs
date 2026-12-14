@@ -5,8 +5,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { selectIntegration } from '../scripts/delivery-verification.mjs';
-import { runIntegrationSuites } from '../scripts/run-integration.mjs';
+import {
+  expandMatrixSuites,
+  finalizeVerification,
+  planVerification,
+  selectIntegration,
+} from '../scripts/delivery-verification.mjs';
+import { runIntegrationSuites, suiteCommand } from '../scripts/run-integration.mjs';
+import { discoverUnitTests, partitionUnitTests } from '../scripts/run-unit-shard.mjs';
 
 const script = fileURLToPath(new URL('../scripts/delivery-verification.mjs', import.meta.url));
 
@@ -302,4 +308,200 @@ if (!existsSync(${JSON.stringify(markerA)})) process.exit(2);
 
   const failed = await runIntegrationSuites([scriptFail], { ...process.env, XIESHU_INTEGRATION_CONCURRENCY: '1' });
   assert.equal(failed, false);
+});
+
+test('expandMatrixSuites、suiteCommand 与 partitionUnitTests 保持完整覆盖且无遗漏重复', () => {
+  assert.deepEqual(expandMatrixSuites({ mode: 'docs', suites: [] }), []);
+  assert.deepEqual(expandMatrixSuites({ mode: 'unit-only', suites: [] }), []);
+  assert.deepEqual(expandMatrixSuites({ mode: 'full', suites: ['npm run test:integration'] }), [
+    'test/integration/read-only-acceptance.mjs',
+    'test/integration/issue-continuation.mjs',
+    'test/integration/delivery-core-v2.mjs',
+    'test/integration/delivery-entrypoints.mjs:1/2',
+    'test/integration/delivery-entrypoints.mjs:2/2',
+  ]);
+  assert.deepEqual(expandMatrixSuites({
+    mode: 'selected',
+    suites: ['test/integration/delivery-entrypoints.mjs', 'test/integration/read-only-acceptance.mjs'],
+  }), [
+    'test/integration/delivery-entrypoints.mjs:1/2',
+    'test/integration/delivery-entrypoints.mjs:2/2',
+    'test/integration/read-only-acceptance.mjs',
+  ]);
+  assert.deepEqual(suiteCommand('test/integration/delivery-core-v2.mjs'), ['test/integration/delivery-core-v2.mjs']);
+  assert.deepEqual(suiteCommand('test/integration/delivery-entrypoints.mjs:2/2'),
+    ['test/integration/delivery-entrypoints.mjs', '--shard', '2/2']);
+
+  const allFiles = discoverUnitTests('test');
+  assert.ok(allFiles.length >= 50);
+  const shards = partitionUnitTests(allFiles, 4);
+  assert.equal(shards.length, 4);
+  const flattened = shards.flatMap(shard => shard.files);
+  assert.equal(flattened.length, allFiles.length);
+  assert.deepEqual([...new Set(flattened)].sort(), [...allFiles].sort());
+  const loads = shards.map(shard => shard.load);
+  assert.ok(Math.max(...loads) - Math.min(...loads) <= 10, `expected balanced shard loads, got ${loads.join(',')}`);
+  assert.throws(() => partitionUnitTests(allFiles, 0), /positive integer/);
+});
+
+test('plan 与 finalize 子命令在多 runner 分片与跨 runner 重测合并下保持回执一致且失败闭环', t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'delivery-verification-fanout-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const remoteDir = path.join(root, 'remote.git');
+  const seedDir = path.join(root, 'seed');
+  const workA = path.join(root, 'work-a');
+  const workB = path.join(root, 'work-b');
+  const gitIn = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+    '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args],
+    { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+  gitIn(root, 'init', '--bare', remoteDir);
+  gitIn(remoteDir, 'config', 'uploadpack.allowReachableSHA1InWant', 'true');
+  gitIn(root, 'clone', remoteDir, seedDir);
+  gitIn(seedDir, 'checkout', '-b', 'main');
+  writeFileSync(path.join(seedDir, 'README.md'), 'base\n');
+  gitIn(seedDir, 'add', '.');
+  gitIn(seedDir, 'commit', '-m', 'base');
+  const base0 = gitIn(seedDir, 'rev-parse', 'HEAD');
+  gitIn(seedDir, 'push', 'origin', 'main');
+
+  gitIn(seedDir, 'checkout', '-b', 'feat', base0);
+  writeFileSync(path.join(seedDir, 'README.md'), 'docs-update\n');
+  gitIn(seedDir, 'add', 'README.md');
+  gitIn(seedDir, 'commit', '-m', 'docs update');
+  const headSha = gitIn(seedDir, 'rev-parse', 'HEAD');
+  gitIn(seedDir, 'push', 'origin', 'feat');
+
+  gitIn(seedDir, 'checkout', '--detach', base0);
+  gitIn(seedDir, 'merge', '--no-ff', headSha, '-m', 'initial merge');
+  const merged0 = gitIn(seedDir, 'rev-parse', 'HEAD');
+  gitIn(seedDir, 'push', 'origin', `${merged0}:refs/pull/88/merge`);
+
+  // Advance main so rerun merges onto base1.
+  gitIn(seedDir, 'checkout', 'main');
+  writeFileSync(path.join(seedDir, 'other.txt'), 'main-advanced\n');
+  gitIn(seedDir, 'add', 'other.txt');
+  gitIn(seedDir, 'commit', '-m', 'advance main');
+  const base1 = gitIn(seedDir, 'rev-parse', 'HEAD');
+  gitIn(seedDir, 'push', 'origin', 'main');
+
+  for (const dir of [workA, workB]) {
+    gitIn(root, 'clone', remoteDir, dir);
+    gitIn(dir, 'fetch', 'origin', 'refs/pull/88/merge');
+    gitIn(dir, 'checkout', '--detach', merged0);
+  }
+
+  const eventFile = path.join(root, 'event.json');
+  writeFileSync(eventFile, JSON.stringify({
+    pull_request: { number: 88, base: { ref: 'main', sha: base0 }, head: { sha: headSha } },
+  }));
+  const baseEnv = {
+    ...process.env,
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_EVENT_PATH: eventFile,
+    GITHUB_SHA: merged0,
+    GITHUB_RUN_ID: '8801',
+    GITHUB_REPOSITORY: 'owner/repo',
+    RUNNER_TEMP: root,
+  };
+
+  // Attempt 1 (docs only): plan produces has_integration=false, finalize accepts INTEGRATION_RESULT=skipped.
+  const planOut1 = path.join(root, 'plan-1.out');
+  const sum1 = path.join(root, 'sum-1.md');
+  execFileSync(process.execPath, [script, 'plan'], {
+    cwd: workA,
+    env: { ...baseEnv, GITHUB_RUN_ATTEMPT: '1', CHECKED_OUT_SHA: merged0, GITHUB_OUTPUT: planOut1, GITHUB_STEP_SUMMARY: sum1 },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const outputs1 = Object.fromEntries(
+    readFileSync(planOut1, 'utf8').trim().split('\n').map(line => {
+      const idx = line.indexOf('=');
+      return [line.slice(0, idx), line.slice(idx + 1)];
+    }),
+  );
+  assert.equal(outputs1.mode, 'docs');
+  assert.equal(outputs1.has_integration, 'false');
+  assert.equal(outputs1.suites_json, '[]');
+
+  assert.throws(() => finalizeVerification({
+    ...baseEnv, PREPARE_RESULT: 'success', UNIT_RESULT: 'failure', INTEGRATION_RESULT: 'skipped',
+    HAS_INTEGRATION: 'false', RECEIPT_JSON: outputs1.receipt_json,
+  }), /全量单测未通过/);
+  const fin1 = finalizeVerification({
+    ...baseEnv, PREPARE_RESULT: 'success', UNIT_RESULT: 'success', INTEGRATION_RESULT: 'skipped',
+    HAS_INTEGRATION: 'false', RECEIPT_JSON: outputs1.receipt_json,
+    GITHUB_OUTPUT: path.join(root, 'fin-1.out'), GITHUB_STEP_SUMMARY: sum1,
+  });
+  assert.equal(fin1.artifact, `delivery-verification-8801-1-${headSha}-${base0}-${merged0}`);
+
+  // Attempt 2: two independent worktrees reproduce the exact same local merge SHA using merge_date & base_sha.
+  const prepOutA = path.join(root, 'prep-a.out');
+  execFileSync(process.execPath, [script, 'prepare'], {
+    cwd: workA,
+    env: { ...baseEnv, GITHUB_RUN_ATTEMPT: '2', GITHUB_OUTPUT: prepOutA },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const prepA = Object.fromEntries(
+    readFileSync(prepOutA, 'utf8').trim().split('\n').map(line => {
+      const idx = line.indexOf('=');
+      return [line.slice(0, idx), line.slice(idx + 1)];
+    }),
+  );
+  assert.equal(prepA.base, base1);
+  assert.ok(prepA.merge_date);
+
+  const prepOutB = path.join(root, 'prep-b.out');
+  execFileSync(process.execPath, [script, 'prepare'], {
+    cwd: workB,
+    env: {
+      ...baseEnv, GITHUB_RUN_ATTEMPT: '2', GITHUB_OUTPUT: prepOutB,
+      RERUN_BASE_SHA: prepA.base, RERUN_MERGE_DATE: prepA.merge_date, EXPECTED_TESTED_SHA: prepA.commit,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  assert.equal(gitIn(workB, 'rev-parse', 'HEAD'), prepA.commit);
+
+  // Mismatched EXPECTED_TESTED_SHA is rejected immediately.
+  gitIn(workB, 'checkout', '--detach', merged0);
+  assert.throws(() => execFileSync(process.execPath, [script, 'prepare'], {
+    cwd: workB,
+    env: {
+      ...baseEnv, GITHUB_RUN_ATTEMPT: '2',
+      RERUN_BASE_SHA: prepA.base, RERUN_MERGE_DATE: prepA.merge_date, EXPECTED_TESTED_SHA: 'f'.repeat(40),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }), /计划阶段的验证提交不一致/);
+
+  // Attempt 2 plan requires full matrix integration; finalize rejects skipped/failed integration and passes on success.
+  const planOut2 = path.join(root, 'plan-2.out');
+  execFileSync(process.execPath, [script, 'plan'], {
+    cwd: workA,
+    env: {
+      ...baseEnv, GITHUB_RUN_ATTEMPT: '2', CHECKED_OUT_SHA: prepA.commit, MERGED_BASE_SHA: prepA.base,
+      GITHUB_OUTPUT: planOut2, GITHUB_STEP_SUMMARY: sum1,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const outputs2 = Object.fromEntries(
+    readFileSync(planOut2, 'utf8').trim().split('\n').map(line => {
+      const idx = line.indexOf('=');
+      return [line.slice(0, idx), line.slice(idx + 1)];
+    }),
+  );
+  assert.equal(outputs2.mode, 'full');
+  assert.equal(outputs2.has_integration, 'true');
+  assert.equal(JSON.parse(outputs2.suites_json).length, 5);
+  assert.throws(() => finalizeVerification({
+    ...baseEnv, PREPARE_RESULT: 'success', UNIT_RESULT: 'success', INTEGRATION_RESULT: 'skipped',
+    HAS_INTEGRATION: 'true', RECEIPT_JSON: outputs2.receipt_json,
+  }), /集成验证未通过/);
+  const fin2 = finalizeVerification({
+    ...baseEnv, PREPARE_RESULT: 'success', UNIT_RESULT: 'success', INTEGRATION_RESULT: 'success',
+    HAS_INTEGRATION: 'true', RECEIPT_JSON: outputs2.receipt_json,
+    GITHUB_OUTPUT: path.join(root, 'fin-2.out'), GITHUB_STEP_SUMMARY: sum1,
+  });
+  assert.equal(fin2.artifact, `delivery-verification-8801-2-${headSha}-${base1}-${prepA.commit}`);
+  const finalReceipt = JSON.parse(readFileSync(path.join(root, 'delivery-verification.json'), 'utf8'));
+  assert.deepEqual([finalReceipt.headSha, finalReceipt.baseSha, finalReceipt.testedSha, finalReceipt.mode, finalReceipt.status],
+    [headSha, base1, prepA.commit, 'full', 'passed']);
 });
