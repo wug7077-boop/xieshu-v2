@@ -11,12 +11,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - id: checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - id: prepare
@@ -35,7 +35,7 @@ jobs:
           MERGED_BASE_SHA: ${{ steps.prepare.outputs.base }}
         run: node scripts/delivery-verification.mjs
       - name: Save verification receipt
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.verify.outputs.artifact }}
           path: ${{ runner.temp }}/delivery-verification.json

@@ -34,7 +34,12 @@ const other = '22222222-2222-4222-8222-222222222222';
 test('the task conversation HTTP timeline exposes V2 delivery milestones', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'communication-milestones-'));
   const store = openProjectStore(path.join(home, 'registry.sqlite'));
-  t.after(async () => { store.close(); await rm(home, {recursive: true, force: true}); });
+  let listening;
+  t.after(async () => {
+    await listening?.close();
+    store.close();
+    await rm(home, {recursive: true, force: true});
+  });
   store.put({state: 'active', profile: {repository}});
   const service = communicationService(store);
   const thread = service.bind({repository, issue: 7, session});
@@ -57,8 +62,7 @@ test('the task conversation HTTP timeline exposes V2 delivery milestones', async
   assert.equal(consumeDeliveryTransitions(store), phases.length);
   assert.equal(consumeDeliveryTransitions(store), 0);
 
-  const listening = await listenCommunication(service, {port: 0});
-  t.after(() => listening.close());
+  listening = await listenCommunication(service, {port: 0});
   const env = {XIESHU_COMMUNICATION_HOME: home};
   grantAccess(store, {role: 'workbench', repository, threadId, api: listening.url, env});
   const {token} = machineCredential('workbench', undefined, env);
@@ -693,10 +697,15 @@ test('new client on an older controller resolves bare tasks only from the authen
 
 test('CLI resolves a legacy task in its repository and selects the requested instance for the same issue', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'communication-subjects-'));
-  t.after(() => rm(home, {recursive: true, force: true}));
   const state = path.join(home, 'registry.sqlite');
-  const store = openProjectStore(state);
-  t.after(() => store.close());
+  let store;
+  let server;
+  t.after(async () => {
+    await server?.close();
+    store?.close();
+    await rm(home, {recursive: true, force: true});
+  });
+  store = openProjectStore(state);
   store.put({state: 'active', profile: {repository, baseBranch: 'main'}});
   const {projectId} = store.projectIdentity(repository);
   store.putContainer({projectId, containerId: 'acceptance', name: 'checks', businessType: 'read-only'});
@@ -705,8 +714,7 @@ test('CLI resolves a legacy task in its repository and selects the requested ins
     sessionId: oldSession, boundAt: '2026-11-01T00:00:00Z', readSequence: 0};
   store.putCommunicationThread(oldThread);
   const service = communicationService(store);
-  const server = await listenCommunication(service, {port: 0});
-  t.after(() => server.close());
+  server = await listenCommunication(service, {port: 0});
   const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: state, XIESHU_COMMUNICATION_API: server.url};
   const operator = grantAccess(store, {repository, role: 'operator', env, api: server.url});
   env.XIESHU_OPERATOR_CREDENTIAL = operator.file;
@@ -753,18 +761,23 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   delete env.ORCA_TERMINAL_HANDLE;
   delete env.ORCA_WORKTREE_ID;
   delete env.ORCA_STRUCTURED_SESSION;
-  t.after(() => rm(home,{recursive:true,force:true}));
-  const db = openProjectStore(state);
+  let db;
+  let server;
+  let ended;
+  t.after(async () => {
+    if (server) { server.kill(); await ended; }
+    db?.close();
+    await rm(home,{recursive:true,force:true});
+  });
+  db = openProjectStore(state);
   db.put({state:'active',profile:{repository}});
   db.put({state:'active',profile:{repository:'acme/unrelated'}});
   // 预置绑定与定稿确认记录，随后的 CLI 绑定幂等接续。
   db.putCommunicationThread({threadId: issueTaskId(repository, 7), repository, issue: 7, task: null,
     sessionId: session, boundAt: '2026-11-28T00:00:00.000Z', readSequence: 0,
     finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
-  t.after(() => db.close());
-  const server = spawn(process.execPath,['bin/project.mjs','communication','serve','--port','0'],{env,stdio:['ignore','pipe','inherit']});
-  const ended = once(server,'exit');
-  t.after(async () => { server.kill(); await ended; });
+  server = spawn(process.execPath,['bin/project.mjs','communication','serve','--port','0'],{env,stdio:['ignore','pipe','inherit']});
+  ended = once(server,'exit');
   const ready = await Promise.race([once(server.stdout,'data'),ended.then(([code]) => {throw Error('serve 提前退出 ' + code);})]);
   const {url} = JSON.parse(ready[0]);
   env.XIESHU_COMMUNICATION_API = url;
@@ -1272,13 +1285,21 @@ test('command receipts replay normalized HTTP writes and serialize answers from 
   const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: filename};
   const store = openProjectStore(filename);
   const db = new DatabaseSync(filename, {readOnly: true});
-  t.after(async () => { db.close(); store.close(); await rm(home, {recursive: true, force: true}); });
+  let server;
+  let second;
+  let exited;
+  t.after(async () => {
+    if (second) { second.kill(); await exited; }
+    await server?.close();
+    db.close();
+    store.close();
+    await rm(home, {recursive: true, force: true});
+  });
   store.put({state: 'active', profile: {repository}});
   const service = communicationService(store);
   const thread = service.bind({repository, issue: 7, session});
   const {threadId} = thread;
-  const server = await listenCommunication(service, {port: 0});
-  t.after(() => server.close());
+  server = await listenCommunication(service, {port: 0});
   const client = (role, directory, url = server.url) => {
     const access = {...env, XIESHU_COMMUNICATION_HOME: path.join(home, directory)};
     grantAccess(store, {role, repository, threadId, session: role === 'agent' ? session : undefined, api: url, env: access});
@@ -1304,10 +1325,9 @@ test('command receipts replay normalized HTTP writes and serialize answers from 
   const ask = {operationKey: 'request', kind: 'choice', question: '选择一项', options: ['甲', '乙']};
   const asked = await agent.request(threadId, ask);
   await assert.rejects(agent.message(threadId, {operationKey: ask.operationKey, text: '另一命令'}), mismatch);
-  const second = spawn(process.execPath, ['bin/project.mjs', 'communication', 'serve', '--port', '0'],
+  second = spawn(process.execPath, ['bin/project.mjs', 'communication', 'serve', '--port', '0'],
     {env, stdio: ['ignore', 'pipe', 'inherit']});
-  const exited = once(second, 'exit');
-  t.after(async () => { second.kill(); await exited; });
+  exited = once(second, 'exit');
   const [ready] = await Promise.race([once(second.stdout, 'data'), exited.then(([code]) => { throw Error('serve 提前退出 ' + code); })]);
   const otherUser = client('agent', 'second-agent', JSON.parse(ready).url);
   const compete = (sender, option) => sender.answer(threadId, asked.request.requestId,
@@ -1340,12 +1360,17 @@ async function workbenchControlFixture(t, { request, now } = {}) {
   const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: filename};
   const store = openProjectStore(filename);
   const db = new DatabaseSync(filename);
-  t.after(async () => { db.close(); store.close(); await rm(home, {recursive: true, force: true}); });
+  let server;
+  t.after(async () => {
+    await server?.close();
+    db.close();
+    store.close();
+    await rm(home, {recursive: true, force: true});
+  });
   store.put({state: 'active', profile: {repository}});
   store.put({state: 'active', profile: {repository: 'other/repo'}});
   const service = communicationService(store);
-  const server = await listenCommunication(service, {port: 0, workbenchCommands: workbenchCommands(store, {request, now})});
-  t.after(() => server.close());
+  server = await listenCommunication(service, {port: 0, workbenchCommands: workbenchCommands(store, {request, now})});
   const credential = (role, repo, directory, options = {}) => {
     const accessEnv = {...env, XIESHU_COMMUNICATION_HOME: path.join(home, directory)};
     grantAccess(store, {role, repository: repo, api: server.url, env: accessEnv, ...options});
