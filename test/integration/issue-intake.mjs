@@ -225,6 +225,24 @@ DatabaseSync.prototype.exec = function(sql) {
     assert.equal(ledger.filter(row => row.action === 'create-pr').length, 1);
     assert.equal(ledger.filter(row => row.action === 'review-tree').length, recoveryTrial === 'stale-head' ? 2 : 1);
     assert.equal(ledger.filter(row => row.action === 'review-start').length, 1);
+    if (recoveryTrial === 'unsent') {
+      assert.deepEqual(ledger.filter(row => /^review-(tree|start)(-unsent)?$/.test(row.action))
+        .map(row => [row.action, row.sha]), [
+        ['review-tree-unsent', sha], ['review-tree', sha], ['review-start-unsent', sha], ['review-start', sha],
+      ]);
+      assert.equal(store.issueDelegations(threadId).length, 1);
+      assert.equal(store.operation(repository, workflowId).runId, reservation.runId);
+      const intents = store.gateIntents({instanceId: reservation.runId, stage: 'pre-publish', targetSha: sha})
+        .filter(intent => intent.gateId === 'review-dispatch');
+      assert.equal(intents.length, 1);
+      assert.equal(intents[0].state, 'confirmed');
+      assert.equal(intents[0].operationKey, review.deliveryGateKey);
+      assert.equal(intents[0].receipt.operationId, review.operationId);
+      const retries = store.transitionEvents(threadId, reservation.runId).map(row => row.payload.state)
+        .filter(state => state.verdict === 'read-unavailable').map(state => state.reason);
+      assert.ok(retries.includes('review-tree refused before dispatch'));
+      assert.ok(retries.includes('review-start refused before dispatch'));
+    }
     await assertDeliveryPortsOffline();
     const report = {status: 'passed', controllerCommit: revision, engineVersion: 'v2', runId: reservation.runId,
       offlinePorts,

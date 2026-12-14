@@ -4,6 +4,9 @@ import { readFileSync } from 'node:fs';
 import { mkdir, readFile, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { createPublicationFixture, git, managedWorktree } from './integration/publication-fixture.mjs';
+import { dispatchDeliveryEffect, githubDeliveryEffects } from '../src/control/delivery-effects.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { dispatchOnce, effectBinding, ensureIntent, reconcileByOriginalKey } from '../src/control/separated-gate-executor.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { bindPathPolicy, bindWorktreeScope, parsePathPolicy } from '../src/domain/path-policy.mjs';
 import { projectDigest, requireSinglePrProfile } from '../src/domain/project.mjs';
@@ -226,13 +229,74 @@ test('满一页的普通预检会停下，恢复列表则完整分页', async t 
   assert.equal((await fixture.invoke('reconcileInitialPublication', fixture.input, fixture.candidateSha)).status, 'conflict');
 });
 
-test('明确的 GitHub POST 拒绝保持失败，恢复不会冒领 PR', async t => {
-  const fixture = await setup(t, { rejectPost: true });
-  await assert.rejects(publish(fixture), error => error.type !== 'InitialPublicationUncertain');
-  const callsBefore = (await fixture.calls()).github.length;
-  const result = await fixture.invoke('reconcileInitialPublication', fixture.input, fixture.candidateSha);
-  assert.equal(result.status, 'pending');
-  assert.equal((await fixture.calls()).github.length, callsBefore + 1);
+for (const slice of [false, true]) {
+  test(`${slice ? '切片' : '普通'}发布回读保留冲突原因，仅完整匹配的回执可以确认`, async () => {
+    const sha = 'a'.repeat(40);
+    const previousSha = 'b'.repeat(40);
+    const pr = 5;
+    for (const [method, boundPr, previousPublication, reason] of [
+      ['reconcileInitialPush', null, null, 'remote-head-mismatch'],
+      ['reconcileInitialPublication', null, null, 'multiple-matching-pulls'],
+      ['confirmCreatedPublication', pr, null, 'base-branch-mismatch'],
+      ['reconcilePublication', pr, {pr, sha: previousSha}, 'pr-closed'],
+    ]) {
+      const push = method === 'reconcileInitialPush';
+      const context = {target: {sha, pr: boundPr}, previousPublication};
+      const receipt = push ? {head: sha} : {pr, head: sha};
+      const read = observed => {
+        const github = {[method](_input, candidate, binding) {
+          assert.equal(candidate, sha);
+          assert.deepEqual(binding, previousPublication ? {pr, previousSha} : boundPr ?? undefined);
+          return observed;
+        }};
+        const effects = githubDeliveryEffects({githubFor: () => github, inputFor: () => ({}), slice});
+        return effects[push ? 'push-initial-candidate' : 'publish-candidate'].reconcile('key', context);
+      };
+      assert.deepEqual(await read({status: 'conflict', reason}), {status: 'rejected', error: {verdict: 'block-for-human', reason}});
+      const incomplete = {status: 'confirmed', ...(!push && receipt)};
+      assert.deepEqual(await read(incomplete), {status: 'pending'}, method);
+      const complete = {...incomplete, remoteHead: sha};
+      assert.deepEqual(await read({...complete, status: 'pending'}), {status: 'pending'}, method);
+      assert.deepEqual(await read({...complete, remoteHead: previousSha}), {status: 'pending'}, method);
+      if (!push) {
+        assert.deepEqual(await read({...complete, head: previousSha}), {status: 'pending'}, method);
+        assert.deepEqual(await read({...complete, pr: boundPr ? pr + 1 : null}), {status: 'pending'}, method);
+      }
+      assert.deepEqual(await read(complete), {status: 'applied', receipt}, method);
+    }
+  });
+}
+
+test('建 PR 的 POST 明确返回 HTTP 422 时意图记为失败，按原键重试和核对都不再请求 GitHub', async t => {
+  const f = await setup(t, {rejectPost: true});
+  const store = openProjectStore(':memory:');
+  t.after(() => store.close());
+  const gate = {id: 'publish-candidate', kind: 'side-effect', timing: 'pre-publish', implementationVersion: 'v1', paramsDigest: 'publish'};
+  const {repository, branch, baseSha, workflowId} = f.input;
+  const context = {instanceId: workflowId, stage: gate.timing, gate, round: 1,
+    target: {repository, branch, baseSha, sha: f.candidateSha, pr: null, policyDigest: 'policy'},
+    stageOutcomes: {'push-initial-candidate': {receipt: await pushInitial(f)}}};
+  const github = {
+    publishCandidate: t.mock.fn((...args) => f.invoke('publishCandidate', ...args)),
+    reconcileInitialPublication: (...args) => f.invoke('reconcileInitialPublication', ...args),
+  };
+  const effect = githubDeliveryEffects({githubFor: () => github, inputFor: () => f.input})[gate.id];
+  const provider = {...gate, provider: gate.id, reconcile: effect.reconcile,
+    dispatch: (key, ctx) => dispatchDeliveryEffect(effect, key, ctx)};
+  const {operationKey} = ensureIntent(store, effectBinding(context, provider));
+  const dispatch = () => dispatchOnce(store, operationKey, provider, context);
+  const outcome = await dispatch();
+  await assert.rejects(github.publishCandidate.mock.calls[0].result, {type: 'GitHubWriteRejected', message: /HTTP 422/});
+  assert.equal(outcome.verdict, 'block-for-human');
+  assert.match(outcome.reason, /HTTP 422/);
+  const intent = store.gateIntent(operationKey);
+  assert.equal(intent.state, 'failed');
+  assert.deepEqual(intent.error, {verdict: outcome.verdict, reason: outcome.reason});
+  const calls = await f.calls();
+  assert.equal((await state(f)).posts, 1);
+  assert.deepEqual(await dispatch(), outcome);
+  assert.deepEqual(await reconcileByOriginalKey(store, operationKey, provider, context), outcome);
+  assert.deepEqual(await f.calls(), calls);
 });
 
 test('写入前发现同源 PR 使用其他 base 时不创建第二个', async t => {

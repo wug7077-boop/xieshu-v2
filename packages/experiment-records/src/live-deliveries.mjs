@@ -2,6 +2,7 @@ import { Client, Connection } from '@temporalio/client';
 import { historyToJSON } from '@temporalio/common/proto-utils';
 import { createHash } from 'node:crypto';
 import { deliveryGateEvidence } from './delivery-gates.mjs';
+import { BRANCH, REPOSITORY } from './project-fields.mjs';
 import { projectHistoryStep } from '@xieshu-v2/experiment-trace/layers';
 import {
   projectDeliveryEvent,
@@ -19,8 +20,6 @@ const WORKFLOW_ID = /^[a-zA-Z0-9][\w.-]{0,99}$/;
 const RUN_ID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 const SHA = /^[a-f\d]{40}$/i;
 const HASH = /^[a-f\d]{64}$/i;
-const REPOSITORY = /^[a-zA-Z0-9][\w-]*\/[a-zA-Z0-9][\w.-]*$/;
-const BRANCH = /^(?!.*\.\.)(?!.*\/\/)[\w-][\w./-]{0,199}$/;
 const RPC_DEADLINE_MS = 4_000;
 const registrationTypes = ['issueTaskIntake', 'readOnlyAcceptance', 'issueCoordination'];
 const liveTypes = [...registrationTypes, sliceCollectionType, slicePrType, ...slicePrChildTypes];
@@ -71,9 +70,9 @@ function decode(value, index = 0) {
 function inputFor(info, history, expectedId) {
   const start = history.events?.[0]?.workflowExecutionStartedEventAttributes;
   const input = decode(start?.input);
+  if (!REPOSITORY.test(input?.repository)) return null;
   if (registrationTypes.includes(info.type)) {
-    if (!input || !matches(REPOSITORY, input.repository) ||
-        !matches(BRANCH, input.baseBranch) ||
+    if (!BRANCH.test(input.baseBranch) ||
         !Number.isSafeInteger(input.issue) || input.issue <= 0 || !isHash(input.profileDigest)) return null;
     if (info.type === 'readOnlyAcceptance' &&
         (input.acceptance !== 'read-only' || input.coordinationOnly || input.engineVersion === 'v2')) return null;
@@ -95,22 +94,19 @@ function inputFor(info, history, expectedId) {
       start.taskQueue?.name === info.taskQueue ? input : null;
   }
   if (info.type === sliceCollectionType) {
-    return info.workflowId === expectedId && input?.workflowId === expectedId &&
-      typeof input.repository === 'string' && REPOSITORY.test(input.repository) &&
+    return info.workflowId === expectedId && input.workflowId === expectedId &&
       info.taskQueue === sliceCollectionQueue(expectedId) && start?.workflowType?.name === info.type &&
       start.taskQueue?.name === info.taskQueue ? sliceCollectionInput(input) : null;
   }
   if (info.type === slicePrType) {
-    return info.workflowId === expectedId && typeof input?.repository === 'string' &&
-      REPOSITORY.test(input.repository) ? slicePrParent(info, start, input) : null;
+    return info.workflowId === expectedId ? slicePrParent(info, start, input) : null;
   }
   if (slicePrChildTypes.includes(info.type) && info.taskQueue === slicePrChildQueue(expectedId)) {
-    return info.workflowId === expectedId && matches(REPOSITORY, input?.repository) ? slicePrChild(info, start, input) : null;
+    return info.workflowId === expectedId ? slicePrChild(info, start, input) : null;
   }
   if (isOrdinaryDeliveryCoreV2(info)) {
-    if (!input || input.engineVersion !== 'v2' || input.sliceDelivery || input.target ||
-        !matches(REPOSITORY, input.repository) ||
-        !matches(BRANCH, input.baseBranch) ||
+    if (input.engineVersion !== 'v2' || input.sliceDelivery || input.target ||
+        !BRANCH.test(input.baseBranch) ||
         !Number.isSafeInteger(input.issue) || input.issue <= 0 ||
         !isHash(input.profileDigest) ||
         !isHash(input.gateManifest?.manifestDigest) || !Array.isArray(input.gateManifest?.entries)) {
@@ -129,11 +125,9 @@ function inputFor(info, history, expectedId) {
     info.taskQueue === 'xieshu-v2-' + expectedId &&
     start?.workflowType?.name === 'autoSinglePr' &&
     start.taskQueue?.name === info.taskQueue &&
-    input?.workflowId === expectedId &&
-    typeof input.repository === 'string' && REPOSITORY.test(input.repository) &&
+    input.workflowId === expectedId &&
     (input.issue === undefined || (Number.isSafeInteger(input.issue) && input.issue > 0)) &&
-    typeof input.branch === 'string' && BRANCH.test(input.branch) &&
-    typeof input.baseBranch === 'string' && BRANCH.test(input.baseBranch) &&
+    BRANCH.test(input.branch) && BRANCH.test(input.baseBranch) &&
     typeof input.workspaceIdentity === 'string' && input.workspaceIdentity.length > 0 &&
     matches(RUN_ID, input.sessionId) &&
     isSha(input.baseSha) &&

@@ -3,13 +3,12 @@ import { initialPushStatus, mergeReceiptStatus, mergeReceiptReason } from '@xies
 import { historyEventLayer, slicePrGateObservation } from '@xieshu-v2/experiment-trace/layers';
 import { describeTemporalEvents } from './temporal-event-presentation.mjs';
 import { validateDeliveryCoreV2State } from './v2-core-state.mjs';
+import { BRANCH, REPOSITORY } from './project-fields.mjs';
 
 const START = 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED';
 const SCHEDULE = 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED';
 const ACCEPT = 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED';
 const SHA = /^[0-9a-f]{40}$/i;
-const REPOSITORY = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9._-]{1,100}$/i;
-const BRANCH = /^(?![-/]|.*(?:\.\.|\/\.|\/\/)|.*\/$)[a-z0-9][a-z0-9._/-]{0,254}$/i;
 const ID = /^[a-z0-9][a-z0-9._:-]{0,199}$/i;
 const REVIEW_RISK_DECISION_ID = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
 const TERMINAL_PHASES = ['merged', 'reconciliation-required', 'repair-budget-exhausted'];
@@ -23,9 +22,7 @@ function match(value, expression) {
 }
 
 function repository(value) {
-  const name = match(value, REPOSITORY);
-  if (name.includes('..') || name.endsWith('/.')) invalid();
-  return name;
+  return match(value, REPOSITORY);
 }
 
 function integer(value) {
@@ -805,8 +802,7 @@ function scheduleFields(name, input) {
   if (sliceCoreActivities.has(name)) return {};
   const fields = {};
   const task = payload(input);
-  if (typeof task?.repository === 'string' && REPOSITORY.test(task.repository))
-    fields.repository = repository(task.repository);
+  if (task?.repository !== undefined) fields.repository = repository(task.repository);
   if (input.payloads.length < 2) return fields;
   const first = payload(input, 1);
   if (name === 'readCandidate' || name === 'watchCandidate' || name === 'watchIssueReview') {

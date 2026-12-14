@@ -68,7 +68,6 @@ export async function inspectWiring(project, request = api) {
 }
 
 async function temporalCheck(address) {
-  if (!address) return item('Temporal', 'unknown', '尚未指定 TEMPORAL_ADDRESS');
   const connection = await Connection.connect({address, connectTimeout: '5s'});
   try {
     await connection.workflowService.describeNamespace({namespace: 'default'});
@@ -173,9 +172,10 @@ export async function inspectWakeSender(repository, env = process.env) {
     state ?? '网关尚未提供发件健康快照');
 }
 
-export async function projectHealth(project, {request = api, address = process.env.TEMPORAL_ADDRESS,
+export async function projectHealth(project, {request = api, address,
   findOrca = sourceRepo, inspectTemporal = temporalCheck, inspectSender = inspectWakeSender} = {}) {
   const {profile} = project;
+  const temporalAddress = address || process.env.TEMPORAL_ADDRESS || project.temporalAddress;
   const checks = await Promise.all([
     profile.workflow ? check('项目接入', async () => (await inspectWiring(project, request)).report) :
       check('项目接入', async () => {
@@ -194,7 +194,8 @@ export async function projectHealth(project, {request = api, address = process.e
 
     }),
     check('4330 唤醒发件身份', () => inspectSender(profile.repository)).then(report => ({...report, blocking: false})),
-    check('Temporal', () => inspectTemporal(address)),
+    temporalAddress ? check('Temporal', () => inspectTemporal(temporalAddress)) :
+      item('Temporal', 'unknown', '项目未登记 Temporal 地址，也未设置 TEMPORAL_ADDRESS'),
     profile.workflow ? check('项目 CI', () => recentCi(project, request)).then(report => ({...report, blocking: false})) :
       {...item('项目 CI', 'unconfigured', '项目未配置单 PR 容器'), blocking: false},
     check('项目依赖', () => dependencyCheck(project, request)).then(report => ({...report, blocking: false})),

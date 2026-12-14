@@ -1,0 +1,10 @@
+{
+  "name": "@xieshu-v2/domain",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./project": "./project.mjs"
+  },
+  "files": ["project.mjs"]
+}

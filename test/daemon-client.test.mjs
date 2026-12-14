@@ -90,7 +90,21 @@ test('daemon requests use the bound origin, machine bearer and the route method 
   assert.equal(upstream.mock.callCount(), 2);
 });
 
-test('redirects and timeouts are unavailable, malformed JSON preserves upstream status', async t => {
+test('malformed JSON cannot signal success and preserves upstream errors', async t => {
+  const { file } = await credential(t, api);
+  const proxy = createDaemonProxy({ ...config, credentialFile: file });
+  for (const status of [200, 201, 409, 503]) {
+    const upstream = t.mock.method(globalThis, 'fetch', async () => new Response('{"secret":', { status }));
+    const result = await proxy({ route: 'answer', method: 'PUT', origin, readJson: () => ({}) });
+    upstream.mock.restore();
+    assert.deepEqual(result, {
+      status: status < 400 ? 502 : status,
+      body: { error: '控制端沟通接口返回了无法识别的内容', code: 'bad-response' },
+    });
+  }
+});
+
+test('redirects and timeouts are unavailable, malformed upstream errors preserve status', async t => {
   const requests = [];
   const server = createServer((req, res) => {
     requests.push(req.url);

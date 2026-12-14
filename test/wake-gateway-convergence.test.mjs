@@ -313,6 +313,8 @@ test('native sender errors preserve receipt payloads and only explicit proof per
       throw Object.assign(Error(code), {code, syscall: 'spawn orca'});
     }, 'deferred']),
     ['ENOENT outside spawn', async () => { throw Object.assign(Error('ENOENT'), {code: 'ENOENT', syscall: 'open'}); }, 'uncertain'],
+    ['conflicting operation ID', native({operationId: 'op_1', requestSent: false}), 'uncertain'],
+    ['conflicting applied effect', native({effectsApplied: true, requestSent: false}), 'uncertain'],
     ['request receipt', native({receipt: {requestId: 'req_original'}, effectsApplied: false}), 'uncertain'],
     ['nonempty unknown receipt', native({receipt: extra, requestSent: false}), 'uncertain'],
     ['nested message receipt', native({requestSent: false, result: {receipt: {message: {id: 'msg_accepted'}}}}), 'delivered'],

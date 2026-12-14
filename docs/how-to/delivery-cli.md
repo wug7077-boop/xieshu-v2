@@ -77,6 +77,8 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 ### 查看与批准单 PR 交付
 
+若原 Run 显示 `worker-session-stopped`，检查绑定工作树与会话的最后一轮错误，在原会话继续完成交卷。若显示 `reconcile-required`，保留原键等待回读。若显示 `block-for-human`，先核对具体拒绝或冲突原因。[恢复条件与回执](../reference/architecture.md#外部操作的裁决与恢复)
+
 交付管理命令保留 `get`、`approve` 与 `accept-review-risk`。原 V1 手动信号 `event candidate|ci` 和 `stop-base-sync`、`reconcile-feedback`、`reconcile-publication`、`reconcile-merge` 已退场。V2 自动发现候选、观察 CI 并沿原操作键对账。[退场决定](../adr/0002-retire-v1-delivery-engine.md)
 
 用 `npm run delivery -- get <任务 ID>-intake` 查看原 Run。首次推送、创建 PR、返修反馈、重测和合并均先保存门禁意图。外部回执不明时，原 Run 沿原门禁操作键核对并继续等待。用状态的 `stage`、`gateId`、`verdict`、`reason` 和 `target` 定位实际等待原因和受影响的仓库、PR、分支及候选。

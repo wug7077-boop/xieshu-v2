@@ -49,7 +49,8 @@ if (method === 'PUT' && endpoint === pulls + '/merge') {
 if (method === 'GET' && endpoint === pulls) {
   const read = calls.filter(item => item.method === 'GET' && item.endpoint === pulls && item.afterMerge).length;
   const observation = alreadyMerged
-    ? fixture.readbacks[Math.min(read, fixture.readbacks.length - 1)] : 'open';
+    ? fixture.readbacks[Math.min(read, fixture.readbacks.length - 1)]
+    : fixture.check?.status === 'unavailable' ? 'unavailable' : 'open';
   if (observation === 'unavailable') {
     call.available = false;
     finish(null, 'fixture: merge receipt currently unavailable');

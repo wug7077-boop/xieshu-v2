@@ -16,7 +16,7 @@ import { bindWorktreeScope } from '../domain/path-policy.mjs';
 import { openIssueTitle } from '../github/api.mjs';
 import { planIssueWorktree, prepareIssueWorktree, readonlySessionDetached } from '../agents/issue-worktree.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
-import { nativeLaunchRefused } from '../agents/workspace-writer.mjs';
+import { nativeWriteUnsent } from '../agents/native-orca.mjs';
 import { readProject } from './read-project.mjs';
 import { admitProjectTask, reserveIssueIntake } from './project-admission.mjs';
 import { DEFAULT_DELIVERY_ENGINE, assertIssueDeliveryAvailable, retiredDeliveryRun, validateDeliveryEngine } from './delivery-engine.mjs';
@@ -378,7 +378,7 @@ export async function withReadonlyLaunch(stateFile, bindingId, launchOrRecover) 
       });
     } catch (error) {
       const refused = attempted && !state.awaitingReceipt && !state.nativeOperationId &&
-        !error.operationId && nativeLaunchRefused(error);
+        nativeWriteUnsent(error);
       store.finishReadonlyLaunch(bindingId, {
         ...(error.operationId && {nativeOperationId: error.operationId}),
         ...(refused && {awaitingReceipt: false}),
@@ -413,6 +413,22 @@ export async function releaseReadonlyIssueWorkspaces(stateFile, request, {sessio
       }
     }
   } finally { store.close(); }
+}
+
+export function pendingIssueWorkspace(error, {recover, prepared = false, acceptance}) {
+  const initial = recover === false && !prepared && acceptance !== 'read-only' &&
+    error.code === 'ISSUE_WORKTREE_PENDING' && !error.operationId && !error.writer;
+  return {
+    status: 'pending',
+    nativeOperationId: error.operationId,
+    reason: error.message,
+    ...(error.writer && {writer: error.writer}),
+    ...(initial && error.createUnsent === true && {createUnsent: true}),
+    ...(initial && error.preCreateReadUnavailable === true && {
+      preCreateReadUnavailable: true,
+      ...(error.preCreateReadStage && {preCreateReadStage: error.preCreateReadStage}),
+    }),
+  };
 }
 
 function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFile) {
@@ -462,19 +478,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
       const input = taskBinding(receipt, checked, request.workflowId, request.issue, request.pathPolicyDigest, request.pathMode);
       return {status: 'bound', binding: {input, receipt}};
     } catch (error) {
-      const preCreate = options.recover === false && !prepared && request.acceptance !== 'read-only' &&
-        error.code === 'ISSUE_WORKTREE_PENDING' && error.preCreateReadUnavailable === true &&
-        !error.operationId && !error.writer;
-      return {
-        status: 'pending',
-        nativeOperationId: error.operationId,
-        reason: error.message,
-        ...(error.writer && {writer: error.writer}),
-        ...(preCreate && {
-          preCreateReadUnavailable: true,
-          ...(error.preCreateReadStage && {preCreateReadStage: error.preCreateReadStage}),
-        }),
-      };
+      return pendingIssueWorkspace(error, {recover: options.recover, prepared, acceptance: request.acceptance});
     }
   }
   return {

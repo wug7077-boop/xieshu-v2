@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { check, command, orca } from './native-orca.mjs';
+import { check, command, nativeWriteUnsent, orca } from './native-orca.mjs';
 import { applyWorktreeDisplayName, observeWorktreeDisplayName } from './worktree-name.mjs';
 import { workspaceBinding, writerWorkspace } from './workspace-writer.mjs';
 import { worktreeMarker, workerDisplayName, workerRole } from '../domain/worktree-naming.mjs';
@@ -11,7 +11,9 @@ export async function delegationParent(project, input, run = command) {
   return parent;
 }
 
-export async function prepareDelegationTree(project, parent, record, claimCreate, run = command, {enableDisplayName = true, readbackOnly = false} = {}) {
+export async function prepareDelegationTree(project, parent, record, claimCreate, run = command, {
+  enableDisplayName = true, readbackOnly = false, resetCreate,
+} = {}) {
   const {repo} = parent;
   const name = record.threadId + '-' + record.operationId;
   const branch = 'xieshu/worker/' + name;
@@ -33,10 +35,18 @@ export async function prepareDelegationTree(project, parent, record, claimCreate
       if (readbackOnly) return null;
       const branches = await run('git', ['branch', '--list', '--format=%(refname)', branch], repo.path);
       check(!branches.trim(), '委托分支已存在，无法确认工作树归属');
-      check(claimCreate(), '原工作树创建回执待核对');
-      const {result: {worktree}} = await orca(run, ['worktree', 'create', '--repo', 'id:' + repo.id,
-        '--name', name, '--branch', branch, '--base-branch', record.scope.baseSha, '--issue', String(record.issue),
-        '--comment', marker, '--parent-worktree', 'identity:' + parent.tree.identity.key, '--setup', 'skip'], repo.path);
+      const attempt = claimCreate();
+      check(attempt, '原工作树创建回执待核对');
+      let reply;
+      try {
+        reply = await orca(run, ['worktree', 'create', '--repo', 'id:' + repo.id,
+          '--name', name, '--branch', branch, '--base-branch', record.scope.baseSha, '--issue', String(record.issue),
+          '--comment', marker, '--parent-worktree', 'identity:' + parent.tree.identity.key, '--setup', 'skip'], repo.path);
+      } catch (error) {
+        if (nativeWriteUnsent(error)) resetCreate?.(attempt);
+        throw error;
+      }
+      const worktree = reply.result?.worktree;
       check(valid(worktree), 'Orca 创建回执与原委托工作树不符');
       identity = worktree.identity.key;
       created = true;

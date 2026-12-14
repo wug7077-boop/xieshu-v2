@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { projectTemporalEventEvidence, temporalTimeline } from './delivery-event.mjs';
 import { eventStatus } from './temporal-event-presentation.mjs';
 import { issueCardEvidence } from './live-issue-card.mjs';
+import { BRANCH } from './project-fields.mjs';
 
 export const sliceCollectionType = 'parallelSliceCollection';
 export const sliceCollectionQueue = id => 'xieshu-v2-slice-collection/' + id;
@@ -12,7 +13,6 @@ const hash = /^[a-f0-9]{64}$/;
 const operation = /^slice-[a-f0-9]{64}$/;
 const workspace = /^wt2:[^\s\u0000-\u001f\u007f]{1,500}$/;
 const session = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
-const branch = /^(?![/-])(?!.*\.\.)(?!.*\/\/)[^\u0000-\u0020\u007f~^:?*\\\[]{1,255}$/;
 const reportId = /^[^\u0000-\u001f\u007f]{1,512}$/;
 const sliceKeys = ['id', 'workspaceIdentity', 'baseSha', 'operationId'];
 const bindingKeys = ['workspaceIdentity', 'branch', 'sessionId', 'gitDirKey', 'writerEventId'];
@@ -76,7 +76,7 @@ export function sliceCollectionInput(input) {
 }
 
 function confirmedBinding(slice, value) {
-  if (value?.workspaceIdentity !== slice.workspaceIdentity || !matches(value.branch, branch) ||
+  if (value?.workspaceIdentity !== slice.workspaceIdentity || !BRANCH.test(value.branch) ||
       !matches(value.sessionId, session) || !matches(value.gitDirKey, hash) ||
       !Number.isSafeInteger(value.writerEventId) || value.writerEventId <= 0) return null;
   return select(value, bindingKeys);

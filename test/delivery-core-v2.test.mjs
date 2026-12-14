@@ -759,4 +759,13 @@ test('TD-02 B1: issueDeliveryCoreActivities.watchDeliveryTarget returns null whe
     /ENETUNREACH second-poll/,
   );
   assert.equal(followUpAttempt, 2);
+
+  // A later stopped turn cannot keep a previously reported SHA on a stale base.
+  orcaEntries.push({id: 'e2', kind: 'error'});
+  githubHandler = async () => ({commit: {sha: baseSha}});
+  const stop = await activities.watchDeliveryTarget(task, prior);
+  assert.ok(stop.workerStopped);
+  const advanced = '9'.repeat(40);
+  githubHandler = async () => ({commit: {sha: advanced}});
+  assert.deepEqual(await activities.watchDeliveryTarget(task, stop), {...prior, baseSha: advanced});
 });

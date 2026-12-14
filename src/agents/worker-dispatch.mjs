@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { command, orca, orcaModelArgs, orcaTerminalEnvironment, sessionIdFormat, terminalHandleFormat } from './native-orca.mjs';
+import { command, orca, orchestrationIds, orcaModelArgs, orcaTerminalEnvironment, sessionIdFormat, terminalHandleFormat } from './native-orca.mjs';
 
 export { terminalHandleFormat };
 export const coordinatorHandleFormat = /^(?:term_[A-Za-z0-9_-]+|orca_session_id:[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12})$/i;
@@ -74,7 +74,7 @@ export async function createOrcaRun(coordinator, objective, cwd, run = command) 
   try {
     // Older replies can contain just the ID. Never accept a contradictory binding.
     const created = result.run;
-    const runId = created?.id ?? result.runId;
+    const runId = orchestrationIds(result).runId ?? result.runId;
     assert(validOrcaId(runId), 'Orca 未返回有效的 Run ID');
     const {requestId} = nativeIds(result, result.mutation, {runId});
     assert((created?.coordinator_handle === undefined || created.coordinator_handle === coordinator) &&
@@ -136,11 +136,7 @@ export async function startOrcaWorker(intent, run = command) {
     args.push('--worktree', `identity:${intent.target.identity}`, '--agent', intent.agent, '--full');
     args.push(...modelArgs);
     const {result} = await orca(coordinatorRunner(intent.coordinator, run), args, intent.target.path);
-    const ids = nativeIds(result, result.receipt, result.mutation, {
-      runId: result.run?.id,
-      taskId: result.task?.id,
-      dispatchId: result.dispatch?.id,
-    });
+    const ids = nativeIds(result, result.receipt, result.mutation, orchestrationIds(result));
     const boundIds = intent.runId ? mergeIds(ids, {runId: intent.runId}, 'intent') : ids;
     return {
       ...boundIds,

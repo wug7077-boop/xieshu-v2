@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
+import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { runInNewContext } from 'node:vm';
+import { createDaemonProxy } from '@xieshu-v2/daemon-client';
 import { CONTAINER_CONFIG_REGISTRY } from '../src/platform/contracts/container-config.mjs';
 import {
   GLOBAL_CONFIG_PATHS, PROJECT_CONFIG_PATHS, globalConfigFields,
@@ -45,6 +48,83 @@ function createDomFixture() {
     for (let i = 0; i < 6; i++) await new Promise(resolve => setImmediate(resolve));
   };
   return {document, nodes, Option, flush};
+}
+
+for (const multiple of [false, true]) {
+  test(`配置回执无法核实时保留原操作键和${multiple ? '多个' : '单个'}表单修改`, async t => {
+    const {document, nodes, Option, flush} = createDomFixture();
+    const home = await mkdtemp(join(tmpdir(), 'config-proxy-'));
+    t.after(() => rm(home, {recursive: true, force: true}));
+    const credentialFile = join(home, 'credential.json');
+    const origin = 'http://127.0.0.1:4328';
+    await writeFile(credentialFile, JSON.stringify({api: 'http://127.0.0.1:4330', token: 'fixture'}));
+    const proxy = createDaemonProxy({origin, credentialFile, routes: [['POST', 'config/project']]});
+    const writes = [];
+    let upstream;
+    t.mock.method(globalThis, 'fetch', async (_url, options) => {
+      writes.push(JSON.parse(options.body));
+      return upstream;
+    });
+    const view = {writable: true, revision: 1, overrides: {}, fields: [
+      {path: 'a', label: '编排', kind: 'boolean', group: 'orchestration'},
+      {path: 'b', label: '护栏', kind: 'boolean', group: 'guards'},
+    ]};
+    let request;
+    let sequence = 0;
+    const script = await readFile(new URL('../packages/container-config/client/container-config.js', import.meta.url), 'utf8');
+    runInNewContext(script, {
+      document, URLSearchParams, Option, EventSource: class extends EventTarget {},
+      crypto: {randomUUID: () => 'key-' + ++sequence},
+      fetch(url, options) {
+        if (!options) return Response.json(url.endsWith('/service') ? {repositories: ['local/mock']} : view);
+        request = proxy({route: url.slice('./api/'.length), method: options.method, origin,
+          readJson: () => JSON.parse(options.body)});
+        return request.then(({status, body}) => Response.json(body, {status}));
+      },
+    });
+    await flush();
+    const edit = name => {
+      const form = nodes.get('project-' + name).children[1];
+      const select = form.children[0].children[1];
+      const button = form.children[1].children[0];
+      button.form = form;
+      select.value = 'false';
+      form.dispatchEvent(new Event('change'));
+      return {form, select, button};
+    };
+    const {form, button, select} = edit('orchestration');
+    const other = multiple && edit('guards');
+    async function submit(response) {
+      upstream = response;
+      form.dispatchEvent(new Event('submit'));
+      await request;
+      await flush();
+    }
+    const notice = nodes.get('notice');
+    for (const response of [
+      new Response('{"invalid":'), new Response(''), Response.json(null), Response.json({}),
+      Response.json({code: 'bad-response', error: '回执不可用'}), Response.json({revision: 2, overrides: []}),
+      Response.json({error: '超时', code: 'control-end-timeout'}, {status: 503}),
+    ]) {
+      await submit(response);
+      assert.doesNotMatch(notice.textContent, /已保存/);
+      assert.equal(nodes.get('project-orchestration').children[1], form);
+      assert.equal(button.disabled, false);
+      assert.equal(select.value, 'false');
+      if (other) {
+        assert.equal(nodes.get('project-guards').children[1], other.form);
+        assert.equal(other.select.value, 'false');
+      }
+      assert.deepEqual(writes.at(-1), writes[0]);
+    }
+    await submit(Response.json({error: '拒绝'}, {status: 409}));
+    assert.equal(notice.textContent, '拒绝');
+    assert.deepEqual(writes.at(-1), writes[0]);
+    await submit(Response.json({revision: 2, overrides: {a: false}}));
+    assert.notEqual(writes.at(-1).operationKey, writes[0].operationKey);
+    assert.match(notice.textContent, multiple ? /仍有未提交/ : /^配置已保存/);
+    assert.equal(button.disabled, true);
+  });
 }
 
 test('AC2: 平台偏好只读展示多端并行，全局表单仅渲染 1 个可编辑字段且不覆盖旧入口记录', async () => {

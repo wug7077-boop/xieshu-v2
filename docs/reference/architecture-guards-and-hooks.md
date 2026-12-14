@@ -32,6 +32,8 @@ Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束�
 
 ## 工具执行前护栏（PreToolUse）
 
+先按工具类型分流。Claude 与 Codex 的 `Bash`、Antigravity 的 `run_command` 进入 Shell 解析。补丁按文件动作与路径检查，文档正文中的命令示例不执行 Shell 判定。只读验收允许 `git merge-base`、`git rev-list`、`git branch --show-current` 和单个远端的 `git remote get-url`。输出到文件、其他写入子命令以及组合命令中的写操作仍受检查。
+
 已登记且未移除项目中的受管 `delivery`、`slice`、`governance` 写角色始终应用只读平台 Floor `pretool-r1-r4`。项目注入将其显示为只读条目（启用时 `pass`，已移除时 `disabled`，均跳过变更），不把该 Floor 当作共享底座引用；空闲时可独立卸载共享用户 Hook。护栏由 Claude Code（`Bash|Read|Write|Edit|NotebookEdit`）、Codex CLI（`Bash|apply_patch`）和 Antigravity（`xieshu-pretool-guard`，分组 `matcher` 覆盖命令、脚本、文件读写检索与 Notebook 工具）的用户级 `PreToolUse` 调用。领域层零 I/O：按 Shell 词法切分命令，展开 `sh -c`/`bash -c` 与命令替换（嵌套超过 32 层按拒绝输出），识别四类规则：
 - **R1**：绕过项目级 Git 钩子（提交 `-n`、`--no-verify` 及其唯一前缀缩写、`-c core.hooksPath=...` 与配置写入；保留推送 `-n/--dry-run`）；
 - **R2**：读写项目凭据与改写控制面状态；
@@ -43,6 +45,8 @@ Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束�
 控制端只读核对 `writer-claims.sqlite` 活跃任务绑定（`delivery`/`slice`/`governance`）、origin、项目登记和对应权威阶段的开关；本地 Hook 以 DELETE 日志模式在只读快照解析阶段与配置。读锁超时分别为写者库 2 秒、登记库 5.5 秒。已登记且启用但写者库或登记库不可读时，Stop 返回 `block`、PreTool 按 `guard-state-unavailable` 拒绝、澄清 Hook 跳过注入。延迟复取可设 `XIESHU_PRETOOL_LATENCY_REPORT` 后运行 `node --test test/pretool-guard-hook.test.mjs`。[领域判定](../../src/domain/pretool-guard-hook.mjs) · [控制端入口](../../src/control/pretool-guard-hook.mjs) · [验收](../../test/pretool-guard-hook.test.mjs)
 
 ## 任务通信 Hook
+
+Codex 的下一条消息预测仅按已知完整模板的摘要识别。提交时只保存本地回合收据，不占用启动摘要、不写用户消息或答复、不触发待办。仅当原生会话和回合 ID 唯一命中该收据时，该轮的 `Stop` 与 `Interrupt` 才跳过通信守门。匿名或冲突的回合、`SessionEnd` 仍检查真实待办。引用模板、单独提及关键词或来自其他 Agent 的文本沿正常路径处理。
 
 任务通信 Hook 在写入本地轮次或访问控制端前按工作树核对当前 Agent 与事件。三端在原生会话本地回执保存启动投递摘要，首请求摘要相同时去重，Stop 清除回执。Antigravity 通过 `PreInvocation` 接收上下文、`Stop` 按同一推进态守门；跨启动实例恢复已有对话（`PreInvocation(invocationNum: 0)` 且 `initialNumSteps > 1`，同时兼容显式 `SessionStart(source: "resume")`）时按进程级启动边界生成稳定幂等 `resume-<digest>` 键触发恢复观察者；执行 `schedule` 前通信 Hook 读取绑定主会话的等待对象，只剩等 Worker/审查回信时拒绝调度并提示结束本轮。已启用的仓级受管命令可执行（判断便携命令是否在启动 shell 目录下定位到实际检出与脚本，仅有载荷工作树目录仍由用户级处理；Codex 另须获信任）时用户级调用让位。工作树不可用时，显式 Orca 会话 ID 或终端回执仍可核验原会话与机器凭据并完成投递、归档与停止守门；按工作树查找会话须具备有效 Git 检出。`SessionEnd`、`Interrupt` 和 `StopFailure` 宿主时限为 3 秒，已有显式会话 ID 或终端句柄时直接核验，仓级交接按需探测工作树（总预算 1 秒）；常规 Stop 按解析出的工作树核对已确认的交付 Writer。沟通 Stop 性能验收仅在显式设置 `XIESHU_TEST_STOP_P95=1` 时启用，对放行与阻断路径各执行 30 次冷启动并取两条路径 P95 的较大值（不取平均）：优化目标 200ms（≤200ms 正常，>200ms 且 ≤500ms 输出可见 `[性能告警]` 并通过，严格 >500ms 失败）；单跑命令：`XIESHU_TEST_STOP_P95=1 node --test --test-name-pattern="Stop gates SQLite work" test/communication-http.test.mjs`。[通信 Hook](../../src/control/communication-hook.mjs) · [操作指南](../how-to/operator-communication.md)
 

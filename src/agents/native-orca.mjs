@@ -43,43 +43,69 @@ export async function command(program, args, cwd, { timeout = 90_000, environmen
   return (await exec(program, args, { cwd, env, encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, timeout })).stdout;
 }
 
-function nativeFailure(envelope, args) {
-  const detail = envelope?.error;
-  const error = new Error(detail?.message || 'Orca 未返回有效回执');
+// The CLI envelope id tracks transport. Only mutation/receipt identities can recover a write.
+export function orchestrationIds(result) {
+  return {runId: result?.run?.id, taskId: result?.task?.id, dispatchId: result?.dispatch?.id};
+}
+
+const nonEmpty = value => typeof value === 'string' && value.length > 0;
+const hasReceipt = value => value != null && (typeof value !== 'object' || Object.keys(value).length > 0);
+
+export function nativeWriteUnsent(error, {send = false} = {}) {
+  if (!error || error.effectsApplied === true || error.operationId || hasReceipt(error.receipt)) return false;
+  if (error.recoveryDisposition && !['not_sent', 'unsent'].includes(error.recoveryDisposition)) return false;
+  return error.effectsApplied === false || error.requestSent === false ||
+    (send && error.nativeCode === 'no_active_sender_terminal') ||
+    (['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code) && /^spawn(?: |$)/.test(error.syscall ?? ''));
+}
+
+export function nativeFailure(envelope, label = 'Orca 未返回有效回执') {
+  const {error: detail, result} = envelope ?? {};
+  const error = new Error(detail?.message || envelope?.message || label);
   if (/^[a-z][a-z0-9_]*$/.test(detail?.code ?? '')) error.nativeCode = detail.code;
   const data = detail?.data;
-  if (data?.effectsApplied === false) error.effectsApplied = false;
-  if (data?.requestSent === false) error.requestSent = false;
-  const operationId = data?.operationId;
-  if (typeof operationId === 'string' && operationId) error.operationId = operationId;
-  const recovery = [data, data?.receipt, data?.result, data?.result?.receipt];
-  if (args[0] === 'orchestration' && args[1] === 'run-create') {
-    // The CLI envelope id identifies the transport, not the persisted mutation.
-    recovery.unshift({requestId: data?.orchestrationRequestId}, {requestId: data?.recovery?.orchestrationRequestId},
-      envelope?.result?.mutation, data?.result?.mutation);
+  for (const key of ['effectsApplied', 'requestSent']) {
+    if (typeof data?.[key] === 'boolean') error[key] = data[key];
   }
-  if (args[0] === 'orchestration' && args[1] === 'worker-start') {
-    // Transport errors and failed launches expose their original lookup keys in different envelopes.
-    const result = envelope?.result;
-    recovery.push({requestId: data?.orchestrationRequestId}, result, result?.receipt, result?.mutation);
+  if (data?.recovery?.disposition) error.recoveryDisposition = data.recovery.disposition;
+
+  const raw = {};
+  for (const item of [result?.receipt, data?.result?.receipt, data?.receipt]) {
+    if (!hasReceipt(item)) continue;
+    if (typeof item === 'object' && !Array.isArray(item)) Object.assign(raw, item);
+    else raw.opaque = item;
   }
-  if (args[0] === 'orchestration' && args[1] === 'send') {
-    recovery.push({requestId: data?.orchestrationRequestId}, envelope?.result?.mutation);
-  }
-  const receipt = {...data?.result?.receipt, ...data?.receipt};
-  for (const key of ['requestId', 'messageId', 'runId', 'taskId', 'dispatchId', 'turnStart']) {
-    for (const source of recovery) {
-      if (typeof source?.[key] === 'string' && source[key]) {
-        receipt[key] = source[key];
-        break;
-      }
+  // Mutations can carry a different requestId from the failing transport.
+  const receipt = {};
+  const sources = [
+    {requestId: [data?.orchestrationRequestId, data?.recovery?.orchestrationRequestId].find(nonEmpty)},
+    result?.mutation, data?.result?.mutation, raw, data, data?.result, result, data?.recovery, result?.launch,
+  ].filter(Boolean);
+  for (const source of sources) {
+    const ids = orchestrationIds(source);
+    if (nonEmpty(source.operationId)) error.operationId ??= source.operationId;
+    for (const key of ['requestId', 'runId', 'taskId', 'dispatchId', 'worktreeId', 'sessionId', 'messageId']) {
+      const id = source[key] ?? ids[key];
+      if (nonEmpty(id) && !nonEmpty(receipt[key])) receipt[key] = id;
     }
+    if (source.turnStart) receipt.turnStart ??= source.turnStart;
+    if (hasReceipt(source.worktree)) receipt.worktree ??= source.worktree;
+    if (nonEmpty(source.outcome?.sessionId)) receipt.sessionId ??= source.outcome.sessionId;
+    const messageId = source.message?.id ?? source.outcome?.message?.id;
+    if (nonEmpty(messageId) && messageId.startsWith('msg_')) receipt.messageId ??= messageId;
   }
-  if (args[0] === 'orchestration' && args[1] === 'send' && !receipt.messageId) {
-    const messageId = receipt.message?.id;
-    if (typeof messageId === 'string' && messageId.startsWith('msg_')) receipt.messageId = messageId;
+  if (hasReceipt(receipt) || hasReceipt(raw)) error.receipt = {...raw, ...receipt};
+  return error;
+}
+
+// Orca may return the same failure envelope on either stream when the CLI exits nonzero.
+export function nativeCommandError(error) {
+  for (const output of [error?.stdout, error?.stderr]) {
+    if (!output) continue;
+    let reply;
+    try { reply = JSON.parse(output); } catch { continue; }
+    if (reply?.ok === false) return Object.assign(nativeFailure(reply), {cause: error});
   }
-  if (Object.keys(receipt).length) error.receipt = receipt;
   return error;
 }
 
@@ -88,16 +114,10 @@ export async function orca(run, args, cwd) {
   try {
     text = await run(cli(), [...args, '--json', '--environment', 'local'], cwd);
   } catch (error) {
-    // The CLI returns recovery details even when the command exits nonzero.
-    for (const output of [error.stdout, error.stderr]) {
-      let reply;
-      try { reply = JSON.parse(output); } catch { continue; }
-      if (reply.ok === false) throw nativeFailure(reply, args);
-    }
-    throw error;
+    throw nativeCommandError(error);
   }
   const result = JSON.parse(text);
-  if (result.ok !== true || !result.result) throw nativeFailure(result, args);
+  if (result?.ok !== true || !result.result) throw nativeFailure(result);
   return result;
 }
 
