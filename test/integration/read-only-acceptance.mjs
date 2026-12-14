@@ -43,29 +43,47 @@ async function startServer() {
   });
   const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'read-only-acceptance-'));
   const address = `127.0.0.1:${port}`;
-  const server = spawn(cli, ['server', 'start-dev', '--headless', '--port', String(port),
-    '--db-filename', path.join(scratch, 'temporal.sqlite')], { stdio: 'ignore' });
-  let open = false;
-  for (const deadline = Date.now() + 30_000; !open && Date.now() < deadline;) {
-    if (server.exitCode !== null) throw new Error(`Temporal CLI 提前退出（${server.exitCode}）`);
-    open = await new Promise(resolve => {
-      const socket = net.connect(port, '127.0.0.1', () => { socket.end(); resolve(true); });
-      socket.once('error', () => resolve(false));
-    });
-    if (!open) await delay(100);
-  }
-  if (!open) throw new Error(`等待隔离 Temporal 服务超时；cli=${cli}`);
-  const connection = await Connection.connect({ address });
-  return {
-    client: new Client({ connection }), address,
-    async stop() {
-      await connection.close();
-      const exited = once(server, 'exit');
-      server.kill('SIGTERM');
-      await exited;
-      await fs.rm(scratch, { recursive: true, force: true });
-    },
+  let server;
+  const terminateServer = async () => {
+    if (!server || server.exitCode !== null || server.signalCode !== null) return;
+    const exited = once(server, 'exit').catch(() => {});
+    server.kill('SIGTERM');
+    await Promise.race([exited, delay(2_000)]);
+    if (server.exitCode === null && server.signalCode === null) {
+      server.kill('SIGKILL');
+      await Promise.race([exited, delay(1_000)]);
+    }
   };
+  try {
+    server = spawn(cli, ['server', 'start-dev', '--headless', '--port', String(port),
+      '--db-filename', path.join(scratch, 'temporal.sqlite')], { stdio: 'ignore' });
+    let open = false;
+    for (const deadline = Date.now() + 30_000; !open && Date.now() < deadline;) {
+      if (server.exitCode !== null) throw new Error(`Temporal CLI 提前退出（${server.exitCode}）`);
+      open = await new Promise(resolve => {
+        const socket = net.connect(port, '127.0.0.1', () => { socket.end(); resolve(true); });
+        socket.once('error', () => resolve(false));
+      });
+      if (!open) await delay(100);
+    }
+    if (!open) throw new Error(`等待隔离 Temporal 服务超时；cli=${cli}`);
+    const connection = await Connection.connect({ address });
+    return {
+      client: new Client({ connection }), address,
+      async stop() {
+        try {
+          await connection.close();
+        } finally {
+          await terminateServer();
+          await fs.rm(scratch, { recursive: true, force: true });
+        }
+      },
+    };
+  } catch (error) {
+    await terminateServer().catch(() => {});
+    await fs.rm(scratch, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
 }
 const bundleCache = new Map();
 function workflowBundleFor(workflowsPath) {

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { initialPushStatus, mergeReceiptStatus, mergeReceiptReason } from '@xieshu-v2/experiment-trace';
-import { historyEventLayer, slicePrGateObservation } from '@xieshu-v2/experiment-trace/layers';
+import { historyEventLayer, ordinaryDeliveryGateObservation, slicePrGateObservation } from '@xieshu-v2/experiment-trace/layers';
 import { describeTemporalEvents } from './temporal-event-presentation.mjs';
 import { validateDeliveryCoreV2State } from './v2-core-state.mjs';
 
@@ -134,9 +134,20 @@ const sliceCoreActivities = new Set(['evaluateGate', 'watchGate', 'ensureGateInt
 function sliceCoreActivityFields(start, schedule, result, scheduledEventId) {
   const activityType = schedule.activityType?.name;
   const input = payload(start.input);
-  if (start.workflowType?.name !== 'deliveryCoreV2' || input?.engineVersion !== 'v2' || !input.sliceDelivery) invalid();
+  const ordinary = start.workflowType?.name === 'deliveryCoreV2' && input?.engineVersion === 'v2' &&
+    !input.sliceDelivery && Array.isArray(input.gateManifest?.entries);
+  const sliced = start.workflowType?.name === 'deliveryCoreV2' && input?.engineVersion === 'v2' && Boolean(input.sliceDelivery);
+  if (!ordinary && !sliced) invalid();
   const repo = repository(input.repository);
   if (activityType === 'watchDeliveryTarget') {
+    if (ordinary) {
+      if (!result || result.repository !== input.repository || !SHA.test(result.sha ?? '') ||
+          (result.pr !== null && result.pr !== undefined && (!Number.isSafeInteger(result.pr) || result.pr <= 0))) invalid();
+      return {activity: 'readCandidate', activityType, repository: repo, scheduledEventId,
+        ...(result.pr != null && {pr: integer(result.pr)}),
+        candidateSha: match(result.sha, SHA),
+        ...(typeof result.reportId === 'string' && result.reportId && {reportFingerprint: fingerprint(result.reportId)})};
+    }
     const prior = payload(schedule.input, 1);
     if (input.maxRepairs !== 1 || input.sliceDelivery.mode !== 'split' || !result || result.sha === input.target?.sha ||
         !['repository', 'branch', 'baseSha', 'policyDigest'].every(key => result[key] === input.target?.[key]) ||
@@ -144,12 +155,16 @@ function sliceCoreActivityFields(start, schedule, result, scheduledEventId) {
     return {activity: 'readCandidate', activityType, repository: repo, scheduledEventId,
       pr: integer(result.pr), candidateSha: match(result.sha, SHA), reportFingerprint: fingerprint(result.reportId)};
   }
-  const gate = slicePrGateObservation(start, schedule, result);
+  const gate = sliced
+    ? slicePrGateObservation(start, schedule, result)
+    : ordinaryDeliveryGateObservation(start, schedule, result);
   if (!gate) invalid();
   const {target, gate: {id: gateId}, approval, verification} = gate.context;
   const {verdict, receipt} = gate.result;
   const activity = sliceGateActivities[gateId];
+  if (!activity) invalid();
   const candidateSha = match(target.sha, SHA);
+  const verificationScope = input.branch ? input : {...input, branch: target.branch};
   const fields = {activity, activityType, gateId, verdict, repository: repo, scheduledEventId, candidateSha,
     ...(target.pr !== null && {pr: integer(target.pr)})};
 
@@ -159,15 +174,15 @@ function sliceCoreActivityFields(start, schedule, result, scheduledEventId) {
     fields.status = verdict === 'pass' ? 'passed' : verdict === 'reject-to-author' || Object.hasOwn(receipt ?? {}, 'checkUrl')
       ? 'failed' : verdict === 'block-for-human' ? 'stale' : 'pending';
     if (gateId === 'verified-rerun') {
-      const baseline = verificationIdentity(verification, input, fields.pr, candidateSha);
+      const baseline = verificationIdentity(verification, verificationScope, fields.pr, candidateSha);
       fields.verificationRunId = baseline.verificationRunId;
       fields.expectedAttempt = baseline.verificationAttempt + 1;
       if (verdict === 'pass') {
-        Object.assign(fields, verificationIdentity(receipt, input, fields.pr, candidateSha));
+        Object.assign(fields, verificationIdentity(receipt, verificationScope, fields.pr, candidateSha));
         if (fields.verificationRunId !== baseline.verificationRunId || fields.verificationAttempt !== fields.expectedAttempt) invalid();
       }
     } else if (verdict === 'pass') {
-      Object.assign(fields, verificationIdentity(receipt, input, fields.pr, candidateSha));
+      Object.assign(fields, verificationIdentity(receipt, verificationScope, fields.pr, candidateSha));
     }
     Object.assign(fields, ciLink(receipt?.checkUrl, repo));
     const attempt = fields.verificationAttempt ?? fields.expectedAttempt;
@@ -182,13 +197,16 @@ function sliceCoreActivityFields(start, schedule, result, scheduledEventId) {
       return {...fields, head: candidateSha};
     case 'publish-candidate':
     case 'publication-readback':
+      if (ordinary && gateId === 'publication-readback' && receipt == null && target.pr !== null) {
+        return {...fields, pr: integer(target.pr), head: candidateSha, status: 'confirmed', remoteHead: candidateSha};
+      }
       if (receipt?.head !== candidateSha || (target.pr !== null && target.pr !== receipt.pr) ||
           (gateId === 'publication-readback' && receipt.remoteHead !== candidateSha)) invalid();
       return {...fields, pr: integer(receipt.pr), head: candidateSha,
         ...(gateId === 'publication-readback' ? {status: 'confirmed', remoteHead: candidateSha} :
           receipt.needsReadback ? {status: 'created'} : {})};
     case 'verification-rerun': {
-      const baseline = verificationIdentity(verification, input, fields.pr, candidateSha);
+      const baseline = verificationIdentity(verification, verificationScope, fields.pr, candidateSha);
       if (receipt?.runId !== baseline.verificationRunId || receipt?.expectedAttempt !== baseline.verificationAttempt + 1 ||
           receipt?.previousAttempt !== baseline.verificationAttempt) invalid();
       return {...fields, status: 'requested', verificationRunId: baseline.verificationRunId,
@@ -415,20 +433,33 @@ function projectBusinessEvent(event, lookup) {
       const attrs = event.workflowExecutionStartedEventAttributes;
       const input = payload(attrs?.input);
       const workflowType = attrs.workflowType?.name;
-      const core = workflowType === 'deliveryCoreV2' && input?.engineVersion === 'v2' && input.sliceDelivery;
-      if (workflowType !== 'autoSinglePr' && !core) invalid();
+      const slicedCore = workflowType === 'deliveryCoreV2' && input?.engineVersion === 'v2' && Boolean(input.sliceDelivery);
+      const ordinaryCore = workflowType === 'deliveryCoreV2' && input?.engineVersion === 'v2' &&
+        !input.sliceDelivery && Array.isArray(input.gateManifest?.entries);
+      if (workflowType !== 'autoSinglePr' && !slicedCore && !ordinaryCore) invalid();
       const issue = input.issue ?? input.sliceDelivery?.issue;
-      fields = {
-        workflowType,
-        repository: repository(input?.repository),
-        ...(issue !== undefined && { issue: integer(issue) }),
-        branch: match(input.branch, BRANCH),
-        targetBranch: match(input.baseBranch, BRANCH),
-        initialHead: match(input.baseSha, SHA),
-        workspaceFingerprint: fingerprint(input.workspaceIdentity),
-        ...(input.sessionId !== undefined || input.sliceDelivery?.mode !== 'combined' ? {sessionFingerprint: fingerprint(input.sessionId)} : {}),
-        ...(core && {candidateSha: match(input.target?.sha, SHA)}),
-      };
+      fields = ordinaryCore
+        ? {
+          workflowType,
+          repository: repository(input?.repository),
+          ...(issue !== undefined && { issue: integer(issue) }),
+          ...(input.branch !== undefined && { branch: match(input.branch, BRANCH) }),
+          targetBranch: match(input.baseBranch, BRANCH),
+          ...(input.baseSha !== undefined && { initialHead: match(input.baseSha, SHA) }),
+          ...(input.workspaceIdentity !== undefined && { workspaceFingerprint: fingerprint(input.workspaceIdentity) }),
+          ...(input.sessionId !== undefined && { sessionFingerprint: fingerprint(input.sessionId) }),
+        }
+        : {
+          workflowType,
+          repository: repository(input?.repository),
+          ...(issue !== undefined && { issue: integer(issue) }),
+          branch: match(input.branch, BRANCH),
+          targetBranch: match(input.baseBranch, BRANCH),
+          initialHead: match(input.baseSha, SHA),
+          workspaceFingerprint: fingerprint(input.workspaceIdentity),
+          ...(input.sessionId !== undefined || input.sliceDelivery?.mode !== 'combined' ? {sessionFingerprint: fingerprint(input.sessionId)} : {}),
+          ...(slicedCore && {candidateSha: match(input.target?.sha, SHA)}),
+        };
       break;
     }
     case 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED': {

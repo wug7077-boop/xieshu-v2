@@ -21,6 +21,9 @@ function payload(container, index = 0) {
 
 function readPathFailures(history, start) {
   if (!hash.test(start?.pathPolicyDigest)) return [];
+  const startAttrs = history.events[0]?.workflowExecutionStartedEventAttributes;
+  const isV2 = startAttrs?.workflowType?.name === 'deliveryCoreV2' && start?.engineVersion === 'v2';
+  const v2PubActivities = {'push-initial-candidate': 'pushInitialCandidate', 'publish-candidate': 'publishCandidate'};
   const events = new Map(history.events.map(event => [Number(event.eventId), event]));
   const sameTask = input => input && ['repository', 'workflowId', 'branch', 'baseBranch', 'pathPolicyDigest']
     .every(key => input[key] === start[key]);
@@ -29,12 +32,40 @@ function readPathFailures(history, start) {
     const eventId = Number(event.eventId);
     const completion = event.activityTaskCompletedEventAttributes;
     if (completion) {
-      const schedule = events.get(Number(completion.scheduledEventId))?.activityTaskScheduledEventAttributes;
-      if (Number(completion.scheduledEventId) < eventId && schedule?.activityType?.name === 'sendFeedback' &&
+      const scheduled = Number(completion.scheduledEventId);
+      const schedule = events.get(scheduled)?.activityTaskScheduledEventAttributes;
+      if (scheduled < eventId && schedule?.activityType?.name === 'sendFeedback' &&
           sameTask(payload(schedule.input)) && typeof payload(completion.result)?.messageId === 'string') {
         const request = payload(schedule.input, 1);
         if (sha.test(request?.sha) && request.key === start.workflowId + ':' + request.sha + ':path-policy' &&
             request.pathGate?.sha === request.sha) feedback.set(request.sha, {eventId, gate: request.pathGate});
+      }
+      if (isV2 && scheduled < eventId &&
+          ['dispatchGateOnce', 'reconcileGateByOriginalKey'].includes(schedule?.activityType?.name)) {
+        const context = payload(schedule.input, 0);
+        const result = payload(completion.result);
+        const target = context?.target;
+        const activity = v2PubActivities[context?.gate?.id];
+        if (context?.instanceId === startAttrs.originalExecutionRunId && target?.repository === start.repository &&
+            target.policyDigest === start.pathPolicyDigest) {
+          if (context.gate?.id === 'author-feedback' && result?.verdict === 'pass' &&
+              typeof result.receipt?.messageId === 'string' && context.feedback?.receipt?.kind === 'path-gate') {
+            const pathGate = context.feedback.receipt.pathGate;
+            if (sha.test(pathGate?.sha) && pathGate.sha === target.sha) {
+              feedback.set(pathGate.sha, {eventId, gate: pathGate});
+            }
+          }
+          if (activity && result?.verdict === 'reject-to-author' && result.receipt?.kind === 'path-gate') {
+            const details = result.receipt.pathGate;
+            if (sha.test(details?.sha) && details.sha === target.sha &&
+                sha.test(details.baseSha) && hash.test(details.version) &&
+                Array.isArray(details.violations) && details.violations.length &&
+                details.violations.every(row => typeof row?.path === 'string' && typeof row.rule === 'string')) {
+              return [{eventId, activity,
+                candidateSha: details.sha, baseSha: details.baseSha, version: details.version, violations: details.violations}];
+            }
+          }
+        }
       }
     }
     const failed = event.activityTaskFailedEventAttributes;

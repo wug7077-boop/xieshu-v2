@@ -1613,7 +1613,7 @@ async function startExperiment() {
       let detail = "";
       try {
         const body = await response.json();
-        detail = body.message || "";
+        detail = body.error || body.message || "";
       } catch (_) {
         /* 响应不含 JSON 详情 */
       }

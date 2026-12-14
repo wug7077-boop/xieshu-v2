@@ -26,7 +26,7 @@ test('验证选集按变更匹配，合并队列与重跑总是执行适用的�
     'src/control/clarification-hook-runtime.mjs', 'src/control/container-config.mjs', 'src/adapters/channels/client.mjs',
     '.github/workflows/experiment.yml', 'scripts/check-architecture.mjs']).mode, 'unit-only');
   assert.deepEqual(select(['docs/other/work.md', 'src/control/issue-continuation-client.mjs']).suites,
-    ['test/integration/delivery-core-v2.mjs', 'test/integration/issue-continuation.mjs', 'test/integration/read-only-acceptance.mjs']);
+    ['test/integration/delivery-core-v2.mjs', 'test/integration/delivery-entrypoints.mjs', 'test/integration/issue-continuation.mjs', 'test/integration/read-only-acceptance.mjs']);
   assert.deepEqual(select(['bin/communication-hook.mjs', 'src/control/communication-hook-runtime.mjs']).suites,
     ['test/integration/issue-continuation.mjs']);
   assert.deepEqual(select(['test/fixtures/config-settings.mjs']).suites,

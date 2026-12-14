@@ -4,6 +4,11 @@ import { issueTaskId } from '../domain/issue-task.mjs';
 import { projectDigest } from '../domain/project.mjs';
 
 const activities = new Set(['pushInitialCandidate', 'publishCandidate']);
+const v2GateActivities = new Set(['dispatchGateOnce', 'reconcileGateByOriginalKey']);
+const v2PublicationGates = {
+  'push-initial-candidate': 'pushInitialCandidate',
+  'publish-candidate': 'publishCandidate',
+};
 const sha = /^[a-f0-9]{40}$/;
 const run = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
@@ -23,8 +28,66 @@ function timestamp(event) {
   return Number.isFinite(millis) ? new Date(millis).toISOString() : null;
 }
 
+function v2PublicationEvidence(events, {scope, policy, runId}) {
+  const start = events[0]?.workflowExecutionStartedEventAttributes;
+  const startInput = payload(start?.input);
+  const intakeScope = {
+    workflowId: scope.workflowId, repository: scope.repository, issue: scope.issue,
+    profileDigest: scope.profileDigest, pathPolicyDigest: scope.pathPolicyDigest, baseBranch: scope.baseBranch,
+  };
+  if (start?.workflowType?.name !== 'deliveryCoreV2' || start.originalExecutionRunId !== runId ||
+      startInput?.engineVersion !== 'v2' || startInput.sliceDelivery || !matches(startInput, intakeScope)) {
+    return mismatch('原交付 Run 与登记、工作树或路径策略绑定不一致');
+  }
+  const scheduled = new Map();
+  const records = [];
+  for (const event of events) {
+    const schedule = event.activityTaskScheduledEventAttributes;
+    if (v2GateActivities.has(schedule?.activityType?.name)) {
+      const context = payload(schedule.input, 0);
+      const activity = v2PublicationGates[context?.gate?.id];
+      const target = context?.target;
+      const taskInput = context?.task?.input;
+      if (activity && context.instanceId === runId && sha.test(target?.sha ?? '') &&
+          target.repository === scope.repository && target.branch === scope.branch &&
+          target.policyDigest === scope.pathPolicyDigest &&
+          (!taskInput || matches(taskInput, scope))) {
+        scheduled.set(String(event.eventId), {activity, sha: target.sha});
+      }
+    }
+    const completed = event.activityTaskCompletedEventAttributes;
+    if (!completed) continue;
+    const scheduledId = String(completed.scheduledEventId);
+    const candidate = scheduled.get(scheduledId);
+    const eventId = String(event.eventId);
+    if (!candidate || Number(scheduledId) >= Number(eventId)) continue;
+    const entry = {...candidate, eventId, at: timestamp(event)};
+    const result = payload(completed.result);
+    const pathGate = result?.receipt?.kind === 'path-gate' ? result.receipt.pathGate : null;
+    if (result?.verdict === 'reject-to-author' && pathGate?.sha === candidate.sha &&
+        pathGate.version === policy.version && sha.test(pathGate.baseSha ?? '') &&
+        Array.isArray(pathGate.violations) && pathGate.violations.length &&
+        pathGate.violations.every(row => typeof row?.path === 'string' && typeof row.rule === 'string')) {
+      records.push({...entry, outcome: 'blocked', type: 'SensitivePathsBlocked', version: pathGate.version,
+        baseSha: pathGate.baseSha, violations: pathGate.violations});
+    } else if (result?.verdict === 'pass') {
+      const receipt = result.receipt;
+      if (receipt?.head === candidate.sha || (candidate.activity === 'publishCandidate' &&
+          Number.isSafeInteger(receipt?.pr) && receipt.pr > 0)) {
+        records.push({...entry, outcome: 'passed'});
+      }
+    }
+  }
+  return records.length
+    ? {status: 'verified', detail: '已读取原交付 Run 的发布门禁执行证据', workflowId: scope.workflowId, runId, events: records}
+    : {...absent('原交付 Run 尚无可核对的发布门禁执行证据'), workflowId: scope.workflowId, runId};
+}
+
 export function publicationEvidence(events, {scope, policy, runId, parentId, parentRunId}) {
   const start = events[0]?.workflowExecutionStartedEventAttributes;
+  if (start?.workflowType?.name === 'deliveryCoreV2') {
+    return v2PublicationEvidence(events, {scope, policy, runId});
+  }
   if (start?.workflowType?.name !== 'autoSinglePr' || start.originalExecutionRunId !== runId ||
       start.parentWorkflowExecution?.workflowId !== parentId || start.parentWorkflowExecution?.runId !== parentRunId ||
       !matches(payload(start.input), scope)) {
@@ -83,7 +146,19 @@ async function readBoundPublication(read, {profile, tree, policy}) {
     workflowId, repository: profile.repository, issue: tree.linkedIssue,
     profileDigest: projectDigest(profile), pathPolicyDigest: policy.digest, baseBranch: profile.baseBranch,
   };
-  if (start?.workflowType?.name !== 'issueTaskIntake' || !run.test(parentRunId ?? '') || !matches(payload(start.input), scope)) {
+  const startInput = payload(start?.input);
+  if (start?.workflowType?.name === 'deliveryCoreV2') {
+    if (!run.test(parentRunId ?? '') || startInput?.engineVersion !== 'v2' || startInput.sliceDelivery ||
+        !matches(startInput, scope)) {
+      return mismatch('原工单登记 Run 与项目、工单或路径策略绑定不一致');
+    }
+    return v2PublicationEvidence(parent, {
+      policy,
+      runId: parentRunId,
+      scope: {...scope, workspaceIdentity: tree.identity.key, branch: tree.branch.slice('refs/heads/'.length)},
+    });
+  }
+  if (start?.workflowType?.name !== 'issueTaskIntake' || !run.test(parentRunId ?? '') || !matches(startInput, scope)) {
     return mismatch('原工单登记 Run 与项目、工单或路径策略绑定不一致');
   }
   const children = parent.map(event => event.childWorkflowExecutionStartedEventAttributes)
