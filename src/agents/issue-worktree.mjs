@@ -157,14 +157,48 @@ async function setIssueDisplayName(plan, tree, run) {
   return {tree: naming.status === 'confirmed' ? {...tree, displayName: naming.displayName} : tree, naming};
 }
 
-async function prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId) {
+const PRE_CREATE_READ = Symbol('pre-create-read');
+
+async function readBeforeCreate(stage, read) {
+  try {
+    return await read();
+  } catch (cause) {
+    if (cause?.operationId) throw cause;
+    throw Object.assign(new Error(cause?.message || String(cause), { cause }), { [PRE_CREATE_READ]: stage });
+  }
+}
+
+async function verifySourceRepoBeforeCreate(plan, run) {
+  const { result } = await readBeforeCreate('orca-repo-list', async () => {
+    const reply = await orca(run, ['repo', 'list']);
+    if (!Array.isArray(reply?.result?.repos)) throw new Error('Orca 未返回有效的仓库列表');
+    return reply;
+  });
+  const key = 'github.com/' + plan.repository.toLowerCase();
+  const matches = result.repos.filter(repo => (!plan.repoId || repo.id === plan.repoId) && repo.kind === 'git' &&
+    repo.gitRemoteIdentity?.remoteName === 'origin' &&
+    repo.gitRemoteIdentity?.canonicalKey?.toLowerCase() === key);
+  check(!result.truncated && matches.length === 1 && matches[0].id && path.isAbsolute(matches[0].path),
+    '需要唯一对应此 GitHub 仓库的本地 Orca 源仓库');
+  const repo = matches[0];
+  check(repo.id === plan.repoId && repo.path === plan.repoPath, '登记后的 Orca 源仓库身份已改变');
+  const origin = (await readBeforeCreate('git-remote-origin', () =>
+    run('git', ['remote', 'get-url', 'origin'], repo.path))).trim();
+  const match = /^(?:https?:\/\/(?:[^/@]+@)?github\.com\/|ssh:\/\/(?:[^/@]+@)?github\.com\/|(?:git@)?github\.com:)([^/?#]+\/[^/?#]+?)(?:\.git)?$/i.exec(origin);
+  check(match?.[1].toLowerCase() === plan.repository.toLowerCase(), 'Orca 登记与源仓库的 Git origin 不一致');
+  return repo;
+}
+
+async function prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId, markCreateAttempted) {
   const {agent} = profile;
   let tree, observedHead, naming;
   if (recover) {
     ({tree, observedHead} = await findIssueTree(plan, run));
   } else {
-    const branches = await run('git', ['branch', '--list', '--format=%(refname)', plan.branch], plan.repoPath);
+    const branches = await readBeforeCreate('git-branch-list', () =>
+      run('git', ['branch', '--list', '--format=%(refname)', plan.branch], plan.repoPath));
     check(!branches.trim(), '指定工单分支已存在，保留原操作待核对');
+    markCreateAttempted();
     const { result } = await orca(run, ['worktree', 'create', '--repo', 'id:' + plan.repoId, '--name', plan.workflowId,
       '--branch', plan.branch, '--base-branch', plan.baseRef, '--issue', String(plan.issue),
       '--comment', marker(plan), '--no-parent', '--setup', 'skip'], plan.repoPath);
@@ -235,6 +269,8 @@ export async function readonlySessionDetached({resourceKey, data: {sessionId, aw
 /** The caller durably records a single launch intent. Recovery never issues a fresh create. */
 export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch } = {}) {
   let observedOperationId = nativeOperationId;
+  let createAttempted = recover;
+  const markCreateAttempted = () => { createAttempted = true; };
   try {
     const agent = plan.agent ?? configuredAgent();
     if (plan.role === 'read-only-acceptance') {
@@ -242,14 +278,19 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
     }
     const profile = {agent, model: plan.model, effort: plan.effort};
     const modelArgs = orcaModelArgs(profile);
-    const repo = await sourceRepo(plan.repository, run, plan.repoId);
-    check(repo.id === plan.repoId && repo.path === plan.repoPath, '登记后的 Orca 源仓库身份已改变');
-    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId);
+    if (recover) {
+      const repo = await sourceRepo(plan.repository, run, plan.repoId);
+      check(repo.id === plan.repoId && repo.path === plan.repoPath, '登记后的 Orca 源仓库身份已改变');
+    } else {
+      await verifySourceRepoBeforeCreate(plan, run);
+    }
+    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId, markCreateAttempted);
     // Persisted plans from before writer claims used one native create-and-launch operation.
     check(plan.writerProtocol === undefined, '未知的工作树启动版本');
     if (recover && !nativeOperationId) return await recoverFromWorkspace(plan, run, agent);
     if (!recover) {
-      const branches = await run('git', ['branch', '--list', '--format=%(refname)', plan.branch], plan.repoPath);
+      const branches = await readBeforeCreate('git-branch-list', () =>
+        run('git', ['branch', '--list', '--format=%(refname)', plan.branch], plan.repoPath));
       check(!branches.trim(), '指定工单分支已存在，不能启动新的执行者');
     }
     const args = ['worktree', 'create', '--repo', 'id:' + plan.repoId, '--name', plan.workflowId,
@@ -257,6 +298,7 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
       '--no-parent', '--setup', 'skip', '--surface', 'chat', '--agent', agent, ...modelArgs, '--prompt', plan.prompt];
     if (recover) args.push('--retry-launch', nativeOperationId);
     let receipt;
+    markCreateAttempted();
     try {
       receipt = await orca(run, args, plan.repoPath);
     } catch (error) {
@@ -276,8 +318,15 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
       ...(tree.head !== worktree.head || tree.head !== plan.baseSha
         ? { recovery: { source: 'git-branch-creation-reflog', observedHead: worktree.head, plannedHead: plan.baseSha } } : {}) };
   } catch (cause) {
+    const preCreateReadStage = !recover && !createAttempted && !observedOperationId && !cause.operationId && !cause.writer
+      ? cause[PRE_CREATE_READ]
+      : undefined;
     const error = new Error(`工单启动待核对：${cause.message}`, { cause });
     error.code = 'ISSUE_WORKTREE_PENDING';
+    if (preCreateReadStage) {
+      error.preCreateReadUnavailable = true;
+      error.preCreateReadStage = preCreateReadStage;
+    }
     if (cause.writer) error.writer = cause.writer;
     if (observedOperationId || cause.operationId) error.operationId = observedOperationId || cause.operationId;
     throw error;

@@ -429,6 +429,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
         plan.workflowId !== request.workflowId || plan.baseRef !== 'refs/remotes/origin/' + project.baseBranch) {
       throw new Error('工作树操作与在途工单绑定不符');
     }
+    let prepared = false;
     try {
       let noted = false;
       // 钩子开关已在建树计划里固定：未启用时 claim 不带任务绑定，提交与直推不拦，由发布门禁兜底。
@@ -450,6 +451,7 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
           noted = true;
           await withNamingStore(store => saveIssueTreeNaming(store, request, plan, {result: {worktree: tree, naming}}));
         } });
+      prepared = true;
       // 新建时命名结果已经落库；续办与回读的回执不带命名结果，只按 Orca 现值归入。
       if (receipt.result.worktree?.identity?.key && !noted) {
         await withNamingStore(store => saveIssueTreeNaming(store, request, plan, receipt));
@@ -460,7 +462,19 @@ function activitiesFor(request, project, profilePath, runId, pathPolicy, stateFi
       const input = taskBinding(receipt, checked, request.workflowId, request.issue, request.pathPolicyDigest, request.pathMode);
       return {status: 'bound', binding: {input, receipt}};
     } catch (error) {
-      return {status: 'pending', nativeOperationId: error.operationId, reason: error.message, ...(error.writer && {writer: error.writer})};
+      const preCreate = options.recover === false && !prepared && request.acceptance !== 'read-only' &&
+        error.code === 'ISSUE_WORKTREE_PENDING' && error.preCreateReadUnavailable === true &&
+        !error.operationId && !error.writer;
+      return {
+        status: 'pending',
+        nativeOperationId: error.operationId,
+        reason: error.message,
+        ...(error.writer && {writer: error.writer}),
+        ...(preCreate && {
+          preCreateReadUnavailable: true,
+          ...(error.preCreateReadStage && {preCreateReadStage: error.preCreateReadStage}),
+        }),
+      };
     }
   }
   return {

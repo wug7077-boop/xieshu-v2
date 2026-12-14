@@ -7,6 +7,6 @@
 | `parallel-slice-collection.json`、`slice-pr-delivery-combined.json` | `TEMPORAL_CLI=<cli> node test/integration/slice-pr-delivery.mjs <临时证据目录> combined`。取合并发布场景的 `collection-history.json` 和 `history.json`。 |
 | `document-governance-recovery.json` | 在隔离 Temporal 上运行 `TEMPORAL_ADDRESS=<本机隔离端口> node test/integration/document-governance-dispatch.mjs`。在取证副本中，首次登记的 Run 到达 `ready` 后调用 `handle.fetchHistory()`。场景分别模拟建树与会话启动回执丢失，并确认恢复原操作后仍返回计划外改动证据。 |
 
-V2 门禁清单、目标漂移、回执丢失和续办恢复的历史由 `test/integration/delivery-core-v2.mjs --record <临时目录>` 采集。运行 `node --test test/replay-history.test.mjs` 离线重放保留的 V2 历史。
+V2 门禁清单、目标漂移、回执丢失和续办恢复的历史由 `test/integration/delivery-core-v2.mjs --record <临时目录>` 采集。`delivery-core-v2-workspace-launch-recovery.json` 录制于基线 `6fe36b9585a40bb5df1e02655f43ce921b4afc1a` 上的隔离 Temporal CLI 1.10.1 实例，涵盖旧 `pending` 仅走 `recoverIssueWorkspace` 核对与写前明确 `preCreateReadUnavailable` 退避复用冻结计划恢复两种历史，已剥离 `stackTrace`、`identity`、`taskId` 和 `buildId`。运行 `node --test test/replay-history.test.mjs` 离线重放保留的 V2 历史。
 
 旧发布门禁历史由门禁规则单测读取，录制来源见[夹具说明](gate-runs/README.md)。

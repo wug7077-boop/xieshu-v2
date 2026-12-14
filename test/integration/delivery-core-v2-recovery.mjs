@@ -12,6 +12,7 @@ import { Client, Connection } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { bindDeliveryWriter } from '../../src/agents/delivery-writer-binding.mjs';
 import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
+import { planIssueWorktree, prepareIssueWorktree } from '../../src/agents/issue-worktree.mjs';
 import { watchForChange } from '../../src/control/activity-watch.mjs';
 import { digest, grantAccess, machineCredential } from '../../src/control/communication-access.mjs';
 import { communicationClient, listenCommunication } from '../../src/control/communication-http.mjs';
@@ -2489,9 +2490,350 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   }
   };
 
+  const runPreCreateWorkspaceRecoveryIntegration = async () => {
+    const tempRoot = await mkdtemp(path.join(tmpdir(), 'xieshu-v2-precreate-'));
+    const gitExec = (args, cwd) => execFileAsync('git', args, {cwd, encoding: 'utf8'}).then(res => res.stdout);
+    const repoId = 'repo-precreate-447';
+    const sessionUuid = issue => `22222222-2222-4222-8222-2222222222${String(issue).padStart(2, '0')}`;
+    const createRepoFixture = async issue => {
+      const dir = path.join(tempRoot, 'issue-' + issue);
+      const source = path.join(dir, 'source');
+      const treePath = path.join(dir, 'tree');
+      await mkdir(dir, {recursive: true});
+      await gitExec(['init', '--quiet', '-b', 'main', source], tempRoot);
+      await gitExec(['config', 'user.name', 'PreCreate Fixture'], source);
+      await gitExec(['config', 'user.email', 'precreate@example.invalid'], source);
+      await gitExec(['commit', '--allow-empty', '--quiet', '-m', 'base'], source);
+      const baseSha = (await gitExec(['rev-parse', 'HEAD'], source)).trim();
+      await gitExec(['update-ref', 'refs/remotes/origin/main', baseSha], source);
+      await gitExec(['remote', 'add', 'origin', `https://github.com/${repository}.git`], source);
+      return {dir, source, treePath, baseSha};
+    };
+
+    const makeWorkspaceActivities = ({issue, fixture, faults = {}}) => {
+      const metrics = {planCalls: 0, launchCalls: 0, recoverCalls: 0, creates: 0, agentLaunches: 0, launchOpIds: []};
+      const sessionId = sessionUuid(issue);
+      let frozenPlan;
+      let tree;
+      let launchedAgent;
+      let repoListFaults = faults.failRepoListBeforeCreate ?? 0;
+      let gitBranchFaults = faults.failGitBranchBeforeCreate ?? 0;
+      let recoverRepoListFaults = faults.failRepoListInRecover ?? 0;
+      let repoPathOverride = null;
+      const runCmd = async (program, args, cwd) => {
+        if (program === 'git') {
+          if (args[0] === 'branch' && args[1] === '--list' && gitBranchFaults > 0) {
+            gitBranchFaults--;
+            throw new Error('transient pre-create git branch query failure');
+          }
+          return gitExec(args, cwd);
+        }
+        const [group, action] = args;
+        if (group === 'repo' && action === 'list') {
+          if (frozenPlan && !tree && repoListFaults > 0) {
+            repoListFaults--;
+            throw new Error('transient pre-create orca repo list failure');
+          }
+          if (metrics.recoverCalls > 0 && recoverRepoListFaults > 0) {
+            recoverRepoListFaults--;
+            throw new Error('transient recovery orca repo list failure');
+          }
+          return JSON.stringify({ok: true, result: {repos: [{
+            id: repoId, kind: 'git', path: repoPathOverride ?? fixture.source,
+            gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/' + repository.toLowerCase()},
+          }]}});
+        }
+        if (group === 'worktree' && action === 'create') {
+          metrics.creates++;
+          await gitExec(['worktree', 'add', '--quiet', '-b', frozenPlan.branch, fixture.treePath, frozenPlan.baseRef], fixture.source);
+          tree = {
+            repoId, projectId: 'github:' + repository, linkedIssue: issue,
+            id: `${repoId}::${fixture.treePath}`, identity: {key: `wt2:local:precreate-${issue}`},
+            path: fixture.treePath, branch: 'refs/heads/' + frozenPlan.branch,
+            head: fixture.baseSha, baseRef: frozenPlan.baseRef,
+            comment: 'xieshu-issue-intake ' + frozenPlan.operationId, displayName: frozenPlan.workflowId,
+          };
+          return JSON.stringify({ok: true, result: {worktree: tree}});
+        }
+        if (group === 'worktree' && action === 'list') {
+          return JSON.stringify({ok: true, result: {worktrees: tree ? [tree] : []}});
+        }
+        if (group === 'worktree' && action === 'show') {
+          return JSON.stringify({ok: true, result: {worktree: tree}});
+        }
+        if (group === 'worktree' && action === 'set') {
+          tree = {...tree, displayName: args[args.indexOf('--display-name') + 1]};
+          return JSON.stringify({ok: true, result: {worktree: tree}});
+        }
+        if (group === 'agent' && action === 'list') {
+          return JSON.stringify({ok: true, result: {agents: launchedAgent ? [launchedAgent] : []}});
+        }
+        if (group === 'agent' && action === 'show') {
+          return JSON.stringify({ok: true, result: {orcaSessionId: sessionId, places: launchedAgent ? [launchedAgent] : []}});
+        }
+        if (group === 'agent' && action === 'read') {
+          return JSON.stringify({ok: true, result: {
+            orcaSessionId: sessionId, kind: 'chat', agent: 'claude',
+            entries: [{kind: 'message', role: 'user', text: frozenPlan.prompt}],
+          }});
+        }
+        if (group === 'agent' && action === 'launch') {
+          metrics.agentLaunches++;
+          launchedAgent = {kind: 'chat', agent: 'claude', worktreeId: tree.id, orcaSessionId: sessionId};
+          if (faults.loseLaunchReceipt) {
+            faults.loseLaunchReceipt = false;
+            throw new Error('lost native agent launch receipt');
+          }
+          return JSON.stringify({ok: true, result: {
+            worktreeId: tree.id, outcome: {kind: 'structured', sessionId}, prompt: {outcome: 'journaled'},
+          }});
+        }
+        throw new Error('unexpected command ' + program + ' ' + args.join(' '));
+      };
+      const observeWorktree = async (plan, {recover}) => {
+        try {
+          const receipt = await prepareIssueWorktree(plan, {run: runCmd, recover});
+          return {
+            status: 'bound',
+            binding: {
+              input: {sessionId: receipt.result.launch.outcome.sessionId, branch: plan.branch, baseSha: receipt.result.worktree.head},
+              receipt,
+            },
+          };
+        } catch (error) {
+          const preCreate = !recover && error.code === 'ISSUE_WORKTREE_PENDING' &&
+            error.preCreateReadUnavailable === true && !error.operationId && !error.writer;
+          return {
+            status: 'pending',
+            nativeOperationId: error.operationId,
+            reason: error.message,
+            ...(error.writer && {writer: error.writer}),
+            ...(preCreate && {
+              preCreateReadUnavailable: true,
+              ...(error.preCreateReadStage && {preCreateReadStage: error.preCreateReadStage}),
+            }),
+          };
+        }
+      };
+      const activities = {
+        async planIssueWorkspace(input) {
+          metrics.planCalls++;
+          frozenPlan = await planIssueWorktree({
+            repository: input.repository, issue: input.issue, baseBranch: input.baseBranch,
+            workflowId: input.workflowId, allowedPaths: ['sum.mjs'], issueTitle: 'Pre-create recovery ' + issue,
+            enableDisplayName: false,
+          }, {run: runCmd});
+          if (faults.mutateRepoPathAfterPlan) repoPathOverride = '/moved/nonexistent-source-' + issue;
+          if (faults.createConflictingBranchAfterPlan) {
+            await gitExec(['branch', frozenPlan.branch, frozenPlan.baseSha], fixture.source);
+          }
+          return frozenPlan;
+        },
+        async launchIssueWorkspace(plan) {
+          metrics.launchCalls++;
+          metrics.launchOpIds.push(plan.operationId);
+          if (faults.throwActivityLost) {
+            faults.throwActivityLost = false;
+            // Simulate activity crash/lost receipt after creating worktree+session or mid-activity.
+            await prepareIssueWorktree(plan, {run: runCmd, recover: false});
+            throw new Error('simulated activity worker lost before returning receipt');
+          }
+          return observeWorktree(plan, {recover: false});
+        },
+        async recoverIssueWorkspace(plan) {
+          metrics.recoverCalls++;
+          return observeWorktree(plan, {recover: true});
+        },
+        bindDeliveryCore: async () => ({sessionId}),
+        watchDeliveryTarget: async () => { await delay(100); return null; },
+      };
+      return {metrics, activities, getFrozenPlan: () => frozenPlan, clearRepoListFaults: () => { repoListFaults = 0; }};
+    };
+
+    const runScenario = async (issue, faults, verify) => {
+      const fixture = await createRepoFixture(issue);
+      const env = makeWorkspaceActivities({issue, fixture, faults});
+      const manifest = parseGateManifest([entries[0]]);
+      const threadId = issueTaskId(repository, issue);
+      const workflowId = threadId + '-intake';
+      const taskQueue = 'xieshu-v2-' + workflowId;
+      const started = await client.workflow.start('deliveryCoreV2', {
+        workflowId, taskQueue,
+        args: [{engineVersion: 'v2', workflowId: threadId, issue, repository, baseBranch: 'main', gateManifest: manifest}],
+      });
+      const runId = started.firstExecutionRunId;
+      const handle = client.workflow.getHandle(workflowId, runId);
+      const baseActivities = deliveryCoreActivities({
+        filename, workflowId, runId, threadId, repository, manifest,
+        providers: [{...entries[0], evaluate: evidence}],
+      });
+      const worker = await Worker.create({
+        connection: native, taskQueue, workflowBundle, maxHeartbeatThrottleInterval: '1 second',
+        activities: {...baseActivities, ...env.activities},
+      });
+      try {
+        await worker.runUntil(() => verify({handle, workflowId, runId, ...env}), {promiseCompletionTimeout: '5s'});
+      } finally {
+        await handle.terminate('pre-create test cleanup').catch(() => {});
+      }
+    };
+
+    try {
+      await Promise.all([
+        // AC1: Frozen plan -> first repo list transient failure -> automatic backoff recovery without human intervention.
+        runScenario(70, {failRepoListBeforeCreate: 1}, async ({handle, workflowId, metrics, getFrozenPlan}) => {
+          const waiting = await until('issue 70 pre-create read-unavailable', async () => {
+            const state = await handle.query('state');
+            return state.phase === 'launching' && state.verdict === 'read-unavailable' && state;
+          });
+          assert.match(waiting.reason, /transient pre-create orca repo list failure/);
+          // No recheckIssueWorktree signal: workflow recovers automatically on its backoff timer.
+          await until('issue 70 automatic recovery to discovering-candidate', async () =>
+            (await handle.query('state')).phase === 'discovering-candidate');
+          assert.equal(metrics.planCalls, 1);
+          assert.equal(metrics.launchCalls, 2);
+          assert.equal(metrics.recoverCalls, 0);
+          assert.equal(metrics.creates, 1);
+          assert.equal(metrics.agentLaunches, 1);
+          assert.deepEqual(metrics.launchOpIds, [getFrozenPlan().operationId, getFrozenPlan().operationId]);
+          await Worker.runReplayHistory({workflowBundle}, await handle.fetchHistory(), workflowId);
+        }),
+
+        // AC1: Pre-create git branch --list transient failure -> automatic backoff recovery with 1 create + 1 launch.
+        runScenario(71, {failGitBranchBeforeCreate: 1}, async ({handle, workflowId, metrics, getFrozenPlan}) => {
+          await until('issue 71 pre-create git failure', async () => {
+            const state = await handle.query('state');
+            return state.phase === 'launching' && state.verdict === 'read-unavailable';
+          });
+          await until('issue 71 automatic recovery after git query clears', async () =>
+            (await handle.query('state')).phase === 'discovering-candidate');
+          assert.equal(metrics.planCalls, 1);
+          assert.equal(metrics.launchCalls, 2);
+          assert.equal(metrics.recoverCalls, 0);
+          assert.equal(metrics.creates, 1);
+          assert.equal(metrics.agentLaunches, 1);
+          assert.deepEqual(metrics.launchOpIds, [getFrozenPlan().operationId, getFrozenPlan().operationId]);
+          await Worker.runReplayHistory({workflowBundle}, await handle.fetchHistory(), workflowId);
+        }),
+
+        // AC3: Worker restart during pre-create backoff resumes same Run with frozen plan and operationId.
+        (async () => {
+          const issue = 72;
+          const fixture = await createRepoFixture(issue);
+          const env = makeWorkspaceActivities({issue, fixture, faults: {failRepoListBeforeCreate: 10}});
+          const manifest = parseGateManifest([entries[0]]);
+          const threadId = issueTaskId(repository, issue);
+          const workflowId = threadId + '-intake';
+          const taskQueue = 'xieshu-v2-' + workflowId;
+          const started = await client.workflow.start('deliveryCoreV2', {
+            workflowId, taskQueue,
+            args: [{engineVersion: 'v2', workflowId: threadId, issue, repository, baseBranch: 'main', gateManifest: manifest}],
+          });
+          const runId = started.firstExecutionRunId;
+          const handle = client.workflow.getHandle(workflowId, runId);
+          const baseActivities = deliveryCoreActivities({
+            filename, workflowId, runId, threadId, repository, manifest,
+            providers: [{...entries[0], evaluate: evidence}],
+          });
+          const startWorker = async () => Worker.create({
+            connection: native, taskQueue, workflowBundle, maxHeartbeatThrottleInterval: '1 second',
+            activities: {...baseActivities, ...env.activities},
+          });
+          try {
+            const worker1 = await startWorker();
+            await worker1.runUntil(async () => {
+              await until('issue 72 timer started on worker 1', async () => {
+                const state = await handle.query('state');
+                if (state.phase !== 'launching' || state.verdict !== 'read-unavailable') return false;
+                const {events} = await handle.fetchHistory();
+                return events.some(event => event.timerStartedEventAttributes);
+              });
+            }, {promiseCompletionTimeout: '5s'});
+            assert.equal(env.metrics.planCalls, 1);
+            assert.equal(env.metrics.launchCalls, 1);
+            assert.equal(env.metrics.creates, 0);
+
+            // Clear the transient Orca fault and start a fresh Worker on the same Run / taskQueue.
+            env.clearRepoListFaults();
+            const worker2 = await startWorker();
+            await worker2.runUntil(async () => {
+              await until('issue 72 recovered after worker restart', async () =>
+                (await handle.query('state')).phase === 'discovering-candidate');
+            }, {promiseCompletionTimeout: '5s'});
+            assert.equal(env.metrics.planCalls, 1);
+            assert.equal(env.metrics.launchCalls, 2);
+            assert.equal(env.metrics.recoverCalls, 0);
+            assert.equal(env.metrics.creates, 1);
+            assert.equal(env.metrics.agentLaunches, 1);
+            assert.deepEqual(env.metrics.launchOpIds, [env.getFrozenPlan().operationId, env.getFrozenPlan().operationId]);
+            assert.equal((await handle.describe()).runId, runId);
+            await Worker.runReplayHistory({workflowBundle}, await handle.fetchHistory(), workflowId);
+          } finally {
+            await handle.terminate('worker restart test cleanup').catch(() => {});
+          }
+        })(),
+
+        // AC2: Activity lost (throws) stays single-attempt and reconciles through recoverIssueWorkspace even across a recovery read error.
+        runScenario(73, {throwActivityLost: true, failRepoListInRecover: 1}, async ({handle, workflowId, metrics}) => {
+          await until('issue 73 enters reconciliation after lost launch activity', async () => {
+            const state = await handle.query('state');
+            return state.phase === 'awaiting-worktree-reconciliation' && metrics.recoverCalls >= 1;
+          });
+          // Wake the 30s reconciliation timer to exercise the second recovery read immediately.
+          await handle.signal('recheckIssueWorktree');
+          await until('issue 73 recovers via recoverIssueWorkspace', async () =>
+            (await handle.query('state')).phase === 'discovering-candidate');
+          assert.equal(metrics.planCalls, 1);
+          assert.equal(metrics.launchCalls, 1, 'writes.launchIssueWorkspace must remain maximumAttempts: 1 and never re-launch');
+          assert.ok(metrics.recoverCalls >= 2);
+          assert.equal(metrics.creates, 1);
+          assert.equal(metrics.agentLaunches, 1);
+          await Worker.runReplayHistory({workflowBundle}, await handle.fetchHistory(), workflowId);
+        }),
+
+        // AC2: Created worktree with lost launch receipt returns plain pending (no preCreateReadUnavailable) -> reconcile only, never creates twice.
+        runScenario(74, {loseLaunchReceipt: true}, async ({handle, workflowId, metrics}) => {
+          await until('issue 74 reconciles lost launch receipt', async () =>
+            (await handle.query('state')).phase === 'discovering-candidate');
+          assert.equal(metrics.planCalls, 1);
+          assert.equal(metrics.launchCalls, 1);
+          assert.equal(metrics.recoverCalls, 1);
+          assert.equal(metrics.creates, 1);
+          assert.equal(metrics.agentLaunches, 1);
+          await Worker.runReplayHistory({workflowBundle}, await handle.fetchHistory(), workflowId);
+        }),
+
+        // AC2: Repo identity change after plan freeze refuses creation and does NOT retry launchIssueWorkspace.
+        runScenario(75, {mutateRepoPathAfterPlan: true}, async ({handle, metrics}) => {
+          await until('issue 75 enters reconciliation on identity change', async () => {
+            const state = await handle.query('state');
+            return state.phase === 'awaiting-worktree-reconciliation' && metrics.recoverCalls >= 1;
+          });
+          assert.equal(metrics.launchCalls, 1);
+          assert.equal(metrics.creates, 0);
+          assert.equal(metrics.agentLaunches, 0);
+        }),
+
+        // AC2: Same-name branch conflict refuses creation and does NOT retry launchIssueWorkspace.
+        runScenario(76, {createConflictingBranchAfterPlan: true}, async ({handle, metrics}) => {
+          await until('issue 76 enters reconciliation on branch conflict', async () => {
+            const state = await handle.query('state');
+            return state.phase === 'awaiting-worktree-reconciliation' && metrics.recoverCalls >= 1;
+          });
+          assert.equal(metrics.launchCalls, 1);
+          assert.equal(metrics.creates, 0);
+          assert.equal(metrics.agentLaunches, 0);
+        }),
+      ]);
+    } finally {
+      await rm(tempRoot, {recursive: true, force: true});
+    }
+  };
+
   const approvalResults = await Promise.allSettled([
     runMergeApprovalIntegration(),
     runReviewRiskIntegration(),
+    runPreCreateWorkspaceRecoveryIntegration(),
   ]);
   const approvalFailed = approvalResults.find(result => result.status === 'rejected');
   if (approvalFailed) throw approvalFailed.reason;
@@ -2784,5 +3126,5 @@ fail('unexpected: ' + method + ' ' + endpoint);
   };
   await runWorkflowBlobDriftRecoveryScenario();
 
-  console.log('deliveryCoreV2 #328+: 36 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence, #420 4330 merge-approval, #421 4330 review-risk-acceptance + CLI conflict + restart recovery, #443 workflowBlob drift block-for-human + recheck recovery)');
+  console.log('deliveryCoreV2 #328+: 43 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence, #420 4330 merge-approval, #421 4330 review-risk-acceptance, #447 pre-create workspace recovery/restart/refusal/replay, #443 workflowBlob drift block-for-human + recheck recovery)');
 }

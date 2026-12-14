@@ -355,6 +355,7 @@ async function trial() {
   const v2ReviewTrial = process.env.XIESHU_ISSUE_CORE_V2_TRIAL === '1';
   const revisionTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'revision';
   const hookPreflightTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'hook-preflight';
+  const preCreateRecoveryTrial = process.env.XIESHU_ISSUE_ADMISSION_TRIAL === 'pre-create-recovery';
   const profileValue = {repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['example.mjs']};
   await writeFile(profile, JSON.stringify(profileValue));
   // 试验自带登记库：显示名的命名结果经真实 CLI 路径落库，也不会写到操作员的登记库。
@@ -389,7 +390,7 @@ async function trial() {
     XIESHU_MANUAL_CONTINUATION: '1', PILOT_WORKFLOW_ID: issueTaskId(repository, 17),
     ...(v2ReviewTrial && {XIESHU_ISSUE_REVIEW_TRIAL: '1'}) };
   delete env.XIESHU_DELIVERY_ENGINE;
-  if (!v2ReviewTrial && !revisionTrial && !hookPreflightTrial) env.XIESHU_ISSUE_INTAKE_EXPERIMENT = '1';
+  if (!v2ReviewTrial && !revisionTrial && !hookPreflightTrial && !preCreateRecoveryTrial) env.XIESHU_ISSUE_INTAKE_EXPERIMENT = '1';
   const launch = (issue, log, workerEnv = env) => start('npm', ['run', '--silent', 'task', '--', '--issue', String(issue), profile],
     { cwd: control, env: workerEnv }, log);
   async function project(log, ...args) {
@@ -405,6 +406,7 @@ async function trial() {
   if (v2ReviewTrial) return checkVersionedDelivery({client, launch, project, registry, revision, env});
   if (revisionTrial) return runRevisionTrial({launch, project, client, revision, registry});
   if (hookPreflightTrial) return runHookPreflightTrial({launch, project, client, checkout, registry, revision, profileValue, env});
+  if (preCreateRecoveryTrial) return runPreCreateRecoveryTrial({launch, client, registry, revision, env});
   const empty = launch('', 'empty.log');
   await until('the empty issue refusal', () => empty.exitCode !== null, 30_000);
   assert.notEqual(empty.exitCode, 0);
@@ -450,6 +452,88 @@ async function trial() {
   assert.equal(attached[0].registration, attached[1].registration);
   return runManagedIntakeExperiment({client, launch, registry, revision, env,
     workers: [first, concurrent], attached, ref, advancedHead, initialHead, denied});
+}
+
+async function runPreCreateRecoveryTrial({launch, client, registry, revision, env}) {
+  const workflowId = issueTaskId(repository, 17);
+  const id = workflowId + '-intake';
+  await writeFile(path.join(root, 'issue-body.md'),
+    '## 目标\n验证冻结计划后建树前 repo list 暂态失败自动恢复\n## 范围\nexample.mjs\n## 验收条件\n- AC1: 原 Run 无人工介入复用原计划恢复建树');
+  await rm(path.join(root, 'hold-response'));
+  await writeFile(path.join(root, 'arm-precreate-repo-list-fault'), '');
+
+  const worker = launch(17, 'pre-create-recovery.log');
+  const attached = await until('pre-create trial v2 registration',
+    () => cliBinding('pre-create-recovery.log', row => row.registration === id && row.engineVersion === 'v2'));
+  const handle = client.workflow.getHandle(id, attached.runId);
+
+  const degraded = await until('pre-create transient read-unavailable state', async () => {
+    const state = await handle.query('state');
+    return state.phase === 'launching' && state.verdict === 'read-unavailable' && state;
+  });
+  assert.match(degraded.reason ?? '', /Fixture transient repo list failure after plan/);
+
+  // Do NOT restart or signal recheckIssueWorktree: the same Run must recover automatically after backoff.
+  const recovered = await until('automatic recovery to discovering-candidate without human intervention', async () => {
+    const state = await handle.query('state');
+    return state.phase === 'discovering-candidate' && state;
+  });
+  assert.equal(recovered.runId, attached.runId);
+  assert.equal(recovered.verdict, undefined);
+
+  const history = await handle.fetchHistory();
+  const scheduled = new Map();
+  const planResults = [];
+  const launchInputs = [];
+  const launchResults = [];
+  const recoverSchedules = [];
+  for (const event of history.events) {
+    const schedule = event.activityTaskScheduledEventAttributes;
+    if (schedule) {
+      const name = schedule.activityType?.name;
+      scheduled.set(String(event.eventId), name);
+      if (name === 'launchIssueWorkspace') launchInputs.push(decodeInput(schedule.input));
+      if (name === 'recoverIssueWorkspace') recoverSchedules.push(event);
+    }
+    const completed = event.activityTaskCompletedEventAttributes;
+    if (completed) {
+      const name = scheduled.get(String(completed.scheduledEventId));
+      if (name === 'planIssueWorkspace') planResults.push(decodeInput(completed.result));
+      if (name === 'launchIssueWorkspace') launchResults.push(decodeInput(completed.result));
+    }
+  }
+  assert.equal(planResults.length, 1, 'planIssueWorkspace must run once and stay frozen');
+  assert.equal(launchInputs.length, 2, 'launchIssueWorkspace must run twice (initial pre-create failure + auto retry)');
+  assert.equal(recoverSchedules.length, 0, 'pre-create transient read failure must not enter recoverIssueWorkspace');
+  assert.deepEqual(launchInputs[0], planResults[0]);
+  assert.deepEqual(launchInputs[1], planResults[0]);
+  assert.equal(launchInputs[0].operationId, launchInputs[1].operationId);
+  assert.equal(launchResults[0].status, 'pending');
+  assert.equal(launchResults[0].preCreateReadUnavailable, true);
+  assert.equal(launchResults[0].preCreateReadStage, 'orca-repo-list');
+  assert.equal(launchResults[1].status, 'bound');
+  assert.ok(history.events.some(event => event.timerFiredEventAttributes),
+    'recovery must be driven by the automatic backoff timer');
+
+  const ledger = await trace();
+  assert.equal(ledger.filter(row => row.action === 'repo-list-transient-failure').length, 1);
+  assert.equal(ledger.filter(row => row.action === 'create-request').length, 1);
+  assert.equal(ledger.filter(row => row.action === 'agent-launch-request').length, 1);
+  assert.equal(ledger.filter(row => row.action === 'tree-and-session-created').length, 1);
+
+  const ref = JSON.parse(await readFile(path.join(root, 'external-receipt.json'), 'utf8'));
+  await checkTaskConversation(registry, workflowId, ref.launch.outcome.sessionId, env);
+  assert.deepEqual(await executions(client), [{id, runId: attached.runId, type: 'deliveryCoreV2'}]);
+
+  await killGroup(worker);
+  const report = {
+    status: 'passed', controllerCommit: revision, workflowId, runId: attached.runId,
+    operationId: planResults[0].operationId, preCreateRecovery: 'auto-backoff',
+    planCalls: planResults.length, launchCalls: launchInputs.length, recoverCalls: recoverSchedules.length,
+    creates: 1, agentLaunches: 1,
+  };
+  await Promise.all([json('report.json', report), json('history.json', history), json('transport.json', ledger)]);
+  console.log(JSON.stringify(report));
 }
 
 async function runHookPreflightTrial({launch, project, client, checkout, registry, revision, profileValue, env}) {
