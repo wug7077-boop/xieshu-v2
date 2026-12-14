@@ -202,10 +202,11 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     const releaseWrite = Promise.withResolvers();
     const persistPass = Promise.withResolvers();
     const feedback = Promise.withResolvers();
-    const expiries = [];
+    const reads = [];
+    let readsAtDispatch;
     const expiringRead = context => {
       const expiresAt = Date.now() + 1_500;
-      expiries.push(expiresAt);
+      reads.push({id: context.gate.id, expiresAt});
       return {...evidence(context), expiresAt};
     };
     const confirmed = async () => {
@@ -218,7 +219,9 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       try {
         await handle.executeUpdate('approve', {args: [approval]});
         await writeStarted.promise;
-        await delay(Math.max(...expiries) - Date.now() + 25);
+        // A slow worker can legitimately refresh expired evidence before dispatch.
+        assert.deepEqual(readsAtDispatch.slice(-2).map(read => read.id), ['merge-review', 'verified-rerun']);
+        await delay(readsAtDispatch.at(-1).expiresAt - Date.now() + 25);
         releaseWrite.resolve();
         if (reconcile) {
           await mergeObserved.promise;
@@ -230,7 +233,8 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
         assert.equal(result.phase, 'merged');
         assert.equal(result.mergeSha, mergeSha);
         assert.equal(result.target.baseSha, target.baseSha);
-        assert.equal(expiries.length, 2, 'expired readonly gates must not be replayed after the merge');
+        assert.deepEqual(reads, readsAtDispatch, 'expired readonly gates must not be replayed after the merge');
+        assert.equal(gateCalls(writes, 'merge-candidate').length, 1);
         const [write] = gateCalls(writes, 'merge-candidate');
         assert.deepEqual(gateCalls(reconciliations, 'merge-candidate').map(({key}) => key), reconcile ? [write.key] : []);
         assert.equal(gateCalls(writes, 'author-feedback').length, 0);
@@ -243,7 +247,13 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       'merge-review': expiringRead,
       'verified-rerun': expiringRead,
     }, effects: {
-      'merge-candidate': {dispatch: reconcile ? () => ({status: 'pending'}) : confirmed, reconcile: confirmed},
+      'merge-candidate': {
+        dispatch() {
+          readsAtDispatch = reads.slice();
+          return reconcile ? {status: 'pending'} : confirmed();
+        },
+        reconcile: confirmed,
+      },
       'author-feedback': {dispatch() {
         feedback.resolve({phase: 'author-feedback'});
         return applied({});
