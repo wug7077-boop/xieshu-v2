@@ -44,7 +44,7 @@ npm run project -- plan offboard owner/repo
 npm run project -- apply <清理计划ID>
 ```
 
-维护者合入清理 PR 后，重复原 `apply` 回读目标分支并完成卸载。复用的 CI、引导后被维护者改动的文件及历史回执会保留。只暂停时可用 `verify` 重新验收并恢复接单；在同一 `workflow` 与 `job` 身份下升级 CI 文件内容时，无需退出原项目或新建接入计划，合入新 CI 后沿原计划执行 `npm run project -- verify <仓库> <PR> <完整候选 SHA> --workflow-blob <新 blob SHA>` 更新登记库的 `workflowBlob` 即可（普通单 PR 工单已因配置漂移进入 `block-for-human` 时，更新登记后经 `recheck` 沿原 Run 恢复；切片发布子 Run 遇配置漂移会直接结束为 `reconciliation-required`、父 Run 汇总为 `needs-attention`，不可在已终结的子 Run 上 `recheck` 续跑）；仅当需要更换 `workflow` 文件路径、`job` 名称或切换新接入计划时，才先完成原项目的退出再生成新计划。
+维护者合入清理 PR 后，重复原 `apply` 回读目标分支并完成卸载。复用的 CI、引导后被维护者改动的文件及历史回执会保留。只暂停时可用 `verify` 重新验收并恢复接单；在同一 `workflow` 与 `job` 身份下升级 CI 文件内容时，无需退出原项目或新建接入计划，合入新 CI 后沿原计划执行 `npm run project -- verify <仓库> <PR> <完整候选 SHA> --workflow-blob <新 blob SHA>` 更新登记库的 `workflowBlob` 即可：对于已因配置漂移进入 `block-for-human` 的普通单 PR 工单，若候选分支已匹配最新已验收 `workflowBlob`（如目标分支恢复或工作流重新启用），更新登记后经 `recheck` 沿原 Run 恢复；若候选分支仍保留旧版工作流，须先同步已验收基线并提交新候选（否则仍会因 `candidate-workflow-drift` 阻断）；切片发布子 Run 遇配置漂移会直接结束为 `reconciliation-required`、父 Run 汇总为 `needs-attention`，不可在已终结的子 Run 上 `recheck` 续跑（详见[项目接入架构](../reference/architecture-onboarding.md)）。仅当需要更换 `workflow` 文件路径、`job` 名称或切换新接入计划时，才先完成原项目的退出再生成新计划。
 
 项目管理由独立的 `@xieshu-v2/project-admin` DSH 插件提供。仅启动项目管理时运行：
 
