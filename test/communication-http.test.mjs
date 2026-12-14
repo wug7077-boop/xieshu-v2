@@ -2277,8 +2277,10 @@ test('projects/issue-approval concurrent same-key retry replays committed receip
       revision: rev1,
       decisionId: `wb-dec-race-${issueNum}`,
     };
-    // Both requests pass initial receipt check before request 1 commits.
+    // Both requests pass initial receipt check before request 1 commits;
+    // wait for req1 to enter fakeRequest first so gate[0] is deterministically req1 and gate[1] is req2.
     const req1 = post(workbenchToken, 'projects/issue-approval', payload);
+    await waitForCalls(key, 1);
     const req2 = post(workbenchToken, 'projects/issue-approval', payload);
     await waitForCalls(key, 2);
 
