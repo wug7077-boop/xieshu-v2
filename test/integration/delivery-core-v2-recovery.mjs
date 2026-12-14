@@ -2706,7 +2706,10 @@ fail('unexpected: ' + method + ' ' + endpoint);
         assert.equal(merged.mergeSha, mergeSha);
         assert.deepEqual((await readFile(mergeCallsPath, 'utf8')).trim().split('\n').filter(Boolean), ['PUT']);
         const {events} = await handle.fetchHistory();
-        assert.equal(events.filter(event => event.workflowTaskFailedEventAttributes).length, 0);
+        const failedWorkflowTasks = events
+          .map(event => event.workflowTaskFailedEventAttributes)
+          .filter(Boolean);
+        assert.deepEqual(failedWorkflowTasks, []);
       }, (activities, {workflowId, runId}) => {
         const existingOp = store.operation(repository, workflowId);
         store.putOperation(repository, {...existingOp, managed});
@@ -2742,19 +2745,15 @@ fail('unexpected: ' + method + ' ' + endpoint);
           workflow: profile.workflow, jobName: profile.job, runId: 6801, attempt: 2,
           baseSha: realBaseSha, testedSha, workflowId: 91,
         };
-        let emitted = false;
         return {
           planIssueWorkspace: () => ({operationId: 'plan-443-68'}),
           launchIssueWorkspace: () => ({status: 'bound', binding: {input: taskInput, receipt: taskReceipt}}),
           bindDeliveryCore: () => ({sessionId: sourceSession}),
           async watchDeliveryTarget(_task, prior) {
-            if (!emitted) {
-              emitted = true;
-              return {repository, pr: null, branch, sha: realCandidateSha, baseSha: realBaseSha,
-                policyDigest: pathPolicy.digest, reportId: 'e68'};
-            }
-            await delay(100);
-            return prior ?? null;
+            const read = () => ({repository, pr: prior?.pr ?? null, branch, sha: realCandidateSha, baseSha: realBaseSha,
+              policyDigest: pathPolicy.digest, reportId: 'e68'});
+            await watchForChange(read, prior, {intervalMs: 15});
+            return read();
           },
           evaluateGate: context => {
             if (context.gate.id === 'candidate-verification') return production.evaluateGate(context);
