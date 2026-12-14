@@ -13,7 +13,7 @@ import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { startWorkspaceWriter } from '../src/agents/workspace-writer.mjs';
 import { setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { resolveIssueWorktreePlan } from '../src/control/run-issue-task.mjs';
+import { pendingIssueWorkspace, resolveIssueWorktreePlan } from '../src/control/run-issue-task.mjs';
 
 const exec = promisify(execFile);
 
@@ -847,6 +847,57 @@ test('#447 AC1: pre-create repo list and Git query failures carry preCreateReadU
   assert.equal(host.state.launches.length, 0);
 });
 
+test('only a definitely unsent worktree create can retry the frozen plan before starting its writer', async t => {
+  const f = await claimedTree(t);
+  const attempts = [];
+  const run = (program, args, cwd) => {
+    if (args[0] === 'worktree' && args[1] === 'create') {
+      attempts.push(args);
+      if (attempts.length === 1) return JSON.stringify({ok: false, error: {
+        message: 'transport unavailable', data: {requestSent: false},
+      }});
+    }
+    return f.run(program, args, cwd);
+  };
+  await assert.rejects(prepareIssueWorktree(f.plan, {run}), error => {
+    assert.equal(error.code, 'ISSUE_WORKTREE_PENDING');
+    assert.equal(error.createUnsent, true);
+    assert.equal(error.preCreateReadUnavailable, undefined);
+    assert.equal(error.operationId, undefined);
+    assert.equal(pendingIssueWorkspace(error, {recover: false}).createUnsent, true);
+    for (const options of [{recover: true}, {recover: false, prepared: true}, {recover: false, acceptance: 'read-only'}]) {
+      assert.equal(pendingIssueWorkspace(error, options).createUnsent, undefined);
+    }
+    return true;
+  });
+  assert.equal(f.events.includes('launch'), false);
+  const receipt = await prepareIssueWorktree(f.plan, {run});
+  assert.equal(receipt.result.launch.outcome.sessionId, sessionId);
+  assert.equal(attempts.length, 2);
+  assert.deepEqual(attempts[1], attempts[0]);
+  assert.equal(f.events.filter(event => event === 'launch').length, 1);
+});
+
+test('saved atomic create-and-launch plans require unambiguous evidence before a fresh attempt', async () => {
+  const host = fakeHost();
+  const plan = await historicPlan(host);
+  for (const [data, expected] of [
+    [{effectsApplied: false}, true],
+    [{requestSent: false, operationId: 'native-intent'}, undefined],
+    [{requestSent: false, receipt: {requestId: 'native-request'}}, undefined],
+    [{requestSent: false, effectsApplied: true}, undefined],
+    [{}, undefined],
+  ]) {
+    host.state.failure = Object.assign(new Error('create failed'), {stdout: JSON.stringify({ok: false, error: {data}})});
+    await assert.rejects(prepareIssueWorktree(plan, host), error => {
+      assert.equal(error.createUnsent, expected);
+      assert.equal(error.operationId, data.operationId);
+      assert.equal(error.preCreateReadUnavailable, undefined);
+      return true;
+    });
+  }
+});
+
 test('#447 AC2: identity changes, branch conflicts, post-create errors and recovery reads never set preCreateReadUnavailable', async t => {
   const f = await claimedTree(t);
   let creates = 0;
@@ -878,6 +929,7 @@ test('#447 AC2: identity changes, branch conflicts, post-create errors and recov
 
   const assertNotPreCreate = (label, pattern) => error => {
     assert.equal(error.code, 'ISSUE_WORKTREE_PENDING', label);
+    assert.equal(error.createUnsent, undefined, label);
     assert.equal(error.preCreateReadUnavailable, undefined, label);
     assert.equal(error.preCreateReadStage, undefined, label);
     if (pattern) assert.match(error.message, pattern, label);
@@ -924,7 +976,7 @@ test('#447 AC2: identity changes, branch conflicts, post-create errors and recov
   failAfterCreate = true;
   await assert.rejects(prepareIssueWorktree(f.plan, {run: (program, args, cwd) => {
     if (program !== 'git' && args[0] === 'repo' && args[1] === 'list' && failAfterCreate && creates > createsBeforePostCreate) {
-      throw new Error('post-create repo list failed');
+      return JSON.stringify({ok: false, error: {message: 'post-create repo list failed', data: {requestSent: false}}});
     }
     return run(program, args, cwd);
   }}), assertNotPreCreate('post-create-repo-list', /post-create repo list failed/));

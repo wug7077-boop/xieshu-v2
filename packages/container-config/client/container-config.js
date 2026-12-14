@@ -41,7 +41,7 @@ function display(value) {
 async function api(route, options) {
   const response = await fetch('./api/' + route, options);
   const body = await response.json();
-  if (!response.ok) throw Object.assign(new Error(body.error ?? '读取或写入配置失败'), body, { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(body?.error ?? '读取或写入配置失败'), body, { status: response.status });
   return body;
 }
 
@@ -307,12 +307,17 @@ async function save(scope, view, fields, target, button) {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, operationKey }),
     });
+    if (!Number.isSafeInteger(receipt?.revision) || receipt.revision < 0 || receipt.error || receipt.code === 'bad-response' ||
+        !receipt.overrides || typeof receipt.overrides !== 'object' || Array.isArray(receipt.overrides)) {
+      throw new Error('控制端未返回有效的配置回执。');
+    }
     Object.assign(view, receipt);
     for (const field of fields) field.value = valueAt(receipt.overrides, field.path);
   } catch (error) {
-    if (error.status && error.status < 500) pending.delete(key);
+    const rejected = error.status >= 400 && error.status < 500 && error.status !== 408;
+    if (rejected) pending.delete(key);
     const conflicts = error.conflicts?.map(conflict => conflict.containerId).join('、');
-    setNotice(error.message + (conflicts ? ' · 容器 ' + conflicts : '') +
+    setNotice(error.message + (rejected ? '' : ' · 回执待核对，请保留修改并重试。') + (conflicts ? ' · 容器 ' + conflicts : '') +
       (error.revision !== undefined ? ' · 当前修订 ' + error.revision + '，请重新读取。' : ''));
     enableTargetPickers(true);
     button.disabled = false;

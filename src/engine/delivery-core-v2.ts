@@ -17,13 +17,15 @@ import {
 type Verdict = 'pass' | 'wait' | 'reject-to-author' | 'block-for-human' | 'read-unavailable' | 'reconcile-required';
 type Target = {repository: string; pr: number | null; branch: string; sha: string; baseSha: string; policyDigest: string};
 type Candidate = Target & {reportId?: string};
+type TargetObservation = Candidate | {workerStopped: string; previous?: Candidate};
 type Gate = {timing: string; id: string; kind: 'readonly' | 'side-effect'; implementationVersion: string; paramsDigest: string};
 type Manifest = {entries: Gate[]; manifestDigest: string};
 type Outcome = {verdict: Verdict; operationKey?: string; reason?: string; summary?: string; receipt?: unknown; evidenceId?: string; retryableRead?: boolean};
 type Task = {input: {sessionId: string; branch: string; baseSha: string}; receipt: object; plan?: Plan};
 type Plan = {operationId: string; enableGitHooks?: boolean};
 type Workspace = {status: 'bound'; binding: Omit<Task, 'plan'>} |
-  {status: 'pending'; nativeOperationId?: string; reason: string; preCreateReadUnavailable?: boolean; preCreateReadStage?: string};
+  {status: 'pending'; nativeOperationId?: string; writer?: object; reason: string;
+    preCreateReadUnavailable?: boolean; preCreateReadStage?: string; createUnsent?: boolean};
 type Approval = {repository: string; pr: number; sha: string; decisionId: string};
 type ReviewRiskDecision = {repository: string; sha: string; decisionId: string; reason: string};
 type ReviewRiskAcceptance = {sha: string; delegationId: string | null; decisionId: string; reason: string};
@@ -71,7 +73,7 @@ type Activities = {
   launchIssueWorkspace(plan: Plan): Promise<Workspace>;
   recoverIssueWorkspace(plan: Plan, nativeOperationId?: string): Promise<Workspace>;
   bindDeliveryCore(task?: Task): Promise<{sessionId: string}>;
-  watchDeliveryTarget(task: Task | undefined, prior?: Candidate): Promise<Candidate | null>;
+  watchDeliveryTarget(task: Task | undefined, prior?: TargetObservation): Promise<TargetObservation | null>;
   validateGateStage(context: Omit<GateContext, 'gate'>): Promise<void>;
   evaluateGate(context: GateContext): Promise<Outcome>;
   watchGate(context: GateContext, prior: Outcome): Promise<Outcome>;
@@ -345,12 +347,12 @@ export async function deliveryCoreV2(input: Input) {
       const checked = rechecks;
       try { found = await writes.launchIssueWorkspace(plan); }
       catch { found = {status: 'pending', reason: 'Orca 创建活动未取得回执'}; }
-      if (!(found.status === 'pending' && found.preCreateReadUnavailable === true && !found.nativeOperationId &&
-          patched('delivery-core-v2-pre-create-launch-retry-v1'))) {
-        break;
-      }
+      if (found.status !== 'pending' || found.nativeOperationId || found.writer ||
+          (found.preCreateReadUnavailable !== true && found.createUnsent !== true) ||
+          !patched('delivery-core-v2-pre-create-launch-retry-v1')) break;
+      const event = found.createUnsent === true ? 'workspace.create-unsent' : 'workspace.launch-read-unavailable';
       if (state.phase !== 'launching' || state.verdict !== 'read-unavailable' || state.reason !== found.reason) {
-        await transition('workspace.launch-read-unavailable', {phase: 'launching', verdict: 'read-unavailable', reason: found.reason});
+        await transition(event, {phase: 'launching', verdict: 'read-unavailable', reason: found.reason});
       }
       if (rechecks !== checked) {
         preCreateDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
@@ -358,8 +360,7 @@ export async function deliveryCoreV2(input: Input) {
       }
       if (isHistoryBudgetNearLimit(workflowInfo())) {
         if (state.verdict !== 'read-unavailable' || state.reason !== 'history-budget-paused') {
-          await transition('workspace.launch-read-unavailable',
-            {phase: 'launching', verdict: 'read-unavailable', reason: 'history-budget-paused'});
+          await transition(event, {phase: 'launching', verdict: 'read-unavailable', reason: 'history-budget-paused'});
         }
         preCreateDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
         if (rechecks === checked) await condition(() => rechecks !== checked);
@@ -403,20 +404,23 @@ export async function deliveryCoreV2(input: Input) {
     kind: string,
     patch: Partial<State>,
     stillCurrent: () => boolean,
+    work?: Item,
   ) {
     return CancellationScope.nonCancellable(() =>
-      transition(kind, patch, undefined, () => !watchScope.consideredCancelled && stillCurrent()));
+      transition(kind, patch, work, () => !watchScope.consideredCancelled && stillCurrent()));
   }
 
   async function monitorTarget(bound: Task, scope: CancellationScope) {
     try {
       await scope.run(async () => {
-        let lastSampled: Candidate | undefined;
+        let lastSampled: TargetObservation | undefined;
+        let lastStop: string | undefined;
+        let beforeStop: Pick<State, 'verdict' | 'reason'> | undefined;
         let errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
         let monitorPaused = false;
         for (;;) {
           const checked = rechecks;
-          let sampled: Candidate | null;
+          let sampled: TargetObservation | null;
           try {
             sampled = await watches.watchDeliveryTarget(bound, lastSampled);
           } catch {
@@ -429,7 +433,7 @@ export async function deliveryCoreV2(input: Input) {
               if (isHistoryBudgetNearLimit(workflowInfo())) {
                 const paused = await backgroundTransition(scope, 'candidate.watch-paused',
                   {verdict: 'read-unavailable', reason: 'history-budget-paused'},
-                  () => state.phase === 'discovering-candidate' &&
+                  () => state.phase === 'discovering-candidate' && state.reason !== 'worker-session-stopped' &&
                     (state.verdict !== 'read-unavailable' || state.reason !== 'history-budget-paused'));
                 if (scope.consideredCancelled) return;
                 if (paused) monitorPaused = true;
@@ -447,11 +451,33 @@ export async function deliveryCoreV2(input: Input) {
             continue;
           }
           errorDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
-          if (sampled) {
-            // Advance the watch cursor even when the report leaves the pinned candidate intact.
-            lastSampled = sampled;
-            observeTarget({...sampled, pr: published?.pr ?? null});
+          if (sampled && 'workerStopped' in sampled) {
+            const {workerStopped} = sampled;
+            const version = revision;
+            const waiting = () => revision === version && (state.phase === 'discovering-candidate' ||
+              state.verdict === 'reject-to-author' || (state.stage === 'feedback' && state.verdict === 'pass') ||
+              state.reason === 'worker-session-stopped');
+            if (workerStopped !== lastStop && waiting()) {
+              const work = continuation.sessionId !== bound.input.sessionId
+                ? itemFor('candidate', 'worker', version, workerStopped, '交付 Worker 异常停止，未交卷。请核对原工作树和原会话并沿原会话续办。')
+                : undefined;
+              const prior = monitorPaused ? {verdict: undefined, reason: undefined} : {verdict: state.verdict, reason: state.reason};
+              if (await backgroundTransition(scope, 'candidate.worker-stopped',
+                {verdict: 'block-for-human', reason: 'worker-session-stopped'}, waiting, work)) {
+                lastStop = workerStopped;
+                beforeStop ??= prior;
+              }
+            }
+          } else {
+            if (beforeStop) {
+              await backgroundTransition(scope, 'candidate.worker-resumed', beforeStop,
+                () => state.reason === 'worker-session-stopped');
+              beforeStop = undefined;
+            }
+            if (sampled) observeTarget({...sampled, pr: published?.pr ?? null});
           }
+          // A stop is only a watch cursor. It can never be selected as a candidate or authorize a write.
+          if (sampled || (lastSampled && 'workerStopped' in lastSampled)) lastSampled = sampled ?? undefined;
           if (monitorPaused) {
             monitorPaused = false;
             await backgroundTransition(scope, 'candidate.watch-resumed',
@@ -483,7 +509,7 @@ export async function deliveryCoreV2(input: Input) {
     };
     for (;;) {
       const checked = rechecks;
-      let sampled: Candidate | null;
+      let sampled: TargetObservation | null;
       let readFailed = false;
       try {
         sampled = await watches.watchDeliveryTarget(undefined, target);
@@ -503,7 +529,7 @@ export async function deliveryCoreV2(input: Input) {
               state.reason === 'history-budget-paused');
           if (watchScope.consideredCancelled) await condition(() => false);
         }
-        if (sampled && sampled.sha !== target.sha && sampled.reportId) {
+        if (sampled && !('workerStopped' in sampled) && sampled.sha !== target.sha && sampled.reportId) {
           const selected = revision;
           observeTarget({...sampled, pr: target.pr});
           if (selected !== revision) return;

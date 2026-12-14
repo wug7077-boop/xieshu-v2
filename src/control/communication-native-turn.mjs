@@ -7,6 +7,11 @@ import { workerPromptExclusion } from '../domain/clarification-hook.mjs';
 import { STOP_BLOCK_LIMIT } from '../domain/stop-guard-hook.mjs';
 
 const SHELL_COMMS = new Set(['sh', 'dash', 'bash', 'zsh', 'ksh']);
+// 仅匹配 Codex 已知的完整模板。Stop 没有原文，沿用提交时写入的原文摘要。
+const codexPredictionSignature = digest(
+  'Do not call any tools and do not continue the task. Write the message the user is most likely to send you next, ' +
+  'worded the way they write to you: a short, direct request of at most 20 words. Prefer a concrete next step that follows from your last reply. ' +
+  'Reply with only that message, no quotes or preamble. Reply NO_PREDICTION only if the user has said they are done.');
 
 function procStat(pid) {
   if (process.platform !== 'linux' || !Number.isSafeInteger(pid) || pid <= 1) return null;
@@ -46,7 +51,7 @@ export function launchInstanceId(env = process.env) {
 
 // A private lifecycle receipt associates Stop with its actual prompt across hook processes.
 // Store only identity, provenance and the accepted event position, never native prompt contents.
-export function nativeTurnStore(session, env, payload) {
+export function nativeTurnStore(session, env, payload, agent) {
   const db = new DatabaseSync(credentialPath('agent',session,env) + '.turns.sqlite',{timeout:2000});
   db.exec(`CREATE TABLE IF NOT EXISTS native_turns (
     position INTEGER PRIMARY KEY, native TEXT NOT NULL, native_turn TEXT, turn TEXT NOT NULL UNIQUE,
@@ -78,19 +83,21 @@ export function nativeTurnStore(session, env, payload) {
   const native = typeof payload.session_id === 'string' ? payload.session_id : '';
   const nativeTurn = typeof payload.turn_id === 'string' && payload.turn_id.trim() ? payload.turn_id : null;
   const instance = launchInstanceId(env);
+  const isPrediction = signature => agent === 'codex' && signature === codexPredictionSignature;
   // 先固定 {threadId}，首读后补上 requestId（null 表示留言）。合法线程 ID 不以 { 开头。
   // 领取写入资格后只保留裸线程 ID。升级前的裸 ID 也按已尝试处理，缺回执仍不可重发。
-  function withArchiveTarget(row) {
+  function decodeTurn(row) {
     if (!row) return row;
+    row.prediction = isPrediction(row.signature);
     const target = row.received_thread_id;
     row.archivePlan = target?.startsWith('{') ? JSON.parse(target) : null;
     if (row.archivePlan) row.received_thread_id = row.archivePlan.threadId;
     return row;
   }
-  const latest = () => withArchiveTarget(db.prepare(
+  const latest = () => decodeTurn(db.prepare(
     'SELECT * FROM native_turns WHERE native=? ORDER BY position DESC LIMIT 1').get(native));
   const byKey = db.prepare('SELECT * FROM native_turns WHERE turn=?');
-  const archiveState = turn => withArchiveTarget(byKey.get(turn));
+  const archiveState = turn => decodeTurn(byKey.get(turn));
   function submitted(prompt) {
     const signature = digest(prompt);
     db.exec('BEGIN IMMEDIATE');
@@ -106,9 +113,9 @@ export function nativeTurnStore(session, env, payload) {
       }
       if (!row) {
         const turn = external || randomUUID();
-        const human = prompt.trim() && !workerPromptExclusion(prompt);
+        const canArchive = !isPrediction(signature) && prompt.trim() && !workerPromptExclusion(prompt);
         db.prepare('INSERT INTO native_turns(native,native_turn,turn,signature,human) VALUES(?,?,?,?,?)')
-          .run(native,nativeTurn,turn,signature,human ? 1 : 0);
+          .run(native,nativeTurn,turn,signature,canArchive ? 1 : 0);
         if (!nativeTurn) {
           const boundary = promptBoundary(payload);
           if (boundary) db.prepare('INSERT INTO native_prompt_boundaries VALUES(?,?,?,?)')
@@ -230,7 +237,7 @@ export function nativeTurnStore(session, env, payload) {
       if (!native || (payload.turn_id != null && !nativeTurn)) return null;
       if (nativeTurn) {
         const rows = db.prepare('SELECT * FROM native_turns WHERE native=? AND native_turn=? LIMIT 2').all(native,nativeTurn);
-        return rows.length === 1 ? withArchiveTarget(rows[0]) : null;
+        return rows.length === 1 ? decodeTurn(rows[0]) : null;
       }
       const row = latest();
       if (!row || !this.isIsolated(row)) return null;

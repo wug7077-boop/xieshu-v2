@@ -6,6 +6,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 ## 一个请求怎样走过工作台
 
+记录服务通过 `@xieshu-v2/domain/project` 复用项目接入的仓库和分支规则。这个公开入口位于 `src/domain` workspace，仅导出项目模块。更新后在根目录安装锁定依赖，保留符号链接启动的旧版命令也能解析该包。记录服务仍需独立核对 Run、工作流类型、任务队列及证据身份。
+
 | 路由 / 链路 | 职责与主入口 |
 |---|---|
 | 浏览器 → `experiment-workbench` → `ctx.experimentRecords` / `ctx.deliveryRecords` / `experimentRunner` | `/xieshu/experiments/` 回读固定试验（经共享包 `experiment-trace` 投影三层轨迹）与真实交付时间线；可选 `experimentRunner` 复用 `bin/experiment.mjs` 运行固定场景，同宿主重复点击复用运行中轮次。[路由](../../packages/experiment-workbench/src/index.mjs) · [记录服务](../../packages/experiment-records/src/index.mjs) · [真实交付](../../packages/experiment-records/src/delivery-records.mjs) · [投影库](../../packages/experiment-trace/layers.mjs) |
@@ -38,6 +40,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 3. **显式提供与消费服务。** 记录 bundle 提供 `experimentRecords` 与 `deliveryRecords`；工作台通过 `inject` 声明依赖，在 `apply(ctx)` 注册路由并将释放函数交给 `ctx.effect`，确保停用后可重新装配。[DSH 服务与依赖](https://deepseek-harness.github.io/deepseek-harness/develop/framework/service) · [DSH 组合包与 profile](https://deepseek-harness.github.io/deepseek-harness/develop/basic/publish)
 
 ## 工作台普通配置写入
+
+`daemon-client` 收到无法解析的成功响应时向页面返回 HTTP 502 和 `bad-response`。上游已返回错误状态时保留其状态码。容器配置页还会核对 `revision` 与 `overrides`，回执不明时保留当前输入与原操作键。
 
 容器配置、Agent 配置、项目暂停和路径白名单分别调用 4330 的 `POST /v1/config/{global,project,container}`、`POST /v1/agents/profiles`、`POST /v1/projects/pause` 和 `POST /v1/projects/path-allowlist`。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 与 `credentialFile`，凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码与本次 `operationKey`；回执待核对沿用原键，同键异载荷返回 409。[凭据配置](../how-to/operator-communication.md)
 

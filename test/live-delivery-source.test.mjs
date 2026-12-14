@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
+import { parseProject } from '../src/domain/project.mjs';
 import { createLiveDeliverySource } from '../packages/experiment-records/src/live-deliveries.mjs';
 import { slicePrProjection } from '../packages/experiment-records/src/live-slice-pr-delivery.mjs';
 
@@ -60,6 +61,51 @@ function createClient(history, fixtureHistory, queryResult = { phase: 'awaiting-
 function fakeConnection() {
   return { async ensureConnected() {}, async close() {} };
 }
+
+test('真实交付列表、指定 Run 和启动事件按项目接入规则核对仓库与分支', async t => {
+  const start = (await makeHistory(true)).events[0].toJSON();
+  const attrs = start.workflowExecutionStartedEventAttributes;
+  const payload = attrs.input.payloads[0];
+  const initial = JSON.parse(Buffer.from(payload.data, 'base64'));
+  const temporal = createClient(null, await makeHistory(false));
+  const source = createLiveDeliverySource({address: 'fixture', connectionFactory: fakeConnection, clientFactory: () => temporal});
+  t.after(() => source.close());
+  function setStart(input) {
+    payload.data = Buffer.from(JSON.stringify({...initial, ...input})).toString('base64');
+    temporal.histories.set(activeRunId, proto.temporal.api.history.v1.History.fromObject({events: [start]}));
+  }
+  for (const [repository, baseBranch] of [
+    ['local/mock', 'main'], ['local/.github', 'main'], ['local/mock', '发布/稳定'],
+    ['local/mock', 'abc+123'], ['local/mock', 'a'.repeat(201)], ['local/mock', '_topic'],
+  ]) {
+    const project = parseProject({repository, baseBranch});
+    setStart({...project, branch: baseBranch});
+    const [row] = await source.list();
+    assert.equal(row?.repository, repository, baseBranch);
+    const record = await source.read(row.workflowId, row.runId);
+    assert.equal(record.targetBranch, baseBranch);
+    assert.equal(record.phase, 'awaiting-approval');
+    assert.equal(record.events[0]?.branch, baseBranch);
+    const event = await source.event(row.workflowId, 1, row.runId);
+    assert.equal(event.fields.repository, repository);
+    assert.equal(event.fields.targetBranch, baseBranch);
+  }
+  async function rejected(input) {
+    setStart(input);
+    assert.deepEqual(await source.list(), [], JSON.stringify(input));
+    await assert.rejects(source.read(workflowId, activeRunId), {status: 404});
+  }
+  for (const invalid of [{repository: 'owner-/name'}, {repository: 'local/a..b'},
+    {baseBranch: 'topic.lock'}, {baseBranch: 'a'.repeat(256)}, {baseBranch: 'bad//branch'}]) {
+    assert.throws(() => parseProject({repository: 'local/mock', baseBranch: 'main', ...invalid}));
+    await rejected(invalid);
+  }
+  await rejected({branch: 'topic.lock'});
+  await rejected({profileDigest: 'invalid'});
+  await rejected({workflowId: 'other'});
+  attrs.taskQueue.name = 'other';
+  await rejected({});
+});
 
 test('lists only run-task workflows with the exact task queue and bound run input', async () => {
   const history = await makeHistory(true, 78);
@@ -623,7 +669,7 @@ test('工作台从原发布队列回读 v2 子 Run 的查询、批准回执和�
 });
 
 test('工作台在线交付源可列出并只读回读处于审查停损待人工裁决的普通单 PR deliveryCoreV2 Run', async () => {
-  const repository = 'local/mock';
+  const {repository, baseBranch} = parseProject({repository: 'local/.github', baseBranch: '发布/稳定'});
   const issue = 88;
   const id = 'issue-88-' + createHash('sha256').update(repository).digest('hex').slice(0, 24);
   const intakeWorkflowId = id + '-intake';
@@ -640,7 +686,7 @@ test('工作台在线交付源可列出并只读回读处于审查停损待人�
     workflowId: id,
     repository,
     issue,
-    baseBranch: 'main',
+    baseBranch,
     profileDigest: 'a'.repeat(64),
     maxReviewRounds: 3,
     gateManifest: { manifestDigest: 'b'.repeat(64), entries: [] },
@@ -690,7 +736,7 @@ test('工作台在线交付源可列出并只读回读处于审查停损待人�
       workflowExecutionStartedEventAttributes: {
         workflowType: { name: 'issueTaskIntake' },
         taskQueue: { name: taskQueue },
-        input: payload({ workflowId: id, repository, issue, baseBranch: 'main', profileDigest: 'a'.repeat(64) }),
+        input: payload({ workflowId: id, repository, issue, baseBranch, profileDigest: 'a'.repeat(64) }),
       },
     }],
   });
@@ -773,8 +819,11 @@ test('工作台在线交付源可列出并只读回读处于审查停损待人�
     assert.equal(listed[0].workflowType, 'deliveryCoreV2');
     assert.equal(listed[0].issue, issue);
     assert.equal(listed[0].runs.length, 2);
+    assert.equal((await source.event(id, 1, olderRegRunId)).fields.targetBranch, baseBranch);
+    assert.equal((await source.event(id, 1, activeRunId)).repository, repository);
 
     const record = await source.read(id);
+    assert.equal(record.targetBranch, baseBranch);
     assert.deepEqual(temporal.queries, ['state']);
     assert.equal(record.workflowId, id);
     assert.equal(record.temporalWorkflowId, intakeWorkflowId);

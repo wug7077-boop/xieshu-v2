@@ -1,3 +1,4 @@
+import { applied, dispatchDeliveryEffect, githubDeliveryEffects, pending, rejected } from './delivery-effects.mjs';
 import { activityInfo } from '@temporalio/activity';
 import { createHash } from 'node:crypto';
 import { lstat, realpath } from 'node:fs/promises';
@@ -34,17 +35,6 @@ export function sliceDeliveryManifest(maxRepairs) {
   return maxRepairs === 1 ? repairManifest : fixedManifest;
 }
 
-const pending = {status: 'pending'};
-const applied = receipt => ({status: 'applied', receipt});
-const rejected = (verdict, reason) => ({status: 'rejected', error: {verdict, reason}});
-
-function readback(receipt, matches, project = value => value) {
-  if (receipt?.status === 'confirmed' && matches(receipt)) return applied(project(receipt));
-  if (receipt?.status === 'conflict') return rejected('block-for-human', receipt.reason);
-  if (receipt?.reason?.includes('unavailable')) throw new Error(receipt.reason);
-  return pending;
-}
-
 function checkVerdict({target, gate, round}, result, allowedPaths) {
   if (result.status === 'read-unavailable') return {verdict: 'read-unavailable', reason: 'verification-read-unavailable'};
   if (result.status === 'stale' || result.head !== target.sha) {
@@ -59,11 +49,6 @@ function checkVerdict({target, gate, round}, result, allowedPaths) {
   // slice can advance it between the initial verification and the approved rerun.
   return result.status === 'passed' ? {verdict: 'pass', receipt: result.verification}
     : {verdict: 'wait', reason: 'verification-pending'};
-}
-
-function repairPublication({target, previousPublication}) {
-  return previousPublication?.pr === target.pr && previousPublication.sha !== target.sha
-    ? {pr: target.pr, previousSha: previousPublication.sha} : undefined;
 }
 
 function childDelivery({delivery, initial, slice, targetTree, request, project, managed, directory, childRunId, slicePathPolicy}) {
@@ -144,75 +129,18 @@ function childDelivery({delivery, initial, slice, targetTree, request, project, 
   };
 
   const effects = {
-    'push-initial-candidate': {
-      async dispatch(_key, context) {
-        const {target} = context;
-        if (target.pr) return applied({skipped: true, pr: target.pr});
-        const receipt = await githubFor(context).pushInitialCandidate(input, target.sha);
-        return receipt.head === target.sha ? applied(receipt) : pending;
-      },
-      async reconcile(_key, context) {
-        const {target} = context;
-        if (target.pr) return applied({skipped: true, pr: target.pr});
-        const receipt = await githubFor(context).reconcileInitialPush(input, target.sha);
-        return readback(receipt, observed => observed.remoteHead === target.sha, () => ({head: target.sha}));
-      },
-    },
-    'publish-candidate': {
-      async dispatch(_key, context) {
-        const {target, stageOutcomes} = context;
-        const repair = repairPublication(context);
-        if (target.pr !== null && !repair) return rejected('block-for-human', 'repair-publication-binding-missing');
-        const prepared = repair ? undefined : {...stageOutcomes['push-initial-candidate']?.receipt, recordCreatedPr: true};
-        const receipt = await githubFor(context).publishCandidate(input, target.sha, repair, prepared);
-        if (receipt.status === 'created') return applied({pr: receipt.pr, head: target.sha, needsReadback: true});
-        return receipt.head === target.sha && Number.isSafeInteger(receipt.pr) && receipt.pr > 0 &&
-          (target.pr === null || target.pr === receipt.pr) ? applied(receipt) : pending;
-      },
-      async reconcile(_key, context) {
-        const {target} = context;
-        const github = githubFor(context);
-        const repair = repairPublication(context);
-        const receipt = await (repair ? github.reconcilePublication(input, target.sha, repair) :
-          github.reconcileInitialPublication(input, target.sha));
-        return readback(receipt, observed => observed.head === target.sha && observed.remoteHead === target.sha &&
-          Number.isSafeInteger(observed.pr) && observed.pr > 0 && (target.pr === null || observed.pr === target.pr),
-        ({pr, head}) => ({pr, head}));
-      },
-    },
-    'verification-rerun': {
-      async dispatch(_key, context) {
-        const {target, verification, approval} = context;
-        return applied(await githubFor(context).requestVerificationRerun(input, approval, target.pr, target.sha, verification));
-      },
-      async reconcile(_key, context) {
-        const {target, verification} = context;
-        const receipt = await githubFor(context).reconcileVerificationRequest(input, target.pr, target.sha, verification);
-        return receipt ? applied(receipt) : pending;
-      },
-    },
-    'merge-candidate': {
-      async dispatch(_key, context) {
-        const {target, approval, verification} = context;
-        const receipt = await githubFor(context).mergeCandidate({...input, approval, verification}, target.pr, target.sha,
-          {beforeWrite: () => requireWorktree({writer: Boolean(allowedPaths)})});
-        return SHA.test(receipt.mergeSha ?? '') ? applied(receipt) : pending;
-      },
-      async reconcile(_key, context) {
-        const {target, approval} = context;
-        const receipt = await githubFor(context).reconcileMerge(input, approval);
-        return readback(receipt, observed => observed.pr === target.pr && observed.head === target.sha &&
-          SHA.test(observed.mergeSha ?? ''), ({mergeSha}) => ({mergeSha}));
-      },
-    },
+    ...githubDeliveryEffects({
+      githubFor, inputFor: () => input, slice: true,
+      beforeMerge: () => requireWorktree({writer: Boolean(allowedPaths)}),
+    }),
     'author-feedback': {
       async dispatch(key, context) {
         const {messageId} = await sendFeedback(...feedbackContext(key, context));
-        return typeof messageId === 'string' && messageId ? applied({status: 'confirmed', messageId}) : pending;
+        return typeof messageId === 'string' && messageId ? applied({status: 'confirmed', messageId}) : pending();
       },
       async reconcile(key, context) {
         const result = await reconcileFeedback(...feedbackContext(key, context));
-        return result.status === 'confirmed' ? applied(result) : pending;
+        return result.status === 'confirmed' ? applied(result) : pending();
       },
     },
   };
@@ -223,17 +151,7 @@ function childDelivery({delivery, initial, slice, targetTree, request, project, 
         checkTarget(context);
         try { await requireWorktree({writer: Boolean(allowedPaths)}); }
         catch (error) { return rejected('read-unavailable', error.message); }
-        try { return await effects[id].dispatch(key, context); }
-        catch (error) {
-          if (['InitialReadUnavailable', 'MergeCheckPendingBeforeWrite', 'FeedbackTargetUnavailable'].includes(error?.constructor?.name)) {
-            return rejected('read-unavailable', error.message);
-          }
-          if (error.conflictReason || ['SensitivePathsBlocked', 'BaseBranchDiverged',
-            'MergeVerificationChangedBeforeWrite'].includes(error.type)) {
-            return rejected('block-for-human', error.message);
-          }
-          throw error; // The original operation may have crossed the write boundary.
-        }
+        return dispatchDeliveryEffect(effects[id], key, context);
       },
       reconcile: (key, context) => effects[id].reconcile(key, context),
     };

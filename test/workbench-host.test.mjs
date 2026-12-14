@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
@@ -56,10 +56,8 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   });
   const historyDir = path.join(dir, 'docs', 'history');
   await mkdir(historyDir, { recursive: true });
-  await copyFile(
-    new URL('../docs/history/claude-task-signoff.json', import.meta.url),
-    path.join(historyDir, 'claude-task-signoff.json'),
-  );
+  const signoffPath = path.join(historyDir, 'claude-task-signoff.json');
+  await copyFile(new URL('../docs/history/claude-task-signoff.json', import.meta.url), signoffPath);
   const [pilot] = await (await fetch(deliveries)).json();
   assert.equal(pilot.workflowId, 'v2-claude-sum-iterable-01');
   const pilotUrl = deliveries + '/' + pilot.workflowId;
@@ -165,6 +163,19 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   await ctx.plugin(workbench);
   assert.equal((await fetch(url)).status, 200);
   assert.equal((await fetch(pilotUrl)).status, 200);
+
+  const signoff = JSON.parse(await readFile(signoffPath));
+  signoff.pr = signoff.pr.replace(signoff.repository, 'local/.github');
+  signoff.ci = signoff.ci.replace(signoff.repository, 'local/.github');
+  signoff.repository = 'local/.github';
+  signoff.targetBranch = '发布/稳定';
+  signoff.binding.branch = 'abc+123';
+  await writeFile(signoffPath, JSON.stringify(signoff));
+  assert.equal((await (await fetch(deliveries)).json())[0].repository, signoff.repository);
+  const updated = await (await fetch(pilotUrl + runQuery)).json();
+  assert.equal(updated.targetBranch, signoff.targetBranch);
+  assert.equal(updated.binding.branch, signoff.binding.branch);
+
   await records.dispose();
   assert.equal((await fetch(url)).status, 404);
   assert.equal(ctx.get('deliveryRecords'), undefined);

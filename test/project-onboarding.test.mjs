@@ -393,7 +393,7 @@ test('recent candidate failure is visible while incompatible merge configuration
     return f.request(repository, endpoint);
   }
   const inspect = () => projectHealth(registered, {
-    request, findOrca: async () => ({}), inspectTemporal: async () => ({name: 'Temporal', status: 'pass'}),
+    request, address: 'fixture:7233', findOrca: async () => ({}), inspectTemporal: async () => ({name: 'Temporal', status: 'pass'}),
     inspectSender: async () => ({name: '4330 唤醒发件身份', status: 'unknown', detail: 'sender-unavailable'}),
   });
   const healthy = await inspect();

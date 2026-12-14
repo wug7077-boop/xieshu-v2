@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { check, command, configuredAgent, orca, orcaModelArgs, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
+import { check, command, configuredAgent, nativeWriteUnsent, orca, orcaModelArgs, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
 import { inspectWorkspace, startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
 import { applyWorktreeDisplayName } from './worktree-name.mjs';
 import { communicationTargetArgs } from '../domain/communication.mjs';
@@ -189,19 +189,13 @@ async function verifySourceRepoBeforeCreate(plan, run) {
   return repo;
 }
 
-async function prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId, markCreateAttempted) {
+async function prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId, createTree) {
   const {agent} = profile;
   let tree, observedHead, naming;
   if (recover) {
     ({tree, observedHead} = await findIssueTree(plan, run));
   } else {
-    const branches = await readBeforeCreate('git-branch-list', () =>
-      run('git', ['branch', '--list', '--format=%(refname)', plan.branch], plan.repoPath));
-    check(!branches.trim(), '指定工单分支已存在，保留原操作待核对');
-    markCreateAttempted();
-    const { result } = await orca(run, ['worktree', 'create', '--repo', 'id:' + plan.repoId, '--name', plan.workflowId,
-      '--branch', plan.branch, '--base-branch', plan.baseRef, '--issue', String(plan.issue),
-      '--comment', marker(plan), '--no-parent', '--setup', 'skip'], plan.repoPath);
+    const {result} = await createTree();
     observedHead = result.worktree?.head;
     tree = await initialTree(plan, result.worktree, run);
     ({tree, naming} = await setIssueDisplayName(plan, tree, run));
@@ -269,8 +263,24 @@ export async function readonlySessionDetached({resourceKey, data: {sessionId, aw
 /** The caller durably records a single launch intent. Recovery never issues a fresh create. */
 export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch } = {}) {
   let observedOperationId = nativeOperationId;
-  let createAttempted = recover;
-  const markCreateAttempted = () => { createAttempted = true; };
+  let createUnsent = false;
+  async function createTree(launchArgs = []) {
+    if (!recover) {
+      const branches = await readBeforeCreate('git-branch-list', () =>
+        run('git', ['branch', '--list', '--format=%(refname)', plan.branch], plan.repoPath));
+      check(!branches.trim(), '指定工单分支已存在，保留原操作待核对');
+    }
+    const args = ['worktree', 'create', '--repo', 'id:' + plan.repoId, '--name', plan.workflowId,
+      '--branch', plan.branch, '--base-branch', plan.baseRef, '--issue', String(plan.issue), '--comment', marker(plan),
+      '--no-parent', '--setup', 'skip', ...launchArgs];
+    try {
+      return await orca(run, args, plan.repoPath);
+    } catch (cause) {
+      // 只有本次建树调用的失败能证明未发出。建树后的读取、命名和会话启动可能各自失败。
+      createUnsent = nativeWriteUnsent(cause);
+      throw cause;
+    }
+  }
   try {
     const agent = plan.agent ?? configuredAgent();
     if (plan.role === 'read-only-acceptance') {
@@ -284,23 +294,14 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
     } else {
       await verifySourceRepoBeforeCreate(plan, run);
     }
-    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId, markCreateAttempted);
+    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId, createTree);
     // Persisted plans from before writer claims used one native create-and-launch operation.
     check(plan.writerProtocol === undefined, '未知的工作树启动版本');
     if (recover && !nativeOperationId) return await recoverFromWorkspace(plan, run, agent);
-    if (!recover) {
-      const branches = await readBeforeCreate('git-branch-list', () =>
-        run('git', ['branch', '--list', '--format=%(refname)', plan.branch], plan.repoPath));
-      check(!branches.trim(), '指定工单分支已存在，不能启动新的执行者');
-    }
-    const args = ['worktree', 'create', '--repo', 'id:' + plan.repoId, '--name', plan.workflowId,
-      '--branch', plan.branch, '--base-branch', plan.baseRef, '--issue', String(plan.issue), '--comment', marker(plan),
-      '--no-parent', '--setup', 'skip', '--surface', 'chat', '--agent', agent, ...modelArgs, '--prompt', plan.prompt];
-    if (recover) args.push('--retry-launch', nativeOperationId);
     let receipt;
-    markCreateAttempted();
     try {
-      receipt = await orca(run, args, plan.repoPath);
+      receipt = await createTree(['--surface', 'chat', '--agent', agent, ...modelArgs, '--prompt', plan.prompt,
+        ...(recover ? ['--retry-launch', nativeOperationId] : [])]);
     } catch (error) {
       if (recover) return await recoverFromWorkspace(plan, run, agent);
       throw error;
@@ -318,14 +319,14 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
       ...(tree.head !== worktree.head || tree.head !== plan.baseSha
         ? { recovery: { source: 'git-branch-creation-reflog', observedHead: worktree.head, plannedHead: plan.baseSha } } : {}) };
   } catch (cause) {
-    const preCreateReadStage = !recover && !createAttempted && !observedOperationId && !cause.operationId && !cause.writer
-      ? cause[PRE_CREATE_READ]
-      : undefined;
-    const error = new Error(`工单启动待核对：${cause.message}`, { cause });
+    const initial = !recover && !observedOperationId && !cause.operationId && !cause.writer;
+    const unsent = initial && createUnsent;
+    const error = new Error(`${unsent ? '工单建树请求未发出' : '工单启动待核对'}：${cause.message}`, { cause });
     error.code = 'ISSUE_WORKTREE_PENDING';
-    if (preCreateReadStage) {
+    if (unsent) error.createUnsent = true;
+    if (initial && cause[PRE_CREATE_READ]) {
       error.preCreateReadUnavailable = true;
-      error.preCreateReadStage = preCreateReadStage;
+      error.preCreateReadStage = cause[PRE_CREATE_READ];
     }
     if (cause.writer) error.writer = cause.writer;
     if (observedOperationId || cause.operationId) error.operationId = observedOperationId || cause.operationId;

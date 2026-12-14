@@ -350,13 +350,19 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       import('./communication-native-turn.mjs'),
       import('./communication-http.mjs'),
     ]);
-    journal = nativeTurnStore(session,env,payload);
-    const startupDigest = journal.takeStartupDigest(agent);
-    if (eventName !== 'SessionStart') {
-      if (invocation && agyTurn) turn = journal.submitted(agyTurn.prompt);
-      else if (eventName === 'UserPromptSubmit') turn = journal.submitted(typeof payload.prompt === 'string' ? payload.prompt : '');
-      else if (!antigravity || agyTurn) turn = journal.current();
+    journal = nativeTurnStore(session, env, payload, agent);
+    if (eventName === 'UserPromptSubmit' || (invocation && agyTurn)) {
+      turn = journal.submitted(typeof payload.prompt === 'string' ? payload.prompt : '');
+      if (turn.prediction) return {output:{}};
+    } else if (stopping && (!antigravity || agyTurn)) {
+      turn = journal.current();
+      // current() 对具名回合只返回唯一命中的收据。匿名推断和会话退出仍须核对待办。
+      if (turn?.prediction && payload.turn_id && (eventName === 'Stop' || eventName === 'Interrupt')) {
+        journal.stopped(turn.turn);
+        return {output:{}};
+      }
     }
+    const startupDigest = journal.takeStartupDigest(agent);
     const client = communicationClient(credential.api,{timeout:2000,token:credential.token,session});
     if (stopping) {
       let proof;

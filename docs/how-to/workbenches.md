@@ -122,6 +122,8 @@ npm run workbench -- --profile communication --port 4329     # 只启动任务�
 
 ## 容器配置
 
+保存后若看到「回执待核对」，保留页面和原修改再次保存。同一目标、修订号和内容会沿用原操作键。收到有效修订号与覆盖内容后，页面才会显示保存成功。遇到修订冲突时重新读取配置再调整。
+
 「容器配置」位于 `/xieshu/config/`，可查看项目与容器编排、护栏、澄清设置及全局偏好。它随 `observe` 和 `experiment` 装配，也可用 `--profile container-config` 单独启动。编辑前让工作台和 4330 使用同一登记库，并配置宿主凭据。[容器配置工作台与本地 CLI](project-onboarding.md#容器配置工作台与本地-cli)
 
 ## Agent 配置

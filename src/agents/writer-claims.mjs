@@ -245,7 +245,8 @@ export async function openWriterClaims(repoPath, {registryFilename} = {}) {
         value.update();
         return ['reserved'];
       case 'reset-refused-launch':
-        if (holder.launchState !== 'attempted' || holder.scopeDigest !== value || holder.nativeOperationId || holder.sessionId) {
+        if (holder.launchState !== 'attempted' || holder.scopeDigest !== value.scopeDigest ||
+            holder.nativeOperationId || holder.sessionId || (value.canReset && !value.canReset())) {
           return ['conflict', 'launch-attempt-changed'];
         }
         setPhase.run('reserved', operationId);
@@ -305,7 +306,7 @@ export async function openWriterClaims(repoPath, {registryFilename} = {}) {
     },
     beginLaunch: (claim, ready) => write('begin-launch', claim, ready),
     whileReserved: (claim, update) => write('while-reserved', claim, {scopeDigest: claim.scopeDigest, update}),
-    resetRefusedLaunch: claim => write('reset-refused-launch', claim, claim.scopeDigest),
+    resetRefusedLaunch: (claim, canReset) => write('reset-refused-launch', claim, {scopeDigest: claim.scopeDigest, canReset}),
     rememberNativeOperation: (claim, nativeOperationId) =>
       write('remember-native-operation', claim, identifier(nativeOperationId, 'nativeOperationId')),
     confirmLaunch: (claim, sessionId) => write('confirm-launch', claim, identifier(sessionId, 'sessionId')),

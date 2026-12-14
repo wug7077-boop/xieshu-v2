@@ -39,6 +39,16 @@ const worker = workers.find(({tree, assignment}) =>
   option('--worktree') === 'identity:' + tree.identity.key || (assignment && args[1] === 'orca_session_id:' + assignment.sessionId));
 const saveWorkers = () => writeFileSync(workerFile, JSON.stringify(workers));
 
+function refuseOnce(action, field, sha) {
+  if (process.env.XIESHU_REVIEW_RECOVERY_TRIAL !== 'unsent') return false;
+  const marker = path.join(root, action + '-unsent');
+  if (existsSync(marker)) return false;
+  writeFileSync(marker, '');
+  record({action: action + '-unsent', sha});
+  send({ok: false, error: {message: action + ' refused before dispatch', data: {[field]: false}}});
+  return true;
+}
+
 function workerResponse() {
   if (verb === 'worktree' && args[0] === 'create' && option('--parent-worktree')) {
     const {worktree: original} = load();
@@ -46,6 +56,7 @@ function workerResponse() {
     const branch = option('--branch');
     if (option('--parent-worktree') !== 'identity:' + original.identity.key || Number(option('--issue')) !== issue ||
         !/^[a-f0-9]{40}$/.test(base) || !branch.startsWith('xieshu/worker/')) throw Error('Unexpected delegated worktree assignment');
+    if (refuseOnce('review-tree', 'requestSent', base)) return true;
     const id = randomUUID();
     const role = 'review';
     const target = path.join(root, role + '-' + id);
@@ -104,6 +115,7 @@ function workerResponse() {
         if (assignment || option('--from') !== 'orca_session_id:' + coordinator) {
           throw Error('Worker dispatched twice or from a session other than the actual caller');
         }
+        if (refuseOnce('review-start', 'effectsApplied', tree.head)) return true;
         const taskId = role + '-task-' + workers.length;
         const dispatchId = role + '-dispatch-' + workers.length;
         worker.assignment = {taskId, dispatchId, brief, agent: option('--agent'), model: option('--model'), sessionId: randomUUID()};

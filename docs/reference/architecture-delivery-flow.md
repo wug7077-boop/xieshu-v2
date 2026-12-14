@@ -1,6 +1,6 @@
 # 交付流程与三层协作边界
 
-本页维护协枢 V2 的交付接缝、分离式门禁 SPI、工单控制进程、外部 IM 连接器与主会话自动续办的架构约定；顶层分工与模块依赖检查见[三层职责和迁移边界](architecture.md)。
+本页说明交付流程、门禁、控制进程、外部 IM 与自动续办。另见[组件职责](architecture.md)和[外部操作的裁决与恢复](architecture.md#外部操作的裁决与恢复)。
 
 ## 三层怎样协作
 
@@ -33,7 +33,7 @@
 | 首次推送前主线前移 | 候选基线门禁核对当前目标分支。主线前进时观察新的基线和候选，门禁按实际目标重新评估。 |
 | 首次推送回执 | 推送与创建 PR 分别保存门禁意图。回执不明时沿原推送键只读核对远端分支；确认同一 SHA 后重新核对发布前门禁。 |
 | 首次建 PR 回执 | 创建 PR 的回执关联候选和原操作键。确认该 PR 与远端候选绑定后，候选进入 CI 检查。 |
-| 返修候选发布回执 | Workflow 以原 PR 和新候选 SHA 记录更新意图。读取证据与原目标一致时继续检查 CI，冲突留待核对。 |
+| 返修候选发布回执 | Workflow 以原 PR 和新候选 SHA 记录更新意图。匹配后检查 CI，冲突交人工并保留原因。 |
 | 批准后的 CI 复核 | 已接受的批准更新持有仓库、PR、完整 SHA 与决定 ID。合并前请求并核对重测，目标变化时重新检查候选并等待对应批准。 |
 | 合并回执不明 | 原 Run 沿合并门禁的原操作键只读核对 PR 及完整候选。确认合并后记录完整合并 SHA。 |
 
@@ -47,7 +47,7 @@
 
 新交付绑定在启动输入中固定 `verifyForMerge`。工作流保存当前候选的 Actions run 与 attempt。批准后只请求一次同一 run 的下一轮完整验证。请求回执不明时，观察活动按原 run 与预期 attempt 回读。工作流查询 `state.verification` 区分候选首验与合并前重测。重测（`run_attempt > 1`）时，CI 在 runner 内显式拉取远端最新目标分支和已批准的固定候选提交做本地合并（冲突直接失败）并执行完整检查，不依赖可能滞后的 `refs/pull/<PR>/merge`。GitHub 适配器核对仓库、PR、分支、指定 job、候选及目标分支实时提交（`GET branches/<base>`），不再因滞后的 `pulls/<pr>.base.sha` 误判；首次验证（`attempt === 1`）及远端存在的 `testedSha` 均严格校验远端双父合并提交 `(baseSha, sha)`，重测（`attempt > 1`）在 runner 本地生成的合并提交不在远端时，须在 run、attempt、必需 job、唯一回执及远端目标/候选提交均匹配时才放行，再进入原批准合并入口。托管端的严格分支保护负责读写之间的并发更新。[触发、回执和项目接入](../../README.md#交付验证)
 
-重测 POST 前，GitHub 读取运行身份和初次验证凭据。读取重试用尽后，Activity 返回 `VerificationRerunReadUnavailable`，并记录请求尚未发送。原 Workflow 结束这次批准并转人工核对。只有 POST 已调用且回执不明时，`VerificationRerunUncertain` 才进入原运行下一次 attempt 的只读核对。已经观察到的绑定变化、基线校验失败和明确的 POST 拒绝沿原失败路径处理。
+重测 POST 前读取运行身份和初次验证凭据。读取失败返回 `VerificationRerunReadUnavailable`，原 Workflow 退避后重新核对。POST 回执不明时，`VerificationRerunUncertain` 只回读同一运行的下一轮。尚未到达时继续等待，越过该轮或确认绑定冲突时交人工处理。
 
 ### 分离式门禁 SPI
 

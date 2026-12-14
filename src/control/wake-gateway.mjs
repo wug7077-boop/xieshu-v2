@@ -1,6 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {isDeepStrictEqual} from 'node:util';
+import {nativeWriteUnsent} from '../agents/native-orca.mjs';
 import {issueContinuationOrca} from '../agents/issue-continuation-orca.mjs';
 import {communicationError, communicationTargetArgs, validateOperationKey} from '../domain/communication.mjs';
 import {threadDeliveryTerminal} from './communication-drive.mjs';
@@ -19,14 +20,6 @@ const retryWaiting = (retry, time) => retry && time >= retry.startedAt && time <
 function nextRetry(retry, time) {
   const step = Math.min((retry?.step ?? -1) + 1, 5);
   return {step, startedAt: time, nextAt: time + Math.min(15_000 * 2 ** step, 300_000)};
-}
-
-function definitelyUnsent(error) {
-  const receipt = error?.receipt;
-  if (!error || (receipt && (typeof receipt !== 'object' || Object.keys(receipt).length))) return false;
-  return error.nativeCode === 'no_active_sender_terminal' || error.effectsApplied === false ||
-    error.requestSent === false || (['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code) &&
-      /^spawn(?: |$)/.test(error.syscall ?? ''));
 }
 
 function publicStatus(row, defaultTimeoutMs) {
@@ -637,7 +630,7 @@ export function wakeGateway(store, filename, {
     let receipt;
     try { receipt = await transport.send(first.sessionId, reserved.mail); }
     catch (error) {
-      if (definitelyUnsent(error)) {
+      if (nativeWriteUnsent(error, {send: true})) {
         const lostSender = error.nativeCode === 'no_active_sender_terminal';
         if (lostSender) setHealth('sender-unavailable');
         store.transaction(() => {
