@@ -2580,12 +2580,17 @@ if (endpoint === prefix + '/pulls/' + cfg.pr) {
 if (endpoint === prefix) ok({full_name: cfg.repository, id: 17});
 if (endpoint === prefix + '/git/ref/heads/main') ok({ref: 'refs/heads/main', object: {type: 'commit', sha: cfg.baseSha}});
 if (endpoint === prefix + '/contents/.github/workflows/ci.yml?ref=' + cfg.baseSha) {
+  if (cfg.baseEntry === '404') fail('gh: Not Found (HTTP 404)');
   ok({type: 'file', encoding: 'base64', sha: cfg.baseBlob, content: Buffer.from('on: pull_request\\n').toString('base64')});
 }
 if (endpoint === prefix + '/contents/.github/workflows/ci.yml?ref=' + cfg.headSha) {
+  if (cfg.candidateEntry === 'dir') ok([{type: 'file', name: 'nested.yml', sha: cfg.candidateBlob}]);
   ok({type: 'file', encoding: 'base64', sha: cfg.candidateBlob, content: Buffer.from('on: pull_request\\n').toString('base64')});
 }
-if (endpoint === prefix + '/actions/workflows/ci.yml') ok({state: 'active', path: '.github/workflows/ci.yml'});
+if (endpoint === prefix + '/actions/workflows/ci.yml') {
+  if (cfg.workflowMetadata404) fail('gh: Not Found (HTTP 404)');
+  ok({state: 'active', path: '.github/workflows/ci.yml'});
+}
 if (endpoint.startsWith(prefix + '/actions/workflows/ci.yml/runs?')) {
   ok({workflow_runs: [{
     id: 6801, workflow_id: 91, run_attempt: 1, head_sha: cfg.headSha,
@@ -2604,10 +2609,12 @@ if (endpoint === prefix + '/branches/main') ok({commit: {sha: cfg.baseSha}});
 fail('unexpected: ' + endpoint);
 `);
       await chmod(ghPath, 0o755);
-      await writeFile(stateFile, JSON.stringify({
+      const writeGhState = overrides => writeFile(stateFile, JSON.stringify({
         repository, threadId, pr, branch, baseSha: realBaseSha, headSha: realCandidateSha, testedSha,
         tree: realTree, workspaceIdentity, job: profile.job, baseBlob: blobB, candidateBlob: blobB,
+        ...overrides,
       }));
+      await writeGhState({baseEntry: '404', workflowMetadata404: true});
       process.env.PATH = binDir + path.delimiter + process.env.PATH;
       process.env.ORCA_CLI_COMMAND = orcaPath;
       process.env.XIESHU_INT_443_GH_STATE = stateFile;
@@ -2624,7 +2631,7 @@ fail('unexpected: ' + endpoint);
         }, reconcile: assert.fail}]));
 
       await run(issue, entries, providers, async ({handle, workflowId}) => {
-        // ① 未验收漂移触发 block-for-human，并产出续办待办唤醒主 Agent。
+        // ① 目标分支删除/改名已登记工作流（Contents 404 + Actions workflow 元数据 404）触发 block-for-human，并产出续办待办唤醒主 Agent。
         const blocked = await until('issue 68 config-drift block-for-human', async () => {
           const state = await handle.query('state');
           return state.phase === 'checking-ci' && state.gateId === 'candidate-verification' &&
@@ -2638,9 +2645,20 @@ fail('unexpected: ' + endpoint);
         consumeDeliveryTransitions(store);
         assert.ok(store.pendingWakeOutbox(threadId).length >= 1, 'config-drift block-for-human must schedule main-agent wake');
 
-        // ② 操作员验收更新登记库 projects.workflowBlob = blobB（历史 operations.managed 保持 blobA），经 recheck 解除阻断并读取 CI 通过。
+        // ② 操作员验收更新登记库 projects.workflowBlob = blobB 且目标分支恢复为 blobB，但候选将工作流路径改成目录 -> block-for-human (candidate-workflow-drift)。
         store.put({profile, state: 'active', repositoryId: 17, workflowBlob: blobB, onboardPlan: 'fixture-onboard'});
         assert.equal(store.operation(repository, workflowId).managed.workflowBlob, blobA);
+        await writeGhState({baseBlob: blobB, candidateBlob: blobB, candidateEntry: 'dir'});
+        await handle.signal('recheckIssueWorktree');
+        const candBlocked = await until('issue 68 candidate dir block-for-human', async () => {
+          const state = await handle.query('state');
+          return state.phase === 'checking-ci' && state.gateId === 'candidate-verification' &&
+            state.verdict === 'block-for-human' && state.reason === 'candidate-workflow-drift' && state;
+        }, 30_000);
+        assert.equal(candBlocked.reason, 'candidate-workflow-drift');
+
+        // ③ 候选分支恢复匹配 blobB（历史 operations.managed 仍为 blobA），经 recheck 解除阻断并读取 CI 通过。
+        await writeGhState({baseBlob: blobB, candidateBlob: blobB});
         await handle.signal('recheckIssueWorktree');
 
         const ready = await phase(handle, 'awaiting-approval', 'e68');

@@ -337,12 +337,17 @@ if (cfg.failWorkflowRead && (endpoint === prefix || endpoint.startsWith(prefix +
 if (endpoint === prefix) ok({full_name: cfg.repository, id: 17});
 if (endpoint === prefix + '/git/ref/heads/main') ok({ref: 'refs/heads/main', object: {type: 'commit', sha: cfg.baseSha}});
 if (endpoint === prefix + '/contents/.github/workflows/ci.yml?ref=' + cfg.baseSha) {
+  if (cfg.baseEntry === '404') fail('gh: Not Found (HTTP 404)');
   ok({type: 'file', encoding: 'base64', sha: cfg.baseBlob, content: Buffer.from('on: pull_request\\n').toString('base64')});
 }
 if (endpoint === prefix + '/contents/.github/workflows/ci.yml?ref=' + cfg.headSha) {
+  if (cfg.candidateEntry === 'dir') ok([{type: 'file', name: 'nested.yml', sha: cfg.candidateBlob}]);
   ok({type: 'file', encoding: 'base64', sha: cfg.candidateBlob, content: Buffer.from('on: pull_request\\n').toString('base64')});
 }
-if (endpoint === prefix + '/actions/workflows/ci.yml') ok({state: 'active', path: '.github/workflows/ci.yml'});
+if (endpoint === prefix + '/actions/workflows/ci.yml') {
+  if (cfg.workflowMetadata404) fail('gh: Not Found (HTTP 404)');
+  ok({state: 'active', path: '.github/workflows/ci.yml'});
+}
 fail('unexpected: ' + method + ' ' + endpoint);
 `);
   await chmod(ghPath, 0o755);
@@ -380,8 +385,18 @@ fail('unexpected: ' + method + ' ' + endpoint);
     error => error.conflictReason === 'project-ci-config-drift',
   );
 
-  // 2) config-drift (candidate-workflow-drift) -> 确定性拒绝（带 candidate-workflow-drift）。
+  // 2) config-drift (candidate-workflow-drift & 删除/目录漂移) -> 确定性拒绝。
   await setGh({baseBlob: blobA, candidateBlob: blobB});
+  await assert.rejects(
+    () => gh.mergeCandidate({...taskInput, approval}, 9, headSha),
+    error => error.conflictReason === 'candidate-workflow-drift',
+  );
+  await setGh({baseBlob: blobA, candidateBlob: blobA, baseEntry: '404', workflowMetadata404: true});
+  await assert.rejects(
+    () => gh.mergeCandidate({...taskInput, approval}, 9, headSha),
+    error => error.conflictReason === 'project-ci-config-drift',
+  );
+  await setGh({baseBlob: blobA, candidateBlob: blobA, candidateEntry: 'dir'});
   await assert.rejects(
     () => gh.mergeCandidate({...taskInput, approval}, 9, headSha),
     error => error.conflictReason === 'candidate-workflow-drift',

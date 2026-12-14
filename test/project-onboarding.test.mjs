@@ -724,15 +724,27 @@ if (cfg.failWorkflowRead && (endpoint === prefix || endpoint.startsWith(prefix +
     endpoint.startsWith(prefix + '/contents/') || endpoint === prefix + '/actions/workflows/ci.yml')) {
   fail('gh: Internal Server Error (HTTP 500)');
 }
+if (cfg.failMetadata500 && endpoint === prefix + '/actions/workflows/ci.yml') {
+  fail('gh: Internal Server Error (HTTP 500)');
+}
+if (cfg.repo404 && endpoint === prefix) fail('gh: Not Found (HTTP 404)');
 if (endpoint === prefix) ok({full_name: cfg.repository, id: cfg.repoId});
 if (endpoint === prefix + '/git/ref/heads/main') ok({ref: 'refs/heads/main', object: {type: 'commit', sha: cfg.baseSha}});
 if (endpoint === prefix + '/contents/.github/workflows/ci.yml?ref=' + cfg.baseSha) {
+  if (cfg.baseEntry === '404') fail('gh: Not Found (HTTP 404)');
+  if (cfg.baseEntry === 'dir') ok([{type: 'file', name: 'nested.yml', sha: cfg.baseBlob}]);
   ok({type: 'file', encoding: 'base64', sha: cfg.baseBlob, content: Buffer.from('on: pull_request\\n').toString('base64')});
 }
 if (endpoint === prefix + '/contents/.github/workflows/ci.yml?ref=' + cfg.headSha) {
+  if (cfg.candidateEntry === '404') fail('gh: Not Found (HTTP 404)');
+  if (cfg.candidateEntry === 'dir') ok([{type: 'file', name: 'nested.yml', sha: cfg.candidateBlob}]);
+  if (cfg.candidateEntry === 'symlink') ok({type: 'symlink', target: 'other.yml', sha: cfg.candidateBlob});
   ok({type: 'file', encoding: 'base64', sha: cfg.candidateBlob, content: Buffer.from('on: pull_request\\n').toString('base64')});
 }
-if (endpoint === prefix + '/actions/workflows/ci.yml') ok({state: cfg.workflowState, path: '.github/workflows/ci.yml'});
+if (endpoint === prefix + '/actions/workflows/ci.yml') {
+  if (cfg.workflowMetadata404) fail('gh: Not Found (HTTP 404)');
+  ok({state: cfg.workflowState, path: '.github/workflows/ci.yml'});
+}
 if (endpoint.startsWith(prefix + '/actions/workflows/ci.yml/runs?')) {
   ok({workflow_runs: [{
     id: 223, workflow_id: 91, run_attempt: 1, head_sha: cfg.headSha,
@@ -848,7 +860,7 @@ fail('unexpected: ' + endpoint);
   // 恢复有效 active + blobB 行，验证 AC3 / AC4 / AC5。
   writeRegistry({profile, state: 'active', repositoryId: 17, workflowBlob: blobB, onboardPlan: 'plan-1'});
 
-  // AC3: 目标分支未验收变更 & workflow 停用 -> config-drift (project-ci-config-drift) -> block-for-human。
+  // AC3: 目标分支未验收变更、停用、删除/改名（Contents 404 + workflow 元数据 404）与非普通文件 -> project-ci-config-drift -> block-for-human。
   await setGh({baseBlob: blobC, candidateBlob: blobC});
   const baseDrift = await activities.evaluateGate(gateCtx);
   assert.equal(baseDrift.verdict, 'block-for-human');
@@ -860,18 +872,41 @@ fail('unexpected: ' + endpoint);
   assert.equal(disabledDrift.verdict, 'block-for-human');
   assert.equal(disabledDrift.reason, 'project-ci-config-drift');
 
-  // AC4: 目标分支匹配 blobB 但候选分支为 blobC -> config-drift (candidate-workflow-drift) -> block-for-human。
+  await setGh({baseBlob: blobB, candidateBlob: blobB, baseEntry: '404', workflowMetadata404: true});
+  const deletedWorkflowDrift = await activities.evaluateGate(gateCtx);
+  assert.equal(deletedWorkflowDrift.verdict, 'block-for-human');
+  assert.equal(deletedWorkflowDrift.reason, 'project-ci-config-drift');
+
+  await setGh({baseBlob: blobB, candidateBlob: blobB, baseEntry: 'dir', workflowMetadata404: true});
+  const baseDirDrift = await activities.evaluateGate(gateCtx);
+  assert.equal(baseDirDrift.verdict, 'block-for-human');
+  assert.equal(baseDirDrift.reason, 'project-ci-config-drift');
+
+  // AC4: 目标分支匹配 blobB 但候选分支为 blobC、缺失、目录或符号链接 -> candidate-workflow-drift -> block-for-human。
   await setGh({baseBlob: blobB, candidateBlob: blobC});
   const candDrift = await activities.evaluateGate(gateCtx);
   assert.equal(candDrift.verdict, 'block-for-human');
   assert.equal(candDrift.reason, 'candidate-workflow-drift');
   assert.match(candDrift.summary, /候选分支 CI 配置与已验收基线不符/);
 
-  // AC5: GitHub 瞬态读错 -> read-unavailable。
+  for (const candidateEntry of ['404', 'dir', 'symlink']) {
+    await setGh({baseBlob: blobB, candidateBlob: blobB, candidateEntry});
+    const entryDrift = await activities.evaluateGate(gateCtx);
+    assert.equal(entryDrift.verdict, 'block-for-human');
+    assert.equal(entryDrift.reason, 'candidate-workflow-drift');
+  }
+
+  // AC5: GitHub 瞬态读错、元数据 500 或仓库 404 不可达 -> read-unavailable（不误判为 config-drift）。
   await setGh({baseBlob: blobB, candidateBlob: blobB, failWorkflowRead: true});
   const readErr = await activities.evaluateGate(gateCtx);
   assert.equal(readErr.verdict, 'read-unavailable');
   assert.equal(readErr.reason, 'verification-read-unavailable');
+
+  await setGh({baseBlob: blobB, candidateBlob: blobB, failMetadata500: true});
+  assert.equal((await activities.evaluateGate(gateCtx)).verdict, 'read-unavailable');
+
+  await setGh({baseBlob: blobB, candidateBlob: blobB, repo404: true, workflowMetadata404: true});
+  assert.equal((await activities.evaluateGate(gateCtx)).verdict, 'read-unavailable');
 
   // 切片交付同样接入 resolveWorkflowBlob 并将 config-drift 映射为 block-for-human。
   const sliceWorkflowId = 'slice-pr-443';
@@ -923,4 +958,12 @@ fail('unexpected: ' + endpoint);
   const sliceDrift = await sliceActivities.evaluateGate(sliceEvalCtx);
   assert.equal(sliceDrift.verdict, 'block-for-human');
   assert.equal(sliceDrift.reason, 'candidate-workflow-drift');
+  await setGh({threadId: childWorkflowId, baseBlob: blobB, candidateBlob: blobB, baseEntry: '404', workflowMetadata404: true});
+  const sliceDeletedDrift = await sliceActivities.evaluateGate(sliceEvalCtx);
+  assert.equal(sliceDeletedDrift.verdict, 'block-for-human');
+  assert.equal(sliceDeletedDrift.reason, 'project-ci-config-drift');
+  await setGh({threadId: childWorkflowId, baseBlob: blobB, candidateBlob: blobB, candidateEntry: 'dir'});
+  const sliceDirDrift = await sliceActivities.evaluateGate(sliceEvalCtx);
+  assert.equal(sliceDirDrift.verdict, 'block-for-human');
+  assert.equal(sliceDirDrift.reason, 'candidate-workflow-drift');
 });
