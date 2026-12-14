@@ -1,5 +1,5 @@
 import { command, liveOrcaTerminalHandle, orca, orcaTerminalEnvironment } from './native-orca.mjs';
-import { findOrcaStatusMessage } from './orca-mail.mjs';
+import { findOrcaMessage } from './orca-mail.mjs';
 
 const address = sessionId => 'orca_session_id:' + sessionId;
 const lost = { state: 'unavailable', reason: '原 Orca 结构化会话不可达或身份无法确认' };
@@ -49,14 +49,14 @@ export function issueContinuationOrca(run = command, { fromTerminal = false } = 
   }
 
   async function send(sessionId, mail) {
-    const { result } = await orca(invoke, ['orchestration', 'send', '--to', address(sessionId), '--type', 'status',
+    const { result } = await orca(invoke, ['orchestration', 'send', '--to', address(sessionId), '--type', 'handoff',
       '--subject', mail.subject, '--body', mail.body, '--full']);
     return { messageId: result.message?.id ?? result.messageId ?? result.outcome?.message?.id,
       requestId: result.mutation?.requestId ?? result.requestId };
   }
 
   async function receipt(sessionId, mail, attempt, transcript) {
-    const observed = transcript && findOrcaStatusMessage(transcript, mail);
+    const observed = transcript && findOrcaMessage(transcript, mail);
     if (attempt.requestId) {
       try {
         const { result } = await read(['orchestration', 'request-show', '--request', attempt.requestId, '--full']);

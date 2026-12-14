@@ -244,20 +244,6 @@ function ordinaryBinding(history, input, state) {
   };
 }
 
-function observedOrdinaryCandidate(history, repository) {
-  const events = history?.events ?? [];
-  const byId = new Map(events.map(event => [Number(event.eventId), event]));
-  for (let i = events.length - 1; i >= 0; i--) {
-    const completed = events[i]?.activityTaskCompletedEventAttributes;
-    if (!completed) continue;
-    const scheduled = byId.get(Number(completed.scheduledEventId))?.activityTaskScheduledEventAttributes;
-    if (scheduled?.activityType?.name !== 'watchDeliveryTarget') continue;
-    const result = decode(completed.result);
-    if (result?.repository === repository && isSha(result?.sha)) return result.sha;
-  }
-  return null;
-}
-
 function runSummary(info) {
   const registration = registrationTypes.includes(info.type);
   const acceptance = registration && info.input?.acceptance === 'read-only';
@@ -487,8 +473,7 @@ export function createLiveDeliverySource({
       const phase = state?.phase ?? null;
       // With no answering Worker, keep the last observed business facts and leave phase unknown.
       const core = selected.type === 'deliveryCoreV2';
-      const observedCandidate = projected.findLast(({fields}) => fields.activity === 'readCandidate' && fields.candidateSha)?.fields.candidateSha
-        ?? (ordinaryCore ? observedOrdinaryCandidate(history, input.repository) : undefined);
+      const observedCandidate = projected.findLast(({fields}) => fields.activity === 'readCandidate' && fields.candidateSha)?.fields.candidateSha;
       const candidate = core
         ? state?.sha ?? state?.target?.sha ?? observedCandidate ?? input.target?.sha ?? null
         : state ? state.sha : observedCandidate;

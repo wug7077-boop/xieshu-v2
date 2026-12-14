@@ -1,4 +1,4 @@
-import { findOrcaStatusMessage } from './orca-mail.mjs';
+import { findOrcaMessage } from './orca-mail.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -320,7 +320,7 @@ async function readFeedbackResult(input, target, operation, record) {
   if (record.state === 'complete' && typeof record.messageId === 'string' && record.messageId) {
     return { status: 'confirmed', messageId: record.messageId };
   }
-  let id = findOrcaStatusMessage(target.history, operation);
+  let id = findOrcaMessage(target.history, operation);
   if (!id && record.nativeRequestId) {
     const result = parseJson(await run(input, cliPath(),
       ['orchestration', 'request-show', '--request', record.nativeRequestId, '--json', '--full']),
@@ -404,7 +404,7 @@ export async function sendFeedback(input, receipt, runtime = {}) {
   await checkWriter();
   const sendArgs = ['orchestration', 'send', '--to', target.session,
     ...(coordinator ? ['--from', coordinator] : []),
-    '--type', 'status', '--subject', operation.subject, '--body', operation.body, '--json', '--full'];
+    '--type', 'handoff', '--subject', operation.subject, '--body', operation.body, '--json', '--full'];
   const sendOptions = coordinator ? (() => {
     const env = orcaTerminalEnvironment();
     delete env.ORCA_TERMINAL_HANDLE;

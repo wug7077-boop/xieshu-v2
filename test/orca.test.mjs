@@ -555,6 +555,7 @@ test('recovers the original Orca inbox message, rejecting quotes, other subjects
       sends++;
       body = args[args.indexOf('--body') + 1];
       subject = args[args.indexOf('--subject') + 1];
+      assert.equal(args[args.indexOf('--type') + 1], 'handoff');
       throw new Error('response lost');
     }
     if (args[0] === 'agent' && args[1] === 'read') {

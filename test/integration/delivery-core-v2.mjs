@@ -128,7 +128,7 @@ try {
   for (const [issue, options, reason] of [
     [84, {mergeResponse: {httpStatus: 422}}, 'GitHub 拒绝写入 (HTTP 422)'],
     [85, {readbacks: [{state: 'closed', merged: false}]}, 'pull-request-closed-without-merge'],
-    [86, {preflightOutage: true, readbacks: ['unavailable', 'merged']}, null],
+    [86, {preflightOutage: true, readbacks: ['unavailable', {merged: true, mergeSha: null}, 'merged']}, null],
   ]) {
     const fixture = await createMergeFixture(options);
     try {
@@ -172,6 +172,14 @@ try {
         if (reason) assert.equal(intents[0].error.reason, reason);
         else assert.equal(intents[0].receipt.mergeSha, fixture.mergeSha);
         assert.equal((await fixture.calls()).filter(call => call.method === 'PUT').length, 1);
+        const history = await handle.fetchHistory();
+        const reads = history.events.map(event => event.activityTaskScheduledEventAttributes)
+          .filter(attrs => attrs?.activityType.name === 'reconcileGateByOriginalKey');
+        // A rejected PUT needs no readback. Otherwise every partial or unavailable
+        // observation must be resolved against the exact original operation.
+        assert.deepEqual(reads.map(attrs => JSON.parse(Buffer.from(attrs.input.payloads[1].data).toString())),
+          Array(options.readbacks?.length ?? 0).fill(intents[0].operationKey));
+        await Worker.runReplayHistory({workflowBundle}, history, handle.workflowId);
       }, undefined, reason ? 'CANCELED' : 'COMPLETED', true, {target: observed});
     } finally { await fixture.cleanup(); }
   }
