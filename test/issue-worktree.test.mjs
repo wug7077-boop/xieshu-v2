@@ -772,3 +772,169 @@ test('SIGKILL after committing the original launch intent keeps the guard until 
   assert.equal(store.resourceBinding(plan.operationId).data.awaitingReceipt, false);
   assert.equal(f.events.filter(event => event === 'launch').length, 0, 'never starts a second native session');
 });
+
+test('#447 AC1: pre-create repo list and Git query failures carry preCreateReadUnavailable and recover with the same frozen plan', async t => {
+  const f = await claimedTree(t);
+  let creates = 0;
+  let launches = 0;
+  let fault = null;
+  const run = async (program, args, cwd) => {
+    if (program === 'git' && args[0] === 'remote' && fault === 'git-remote-origin') {
+      throw new Error('transient git remote query failure');
+    }
+    if (program === 'git' && args[0] === 'branch' && args[1] === '--list' && fault === 'git-branch-list') {
+      throw new Error('transient git branch list failure');
+    }
+    if (program !== 'git' && args[0] === 'repo' && args[1] === 'list') {
+      if (fault === 'repo-list-throw') throw new Error('transient orca repo list failure');
+      if (fault === 'repo-list-envelope') {
+        return JSON.stringify({ok: false, error: {code: 'daemon_unavailable', message: 'orca restarting'}});
+      }
+      if (fault === 'repo-list-malformed') {
+        return JSON.stringify({ok: true, result: {}});
+      }
+    }
+    if (program !== 'git' && args[0] === 'worktree' && args[1] === 'create') creates++;
+    if (program !== 'git' && args[0] === 'agent' && args[1] === 'launch') launches++;
+    return f.run(program, args, cwd);
+  };
+
+  for (const [mode, stage] of [
+    ['repo-list-throw', 'orca-repo-list'],
+    ['repo-list-envelope', 'orca-repo-list'],
+    ['repo-list-malformed', 'orca-repo-list'],
+    ['git-remote-origin', 'git-remote-origin'],
+    ['git-branch-list', 'git-branch-list'],
+  ]) {
+    fault = mode;
+    await assert.rejects(prepareIssueWorktree(f.plan, {run}), error => {
+      assert.equal(error.code, 'ISSUE_WORKTREE_PENDING', mode);
+      assert.equal(error.preCreateReadUnavailable, true, mode);
+      assert.equal(error.preCreateReadStage, stage, mode);
+      assert.equal(error.operationId, undefined, mode);
+      assert.equal(error.writer, undefined, mode);
+      return true;
+    });
+  }
+  assert.equal(creates, 0);
+  assert.equal(launches, 0);
+
+  fault = null;
+  const receipt = await prepareIssueWorktree(f.plan, {run});
+  assert.equal(receipt.ok, true);
+  assert.equal(receipt.result.launch.outcome.sessionId, sessionId);
+  assert.equal(receipt.result.worktree.comment, 'xieshu-issue-intake ' + f.plan.operationId);
+  assert.equal(creates, 1);
+  assert.equal(launches, 1);
+
+  // Legacy plan (without writerProtocol) also distinguishes pre-create git branch failure from create errors.
+  const host = fakeHost();
+  const legacyPlan = await historicPlan(host);
+  let failBranch = true;
+  const legacyRun = async (program, args, cwd) => {
+    if (program === 'git' && args[0] === 'branch' && failBranch) {
+      failBranch = false;
+      throw new Error('transient legacy git branch query failure');
+    }
+    return host.run(program, args, cwd);
+  };
+  await assert.rejects(prepareIssueWorktree(legacyPlan, {run: legacyRun}), error => {
+    assert.equal(error.code, 'ISSUE_WORKTREE_PENDING');
+    assert.equal(error.preCreateReadUnavailable, true);
+    assert.equal(error.preCreateReadStage, 'git-branch-list');
+    return true;
+  });
+  assert.equal(host.state.launches.length, 0);
+});
+
+test('#447 AC2: identity changes, branch conflicts, post-create errors and recovery reads never set preCreateReadUnavailable', async t => {
+  const f = await claimedTree(t);
+  let creates = 0;
+  let gitOriginCalls = 0;
+  let repoOverride = null;
+  let originOverride = null;
+  let failAfterCreate = false;
+  let failCreate = false;
+  let failRecoveryRead = null;
+  const run = async (program, args, cwd) => {
+    if (program === 'git' && args[0] === 'remote') {
+      gitOriginCalls++;
+      if (failRecoveryRead === 'git-origin') throw new Error('recovery git origin read failed');
+      if (originOverride !== null) return originOverride;
+    }
+    if (program !== 'git' && args[0] === 'repo' && args[1] === 'list') {
+      if (failRecoveryRead === 'repo-list') throw new Error('recovery repo list failed');
+      if (repoOverride !== null) return JSON.stringify({ok: true, result: repoOverride});
+    }
+    if (program !== 'git' && args[0] === 'worktree' && args[1] === 'list' && failRecoveryRead === 'worktree-list') {
+      throw new Error('recovery worktree list failed');
+    }
+    if (program !== 'git' && args[0] === 'worktree' && args[1] === 'create') {
+      creates++;
+      if (failCreate) throw new Error('lost create receipt');
+    }
+    return f.run(program, args, cwd);
+  };
+
+  const assertNotPreCreate = (label, pattern) => error => {
+    assert.equal(error.code, 'ISSUE_WORKTREE_PENDING', label);
+    assert.equal(error.preCreateReadUnavailable, undefined, label);
+    assert.equal(error.preCreateReadStage, undefined, label);
+    if (pattern) assert.match(error.message, pattern, label);
+    return true;
+  };
+
+  // Identity changes: missing repo, changed repo.id, duplicate repo, truncated listing, moved repo.path, mismatched origin.
+  const baseRepo = {id: repo.id, kind: 'git', path: f.source,
+    gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/acme/demo'}};
+  for (const [label, override, pattern] of [
+    ['missing-repo', {repos: []}, /唯一对应/],
+    ['changed-repo-id', {repos: [{...baseRepo, id: 'repo-changed'}]}, /唯一对应/],
+    ['duplicate-repo', {repos: [baseRepo, baseRepo]}, /唯一对应/],
+    ['truncated-list', {repos: [baseRepo], truncated: true}, /唯一对应/],
+    ['moved-repo-path', {repos: [{...baseRepo, path: '/moved/nonexistent-demo'}]}, /源仓库身份已改变/],
+  ]) {
+    repoOverride = override;
+    const originBefore = gitOriginCalls;
+    await assert.rejects(prepareIssueWorktree(f.plan, {run}), assertNotPreCreate(label, pattern));
+    if (label === 'moved-repo-path') {
+      assert.equal(gitOriginCalls, originBefore, 'path change must be rejected before probing git origin');
+    }
+  }
+  repoOverride = null;
+
+  originOverride = 'https://github.com/acme/other-repo.git';
+  await assert.rejects(prepareIssueWorktree(f.plan, {run}), assertNotPreCreate('origin-mismatch', /origin 不一致/));
+  originOverride = null;
+
+  // Same-name branch conflict.
+  await exec('git', ['branch', f.plan.branch, f.plan.baseSha], {cwd: f.source});
+  await assert.rejects(prepareIssueWorktree(f.plan, {run}), assertNotPreCreate('branch-conflict', /指定工单分支已存在/));
+  await exec('git', ['branch', '-D', f.plan.branch], {cwd: f.source});
+  assert.equal(creates, 0);
+
+  // Create itself throws / receipt lost.
+  failCreate = true;
+  await assert.rejects(prepareIssueWorktree(f.plan, {run}), assertNotPreCreate('create-receipt-lost', /lost create receipt/));
+  assert.equal(creates, 1);
+  failCreate = false;
+
+  // Post-create repo list failure (inside writerWorkspace after worktree create succeeded) must NOT be preCreateReadUnavailable.
+  const createsBeforePostCreate = creates;
+  failAfterCreate = true;
+  await assert.rejects(prepareIssueWorktree(f.plan, {run: (program, args, cwd) => {
+    if (program !== 'git' && args[0] === 'repo' && args[1] === 'list' && failAfterCreate && creates > createsBeforePostCreate) {
+      throw new Error('post-create repo list failed');
+    }
+    return run(program, args, cwd);
+  }}), assertNotPreCreate('post-create-repo-list', /post-create repo list failed/));
+  assert.equal(creates, createsBeforePostCreate + 1);
+  failAfterCreate = false;
+
+  // Recovery mode reads must NEVER set preCreateReadUnavailable even when repo list / git origin / worktree list fail.
+  for (const mode of ['repo-list', 'git-origin', 'worktree-list']) {
+    failRecoveryRead = mode;
+    await assert.rejects(prepareIssueWorktree(f.plan, {run, recover: true}), assertNotPreCreate('recover-' + mode));
+  }
+  assert.equal(creates, 2);
+});

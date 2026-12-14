@@ -23,7 +23,7 @@ type Outcome = {verdict: Verdict; operationKey?: string; reason?: string; summar
 type Task = {input: {sessionId: string; branch: string; baseSha: string}; receipt: object; plan?: Plan};
 type Plan = {operationId: string; enableGitHooks?: boolean};
 type Workspace = {status: 'bound'; binding: Omit<Task, 'plan'>} |
-  {status: 'pending'; nativeOperationId?: string; reason: string};
+  {status: 'pending'; nativeOperationId?: string; reason: string; preCreateReadUnavailable?: boolean; preCreateReadStage?: string};
 type Approval = {repository: string; pr: number; sha: string; decisionId: string};
 type ReviewRiskDecision = {repository: string; sha: string; decisionId: string; reason: string};
 type ReviewRiskAcceptance = {sha: string; delegationId: string | null; decisionId: string; reason: string};
@@ -340,8 +340,36 @@ export async function deliveryCoreV2(input: Input) {
     }
     await transition('workspace.launching', {phase: 'launching', verdict: undefined});
     let found: Workspace;
-    try { found = await writes.launchIssueWorkspace(plan); }
-    catch { found = {status: 'pending', reason: 'Orca 创建活动未取得回执'}; }
+    let preCreateDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+    for (;;) {
+      const checked = rechecks;
+      try { found = await writes.launchIssueWorkspace(plan); }
+      catch { found = {status: 'pending', reason: 'Orca 创建活动未取得回执'}; }
+      if (!(found.status === 'pending' && found.preCreateReadUnavailable === true && !found.nativeOperationId &&
+          patched('delivery-core-v2-pre-create-launch-retry-v1'))) {
+        break;
+      }
+      if (state.phase !== 'launching' || state.verdict !== 'read-unavailable' || state.reason !== found.reason) {
+        await transition('workspace.launch-read-unavailable', {phase: 'launching', verdict: 'read-unavailable', reason: found.reason});
+      }
+      if (rechecks !== checked) {
+        preCreateDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+        continue;
+      }
+      if (isHistoryBudgetNearLimit(workflowInfo())) {
+        if (state.verdict !== 'read-unavailable' || state.reason !== 'history-budget-paused') {
+          await transition('workspace.launch-read-unavailable',
+            {phase: 'launching', verdict: 'read-unavailable', reason: 'history-budget-paused'});
+        }
+        preCreateDelayMs = INITIAL_READ_UNAVAILABLE_DELAY_MS;
+        if (rechecks === checked) await condition(() => rechecks !== checked);
+        continue;
+      }
+      await condition(() => rechecks !== checked, preCreateDelayMs);
+      preCreateDelayMs = rechecks === checked
+        ? nextReadUnavailableDelayMs(preCreateDelayMs)
+        : INITIAL_READ_UNAVAILABLE_DELAY_MS;
+    }
     let nativeOperationId: string | undefined;
     while (found.status === 'pending') {
       nativeOperationId = found.nativeOperationId ?? nativeOperationId;

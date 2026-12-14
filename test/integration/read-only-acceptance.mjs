@@ -469,6 +469,70 @@ async function main() {
         await fs.rm(directory, {recursive: true, force: true});
       }
     });
+
+    await run('#447 AC3: 共用 Activity 的只读验收与协调流程遇到写前 pending 不误入成功，只读验收保持原核对行为', async () => {
+      const world = { launches: 0, recovers: 0, attaches: 0, baselineReads: 0 };
+      const request = { workflowId: 'issue-28', repository: 'local/mock', issue: 28, issueTitle: '只读验收共享 Activity',
+        baseBranch: 'main', profileDigest: 'd'.repeat(64), bindTaskConversation: true, acceptance: 'read-only' };
+      const coordRequest = { workflowId: 'issue-29', repository: 'local/mock', issue: 29, issueTitle: '父单协调共享 Activity',
+        baseBranch: 'main', profileDigest: 'd'.repeat(64), coordinationOnly: true };
+      const taskQueue = 'xieshu-v2-issue-28-29-shared-intake';
+      const activities = {
+        async planIssueWorkspace(req) {
+          return { operationId: 'op-shared-' + req.issue, repository: req.repository, issue: req.issue,
+            workflowId: req.workflowId, baseRef: 'refs/remotes/origin/' + req.baseBranch };
+        },
+        async launchIssueWorkspace() {
+          world.launches += 1;
+          // Even if a shared launchIssueWorkspace returns preCreateReadUnavailable on pending,
+          // readOnlyAcceptance must stay in reconciliation and never fall through to binding/success.
+          return {
+            status: 'pending',
+            preCreateReadUnavailable: true,
+            preCreateReadStage: 'orca-repo-list',
+            reason: '工单启动待核对：transient repo list failure',
+          };
+        },
+        async recoverIssueWorkspace() {
+          world.recovers += 1;
+          return { status: 'pending', reason: '原操作的工作树尚不能唯一确认' };
+        },
+        async attachIssueConversation() { world.attaches += 1; return undefined; },
+        async readAcceptanceBaseline() { world.baselineReads += 1; return null; },
+        async readAcceptanceConclusion() { return null; },
+        async readIssueContinuation() { return { mode: 'active', plan: { steps: [] }, facts: {} }; },
+        async watchIssueContinuation() { await delay(30_000); return false; },
+      };
+      const worker = await startWorker(server, taskQueue, nonDeliveryWorkflow, activities);
+      const acceptHandle = await server.client.workflow.start('readOnlyAcceptance',
+        { workflowId: 'issue-28-intake', taskQueue, args: [request] });
+      const coordHandle = await server.client.workflow.start('issueCoordination',
+        { workflowId: 'issue-29-intake', taskQueue, args: [coordRequest] });
+      try {
+        const acceptStatus = await until(async () => {
+          const status = await acceptHandle.query('issueStatus');
+          return status.phase === 'awaiting-worktree-reconciliation' && world.recovers >= 1 && status;
+        }, '只读验收进入 awaiting-worktree-reconciliation');
+        assert.equal(acceptStatus.phase, 'awaiting-worktree-reconciliation');
+        assert.equal(world.launches, 1, '只读验收不得重复调用 launchIssueWorkspace');
+        assert.equal(world.recovers, 1, '只读验收沿原路径调用 recoverIssueWorkspace');
+        assert.equal(world.attaches, 0, '未绑定工作树前不得进入任务对话接入');
+        assert.equal(world.baselineReads, 0, '未绑定工作树前不得进入验收基线回读');
+        assert.equal((await acceptHandle.describe()).status.name, 'RUNNING');
+
+        const coordStatus = await until(async () => {
+          const status = await coordHandle.query('issueStatus');
+          return status.phase === 'coordinating' && status;
+        }, '父单协调保持 coordinating');
+        assert.equal(coordStatus.phase, 'coordinating');
+        assert.equal((await coordHandle.describe()).status.name, 'RUNNING');
+        assert.equal(world.launches, 1, '父单协调不得调用 launchIssueWorkspace');
+      } finally {
+        await acceptHandle.terminate('ac3 cleanup').catch(() => {});
+        await coordHandle.terminate('ac3 cleanup').catch(() => {});
+        await worker.stop();
+      }
+    });
   } finally {
     await server.stop();
   }

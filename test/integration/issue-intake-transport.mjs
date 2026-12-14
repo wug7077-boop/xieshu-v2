@@ -2,7 +2,7 @@
 // External responses for the process-level Issue intake trial. Git is real.
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -192,6 +192,11 @@ if (path.basename(process.argv[1]) === 'orca' && workerResponse()) {
   const url = 'https://github.com/' + repository + '.git';
   const target = transports.includes(verb) ? args.map(arg => arg === url ? path.join(root, 'remote.git') : arg) : args;
   if (verb === 'push') record({ action: 'git-push', refspec: args.at(-1) });
+  if (verb === 'rev-parse' && args[0] === '--verify' && args[1] === 'refs/remotes/origin/main^{commit}' &&
+      existsSync(path.join(root, 'arm-precreate-repo-list-fault'))) {
+    unlinkSync(path.join(root, 'arm-precreate-repo-list-fault'));
+    writeFileSync(path.join(root, 'fail-next-repo-list'), '');
+  }
   const result = spawnSync(process.env.ISSUE_TRIAL_GIT, [verb, ...target], {stdio: 'inherit'});
   if (result.error) throw result.error;
   process.exitCode = result.status ?? 1;
@@ -264,7 +269,15 @@ if (path.basename(process.argv[1]) === 'orca' && workerResponse()) {
       ...(number === 19 ? { pull_request: {} } : {}) });
   } else throw Error('Unexpected gh request: ' + endpoint);
 } else if (verb === 'repo' && args[0] === 'list') {
-  orca({ repos: [repo] });
+  const faultFile = path.join(root, 'fail-next-repo-list');
+  if (existsSync(faultFile)) {
+    unlinkSync(faultFile);
+    record({ action: 'repo-list-transient-failure' });
+    send({ ok: false, error: { code: 'daemon_unavailable', message: 'Fixture transient repo list failure after plan' } });
+    process.exitCode = 1;
+  } else {
+    orca({ repos: [repo] });
+  }
 } else if (verb === 'worktree' && args[0] === 'create') {
   const branch = option('--branch');
   const head = git(parent, 'rev-parse', 'HEAD');
