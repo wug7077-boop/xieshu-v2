@@ -1034,9 +1034,15 @@ function renderTimelines() {
         );
         if (isFork) button.append(el("span", "fork-tag", "分叉"));
         button.append(el("span", "group-count", visible.length + " 条"));
+        button.dataset.groupKey = key;
         button.addEventListener("click", () => {
+          const restoreFocus = document.activeElement === button;
           state.expanded[key] = !(state.expanded[key] ?? isFork);
           renderTimelines();
+          if (restoreFocus)
+            document
+              .querySelector('[data-group-key="' + key + '"]')
+              ?.focus({ preventScroll: true });
         });
         headItem.append(button);
         list.append(headItem);
@@ -1521,6 +1527,8 @@ function updateExperimentButton() {
 }
 function scheduleExperimentPoll() {
   clearTimeout(experiment.timer);
+  // 后台标签页暂停轮询，恢复可见时由 visibilitychange 立即补一次。
+  if (document.hidden) return;
   experiment.timer = setTimeout(() => checkExperiment(), 2000);
 }
 async function checkExperiment(preservedError = "") {
@@ -1620,6 +1628,9 @@ async function startExperiment() {
     await checkExperiment("启动失败：" + error.message);
   }
 }
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && experiment.status === "running") checkExperiment();
+});
 $("refresh").addEventListener("click", () => {
   loadRuns();
   if (!experiment.busy) checkExperiment();

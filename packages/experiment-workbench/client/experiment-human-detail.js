@@ -71,7 +71,7 @@
     "stale-candidate": "候选已过期", "unverified-candidate": "候选未通过验证",
   };
   const values = {
-    mode: { split: "分开发布", combined: "合成发布" },
+    mode: { split: "分开发布", combined: "合成发布", "local-temporal-fixture-adapters": "本地 Temporal 与试验适配器" },
     reason: { "report-for-other-slice": "回报归属其他切片", "duplicate-report": "已处理的原回报", "candidate-outside-allowed-paths": "候选变更超出切片范围", "physical-worktree-held": "同一物理工作树已由另一身份持有", "confirmed-session-not-attached": "原会话当前未唯一挂在树上", "session-location-unavailable": "暂时无法核对会话挂接位置",
       "existing-session-attached": "工作树已有挂接的会话", "owner-state-changed": "持有者状态已变化",
       "operation-binding-mismatch": "原操作与请求身份不一致", "scope-mismatch": "原派发与请求范围不一致",
@@ -86,7 +86,6 @@
     failureKind: { applicationFailureInfo: "应用执行失败", timeoutFailureInfo: "超时", canceledFailureInfo: "已取消" },
     expected: verdicts, verdict: verdicts, headSource: { "local-fixture": "本地试验夹具" },
     intentState: { pending: "待核对", complete: "已核对完成" },
-    mode: { "local-temporal-fixture-adapters": "本地 Temporal 与试验适配器" },
     phase: { "ready-for-integration": "待整合", "collecting-candidates": "归集候选", "pushing-initial-candidate": "正在准备首个候选分支", "awaiting-remote-read": "等待远端读取恢复", "awaiting-base-sync": "等待同步最新主线", "awaiting-initial-push-reconciliation": "等待核对首次推送", "creating-initial-pr": "发布首个 PR", "confirming-created-pr": "核对已创建的 PR",
       "awaiting-initial-publication-reconciliation": "等待找回首个 PR", initial: "初始", merged: "已合并", "reconciliation-required": "待核对", "awaiting-merge-reconciliation": "等待核对合并回执" },
     state: { done: "已完成" },

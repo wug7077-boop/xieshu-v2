@@ -187,9 +187,11 @@ function githubLink(value, label) {
 
 async function getJson(path) {
   const response = await fetch("api/deliveries" + path);
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || "记录读取失败");
-  return result;
+  if (!response.ok) {
+    const fallback = await response.json().catch(() => ({}));
+    throw new Error(fallback?.error || "记录读取失败（HTTP " + response.status + "）");
+  }
+  return await response.json();
 }
 
 function readFilters(params) {
@@ -353,7 +355,8 @@ function renderRecord() {
     : record.sliceCollection ? "切片候选" : "候选与合并";
   if (record.sliceCollection) {
     addFact(delivery, "目标仓库", repository);
-    for (const slice of record.slices) {
+    if (!Array.isArray(record.slices)) addFact(delivery, "切片明细", "完整历史暂不可读，切片明细暂缺");
+    for (const slice of record.slices ?? []) {
       const name = "切片 " + slice.id;
       addFact(bound, name + " · 工作树指纹", factWithEvent(slice.workspaceFingerprint, slice.bindingEventId ?? 1));
       addFact(bound, name + " · 工作分支", factWithEvent(slice.branch, slice.bindingEventId));
@@ -365,13 +368,14 @@ function renderRecord() {
       addFact(delivery, "父任务阶段", factWithEvent(phaseNames[record.phase], record.evidenceEvents.readyForIntegration));
   }
   if (record.slicePrDelivery) {
-    for (const item of record.deliveries) {
+    if (!Array.isArray(record.deliveries)) addFact(delivery, "交付明细", "完整历史暂不可读，交付明细暂缺");
+    for (const item of record.deliveries ?? []) {
       const label = record.mode === "combined" ? "整合交付" : "切片 " + item.id;
       addFact(delivery, label, factWithEvent(workflowLink(item.workflowId, item.runId, "查看" + label + "子 Run") || "等待子 Run", item.eventId));
       addFact(delivery, label + " · 候选 SHA", factWithEvent(item.sha, item.eventId));
       if (item.repairedSha)
         addFact(delivery, label + " · 返修 SHA", factWithEvent(item.repairedSha, item.completionEventId));
-      for (const slice of item.sourceSlices) addFact(delivery, "来源切片 " + slice.id + " · SHA", slice.sha);
+      for (const slice of item.sourceSlices ?? []) addFact(delivery, "来源切片 " + slice.id + " · SHA", slice.sha);
       if (item.pr) addFact(delivery, label + " · PR",
         factWithEvent(githubLink(`https://github.com/${repository}/pull/${item.pr}`, "PR #" + item.pr), item.completionEventId));
       addFact(delivery, label + " · 合并 SHA", factWithEvent(item.mergeSha, item.completionEventId));
@@ -639,11 +643,15 @@ function renderGroupedTimeline(filters) {
       matching.length - (filters.technical ? 0 : hiddenTech) + " 条",
     );
     count.className = "group-count";
+    button.dataset.groupKey = String(index);
     button.append(caret, number, groupName, meta, count);
     button.addEventListener("click", () => {
+      const restoreFocus = document.activeElement === button;
       if (expandedGroups.has(index)) expandedGroups.delete(index);
       else expandedGroups.add(index);
       renderTimeline(renderedFilter);
+      if (restoreFocus)
+        grid.querySelector('[data-group-key="' + index + '"]')?.focus({preventScroll: true});
     });
     item.append(button);
     list.append(item);

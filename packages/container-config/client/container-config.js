@@ -103,7 +103,7 @@ function field(descriptor, view, form) {
       input.hidden = !select.value;
       select.addEventListener('change', () => { input.hidden = !select.value; });
       row.append(input);
-      read = () => !select.value ? undefined : input.value === initial && value !== undefined ? value : JSON.parse(input.value);
+      read = () => !select.value ? undefined : JSON.parse(input.value);
     } else if (kind === 'integer') {
       const select = element('select');
       select.setAttribute('aria-label', title);

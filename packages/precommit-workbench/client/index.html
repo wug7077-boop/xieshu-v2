@@ -27,7 +27,7 @@
         <button type="button" role="tab" id="tab-project" data-view="project" aria-controls="view-project" aria-selected="false" tabindex="-1">项目规则</button>
       </nav>
 
-      <section id="view-delivery" role="tabpanel" aria-labelledby="tab-delivery">
+      <section id="view-delivery" role="tabpanel" aria-labelledby="tab-delivery" tabindex="0">
         <div class="title-row">
           <h2>交付状态</h2>
           <label class="select-field">工单 / 交付 Run
@@ -65,7 +65,7 @@
         </section>
       </section>
 
-      <section id="view-project" role="tabpanel" aria-labelledby="tab-project" hidden>
+      <section id="view-project" role="tabpanel" aria-labelledby="tab-project" tabindex="0" hidden>
         <article class="card hook-card" aria-labelledby="git-hooks-title">
           <h3 id="git-hooks-title">项目级 Git 钩子</h3>
           <dl class="properties">

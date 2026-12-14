@@ -8,9 +8,11 @@ async function request(path, body) {
   const response = await fetch(path, body === undefined ? {} : {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body),
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error ?? `请求失败 ${response.status}`);
-  return result;
+  if (!response.ok) {
+    const fallback = await response.json().catch(() => ({}));
+    throw new Error(fallback?.error ?? `请求失败 ${response.status}`);
+  }
+  return await response.json();
 }
 
 let catalog;
@@ -80,7 +82,7 @@ function renderReport(node, report) {
     lines.push([report.repository, report.worktree].filter(Boolean).join(' · '),
       report.generatedAt ?? '时间未知', report.scope ?? report.note ?? '',
       `总状态：${statusText(catalog?.vocabulary, report.status)}${report.detail ? '：' + report.detail : ''}`);
-    for (const [id, row] of Object.entries(report.gates)) {
+    for (const [id, row] of Object.entries(report.gates ?? {})) {
       lines.push(`\n${gateName(id)}：${statusText(catalog?.vocabulary, row.status)}${row.inactive ? '（按当前配置关闭，不计入总状态）' : ''}（${row.observedAt ?? '时间未知'}）— ${row.detail ?? ''}`);
       const evidence = row.evidence;
       if (!evidence) continue;

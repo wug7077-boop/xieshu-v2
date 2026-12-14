@@ -26,9 +26,11 @@ function showFeedback(message = '', status) {
 }
 
 async function checkedJson(response) {
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error || '调查详情暂不可用');
-  return result;
+  if (!response.ok) {
+    const fallback = await response.json().catch(() => ({}));
+    throw new Error(fallback?.error || `调查详情暂不可用（HTTP ${response.status}）`);
+  }
+  return await response.json();
 }
 
 // 详情页只回读。操作员可在任务对话审批卡或原主会话批准。
@@ -40,7 +42,11 @@ async function request(action, repo, data = {}) {
   }));
 }
 
-const timeOf = value => new Date(value).toLocaleString();
+const timeOf = value => {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString();
+};
 
 // 回到所属任务对话；带审批卡序号时直接定位原审批事件。
 const conversationUrl = (repo, threadId, sequence) => '/xieshu/communication/?repository=' + encodeURIComponent(repo) +
@@ -105,13 +111,16 @@ const lines = values => values.filter(Boolean).join('\n');
 
 function renderPreview(preview) {
   const {binding, decisionId, revision, markdown, status, decidedAt, source, approvalChannel} = preview;
-  const {dispatch, operationKey, receipt, delivery, startError, findings, threadId, previewSequence} = preview;
+  const {dispatch, operationKey, receipt, delivery, startError, threadId, previewSequence} = preview;
+  const findings = Array.isArray(preview.findings) ? preview.findings : [];
+  const permissions = Array.isArray(binding.scope?.permissions) ? binding.scope.permissions : [];
+  const questions = Array.isArray(binding.scope?.questions) ? binding.scope.questions : [];
   byId('review-state').replaceChildren(rowStatus(status));
   title.textContent = binding.scope.objective;
   bindingRows(byId('review-binding'), [
     ['主题', binding.topic],
-    ['允许范围', binding.scope.permissions.join('\n')],
-    ['待查问题', binding.scope.questions.join('\n')],
+    ['允许范围', permissions.join('\n')],
+    ['待查问题', questions.join('\n')],
     ['目标工作树', binding.target.path + '\n' + binding.target.identity],
     ['代码基准', binding.codeBase],
   ]);
@@ -159,7 +168,7 @@ async function openPreview(decisionId) {
     if (attempt !== opening) return;
     current = preview;
     const row = previews.find(item => item.decisionId === decisionId);
-    if (row) Object.assign(row, {status: preview.status, dispatch: preview.dispatch, findingsCount: preview.findings.length});
+    if (row) Object.assign(row, {status: preview.status, dispatch: preview.dispatch, findingsCount: (preview.findings ?? []).length});
     renderList();
     renderPreview(preview);
     title.focus();
@@ -197,7 +206,7 @@ async function refreshProgress() {
     const row = selected && rows.find(item => item.decisionId === selected.decisionId);
     if (!row || selected !== current) return;
     if (row.status === selected.status && row.dispatch === selected.dispatch && row.dispatch !== 'awaiting-session' &&
-        (row.findingsCount ?? 0) === selected.findings.length) return;
+        (row.findingsCount ?? 0) === (selected.findings ?? []).length) return;
     const preview = await request('review', repository, {decisionId: row.decisionId});
     if (selected !== current) return;
     current = preview;

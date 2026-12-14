@@ -87,7 +87,7 @@ function evidenceRows(row) {
   return pairs.filter(([, value]) => value !== undefined && value !== null && value !== '');
 }
 
-function renderRow(row) {
+function renderRow(row, index) {
   const line = list.insertRow();
   const name = line.insertCell();
   name.append(node('div', row.displayName ?? '（无显示名）', 'worktree-name'));
@@ -123,6 +123,7 @@ function renderRow(row) {
   // 明细占满下一行：展开后在这棵工作树下方列出身份、路径、证据、绑定与命名记录。
   const detail = line.insertCell();
   const evidence = list.insertRow();
+  evidence.id = 'worktree-evidence-' + index;
   evidence.hidden = true;
   const panel = evidence.insertCell();
   panel.colSpan = line.children.length;
@@ -137,6 +138,7 @@ function renderRow(row) {
   const toggle = node('button', '查看', 'btn sm');
   toggle.type = 'button';
   toggle.setAttribute('aria-expanded', 'false');
+  toggle.setAttribute('aria-controls', evidence.id);
   toggle.addEventListener('click', () => {
     evidence.hidden = !evidence.hidden;
     toggle.textContent = evidence.hidden ? '查看' : '收起';
@@ -158,7 +160,7 @@ function render() {
   const visible = inventory.rows.filter(matches);
   empty.hidden = Boolean(visible.length);
   empty.textContent = inventory.rows.length ? '没有符合筛选条件的工作树。' : 'Orca 环境里没有可枚举的工作树。';
-  for (const row of visible) renderRow(row);
+  visible.forEach((row, index) => renderRow(row, index));
 }
 
 function renderSummary() {

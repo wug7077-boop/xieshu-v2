@@ -19,6 +19,7 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
       for (let child of children) {
         // 与浏览器一致：追加 null 会得到文本「null」。
         if (child == null) child = String(child);
+        if (child === this) throw new TypeError('无法把节点追加到自身');
         if (typeof child !== 'string') child.parent = this;
         this.children.push(child);
       }
@@ -27,9 +28,18 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
     add(option) { this.append(option); }
     insertRow() { const row = new Element('tr'); this.append(row); return row; }
     insertCell() { const cell = new Element('td'); this.append(cell); return cell; }
-    setAttribute(name, value) { this.attributes[name] = String(value); }
+    setAttribute(name, value) {
+      this.attributes[name] = String(value);
+      const data = /^data-([\w-]+)$/.exec(name);
+      if (data) this.dataset[data[1].replace(/-([a-z])/g, (_, letter) => letter.toUpperCase())] = String(value);
+    }
+    contains(node) {
+      if (!node) return false;
+      if (node === this) return true;
+      return this.children.some(child => child !== this && typeof child !== 'string' && child.contains(node));
+    }
     addEventListener(name, listener) { (this.listeners[name] ??= []).push(listener); }
-    fire(name) { return Promise.all((this.listeners[name] ?? []).map(listener => listener({ preventDefault() {} }))); }
+    fire(name, event = {}) { return Promise.all((this.listeners[name] ?? []).map(listener => listener({ preventDefault() {}, ...event }))); }
     matches(selector) {
       return selector.split(',').some(part => {
         const simple = part.trim();
@@ -53,6 +63,7 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
       const walk = node => {
         for (const child of node.children) {
           if (typeof child === 'string') continue;
+          if (child === this) continue;
           if (child.matches(selector)) found.push(child);
           walk(child);
         }
@@ -68,7 +79,7 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
       this.parent.children = this.parent.children.filter(child => child !== this);
       this.parent = null;
     }
-    requestSubmit() { return this.fire('submit'); }
+    requestSubmit() { return this.fire('submit', { submittedFrom: 'keyboard' }); }
     scrollIntoView() { this.scrolled = true; }
   }
   const nodes = new Map();
@@ -91,6 +102,9 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
   const intervals = [];
   let pending = 0;
   let seed = 0;
+  let holdGate = null;
+  let releaseHold = null;
+  let holdPredicate = null;
   const context = {
     document, URL, URLSearchParams, Option: class { constructor(text, value) { this.text = text; this.value = value; } },
     location: { search, hash, href: 'http://127.0.0.1/xieshu/communication/' + search + hash },
@@ -103,6 +117,7 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
       await new Promise(resolve => setImmediate(resolve));
       try {
         const sent = body && JSON.parse(body);
+        if (holdPredicate?.(url, {method, body: sent})) await holdGate;
         calls.push({ method, url, body: sent });
         const reply = await routes.find(([pattern]) => pattern.test(url))[1](sent, { method, url });
         if (reply instanceof Error) throw reply;
@@ -129,5 +144,18 @@ export async function openPage(routes, { search = '', hash = '', pages = [], inv
     await fireTick();
     await settle();
   };
-  return { context, calls, settle, tick, fireTick, node: id => document.getElementById(id) };
+  return {
+    context, calls, settle, tick, fireTick, node: id => document.getElementById(id),
+    flush: async () => {
+      for (let round = 0; round < 8; round += 1) await new Promise(resolve => setImmediate(resolve));
+    },
+    holdResponses(predicate) {
+      holdPredicate = predicate;
+      holdGate = new Promise(resolve => { releaseHold = resolve; });
+      return () => {
+        holdPredicate = null;
+        releaseHold();
+      };
+    },
+  };
 }
