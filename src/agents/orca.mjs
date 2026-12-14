@@ -116,6 +116,11 @@ const PRE_PUBLISH_BASE_DRIFT_PROMPT =
 const STANDARD_FEEDBACK_PROMPT =
   '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：';
 
+function publishedBaseDriftPrompt(input, receipt) {
+  const prBranch = branchName(input.branch);
+  return `请根据以上反馈在当前工作树使用 git merge 同步最新目标分支，处理冲突并重新完成验证。严禁 rebase、commit --amend 或任何改写已发布 PR #${receipt.pr} 历史的操作；提交前请先执行 git fetch origin ${prBranch} 核对远端分支 origin/${prBranch}（PR #${receipt.pr} 当前已发布头提交，未必与本次候选 ${receipt.sha} 相同），确保新提交同时保留 PR #${receipt.pr} 远端已发布头提交（若 ${receipt.sha} 已发布则为 ${receipt.sha}；若 ${receipt.sha} 未包含 origin/${prBranch}，须先合入或基于 origin/${prBranch} 恢复其祖先关系）与最新目标分支为祖先，以保证发布门禁快进推送原 PR。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：`;
+}
+
 function messageBody(input, receipt, runtime, { legacyPublishedBaseDriftPrompt = false } = {}) {
   const reviewBlock = receipt.reviewFeedback
     ? formatReviewFeedbackBlock(receipt.reviewFeedback, { wellFormed: runtime.wellFormedFeedback !== false })
@@ -127,7 +132,7 @@ function messageBody(input, receipt, runtime, { legacyPublishedBaseDriftPrompt =
   const prompt = receipt.baseDrift
     ? (receipt.pr == null || legacyPublishedBaseDriftPrompt
       ? PRE_PUBLISH_BASE_DRIFT_PROMPT
-      : `请根据以上反馈在当前工作树使用 git merge 同步最新目标分支，处理冲突并重新完成验证。严禁 rebase、commit --amend 或任何改写已发布 PR 历史的操作；新提交必须同时保留原已发布提交 ${receipt.sha} 与最新目标分支为祖先，以保证发布门禁快进推送原 PR。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：`)
+      : publishedBaseDriftPrompt(input, receipt))
     : STANDARD_FEEDBACK_PROMPT;
   return [
     `workflowId: ${input.workflowId}`,

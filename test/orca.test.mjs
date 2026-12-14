@@ -764,7 +764,7 @@ test('#444 base-drift feedback distinguishes pre-publish (pr: null) from publish
   assert.doesNotMatch(prePublishBody, /严禁 rebase/);
   assert.match(prePublishBody, /XIESHU_BLOCKED/);
 
-  // Published PR (pr: 439): requires git merge, forbids rebase/history rewrite, and requires preserving receipt.sha ancestor.
+  // Published PR (pr: 439): requires git merge, forbids rebase/history rewrite, and checks remote PR head vs receipt.sha.
   await sendFeedback(target, {
     key: 'drift-published-pr', sha: head, pr: 439, checkUrl: null, baseDrift, summary: '已有 PR 目标分支已前移',
   });
@@ -772,10 +772,33 @@ test('#444 base-drift feedback distinguishes pre-publish (pr: null) from publish
   assert.match(publishedBody, /^pr: 439$/m);
   assert.match(publishedBody, /baseDrift:/);
   assert.match(publishedBody, /使用 git merge 同步最新目标分支/);
-  assert.match(publishedBody, /严禁 rebase、commit --amend 或任何改写已发布 PR 历史的操作/);
-  assert.match(publishedBody, new RegExp(`保留原已发布提交 ${head} 与最新目标分支为祖先`));
+  assert.match(publishedBody, /严禁 rebase、commit --amend 或任何改写已发布 PR #439 历史的操作/);
+  assert.match(publishedBody, new RegExp(`git fetch origin ${branch} 核对远端分支 origin/${branch}`));
+  assert.match(publishedBody, new RegExp(`未必与本次候选 ${head} 相同`));
+  assert.match(publishedBody, new RegExp(`保留 PR #439 远端已发布头提交（若 ${head} 已发布则为 ${head}；若 ${head} 未包含 origin/${branch}，须先合入或基于 origin/${branch} 恢复其祖先关系）与最新目标分支为祖先`));
+  assert.doesNotMatch(publishedBody, /原已发布提交/);
   assert.doesNotMatch(publishedBody, /rebase 或 merge/);
   assert.match(publishedBody, /XIESHU_BLOCKED/);
+
+  // Published PR with unpublished amended candidate SHA (B != remote PR head A) and refs/heads/ branch input:
+  // must not mislabel B as the published PR head and must direct ancestry recovery against normalized origin/<branch>.
+  const amendedSha = 'b'.repeat(40);
+  await sendFeedback({ ...target, branch: `refs/heads/${branch}` }, {
+    key: 'drift-published-pr-amended',
+    sha: amendedSha,
+    pr: 439,
+    checkUrl: null,
+    baseDrift: { ...baseDrift, sha: amendedSha },
+    summary: '未发布返修候选基线漂移',
+  });
+  const amendedBody = sentBodies.get('候选反馈 drift-published-pr-amended');
+  assert.match(amendedBody, /^pr: 439$/m);
+  assert.match(amendedBody, new RegExp(`^sha: ${amendedSha}$`, 'm'));
+  assert.match(amendedBody, new RegExp(`git fetch origin ${branch} 核对远端分支 origin/${branch}`));
+  assert.doesNotMatch(amendedBody, /origin\/refs\/heads\//);
+  assert.doesNotMatch(amendedBody, /原已发布提交/);
+  assert.match(amendedBody, new RegExp(`未必与本次候选 ${amendedSha} 相同`));
+  assert.match(amendedBody, new RegExp(`若 ${amendedSha} 未包含 origin/${branch}，须先合入或基于 origin/${branch} 恢复其祖先关系`));
 
   // Non-baseDrift feedback on an existing PR keeps the original prompt unchanged.
   await sendFeedback(target, {
