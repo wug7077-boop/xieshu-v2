@@ -64,9 +64,17 @@ export function createHandler(origin, controller, navigation) {
         return send(200, type, type === 'text/html' ? withNavigation(content, navigation()) : content);
       }
       const readOnly = ['api/catalog', 'api/projects', 'api/worktrees'].includes(route);
-      if ((readOnly && !read) || (route === 'api/smoke' && read)) {
-        res.setHeader('Allow', readOnly ? 'GET, HEAD' : 'POST');
-        return json(405, {error: readOnly ? '此入口仅供读取' : '此入口需要 POST'});
+      if (readOnly && !read) {
+        res.setHeader('Allow', 'GET, HEAD');
+        return json(405, {error: '此入口仅供读取'});
+      }
+      if (route === 'api/smoke' && req.method !== 'POST') {
+        res.setHeader('Allow', 'POST');
+        return json(405, {error: '此入口需要 POST'});
+      }
+      if (route === 'api/health' && !read && req.method !== 'POST') {
+        res.setHeader('Allow', 'GET, HEAD, POST');
+        return json(405, {error: '此入口只接受 GET、HEAD 或 POST'});
       }
       if (search && [...searchParams.keys()].some(key => !['repository', 'identity'].includes(key))) {
         return json(400, {error: '不接受此查询参数'});

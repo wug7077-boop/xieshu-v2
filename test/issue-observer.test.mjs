@@ -692,3 +692,34 @@ test('P1 非 Orca 同终端二次重启 agy -r（TERM_SESSION_ID 与 ORCA_TERMIN
   await f.waitFor(checks[0].id);
   assert.equal(f.state.launches.length, 1);
 });
+
+test('disposing xieshu-v2-issue-observer aborts in-flight upstream proxy reads', async t => {
+  const { createServer } = await import('node:http');
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-observer-dispose-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const started = Promise.withResolvers();
+  const disconnected = Promise.withResolvers();
+  const upstream = createServer((_req, res) => {
+    res.on('close', disconnected.resolve);
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.write('{');
+    started.resolve();
+  });
+  await new Promise(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const api = 'http://127.0.0.1:' + upstream.address().port;
+  t.after(() => { upstream.closeAllConnections(); return new Promise(resolve => upstream.close(resolve)); });
+  const credentialFile = path.join(dir, 'workbench.json');
+  await writeFile(credentialFile, JSON.stringify({ api, token: 'tok-observer-dispose' }));
+
+  const ctx = new Context();
+  t.after(() => ctx.fiber.dispose());
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
+  const page = await ctx.plugin(observerPage, { api, credentialFile });
+  const origin = ctx.webServer.getOrigin();
+  const pending = fetch(origin + '/xieshu/observer/api/threads', { signal: AbortSignal.timeout(6000) }).catch(() => null);
+  await started.promise;
+  await page.dispose();
+  const outcome = await Promise.race([disconnected.promise.then(() => 'aborted'), delay(1500, 'timeout')]);
+  await pending;
+  assert.equal(outcome, 'aborted');
+});

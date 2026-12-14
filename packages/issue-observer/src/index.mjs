@@ -24,10 +24,17 @@ export function apply(ctx, config) {
   if (!isLoopbackHost(host.host)) throw new Error('观察者情报需要本机回环地址');
   const origin = host.getOrigin();
   const label = '观察者情报';
-  const proxy = createDaemonProxy({ ...config, origin, label, routes });
+  const lifecycle = new AbortController();
+  const proxy = createDaemonProxy({ ...config, origin, label, routes, signal: lifecycle.signal });
   const handler = createControlPage({
     origin, mount, assets, label, proxy, client: new URL('../client/', import.meta.url),
     navigation: registerNavigation(ctx, 'observer'),
   });
-  ctx.effect(() => host.register({kind: 'prefix', path: mount, handler}));
+  ctx.effect(() => {
+    const unregister = host.register({ kind: 'prefix', path: mount, handler });
+    return () => {
+      lifecycle.abort();
+      return unregister();
+    };
+  });
 }

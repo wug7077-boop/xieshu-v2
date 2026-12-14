@@ -176,3 +176,19 @@ test('Orca 续办复核原结构化会话和身份，按原请求与原邮件核
   assert.deepEqual(await transport.receipt(sessionId, mail, attempt, (await locate()).transcript), { messageId: 'msg_original', observed: true });
   assert.equal(nativeSends, 1);
 });
+
+test('continuationItems classifies closed, handled, waiting, and ready reply requests', () => {
+  const items = continuationItems({ steps: [], replies: true }, {
+    requests: [
+      { id: 'closed', sequence: 1, answer: 'x', closed: true },
+      { id: 'handled', sequence: 2, answer: 'x', result: { kind: 'done' } },
+      { id: 'waiting', sequence: 3 },
+      { id: 'ready', sequence: 4, answer: 'x' },
+    ],
+  });
+  assert.equal(items.length, 4);
+  assert.equal(items[0].invalid, true);
+  assert.deepEqual(items[1].handled, { kind: 'done' });
+  assert.equal(items[2].ready, undefined);
+  assert.equal(items[3].ready, true);
+});

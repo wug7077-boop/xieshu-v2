@@ -13,6 +13,8 @@ import ExperimentRecords from '@xieshu-v2/experiment-records';
 import * as workbench from '@xieshu-v2/experiment-workbench';
 import * as governancePlugin from '@xieshu-v2/document-governance';
 import * as projectAdmin from '@xieshu-v2/project-admin';
+import * as documentGovernance from '@xieshu-v2/document-governance';
+import * as gateDiagnostics from '@xieshu-v2/gate-diagnostics';
 import * as containerConfig from '@xieshu-v2/container-config';
 import { execFile } from 'node:child_process';
 import { chmod } from 'node:fs/promises';
@@ -695,4 +697,54 @@ test('AC5: 工单只读查询在工单号非正整数、仓库格式非法或含
   assert.equal(ok.status, 200);
   const calls = await readFile(path.join(temp, 'calls'), 'utf8');
   assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line)), [['issue-preview', longOwnerRepo, '17']]);
+});
+
+test('onboard rejects one-sided controlRepository or controlBranch before spawning CLI', async t => {
+  const { projectAdmin: createAdmin } = await import('../packages/project-admin/src/controller.mjs');
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-admin-control-pair-'));
+  t.after(() => rm(temp, { recursive: true, force: true }));
+  await mkdir(path.join(temp, 'bin'));
+  await writeFile(path.join(temp, 'bin/project.mjs'), 'process.exit(99);\n');
+  const controller = createAdmin({ repository: temp, origin: 'http://127.0.0.1:4328' });
+  t.after(() => controller.dispose());
+  for (const partial of [
+    { controlRepository: 'acme/control' },
+    { controlRepository: 'acme/control', controlBranch: '' },
+    { controlBranch: 'main' },
+  ]) {
+    assert.throws(
+      () => controller.execute({ action: 'onboard', repository: 'acme/app', baseBranch: 'main', ...partial }),
+      error => error.status === 400 && /控制仓和有效控制分支需同时指定/.test(error.message),
+    );
+  }
+});
+
+test('high-privilege control DSH plugins reject non-loopback hosts and container-config rejects non-loopback control API', () => {
+  const repoDir = fileURLToPath(new URL('../', import.meta.url));
+  const nonLoopbackCtx = host => ({
+    webServer: {
+      host,
+      getOrigin: () => `http://${host}:4328`,
+      register: () => assert.fail('non-loopback host must not register routes'),
+    },
+    effect: () => assert.fail('non-loopback host must not register effects'),
+  });
+  const plugins = [
+    ['project-admin', projectAdmin, { repository: repoDir }],
+    ['document-governance', documentGovernance, { repository: repoDir }],
+    ['gate-diagnostics', gateDiagnostics, { repository: repoDir }],
+    ['container-config', containerConfig, { api: 'http://127.0.0.1:4330', credentialFile: '/tmp/unused.json' }],
+  ];
+  for (const host of ['0.0.0.0', '::', '192.168.1.10', 'example.org']) {
+    for (const [label, plugin, cfg] of plugins) {
+      assert.throws(() => plugin.apply(nonLoopbackCtx(host), cfg), /本机回环地址/, `${label} ${host}`);
+    }
+  }
+  const loopbackCtx = {
+    webServer: { host: '127.0.0.1', getOrigin: () => 'http://127.0.0.1:4328', register: () => assert.fail('must not register') },
+    effect: () => assert.fail('must not register'),
+  };
+  for (const remoteApi of ['http://example.org:4330', 'https://127.0.0.1:4330', 'http://127.0.0.1:4330/v1']) {
+    assert.throws(() => containerConfig.apply(loopbackCtx, { api: remoteApi, credentialFile: '/tmp/unused.json' }), /本机回环地址/, remoteApi);
+  }
 });

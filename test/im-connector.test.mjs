@@ -11,8 +11,10 @@ import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setImmediate as immediate, setTimeout as delay } from 'node:timers/promises';
+import { channelBindings } from '../src/adapters/channels/config.mjs';
 import { createCommunicationClient } from '../src/adapters/channels/client.mjs';
 import { createImConnectorServer } from '../src/adapters/channels/connector.mjs';
+import { createInboundHandler } from '../src/adapters/channels/inbound.mjs';
 import { createChangeConsumer, createOutboxDispatcher } from '../src/adapters/channels/outbox.mjs';
 import { sha256 } from '../src/adapters/channels/protocol.mjs';
 import { inboxOperationKey, openChannelStore } from '../src/adapters/channels/store.mjs';
@@ -935,4 +937,64 @@ test('standalone process uses its own source token, database and provider bridge
     assert.equal((await f.client.service()).service, 'xieshu-communication');
     assert.equal((await f.post(f.primary, 'post-child-stop', '4330 still responds', f.workbench)).status, 200);
     assert.equal((await f.client.threadEvents(f.primary)).events.at(-1).message.text, '4330 still responds');
+  });
+
+  test('withinBinding exhausting the claim lease transitions to uncertain with zero writes and never resends on retry', async t => {
+    const channel = 'chat';
+    const tenant = 'alpha';
+    const secret = 'lease-edge-secret';
+    const externalTargetId = 'room';
+    const externalUserId = 'writer';
+    const threadId = 'first-thread';
+    const fingerprint = sha256('lease-edge-token');
+    const principal = 'a'.repeat(24);
+    const started = 1_800_000_000_000;
+    const leaseMs = 30_000;
+    const cfg = { channels: [{
+      source: channel, tenant, hmacSecret: secret,
+      targets: { [externalTargetId]: { repository: repo, threadId, allowedActions: ['read', 'comment'] } },
+      principals: { [externalUserId]: { principalId: 'person-one', role: 'comment' } },
+    }] };
+    const clock = { at: started, afterList: started + leaseMs };
+    const posts = [];
+    const client = {
+      credential: { fingerprint, principal },
+      async listThreads() {
+        clock.at = clock.afterList;
+        return { threads: [{ repository: repo, threadId }] };
+      },
+      async threadEvents(id) { return { threadId: id, events: [] }; },
+      async postComment(id, command) {
+        posts.push(command);
+        return { eventId: 'event-' + posts.length, threadId: id, operationKey: command.operationKey,
+          type: 'message.recorded', actor: { role: 'source', principal },
+          message: { text: command.text, replyTo: command.replyTo ?? null, references: [] } };
+      },
+      streamChanges: async () => {},
+    };
+    const store = openChannelStore(':memory:');
+    t.after(() => store.close());
+    const handle = createInboundHandler({ channels: channelBindings(cfg), store, client, now: () => clock.at });
+    const rawBody = JSON.stringify({ tenant, externalTargetId, externalUserId,
+      externalMessageId: 'lease-edge-1', action: 'comment', text: 'plain comment' });
+    const operationKey = inboxOperationKey(channel, tenant, 'lease-edge-1', fingerprint);
+    const deliver = nonce => {
+      const timestamp = String(Math.floor(started / 1000));
+      const signature = 'sha256=' + createHmac('sha256', secret).update(timestamp + '.' + nonce + '.').update(rawBody).digest('hex');
+      return handle({ source: channel, headers: { 'x-xieshu-timestamp': timestamp, 'x-xieshu-nonce': nonce,
+        'x-xieshu-signature': signature }, rawBody: Buffer.from(rawBody) });
+    };
+
+    const first = await deliver('nonce-1');
+    assert.equal(first.status, 503);
+    assert.equal(first.body.code, 'communication-unavailable');
+    assert.equal(first.body.operationKey, operationKey);
+    assert.equal(posts.length, 0);
+    assert.equal(store.claimInbox(operationKey, started, started + 1000).status, 'uncertain');
+
+    const retry = await deliver('nonce-2');
+    assert.equal(retry.status, 503);
+    assert.equal(retry.body.operationKey, operationKey);
+    assert.equal(posts.length, 0);
+    assert.equal(store.claimInbox(operationKey, started, started + 1000).status, 'uncertain');
   });

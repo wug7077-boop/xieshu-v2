@@ -461,10 +461,10 @@ export function createCommunicationServer(service, {
       const nested = { answer: 'PUT', close: 'POST' };
       let action;
       if (requestId === undefined) {
-        if (!(sub in leaf) || tail !== undefined) throw notFound();
+        if (!Object.hasOwn(leaf, sub) || tail !== undefined) throw notFound();
         action = sub;
       } else {
-        if (sub !== 'input-requests' || !(tail in nested) || !REQUEST_ID.test(requestId)) throw notFound();
+        if (sub !== 'input-requests' || !Object.hasOwn(nested, tail) || !REQUEST_ID.test(requestId)) throw notFound();
         action = tail;
       }
       const expected = requestId === undefined ? leaf[action] : nested[action];
@@ -483,7 +483,9 @@ export function createCommunicationServer(service, {
       if (action === 'input-requests') return send(200, await service.request(threadId, body, actor));
       if (action === 'answer') return send(200, await service.answer(threadId, requestId, body, actor));
       if (action === 'close') return send(200, await service.close(threadId, requestId, body, actor));
-      if (!Number.isSafeInteger(body.sequence)) throw communicationError(400, 'invalid-sequence', '已读位置须为事件序号');
+      if (!body || typeof body !== 'object' || Array.isArray(body) || !Number.isSafeInteger(body.sequence)) {
+        throw communicationError(400, 'invalid-sequence', '已读位置须为事件序号');
+      }
       return send(200, await service.confirmRead(threadId, body.sequence, actor));
     } catch (error) {
       const status = Number.isInteger(error.status) && error.status >= 400 && error.status < 600 ? error.status : 500;

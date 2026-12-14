@@ -1170,3 +1170,31 @@ test('communication fixture closes its SQLite store before removing temp dir and
   });
   assert.equal(existsSync(tempDir), false);
 });
+
+test('grantAccess rejects binding an agent credential to another session thread and rejects pre-authorizing unbound threads', async t => {
+  const {service, store} = await fixture(t);
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-access-audit-reg-'));
+  t.after(() => rm(temp, {recursive: true, force: true}));
+  const env = {XIESHU_COMMUNICATION_HOME: temp};
+  const api = 'http://127.0.0.1:4330';
+  const thread = service.bind({repository: REPO, issue: 7, session: SESSION_A});
+
+  assert.throws(
+    () => grantAccess(store, {role: 'agent', repository: REPO, threadId: thread.threadId, issue: 7, session: SESSION_B, api, env}),
+    {status: 403},
+  );
+  assert.equal(machineCredential('agent', SESSION_B, env), null);
+  assert.equal(store.communicationThread(thread.threadId).sessionId, SESSION_A);
+
+  const unbound = issueTaskId(REPO, 99);
+  for (const input of [
+    {role: 'workbench'},
+    {role: 'operator'},
+    {role: 'reader'},
+    {role: 'source', userActions: ['answer']},
+  ]) {
+    const roleEnv = {XIESHU_COMMUNICATION_HOME: path.join(temp, input.role)};
+    assert.throws(() => grantAccess(store, {...input, repository: REPO, threadId: unbound, api, env: roleEnv}), {status: 403}, input.role);
+    assert.equal(machineCredential(input.role, undefined, roleEnv), null, input.role);
+  }
+});

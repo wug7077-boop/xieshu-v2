@@ -5,7 +5,7 @@ import path from 'node:path';
 import {mkdtemp, mkdir, readFile, rm, writeFile} from 'node:fs/promises';
 import {execFile as execFileCallback} from 'node:child_process';
 import {promisify} from 'node:util';
-import {readCandidateCheck} from '../src/github/candidate-check.mjs';
+import {readCandidateCheck, requiredJob} from '../src/github/candidate-check.mjs';
 import {githubActivitiesFor} from '../src/github/activities.mjs';
 import {parseProject, projectDigest} from '../src/domain/project.mjs';
 
@@ -326,5 +326,208 @@ test('requestVerificationRerun calls the real activity export and sends exactly 
     if (original.ORCA_CLI_COMMAND === undefined) delete process.env.ORCA_CLI_COMMAND;
     else process.env.ORCA_CLI_COMMAND = original.ORCA_CLI_COMMAND;
     await rm(root, {recursive: true, force: true});
+  }
+});
+
+test('requiredJob paginates past 30 jobs and enforces cross-page uniqueness and head_sha', async () => {
+  const makeJob = (name, overrides = {}) => ({name, head_sha: head, conclusion: 'success', ...overrides});
+  const makePagedApi = (pages, calls = []) => async (_repo, endpoint) => {
+    calls.push(endpoint);
+    if (endpoint.startsWith('actions/runs/71/attempts/2/jobs')) {
+      const page = Number(new URL(endpoint, 'https://api.github.com/').searchParams.get('page') ?? 1);
+      return pages[page - 1] ?? {total_count: 0, jobs: []};
+    }
+    throw new Error(`unexpected endpoint ${endpoint}`);
+  };
+  const run = {id: 71, run_attempt: 2};
+
+  // Required job on page 2 (#31) is found.
+  const calls1 = [];
+  const page1 = Array.from({length: 30}, (_, i) => makeJob(`matrix-${i + 1}`));
+  const target = makeJob('delivery-checks');
+  const found = await requiredJob('acme/repo', run, 'delivery-checks', head, makePagedApi([
+    {total_count: 31, jobs: page1},
+    {total_count: 31, jobs: [target]},
+  ], calls1));
+  assert.deepEqual(found, target);
+  assert.deepEqual(calls1, ['actions/runs/71/attempts/2/jobs', 'actions/runs/71/attempts/2/jobs?page=2']);
+
+  // Duplicate required job split across page 1 and page 2 is rejected.
+  const dup = await requiredJob('acme/repo', run, 'delivery-checks', head, makePagedApi([
+    {total_count: 31, jobs: [target, ...page1.slice(0, 29)]},
+    {total_count: 31, jobs: [makeJob('delivery-checks', {conclusion: 'failure'})]},
+  ]));
+  assert.equal(dup, null);
+
+  // Inflated total_count with empty page 2 terminates safely.
+  const calls3 = [];
+  const stopped = await requiredJob('acme/repo', run, 'delivery-checks', head, makePagedApi([
+    {total_count: 90, jobs: page1},
+  ], calls3));
+  assert.equal(stopped, null);
+  assert.equal(calls3.length, 2);
+});
+
+test('readCandidateCheck rejects expired artifacts, paginates runArtifacts, and guards required job edge cases', async () => {
+  const input = {repository: 'acme/repo', branch: 'feature/x', base: 'main', workflow: 'check.yml',
+    jobName: 'delivery-checks', pr: 9, sha: head};
+  const receiptName = baseSha => `delivery-verification-71-2-${head}-${baseSha}-${tested}`;
+  const run = {id: 71, workflow_id: 13, run_attempt: 2, head_sha: head,
+    head_repository: {full_name: 'acme/repo'}, head_branch: 'feature/x', event: 'pull_request',
+    status: 'completed', conclusion: 'success', html_url: 'https://github.com/acme/repo/actions/runs/71',
+    pull_requests: [{number: 9, head: {sha: head, ref: 'feature/x'},
+      base: {ref: 'main', repo: {full_name: 'acme/repo', url: 'https://api.github.com/repos/acme/repo'}}}]};
+  const makeApi = ({artifactPages, jobs = [{name: 'delivery-checks', head_sha: head, conclusion: 'success'}], calls = []}) =>
+    async (_repo, endpoint) => {
+      calls.push(endpoint);
+      if (endpoint.startsWith('actions/workflows/')) return {workflow_runs: [run]};
+      if (endpoint === 'actions/runs/71/attempts/2/jobs') return {total_count: jobs.length, jobs};
+      if (endpoint === 'pulls/9') return {number: 9, head: {sha: head, ref: 'feature/x', repo: {full_name: 'acme/repo'}},
+        base: {ref: 'main', repo: {full_name: 'acme/repo'}}};
+      if (endpoint === 'branches/main') return {commit: {sha: base}};
+      if (endpoint.startsWith('actions/runs/71/artifacts')) {
+        const page = Number(new URL(endpoint, 'https://api.github.com/').searchParams.get('page') ?? 1);
+        return artifactPages[page - 1] ?? {total_count: 0, artifacts: []};
+      }
+      if (endpoint === `commits/${tested}`) return {sha: tested, parents: [{sha: base}, {sha: head}]};
+      throw new Error(`unexpected endpoint ${endpoint}`);
+    };
+
+  // Expired verification artifact must return stale.
+  const expiredOnly = await readCandidateCheck(input, {head}, makeApi({
+    artifactPages: [{total_count: 1, artifacts: [{name: receiptName(base), expired: true}]}],
+  }), {requireVerification: true});
+  assert.equal(expiredOnly.status, 'stale');
+  assert.equal(expiredOnly.verification, undefined);
+
+  // Artifact on page 2 (#31) succeeds and stops when page 2 is empty on inflated total_count.
+  const pageCalls = [];
+  const filler = Array.from({length: 30}, (_, i) => ({name: `build-${i}`, expired: false}));
+  const pagedPass = await readCandidateCheck(input, {head}, makeApi({
+    artifactPages: [
+      {total_count: 31, artifacts: filler},
+      {total_count: 31, artifacts: [{name: receiptName(base), expired: false}]},
+    ],
+    calls: pageCalls,
+  }), {requireVerification: true});
+  assert.equal(pagedPass.status, 'passed');
+  assert.deepEqual(pageCalls.filter(e => e.includes('/artifacts')), ['actions/runs/71/artifacts', 'actions/runs/71/artifacts?page=2']);
+
+  const emptyStopCalls = [];
+  const emptyStop = await readCandidateCheck(input, {head}, makeApi({
+    artifactPages: [{total_count: 90, artifacts: filler}],
+    calls: emptyStopCalls,
+  }), {requireVerification: true});
+  assert.equal(emptyStop.status, 'stale');
+  assert.equal(emptyStopCalls.filter(e => e.includes('/artifacts')).length, 2);
+
+  // Required job ambiguity / SHA mismatch / failure / missing all fail on both managed and compat paths.
+  const validArtifacts = [{total_count: 1, artifacts: [{name: receiptName(base), expired: false}]}];
+  for (const jobs of [
+    [{name: 'delivery-checks', head_sha: head, conclusion: 'success'}, {name: 'delivery-checks', head_sha: head, conclusion: 'failure'}],
+    [{name: 'delivery-checks', head_sha: 'd'.repeat(40), conclusion: 'success'}],
+    [{name: 'delivery-checks', head_sha: head, conclusion: 'failure'}],
+    [{name: 'other-check', head_sha: head, conclusion: 'success'}],
+  ]) {
+    assert.equal((await readCandidateCheck(input, {head}, makeApi({artifactPages: validArtifacts, jobs}), {requireVerification: true})).status, 'failed');
+    assert.equal((await readCandidateCheck(input, {head}, makeApi({artifactPages: validArtifacts, jobs}))).status, 'failed');
+  }
+});
+
+test('requestVerificationRerun classifies ambiguous 502/SIGKILL as VerificationRerunUncertain and 422 as definitive failure with one POST', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-rerun-classify-'));
+  const original = {PATH: process.env.PATH, ORCA_CLI_COMMAND: process.env.ORCA_CLI_COMMAND};
+  t.after(async () => {
+    process.env.PATH = original.PATH;
+    if (original.ORCA_CLI_COMMAND === undefined) delete process.env.ORCA_CLI_COMMAND;
+    else process.env.ORCA_CLI_COMMAND = original.ORCA_CLI_COMMAND;
+    await rm(root, {recursive: true, force: true});
+  });
+  const repoDir = path.join(root, 'repo');
+  const binDir = path.join(root, 'bin');
+  await mkdir(repoDir);
+  await mkdir(binDir);
+  const git = async (...args) => (await execFile('git', args, {cwd: repoDir,
+    env: {...process.env, GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.com',
+      GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.com'}})).stdout.trim();
+  await git('init', '-q', '-b', 'main');
+  await writeFile(path.join(repoDir, 'sum.mjs'), 'export const sum = (a, b) => a + b;\n');
+  await git('add', 'sum.mjs');
+  await git('commit', '-qm', 'base');
+  const baseSha = await git('rev-parse', 'HEAD');
+  await git('checkout', '-qb', 'pilot/rerun-classify');
+  await writeFile(path.join(repoDir, 'sum.mjs'), 'export const sum = (a, b) => a + b + 0;\n');
+  await git('commit', '-qam', 'candidate');
+  const candidateSha = await git('rev-parse', 'HEAD');
+  await git('remote', 'add', 'origin', 'https://github.com/wug7077-boop/xieshu-v2-pilot.git');
+
+  const repository = 'wug7077-boop/xieshu-v2-pilot';
+  const branch = 'pilot/rerun-classify';
+  const workflowId = 'rerun-classify';
+  const workspaceIdentity = 'wt2:rerun:classify';
+  const sessionId = '00000000-0000-4000-8000-000000000062';
+  const project = parseProject({repository, baseBranch: 'main', workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['sum.mjs']});
+  const profileDigest = projectDigest(project);
+  const approval = {repository, pr: 17, sha: candidateSha, decisionId: 'rerun-classify-approval'};
+  const approvalFile = path.join(root, 'approval.json');
+  await writeFile(approvalFile, JSON.stringify({action: 'merge', workflowId, ...approval, source: 'test'}));
+  const callsFile = path.join(root, 'gh-posts.jsonl');
+  const configFile = path.join(root, 'gh-config.json');
+  const config = {repository, pr: 17, candidateSha, baseSha, testedSha: tested, runId: 123, callsFile, postFailure: null,
+    run: {id: 123, workflow_id: 15, run_attempt: 1, head_sha: candidateSha,
+      head_repository: {full_name: repository}, head_branch: branch, event: 'pull_request',
+      status: 'completed', conclusion: 'success', html_url: 'https://github.com/example/run/123',
+      pull_requests: [{number: 17, head: {sha: candidateSha, ref: branch},
+        base: {sha: baseSha, ref: 'main', repo: {full_name: repository}}}]}};
+  await writeFile(configFile, JSON.stringify(config));
+  await writeFile(path.join(binDir, 'gh'), `#!/usr/bin/env node
+const fs=require('node:fs');
+const c=JSON.parse(fs.readFileSync(${JSON.stringify(configFile)},'utf8'));
+const a=process.argv.slice(2), endpoint=a.find(x=>x.startsWith('repos/')), method=a[a.indexOf('--method')+1]||'GET';
+if(method==='POST'){
+  fs.appendFileSync(c.callsFile,JSON.stringify({method,endpoint})+'\\n');
+  if(c.postFailure==='SIGKILL'){process.kill(process.pid,'SIGKILL');}
+  if(c.postFailure){process.stderr.write(c.postFailure);process.exit(1);}
+  process.exit(0);
+}
+const data=endpoint===('repos/'+c.repository+'/actions/runs/'+c.runId)?c.run:
+  endpoint===('repos/'+c.repository+'/pulls/'+c.pr)?{number:c.pr,state:'open',merged:false,
+    head:{sha:c.candidateSha,ref:'${branch}',repo:{full_name:c.repository}},
+    base:{sha:c.baseSha,ref:'main',repo:{full_name:c.repository}},body:'<!-- xieshu-v2-pilot ${workflowId} -->'}:
+  endpoint.includes('/actions/workflows/pilot.yml/runs?')?{workflow_runs:[c.run]}:
+  endpoint.endsWith('/attempts/'+c.run.run_attempt+'/jobs')?{jobs:[{name:'candidate-test',head_sha:c.candidateSha,conclusion:'success'}]}:
+  endpoint.endsWith('/artifacts')?{total_count:1,artifacts:[{name:'delivery-verification-'+c.run.id+'-'+c.run.run_attempt+'-'+c.candidateSha+'-'+c.baseSha+'-'+c.testedSha,expired:false}]}:
+  endpoint.endsWith('/commits/'+c.testedSha)?{sha:c.testedSha,parents:[{sha:c.baseSha},{sha:c.candidateSha}]}:null;
+if(data===null){process.stderr.write('unexpected '+endpoint);process.exit(1);}
+process.stdout.write(JSON.stringify(data));
+`, {mode: 0o755});
+  const orcaBin = path.join(binDir, 'orca');
+  await writeFile(orcaBin, `#!/usr/bin/env node
+process.stdout.write(JSON.stringify({ok:true,result:{worktree:{identity:{key:${JSON.stringify(workspaceIdentity)}},
+  projectId:'github:${repository}',path:${JSON.stringify(repoDir)},branch:'refs/heads/${branch}'}}}));
+`, {mode: 0o755});
+  process.env.PATH = binDir + path.delimiter + original.PATH;
+  process.env.ORCA_CLI_COMMAND = orcaBin;
+  const input = {repository, baseBranch: 'main', branch, workflowId, workspaceIdentity, sessionId, profileDigest};
+  const activity = githubActivitiesFor(async () => ({project, workflowId, workspaceIdentity, branch,
+    sessionId, candidateSha, worktreePath: repoDir, approvalFile}));
+  const verification = {repository, pr: 17, runId: 123, attempt: 1, headSha: candidateSha, headBranch: branch,
+    baseBranch: 'main', workflow: 'pilot.yml', jobName: 'candidate-test', baseSha, testedSha: tested, workflowId: 15};
+
+  for (const [mode, expectUncertain] of [
+    ['gh: HTTP 502 Bad Gateway\n', true],
+    ['SIGKILL', true],
+    ['gh: Validation Failed (HTTP 422)\n', false],
+  ]) {
+    await writeFile(callsFile, '');
+    await writeFile(configFile, JSON.stringify({...config, postFailure: mode}));
+    await assert.rejects(
+      activity.requestVerificationRerun(input, approval, 17, candidateSha, verification),
+      error => expectUncertain
+        ? error.type === 'VerificationRerunUncertain' && error.nonRetryable === true
+        : error.type !== 'VerificationRerunUncertain' && /HTTP 422/.test(error.stderr ?? error.message),
+    );
+    const posts = (await readFile(callsFile, 'utf8')).trim().split('\n').filter(Boolean);
+    assert.equal(posts.length, 1, mode);
   }
 });

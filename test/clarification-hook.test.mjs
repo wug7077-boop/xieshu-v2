@@ -613,7 +613,7 @@ test('hook excludes delivery worker branches, active writer-claim worktrees, smo
       binding: {
         repository,
         topic: 'timeout-retry',
-        targetTree: { path: targetInvestigationTree },
+        target: { path: targetInvestigationTree },
       },
       delivery: { sessionId: 'b-worker-session-01' },
     });

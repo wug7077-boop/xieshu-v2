@@ -760,3 +760,104 @@ test('TD-02 B1: issueDeliveryCoreActivities.watchDeliveryTarget returns null whe
   );
   assert.equal(followUpAttempt, 2);
 });
+
+test('issueDeliveryCoreActivities readback escalates definitive conflict receipts to block-for-human across side-effect gates', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-conflict-readback-'));
+  t.after(() => rmSync(root, {recursive: true, force: true}));
+  const filename = path.join(root, 'registry.sqlite');
+  const repository = 'acme/conflict-readback';
+  const branch = 'xieshu/issue-88';
+  const baseBranch = 'main';
+  const sha = 'a'.repeat(40);
+  const baseSha = 'b'.repeat(40);
+  const threadId = `issue-${createHash('sha256').update(repository + '#88').digest('hex').slice(0, 12)}`;
+  const workflowId = `${threadId}-intake`;
+  const runId = 'run-conflict-readback';
+  const sessionId = '00000000-0000-4000-8000-000000000088';
+  const workspaceIdentity = 'wt2:local:conflict-readback';
+  const project = {repository, baseBranch, workflow: 'ci.yml', job: 'check', allowedPaths: ['src/']};
+  const policyDigest = createHash('sha256').update('policy').digest('hex');
+  const approval = {repository, pr: 17, sha, decisionId: 'dec-merge-1'};
+
+  const seed = openProjectStore(filename);
+  seed.put({profile: project, state: 'active', pathPolicyDigest: policyDigest});
+  seed.close();
+
+  const observed = [];
+  const activities = issueDeliveryCoreActivities({
+    request: {
+      workflowId: threadId,
+      repository,
+      issue: 88,
+      baseBranch,
+      branch,
+      sessionId,
+      workspaceIdentity,
+      stateRoot: path.join(root, 'state'),
+      pathPolicyDigest: policyDigest,
+      gateManifest: issueDeliveryManifest,
+    },
+    project,
+    managed: {repository, baseBranch, workflow: 'ci.yml', job: 'check'},
+    filename,
+    runId,
+    attachIssueConversation: async () => {},
+    githubFactory: () => ({
+      reconcileInitialPush: async () => { observed.push('push'); return {status: 'conflict', reason: 'unexpected-head'}; },
+      reconcileInitialPublication: async () => { observed.push('publish-initial'); return {status: 'conflict', reason: 'duplicate-open-prs'}; },
+      confirmCreatedPublication: async () => { observed.push('publish-confirm'); return {status: 'conflict', reason: 'created-pr-head-mismatch'}; },
+      reconcilePublication: async () => { observed.push('publish-repair'); return {status: 'conflict', reason: 'pull-request-closed-without-merge'}; },
+      reconcileMerge: async () => { observed.push('merge'); return {status: 'conflict', reason: 'approval-binding-mismatch'}; },
+    }),
+  });
+
+  const task = {
+    input: {workflowId: threadId, repository, issue: 88, profileDigest: policyDigest, pathPolicyDigest: policyDigest,
+      branch, workspaceIdentity, sessionId},
+    receipt: {result: {worktree: {path: root, branch: 'refs/heads/' + branch, identity: {key: workspaceIdentity}},
+      launch: {outcome: {sessionId}}}},
+    plan: {enableGitHooks: false},
+  };
+  const mockCurrent = t.mock.method(Context, 'current', () => ({info: {workflowExecution: {workflowId, runId}}}));
+  t.after(() => mockCurrent.mock.restore());
+
+  for (const [index, entry] of [
+    {gateId: 'push-initial-candidate', pr: null, sha, reason: 'unexpected-head'},
+    {gateId: 'publish-candidate', pr: null, sha, reason: 'duplicate-open-prs'},
+    {gateId: 'publish-candidate', pr: 17, sha, reason: 'created-pr-head-mismatch'},
+    {gateId: 'publish-candidate', pr: 17, sha: 'd'.repeat(40), previousPublication: {pr: 17, sha: 'c'.repeat(40)}, reason: 'pull-request-closed-without-merge'},
+    {gateId: 'merge-candidate', pr: 17, sha, reason: 'approval-binding-mismatch'},
+  ].entries()) {
+    const gate = issueDeliveryManifest.entries.find(item => item.id === entry.gateId);
+    const context = {
+      instanceId: runId,
+      stage: gate.timing,
+      round: index + 1,
+      gate,
+      manifestDigest: issueDeliveryManifest.manifestDigest,
+      target: {repository, pr: entry.pr, branch, sha: entry.sha, baseSha, policyDigest},
+      ...(entry.previousPublication ? {previousPublication: entry.previousPublication} : {}),
+      task,
+      approval,
+    };
+    const intent = await activities.ensureGateIntent(context);
+    const store = openProjectStore(filename);
+    try {
+      assert.equal(store.transitionGateIntent(intent.operationKey, 'dispatched').changed, true);
+      assert.equal(store.transitionGateIntent(intent.operationKey, 'reconcile-required').changed, true);
+    } finally {
+      store.close();
+    }
+    const readback = await activities.reconcileGateByOriginalKey(context, intent.operationKey);
+    assert.equal(readback.verdict, 'block-for-human', entry.reason);
+    assert.equal(readback.reason, entry.reason);
+
+    const inspectStore = openProjectStore(filename);
+    try {
+      assert.equal(inspectStore.gateIntent(intent.operationKey).state, 'failed', entry.reason);
+    } finally {
+      inspectStore.close();
+    }
+  }
+  assert.deepEqual(observed, ['push', 'publish-initial', 'publish-confirm', 'publish-repair', 'merge']);
+});

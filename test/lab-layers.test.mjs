@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { projectLayerTrace } from '../packages/experiment-trace/layers.mjs';
+import { initialPushReplayEvidence } from '../packages/experiment-trace/initial-publication-replay.mjs';
 
 const sha = letter => letter.repeat(40);
 const payload = value => ({ payloads: [{ metadata: { encoding: Buffer.from('json/plain').toString('base64') }, data: Buffer.from(JSON.stringify(value)).toString('base64') }] });
@@ -526,4 +527,40 @@ test('merge receipt evidence links the approved write, replacement Worker and re
   assert.ok(!unchecked.some(row => row.stage === 'merge-worker-replay'));
   assert.equal(unchecked.find(row => row.eventId === '5').output.receiptUncertain, true);
   assert.equal(unchecked.find(row => row.eventId === '12').output.mergeWriteCount, undefined);
+});
+
+test('initialPushReplayEvidence handles null adapterObservations and projectLayerTrace keeps phase null when COMPLETED omits phase', () => {
+  const candidate = sha('a');
+  const events = [];
+  add(events, 1, 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', {
+    workflowType: { name: 'deliveryCoreV2' },
+    input: payload({ workflowId: 'w-1', repository: 'acme/repo', branch: 'feat/x', baseBranch: 'main' }),
+  });
+  add(events, 2, 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED', {
+    activityId: 'push-1',
+    activityType: { name: 'pushInitialCandidate' },
+    input: payloadArgs({ workflowId: 'w-1', repository: 'acme/repo', branch: 'feat/x', baseBranch: 'main' }, candidate),
+  });
+  add(events, 3, 'EVENT_TYPE_ACTIVITY_TASK_STARTED', { scheduledEventId: '2' });
+  add(events, 4, 'EVENT_TYPE_ACTIVITY_TASK_FAILED', {
+    scheduledEventId: '2',
+    failure: { applicationFailureInfo: { type: 'InitialPushUncertain' } },
+  });
+  add(events, 5, 'EVENT_TYPE_WORKFLOW_TASK_STARTED', {});
+  const facts = {
+    kind: 'initial-push-worker-replay',
+    resumedPhase: 'awaiting-initial-push-reconciliation',
+    failedEventId: '4',
+    resumedEventId: '5',
+    pushCount: 1,
+    createPostCount: 0,
+    remoteHead: candidate,
+  };
+  assert.equal(initialPushReplayEvidence(facts, events, null), null);
+
+  const completedEvents = [];
+  add(completedEvents, 1, 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED', { workflowId: 'unknown-result', input: payload({}) });
+  add(completedEvents, 2, 'EVENT_TYPE_WORKFLOW_EXECUTION_COMPLETED', { result: payload({ note: 'no-phase' }) });
+  const projected = projectLayerTrace({ history: { events: completedEvents } });
+  assert.equal(projected.phase, null);
 });
