@@ -71,9 +71,8 @@ function fakeOrca(initial = []) {
 async function registry(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-worktree-naming-'));
   const filename = path.join(root, 'registry.sqlite');
-  t.after(() => rm(root, { recursive: true, force: true }));
   const store = openProjectStore(filename);
-  t.after(() => store.close());
+  t.after(async () => { store.close(); await rm(root, { recursive: true, force: true }); });
   store.put({ profile: { repository: REPOSITORY, baseBranch: 'main' }, state: 'active' });
   return { store, filename };
 }

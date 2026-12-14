@@ -1565,7 +1565,6 @@ test('AC1.3 沟通 schedule 守门与 mainAgentDrive / 跃迁投影：严格区�
   const reachable = extractReachableDeliveryCorePhases(sourceText);
 
   const dir = await mkdtemp(path.join(os.tmpdir(), 'phase-compat-schedule-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
   const session = randomUUID();
   const env = { ORCA_AGENT_SESSION_ID: session, XIESHU_COMMUNICATION_HOME: dir };
   const threadId = issueTaskId(REPO, 41);
@@ -1578,8 +1577,11 @@ test('AC1.3 沟通 schedule 守门与 mainAgentDrive / 跃迁投影：严格区�
     const body = req.url === `/v1/threads/${threadId}/continuation` ? currentContinuation : { stop: currentStop };
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(body));
   }).listen(0, '127.0.0.1');
+  t.after(async () => {
+    await new Promise(resolve => server.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  });
   await once(server, 'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
   await writeFile(credentialPath('agent', session, env), JSON.stringify({
     api: `http://127.0.0.1:${server.address().port}`,
     token: 'phase-compat-token',

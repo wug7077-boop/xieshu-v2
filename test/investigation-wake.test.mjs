@@ -16,10 +16,9 @@ const runId = 'run_original_1';
 
 async function fixture(t, overrides = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-investigation-wake-'));
-  t.after(() => rm(root, {recursive: true, force: true}));
   const filename = path.join(root, 'registry.sqlite');
   const store = openProjectStore(filename);
-  t.after(() => store.close());
+  t.after(async () => { store.close(); await rm(root, {recursive: true, force: true}); });
   store.put({profile: {repository}, state: 'active'});
   await setSetting('clarification.enabled', true, {filename, repository});
   store.putCommunicationThread({threadId, repository, issue: 12, task: null, sessionId,

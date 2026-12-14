@@ -16,7 +16,11 @@ import { structuredSessionFixture, workingChat } from './fixtures/structured-ses
 
 test('user schedule hook uses the Antigravity session for the Git checkout in workspacePaths', async t => {
   const home = await mkdtemp(path.join(os.tmpdir(), 'schedule-user-hook-'));
-  t.after(() => rm(home, {recursive: true, force: true}));
+  let server;
+  t.after(async () => {
+    if (server) await new Promise(resolve => server.close(resolve));
+    await rm(home, {recursive: true, force: true});
+  });
   const cwd = path.join(home, '.gemini', 'config');
   const tree = path.join(home, 'repo');
   const otherTree = path.join(home, 'other-repo');
@@ -34,12 +38,11 @@ test('user schedule hook uses the Antigravity session for the Git checkout in wo
   const requests = [];
   const stop = {thread: {repository: 'example/probe', issue: 7, sessionId: session},
     driveState: {state: 'WAITING_EXTERNAL', waiting: {kind: 'delegation', id: 'worker-1'}}};
-  const server = createServer((req, res) => {
+  server = createServer((req, res) => {
     requests.push([req.url, req.headers['x-xieshu-session']]);
     res.writeHead(200, {'content-type': 'application/json'}).end(JSON.stringify({stop}));
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
   await writeFile(credentialPath('agent', session, env),
     JSON.stringify({api: 'http://127.0.0.1:' + server.address().port, token: 'test'}));
   const hook = fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url));
@@ -84,7 +87,11 @@ test('user schedule hook uses the Antigravity session for the Git checkout in wo
 
 test('Antigravity schedule guard uses authenticated work-item wait facts, including delivery phase and reply routing', async t => {
   const cwd = await mkdtemp(path.join(os.tmpdir(), 'schedule-guard-'));
-  t.after(() => rm(cwd, {recursive: true, force: true}));
+  let server;
+  t.after(async () => {
+    if (server) await new Promise(resolve => server.close(resolve));
+    await rm(cwd, {recursive: true, force: true});
+  });
   const session = randomUUID();
   const env = {ORCA_AGENT_SESSION_ID: session, XIESHU_COMMUNICATION_HOME: cwd};
   const payload = {hookEventName: 'PreToolUse', workspacePaths: [cwd], cwd,
@@ -105,14 +112,13 @@ test('Antigravity schedule guard uses authenticated work-item wait facts, includ
   let continuation;
   let continuationStatus = 200;
   const requests = [];
-  const server = createServer((req, res) => {
+  server = createServer((req, res) => {
     requests.push([req.method, req.url, req.headers.authorization, req.headers['x-xieshu-session']]);
     const readContinuation = req.url === continuationPath;
     res.writeHead(readContinuation ? continuationStatus : status, {'content-type': 'application/json'});
     res.end(JSON.stringify(readContinuation ? continuation : {stop}));
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
-  t.after(() => new Promise(resolve => server.close(resolve)));
   const allow = {output: {}};
   assert.deepEqual(await invoke(), allow);
   await writeFile(credentialPath('agent', session, env), JSON.stringify({api: 'http://127.0.0.1:' + server.address().port, token: 'test'}));

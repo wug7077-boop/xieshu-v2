@@ -80,11 +80,15 @@ test('Issue preview and required intake share the task card contract', async t =
 
 test('authoritative Issue admission uses the container override before readback and rechecks it at reservation', async t => {
   const root = await mkdtemp(join(tmpdir(), 'xieshu-authoritative-admission-'));
-  t.after(() => rm(root, {recursive: true, force: true}));
   const filename = join(root, 'registry.sqlite');
   const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'ci', allowedPaths: ['src/export.mjs']};
   const store = openProjectStore(filename);
-  t.after(() => store.close());
+  let db;
+  t.after(async () => {
+    db?.close();
+    store.close();
+    await rm(root, {recursive: true, force: true});
+  });
   const {projectId} = store.save({profile, state: 'active', onboardPlan: 'admission-fixture', workflowBlob: blob});
   const containerId = 'single-pr-default';
   const requireApproval = enabled => store.putContainerConfigOverride(projectId, containerId,
@@ -99,8 +103,7 @@ test('authoritative Issue admission uses the container override before readback 
 
   requireApproval(true);
   phase('cutover-frozen');
-  const db = new DatabaseSync(filename);
-  t.after(() => db.close());
+  db = new DatabaseSync(filename);
   db.exec(`CREATE TABLE flow_plugins(id TEXT, scope TEXT, data TEXT);
     INSERT INTO flow_plugins VALUES('issue-revision-admission', 'repository:${repository}', '{"enabled":false}');`);
   await assert.rejects(reserve('authoritative-admission'), /缺少批准/);

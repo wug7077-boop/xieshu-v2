@@ -68,10 +68,9 @@ test('launch brief follows the thread owner: the original main session reads it,
 
 test('a failed source baseline check leaves the starter available for another issue', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-owner-'));
-  t.after(() => rm(dir, {recursive: true, force: true}));
   const filename = path.join(dir, 'registry.sqlite');
   const store = openProjectStore(filename);
-  t.after(() => store.close());
+  t.after(async () => { store.close(); await rm(dir, {recursive: true, force: true}); });
   store.put({profile: project, state: 'active'});
   const options = deps(filename);
   const request = {repository: REPO, issue: 14, workflowId: WORKFLOW, baseBranch: 'main',
@@ -94,10 +93,9 @@ test('a failed source baseline check leaves the starter available for another is
 
 test('concurrent issues sharing a starter keep the original owner and launch briefs on retry', async t => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-concurrent-owner-'));
-  t.after(() => rm(dir, {recursive: true, force: true}));
   const filename = path.join(dir, 'registry.sqlite');
   const store = openProjectStore(filename);
-  t.after(() => store.close());
+  t.after(async () => { store.close(); await rm(dir, {recursive: true, force: true}); });
   store.put({profile: project, state: 'active'});
   const requests = [14, 15].map(issue => ({repository: REPO, issue, workflowId: issueTaskId(REPO, issue),
     baseBranch: 'main', bindTaskConversation: true, startupContinuation: {starter: {sessionId: OWNER}}}));
