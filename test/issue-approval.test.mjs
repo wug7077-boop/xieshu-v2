@@ -304,3 +304,72 @@ test('verified but incomplete Issue exposes its actual revision, while approval 
   await assert.rejects(approveIssue(repo, issue, revision, 'invalid', {request, filename}), /无法生成定稿卡/);
   assert.deepEqual(await readIssueApproval(repo, issue, {filename}), original);
 });
+
+test('workbench source records actorScope and advances explicit thread finalization without session matching', async t => {
+  const filename = await fixture(t);
+  const boundSession = '11111111-1111-4111-8111-111111111111';
+  const hostSession = '22222222-2222-4222-8222-222222222222';
+  const targetThreadId = issueTaskId(repo, issue);
+  const otherThreadId = issueTaskId(repo, issue + 1);
+  let clock = 0;
+  const now = () => `2026-12-14T00:00:${String(++clock).padStart(2, '0')}.000Z`;
+  const store = openProjectStore(filename);
+  t.after(() => store.close());
+  store.put({profile: {repository: repo}, state: 'active'});
+  store.putCommunicationThread({
+    threadId: targetThreadId, repository: repo, issue, task: null,
+    sessionId: boundSession, boundAt: now(), readSequence: 0,
+  });
+  store.putCommunicationThread({
+    threadId: otherThreadId, repository: repo, issue: issue + 1, task: null,
+    sessionId: hostSession, boundAt: now(), readSequence: 0,
+  });
+
+  const current = issueRequest();
+  const {card} = await previewIssue(repo, issue, {request: current});
+
+  await assert.rejects(
+    approveIssue(repo, issue, card.revision, 'bad-source', {
+      store, request: current, source: {type: 'workbench', actorScope: '  '},
+    }),
+    error => error.status === 400 && /批准人/.test(error.message),
+  );
+
+  const approved = await approveIssue(repo, issue, card.revision, 'wb-dec-1', {
+    store,
+    request: current,
+    now,
+    source: {type: 'workbench', actorScope: 'grant-workbench-01'},
+    finalizeThread: true,
+  });
+  assert.deepEqual(approved.source, {type: 'workbench', actorScope: 'grant-workbench-01'});
+  assert.equal('conversation' in approved, false);
+  const finalized = store.communicationThread(targetThreadId).finalization;
+  assert.equal(finalized.decisionId, 'wb-dec-1');
+  assert.equal(finalized.revision, card.revision);
+  assert.equal(store.communicationThread(otherThreadId).finalization, undefined);
+
+  // Idempotent retry keeps first finalization timestamp and does not reread GitHub.
+  const replayed = await approveIssue(repo, issue, card.revision, 'wb-dec-1', {
+    store,
+    request: async () => { throw new Error('must not reread GitHub'); },
+    now,
+    source: {type: 'workbench', actorScope: 'grant-workbench-01'},
+    finalizeThread: true,
+  });
+  assert.deepEqual(replayed, approved);
+  assert.equal(store.communicationThread(targetThreadId).finalization.at, finalized.at);
+
+  // Unbound issue records only the approval decision without failing.
+  const unboundIssue = issue + 99;
+  const unboundPreview = await previewIssue(repo, unboundIssue, {request: anyIssue});
+  const unboundApproved = await approveIssue(repo, unboundIssue, unboundPreview.card.revision, 'wb-dec-unbound', {
+    store,
+    request: anyIssue,
+    now,
+    source: {type: 'workbench', actorScope: 'grant-workbench-01'},
+    finalizeThread: true,
+  });
+  assert.deepEqual(unboundApproved.source, {type: 'workbench', actorScope: 'grant-workbench-01'});
+  assert.equal(store.communicationThread(issueTaskId(repo, unboundIssue)), null);
+});

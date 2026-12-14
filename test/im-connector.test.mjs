@@ -536,6 +536,7 @@ test('real 4330 source grant denies privileged routes and coordinates concurrent
     ...['register', 'mode', 'claim', 'result'].map(verb => ['POST', thread + '/continuation/' + verb, {}]),
     ['POST', '/v1/config/project', {repository: repo, expectedRevision: 0, operationKey: 'forbidden-config', set: {'clarification.enabled': true}}],
     ['POST', '/v1/projects/pause', {}],
+    ['POST', '/v1/projects/issue-approval', {}],
     ['POST', thread + '/messages?drive=1', {operationKey: 'forbidden', text: 'drive'}],
     ['GET', '/v1/threads?repository=' + otherRepo],
     ['GET', '/v1/threads/' + f.foreign],

@@ -16,6 +16,7 @@ import { manageCommunicationHooks, runCommunicationHook } from '../src/control/c
 import { communicationService } from '../src/control/communication.mjs';
 import { consumeDeliveryTransitions } from '../src/control/delivery-transition-consumer.mjs';
 import { communicationError, communicationThreadId } from '../src/domain/communication.mjs';
+import { previewIssue } from '../src/control/issue-admission.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { containerConfigMigrationKey, openProjectStore } from '../src/control/project-store.mjs';
 import { CONTAINER_CONFIG_REGISTRY } from '../src/platform/contracts/container-config.mjs';
@@ -1333,7 +1334,7 @@ test('command receipts replay normalized HTTP writes and serialize answers from 
   assert.equal(changes(), count);
 });
 
-async function workbenchControlFixture(t) {
+async function workbenchControlFixture(t, { request, now } = {}) {
   const home = await mkdtemp(path.join(os.tmpdir(), 'workbench-control-writes-'));
   const filename = path.join(home, 'registry.sqlite');
   const env = {...process.env, XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: filename};
@@ -1343,7 +1344,7 @@ async function workbenchControlFixture(t) {
   store.put({state: 'active', profile: {repository}});
   store.put({state: 'active', profile: {repository: 'other/repo'}});
   const service = communicationService(store);
-  const server = await listenCommunication(service, {port: 0, workbenchCommands: workbenchCommands(store)});
+  const server = await listenCommunication(service, {port: 0, workbenchCommands: workbenchCommands(store, {request, now})});
   t.after(() => server.close());
   const credential = (role, repo, directory, options = {}) => {
     const accessEnv = {...env, XIESHU_COMMUNICATION_HOME: path.join(home, directory)};
@@ -1363,7 +1364,7 @@ async function workbenchControlFixture(t) {
     });
     return {status: response.status, body: await response.json()};
   }
-  return {home, env, store, db, server, credential, post, get};
+  return {home, env, store, db, service, server, credential, post, get};
 }
 
 const configContainerId = 'single-pr-default';
@@ -1966,4 +1967,180 @@ test('AC1, AC2, AC7: GET /v1/config/* returns scope-appropriate fields while POS
     const receipt = JSON.parse(row.receipt_json);
     assert.equal(Object.hasOwn(receipt, 'fields'), false, key);
   }
+});
+
+test('projects/issue-approval records workbench approver, enforces idempotency/4xx guards, and advances thread finalization (AC1-AC5)', async t => {
+  const readyBody = '## 目标\n完成工作台批准\n## 范围\n控制端与工作台\n## 验收条件\n- AC1: 记录批准人';
+  const incompleteBody = '## 目标\n缺少验收条件\n## 范围\n控制端与工作台';
+  const issueBodies = new Map([
+    [`${repository}#42`, {title: 'Ready issue 42', body: readyBody}],
+    [`${repository}#43`, {title: 'Incomplete issue 43', body: incompleteBody}],
+    [`${repository}#44`, {title: 'Unbound issue 44', body: readyBody}],
+    [`other/repo#42`, {title: 'Other repo issue 42', body: readyBody}],
+  ]);
+  let githubCalls = 0;
+  const fakeRequest = async (repo, endpoint) => {
+    githubCalls++;
+    const num = Number(endpoint.split('/')[1]);
+    const item = issueBodies.get(`${repo.toLowerCase()}#${num}`);
+    if (!item) throw new Error('HTTP 404: Not Found');
+    return {
+      number: num, state: 'open', title: item.title, body: item.body,
+      html_url: `https://github.com/${repo}/issues/${num}`,
+    };
+  };
+  let clock = 0;
+  const now = () => `2026-12-14T08:00:${String(++clock).padStart(2, '0')}.000Z`;
+  const {home, env, store, db, service, server, credential, post} = await workbenchControlFixture(t, {request: fakeRequest, now});
+
+  const workbenchToken = credential('workbench', repository, 'wb');
+  const workbenchGrant = service.grant(
+    (await import('../src/control/communication-access.mjs')).digest(workbenchToken),
+  );
+  const readerToken = credential('reader', repository, 'reader');
+
+  // Bind a task conversation thread for #42 with a confirmed draft (waiting for E finalization),
+  // plus an unrelated thread #99 bound to hostSession.
+  const threadId = issueTaskId(repository, 42);
+  const unrelatedThreadId = issueTaskId(repository, 99);
+  store.putCommunicationThread({
+    threadId, repository, issue: 42, task: null, sessionId: session, boundAt: now(), readSequence: 0,
+  });
+  store.putCommunicationThread({
+    threadId: unrelatedThreadId, repository, issue: 99, task: null, sessionId: other, boundAt: now(), readSequence: 0,
+  });
+  const agentToken = credential('agent', repository, 'agent', {threadId, session});
+  const submitDraft = await post(agentToken, 'issue-drafts', {
+    repository, issue: 42, operationKey: 'draft-42', expectedVersion: null,
+    draft: {title: 'Ready issue 42', goal: '完成工作台批准', items: [{id: 'goal', text: '完成工作台批准', status: 'confirmed'}]},
+  }, {'x-xieshu-session': session});
+  assert.equal(submitDraft.status, 200, JSON.stringify(submitDraft.body));
+  const beforeDrive = service.view(threadId, {role: 'agent', session}).driveState;
+  assert.equal(beforeDrive.state, 'WAITING_HUMAN');
+  assert.equal(beforeDrive.reason, '等待 E 工单定稿');
+  assert.equal(beforeDrive.waiting?.kind, 'finalization');
+
+  // Set host ORCA_AGENT_SESSION_ID to unrelated thread's session to prove isolation (AC4).
+  const previousHostSession = process.env.ORCA_AGENT_SESSION_ID;
+  process.env.ORCA_AGENT_SESSION_ID = other;
+  t.after(() => {
+    if (previousHostSession === undefined) delete process.env.ORCA_AGENT_SESSION_ID;
+    else process.env.ORCA_AGENT_SESSION_ID = previousHostSession;
+  });
+
+  const preview42 = await previewIssue(repository, 42, {request: fakeRequest});
+  assert.equal(preview42.status, 'ready');
+  const rev42 = preview42.card.revision;
+
+  // AC2: revision mismatch and non-ready preview return 4xx without writing decision.
+  const wrongRev = await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-wrong-rev', repository, issue: 42, revision: '0'.repeat(64), decisionId: 'dec-wrong-rev',
+  });
+  assert.equal(wrongRev.status, 409);
+  assert.equal(wrongRev.body.code, 'revision-mismatch');
+  assert.equal(store.issueApproval(repository, 42), null);
+
+  const preview43 = await previewIssue(repository, 43, {request: fakeRequest});
+  assert.equal(preview43.status, 'needs-attention');
+  const notReady = await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-not-ready', repository, issue: 43, revision: preview43.revision, decisionId: 'dec-not-ready',
+  });
+  assert.equal(notReady.status, 422);
+  assert.equal(notReady.body.code, 'issue-not-ready');
+  assert.equal(store.issueApproval(repository, 43), null);
+
+  // AC5: reader & agent credentials return 403; unregistered & removed projects return 4xx.
+  assert.equal((await post(readerToken, 'projects/issue-approval', {
+    operationKey: 'op-reader', repository, issue: 42, revision: rev42, decisionId: 'dec-reader',
+  })).status, 403);
+  assert.equal((await post(agentToken, 'projects/issue-approval', {
+    operationKey: 'op-agent', repository, issue: 42, revision: rev42, decisionId: 'dec-agent',
+  }, {'x-xieshu-session': session})).status, 403);
+  assert.equal((await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-unreg', repository: 'unregistered/repo', issue: 42, revision: rev42, decisionId: 'dec-unreg',
+  })).status, 403);
+
+  // AC1 & AC4: workbench credential approves ready issue, records source {type:'workbench', actorScope}, advances thread.finalization & driveState.
+  githubCalls = 0;
+  const payload = {
+    operationKey: 'op-approve-42', repository, issue: 42, revision: rev42, decisionId: 'wb-dec-42',
+  };
+  const first = await post(workbenchToken, 'projects/issue-approval', payload);
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  assert.equal(first.body.decisionId, 'wb-dec-42');
+  assert.equal(first.body.revision, rev42);
+  assert.deepEqual(first.body.source, {type: 'workbench', actorScope: workbenchGrant.id});
+  assert.equal('conversation' in first.body, false);
+  assert.deepEqual(store.issueApproval(repository, 42), first.body);
+  assert.equal(githubCalls, 1);
+
+  const finalizedThread = store.communicationThread(threadId);
+  assert.equal(finalizedThread.finalization?.decisionId, 'wb-dec-42');
+  assert.equal(finalizedThread.finalization?.revision, rev42);
+  const afterDrive = service.view(threadId, {role: 'agent', session}).driveState;
+  assert.notEqual(afterDrive.reason, '等待 E 工单定稿');
+  assert.notEqual(afterDrive.waiting?.kind, 'finalization');
+  assert.equal(store.communicationThread(unrelatedThreadId).finalization, undefined);
+
+  // AC3: same operationKey + same payload replays receipt without rereading GitHub;
+  // same operationKey + different payload returns 409; same decisionId on different target returns 409.
+  const replay = await post(workbenchToken, 'projects/issue-approval', {...payload, repository: repository.toUpperCase()});
+  assert.equal(replay.status, 200);
+  assert.deepEqual(replay.body, first.body);
+  assert.equal(githubCalls, 1);
+
+  const keyConflict = await post(workbenchToken, 'projects/issue-approval', {...payload, decisionId: 'wb-dec-42-other'});
+  assert.equal(keyConflict.status, 409);
+  assert.equal(keyConflict.body.code, 'idempotency-payload-mismatch');
+
+  const decisionConflictIssue = await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-reuse-decision-other-issue', repository, issue: 44, revision: rev42, decisionId: 'wb-dec-42',
+  });
+  assert.equal(decisionConflictIssue.status, 409);
+  assert.equal(decisionConflictIssue.body.code, 'decision-id-conflict');
+  assert.equal(githubCalls, 1);
+
+  const decisionConflictRev = await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-reuse-decision-other-rev', repository, issue: 42, revision: 'f'.repeat(64), decisionId: 'wb-dec-42',
+  });
+  assert.equal(decisionConflictRev.status, 409);
+  assert.equal(decisionConflictRev.body.code, 'decision-id-conflict');
+
+  credential('workbench', 'other/repo', 'wb');
+  const decisionConflictRepo = await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-reuse-decision-other-repo', repository: 'other/repo', issue: 42, revision: rev42, decisionId: 'wb-dec-42',
+  });
+  assert.equal(decisionConflictRepo.status, 409);
+  assert.equal(decisionConflictRepo.body.code, 'decision-id-conflict');
+
+  // Unbound issue #44 succeeds and records only decision.
+  const preview44 = await previewIssue(repository, 44, {request: fakeRequest});
+  const unbound = await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-approve-44', repository, issue: 44, revision: preview44.card.revision, decisionId: 'wb-dec-44',
+  });
+  assert.equal(unbound.status, 200);
+  assert.equal(store.communicationThread(issueTaskId(repository, 44)), null);
+  assert.equal(store.issueApproval(repository, 44)?.decisionId, 'wb-dec-44');
+
+  // AC5: removed project returns 4xx even when grant existed previously.
+  store.put({...store.get('other/repo'), state: 'removed'});
+  const removedResp = await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-removed', repository: 'other/repo', issue: 42, revision: rev42, decisionId: 'wb-dec-removed',
+  });
+  assert.equal(removedResp.status, 403);
+  assert.equal(store.issueApproval('other/repo', 42), null);
+
+  // Atomic rollback: command_receipts trigger rolls back decision and thread finalization.
+  store.putCommunicationThread({
+    threadId: issueTaskId(repository, 44), repository, issue: 44, task: null,
+    sessionId: '33333333-3333-4333-8333-333333333333', boundAt: now(), readSequence: 0,
+  });
+  db.exec(`CREATE TRIGGER reject_issue_approval_receipt BEFORE INSERT ON command_receipts
+    BEGIN SELECT RAISE(ABORT, 'fixture: receipt write failed'); END`);
+  const rolledBack = await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-rollback', repository, issue: 44, revision: preview44.card.revision, decisionId: 'wb-dec-rollback',
+  });
+  assert.equal(rolledBack.status, 500);
+  assert.equal(store.issueApprovalDecision('wb-dec-rollback'), null);
+  assert.equal(store.communicationThread(issueTaskId(repository, 44)).finalization, undefined);
 });

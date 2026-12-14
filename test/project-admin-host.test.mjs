@@ -650,8 +650,9 @@ test('AC4: 项目列表返回 issuePolicy 与 admission.requireApprovedRevision 
   const standalonePage = await (await fetch(origin + mount)).text();
   assert.doesNotMatch(standalonePage, /id="container-config-link"/);
   assert.match(standalonePage, /id="container-config-note"/);
-  // 排除项守卫：页面不出现第二个修订准入开关或定稿批准写操作。
-  assert.doesNotMatch(standalonePage, /type="checkbox"|issue-approve|issue-policy-save/);
+  // 排除项守卫：页面不出现第二个修订准入开关，但提供工单定稿批准按钮。
+  assert.doesNotMatch(standalonePage, /type="checkbox"|issue-policy-save/);
+  assert.match(standalonePage, /id="issue-approve-submit"/);
 
   const configFiber = await ctx.plugin(containerConfig, {});
   const linkedPage = await (await fetch(origin + mount)).text();
@@ -695,4 +696,135 @@ test('AC5: 工单只读查询在工单号非正整数、仓库格式非法或含
   assert.equal(ok.status, 200);
   const calls = await readFile(path.join(temp, 'calls'), 'utf8');
   assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line)), [['issue-preview', longOwnerRepo, '17']]);
+});
+
+test('工作台工单定稿批准走 4330 写控、推进绑定线程并保持 60s 写超时与 503 回执核对', async t => {
+  const { ctx, origin, temp } = await host(t);
+  const fixturePath = path.join(temp, 'gh-approve-fixtures.json');
+  const binDir = await installFakeGh(temp, fixturePath);
+  const previousPath = process.env.PATH;
+  const previousSession = process.env.ORCA_AGENT_SESSION_ID;
+  const boundSession = '11111111-1111-4111-8111-111111111111';
+  const hostSession = '22222222-2222-4222-8222-222222222222';
+  process.env.PATH = `${binDir}:${previousPath ?? ''}`;
+  process.env.ORCA_AGENT_SESSION_ID = hostSession;
+  t.after(() => {
+    process.env.PATH = previousPath;
+    if (previousSession === undefined) delete process.env.ORCA_AGENT_SESSION_ID;
+    else process.env.ORCA_AGENT_SESSION_ID = previousSession;
+  });
+
+  const readyBody = '## 目标\n工作台批准定稿\n## 范围\nproject-admin\n## 验收条件\n- AC1: 经 4330 写入';
+  const incompleteBody = '## 目标\n缺少验收条件\n## 范围\nproject-admin';
+  await writeFile(fixturePath, JSON.stringify({
+    [`repos/${pilot}/issues/31`]: {
+      number: 31, state: 'open', title: 'Host approve issue',
+      html_url: `https://github.com/${pilot}/issues/31`, body: readyBody,
+    },
+    [`repos/${pilot}/issues/32`]: {
+      number: 32, state: 'open', title: 'Incomplete issue',
+      html_url: `https://github.com/${pilot}/issues/32`, body: incompleteBody,
+    },
+  }));
+
+  const statePath = path.join(temp, 'approve-host.sqlite');
+  seed(statePath);
+  const targetThreadId = issueTaskId(pilot, 31);
+  const hostThreadId = issueTaskId(pilot, 99);
+  const seedStore = openProjectStore(statePath);
+  try {
+    seedStore.putCommunicationThread({
+      threadId: targetThreadId, repository: pilot, issue: 31, task: null,
+      sessionId: boundSession, boundAt: '2026-12-14T00:00:00.000Z', readSequence: 0,
+    });
+    seedStore.putCommunicationThread({
+      threadId: hostThreadId, repository: pilot, issue: 99, task: null,
+      sessionId: hostSession, boundAt: '2026-12-14T00:00:00.000Z', readSequence: 0,
+    });
+  } finally {
+    seedStore.close();
+  }
+
+  const control = await liveWorkbenchControl(t, statePath, pilot);
+  await ctx.plugin(projectAdmin, { repository: root, statePath, ...control });
+  const endpoint = origin + mount + 'api/projects';
+  const post = (body) => fetch(endpoint, {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+
+  // 先预览取得 ready revision。
+  const preview = await (await post({ action: 'issue-preview', repository: pilot, issue: 31 })).json();
+  assert.equal(preview.status, 'ready');
+  const revision = preview.card.revision;
+
+  // 参数校验失败直接返回 400。
+  assert.equal((await post({ action: 'issue-approve', repository: pilot, issue: 31, revision, decisionId: 'd1' })).status, 400);
+  assert.equal((await post({ action: 'issue-approve', confirmed: true, repository: pilot, issue: 0, revision, decisionId: 'd1' })).status, 400);
+  assert.equal((await post({ action: 'issue-approve', confirmed: true, repository: pilot, issue: 31, revision: 'bad', decisionId: 'd1' })).status, 400);
+  assert.equal((await post({ action: 'issue-approve', confirmed: true, repository: pilot, issue: 31, revision, decisionId: '  ' })).status, 400);
+  assert.equal((await post({ action: 'issue-approve', confirmed: true, repository: pilot, issue: 31, revision, decisionId: 'd1', extra: 1 })).status, 400);
+
+  // 通过工作台批准定稿。
+  const approvePayload = {
+    action: 'issue-approve',
+    confirmed: true,
+    repository: pilot,
+    issue: 31,
+    revision,
+    decisionId: 'host-dec-31',
+    operationKey: 'host-op-31',
+  };
+  const approvedResp = await post(approvePayload);
+  assert.equal(approvedResp.status, 200);
+  const approved = await approvedResp.json();
+  assert.equal(approved.decisionId, 'host-dec-31');
+  assert.equal(approved.revision, revision);
+  assert.equal(approved.source.type, 'workbench');
+  assert.ok(approved.source.actorScope);
+
+  // 同操作键重试返回原回执；同键异载荷返回 409；版本不符或非 ready 返回 4xx。
+  assert.deepEqual(await (await post(approvePayload)).json(), approved);
+  assert.equal((await post({ ...approvePayload, decisionId: 'host-dec-31-other' })).status, 409);
+  assert.equal((await post({
+    ...approvePayload, operationKey: 'host-op-31-drift', revision: '0'.repeat(64), decisionId: 'host-dec-drift',
+  })).status, 409);
+  assert.equal((await post({
+    ...approvePayload, operationKey: 'host-op-32', issue: 32, revision, decisionId: 'host-dec-32',
+  })).status, 422);
+
+  // 核对登记库与任务对话推进，且宿主 ORCA_AGENT_SESSION_ID 对应线程不受影响。
+  const checkStore = openProjectStore(statePath, { readOnly: true });
+  try {
+    assert.deepEqual(checkStore.issueApproval(pilot, 31), approved);
+    assert.equal(checkStore.communicationThread(targetThreadId).finalization?.decisionId, 'host-dec-31');
+    assert.equal(checkStore.communicationThread(hostThreadId).finalization, undefined);
+  } finally {
+    checkStore.close();
+  }
+
+  // 回读与差异立即体现新定稿。
+  const readback = await (await post({ action: 'issue-readback', repository: pilot, issue: 31 })).json();
+  assert.deepEqual(readback, approved);
+  const diff = await (await post({ action: 'issue-diff', repository: pilot, issue: 31 })).json();
+  assert.equal(diff.status, 'matches');
+});
+
+test('工单定稿批准在控制端超时或停机时使用 60s 写超时、返回 503 与原操作键且零子进程', async t => {
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const seenTimeouts = [];
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    seenTimeouts.push(ms);
+    return timeout(ms === 60_000 ? 1000 : ms);
+  });
+  await checkUnavailableControl(t, await host(t), projectAdmin, mount + 'api/projects', {
+    action: 'issue-approve',
+    confirmed: true,
+    repository: 'test/repo',
+    issue: 31,
+    revision: 'a'.repeat(64),
+    decisionId: 'dec-unavailable',
+  }, '/v1/projects/issue-approval');
+  assert.ok(seenTimeouts.includes(60_000), 'issue-approve should configure 60s daemon write timeout');
 });

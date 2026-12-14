@@ -97,7 +97,9 @@ export function formatFieldValue(value) {
   return JSON.stringify(value);
 }
 
-export function issueFinalizationPanel({ request, add, badge, facts, githubLink, stamp }) {
+export function issueFinalizationPanel({
+  request, add, badge, facts, githubLink, stamp, randomId = () => crypto.randomUUID(),
+}) {
   const form = q('issue-query-form');
   const input = q('issue-number');
   const submit = q('issue-query-submit');
@@ -108,13 +110,19 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
   const panels = q('issue-finalization-panels');
   const previewState = q('issue-preview-state');
   const previewBody = q('issue-preview-body');
+  const approveBar = q('issue-approve-bar');
+  const approveRevision = q('issue-approve-revision');
+  const approveSubmit = q('issue-approve-submit');
+  const approveStatus = q('issue-approve-status');
   const diffState = q('issue-diff-state');
   const diffBody = q('issue-diff-body');
   const readbackState = q('issue-readback-state');
   const readbackBody = q('issue-readback-body');
 
   const cache = new Map();
+  const approvalAttempts = new Map();
   let repository;
+  let projectState;
   let sequence = 0;
 
   function setNotice(text, isError = false) {
@@ -257,13 +265,16 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
       return;
     }
     badge(readbackState, ['已定稿', 'pass']);
-    const sourceText = [data.source?.type, data.source?.command].filter(Boolean).join(' · ') || '—';
+    const sourceText = data.source?.type === 'workbench'
+      ? '工作台（workbench）'
+      : [data.source?.type, data.source?.command].filter(Boolean).join(' · ') || '—';
     const meta = add(readbackBody, 'dl', '', 'issue-meta');
     facts(meta, [
       ['决定 ID', data.decisionId ?? '—', true],
       ['获批版本', data.revision ?? '—', true],
       ['定稿时间', stamp(data.decidedAt)],
       ['来源', sourceText],
+      ...(data.source?.actorScope ? [['批准人', data.source.actorScope, true]] : []),
     ]);
     if (data.card) {
       const details = add(readbackBody, 'details', '', 'issue-details');
@@ -272,27 +283,85 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
     }
   }
 
+  function readyRevisionOf(entry) {
+    const rev = entry?.preview?.status === 'ready' ? entry.preview.card?.revision : null;
+    return typeof rev === 'string' && /^[a-f0-9]{64}$/.test(rev) ? rev : null;
+  }
+
+  function attemptKey(repo, issue, revision) {
+    return `${repo}:${issue}:${revision}`;
+  }
+
+  function activeAttempt(entry) {
+    const rev = readyRevisionOf(entry);
+    if (!repository || !entry || !rev) return undefined;
+    return approvalAttempts.get(attemptKey(repository, entry.issue, rev));
+  }
+
+  function renderApproveBar(entry) {
+    const rev = readyRevisionOf(entry);
+    if (!rev) {
+      approveBar.hidden = true;
+      approveRevision.textContent = '';
+      approveStatus.textContent = '';
+      approveStatus.dataset.state = '';
+      approveSubmit.disabled = true;
+      return;
+    }
+    const attempt = activeAttempt(entry);
+    const removed = projectState === 'removed';
+    const submitting = attempt?.status === 'submitting';
+    const alreadyApproved = entry.readback?.revision === rev;
+    approveBar.hidden = false;
+    approveRevision.textContent = rev;
+    approveSubmit.disabled = removed || Boolean(entry.loading) || submitting;
+    approveSubmit.textContent = submitting
+      ? '正在批准定稿…'
+      : attempt?.status === 'uncertain'
+        ? '沿原决定 ID 重试批准'
+        : alreadyApproved
+          ? '重新批准当前版本定稿'
+          : '批准当前版本定稿';
+    if (removed) {
+      approveStatus.textContent = '项目已卸载，不可批准定稿。';
+      approveStatus.dataset.state = '';
+    } else if (attempt?.message) {
+      approveStatus.textContent = attempt.message;
+      approveStatus.dataset.state = attempt.status === 'uncertain' || attempt.status === 'rejected' ? 'error' : '';
+    } else if (alreadyApproved) {
+      approveStatus.textContent = '当前预览版本已定稿（决定 ID：' + (entry.readback.decisionId ?? '—') + '）。';
+      approveStatus.dataset.state = '';
+    } else {
+      approveStatus.textContent = '确认审阅上述完整预览版本后点击批准；若已绑定任务对话将同步推进定稿。';
+      approveStatus.dataset.state = '';
+    }
+  }
+
   function paint({ syncInput = false } = {}) {
     const entry = repository ? cache.get(repository) : undefined;
+    const submitting = activeAttempt(entry)?.status === 'submitting';
     if (syncInput) input.value = entry?.issueText ?? '';
-    submit.disabled = !repository || Boolean(entry?.loading);
-    input.disabled = !repository || Boolean(entry?.loading);
+    submit.disabled = !repository || Boolean(entry?.loading) || submitting;
+    input.disabled = !repository || Boolean(entry?.loading) || submitting;
     if (!entry) {
-      badge(cardState, ['只读查询', 'neutral']);
-      setNotice('输入工单号以只读查看预览、与获批版本的差异和当前定稿决定。');
+      badge(cardState, ['待查询', 'neutral']);
+      setNotice('输入工单号查看预览、与获批版本的差异和当前定稿决定；预览就绪后可直接批准定稿。');
       panels.hidden = true;
+      renderApproveBar(undefined);
       return;
     }
     if (entry.loading) {
       badge(cardState, ['读取中…', 'info']);
       setNotice('正在读取 ' + repository + ' #' + entry.issue + ' 的预览、差异与定稿决定…');
       panels.hidden = !entry.hasResult;
+      if (entry.hasResult) renderApproveBar(entry);
       return;
     }
     if (entry.validationError) {
       badge(cardState, ['输入无效', 'warn']);
       setNotice(entry.validationError, true);
       panels.hidden = !entry.hasResult;
+      if (entry.hasResult) renderApproveBar(entry);
       return;
     }
     const headerStatus = entry.diff
@@ -305,11 +374,12 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
     setNotice(
       errors.length
         ? repository + ' #' + entry.issue + ' 部分项读取失败，其余已回读结果保留。'
-        : '已回读 ' + repository + ' #' + entry.issue + '（只读）。',
+        : '已回读 ' + repository + ' #' + entry.issue + '。',
       Boolean(errors.length),
     );
     panels.hidden = false;
     renderPreview(entry);
+    renderApproveBar(entry);
     renderDiff(entry);
     renderReadback(entry);
   }
@@ -378,13 +448,109 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
     if (repository === repo) paint({ syncInput: true });
   }
 
+  async function approve() {
+    if (!repository || projectState === 'removed') return;
+    const repo = repository;
+    const entry = cache.get(repo);
+    const revision = readyRevisionOf(entry);
+    if (!entry || entry.loading || !revision) return;
+    const issue = entry.issue;
+    const key = attemptKey(repo, issue, revision);
+    let current = approvalAttempts.get(key);
+    if (!current || current.status === 'rejected' || current.status === 'accepted') {
+      current = {
+        operationKey: randomId(),
+        decisionId: 'issue-' + randomId(),
+        repository: repo,
+        issue,
+        revision,
+        status: 'submitting',
+        message: '正在向控制端提交定稿批准…',
+      };
+      approvalAttempts.set(key, current);
+    } else if (current.status === 'submitting') {
+      return;
+    } else {
+      current.status = 'submitting';
+      current.message = '正在沿原决定 ID（' + current.decisionId + '）重放定稿批准…';
+    }
+    if (repository === repo) paint();
+    try {
+      const receipt = await request({
+        action: 'issue-approve',
+        confirmed: true,
+        repository: repo,
+        issue,
+        revision,
+        decisionId: current.decisionId,
+        operationKey: current.operationKey,
+      });
+      current.status = 'accepted';
+      current.receipt = receipt;
+      const approver = receipt.source?.actorScope ? ' · 批准人 ' + receipt.source.actorScope : '';
+      current.message = '已批准定稿 · 决定 ID ' + receipt.decisionId + approver;
+      const latest = cache.get(repo);
+      if (latest && latest.issue === issue && !latest.loading) {
+        cache.set(repo, {
+          ...latest,
+          readback: receipt,
+          readbackError: undefined,
+          ...(latest.preview?.card?.revision === receipt.revision
+            ? { diff: { repository: repo, issue, status: 'matches', differences: [] }, diffError: undefined }
+            : {}),
+        });
+      }
+      if (repository === repo) {
+        paint();
+        setNotice('已批准 ' + repo + ' #' + issue + ' 定稿（决定 ID：' + receipt.decisionId + '）。');
+      }
+      const runId = sequence;
+      const [diffRes, readbackRes] = await Promise.allSettled([
+        request({ action: 'issue-diff', repository: repo, issue }),
+        request({ action: 'issue-readback', repository: repo, issue }),
+      ]);
+      if (runId === sequence) {
+        const after = cache.get(repo);
+        if (after && after.issue === issue && !after.loading) {
+          cache.set(repo, {
+            ...after,
+            ...(diffRes.status === 'fulfilled' ? { diff: diffRes.value, diffError: undefined } : {}),
+            ...(readbackRes.status === 'fulfilled' ? { readback: readbackRes.value, readbackError: undefined } : {}),
+          });
+          if (repository === repo) {
+            paint();
+            setNotice('已批准 ' + repo + ' #' + issue + ' 定稿（决定 ID：' + receipt.decisionId + '）。');
+          }
+        }
+      }
+    } catch (error) {
+      if (!error.status || error.status >= 500) {
+        current.status = 'uncertain';
+        if (error.operationKey) current.operationKey = error.operationKey;
+        current.message = (error.message || '控制端响应超时') +
+          ' 提交结果不明，再次点击将沿用原决定 ID（' + current.decisionId + '）重放，不会重复批准。';
+      } else {
+        current.status = 'rejected';
+        current.message = error.message || '定稿批准被拒绝';
+      }
+      if (repository === repo) {
+        paint();
+        setNotice(current.message, true);
+      }
+    }
+  }
+
   form.onsubmit = (event) => {
     event.preventDefault();
     void query(input.value);
   };
+  approveSubmit.onclick = () => {
+    void approve();
+  };
 
   function render(row) {
     const nextRepo = row?.project?.profile?.repository;
+    projectState = row?.project?.state;
     const switched = nextRepo !== repository;
     if (switched) {
       if (repository) cancelPending(repository);
@@ -404,5 +570,5 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
     paint({ syncInput: switched });
   }
 
-  return { render, query };
+  return { render, query, approve };
 }

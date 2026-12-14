@@ -31,6 +31,7 @@ export function projectAdmin(config) {
   const commands = projectCommands(config);
   const { run } = commands;
   const write = createDaemonCommand(config, 'projects/pause');
+  const approve = createDaemonCommand(config, 'projects/issue-approval', { timeout: 60_000 });
   function execute(body, requestOrigin) {
     const injection = injectionActions.get(body?.action);
     if (injection) return run(injectionArgs(injection, body));
@@ -43,6 +44,28 @@ export function projectAdmin(config) {
         badRequest('请填写正整数工单编号');
       }
       return run([body.action, repo, String(body.issue)]);
+    }
+    if (body.action === 'issue-approve') {
+      if (Object.keys(body).some(key => !['action', 'confirmed', 'repository', 'issue', 'revision', 'decisionId', 'operationKey'].includes(key))) {
+        badRequest('工单定稿批准包含不支持的参数');
+      }
+      if (body.confirmed !== true) badRequest('请确认批准当前工单定稿');
+      if (!Number.isSafeInteger(body.issue) || body.issue < 1) {
+        badRequest('请填写正整数工单编号');
+      }
+      if (typeof body.revision !== 'string' || !/^[a-f0-9]{64}$/.test(body.revision)) {
+        badRequest('请先预览并核对完整工单版本');
+      }
+      if (typeof body.decisionId !== 'string' || !body.decisionId.trim()) {
+        badRequest('请提供非空决定 ID');
+      }
+      return approve.run({
+        repository: repo,
+        issue: body.issue,
+        revision: body.revision,
+        decisionId: body.decisionId.trim(),
+        operationKey: body.operationKey,
+      }, requestOrigin);
     }
     if (body.action === 'stop-guard') {
       if (Object.keys(body).some(key => !['action', 'repository', 'identity'].includes(key)))
@@ -102,6 +125,6 @@ export function projectAdmin(config) {
     list: () => run(['status']),
     listRepositories: () => run(['repositories']),
     execute,
-    dispose: () => Promise.all([commands.dispose(), write.dispose()]),
+    dispose: () => Promise.all([commands.dispose(), write.dispose(), approve.dispose()]),
   };
 }

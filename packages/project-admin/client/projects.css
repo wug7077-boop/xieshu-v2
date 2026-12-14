@@ -169,6 +169,11 @@ dialog::backdrop { background: rgba(20, 44, 33, 0.42); }
 .issue-diff-table th { background: var(--soft); color: var(--muted); font-weight: 600; }
 .issue-details { margin-top: 10px; }
 .issue-details > summary { font-size: 12.5px; font-weight: 650; cursor: pointer; }
+.issue-approve-bar { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; padding: 12px; border: 1px solid var(--accent-ring); border-radius: 8px; background: var(--accent-soft); }
+.issue-approve-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 10px; }
+.issue-approve-meta code { overflow-wrap: anywhere; }
+.issue-approve-status:empty { display: none; }
+.issue-approve-status[data-state='error'] { color: var(--bad); }
 
 @media (max-width: 1240px) {
   .layout { grid-template-columns: 220px minmax(0, 1fr); }
