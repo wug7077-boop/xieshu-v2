@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
@@ -38,16 +39,21 @@ const mainAgent = () => user('main-agent');
 
 async function fixture(t) {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-communication-'));
-  t.after(() => rm(temp, { recursive: true, force: true }));
   const filename = path.join(temp, 'registry.sqlite');
+  let store;
+  t.after(async () => {
+    store?.close();
+    await rm(temp, { recursive: true, force: true });
+  });
   const seed = openProjectStore(filename);
-  seed.put({ profile: { repository: REPO }, state: 'active' });
-  seed.close();
-  const store = openProjectStore(filename);
-  t.after(() => store.close());
+  try {
+    seed.put({ profile: { repository: REPO }, state: 'active' });
+  } finally {
+    seed.close();
+  }
+  store = openProjectStore(filename);
   let clock = Date.parse('2026-11-28T00:00:00.000Z');
   const service = communicationService(store, { storePath: filename, now: () => new Date((clock += 1000)).toISOString() });
-  t.after(() => setSetting('interaction.operatorChannel', 'workbench', { filename }));
   // 模拟原会话已确认定稿回执。
   const finalized = threadId => store.putCommunicationThread({ ...store.communicationThread(threadId),
     finalization: { decisionId: 'approve-1', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z' } });
@@ -61,17 +67,20 @@ test('readonly threads tolerate legacy registries and project confirmed independ
   legacy.exec('DROP TABLE thread_drive_snapshots; DROP TABLE communication_delivery_reservations; DROP TABLE communication_grants');
   legacy.close();
   const readOnly = openProjectStore(filename, {readOnly: true});
-  t.after(() => readOnly.close());
-  assert.equal(readOnly.hasDeliveryReservation(threadId), false);
-  assert.equal(readOnly.hasOtherAgentScope(SESSION_A, {repository: REPO, threadId}), false);
-  const reader = communicationService(readOnly);
-  assert.equal(reader.events(threadId).driveState.waiting.kind, 'idle');
-  const result = {phase: 'merged', pr: 1, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)};
-  recordDriveTerminal(filename, {repository: REPO, threadId}, result);
-  assert.equal(reader.events(threadId).driveState.state, 'TERMINAL');
-  assert.equal(reader.view(threadId).thread.mergedDelivery.mergeSha, result.mergeSha);
-  assert.deepEqual(reader.threads({session: SESSION_A}), []);
-  assert.equal(reader.threads({repository: REPO})[0].driveState.phase, 'merged');
+  try {
+    assert.equal(readOnly.hasDeliveryReservation(threadId), false);
+    assert.equal(readOnly.hasOtherAgentScope(SESSION_A, {repository: REPO, threadId}), false);
+    const reader = communicationService(readOnly);
+    assert.equal(reader.events(threadId).driveState.waiting.kind, 'idle');
+    const result = {phase: 'merged', pr: 1, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)};
+    recordDriveTerminal(filename, {repository: REPO, threadId}, result);
+    assert.equal(reader.events(threadId).driveState.state, 'TERMINAL');
+    assert.equal(reader.view(threadId).thread.mergedDelivery.mergeSha, result.mergeSha);
+    assert.deepEqual(reader.threads({session: SESSION_A}), []);
+    assert.equal(reader.threads({repository: REPO})[0].driveState.phase, 'merged');
+  } finally {
+    readOnly.close();
+  }
 });
 
 test('a writable open upgrades the legacy session index while retaining rows, triggers and cold reads', async t => {
@@ -1149,4 +1158,15 @@ test('an event written before command receipts replays after upgrading the regis
   assert.throws(() => service.message(threadId, {...input, text: '改写旧事件'}, actor),
     {status: 409, code: 'idempotency-payload-mismatch'});
   assert.equal(store.communicationEvents(threadId).length, 1);
+});
+
+test('communication fixture closes its SQLite store before removing temp dir and leaves zero leaked directories', async t => {
+  let tempDir;
+  await t.test('inner fixture run', async inner => {
+    const { filename, channel } = await fixture(inner);
+    tempDir = path.dirname(filename);
+    await channel(false);
+    assert.equal(existsSync(tempDir), true);
+  });
+  assert.equal(existsSync(tempDir), false);
 });

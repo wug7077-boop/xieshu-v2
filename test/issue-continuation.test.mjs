@@ -27,11 +27,10 @@ const childStep = { id: 'deploy', when: 'child-terminal', childIssue: 107, child
 
 test('开工接入沿原发起会话续办并释放已有历史终态的线程', async t => {
   const root = mkdtempSync(path.join(tmpdir(), 'xieshu-attach-released-'));
-  t.after(() => rmSync(root, {recursive: true, force: true}));
   const filename = path.join(root, 'registry.sqlite');
   const env = {XIESHU_COMMUNICATION_HOME: root};
   const store = openProjectStore(filename);
-  t.after(() => store.close());
+  t.after(() => { store.close(); rmSync(root, {recursive: true, force: true}); });
   store.put({profile: {repository}, state: 'active'});
   const service = communicationService(store);
   const old = service.bind({repository, issue: 105, session: sessionId});
