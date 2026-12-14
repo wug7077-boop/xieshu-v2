@@ -27,7 +27,7 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 | 谁可以开工，重复请求如何处理 | [控制端准入](../../src/control/project-admission.mjs)核对项目、任务卡与实例，按业务预留启动记录 | 已登记的执行身份和启动输入。重入先核对原记录 |
 | 任务何时推进或等待 | [引擎](../../src/engine/)按历史调度 Activity，[领域规则](../../src/domain/)用明确的输入判断候选、范围、检查和批准 | 原 Run 的阶段、目标和裁决。控制端把跃迁落库供其他组件读取 |
 | 谁能修改工作树，什么算交卷 | [Orca 适配器](../../src/agents/)核对原生身份、工作树、会话与 Git HEAD，写入权账本排除并发写者 | 操作和会话回执。普通交付还需绑定任务的末行报告与实际 HEAD 一致 |
-| 能否推送、创建 PR、重测和合并 | [门禁执行器](../../src/control/separated-gate-executor.mjs)先登记意图，[交付适配层](../../src/control/delivery-effects.mjs)配对发送与核对，[GitHub 适配器](../../src/github/activities.mjs)验证远端事实 | 原键回执或[明确的等待和处置原因](architecture-delivery-flow.md#外部操作的裁决与恢复)。终点是托管端确认的合并 SHA |
+| 能否推送、创建 PR、重测和合并 | [门禁执行器](../../src/control/separated-gate-executor.mjs)先登记意图，[交付适配层](../../src/control/delivery-effects.mjs)配对发送与核对，[GitHub 适配器](../../src/github/activities.mjs)验证远端事实 | 原键回执或[明确的等待和处置原因](#外部操作的裁决与恢复)。终点是托管端确认的合并 SHA |
 | 谁需要下一步行动 | [任务对话](../how-to/operator-communication.md)绑定原主会话，[跃迁消费者](../../src/control/delivery-transition-consumer.mjs)投影待办，[外部渠道](../../src/adapters/channels/)传递消息 | 消息、答复、认领和投递分别留回执。已读不能替代业务批准，唤醒不能推进门禁 |
 | 工具调用是否越界，何时报告停止 | [Git 和运行时 Hook](architecture-guards-and-hooks.md)按当前工作树、执行角色与事件检查 | 对本次工具调用的决定或可核对的停止事实。任务状态仍由所属 Workflow 维护 |
 | 操作员如何看记录、改配置 | [DSH 插件](dsh-plugins-catalog.md)按 profile 组合页面和服务。记录服务读取历史，写入口通过授权的控制端办理 | 页面展示证据和控制端回执。CLI 和试验可在宿主离线时独立运行 |
@@ -39,6 +39,23 @@ V2 的交付路径采用 **Orca 执行会话、独立领域模块、Temporal Wor
 - **并行切片**由收集 Workflow 核对各自范围与候选。整合或分开发布时，每个子 PR 的交付 Run 独立持有自己的目标、批准、意图和合并回执。收齐候选只完成收集。
 - **只读验收**采用[独立业务定义](../../src/business/acceptance/definition.mjs)和[只读执行路径](../../src/engine/issue-non-delivery.ts)。回读绑定会话启动后的验收报告，不要求提交 SHA，也不给予发布权限。
 - **需求澄清与文档治理**分别依据[调查预览与决定](../how-to/requirement-clarification.md)和[治理检查计划](../how-to/project-onboarding.md#文档治理检查与补齐)办理。调查回执或文档补齐结果不授权合并代码。
+
+### 外部操作的裁决与恢复
+
+普通交付与切片交付共用[推送、发布、重测及合并的发送和回读](../../src/control/delivery-effects.mjs)。普通工单负责独立审查与给作者的反馈，切片负责原子任务范围、原 PR 与返修绑定。适配器报告观察到的事实，执行器记录操作键与回执，Workflow 决定下一步。
+
+| 观察到的事实 | 当前操作如何结束 | 恢复条件 |
+|---|---|---|
+| 写入前读取失败 | `read-unavailable`，保留失败阶段 | 原 Run 退避后重新读取，写前重新核对目标和授权 |
+| Orca 直接调用确认未发送或未生效，无相反证据 | 只复位仍属于本次尝试、尚未撤回的意图 | 复用原计划或原委托。后续命名、存储或核对失败不能复位创建或派发 |
+| GitHub 明确拒绝写入 | `GitHubWriteRejected`，持久化为 `failed`，交人工处理 | 同键调用返回已记录的原因。正文出现 HTTP 字样不能证明请求被拒绝 |
+| 写入可能已发生，缺少确证 | `reconcile-required`，保留操作身份 | 只回读原操作。读不到、字段不足、暂未出现均不能授权重发 |
+| 确认远端与目标冲突 | `block-for-human`，保存冲突原因 | 例如 PR 已关闭且未合并，或已越过要核对的重测轮次 |
+| 确认远端与目标相符 | 持久化为 `confirmed` | 复用回执，继续后续门禁 |
+
+[Orca 回执解析](../../src/agents/native-orca.mjs)供建树、建 Run、派工、反馈与唤醒共用。操作号、请求号、任务、会话或投递回执与「未发送」矛盾时，先核对原操作。恢复使用编排请求号，不能用 CLI 传输层的请求号替换。
+
+普通交付在等候交卷或返修时，若绑定会话只有一个已结束的工作树面板，且完整历史最后一条明确为错误，原 Run 记录 `worker-session-stopped`。独立主会话可收到该轮的一条续办待办。恢复后撤下未认领提醒，继续在原会话收卷。已交卷的候选仍跟踪 HEAD 与基线，异常停止本身不能作为交卷或重派依据。
 
 ### 扩展时先找已有入口
 

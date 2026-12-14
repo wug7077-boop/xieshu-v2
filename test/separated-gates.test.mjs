@@ -453,7 +453,11 @@ await import(${JSON.stringify(transport)});
   });
 
   for (const slice of [false, true]) {
-    await t.test(`lost rerun receipt, slice=${slice}, only the next attempt can confirm`, async t => {
+    for (const [scenario, failMessage, attempt, verdict] of [
+      ['confirmed', 'unexpected EOF', 2, 'pass'],
+      ['advanced', 'unexpected EOF', 3, 'block-for-human'],
+      ['rejected', 'gh: HTTP 422', null, 'block-for-human'],
+    ]) await t.test(`rerun ${scenario}, slice=${slice}: one POST per intent`, async t => {
       const store = registry(t).open();
       const pin = gate('verification-rerun', 'side-effect');
       const candidate = {...target, repository: input.repository, branch: input.branch, sha: candidateSha, baseSha: input.baseSha};
@@ -467,15 +471,20 @@ await import(${JSON.stringify(transport)});
       const provider = {...pin, provider: pin.id, reconcile: effect.reconcile,
         dispatch: (key, ctx) => dispatchDeliveryEffect(effect, key, ctx)};
       await writeFile(callsPath, '');
-      await writeFile(configPath, JSON.stringify({...config, failEndpoint: `/actions/runs/${runId}/rerun`, failMessage: 'unexpected EOF'}));
-      assert.equal((await dispatchOnce(store, operationKey, provider, context)).verdict, 'reconcile-required');
+      await writeFile(configPath, JSON.stringify({...config, failEndpoint: `/actions/runs/${runId}/rerun`, failMessage}));
       const read = () => reconcileByOriginalKey(store, operationKey, provider, context);
-      assert.equal((await read()).verdict, 'reconcile-required');
-      await writeFile(configPath, JSON.stringify({...config, attempt: slice ? 3 : 2}));
-      const outcome = await read();
-      assert.equal(outcome.verdict, slice ? 'block-for-human' : 'pass');
-      if (slice) assert.equal(outcome.reason, 'verification-attempt-advanced');
-      else assert.deepEqual(outcome.receipt, {runId, previousAttempt: 1, expectedAttempt: 2});
+      let outcome = await dispatchOnce(store, operationKey, provider, context);
+      if (attempt !== null) {
+        assert.equal(outcome.verdict, 'reconcile-required');
+        assert.equal((await read()).verdict, 'reconcile-required');
+        await writeFile(configPath, JSON.stringify({...config, attempt}));
+        outcome = await read();
+      }
+      assert.equal(outcome.verdict, verdict);
+      assert.equal(store.gateIntent(operationKey).state, verdict === 'pass' ? 'confirmed' : 'failed');
+      if (scenario === 'advanced') assert.equal(outcome.reason, 'verification-attempt-advanced');
+      if (scenario === 'rejected') assert.match(outcome.reason, /HTTP 422/);
+      if (scenario === 'confirmed') assert.deepEqual(outcome.receipt, {runId, previousAttempt: 1, expectedAttempt: 2});
       assert.deepEqual(await dispatchOnce(store, operationKey, provider, context), outcome);
       assert.equal((await calls()).filter(call => call.method === 'POST').length, 1);
     });

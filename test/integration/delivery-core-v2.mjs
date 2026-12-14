@@ -128,11 +128,12 @@ try {
   for (const [issue, options, reason] of [
     [84, {mergeResponse: {httpStatus: 422}}, 'GitHub 拒绝写入 (HTTP 422)'],
     [85, {readbacks: [{state: 'closed', merged: false}]}, 'pull-request-closed-without-merge'],
-    [86, {readbacks: ['unavailable', 'merged']}, null],
+    [86, {preflightOutage: true, readbacks: ['unavailable', 'merged']}, null],
   ]) {
     const fixture = await createMergeFixture(options);
     try {
       const {input, approval, candidateSha, pr} = fixture;
+      if (options.preflightOutage) await fixture.setCheck('unavailable');
       const observed = {...target, repository: input.repository, branch: input.branch, sha: candidateSha,
         baseSha: input.baseSha, pr};
       if (!store.get(input.repository)) store.put({profile: {...profile, repository: input.repository},
@@ -147,6 +148,13 @@ try {
         dispatch: (key, ctx) => dispatchDeliveryEffect(effect, key, {...ctx, approval}),
         reconcile: (key, ctx) => effect.reconcile(key, {...ctx, approval})};
       await run(issue, [pin], [provider], async ({handle, runId}) => {
+        if (options.preflightOutage) {
+          await until('pre-merge reads back off before the first PUT', async () =>
+            (await handle.query('state')).verdict === 'read-unavailable');
+          const calls = await fixture.calls();
+          assert.ok(calls.length && calls.every(call => call.method === 'GET' && !call.available));
+          await fixture.setCheck('passed');
+        }
         if (reason) {
           const state = await until('merge needs a human', async () => {
             const current = await handle.query('state');
