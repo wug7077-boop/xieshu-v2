@@ -1,6 +1,6 @@
 import {
   ActivityCancellationType, ApplicationFailure, allHandlersFinished, condition, defineQuery,
-  defineSignal, defineUpdate, proxyActivities, setHandler, sleep,
+  defineSignal, defineUpdate, patched, proxyActivities, setHandler, sleep,
 } from '@temporalio/workflow';
 import { issueContinuation, type ContinuationSetup } from './issue-continuation';
 
@@ -108,11 +108,16 @@ export async function readOnlyAcceptance(request: Intake) {
   if (!baseline) return { phase: 'closed', acceptance: { status: 'unbound', reason: '未登记任务对话，无法回读结束回执' } };
   let conclusion: AcceptanceConclusion | null = null;
   while (!conclusion) {
+    const checked = rechecks;
     try {
       conclusion = await reads.readAcceptanceConclusion(baseline);
       if (!conclusion) await acceptanceWatch.watchAcceptanceConclusion(baseline, null);
     } catch {
-      await sleep(ACCEPTANCE_RETRY);
+      if (patched('read-only-acceptance-recheck-retry-v1')) {
+        await condition(() => rechecks > checked, ACCEPTANCE_RETRY);
+      } else {
+        await sleep(ACCEPTANCE_RETRY);
+      }
     }
   }
   await condition(allHandlersFinished);

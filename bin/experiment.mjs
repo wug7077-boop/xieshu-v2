@@ -79,7 +79,7 @@ async function save() {
 }
 
 // The mock runner lives in its own process group, including its disposable Temporal server.
-async function runSuite(cwd, runner, capture, logFile, args = [], revision) {
+async function runSuite(cwd, runner, capture, logFile, args = [], revision, compileCache) {
   const home = path.join(cwd,'.lab-home');
   await mkdir(home, { recursive: true });
   const log = createWriteStream(logFile,{flags:'wx',mode:0o600});
@@ -89,7 +89,8 @@ async function runSuite(cwd, runner, capture, logFile, args = [], revision) {
   try {
     child = spawn(process.execPath,[runner, ...args],{cwd,detached, stdio:['ignore',log.fd,log.fd],
       env:{PATH:process.env.PATH, HOME:home, TMPDIR:os.tmpdir(), LANG:'C.UTF-8', TEMPORAL_CLI:temporal,
-        XIESHU_LAB_CAPTURE_DIR:capture, ...(revision && { XIESHU_EXPERIMENT_REVISION: revision })}});
+        XIESHU_LAB_CAPTURE_DIR:capture, ...(compileCache && { NODE_COMPILE_CACHE: compileCache }),
+        ...(revision && { XIESHU_EXPERIMENT_REVISION: revision })}});
     timer = setTimeout(() => {
       const group = detached ? -child.pid : child.pid;
       try { process.kill(group, 'SIGTERM'); } catch {}
@@ -108,9 +109,9 @@ async function runSuite(cwd, runner, capture, logFile, args = [], revision) {
   }
 }
 
-async function measureIssueIntake(snapshot, capture, revision) {
+async function measureIssueIntake(snapshot, capture, revision, compileCache) {
   const dir = path.join(snapshot, '.issue-intake-measurement');
-  const failure = await runSuite(snapshot, issueRunner, capture, path.join(capture, 'issue-runner.log'), [dir, '--experiment'], revision);
+  const failure = await runSuite(snapshot, issueRunner, capture, path.join(capture, 'issue-runner.log'), [dir, '--experiment'], revision, compileCache);
   if (failure) return failure;
   const json = async filename => JSON.parse(await readFile(path.join(dir, filename), 'utf8'));
   const [report, history, state, transport, conversation] = await Promise.all(
@@ -125,9 +126,9 @@ async function measureIssueIntake(snapshot, capture, revision) {
   return null;
 }
 
-async function measureWriterContention(snapshot, capture, revision) {
+async function measureWriterContention(snapshot, capture, revision, compileCache) {
   const dir = path.join(snapshot, '.writer-contention-measurement');
-  const failure = await runSuite(snapshot, writerRunner, capture, path.join(capture, 'writer-runner.log'), [dir], revision);
+  const failure = await runSuite(snapshot, writerRunner, capture, path.join(capture, 'writer-runner.log'), [dir], revision, compileCache);
   if (failure) return failure;
   const [report, ledger, cli, transport] = await Promise.all(['report', 'ledger', 'cli', 'transport'].map(
     async name => JSON.parse(await readFile(path.join(dir, name + '.json'), 'utf8'))));
@@ -137,9 +138,9 @@ async function measureWriterContention(snapshot, capture, revision) {
   return null;
 }
 
-async function measureSliceCollection(snapshot, capture, revision) {
+async function measureSliceCollection(snapshot, capture, revision, compileCache) {
   const dir = path.join(snapshot, '.slice-collection-measurement');
-  const failure = await runSuite(snapshot, slicesRunner, capture, path.join(capture, 'slices-runner.log'), [dir], revision);
+  const failure = await runSuite(snapshot, slicesRunner, capture, path.join(capture, 'slices-runner.log'), [dir], revision, compileCache);
   if (failure) return failure;
   const json = async filename => JSON.parse(await readFile(path.join(dir, filename + '.json'), 'utf8'));
   const [report, transport, cli] = await Promise.all(['report', 'transport', 'cli'].map(json));
@@ -150,24 +151,18 @@ async function measureSliceCollection(snapshot, capture, revision) {
   return null;
 }
 
-async function measureSlicePRs(snapshot, capture, revision) {
-  const failures = [];
-  for (const [scenario, mode] of Object.entries(slicePrScenarios)) {
-    const dir = path.join(snapshot, '.' + scenario + '-measurement');
-    const failure = await runSuite(snapshot, slicePrRunner, capture, path.join(capture, scenario + '.log'), [dir, mode], revision);
-    if (failure) {
-      failures.push(scenario + ' ' + failure);
-      continue;
-    }
-    const json = async filename => JSON.parse(await readFile(path.join(dir, filename + '.json'), 'utf8'));
-    const [report, cli, transport, collectionHistory, children] = await Promise.all(
-      ['report', 'cli', 'transport', 'collection-history', 'children'].map(json));
-    if (report.controllerCommit !== revision || report.mode !== mode) throw new Error('S14 切片 PR 测量的产品提交或模式不符');
-    const history = report.status === 'unsupported' ? null : await json('history');
-    const record = {scenario, history, slicePrDelivery: {report, cli, transport, collectionHistory, children}};
-    await writeFile(path.join(capture, scenario + '.json'), JSON.stringify(record) + '\n');
-  }
-  return failures.length ? failures.join(' · ') : null;
+async function measureSlicePR(snapshot, capture, revision, compileCache, scenario, mode) {
+  const dir = path.join(snapshot, '.' + scenario + '-measurement');
+  const failure = await runSuite(snapshot, slicePrRunner, capture, path.join(capture, scenario + '.log'), [dir, mode], revision, compileCache);
+  if (failure) return scenario + ' ' + failure;
+  const json = async filename => JSON.parse(await readFile(path.join(dir, filename + '.json'), 'utf8'));
+  const [report, cli, transport, collectionHistory, children] = await Promise.all(
+    ['report', 'cli', 'transport', 'collection-history', 'children'].map(json));
+  if (report.controllerCommit !== revision || report.mode !== mode) throw new Error('S14 切片 PR 测量的产品提交或模式不符');
+  const history = report.status === 'unsupported' ? null : await json('history');
+  const record = {scenario, history, slicePrDelivery: {report, cli, transport, collectionHistory, children}};
+  await writeFile(path.join(capture, scenario + '.json'), JSON.stringify(record) + '\n');
+  return null;
 }
 
 async function measure(label, revision, driverFiles) {
@@ -192,14 +187,36 @@ async function measure(label, revision, driverFiles) {
     }
     await exec('npm',['ci','--ignore-scripts','--prefer-offline','--no-audit','--no-fund'],
       {cwd:snapshot,timeout:150_000,maxBuffer:4*1024*1024});
-    const suites = await Promise.allSettled([
-      runSuite(snapshot,harness,capture,path.join(capture,'runner.log')),
-      measureIssueIntake(snapshot, capture, revision),
-      measureWriterContention(snapshot, capture, revision),
-      measureSliceCollection(snapshot, capture, revision),
-      measureSlicePRs(snapshot, capture, revision),
-    ]);
-    const failures = suites.map(result => result.status === 'fulfilled' ? result.value : message(result.reason)).filter(Boolean);
+    const compileCache = path.join(scratch, '.node-compile-cache-' + label);
+    await mkdir(compileCache, { recursive: true });
+    // Longest-first (LPT) bounded worker pool matches 4-vCPU runners without CPU thrashing.
+    const tasks = [
+      ...Object.entries(slicePrScenarios)
+        .sort(([a], [b]) => Number(b.includes('repair')) - Number(a.includes('repair')))
+        .map(([scenario, mode]) => () => measureSlicePR(snapshot, capture, revision, compileCache, scenario, mode)),
+      () => runSuite(snapshot, harness, capture, path.join(capture, 'runner.log'), [], undefined, compileCache),
+      () => measureIssueIntake(snapshot, capture, revision, compileCache),
+      () => measureSliceCollection(snapshot, capture, revision, compileCache),
+      () => measureWriterContention(snapshot, capture, revision, compileCache),
+    ];
+    const cpus = typeof os.availableParallelism === 'function' ? os.availableParallelism() : os.cpus().length;
+    const parsedConcurrency = Number(process.env.XIESHU_EXPERIMENT_CONCURRENCY);
+    const concurrency = Number.isSafeInteger(parsedConcurrency) && parsedConcurrency > 0
+      ? Math.min(tasks.length, parsedConcurrency)
+      : Math.min(tasks.length, Math.min(4, Math.max(2, cpus)));
+    const failures = [];
+    const workers = Array.from({ length: concurrency }, async () => {
+      while (tasks.length) {
+        const task = tasks.shift();
+        try {
+          const failure = await task();
+          if (failure) failures.push(failure);
+        } catch (error) {
+          failures.push(message(error));
+        }
+      }
+    });
+    await Promise.all(workers);
     if (failures.length) side.reason = failures.join(' · ');
   } catch (error) {
     side.reason = message(error);

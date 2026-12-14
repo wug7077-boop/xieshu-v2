@@ -3,10 +3,21 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { Worker } from '@temporalio/worker';
+import { Worker, bundleWorkflowCode } from '@temporalio/worker';
 import proto from '@temporalio/proto';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const bundleCache = new Map();
+
+function workflowBundleFor(entry) {
+  const workflowsPath = path.resolve(here, '../src/engine', entry);
+  let pending = bundleCache.get(workflowsPath);
+  if (!pending) {
+    pending = bundleWorkflowCode({ workflowsPath });
+    bundleCache.set(workflowsPath, pending);
+  }
+  return pending;
+}
 
 async function replayFixture(file, entry, workflowType, verify) {
   const history = JSON.parse(await readFile(path.join(here, 'fixtures', file), 'utf8'));
@@ -20,7 +31,8 @@ async function replayHistory({events}, entry, workflowType, verify) {
   verify(events);
   const history = typeof events[0].eventTime === 'string' ? {events} :
     proto.temporal.api.history.v1.History.fromObject({events});
-  await Worker.runReplayHistory({workflowsPath: path.resolve(here, '../src/engine', entry)}, history, start.workflowId);
+  const workflowBundle = await workflowBundleFor(entry);
+  await Worker.runReplayHistory({ workflowBundle }, history, start.workflowId);
 }
 
 function activityFailure(events, name, predicate) {
@@ -133,6 +145,7 @@ test('replays both pinned manifest implementations against the v2 delivery workf
   const {histories} = JSON.parse(await readFile(path.join(here, 'fixtures/delivery-core-v2-manifest-versions.json'), 'utf8'));
   assert.equal(histories.length, 2);
   const versions = new Set();
+  const workflowBundle = await workflowBundleFor('delivery-core-v2.ts');
   for (const {events} of histories) {
     const start = events[0].workflowExecutionStartedEventAttributes;
     assert.equal(start.workflowType.name, 'deliveryCoreV2');
@@ -143,8 +156,7 @@ test('replays both pinned manifest implementations against the v2 delivery workf
     assert.equal(evaluation.manifestDigest, gateManifest.manifestDigest);
     assert.equal(activityResults(events, 'evaluateGate').length, 1);
     assert.equal(workflowResult(events.at(-1)).phase, 'closed');
-    await Worker.runReplayHistory({workflowsPath: path.resolve(here, '../src/engine/delivery-core-v2.ts')},
-      {events}, start.workflowId);
+    await Worker.runReplayHistory({ workflowBundle }, {events}, start.workflowId);
   }
   assert.deepEqual(versions, new Set(['v1', 'v2']));
 });

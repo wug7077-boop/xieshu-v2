@@ -4,11 +4,24 @@ on:
     types: [opened, synchronize, reopened]
   merge_group:
     types: [checks_requested]
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
-  delivery-checks:
+  prepare:
     runs-on: ubuntu-latest
+    outputs:
+      head_sha: ${{ steps.plan.outputs.head_sha }}
+      base_sha: ${{ steps.plan.outputs.base_sha }}
+      tested_sha: ${{ steps.plan.outputs.tested_sha }}
+      merge_date: ${{ steps.prepare.outputs.merge_date }}
+      mode: ${{ steps.plan.outputs.mode }}
+      artifact: ${{ steps.plan.outputs.artifact }}
+      has_integration: ${{ steps.plan.outputs.has_integration }}
+      suites_json: ${{ steps.plan.outputs.suites_json }}
+      receipt_json: ${{ steps.plan.outputs.receipt_json }}
     steps:
       - id: checkout
         uses: actions/checkout@v7
@@ -19,24 +32,142 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
+          cache: 'npm'
       - id: prepare
         if: github.event_name == 'pull_request' && github.run_attempt > 1
         name: Merge candidate into latest base branch
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/delivery-verification.mjs prepare
-      - run: npm ci --ignore-scripts
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
       - run: npm run check:architecture
-      - run: npm test
-      - id: verify
-        name: Verify affected delivery paths
+      - id: plan
+        name: Plan verification matrix
         env:
           CHECKED_OUT_SHA: ${{ steps.prepare.outputs.commit || steps.checkout.outputs.commit }}
           MERGED_BASE_SHA: ${{ steps.prepare.outputs.base }}
-        run: node scripts/delivery-verification.mjs
+        run: node scripts/delivery-verification.mjs plan
+
+  unit-tests:
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: ${{ (github.event_name == 'pull_request' && github.run_attempt > 1) && '0' || '1' }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - if: github.event_name == 'pull_request' && github.run_attempt > 1
+        name: Reproduce rerun merge snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RERUN_BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+          RERUN_MERGE_DATE: ${{ needs.prepare.outputs.merge_date }}
+          EXPECTED_TESTED_SHA: ${{ needs.prepare.outputs.tested_sha }}
+        run: node scripts/delivery-verification.mjs prepare
+      - name: Cache Node compile cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/xieshu-node-compile-cache
+          key: node-compile-cache-unit-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            node-compile-cache-unit-${{ matrix.shard }}-${{ runner.os }}-${{ runner.arch }}-node24-
+            node-compile-cache-unit-
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+      - name: Run unit test shard ${{ matrix.shard }}/4
+        shell: bash
+        run: NODE_COMPILE_CACHE="$HOME/.cache/xieshu-node-compile-cache" node scripts/run-unit-shard.mjs ${{ matrix.shard }} 4
+
+  integration:
+    needs: [prepare]
+    if: needs.prepare.outputs.has_integration == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        suite: ${{ fromJSON(needs.prepare.outputs.suites_json || '["none"]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: ${{ (github.event_name == 'pull_request' && github.run_attempt > 1) && '0' || '1' }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - if: github.event_name == 'pull_request' && github.run_attempt > 1
+        name: Reproduce rerun merge snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RERUN_BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+          RERUN_MERGE_DATE: ${{ needs.prepare.outputs.merge_date }}
+          EXPECTED_TESTED_SHA: ${{ needs.prepare.outputs.tested_sha }}
+        run: node scripts/delivery-verification.mjs prepare
+      - name: Cache Temporal CLI
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/xieshu-temporal-cli
+          key: temporal-cli-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bin/setup-experiment.sh') }}
+      - name: Cache Node compile cache
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/xieshu-node-compile-cache
+          key: node-compile-cache-int-${{ runner.os }}-${{ runner.arch }}-node24-${{ hashFiles('package-lock.json') }}
+          restore-keys: |
+            node-compile-cache-int-${{ runner.os }}-${{ runner.arch }}-node24-
+            node-compile-cache-
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+      - name: Install pinned Temporal CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          TEMPORAL_CLI="$HOME/.cache/xieshu-temporal-cli/temporal" npm run experiment:setup
+          mkdir -p "$HOME/.cache/xieshu-temporal-cli"
+          cli="$(git rev-parse --path-format=absolute --git-common-dir)/experiment-tools/temporal"
+          if [[ ! -f "$HOME/.cache/xieshu-temporal-cli/temporal" ]]; then
+            install -m 755 "$cli" "$HOME/.cache/xieshu-temporal-cli/temporal"
+          fi
+      - name: Run integration suite
+        shell: bash
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          set -euo pipefail
+          cli="$(git rev-parse --path-format=absolute --git-common-dir)/experiment-tools/temporal"
+          NODE_COMPILE_CACHE="$HOME/.cache/xieshu-node-compile-cache" TEMPORAL_CLI="$cli" node scripts/run-integration.mjs "$SUITE"
+
+  delivery-checks:
+    needs: [prepare, unit-tests, integration]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - id: finalize
+        name: Finalize delivery verification receipt
+        env:
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          UNIT_RESULT: ${{ needs.unit-tests.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+          HAS_INTEGRATION: ${{ needs.prepare.outputs.has_integration }}
+          RECEIPT_JSON: ${{ needs.prepare.outputs.receipt_json }}
+        run: node scripts/delivery-verification.mjs finalize
       - name: Save verification receipt
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ steps.verify.outputs.artifact }}
+          name: ${{ steps.finalize.outputs.artifact }}
           path: ${{ runner.temp }}/delivery-verification.json
           if-no-files-found: error
