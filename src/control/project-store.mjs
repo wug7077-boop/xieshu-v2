@@ -1019,12 +1019,15 @@ function gateIntentStore(db, atomic, available) {
     return atomic(action);
   }
 
+  const retryablePreWriteFailure = error => error?.verdict === 'read-unavailable' ||
+    (error?.verdict === 'block-for-human' && error?.retryableOnRecheck === true);
+
   function ensureGateIntent(binding, {retryReadUnavailable = false} = {}) {
     return write(() => {
       const prior = gateIntent(binding.operationKey);
       if (prior) {
         if (gateIntentScope.some(field => prior[field] !== binding[field])) throw new Error('门禁意图操作键绑定不匹配');
-        if (!retryReadUnavailable || prior.state !== 'failed' || prior.error?.verdict !== 'read-unavailable') return prior;
+        if (!retryReadUnavailable || prior.state !== 'failed' || !retryablePreWriteFailure(prior.error)) return prior;
         // Only explicit evidence that the previous call stopped before an external write permits a retry.
         db.prepare("UPDATE gate_intents SET state='intent-recorded', error_json=NULL, updated_at=? WHERE operation_key=?")
           .run(new Date().toISOString(), prior.operationKey);

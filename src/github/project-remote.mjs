@@ -22,11 +22,13 @@ export async function refTip(repository, branch, request = api) {
   return ref?.ref === 'refs/heads/' + branch && ref.object?.type === 'commit' ? ref.object.sha : null;
 }
 
+export const NON_REGULAR_REPO_FILE = 'NON_REGULAR_REPO_FILE';
+
 export async function readRepoFile(repository, path, ref, request = api) {
   const file = await optional(request(repository, 'contents/' + encodePath(path) + '?ref=' + encodeURIComponent(ref)));
   if (!file) return null;
   if (file.type !== 'file' || file.encoding !== 'base64' || file.target || file.submodule_git_url) {
-    throw new Error('需要普通仓库文件：' + path);
+    throw Object.assign(new Error('需要普通仓库文件：' + path), {code: NON_REGULAR_REPO_FILE});
   }
   return {sha: file.sha, text: Buffer.from(file.content, 'base64').toString('utf8')};
 }

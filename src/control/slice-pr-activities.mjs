@@ -11,6 +11,7 @@ import { sliceDeliveryTarget } from '../domain/slice-delivery.mjs';
 import { githubActivitiesFor, verifyLocalRepair } from '../github/activities.mjs';
 import { decodePayload } from './slice-delivery-source.mjs';
 import { deliveryCoreActivities } from './delivery-core-activities.mjs';
+import { createWorkflowBlobResolver } from './managed-workflow-blob.mjs';
 import { noteWorktreeBindings } from './worktree-naming.mjs';
 import { CANDIDATE_INTERVAL_MS, CHECK_INTERVAL_MS, watchForChange } from './activity-watch.mjs';
 
@@ -36,7 +37,7 @@ export function sliceDeliveryManifest(maxRepairs) {
 
 const pending = {status: 'pending'};
 const applied = receipt => ({status: 'applied', receipt});
-const rejected = (verdict, reason) => ({status: 'rejected', error: {verdict, reason}});
+const rejected = (verdict, reason, extra) => ({status: 'rejected', error: {verdict, reason, ...extra}});
 
 function readback(receipt, matches, project = value => value) {
   if (receipt?.status === 'confirmed' && matches(receipt)) return applied(project(receipt));
@@ -46,9 +47,22 @@ function readback(receipt, matches, project = value => value) {
 }
 
 function checkVerdict({target, gate, round}, result, allowedPaths) {
-  if (result.status === 'read-unavailable') return {verdict: 'read-unavailable', reason: 'verification-read-unavailable'};
+  if (result.status === 'read-unavailable') {
+    return {
+      verdict: 'read-unavailable',
+      reason: 'verification-read-unavailable',
+      ...(result.summary && {summary: result.summary}),
+    };
+  }
   if (result.status === 'stale' || result.head !== target.sha) {
     return {verdict: 'block-for-human', reason: result.summary ?? 'verification-target-changed'};
+  }
+  if (result.status === 'config-drift') {
+    return {
+      verdict: 'block-for-human',
+      reason: result.reason ?? 'project-ci-config-drift',
+      ...(result.summary && {summary: result.summary}),
+    };
   }
   if (result.status === 'failed') {
     const repair = allowedPaths && round === 1 && gate.id === 'candidate-verification';
@@ -66,14 +80,15 @@ function repairPublication({target, previousPublication}) {
     ? {pr: target.pr, previousSha: previousPublication.sha} : undefined;
 }
 
-function childDelivery({delivery, initial, slice, targetTree, request, project, managed, directory, childRunId, slicePathPolicy}) {
+function childDelivery({delivery, initial, slice, targetTree, request, project, managed, resolveWorkflowBlob, directory, childRunId, slicePathPolicy}) {
   const {sourceWorkflowId, sourceRunId, issue} = request;
   const {input} = delivery;
   const {workflowId, workspaceIdentity, branch, sessionId, gateManifest, maxRepairs} = input;
   const filename = path.join(directory, 'delivery-core.sqlite');
   const allowedPaths = maxRepairs === 1 ? slice.allowedPaths : undefined;
-  const binding = {project, managed, workflowId, candidateSha: initial.sha, allowedPaths, slicePathPolicy, workspaceIdentity,
-    worktreePath: targetTree.tree.path, sessionId, branch, approvalFile: path.join(directory, 'approval.json'),
+  const binding = {project, managed, ...(resolveWorkflowBlob && {resolveWorkflowBlob}), workflowId, candidateSha: initial.sha,
+    allowedPaths, slicePathPolicy, workspaceIdentity, worktreePath: targetTree.tree.path, sessionId, branch,
+    approvalFile: path.join(directory, 'approval.json'),
     source: {workflowId: sourceWorkflowId, runId: sourceRunId, slices: input.sliceDelivery.slices, issue}};
 
   async function requireWorktree({writer = false} = {}) {
@@ -228,6 +243,10 @@ function childDelivery({delivery, initial, slice, targetTree, request, project, 
           if (['InitialReadUnavailable', 'MergeCheckPendingBeforeWrite', 'FeedbackTargetUnavailable'].includes(error?.constructor?.name)) {
             return rejected('read-unavailable', error.message);
           }
+          if (id === 'merge-candidate' &&
+              ['project-ci-config-drift', 'candidate-workflow-drift'].includes(error?.conflictReason)) {
+            return rejected('block-for-human', error.conflictReason, {retryableOnRecheck: true});
+          }
           if (error.conflictReason || ['SensitivePathsBlocked', 'BaseBranchDiverged',
             'MergeVerificationChangedBeforeWrite'].includes(error.type)) {
             return rejected('block-for-human', error.message);
@@ -286,10 +305,17 @@ const childActivityNames = [
   'acknowledgeContinuationFinish', 'readContinuationResult', 'watchDeliveryTarget',
 ];
 
-export function slicePrActivities({request, targets, project, approvalRoot, handle, runId, managed, sliceRepairPolicies}) {
+export function slicePrActivities({request, targets, project, approvalRoot, handle, runId, managed, sliceRepairPolicies, filename}) {
   const {workflowId, slices, deliveries, integration} = request;
   const byWorkflow = new Map(deliveries.map(delivery => [delivery.input.workflowId, delivery]));
   const children = new Map();
+  const resolveWorkflowBlob = createWorkflowBlobResolver({
+    filename,
+    repository: project.repository,
+    operationId: workflowId,
+    project,
+    managed,
+  });
 
   async function registeredChild(execution) {
     const {events} = await handle.fetchHistory();
@@ -329,7 +355,7 @@ export function slicePrActivities({request, targets, project, approvalRoot, hand
       }
       if (!initial) throw new Error('未取得原交付 Run 的整合候选回执');
       child = childDelivery({delivery, initial, slice: slices.find(slice => slice.id === delivery.id),
-        targetTree: targets.get(delivery.id), request, project, managed, directory, childRunId: execution.runId,
+        targetTree: targets.get(delivery.id), request, project, managed, resolveWorkflowBlob, directory, childRunId: execution.runId,
         slicePathPolicy: sliceRepairPolicies?.get(delivery.id)});
       children.set(execution.runId, child);
     }
