@@ -111,7 +111,12 @@ function operationId(workflowId, key) {
   return `${value.slice(0, 8)}-${value.slice(8, 12)}-${value.slice(12, 16)}-${value.slice(16, 20)}-${value.slice(20)}`;
 }
 
-function messageBody(input, receipt, runtime) {
+const PRE_PUBLISH_BASE_DRIFT_PROMPT =
+  '请根据以上反馈在当前工作树同步最新目标分支（rebase 或 merge），处理冲突并重新完成验证。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：';
+const STANDARD_FEEDBACK_PROMPT =
+  '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：';
+
+function messageBody(input, receipt, runtime, { legacyPublishedBaseDriftPrompt = false } = {}) {
   const reviewBlock = receipt.reviewFeedback
     ? formatReviewFeedbackBlock(receipt.reviewFeedback, { wellFormed: runtime.wellFormedFeedback !== false })
     : '';
@@ -120,10 +125,10 @@ function messageBody(input, receipt, runtime) {
     : '';
   const prePublish = (receipt.pathGate || receipt.baseDrift || Boolean(reviewBlock)) && receipt.pr == null;
   const prompt = receipt.baseDrift
-    ? (receipt.pr == null
-      ? '请根据以上反馈在当前工作树同步最新目标分支（rebase 或 merge），处理冲突并重新完成验证。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：'
+    ? (receipt.pr == null || legacyPublishedBaseDriftPrompt
+      ? PRE_PUBLISH_BASE_DRIFT_PROMPT
       : `请根据以上反馈在当前工作树使用 git merge 同步最新目标分支，处理冲突并重新完成验证。严禁 rebase、commit --amend 或任何改写已发布 PR 历史的操作；新提交必须同时保留原已发布提交 ${receipt.sha} 与最新目标分支为祖先，以保证发布门禁快进推送原 PR。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：`)
-    : '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：';
+    : STANDARD_FEEDBACK_PROMPT;
   return [
     `workflowId: ${input.workflowId}`,
     `key: ${receipt.key}`,
@@ -324,7 +329,11 @@ function feedbackOperation(input, receipt, runtime) {
   const dir = runtime.receiptDir ?? process.env.V2_RECEIPT_DIR;
   if (!dir) throw new Error('V2_RECEIPT_DIR must explicitly name the local feedback receipt directory');
   const id = operationId(input.workflowId, receipt.key);
-  return { id, file: path.join(dir, id + '.json'), body: messageBody(input, receipt, runtime), subject: '候选反馈 ' + receipt.key };
+  const body = messageBody(input, receipt, runtime);
+  const compatibleBodies = receipt.baseDrift && receipt.pr != null
+    ? [body, messageBody(input, receipt, runtime, { legacyPublishedBaseDriftPrompt: true })]
+    : [body];
+  return { id, file: path.join(dir, id + '.json'), body, compatibleBodies, subject: '候选反馈 ' + receipt.key };
 }
 
 async function readIntent(input, operation) {
@@ -334,7 +343,7 @@ async function readIntent(input, operation) {
   const record = JSON.parse(text);
   if (record.operationId !== operation.id || record.workflowId !== input.workflowId ||
       record.sessionId !== input.sessionId || record.workspaceIdentity !== input.workspaceIdentity ||
-      record.body !== operation.body || !['pending', 'complete'].includes(record.state)) {
+      !operation.compatibleBodies.includes(record.body) || !['pending', 'complete'].includes(record.state)) {
     throw new Error('receipt key already has a different feedback payload or target');
   }
   return record;
@@ -345,7 +354,8 @@ async function readFeedbackResult(input, target, operation, record) {
   if (record.state === 'complete' && typeof record.messageId === 'string' && record.messageId) {
     return { status: 'confirmed', messageId: record.messageId };
   }
-  let id = findOrcaStatusMessage(target.history, operation);
+  const expectedBody = record.body;
+  let id = findOrcaStatusMessage(target.history, { ...operation, body: expectedBody });
   if (!id && record.nativeRequestId) {
     const result = parseJson(await run(input, cliPath(),
       ['orchestration', 'request-show', '--request', record.nativeRequestId, '--json', '--full']),
@@ -353,7 +363,7 @@ async function readFeedbackResult(input, target, operation, record) {
     const message = result.receipt?.message;
     if (result.state === 'completed' && result.requestId === record.nativeRequestId &&
         result.method === 'orchestration.send' && message?.to_handle === target.session &&
-        message.subject === operation.subject && message.body === operation.body &&
+        message.subject === operation.subject && message.body === expectedBody &&
         typeof message.id === 'string' && message.id) id = message.id;
   }
   if (!id) return { status: 'pending' };
@@ -413,7 +423,7 @@ export async function sendFeedback(input, receipt, runtime = {}) {
     const attemptedAt = new Date().toISOString();
     reserved = await writeReceipt(operation.file + '.attempt', { attemptedAt }, true);
     if (reserved) {
-      record = { ...record, attemptedAt };
+      record = { ...record, body: operation.body, attemptedAt };
       await writeReceipt(operation.file, record);
     } else {
       record = await readIntent(input, operation);
@@ -429,7 +439,7 @@ export async function sendFeedback(input, receipt, runtime = {}) {
   await checkWriter();
   const sendArgs = ['orchestration', 'send', '--to', target.session,
     ...(coordinator ? ['--from', coordinator] : []),
-    '--type', 'status', '--subject', operation.subject, '--body', operation.body, '--json', '--full'];
+    '--type', 'status', '--subject', operation.subject, '--body', record.body, '--json', '--full'];
   const sendOptions = coordinator ? (() => {
     const env = orcaTerminalEnvironment();
     delete env.ORCA_TERMINAL_HANDLE;
