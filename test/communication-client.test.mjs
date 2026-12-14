@@ -2378,3 +2378,84 @@ test('取消关联草稿条目后提示将按普通留言发送', async () => {
   assert.equal(page.node('draft-proposal').hidden, true);
   assert.match(page.node('feedback').textContent, /已取消关联草稿条目/);
 });
+
+test('merge approval and review risk acceptance retain original decisionId/operationKey and reason lock when 503 uncertain is followed by temporary 403', async () => {
+  const sha = 'a'.repeat(40);
+  const mergeAttempts = [];
+  const riskAttempts = [];
+  const page = await openPage([
+    [/^api\/service$/, () => ({body: {service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel', actor: user}})],
+    [/^api\/threads\?/, () => ({body: {threads: [thread({threadId: THREAD, issue: 17})]}})],
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {
+      thread: thread({threadId: THREAD, issue: 17}),
+      channel: 'parallel',
+      requests: [],
+      references: {},
+      investigations: [],
+      events: [],
+      availableActions: ['merge-approval'],
+      driveState: approvalWait(42, sha),
+    }})],
+    [new RegExp(`^api/threads/${THREAD}/merge-approvals$`), body => {
+      mergeAttempts.push({...body});
+      if (mergeAttempts.length === 1) return {status: 503, body: {error: '控制端超时', code: 'control-end-timeout'}};
+      if (mergeAttempts.length === 2) return {status: 403, body: {error: '暂未授权', code: 'scope-denied'}};
+      return {status: 200, body: {status: 'accepted', pr: body.pr, sha: body.sha, decisionId: body.decisionId}};
+    }],
+  ], {search: `?thread=${THREAD}`});
+
+  const clickMerge = async () => {
+    const button = page.node('thread-actions').querySelector('button[data-action="merge-approval"]');
+    assert.ok(button);
+    await button.fire('click');
+    await page.settle();
+  };
+  await clickMerge();
+  await clickMerge();
+  await clickMerge();
+  assert.equal(mergeAttempts.length, 3);
+  assert.equal(mergeAttempts[1].decisionId, mergeAttempts[0].decisionId);
+  assert.equal(mergeAttempts[2].decisionId, mergeAttempts[0].decisionId);
+  assert.equal(mergeAttempts[2].operationKey, mergeAttempts[0].operationKey);
+
+  // Switch waiting kind to review-risk-decision and verify reason input stays locked across 503 -> 403 -> 200.
+  const riskPage = await openPage([
+    [/^api\/service$/, () => ({body: {service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel', actor: user}})],
+    [/^api\/threads\?/, () => ({body: {threads: [thread({threadId: THREAD, issue: 17})]}})],
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {
+      thread: thread({threadId: THREAD, issue: 17}),
+      channel: 'parallel',
+      requests: [],
+      references: {},
+      investigations: [],
+      events: [],
+      availableActions: ['review-risk-acceptance'],
+      driveState: reviewRiskWait(sha),
+    }})],
+    [new RegExp(`^api/threads/${THREAD}/review-risk-acceptances$`), body => {
+      riskAttempts.push({...body});
+      if (riskAttempts.length === 1) return {status: 503, body: {error: '控制端超时', code: 'control-end-timeout'}};
+      if (riskAttempts.length === 2) return {status: 403, body: {error: '暂未授权', code: 'scope-denied'}};
+      return {status: 200, body: {status: 'accepted', sha: body.sha, decisionId: body.decisionId}};
+    }],
+  ], {search: `?thread=${THREAD}`});
+
+  const reasonBox = () => riskPage.node('thread-actions').querySelector('textarea, input');
+  const submitRisk = async () => {
+    const button = riskPage.node('thread-actions').querySelector('button[data-action="review-risk-acceptance"]');
+    assert.ok(button);
+    await button.fire('click');
+    await riskPage.settle();
+  };
+  reasonBox().value = '已人工核实风险';
+  await reasonBox().fire('input');
+  await submitRisk();
+  assert.equal(reasonBox().disabled, true);
+  await submitRisk();
+  assert.equal(reasonBox().disabled, true, '503 后遇临时 403 仍须锁定原理由框');
+  await submitRisk();
+  assert.equal(riskAttempts.length, 3);
+  assert.equal(riskAttempts[2].decisionId, riskAttempts[0].decisionId);
+  assert.equal(riskAttempts[2].operationKey, riskAttempts[0].operationKey);
+  assert.equal(riskAttempts[2].reason, '已人工核实风险');
+});

@@ -15,5 +15,13 @@ try {
   }
 } catch {
   // An unavailable hook or state must not prevent the client from finishing.
+  if (!agent) {
+    const index = process.argv.indexOf('--agent');
+    if (index >= 0) agent = process.argv[index + 1];
+    else {
+      const flag = process.argv.find(arg => arg.startsWith('--agent='));
+      if (flag) agent = flag.slice('--agent='.length);
+    }
+  }
 }
 console.log(JSON.stringify(formatStopOutput(agent, decision)));

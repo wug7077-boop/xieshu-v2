@@ -145,3 +145,44 @@ test('issue continuation starter resolves from INIT_CWD or an explicitly supplie
   })));
   assert.deepEqual(fixture.lookups(), [tree, source]);
 });
+
+test('bin/xieshu.mjs exits 1 with clear diagnostics for non-git, non-GitHub origin, unregistered, and removed repos', t => {
+  const xieshuCli = fileURLToPath(new URL('../bin/xieshu.mjs', import.meta.url));
+  const dir = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'xieshu-cli-errors-')));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const registry = path.join(dir, 'registry.sqlite');
+  const run = (args, cwd) => spawnSync(process.execPath, [xieshuCli, ...args], {
+    cwd,
+    env: { ...process.env, XIESHU_PROJECT_STATE: registry },
+    encoding: 'utf8',
+    timeout: 10_000,
+  });
+
+  const nonGit = run(['status'], dir);
+  assert.equal(nonGit.status, 1);
+  assert.match(nonGit.stderr, /没有可读的 Git origin/);
+
+  const nonGithubRepo = path.join(dir, 'non-github');
+  execFileSync('git', ['init', '-q', '-b', 'main', nonGithubRepo]);
+  execFileSync('git', ['remote', 'add', 'origin', 'https://gitlab.example.invalid/org/repo.git'], { cwd: nonGithubRepo });
+  const nonGithub = run(['status'], nonGithubRepo);
+  assert.equal(nonGithub.status, 1);
+  assert.match(nonGithub.stderr, /须指向 GitHub 仓库/);
+
+  const unregisteredRepo = path.join(dir, 'unregistered');
+  execFileSync('git', ['init', '-q', '-b', 'main', unregisteredRepo]);
+  execFileSync('git', ['remote', 'add', 'origin', 'https://github.com/example/unregistered.git'], { cwd: unregisteredRepo });
+  const unregistered = run(['status'], unregisteredRepo);
+  assert.equal(unregistered.status, 1);
+  assert.match(unregistered.stderr, /当前仓库尚未登记/);
+
+  const store = openProjectStore(registry);
+  try {
+    store.put({ profile: { repository: 'example/unregistered' }, state: 'removed' });
+  } finally {
+    store.close();
+  }
+  const removed = run(['status'], unregisteredRepo);
+  assert.equal(removed.status, 1);
+  assert.match(removed.stderr, /当前仓库已退出协枢/);
+});

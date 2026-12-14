@@ -681,3 +681,31 @@ test('AC3 C2 运行期验证：禁用 DSH 与 Cordis 加载时，控制端观察
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
+
+test('check-architecture.mjs fails when hook-closure-baseline.json references a missing hook entry', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-arch-missing-hook-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(path.join(dir, 'scripts'), { recursive: true });
+  await mkdir(path.join(dir, 'src'), { recursive: true });
+  await mkdir(path.join(dir, 'bin'), { recursive: true });
+  await mkdir(path.join(dir, 'packages'), { recursive: true });
+  await symlink(path.join(repoRoot, 'node_modules'), path.join(dir, 'node_modules'));
+  const { copyFile } = await import('node:fs/promises');
+  await copyFile(path.join(repoRoot, '.dependency-cruiser.cjs'), path.join(dir, '.dependency-cruiser.cjs'));
+  await copyFile(path.join(repoRoot, 'package.json'), path.join(dir, 'package.json'));
+  await copyFile(path.join(repoRoot, 'scripts/check-architecture.mjs'), path.join(dir, 'scripts/check-architecture.mjs'));
+  await copyFile(path.join(repoRoot, 'scripts/hook-closure.mjs'), path.join(dir, 'scripts/hook-closure.mjs'));
+  await writeFile(path.join(dir, 'src/dummy.mjs'), 'export const ok = true;\n');
+  await writeFile(path.join(dir, 'scripts/hook-closure-baseline.json'), JSON.stringify({
+    packages: [],
+    hooks: { 'bin/non-existent-hook.mjs': { local: [], builtins: [], packages: [] } },
+  }, null, 2));
+
+  const res = spawnSync(process.execPath, [path.join(dir, 'scripts/check-architecture.mjs')], {
+    cwd: dir,
+    encoding: 'utf8',
+    timeout: 30_000,
+  });
+  assert.notEqual(res.status, 0, res.stdout + res.stderr);
+  assert.match(res.stderr, /hook-reviewed-closure/);
+});

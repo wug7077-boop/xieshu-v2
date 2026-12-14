@@ -244,3 +244,35 @@ test('卸载会等待在途冒烟结束，隔离夹具照常清理', async () =>
   assert.equal((await inflight).verdict, 'passed');
   await assert.rejects(async () => controller.catalog(), /正在停止/);
 });
+
+test('api/smoke and api/health reject PUT, DELETE, and PATCH with 405 and Allow header', async t => {
+  const invoked = [];
+  const fakeController = {
+    catalog: async () => ({}),
+    projects: async () => ({}),
+    worktrees: async () => ({}),
+    health: async () => { invoked.push('health'); return { ok: true }; },
+    smoke: async () => { invoked.push('smoke'); return { ok: true }; },
+  };
+  const { createServer } = await import('node:http');
+  const { createHandler } = await import('../packages/gate-diagnostics/src/http.mjs');
+  let handler;
+  const server = createServer((req, res) => handler(req, res));
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  handler = createHandler(origin, fakeController);
+  t.after(() => new Promise(resolve => server.close(resolve)));
+
+  for (const [route, expectedAllow] of [['api/smoke', 'POST'], ['api/health', 'GET, HEAD, POST']]) {
+    for (const method of ['PUT', 'DELETE', 'PATCH']) {
+      const res = await fetch(`${origin}${mount}${route}`, {
+        method,
+        headers: { Origin: origin, 'Content-Type': 'application/json' },
+        body: JSON.stringify(route === 'api/smoke' ? { id: 'sensitive-path' } : {}),
+      });
+      assert.equal(res.status, 405, `${method} ${route}`);
+      assert.equal(res.headers.get('allow'), expectedAllow, `${method} ${route}`);
+    }
+  }
+  assert.deepEqual(invoked, []);
+});

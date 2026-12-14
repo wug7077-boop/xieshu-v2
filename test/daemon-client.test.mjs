@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createDaemonProxy, isControlEnd } from '@xieshu-v2/daemon-client';
+import { createDaemonCommand, createDaemonEventProxy, createDaemonProxy, isControlEnd } from '@xieshu-v2/daemon-client';
 
 const origin = 'http://127.0.0.1:4328';
 const api = 'http://127.0.0.1:4330';
@@ -120,4 +120,118 @@ test('redirects and timeouts are unavailable, malformed JSON preserves upstream 
   assert.ok(!requests.includes('/redirect-target'));
   const invalid = await proxy({ route: 'invalid', method: 'GET' });
   assert.deepEqual(invalid, { status: 502, body: { error: '控制端沟通接口返回了无法识别的内容', code: 'bad-response' } });
+});
+
+async function listen(t, handler) {
+  const server = createServer(handler);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    server.closeAllConnections();
+    return new Promise(resolve => server.close(resolve));
+  });
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+test('createDaemonEventProxy enforces loopback api, GET/HEAD methods, 4xx passthrough, 5xx/non-SSE fallback, and lifecycle abort', async t => {
+  for (const bad of ['http://example.org', 'https://127.0.0.1:4330', 'http://127.0.0.1:4330/v1']) {
+    assert.throws(() => createDaemonEventProxy({ api: bad, credentialFile: '' }), /本机回环地址/);
+  }
+  let mode = '403';
+  const seen = [];
+  const upstream = await listen(t, (req, res) => {
+    seen.push({ method: req.method, url: req.url, lastEventId: req.headers['last-event-id'], auth: req.headers.authorization });
+    if (mode === '403') return res.writeHead(403, { 'content-type': 'application/json' }).end('{"error":"denied"}');
+    if (mode === 'wrong-type') return res.writeHead(200, { 'content-type': 'text/plain' }).end('not sse');
+    if (mode === '500') return res.writeHead(500, { 'content-type': 'text/plain' }).end('boom');
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+    res.write('id: 9\nevent: change\ndata: {}\n\n');
+    setTimeout(() => res.destroy(), 20);
+  });
+  const { file, token } = await credential(t, upstream);
+  const lifecycle = new AbortController();
+  const proxy = createDaemonEventProxy({ api: upstream, credentialFile: file, signal: lifecycle.signal });
+  const proxyOrigin = await listen(t, (req, res) => proxy(req, res, new URL(req.url, 'http://127.0.0.1').search));
+
+  for (const method of ['POST', 'PUT', 'DELETE']) {
+    const res = await fetch(proxyOrigin + '/events', { method });
+    assert.equal(res.status, 405);
+    assert.equal(res.headers.get('allow'), 'GET, HEAD');
+  }
+  assert.equal(seen.length, 0);
+
+  const forbidden = await fetch(proxyOrigin + '/events?repository=acme%2Fdemo', { headers: { 'Last-Event-ID': '42' } });
+  assert.equal(forbidden.status, 403);
+  assert.deepEqual(seen[0], { method: 'GET', url: '/v1/events?repository=acme%2Fdemo', lastEventId: '42', auth: 'Bearer ' + token });
+
+  for (const m of ['wrong-type', '500']) {
+    mode = m;
+    const getRes = await fetch(proxyOrigin + '/events');
+    assert.equal(getRes.status, 200, m);
+    assert.equal(await getRes.text(), 'retry: 1500\n\n');
+    assert.equal((await fetch(proxyOrigin + '/events', { method: 'HEAD' })).status, 503, m + ' HEAD');
+  }
+
+  mode = 'stream-drop';
+  const streamRes = await fetch(proxyOrigin + '/events');
+  assert.equal(streamRes.status, 200);
+  const chunks = [];
+  try {
+    for await (const chunk of streamRes.body) chunks.push(Buffer.from(chunk).toString('utf8'));
+  } catch { /* expected drop */ }
+  assert.match(chunks.join(''), /id: 9/);
+
+  lifecycle.abort();
+  assert.equal((await fetch(proxyOrigin + '/events')).status, 503);
+});
+
+test('createDaemonCommand preserves operationKey on origin rejection, handles 502 bad-response, 409 codes, and drains on dispose', async t => {
+  const started = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let mode = 'bad-json';
+  let upstreamHits = 0;
+  const upstream = await listen(t, async (req, res) => {
+    for await (const _chunk of req) { /* drain */ }
+    upstreamHits++;
+    if (mode === 'bad-json') return res.writeHead(200, { 'content-type': 'application/json' }).end('not-json');
+    if (mode === '409') return res.writeHead(409, { 'content-type': 'application/json' }).end(JSON.stringify({ error: '版本冲突', code: 'idempotency-payload-mismatch' }));
+    started.resolve();
+    await release.promise;
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ state: 'paused' }));
+  });
+  const { file } = await credential(t, upstream);
+  const cmd = createDaemonCommand({ api: upstream, credentialFile: file, origin }, 'projects/pause');
+
+  for (const badOrigin of [undefined, 'http://evil.example']) {
+    await assert.rejects(
+      cmd.run({ repository: 'acme/demo', operationKey: 'op-1' }, badOrigin),
+      err => err.status === 403 && err.operationKey === 'op-1',
+    );
+  }
+  assert.equal(upstreamHits, 0);
+
+  await assert.rejects(
+    cmd.run({ repository: 'acme/demo', operationKey: 'op-2' }, origin),
+    err => err.status === 502 && err.code === 'bad-response' && err.operationKey === 'op-2',
+  );
+
+  mode = '409';
+  await assert.rejects(
+    cmd.run({ repository: 'acme/demo', operationKey: 'op-3' }, origin),
+    err => err.status === 409 && err.code === 'idempotency-payload-mismatch' && err.operationKey === 'op-3',
+  );
+
+  mode = 'slow';
+  const inflight = cmd.run({ repository: 'acme/demo', operationKey: 'op-4' }, origin);
+  await started.promise;
+  let drained = false;
+  const disposing = cmd.dispose().then(() => { drained = true; });
+  await assert.rejects(
+    cmd.run({ repository: 'acme/demo', operationKey: 'op-5' }, origin),
+    err => err.status === 503 && err.code === 'control-end-unavailable' && err.operationKey === 'op-5',
+  );
+  assert.equal(drained, false);
+  release.resolve();
+  assert.deepEqual(await inflight, { state: 'paused' });
+  await disposing;
+  assert.equal(drained, true);
 });

@@ -735,3 +735,16 @@ test('Stop CLI reads the project guard setting across archive retirement', async
     assert.equal(cli(f, payload(f, '')).output.decision, 'block');
   } finally { store.close(); }
 });
+
+test('bin/stop-guard-hook.mjs preserves Antigravity protocol fallback when parseArgs fails', () => {
+  const hookScript = fileURLToPath(new URL('../bin/stop-guard-hook.mjs', import.meta.url));
+  for (const args of [['--agent', 'antigravity', '--unknown-flag'], ['--agent=antigravity', '--unknown-flag']]) {
+    const res = spawnSync(process.execPath, [hookScript, ...args], {
+      input: '{}',
+      encoding: 'utf8',
+      timeout: 10_000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    assert.deepEqual(JSON.parse(res.stdout), {decision: ''});
+  }
+});

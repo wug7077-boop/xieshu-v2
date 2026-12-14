@@ -989,8 +989,11 @@ async function submitMergeApproval(sourceThreadId, pr, sha) {
       showFeedback('已受理合并批准（PR #' + receipt.pr + ' · 决定 ID ' + receipt.decisionId + '），原 Run 正在合并前复核。', 'ok');
     }
   } catch (error) {
-    if (!error.status || error.status >= 500) {
+    const keepUncertain = !error.status || error.status === 408 || error.status >= 500 || error.code === 'bad-response'
+      || (current.hadUncertain && !(error.status === 409 && TERMINAL_REJECTION_CODES.has(error.code)));
+    if (keepUncertain) {
       current.status = 'uncertain';
+      current.hadUncertain = true;
       current.message = '提交结果不明，再次点击将沿用同一决定 ID（' + current.decisionId + '）核对，不会重复批准。';
       if (inView()) {
         showFeedback(error.message + ' 提交结果不明，再次点击将沿用同一决定 ID 核对，不会重复批准。', 'error');
@@ -1058,8 +1061,11 @@ async function submitReviewRiskAcceptance(sourceThreadId, sha, reasonInput) {
       showFeedback('已受理审查停损风险放行（决定 ID ' + receipt.decisionId + '），原 Run 正在发布候选。', 'ok');
     }
   } catch (error) {
-    if (!error.status || error.status >= 500) {
+    const keepUncertain = !error.status || error.status === 408 || error.status >= 500 || error.code === 'bad-response'
+      || (current.hadUncertain && !(error.status === 409 && TERMINAL_REJECTION_CODES.has(error.code)));
+    if (keepUncertain) {
       current.status = 'uncertain';
+      current.hadUncertain = true;
       current.message = '提交结果不明，再次点击将沿用同一决定 ID（' + current.decisionId + '）核对，不会重复放行。';
       if (inView()) {
         showFeedback(error.message + ' 提交结果不明，再次点击将沿用同一决定 ID 核对，不会重复放行。', 'error');

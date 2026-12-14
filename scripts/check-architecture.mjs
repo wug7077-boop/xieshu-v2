@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { cruise } from 'dependency-cruiser';
 import ts from 'typescript';
@@ -150,9 +150,19 @@ function auditObserverExportSpecifier() {
 
 violations += auditObserverExportSpecifier();
 
+const cwdBaselinePath = path.resolve('scripts/hook-closure-baseline.json');
+const enforceBaselinePresence = existsSync(cwdBaselinePath);
+const activeHookBaseline = enforceBaselinePresence
+  ? JSON.parse(readFileSync(cwdBaselinePath, 'utf8'))
+  : hookBaseline;
+
 const cleanupHints = [];
-for (const [entry, baseline] of Object.entries(hookBaseline.hooks)) {
-  const report = auditHookClosure(bySource, entry, baseline, hookBaseline.packages);
+for (const [entry, baseline] of Object.entries(activeHookBaseline.hooks)) {
+  const report = auditHookClosure(bySource, entry, baseline, activeHookBaseline.packages);
+  if (enforceBaselinePresence && !report.entryPresent) {
+    console.error(`${entry} [hook-reviewed-closure] → 基线入口不在依赖图中\n  此 Hook 入口缺失或已重命名，无法执行传递闭包审计。`);
+    violations++;
+  }
   for (const item of report.violations) {
     const location = importLocation(item.from, item.resolved, item.module);
     console.error(`${location} [hook-reviewed-closure] → ${item.chain.join(' → ')}\n  此 Hook 的传递闭包包含基线未审模块。`);

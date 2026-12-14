@@ -1370,7 +1370,7 @@ export function projectLayerTrace({ history, state, environment, scenario, adapt
     if (terminal) {
       const terminalType = canonicalType(terminal);
       phase = terminalType === 'WORKFLOW_EXECUTION_COMPLETED'
-        ? safePhase(resultValue(eventAttrs(terminal).result)?.phase) ?? 'merged'
+        ? safePhase(resultValue(eventAttrs(terminal).result)?.phase)
         : ({
           WORKFLOW_EXECUTION_FAILED: 'failed', WORKFLOW_EXECUTION_TIMED_OUT: 'timed-out',
           WORKFLOW_EXECUTION_TERMINATED: 'terminated', WORKFLOW_EXECUTION_CANCELED: 'canceled',

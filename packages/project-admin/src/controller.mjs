@@ -86,10 +86,15 @@ export function projectAdmin(config) {
       };
       const args = ['plan', 'onboard', '--draft=' + JSON.stringify(draft)];
       if (body.nodeVersion) args.push('--node-version=' + body.nodeVersion);
-      if (body.controlRepository || body.controlBranch) {
+      const hasControlRepo = typeof body.controlRepository === 'string' && body.controlRepository.trim() !== '';
+      const hasControlBranch = typeof body.controlBranch === 'string' && body.controlBranch.trim() !== '';
+      if (hasControlRepo !== hasControlBranch) {
+        return badRequest('控制仓和有效控制分支需同时指定');
+      }
+      if (hasControlRepo && hasControlBranch) {
         args.push(
-          '--control-repo=' + body.controlRepository,
-          '--control-branch=' + body.controlBranch,
+          '--control-repo=' + body.controlRepository.trim(),
+          '--control-branch=' + body.controlBranch.trim(),
         );
       }
       if (body.dependencyWorkflow)

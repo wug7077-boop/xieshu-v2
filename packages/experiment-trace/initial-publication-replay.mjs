@@ -188,7 +188,7 @@ export function initialPushReplayEvidence(facts, events, adapterObservations = {
   const proof = restartAfterWrite(facts, events, 'pushInitialCandidate');
   if (!proof) return null;
   const { ordered, scheduled, original, failed, binding, candidateSha, task } = proof;
-  const loss = (adapterObservations[attrsOf(original).activityId] ?? [])
+  const loss = (adapterObservations?.[attrsOf(original).activityId] ?? [])
     .find(item => item?.title === 'Git 首次推送候选')?.output;
   if (String(facts.failedEventId) !== idOf(failed) || attrsOf(failed).failure?.applicationFailureInfo?.type !== 'InitialPushUncertain' ||
       loss?.acknowledgement !== 'lost' || loss.remoteHead !== candidateSha ||
