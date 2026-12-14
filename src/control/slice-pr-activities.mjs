@@ -37,7 +37,7 @@ export function sliceDeliveryManifest(maxRepairs) {
 
 const pending = {status: 'pending'};
 const applied = receipt => ({status: 'applied', receipt});
-const rejected = (verdict, reason) => ({status: 'rejected', error: {verdict, reason}});
+const rejected = (verdict, reason, extra) => ({status: 'rejected', error: {verdict, reason, ...extra}});
 
 function readback(receipt, matches, project = value => value) {
   if (receipt?.status === 'confirmed' && matches(receipt)) return applied(project(receipt));
@@ -242,6 +242,10 @@ function childDelivery({delivery, initial, slice, targetTree, request, project, 
         catch (error) {
           if (['InitialReadUnavailable', 'MergeCheckPendingBeforeWrite', 'FeedbackTargetUnavailable'].includes(error?.constructor?.name)) {
             return rejected('read-unavailable', error.message);
+          }
+          if (id === 'merge-candidate' &&
+              ['project-ci-config-drift', 'candidate-workflow-drift'].includes(error?.conflictReason)) {
+            return rejected('block-for-human', error.conflictReason, {retryableOnRecheck: true});
           }
           if (error.conflictReason || ['SensitivePathsBlocked', 'BaseBranchDiverged',
             'MergeVerificationChangedBeforeWrite'].includes(error.type)) {

@@ -109,7 +109,11 @@ function effectError(error, gate) {
   }
   if (['SensitivePathsBlocked', 'BaseBranchDiverged', 'MergeVerificationChangedBeforeWrite'].includes(error?.type) ||
       error?.conflictReason === 'base-diverged') return rejected('reject-to-author', error.message);
-  if (error?.conflictReason) return rejected('block-for-human', error.conflictReason);
+  if (error?.conflictReason) {
+    const retryableConfigDrift = gate?.id === 'merge-candidate' &&
+      ['project-ci-config-drift', 'candidate-workflow-drift'].includes(error.conflictReason);
+    return rejected('block-for-human', error.conflictReason, retryableConfigDrift ? {retryableOnRecheck: true} : undefined);
+  }
   // No certainty about the external write boundary. The executor will read back the same intent.
   throw error;
 }

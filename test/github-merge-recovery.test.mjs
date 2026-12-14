@@ -323,12 +323,18 @@ const prefix = 'repos/' + cfg.repository;
 const fail = msg => { process.stderr.write(msg); process.exit(1); };
 const ok = v => { process.stdout.write(JSON.stringify(v)); process.exit(0); };
 if (endpoint === prefix + '/pulls/9') {
+  const merged = Boolean(cfg.mergedFlagPath && fs.existsSync(cfg.mergedFlagPath));
   ok({
-    number: 9, state: 'open', merged: false,
+    number: 9, state: merged ? 'closed' : 'open', merged,
+    ...(merged && {merge_commit_sha: cfg.mergeSha}),
     head: {sha: cfg.headSha, ref: cfg.branch, repo: {full_name: cfg.repository}},
     base: {ref: 'main', repo: {full_name: cfg.repository}},
     body: '<!-- xieshu-v2-pilot ' + cfg.threadId + ' -->',
   });
+}
+if (method === 'PUT' && endpoint === prefix + '/pulls/9/merge') {
+  if (cfg.mergedFlagPath) fs.writeFileSync(cfg.mergedFlagPath, '1');
+  ok({merged: true, sha: cfg.mergeSha});
 }
 if (cfg.failWorkflowRead && (endpoint === prefix || endpoint.startsWith(prefix + '/git/ref/') ||
     endpoint.startsWith(prefix + '/contents/') || endpoint === prefix + '/actions/workflows/ci.yml')) {
@@ -346,8 +352,23 @@ if (endpoint === prefix + '/contents/.github/workflows/ci.yml?ref=' + cfg.headSh
 }
 if (endpoint === prefix + '/actions/workflows/ci.yml') {
   if (cfg.workflowMetadata404) fail('gh: Not Found (HTTP 404)');
-  ok({state: 'active', path: '.github/workflows/ci.yml'});
+  ok({state: cfg.workflowState ?? 'active', path: '.github/workflows/ci.yml'});
 }
+if (endpoint.startsWith(prefix + '/actions/workflows/ci.yml/runs?')) {
+  ok({workflow_runs: [{
+    id: 901, workflow_id: 91, run_attempt: 2, head_sha: cfg.headSha,
+    head_repository: {full_name: cfg.repository}, head_branch: cfg.branch,
+    event: 'pull_request', pull_requests: [{number: 9, base: {ref: 'main', sha: cfg.baseSha}, head: {ref: cfg.branch, sha: cfg.headSha}}],
+    status: 'completed', conclusion: 'success', html_url: 'https://github.com/example/target/actions/runs/901',
+  }]});
+}
+if (endpoint === prefix + '/actions/runs/901/attempts/2/jobs') ok({jobs: [{name: 'required job', head_sha: cfg.headSha, conclusion: 'success'}]});
+if (endpoint.startsWith(prefix + '/actions/runs/901/artifacts')) {
+  ok({artifacts: [{id: 1, expired: false, workflow_run: {id: 901, head_sha: cfg.headSha},
+    name: ['delivery-verification', 901, 2, cfg.headSha, cfg.baseSha, cfg.testedSha].join('-')}]});
+}
+if (endpoint === prefix + '/commits/' + cfg.testedSha) ok({sha: cfg.testedSha, parents: [{sha: cfg.baseSha}, {sha: cfg.headSha}]});
+if (endpoint === prefix + '/branches/main') ok({commit: {sha: cfg.baseSha}});
 fail('unexpected: ' + method + ' ' + endpoint);
 `);
   await chmod(ghPath, 0o755);
@@ -355,8 +376,12 @@ fail('unexpected: ' + method + ' ' + endpoint);
   process.env.ORCA_CLI_COMMAND = orcaPath;
   process.env.XIESHU_MERGE_DRIFT_STATE = stateFile;
 
+  const testedSha = 'd'.repeat(40);
+  const mergeSha = 'e'.repeat(40);
+  const mergedFlagPath = path.join(root, 'merged.flag');
   const setGh = overrides => writeFile(stateFile, JSON.stringify({
-    repository, threadId, branch, baseSha, headSha, tree, workspaceIdentity, ledgerPath,
+    repository, threadId, branch, baseSha, headSha, testedSha, mergeSha, mergedFlagPath,
+    tree, workspaceIdentity, ledgerPath, workflowState: 'active',
     failWorkflowRead: false, baseBlob: blobB, candidateBlob: blobB, ...overrides,
   }));
 
@@ -421,9 +446,16 @@ fail('unexpected: ' + method + ' ' + endpoint);
     db.putIssueDelegation({
       operationId: 'rev-1', threadId, repository, issue, status: 'assigned',
       owner: {runId, mainSessionId: sessionId},
-      assignee: {sessionId: 'reviewer-session-1', runId: 'rev-run-1'},
-      scope: {baseSha: headSha, review: {diffBaseSha: baseSha}},
-      reviewReceipt: {conclusion: {decision: 'approve', findings: []}},
+      assignee: {
+        sessionId: 'reviewer-session-1', runId: 'rev-run-1',
+        taskId: 'rev-task-1', dispatchId: 'rev-dispatch-1', worktreeId: 'repo::review',
+      },
+      target: {id: 'repo::review'},
+      scope: {kind: 'review', baseSha: headSha, review: {mode: 'full', diffBaseSha: baseSha}},
+      reviewReceipt: {
+        conclusion: {delegationId: 'rev-1', sessionId: 'reviewer-session-1', sha: headSha, checks: [], findings: [], dismissed: []},
+        source: {messageId: 'msg-rev-1', runId: 'rev-run-1', taskId: 'rev-task-1', dispatchId: 'rev-dispatch-1'},
+      },
     });
   } finally { db.close(); }
 
@@ -439,21 +471,31 @@ fail('unexpected: ' + method + ' ' + endpoint);
     attachIssueConversation: async () => {},
   });
   const mergeGate = issueDeliveryManifest.entries.find(e => e.id === 'merge-candidate');
-  const makeCtx = round => ({
+  const verification = {
+    repository, pr: 9, headSha, headBranch: branch, baseBranch: 'main',
+    workflow: profile.workflow, jobName: profile.job, runId: 901, attempt: 1,
+    baseSha, testedSha, workflowId: 91,
+  };
+  const makeCtx = (round, overrides = {}) => ({
     instanceId: runId, stage: 'pre-merge', round,
     target: {repository, pr: 9, branch, sha: headSha, baseSha, policyDigest: pathPolicy.digest},
     manifestDigest: issueDeliveryManifest.manifestDigest, gate: mergeGate,
     task: {input: taskInput, receipt: taskReceipt, plan: {operationId: 'plan-op'}},
-    approval, review: {operationId: 'rev-1'},
+    approval, verification, review: {operationId: 'rev-1'}, ...overrides,
   });
 
-  await setGh({baseBlob: blobB, candidateBlob: blobB, failWorkflowRead: false});
+  // 4a) 临时停用 workflow 时 merge-candidate 确定性阻断（零 PUT），重新启用后经 ensureGateIntent 沿同一 operationKey 恢复合并。
+  await setGh({baseBlob: blobA, candidateBlob: blobA, workflowState: 'disabled_manually', failWorkflowRead: false});
   const driftCtx = makeCtx(1);
   const driftIntent = await activities.ensureGateIntent(driftCtx);
   const driftOutcome = await activities.dispatchGateOnce(driftCtx, driftIntent.operationKey);
   assert.equal(driftOutcome.verdict, 'block-for-human');
   assert.equal(driftOutcome.reason, 'project-ci-config-drift');
+  // 未经 ensureGateIntent 重置时，直接重复 dispatchGateOnce 不得二次派发。
+  const repeatDispatch = await activities.dispatchGateOnce(driftCtx, driftIntent.operationKey);
+  assert.equal(repeatDispatch.verdict, 'block-for-human');
 
+  // 4b) 瞬态读错映射为 read-unavailable（retryableRead: true），同样零 PUT。
   await setGh({baseBlob: blobA, candidateBlob: blobA, failWorkflowRead: true});
   const unavailCtx = makeCtx(2);
   const unavailIntent = await activities.ensureGateIntent(unavailCtx);
@@ -461,6 +503,28 @@ fail('unexpected: ' + method + ' ' + endpoint);
   assert.equal(unavailOutcome.verdict, 'read-unavailable');
   assert.equal(unavailOutcome.retryableRead, true);
 
-  const calls = (await readFile(ledgerPath, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
-  assert.equal(calls.filter(c => c.method === 'PUT' && c.endpoint.endsWith('/merge')).length, 0);
+  // 4c) 非 config-drift 的确定性拒绝（如审查不通过）不可通过 ensureGateIntent 重置。
+  await setGh({baseBlob: blobA, candidateBlob: blobA, workflowState: 'active', failWorkflowRead: false});
+  const badReviewCtx = makeCtx(3, {review: {operationId: 'missing-review'}});
+  const badReviewIntent = await activities.ensureGateIntent(badReviewCtx);
+  const badReviewOutcome = await activities.dispatchGateOnce(badReviewCtx, badReviewIntent.operationKey);
+  assert.equal(badReviewOutcome.verdict, 'block-for-human');
+  assert.equal(badReviewOutcome.reason, 'review-changed-before-merge');
+  const badReviewRetry = await activities.ensureGateIntent(badReviewCtx);
+  assert.equal(badReviewRetry.verdict, 'block-for-human');
+  assert.equal(badReviewRetry.reason, 'review-changed-before-merge');
+
+  const callsBeforeRecovery = (await readFile(ledgerPath, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+  assert.equal(callsBeforeRecovery.filter(c => c.method === 'PUT' && c.endpoint.endsWith('/merge')).length, 0);
+
+  // 4d) 重新启用 workflow 后，沿原 driftCtx / 原 operationKey 经 ensureGateIntent 恢复并完成唯一一次合并 PUT。
+  const recoveredIntent = await activities.ensureGateIntent(driftCtx);
+  assert.equal(recoveredIntent.verdict, 'wait');
+  assert.equal(recoveredIntent.operationKey, driftIntent.operationKey);
+  const mergedOutcome = await activities.dispatchGateOnce(driftCtx, recoveredIntent.operationKey);
+  assert.equal(mergedOutcome.verdict, 'pass');
+  assert.equal(mergedOutcome.receipt.mergeSha, mergeSha);
+
+  const callsAfterRecovery = (await readFile(ledgerPath, 'utf8')).split('\n').filter(Boolean).map(line => JSON.parse(line));
+  assert.equal(callsAfterRecovery.filter(c => c.method === 'PUT' && c.endpoint.endsWith('/merge')).length, 1);
 });

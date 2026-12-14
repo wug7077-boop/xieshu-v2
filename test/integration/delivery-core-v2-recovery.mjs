@@ -2565,17 +2565,26 @@ process.stdout.write(JSON.stringify({ok: true, result: {worktree: {
       await writeFile(ghPath, `#!/usr/bin/env node
 const fs = require('node:fs');
 const cfg = JSON.parse(fs.readFileSync(process.env.XIESHU_INT_443_GH_STATE, 'utf8'));
-const endpoint = process.argv.slice(2).find(a => a.startsWith('repos/'));
+const args = process.argv.slice(2);
+const endpoint = args.find(a => a.startsWith('repos/'));
+const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : 'GET';
 const prefix = 'repos/' + cfg.repository;
 const fail = msg => { process.stderr.write(msg); process.exit(1); };
 const ok = v => { process.stdout.write(JSON.stringify(v)); process.exit(0); };
 if (endpoint === prefix + '/pulls/' + cfg.pr) {
+  const merged = Boolean(cfg.mergedFlagPath && fs.existsSync(cfg.mergedFlagPath));
   ok({
-    number: cfg.pr, state: 'open', merged: false,
+    number: cfg.pr, state: merged ? 'closed' : 'open', merged,
+    ...(merged && {merge_commit_sha: cfg.mergeSha}),
     head: {sha: cfg.headSha, ref: cfg.branch, repo: {full_name: cfg.repository}},
     base: {ref: 'main', repo: {full_name: cfg.repository}},
     body: '<!-- xieshu-v2-pilot ' + cfg.threadId + ' -->',
   });
+}
+if (method === 'PUT' && endpoint === prefix + '/pulls/' + cfg.pr + '/merge') {
+  fs.appendFileSync(cfg.mergeCallsPath, 'PUT\\n');
+  fs.writeFileSync(cfg.mergedFlagPath, '1');
+  ok({merged: true, sha: cfg.mergeSha});
 }
 if (endpoint === prefix) ok({full_name: cfg.repository, id: 17});
 if (endpoint === prefix + '/git/ref/heads/main') ok({ref: 'refs/heads/main', object: {type: 'commit', sha: cfg.baseSha}});
@@ -2589,29 +2598,34 @@ if (endpoint === prefix + '/contents/.github/workflows/ci.yml?ref=' + cfg.headSh
 }
 if (endpoint === prefix + '/actions/workflows/ci.yml') {
   if (cfg.workflowMetadata404) fail('gh: Not Found (HTTP 404)');
-  ok({state: 'active', path: '.github/workflows/ci.yml'});
+  ok({state: cfg.workflowState ?? 'active', path: '.github/workflows/ci.yml'});
 }
+const attempt = cfg.runAttempt ?? 1;
 if (endpoint.startsWith(prefix + '/actions/workflows/ci.yml/runs?')) {
   ok({workflow_runs: [{
-    id: 6801, workflow_id: 91, run_attempt: 1, head_sha: cfg.headSha,
+    id: 6801, workflow_id: 91, run_attempt: attempt, head_sha: cfg.headSha,
     head_repository: {full_name: cfg.repository}, head_branch: cfg.branch,
     event: 'pull_request', pull_requests: [{number: cfg.pr, base: {ref: 'main', sha: cfg.baseSha}, head: {ref: cfg.branch, sha: cfg.headSha}}],
     status: 'completed', conclusion: 'success', html_url: 'https://github.com/' + cfg.repository + '/actions/runs/6801',
   }]});
 }
-if (endpoint === prefix + '/actions/runs/6801/attempts/1/jobs') ok({jobs: [{name: cfg.job, head_sha: cfg.headSha, conclusion: 'success'}]});
+if (endpoint === prefix + '/actions/runs/6801/attempts/' + attempt + '/jobs') ok({jobs: [{name: cfg.job, head_sha: cfg.headSha, conclusion: 'success'}]});
 if (endpoint.startsWith(prefix + '/actions/runs/6801/artifacts')) {
   ok({artifacts: [{id: 1, expired: false, workflow_run: {id: 6801, head_sha: cfg.headSha},
-    name: ['delivery-verification', 6801, 1, cfg.headSha, cfg.baseSha, cfg.testedSha].join('-')}]});
+    name: ['delivery-verification', 6801, attempt, cfg.headSha, cfg.baseSha, cfg.testedSha].join('-')}]});
 }
 if (endpoint === prefix + '/commits/' + cfg.testedSha) ok({sha: cfg.testedSha, parents: [{sha: cfg.baseSha}, {sha: cfg.headSha}]});
 if (endpoint === prefix + '/branches/main') ok({commit: {sha: cfg.baseSha}});
-fail('unexpected: ' + endpoint);
+fail('unexpected: ' + method + ' ' + endpoint);
 `);
       await chmod(ghPath, 0o755);
+      const mergeCallsPath = path.join(scratch, 'merge-calls.log');
+      const mergedFlagPath = path.join(scratch, 'merged.flag');
+      await writeFile(mergeCallsPath, '');
       const writeGhState = overrides => writeFile(stateFile, JSON.stringify({
-        repository, threadId, pr, branch, baseSha: realBaseSha, headSha: realCandidateSha, testedSha,
-        tree: realTree, workspaceIdentity, job: profile.job, baseBlob: blobB, candidateBlob: blobB,
+        repository, threadId, pr, branch, baseSha: realBaseSha, headSha: realCandidateSha, testedSha, mergeSha,
+        mergeCallsPath, mergedFlagPath, tree: realTree, workspaceIdentity, job: profile.job,
+        baseBlob: blobB, candidateBlob: blobB, workflowState: 'active', runAttempt: 1,
         ...overrides,
       }));
       await writeGhState({baseEntry: '404', workflowMetadata404: true});
@@ -2625,6 +2639,7 @@ fail('unexpected: ' + endpoint);
       const providers = Object.fromEntries(entries.map(gate => [gate.id, gate.kind === 'readonly'
         ? {...gate, evaluate: evidence}
         : {...gate, provider: gate.id, dispatch: (key, context) => {
+          if (gate.id === 'review-dispatch') return applied({operationId: 'rev-68'});
           if (gate.id === 'publish-candidate') return applied({pr, head: context.target.sha});
           if (gate.id === 'merge-candidate') return applied({mergeSha});
           return applied({operationId: key});
@@ -2666,13 +2681,49 @@ fail('unexpected: ' + endpoint);
         assert.equal(ready.pr, pr);
         assert.equal(ready.verdict, 'wait');
 
-        await handle.cancel();
-        await assert.rejects(handle.result());
+        // ④ 批准后重测通过，合并前最后检查遇 Actions workflow 临时停用 -> merge-candidate 阻断且零 PUT；
+        //    维护者重新启用 workflow 并发送 recheck 后，沿原批准和原操作键恢复并完成合并。
+        const mergeApproval = {repository, pr, sha: realCandidateSha, decisionId: 'dec-443-68'};
+        const approvalFile = taskApprovalFile(stateRoot, threadId);
+        await mkdir(path.dirname(approvalFile), {recursive: true});
+        await writeFile(approvalFile, JSON.stringify({action: 'merge', workflowId: threadId, ...mergeApproval, source: 'local test'}));
+        await writeGhState({baseBlob: blobB, candidateBlob: blobB, workflowState: 'disabled_manually', runAttempt: 2});
+        await handle.executeUpdate('approve', {args: [mergeApproval]});
+
+        const mergeBlocked = await until('issue 68 merge-candidate disabled workflow block-for-human', async () => {
+          const state = await handle.query('state');
+          return state.phase === 'rechecking-for-merge' && state.gateId === 'merge-candidate' &&
+            state.verdict === 'block-for-human' && state.reason === 'project-ci-config-drift' && state;
+        }, 30_000);
+        assert.equal(mergeBlocked.reason, 'project-ci-config-drift');
+        assert.equal((await readFile(mergeCallsPath, 'utf8')).trim(), '');
+
+        await writeGhState({baseBlob: blobB, candidateBlob: blobB, workflowState: 'active', runAttempt: 2});
+        await handle.signal('recheckIssueWorktree');
+
+        const merged = await handle.result();
+        assert.equal(merged.phase, 'merged');
+        assert.equal(merged.mergeSha, mergeSha);
+        assert.deepEqual((await readFile(mergeCallsPath, 'utf8')).trim().split('\n').filter(Boolean), ['PUT']);
         const {events} = await handle.fetchHistory();
         assert.equal(events.filter(event => event.workflowTaskFailedEventAttributes).length, 0);
       }, (activities, {workflowId, runId}) => {
         const existingOp = store.operation(repository, workflowId);
         store.putOperation(repository, {...existingOp, managed});
+        store.putIssueDelegation({
+          operationId: 'rev-68', threadId, repository, issue, status: 'assigned',
+          owner: {runId, mainSessionId: sourceSession},
+          assignee: {
+            sessionId: 'reviewer-68', runId: 'rev-run-68',
+            taskId: 'rev-task-68', dispatchId: 'rev-dispatch-68', worktreeId: 'repo::review-68',
+          },
+          target: {id: 'repo::review-68'},
+          scope: {kind: 'review', baseSha: realCandidateSha, review: {mode: 'full', diffBaseSha: realBaseSha}},
+          reviewReceipt: {
+            conclusion: {delegationId: 'rev-68', sessionId: 'reviewer-68', sha: realCandidateSha, checks: [], findings: [], dismissed: []},
+            source: {messageId: 'msg-rev-68', runId: 'rev-run-68', taskId: 'rev-task-68', dispatchId: 'rev-dispatch-68'},
+          },
+        });
         const production = issueDeliveryCoreActivities({
           request: {
             workflowId: threadId, repository, issue, stateRoot,
@@ -2683,8 +2734,14 @@ fail('unexpected: ' + endpoint);
           managed,
           filename,
           runId,
+          githubApi: async () => ({commit: {sha: realBaseSha}}),
           attachIssueConversation: async () => {},
         });
+        const rerunReceipt = {
+          repository, pr, headSha: realCandidateSha, headBranch: branch, baseBranch: 'main',
+          workflow: profile.workflow, jobName: profile.job, runId: 6801, attempt: 2,
+          baseSha: realBaseSha, testedSha, workflowId: 91,
+        };
         let emitted = false;
         return {
           planIssueWorkspace: () => ({operationId: 'plan-443-68'}),
@@ -2699,11 +2756,23 @@ fail('unexpected: ' + endpoint);
             await delay(100);
             return prior ?? null;
           },
-          evaluateGate: context => context.gate.id === 'candidate-verification'
-            ? production.evaluateGate(context)
-            : activities.evaluateGate(context),
+          evaluateGate: context => {
+            if (context.gate.id === 'candidate-verification') return production.evaluateGate(context);
+            if (context.gate.id === 'merge-review') return {...evidence(context), receipt: {operationId: 'rev-68'}};
+            if (context.gate.id === 'verified-rerun') return {...evidence(context), receipt: rerunReceipt};
+            return activities.evaluateGate(context);
+          },
+          ensureGateIntent: context => context.gate.id === 'merge-candidate'
+            ? production.ensureGateIntent(context)
+            : activities.ensureGateIntent(context),
+          dispatchGateOnce: (context, key) => context.gate.id === 'merge-candidate'
+            ? production.dispatchGateOnce(context, key)
+            : activities.dispatchGateOnce(context, key),
+          reconcileGateByOriginalKey: (context, key) => context.gate.id === 'merge-candidate'
+            ? production.reconcileGateByOriginalKey(context, key)
+            : activities.reconcileGateByOriginalKey(context, key),
         };
-      }, 'CANCELED', false, {}, 60_000);
+      }, 'COMPLETED', false, {}, 60_000);
     } finally {
       if (originalProject) store.put(originalProject);
       process.env.PATH = prevPath;
