@@ -44,7 +44,7 @@ npm run project -- plan offboard owner/repo
 npm run project -- apply <清理计划ID>
 ```
 
-维护者合入清理 PR 后，重复原 `apply` 回读目标分支并完成卸载。复用的 CI、引导后被维护者改动的文件及历史回执会保留。只暂停时可用 `verify` 重新验收并恢复接单；需要登记一个不同版本的 workflow 时先完成原项目的退出，再生成新计划。
+维护者合入清理 PR 后，重复原 `apply` 回读目标分支并完成卸载。复用的 CI、引导后被维护者改动的文件及历史回执会保留。只暂停时可用 `verify` 重新验收并恢复接单；在同一 `workflow` 与 `job` 身份下升级 CI 文件内容时，无需退出原项目或新建接入计划，合入新 CI 后沿原计划执行 `npm run project -- verify <仓库> <PR> <完整候选 SHA> --workflow-blob <新 blob SHA>` 更新登记库的 `workflowBlob` 即可（已因配置漂移进入 `block-for-human` 的在途交付在更新登记后经 `recheck` 沿原 Run 恢复）；仅当需要更换 `workflow` 文件路径、`job` 名称或切换新接入计划时，才先完成原项目的退出再生成新计划。
 
 项目管理由独立的 `@xieshu-v2/project-admin` DSH 插件提供。仅启动项目管理时运行：
 
