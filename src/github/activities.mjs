@@ -92,9 +92,15 @@ async function listPulls(repository, query) {
   return pages.flat();
 }
 
-function definitiveWriteRejection(error) {
-  const message = `${error?.stderr ?? ''} ${error?.message ?? ''}`;
-  return /\bHTTP\s+(?:400|401|403|404|405|409|412|422)\b/i.test(message);
+// Only a response to this write can establish rejection. execFile's message also
+// contains CLI arguments, which can include arbitrary issue titles and PR text.
+function checkWriteRejection(error) {
+  const diagnostic = String(error?.stderr ?? '').trim();
+  const status = /^gh: .*\(HTTP (\d{3})\)$/is.exec(diagnostic)?.[1] ??
+    /^(?:gh: )?HTTP (\d{3})(?:: .*)?$/i.exec(diagnostic)?.[1];
+  if ([400, 401, 403, 404, 405, 409, 412, 422].includes(Number(status))) {
+    throw ApplicationFailure.nonRetryable('GitHub 拒绝写入 (HTTP ' + status + ')', 'GitHubWriteRejected');
+  }
 }
 
 function initialPublicationBinding(input, sha, context) {
@@ -453,7 +459,7 @@ async function createInitialPull(context, input, sha, recordCreatedPr = false) {
     created = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
       '-f', 'title=' + title, '-f', 'body=' + pullBody(input, sha, context, issue));
   } catch (error) {
-    if (definitiveWriteRejection(error)) throw error;
+    checkWriteRejection(error);
     throw new InitialPublicationUncertain('GitHub 初次创建 PR 的回执尚未核实', { cause: error });
   }
   if (process.env.PILOT_LOSE_CREATE_REPLY === '1') {
@@ -713,16 +719,14 @@ async function verifyRunBinding(input, context, pr, sha, verification) {
 }
 
 export async function requestVerificationRerun(input, approval, pr, sha, verification) {
-  const context = await trustedContext(input, sha);
-  check(validMergeApproval(input, approval) && approval.repository === context.repository &&
-    approval.pr === pr && approval.sha === sha, '人工决定与仓库、PR 或 SHA 不匹配');
-  const approvalEvidence = await persistedMergeApproval(input, approval);
-  if (approvalEvidence === 'pending') {
-    throw ApplicationFailure.nonRetryable('原始批准文件 approval.json 暂不可用，尚未发送 GitHub 重测请求',
-      'VerificationRerunReadUnavailable');
-  }
-  check(approvalEvidence === 'confirmed', '原始用户决定未确认');
+  let context;
   try {
+    context = await trustedContext(input, sha);
+    check(validMergeApproval(input, approval) && approval.repository === context.repository &&
+      approval.pr === pr && approval.sha === sha, '人工决定与仓库、PR 或 SHA 不匹配');
+    const approvalEvidence = await persistedMergeApproval(input, approval);
+    if (approvalEvidence === 'pending') throw new InitialReadUnavailable('原始批准文件 approval.json 暂不可用');
+    check(approvalEvidence === 'confirmed', '原始用户决定未确认');
     const initialRun = await verifyRunBinding(input, context, pr, sha, verification);
     check(initialRun.run_attempt === verification.attempt, '验证运行尝试已变化，禁止重复重测');
     const baseline = await readCandidateCheck({repository: context.repository, branch: context.branch, base: context.base,
@@ -742,22 +746,27 @@ export async function requestVerificationRerun(input, approval, pr, sha, verific
     await run('gh', ['api', '--hostname', 'github.com',
       `repos/${context.repository}/actions/runs/${verification.runId}/rerun`, '--method', 'POST']);
   } catch (error) {
-    if (!definitiveWriteRejection(error)) {
-      throw ApplicationFailure.create({message: 'GitHub 重测请求回执不明，不得重复提交',
-        type: 'VerificationRerunUncertain', nonRetryable: true, cause: error});
-    }
-    throw error;
+    checkWriteRejection(error);
+    throw ApplicationFailure.create({message: 'GitHub 重测请求回执不明，不得重复提交',
+      type: 'VerificationRerunUncertain', nonRetryable: true, cause: error});
   }
   return {status: 'requested', runId: verification.runId, previousAttempt: verification.attempt,
     expectedAttempt: verification.attempt + 1};
 }
 
 // Read the exact rerun attempt following a lost POST receipt.
-async function reconcileVerificationRequest(input, pr, sha, verification) {
-  const context = await trustedContext(input, sha);
-  const run = await verifyRunBinding(input, context, pr, sha, verification);
-  if (run.run_attempt !== verification.attempt + 1) return null;
-  return {runId: run.id, previousAttempt: verification.attempt, expectedAttempt: run.run_attempt};
+export async function reconcileVerificationRequest(input, pr, sha, verification) {
+  try {
+    const context = await trustedContext(input, sha);
+    const run = await verifyRunBinding(input, context, pr, sha, verification);
+    const expectedAttempt = verification.attempt + 1;
+    if (!Number.isSafeInteger(run.run_attempt) || run.run_attempt < expectedAttempt) return {status: 'pending'};
+    if (run.run_attempt > expectedAttempt) return {status: 'conflict', reason: 'verification-attempt-advanced'};
+    return {status: 'confirmed', runId: run.id, previousAttempt: verification.attempt, expectedAttempt};
+  } catch (error) {
+    if (error?.conflictReason) return {status: 'conflict', reason: error.conflictReason};
+    throw error;
+  }
 }
 
 export async function inspectVerificationRerun(input, pr, sha, verification, {preserveReadFailure = false} = {}) {
@@ -786,47 +795,54 @@ export async function inspectVerificationRerun(input, pr, sha, verification, {pr
 }
 
 export async function mergeCandidate(input, pr, sha, {beforeWrite} = {}) {
-  const context = await trustedContext(input, sha);
-  const approval = input.approval;
-  check(validMergeApproval(input, approval) && approval.repository === context.repository &&
-    approval.pr === pr && approval.sha === sha, '人工决定与仓库、PR 或 SHA 不匹配');
-  const approvalEvidence = await persistedMergeApproval(input, approval);
-  check(approvalEvidence === 'confirmed', approvalEvidence === 'pending'
-    ? '原始用户决定暂不可用' : '原始用户决定未与当前动作绑定');
-  const pull = await readPull(pr, input, context);
-  check(pull.head.sha === sha, '批准的候选已过期');
-  let mergeWriteStarted = false;
-  if (!pull.merged) {
-    const observed = await inspectCandidate(input, pr, sha);
-    const gate = candidateMergeGate({ repository: context.repository, pr, sha, currentHead: pull.head.sha, approval, check: observed });
-    if (gate === 'pending-check') throw new MergeCheckPendingBeforeWrite('已批准候选的 CI 尚未完成，合并请求尚未发送');
-    if (input.verifyForMerge) {
-      const baseline = input.verification;
-      const proof = observed.verification;
-      if (gate !== 'eligible' || !validVerification(baseline, context, pr, sha) ||
-          !proof || proof.runId !== baseline.runId || proof.attempt !== baseline.attempt + 1 ||
-          proof.workflowId !== baseline.workflowId) {
-        throw ApplicationFailure.nonRetryable(observed.summary ?? '合并前验证与批准的运行或轮次不符',
-          'MergeVerificationChangedBeforeWrite', {status: observed.status === 'failed' ? 'failed' : 'stale', head: observed.head});
-      }
-    } else check(gate === 'eligible', '当前候选、检查与人工决定未对齐');
-    await beforeWrite?.();
-    if (input.verifyForMerge) {
-      const target = await api(context.repository, `branches/${encodeURIComponent(context.base)}`);
-      if (target?.commit?.sha !== observed.verification.baseSha) {
-        throw ApplicationFailure.nonRetryable('目标分支在重测后前进，请在当前目标上重新验证',
-          'MergeVerificationChangedBeforeWrite', {status: 'stale', head: sha});
+  let context, pull;
+  try {
+    context = await trustedContext(input, sha);
+    const approval = input.approval;
+    check(validMergeApproval(input, approval) && approval.repository === context.repository &&
+      approval.pr === pr && approval.sha === sha, '人工决定与仓库、PR 或 SHA 不匹配');
+    const approvalEvidence = await persistedMergeApproval(input, approval);
+    if (approvalEvidence === 'pending') throw new InitialReadUnavailable('原始用户决定暂不可用');
+    check(approvalEvidence === 'confirmed', '原始用户决定未与当前动作绑定');
+    pull = await readPull(pr, input, context);
+    check(pull.head.sha === sha, '批准的候选已过期');
+    if (!pull.merged) {
+      const observed = await inspectCandidate(input, pr, sha);
+      const gate = candidateMergeGate({ repository: context.repository, pr, sha, currentHead: pull.head.sha, approval, check: observed });
+      if (gate === 'pending-check') throw new MergeCheckPendingBeforeWrite('已批准候选的 CI 尚未完成，合并请求尚未发送');
+      if (input.verifyForMerge) {
+        const baseline = input.verification;
+        const proof = observed.verification;
+        if (gate !== 'eligible' || !validVerification(baseline, context, pr, sha) ||
+            !proof || proof.runId !== baseline.runId || proof.attempt !== baseline.attempt + 1 ||
+            proof.workflowId !== baseline.workflowId) {
+          throw ApplicationFailure.nonRetryable(observed.summary ?? '合并前验证与批准的运行或轮次不符',
+            'MergeVerificationChangedBeforeWrite', {status: observed.status === 'failed' ? 'failed' : 'stale', head: observed.head});
+        }
+      } else check(gate === 'eligible', '当前候选、检查与人工决定未对齐');
+      await beforeWrite?.();
+      if (input.verifyForMerge) {
+        const target = await api(context.repository, `branches/${encodeURIComponent(context.base)}`);
+        if (target?.commit?.sha !== observed.verification.baseSha) {
+          throw ApplicationFailure.nonRetryable('目标分支在重测后前进，请在当前目标上重新验证',
+            'MergeVerificationChangedBeforeWrite', {status: 'stale', head: sha});
+        }
       }
     }
+  } catch (error) {
+    if (error.conflictReason || error instanceof ApplicationFailure || error instanceof MergeCheckPendingBeforeWrite ||
+        error instanceof InitialReadUnavailable) throw error;
+    throw new InitialReadUnavailable('合并前核对暂不可用，尚未发送合并请求', {cause: error});
+  }
+  if (!pull.merged) {
     let merged;
-    mergeWriteStarted = true;
     try {
       merged = await api(context.repository, 'pulls/' + pr + '/merge', '--method', 'PUT', '-f', 'sha=' + sha, '-f', 'merge_method=merge');
     } catch (error) {
-      if (definitiveWriteRejection(error)) throw error;
+      checkWriteRejection(error);
       throw new MergeReceiptUncertain(error);
     }
-    if (merged?.merged === false) check(false, '托管端拒绝合并候选');
+    if (merged?.merged === false) throw ApplicationFailure.nonRetryable('托管端拒绝合并候选', 'GitHubWriteRejected');
     if (merged?.merged !== true) throw new MergeReceiptUncertain(new Error('GitHub 合并响应缺少明确 merged 布尔值'));
   }
   let receipt;
@@ -834,8 +850,7 @@ export async function mergeCandidate(input, pr, sha, {beforeWrite} = {}) {
     receipt = await readPull(pr, input, context);
     check(receipt.merged === true && receipt.head.sha === sha && hex(receipt.merge_commit_sha), '无法确认原候选的合并回执');
   } catch (error) {
-    if (mergeWriteStarted) throw new MergeReceiptUncertain(error);
-    throw error;
+    throw new MergeReceiptUncertain(error);
   }
   return { mergeSha: receipt.merge_commit_sha };
 }

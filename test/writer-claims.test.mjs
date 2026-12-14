@@ -290,3 +290,28 @@ test('writer start 遇到只读验收时拒绝写权并结清同操作已有的�
   await assert.rejects(start(), {status: 422, code: 'guard-floor-violation'});
   assert.equal(store.operation(repo, id).state, 'done');
 });
+
+test('#448 resetRefusedLaunch verifies attempted state, guard callback and absence of native ids', async t => {
+  const {source, sourceGitDir} = await repository(t);
+  const claim = {...firstTemplate, gitDir: sourceGitDir};
+  const store = await openWriterClaims(source);
+  try {
+    assert.equal(store.acquire(claim).status, 'acquired');
+    assert.equal(store.beginLaunch(claim).status, 'launch');
+    const blocked = store.resetRefusedLaunch(claim, () => false);
+    assert.equal(blocked.status, 'conflict');
+    assert.equal(blocked.reason, 'launch-attempt-changed');
+    assert.equal(store.inspect(claim).holder.launchState, 'attempted');
+
+    const reset = store.resetRefusedLaunch(claim, () => true);
+    assert.equal(reset.status, 'launch-refused');
+    assert.equal(store.inspect(claim).holder.launchState, 'reserved');
+
+    assert.equal(store.beginLaunch(claim).status, 'launch');
+    assert.equal(store.rememberNativeOperation(claim, 'native-op-448').status, 'remembered');
+    const withNative = store.resetRefusedLaunch(claim, () => true);
+    assert.equal(withNative.status, 'conflict');
+    assert.equal(withNative.reason, 'launch-attempt-changed');
+    assert.equal(store.inspect(claim).holder.launchState, 'attempted');
+  } finally { store.close(); }
+});

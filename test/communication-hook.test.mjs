@@ -38,6 +38,68 @@ async function fixture(t, onAnswer) {
 
 const unavailable = () => Object.assign(new Error('模拟回执丢失'), {status: 503, code: 'control-end-unavailable'});
 
+const prediction = 'Do not call any tools and do not continue the task. Write the message the user is most likely to send you next, ' +
+  'worded the way they write to you: a short, direct request of at most 20 words. Prefer a concrete next step that follows from your last reply. ' +
+  'Reply with only that message, no quotes or preamble. Reply NO_PREDICTION only if the user has said they are done.';
+
+test('Codex 预测及重放只登记本机轮次，不取走首次投递摘要，也不替内部来信放行 Stop', async t => {
+  const {hook, web, threadId, http} = await fixture(t);
+  await web.message(threadId, {operationKey: 'pending', text: '待办留言'});
+  assert.match((await hook('SessionStart')).output.hookSpecificOutput.additionalContext, /待办留言/);
+  const traffic = [];
+  http.on('request', req => traffic.push(req.url));
+  for (const end of ['Stop', 'Interrupt']) {
+    for (const event of ['UserPromptSubmit', 'UserPromptSubmit', end, end]) {
+      const body = event === 'UserPromptSubmit' ? {prompt: prediction} : {last_assistant_message: '下一步呢？'};
+      assert.deepEqual(await hook(event, 'prediction-' + end, body), {output: {}});
+    }
+  }
+  assert.deepEqual(traffic, []);
+  const mail = await hook('UserPromptSubmit', 'mail', {prompt: '──── From: WORKER (worker_done) ────\n已办结'});
+  assert.match(mail.delivery.context, /待办留言/);
+  assert.deepEqual(mail.output, {});
+  assert.equal((await hook('Stop', 'mail')).output.decision, 'block');
+  const {events, driveState} = await web.view(threadId);
+  assert.deepEqual(events.map(e => e.message.text), ['待办留言']);
+  assert.deepEqual(driveState.pending.map(item => item.id), ['user-message:1']);
+});
+
+test('Codex 预测与真人答题交错，真人回复只关联原答复，相似原文和 Claude 同文照常归档', async t => {
+  const {hook, web, threadId, ask, env} = await fixture(t);
+  ask('choice');
+  await hook('UserPromptSubmit', 'choice', {prompt: '乙'});
+  await hook('UserPromptSubmit', 'prediction', {prompt: prediction});
+  await hook('Stop', 'prediction', {last_assistant_message: '预测内容'});
+  await hook('Stop', 'choice', {last_assistant_message: '按乙处理'});
+  await hook('UserPromptSubmit', 'quote', {prompt: prediction + ' 请解释。'});
+  await hook('Stop', 'quote', {last_assistant_message: 'NO_PREDICTION'});
+  await hook('UserPromptSubmit', 'keyword', {prompt: 'NO_PREDICTION'});
+  await hook('UserPromptSubmit', 'english', {prompt: 'Run the checks.'});
+  await runCommunicationHook({agent: 'claude', eventName: 'UserPromptSubmit', env,
+    payload: {session_id: 'claude', turn_id: 'human', prompt: prediction}});
+  const {events} = await web.view(threadId);
+  assert.equal(events[1].resolution.answer.option, '乙');
+  assert.deepEqual(events.slice(2).map(e => [e.message.text, e.message.replyTo]), [
+    ['按乙处理', 2], [prediction + ' 请解释。', null], ['NO_PREDICTION', 4],
+    ['NO_PREDICTION', null], ['Run the checks.', null], [prediction, null],
+  ]);
+});
+
+test('Codex 预测不能豁免匿名、未知、重用轮次的 Stop 或整个会话的 SessionEnd', async t => {
+  const {hook, web, threadId} = await fixture(t);
+  await web.message(threadId, {operationKey: 'pending', text: '待办留言'});
+  await hook('UserPromptSubmit', undefined, {prompt: prediction});
+  assert.equal((await hook('Stop')).output.decision, 'block');
+  await hook('UserPromptSubmit', 'prediction', {prompt: prediction});
+  for (const id of [undefined, 'unknown']) assert.equal((await hook('Stop', id)).output.decision, 'block');
+  await hook('UserPromptSubmit', 'shared', {prompt: prediction});
+  await hook('UserPromptSubmit', 'shared', {prompt: '真人留言'});
+  assert.equal((await hook('Stop', 'shared')).output.decision, 'block');
+  await hook('SessionEnd', 'prediction');
+  const {events} = await web.view(threadId);
+  assert.deepEqual(events.map(e => e.message?.text ?? e.stoppage.reason), ['待办留言', '真人留言', 'native-exit']);
+});
+
 function assertPending(result) {
   const context = result.output.hookSpecificOutput?.additionalContext;
   assert.match(context ?? '', /同期未读留言.*选哪项.*communication ack.*communication answer.*工作台入口/s);

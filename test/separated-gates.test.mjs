@@ -6,6 +6,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { openProjectStore } from '../src/control/project-store.mjs';
+import { dispatchDeliveryEffect, githubDeliveryEffects } from '../src/control/delivery-effects.mjs';
 import { dispatchOnce, ensureIntent, reconcileByOriginalKey, runSeparatedGateStage,
   watchSeparatedGate } from '../src/control/separated-gate-executor.mjs';
 import { evaluateCandidatePublication, evaluateGateAdmission, evaluateMergeReadback, evaluateSeparatedGateStage,
@@ -436,7 +437,13 @@ await import(${JSON.stringify(transport)});
 
   await t.test('only an ambiguous POST failure uses VerificationRerunUncertain', async () => {
     const failEndpoint = `/actions/runs/${runId}/rerun`;
-    for (const [failMessage, type] of [['unexpected EOF', 'VerificationRerunUncertain'], ['gh: HTTP 422', 'Error']]) {
+    for (const [failMessage, type] of [
+      ['unexpected EOF', 'VerificationRerunUncertain'],
+      ['gh: upstream (HTTP 422) returned failure (HTTP 502)', 'VerificationRerunUncertain'],
+      ['gh: HTTP 422 is irrelevant here (HTTP 502)', 'VerificationRerunUncertain'],
+      ['gh: HTTP 422', 'GitHubWriteRejected'],
+      ['gh: Validation Failed\nMore details here (HTTP 422)', 'GitHubWriteRejected'],
+    ]) {
       await writeFile(callsPath, '');
       await writeFile(configPath, JSON.stringify({...config, failEndpoint, failMessage}));
       await assert.rejects(request, {type});
@@ -444,4 +451,33 @@ await import(${JSON.stringify(transport)});
         [{method: 'POST', endpoint: `repos/${input.repository}${failEndpoint}`}]);
     }
   });
+
+  for (const slice of [false, true]) {
+    await t.test(`lost rerun receipt, slice=${slice}, only the next attempt can confirm`, async t => {
+      const store = registry(t).open();
+      const pin = gate('verification-rerun', 'side-effect');
+      const candidate = {...target, repository: input.repository, branch: input.branch, sha: candidateSha, baseSha: input.baseSha};
+      const context = {instanceId, stage, round: 1, gate: pin, target: candidate, approval, verification};
+      const {operationKey} = ensureIntent(store, bindingFor(pin, pin.id, candidate));
+      const github = {
+        requestVerificationRerun: request,
+        reconcileVerificationRequest: (...args) => fixture.invoke('reconcileVerificationRequest', ...args),
+      };
+      const effect = githubDeliveryEffects({githubFor: () => github, inputFor: () => input, slice})[pin.id];
+      const provider = {...pin, provider: pin.id, reconcile: effect.reconcile,
+        dispatch: (key, ctx) => dispatchDeliveryEffect(effect, key, ctx)};
+      await writeFile(callsPath, '');
+      await writeFile(configPath, JSON.stringify({...config, failEndpoint: `/actions/runs/${runId}/rerun`, failMessage: 'unexpected EOF'}));
+      assert.equal((await dispatchOnce(store, operationKey, provider, context)).verdict, 'reconcile-required');
+      const read = () => reconcileByOriginalKey(store, operationKey, provider, context);
+      assert.equal((await read()).verdict, 'reconcile-required');
+      await writeFile(configPath, JSON.stringify({...config, attempt: slice ? 3 : 2}));
+      const outcome = await read();
+      assert.equal(outcome.verdict, slice ? 'block-for-human' : 'pass');
+      if (slice) assert.equal(outcome.reason, 'verification-attempt-advanced');
+      else assert.deepEqual(outcome.receipt, {runId, previousAttempt: 1, expectedAttempt: 2});
+      assert.deepEqual(await dispatchOnce(store, operationKey, provider, context), outcome);
+      assert.equal((await calls()).filter(call => call.method === 'POST').length, 1);
+    });
+  }
 });

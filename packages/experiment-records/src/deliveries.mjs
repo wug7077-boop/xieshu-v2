@@ -10,6 +10,7 @@ import {
   temporalTimeline,
 } from './delivery-event.mjs';
 import { deliverySourceTimeline } from './delivery-source-timeline.mjs';
+import { BRANCH, REPOSITORY } from './project-fields.mjs';
 
 const WORKFLOW_ID = /^[a-zA-Z0-9][\w.-]{0,99}$/;
 const RUN_ID = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
@@ -17,8 +18,6 @@ const SHA = /^[a-f\d]{40}$/;
 const HASH = /^[a-f\d]{64}$/;
 const FINGERPRINT = /^[a-f\d]{12}$/;
 const NAME = /^[a-zA-Z0-9][\w.:-]{0,199}$/;
-const BRANCH = /^(?!.*\.\.)(?!.*\/\/)[\w-][\w./-]{0,199}$/;
-const REPOSITORY = /^[a-zA-Z0-9][\w-]*\/[a-zA-Z0-9][\w.-]*$/;
 const EVENT_TYPE = /^EVENT_TYPE_[A-Z_]+$/;
 const INDEX_LIMIT = 256 * 1024;
 const HISTORY_LIMIT = 8 * 1024 * 1024;

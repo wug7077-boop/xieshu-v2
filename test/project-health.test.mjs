@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { Connection, WorkflowClient } from '@temporalio/client';
-import { inspectOperations } from '../src/control/project-health.mjs';
+import { inspectOperations, projectHealth } from '../src/control/project-health.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -9,6 +9,48 @@ const repository = 'example/project-health';
 const profileDigest = 'd'.repeat(64);
 const acceptance = {acceptance: 'read-only'};
 const coordination = {coordinationOnly: true};
+
+test('doctor 按显式参数、环境和当前项目选择 Temporal 地址，未配置时不连接', async t => {
+  const store = openProjectStore(':memory:');
+  const previous = process.env.TEMPORAL_ADDRESS;
+  t.after(() => {
+    store.close();
+    if (previous === undefined) delete process.env.TEMPORAL_ADDRESS;
+    else process.env.TEMPORAL_ADDRESS = previous;
+  });
+  delete process.env.TEMPORAL_ADDRESS;
+  const saved = '127.0.0.1:17349';
+  const other = 'example/no-address';
+  const project = {profile: {repository, baseBranch: 'main'}, state: 'active', repositoryId: 17};
+  store.put({...project, temporalAddress: saved});
+  store.put({...project, profile: {...project.profile, repository: other}, repositoryId: 18});
+  const addresses = [];
+  t.mock.method(Connection, 'connect', async ({address}) => {
+    addresses.push(address);
+    return {workflowService: {describeNamespace: async () => ({})}, close: async () => {}};
+  });
+  function doctor(repo, address) {
+    return projectLifecycle(store, {
+      readWriters: async () => [],
+      request: async () => { throw new Error('offline'); },
+      health: (row, options) => projectHealth(row, {...options, address,
+        findOrca: async () => ({}), inspectSender: async () => ({status: 'unknown'})}),
+    }).doctor(repo);
+  }
+  await doctor(repository);
+  assert.deepEqual(addresses, [saved]);
+  const missing = await doctor(other);
+  assert.equal(missing.project.health.checks.find(check => check.name === 'Temporal').status, 'unknown');
+  assert.deepEqual(addresses, [saved]);
+  process.env.TEMPORAL_ADDRESS = '';
+  await doctor(repository);
+  process.env.TEMPORAL_ADDRESS = 'environment:7233';
+  await doctor(repository);
+  await doctor(repository, 'explicit:7233');
+  assert.deepEqual(addresses, [saved, saved, 'environment:7233', 'explicit:7233']);
+  assert.equal(store.get(repository).temporalAddress, saved);
+  assert.equal(store.get(other).temporalAddress, undefined);
+});
 
 function fixture(t) {
   const runs = new Map();

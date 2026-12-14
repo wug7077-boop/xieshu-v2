@@ -26,6 +26,8 @@ import { issueContinuationClient } from '../../src/control/issue-continuation-cl
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { parseGateManifest } from '../../src/domain/delivery-core.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
+import { dispatchDeliveryEffect, githubDeliveryEffects } from '../../src/control/delivery-effects.mjs';
+import { createMergeFixture } from './merge-fixture.mjs';
 import { runDeliveryCoreRecoveryScenarios } from './delivery-core-v2-recovery.mjs';
 
 const repository = 'Example/Delivery-Core';
@@ -86,6 +88,7 @@ try {
   const workflowBundle = await bundleWorkflowCode({workflowsPath: fileURLToPath(new URL('../../src/engine/delivery-core-v2.ts', import.meta.url))});
 
   async function run(issue, entries, providers, body, extra = () => ({}), terminal = 'COMPLETED', prepared = true, inputOverrides = {}, timeoutMs = 45_000) {
+    const repository = inputOverrides.target?.repository ?? profile.repository;
     const manifest = parseGateManifest(entries);
     const threadId = issueTaskId(repository, issue);
     const workflowId = threadId + '-intake';
@@ -118,6 +121,51 @@ try {
     assert.ok(!history.events.some(event =>
       event.activityTaskScheduledEventAttributes?.activityType?.name === 'watchIssueContinuation'));
     return history;
+  }
+
+  // Use the production GitHub adapter and gate on a local git remote, then inspect
+  // the durable intent and the actual Temporal verdict. Only the external CLIs are fakes.
+  for (const [issue, options, reason] of [
+    [84, {mergeResponse: {httpStatus: 422}}, 'GitHub 拒绝写入 (HTTP 422)'],
+    [85, {readbacks: [{state: 'closed', merged: false}]}, 'pull-request-closed-without-merge'],
+    [86, {readbacks: ['unavailable', 'merged']}, null],
+  ]) {
+    const fixture = await createMergeFixture(options);
+    try {
+      const {input, approval, candidateSha, pr} = fixture;
+      const observed = {...target, repository: input.repository, branch: input.branch, sha: candidateSha,
+        baseSha: input.baseSha, pr};
+      if (!store.get(input.repository)) store.put({profile: {...profile, repository: input.repository},
+        state: 'active', onboardPlan: 'fixture-onboard'});
+      const pin = issueDeliveryManifest.entries.find(entry => entry.id === 'merge-candidate');
+      const adapter = {
+        mergeCandidate: (bound, number, sha) => fixture.invoke('mergeCandidate', bound, number, sha),
+        reconcileMerge: (...args) => fixture.invoke('reconcileMerge', ...args),
+      };
+      const effect = githubDeliveryEffects({githubFor: () => adapter, inputFor: () => input})[pin.id];
+      const provider = {...pin, provider: pin.id,
+        dispatch: (key, ctx) => dispatchDeliveryEffect(effect, key, {...ctx, approval}),
+        reconcile: (key, ctx) => effect.reconcile(key, {...ctx, approval})};
+      await run(issue, [pin], [provider], async ({handle, runId}) => {
+        if (reason) {
+          const state = await until('merge needs a human', async () => {
+            const current = await handle.query('state');
+            return current.verdict === 'block-for-human' && current;
+          });
+          assert.equal(state.reason, reason);
+          await handle.cancel();
+          await assert.rejects(handle.result());
+        } else {
+          assert.equal((await handle.result()).phase, 'closed');
+        }
+        const intents = store.gateIntents({instanceId: runId, stage: pin.timing, targetSha: candidateSha});
+        assert.equal(intents.length, 1);
+        assert.equal(intents[0].state, reason ? 'failed' : 'confirmed');
+        if (reason) assert.equal(intents[0].error.reason, reason);
+        else assert.equal(intents[0].receipt.mergeSha, fixture.mergeSha);
+        assert.equal((await fixture.calls()).filter(call => call.method === 'PUT').length, 1);
+      }, undefined, reason ? 'CANCELED' : 'COMPLETED', true, {target: observed});
+    } finally { await fixture.cleanup(); }
   }
 
   const checks = ['v1', 'v2'].map(version => ({...gate('check', 'readonly', version), evaluate: evidence}));

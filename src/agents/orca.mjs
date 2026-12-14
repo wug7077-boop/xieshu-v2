@@ -8,7 +8,7 @@ import { promisify } from 'node:util';
 import { formatRepairHistoryBlock, formatReviewFeedbackBlock } from '../domain/author-feedback.mjs';
 import { parseCandidateMarker } from '../domain/candidate-marker.mjs';
 import { checkFeedbackWriter } from './delivery-writer-binding.mjs';
-import { orcaTerminalEnvironment, terminalHandleFormat } from './native-orca.mjs';
+import { nativeCommandError, nativeFailure, nativeWriteUnsent, orcaTerminalEnvironment, terminalHandleFormat } from './native-orca.mjs';
 import { readWorktreeWriter } from './writer-claims.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -37,47 +37,6 @@ async function run(input, executable, args, options = {}) {
   return result.stdout;
 }
 
-function nativeErrorFromEnvelope(envelope, label) {
-  const detail = envelope?.error;
-  const error = new Error(detail?.message || envelope?.message || `${label} failed`);
-  if (/^[a-z][a-z0-9_]*$/.test(detail?.code ?? '')) error.nativeCode = detail.code;
-  const data = detail?.data;
-  if (data?.effectsApplied === false) error.effectsApplied = false;
-  if (data?.requestSent === false) error.requestSent = false;
-  const recovery = [data, data?.receipt, data?.result, data?.result?.receipt,
-    { requestId: data?.orchestrationRequestId }, envelope?.result?.mutation];
-  const receipt = {};
-  for (const key of ['requestId', 'runId', 'taskId', 'dispatchId', 'turnStart']) {
-    for (const source of recovery) {
-      if (typeof source?.[key] === 'string' && source[key]) {
-        receipt[key] = source[key];
-        break;
-      }
-    }
-  }
-  if (Object.keys(receipt).length) error.receipt = receipt;
-  return error;
-}
-
-function enrichNativeError(error, label) {
-  if (error?.nativeCode || error?.effectsApplied === false || error?.requestSent === false) return error;
-  for (const output of [error?.stdout, error?.stderr]) {
-    if (typeof output !== 'string' || !output.trim()) continue;
-    let reply;
-    try { reply = JSON.parse(output); } catch { continue; }
-    if (reply?.ok === false) return Object.assign(nativeErrorFromEnvelope(reply, label), { cause: error });
-  }
-  return error;
-}
-
-function isUnsentSendError(error) {
-  if (!error) return false;
-  if (error.nativeCode === 'no_active_sender_terminal' && !error.receipt?.requestId) return true;
-  if (!error.receipt && (error.effectsApplied === false || error.requestSent === false)) return true;
-  return ['ENOENT', 'EACCES', 'ENOTDIR'].includes(error.code) &&
-    typeof error.syscall === 'string' && error.syscall.startsWith('spawn');
-}
-
 function parseJson(text, label) {
   let value;
   try {
@@ -85,7 +44,7 @@ function parseJson(text, label) {
   } catch (error) {
     throw new Error(`${label}: invalid Orca JSON (${error.message})`);
   }
-  if (value?.ok === false) throw nativeErrorFromEnvelope(value, label);
+  if (value?.ok === false) throw nativeFailure(value, label + ' failed');
   return value?.result ?? value;
 }
 
@@ -257,7 +216,7 @@ async function verifyTarget(input, localPath, { allowClosedCandidate = false } =
   } else if (listed.length !== 1 || places.length === 0 || places.some(place => place.worktreeId !== worktree.id)) {
     throw unavailableTarget('Orca session is not bound to the requested worktree identity');
   }
-  return { worktree, history, places, actualHead, session };
+  return { worktree, history, places, actualHead, session, listedState: listed[0]?.state };
 }
 
 function candidateFromFinalEntry(history) {
@@ -265,6 +224,7 @@ function candidateFromFinalEntry(history) {
   const entries = history.entries ?? [];
   let assistantIndex = -1;
   for (let i = 0; i < entries.length; i++) {
+    if (entries[i]?.kind === 'error' || (entries[i]?.kind === 'message' && entries[i]?.role === 'user')) assistantIndex = -1;
     if (entries[i]?.kind === 'message' && entries[i]?.role === 'assistant') assistantIndex = i;
   }
   if (assistantIndex < 0) return null;
@@ -292,13 +252,30 @@ function candidateForCurrentHead(target, workflowId) {
   return report?.reportFor === workflowId && report.sha === target.actualHead ? report : null;
 }
 
+/** Keep stopped turns separate from verified reports. A changed checkout alone is never a report. */
+export async function observeDeliveryCandidate(input, previousSha, worktreePath) {
+  const target = await verifyTarget(input, worktreePath, {allowClosedCandidate: true});
+  const {history, places, actualHead: head, listedState} = target;
+  const last = Array.isArray(history.entries) && history.entries.at(-1);
+  if (last?.kind === 'error' && places.length === 1 && places[0].state === 'done' &&
+      (listedState == null || listedState === 'done') && (history.state == null || history.state === 'done') &&
+      !history.truncated && !history.hasMore) {
+    const turn = history.entries.findLast(entry => entry?.kind === 'message' && entry.role === 'user');
+    const workerStopped = createHash('sha256').update(JSON.stringify([
+      input.workspaceIdentity, input.sessionId, last.turnId ?? turn?.messageId ?? turn?.id,
+      last.id ?? last.messageId ?? last.timestamp ?? history.entries.length,
+    ])).digest('hex');
+    return {head, candidate: null, workerStopped};
+  }
+  const completed = places.every(place => place.state === 'done') || workingPanelHasFinalAnswer(target);
+  const report = completed && candidateForCurrentHead(target, input.workflowId);
+  const candidate = report && report.sha !== previousSha ? {sha: report.sha, reportId: report.reportId} : null;
+  return {head, candidate};
+}
+
 /** Read a newly completed candidate from the bound Orca history and its Git worktree. */
 export async function readCandidate(input, previousSha, worktreePath) {
-  const target = await verifyTarget(input, worktreePath, {allowClosedCandidate: true});
-  if (target.places.some(place => place.state !== 'done') && !workingPanelHasFinalAnswer(target)) return null;
-  const candidate = candidateForCurrentHead(target, input.workflowId);
-  if (!candidate || candidate.sha === previousSha) return null;
-  return {sha: candidate.sha, reportId: candidate.reportId};
+  return (await observeDeliveryCandidate(input, previousSha, worktreePath)).candidate;
 }
 
 /** Observe the report and current Git HEAD without interpreting the report's claimed slice. */
@@ -437,8 +414,8 @@ export async function sendFeedback(input, receipt, runtime = {}) {
   try {
     result = parseJson(await run(input, cliPath(), sendArgs, sendOptions), 'orca orchestration send');
   } catch (error) {
-    const enriched = enrichNativeError(error, 'orca orchestration send');
-    if (isUnsentSendError(enriched)) {
+    const enriched = nativeCommandError(error);
+    if (nativeWriteUnsent(enriched, {send: true})) {
       // Explicit pre-send refusal with zero external effects: release this newly reserved attempt so retries can resend.
       await rm(operation.file, { force: true });
       await rm(operation.file + '.attempt', { force: true });
