@@ -19,6 +19,23 @@ const forwardedSettings = [
   'XIESHU_ORCA_AGENT', 'XIESHU_ORCA_COORDINATOR_HANDLE', 'XIESHU_MANUAL_CONTINUATION',
   'XIESHU_COMMUNICATION_API', 'XIESHU_COMMUNICATION_HOME',
 ];
+
+// A systemd user service does not inherit the launch shell's proxy. Unit files
+// persist across restarts, so forward only plain endpoints without credentials.
+function proxySettings(env) {
+  const settings = {};
+  for (const key of ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'all_proxy']) {
+    const value = env[key];
+    if (value && /^(?:https?|socks5h?):\/\/[^@/?#\\\s]+\/?$/i.test(value) && URL.canParse(value)) {
+      settings[key] = value;
+    }
+  }
+  for (const key of ['NO_PROXY', 'no_proxy']) {
+    if (env[key] && !/[@?#\0\r\n]/.test(env[key])) settings[key] = env[key];
+  }
+  return settings;
+}
+
 const running = new Set(['active', 'activating', 'reloading']);
 const digest = data => createHash('sha256').update(data).digest('hex');
 
@@ -404,6 +421,7 @@ export async function startIssueController({
     const callerSession = env.ORCA_AGENT_SESSION_ID;
     const settings = {
       ...Object.fromEntries(forwardedSettings.filter(key => env[key] !== undefined).map(key => [key, env[key]])),
+      ...proxySettings(env),
       // 保留原启动者记录。后台派工的 Orca 调用身份由协调终端提供。
       ...(sessionIdFormat.test(callerSession ?? '') && {ORCA_AGENT_SESSION_ID: callerSession}),
       TEMPORAL_ADDRESS: address, XIESHU_PROJECT_STATE: registry, XIESHU_STATE_DIR: stateRoot,

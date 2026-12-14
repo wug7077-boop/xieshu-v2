@@ -4,6 +4,7 @@ import test from 'node:test';
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
 import { parseProject } from '../src/domain/project.mjs';
+import { issueDeliveryManifest } from '../src/control/issue-delivery-core.mjs';
 import { createLiveDeliverySource } from '../packages/experiment-records/src/live-deliveries.mjs';
 import { slicePrProjection } from '../packages/experiment-records/src/live-slice-pr-delivery.mjs';
 
@@ -665,6 +666,86 @@ test('工作台从原发布队列回读 v2 子 Run 的查询、批准回执和�
     }
   } finally {
     await source.close();
+  }
+});
+
+test('普通单从真实门禁清单投影发布、首轮 CI、批准后重测和合并，跳过错误关联的回执', async t => {
+  const repository = 'acme/tool';
+  const id = 'issue-55-' + createHash('sha256').update(repository).digest('hex').slice(0, 24);
+  const taskQueue = 'xieshu-v2-' + id + '-intake';
+  const baseBranch = 'main';
+  const target = {repository, pr: 12, branch: 'xieshu/' + id, sha: 'b'.repeat(40), baseSha: 'c'.repeat(40),
+    policyDigest: 'd'.repeat(64), reportId: 'report-1'};
+  const mergeSha = 'e'.repeat(40);
+  const approval = {repository, pr: target.pr, sha: target.sha, decisionId: 'decision-12'};
+  const verification = {repository, pr: target.pr, headBranch: target.branch, headSha: target.sha, baseBranch,
+    baseSha: target.baseSha, testedSha: 'f'.repeat(40), runId: 7001, attempt: 1};
+  const events = [];
+  const payload = (...args) => ({payloads: args.map(value => ({
+    metadata: {encoding: 'anNvbi9wbGFpbg=='}, data: Buffer.from(JSON.stringify(value)).toString('base64'),
+  }))});
+  function event(type, name, attributes) {
+    const eventId = events.length + 1;
+    events.push({eventId, eventType: 'EVENT_TYPE_' + type, [name + 'EventAttributes']: attributes});
+    return eventId;
+  }
+  function completed(name, args, result) {
+    const scheduledEventId = event('ACTIVITY_TASK_SCHEDULED', 'activityTaskScheduled',
+      {activityType: {name}, input: payload(...args)});
+    return event('ACTIVITY_TASK_COMPLETED', 'activityTaskCompleted', {scheduledEventId, result: payload(result)});
+  }
+  function passed(gateId, receipt, context = {}, extra = {}) {
+    const gate = issueDeliveryManifest.entries.find(entry => entry.id === gateId);
+    const input = {gate, target, instanceId: activeRunId, stage: gate.timing, round: 1,
+      manifestDigest: issueDeliveryManifest.manifestDigest, ...context};
+    if (gate.kind === 'readonly') {
+      return completed('evaluateGate', [input], {...target, verdict: 'pass', evidenceId: 'proof', receipt, ...extra});
+    }
+    const operationKey = 'delivery-gate:' + String(events.length).padStart(64, '0');
+    return completed('dispatchGateOnce', [input, operationKey], {verdict: 'pass', operationKey, receipt, ...extra});
+  }
+  event('WORKFLOW_EXECUTION_STARTED', 'workflowExecutionStarted', {
+    workflowType: {name: 'deliveryCoreV2'}, taskQueue: {name: taskQueue}, originalExecutionRunId: activeRunId,
+    input: payload({workflowId: id, issue: 55, engineVersion: 'v2', repository, baseBranch, gateManifest: issueDeliveryManifest,
+      profileDigest: 'a'.repeat(64), pathPolicyDigest: target.policyDigest}),
+  });
+  const candidate = completed('watchDeliveryTarget', [], {...target, pr: null});
+  passed('publish-candidate', {pr: target.pr, head: target.sha, needsReadback: true}, {target: {...target, pr: null}});
+  const publication = passed('publication-readback');
+  const ci = passed('candidate-verification', verification);
+  passed('candidate-verification', verification, {instanceId: fixtureRunId});
+  passed('candidate-verification', verification, {manifestDigest: '0'.repeat(64)});
+  passed('candidate-verification', verification, {}, {sha: '0'.repeat(40)});
+  passed('candidate-verification', {...verification, headBranch: 'unrelated'});
+  passed('candidate-verification', {...verification, baseSha: '1'.repeat(40)});
+  const accepted = event('WORKFLOW_EXECUTION_UPDATE_ACCEPTED', 'workflowExecutionUpdateAccepted',
+    {acceptedRequest: {input: {name: 'approve', args: payload(approval)}}});
+  event('WORKFLOW_EXECUTION_UPDATE_COMPLETED', 'workflowExecutionUpdateCompleted',
+    {acceptedEventId: accepted, outcome: {success: payload({status: 'accepted', pr: target.pr, sha: target.sha})}});
+  passed('verification-rerun', {runId: 7001, previousAttempt: 1, expectedAttempt: 2}, {approval, verification});
+  const rerun = passed('verified-rerun', {...verification, attempt: 2}, {approval, verification});
+  passed('verified-rerun', {...verification, attempt: 3}, {approval, verification});
+  const merge = passed('merge-candidate', {mergeSha}, {approval});
+  passed('merge-candidate', {mergeSha}, {approval}, {operationKey: 'delivery-gate:' + 'f'.repeat(64)});
+  event('WORKFLOW_EXECUTION_COMPLETED', 'workflowExecutionCompleted',
+    {result: payload({engineVersion: 'v2', phase: 'merged', target, mergeSha})});
+  const temporal = createClient(proto.temporal.api.history.v1.History.fromObject({events}));
+  temporal.executions.splice(0, 2, {workflowId: id + '-intake', runId: activeRunId, type: 'deliveryCoreV2',
+    taskQueue, status: {name: 'COMPLETED'}, startTime: new Date()});
+  const source = createLiveDeliverySource({address: 'fixture', connectionFactory: fakeConnection, clientFactory: () => temporal});
+  t.after(() => source.close());
+  const record = await source.read(id, activeRunId);
+  const evidence = record.gateEvidence;
+  assert.equal(record.ciStatus, 'passed');
+  assert.deepEqual(record.evidenceEvents, {candidate, ci, merge});
+  assert.equal(evidence.publication.eventId, publication);
+  assert.equal(evidence.approval.eventId, accepted);
+  assert.deepEqual(evidence.merge, {eventId: merge, sha: mergeSha});
+  for (const [stage, eventId, attempt] of [['candidate', ci, 1], ['premerge', rerun, 2]]) {
+    const checkUrl = 'https://github.com/acme/tool/actions/runs/7001/attempts/' + attempt;
+    assert.deepEqual(evidence.verification[stage], {eventId, status: 'passed', runId: 7001, attempt, checkUrl,
+      baseSha: target.baseSha, testedSha: verification.testedSha});
+    assert.equal((await source.event(id, eventId, activeRunId)).fields.checkUrl, checkUrl);
   }
 });
 
