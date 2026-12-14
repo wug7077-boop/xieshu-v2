@@ -121,6 +121,142 @@ test('验证回执绑定实际 PR 合并快照及双亲，基线或检出版本�
   assert.throws(() => check(base, advanced, fresh, merged), /PR 合并快照/);
 });
 
+test('attempt === 1 允许首父严格快进包含滞后 webhook base.sha，并拒绝非祖先、互换或结构不符的合并快照', t => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'delivery-verification-attempt1-base-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+    '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args],
+    { cwd: dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+
+  git('init', '-b', 'main');
+  writeFileSync(path.join(dir, 'README.md'), 'root\n');
+  git('add', 'README.md');
+  git('commit', '-m', 'root');
+  const rootSha = git('rev-parse', 'HEAD');
+
+  git('commit', '--allow-empty', '-m', 'base0');
+  const base0 = git('rev-parse', 'HEAD');
+
+  git('checkout', '-b', 'feature', base0);
+  writeFileSync(path.join(dir, 'README.md'), 'candidate-docs\n');
+  git('add', 'README.md');
+  git('commit', '-m', 'candidate');
+  const headSha = git('rev-parse', 'HEAD');
+
+  // Advance main from base0 -> base1 with a non-doc file so diff(base1..merged) proves baseSha=base1.
+  git('checkout', 'main');
+  writeFileSync(path.join(dir, 'other-base-change.mjs'), 'export const advanced = true;\n');
+  git('add', 'other-base-change.mjs');
+  git('commit', '-m', 'base1');
+  const base1 = git('rev-parse', 'HEAD');
+
+  // GitHub generated refs/pull/<n>/merge with parents [base1, headSha] while webhook still reports base0.
+  git('checkout', '--detach', base1);
+  git('merge', '--no-ff', headSha, '-m', 'github merge ref on latest base1');
+  const mergedAdvanced = git('rev-parse', 'HEAD');
+
+  const eventFile = path.join(dir, 'event.json');
+  const summaryFile = path.join(dir, 'summary.md');
+  const outputFile = path.join(dir, 'plan.out');
+  const runPlan = (targetBase, candidateHead, testedSha, eventSha = testedSha) => {
+    rmSync(outputFile, { force: true });
+    writeFileSync(eventFile, JSON.stringify({
+      pull_request: { base: { sha: targetBase }, head: { sha: candidateHead } },
+    }));
+    execFileSync(process.execPath, [script, 'plan'], {
+      cwd: dir,
+      env: {
+        ...process.env,
+        GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_EVENT_PATH: eventFile,
+        GITHUB_SHA: eventSha,
+        CHECKED_OUT_SHA: testedSha,
+        GITHUB_RUN_ATTEMPT: '1',
+        GITHUB_RUN_ID: '49210219493',
+        GITHUB_REPOSITORY: 'wug7077-boop/xieshu-v2',
+        RUNNER_TEMP: dir,
+        GITHUB_STEP_SUMMARY: summaryFile,
+        GITHUB_OUTPUT: outputFile,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return Object.fromEntries(
+      readFileSync(outputFile, 'utf8').trim().split('\n').map(line => {
+        const idx = line.indexOf('=');
+        return [line.slice(0, idx), line.slice(idx + 1)];
+      }),
+    );
+  };
+
+  // AC1: base0 is a strict ancestor of parents[0] (base1), parents[1] === headSha, testedSha === eventSha.
+  const outputs = runPlan(base0, headSha, mergedAdvanced);
+  const receipt = JSON.parse(outputs.receipt_json);
+  assert.equal(outputs.base_sha, base1);
+  assert.equal(outputs.head_sha, headSha);
+  assert.equal(outputs.tested_sha, mergedAdvanced);
+  assert.equal(outputs.mode, 'docs');
+  assert.equal(outputs.artifact, `delivery-verification-49210219493-1-${headSha}-${base1}-${mergedAdvanced}`);
+  assert.deepEqual([receipt.baseSha, receipt.headSha, receipt.testedSha, receipt.mode],
+    [base1, headSha, mergedAdvanced, 'docs']);
+
+  const fin = finalizeVerification({
+    ...process.env,
+    RUNNER_TEMP: dir,
+    PREPARE_RESULT: 'success',
+    UNIT_RESULT: 'success',
+    INTEGRATION_RESULT: 'skipped',
+    HAS_INTEGRATION: 'false',
+    RECEIPT_JSON: outputs.receipt_json,
+    GITHUB_OUTPUT: path.join(dir, 'fin.out'),
+    GITHUB_STEP_SUMMARY: summaryFile,
+  });
+  assert.equal(fin.artifact, `delivery-verification-49210219493-1-${headSha}-${base1}-${mergedAdvanced}`);
+  const finalReceipt = JSON.parse(readFileSync(path.join(dir, 'delivery-verification.json'), 'utf8'));
+  assert.equal(finalReceipt.baseSha, base1);
+
+  // AC2-1: Diverged parents[0] (branched from rootSha, does not contain base0) is rejected.
+  git('checkout', '--detach', rootSha);
+  git('commit', '--allow-empty', '-m', 'diverged-base');
+  git('merge', '--no-ff', headSha, '-m', 'diverged merge');
+  const mergedDiverged = git('rev-parse', 'HEAD');
+  assert.throws(() => runPlan(base0, headSha, mergedDiverged), /PR 合并快照与目标分支或批准的候选版本不符/);
+
+  // AC2-2: Unrelated/orphan parents[0] is rejected.
+  git('checkout', '--orphan', 'orphan-base');
+  git('rm', '-rf', '.');
+  writeFileSync(path.join(dir, 'orphan.txt'), 'unrelated\n');
+  git('add', 'orphan.txt');
+  git('commit', '-m', 'orphan base');
+  git('merge', '--no-ff', '--allow-unrelated-histories', headSha, '-m', 'orphan merge');
+  const mergedOrphan = git('rev-parse', 'HEAD');
+  assert.throws(() => runPlan(base0, headSha, mergedOrphan), /PR 合并快照与目标分支或批准的候选版本不符/);
+
+  // AC2-3: Merge snapshot whose first parent is older than webhook baseSha (base1 not ancestor of base0) is rejected.
+  git('checkout', '--detach', base0);
+  git('merge', '--no-ff', headSha, '-m', 'older merge on base0');
+  const mergedOld = git('rev-parse', 'HEAD');
+  assert.throws(() => runPlan(base1, headSha, mergedOld), /PR 合并快照与目标分支或批准的候选版本不符/);
+
+  // AC2-4: Swapped parents [headSha, base1] is rejected.
+  git('checkout', '--detach', headSha);
+  git('merge', '--no-ff', base1, '-m', 'swapped parents');
+  const mergedSwapped = git('rev-parse', 'HEAD');
+  assert.throws(() => runPlan(base0, headSha, mergedSwapped), /PR 合并快照与目标分支或批准的候选版本不符/);
+
+  // AC2-5: parents[1] !== headSha is rejected.
+  git('checkout', '--detach', base1);
+  git('merge', '--no-ff', headSha, '-m', 'valid merge for wrong head check');
+  const mergedValid = git('rev-parse', 'HEAD');
+  assert.throws(() => runPlan(base0, base1, mergedValid), /PR 合并快照与目标分支或批准的候选版本不符/);
+
+  // AC2-6: testedSha !== eventSha is rejected on attempt === 1.
+  assert.throws(() => runPlan(base0, headSha, mergedValid, mergedOld), /实际检出的提交与指定验证版本不符/);
+
+  // AC2-7: Non-merge commit (parents.length !== 2) is rejected.
+  git('checkout', '--detach', headSha);
+  assert.throws(() => runPlan(base0, headSha, headSha), /PR 合并快照与目标分支或批准的候选版本不符/);
+});
+
 test('重测 prepare 在 runner 内显式拉取最新目标分支与固定候选并本地合并，覆盖通过、基线引入测试失败与合并冲突', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'delivery-verification-prepare-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
