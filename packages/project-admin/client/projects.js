@@ -782,13 +782,25 @@ planner.oncancel = (event) => {
 q('#apply-plan').onclick = () => void executeOperator(approvedPlan);
 operatorForm.onsubmit = (event) => {
   event.preventDefault();
-  const proof =
-    operatorAction.action === 'verify'
-      ? {
-          pr: Number(operatorForm.elements.pr.value),
-          sha: operatorForm.elements.sha.value.trim(),
-        }
-      : {};
+  let proof = {};
+  if (operatorAction.action === 'verify') {
+    const pr = Number(operatorForm.elements.pr.value);
+    const sha = operatorForm.elements.sha.value.trim();
+    const status = q('#operator-notice');
+    if (!Number.isSafeInteger(pr) || pr < 1) {
+      status.dataset.state = 'error';
+      status.textContent = '请输入有效的正整数 PR 编号。';
+      operatorForm.elements.pr.focus();
+      return;
+    }
+    if (!/^[a-f0-9]{40}$/i.test(sha)) {
+      status.dataset.state = 'error';
+      status.textContent = '请输入 40 位完整的十六进制候选 SHA。';
+      operatorForm.elements.sha.focus();
+      return;
+    }
+    proof = { pr, sha: sha.toLowerCase() };
+  }
   void executeOperator({ ...operatorAction, ...proof });
 };
 q('#copy').onclick = async () => {

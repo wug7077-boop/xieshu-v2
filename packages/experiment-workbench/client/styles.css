@@ -263,7 +263,7 @@ ol.steps.grouped .step .step-button { padding-left: 24px; }
 @media (max-width: 1040px) {
   .timelines, .detail-grid { grid-template-columns: minmax(0, 1fr); }
   .scenario-row { grid-template-columns: minmax(0, 1fr) 92px 92px; gap: 8px; }
-  .delivery-layout { grid-template-columns: minmax(0, 1fr); }
+  .delivery-layout { grid-template-columns: minmax(0, 1fr); height: auto; overflow: visible; }
   .delivery-pane { border-left: 0; border-top: 1px solid var(--line); }
   .delivery-pane:first-child { border-top: 0; }
 }

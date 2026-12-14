@@ -76,8 +76,8 @@ const sources = {index: '签收索引', history: '签收的 Temporal 历史', li
 
 function policyRules(policy) {
   if (!policy) return '—';
-  const rules = policy.rules.map(({id, path}) => id + ' · ' + path);
-  const exceptions = policy.exceptions.map(({rule, path, taskId}) => '例外 · ' + rule + ' · ' + path + ' · ' + taskId);
+  const rules = (policy.rules ?? []).map(({id, path}) => id + ' · ' + path);
+  const exceptions = (policy.exceptions ?? []).map(({rule, path, taskId}) => '例外 · ' + rule + ' · ' + path + ' · ' + taskId);
   return [...rules, ...exceptions].join('\n') || '没有项目自定义规则';
 }
 
@@ -130,7 +130,10 @@ function pinnedMode(policy) {
 
 function fixedAllowlist(policy) {
   if (policy.reason) return policy.reason;
-  if (policy.mode === 'strict') return '严格白名单 开启 · ' + policy.allowlist.length + ' 条路径\n' + policy.allowlist.join('\n');
+  if (policy.mode === 'strict') {
+    const allowlist = Array.isArray(policy.allowlist) ? policy.allowlist : [];
+    return '严格白名单 开启 · ' + allowlist.length + ' 条路径\n' + allowlist.join('\n');
+  }
   return {open: '严格白名单 关闭 · 按敏感路径门禁核对',
     legacy: policy.state === 'pinned' ? '模式引入前登记：已固定敏感路径策略，不核对路径白名单'
       : '模式引入前登记：未固定路径策略，按原交付项目清单逐文件核对',
@@ -165,13 +168,13 @@ function pathScope(state, policy) {
     const {run, project} = state;
     const scopedProfile = project && run?.gateEvidence?.profileDigest === project.profileDigest;
     const source = '收集任务 ' + run.sourceWorkflowId + '\nRun ' + run.sourceRunId +
-      '\n' + run.sourceSlices.map(slice => slice.id + ' · ' + slice.sha).join('\n');
+      '\n' + (run.sourceSlices ?? []).map(slice => slice.id + ' · ' + slice.sha).join('\n');
     const mode = run.mode === 'split' ? '分开发布' : '合成发布';
     const paths = run.slicePathScope === 'frozen'
       ? (run.frozenPaths?.map(({id, candidateEventId, allowedPaths}) =>
-          id + ' · 收集事件 #' + candidateEventId + '\n' + allowedPaths.join('\n')).join('\n\n') ||
+          id + ' · 收集事件 #' + candidateEventId + '\n' + (allowedPaths ?? []).join('\n')).join('\n\n') ||
         '按原切片冻结计划的允许路径检查。完整路径清单暂不可核对。')
-      : scopedProfile ? '原交付绑定的项目清单路径\n' + project.allowedPaths.join('\n')
+      : scopedProfile ? '原交付绑定的项目清单路径\n' + (project.allowedPaths ?? []).join('\n')
         : '使用原交付项目清单。当前未核实原项目清单版本。';
     return {status: ['适用'], details: mode + ' · 核对候选与收集回执的绑定。\n' + source + '\n' + paths};
   }
@@ -180,11 +183,11 @@ function pathScope(state, policy) {
   const {run, project} = state;
   const scoped = project && run?.gateEvidence?.profileDigest === project.profileDigest;
   if (fixed === 'strict') {
-    return {status: ['适用'], details: '登记时固定的路径白名单\n' + policy.allowlist.join('\n')};
+    return {status: ['适用'], details: '登记时固定的路径白名单\n' + (policy.allowlist ?? []).join('\n')};
   }
   if (fixed === 'legacy' && policy.state === 'off') {
     // 模式引入前登记且未固定策略的工单，按原交付项目清单逐文件核对。
-    return {status: ['适用'], details: scoped ? '原交付项目清单路径\n' + project.allowedPaths.join('\n')
+    return {status: ['适用'], details: scoped ? '原交付项目清单路径\n' + (project.allowedPaths ?? []).join('\n')
       : '使用交付登记时的项目清单。当前未核实原项目清单版本。'};
   }
   return {status: notApplicable, details: fixed === 'open' ? '不核对路径白名单，敏感路径门禁仍适用。'
@@ -216,7 +219,7 @@ export function policyRecord(state) {
   if (policy.state !== 'pinned') return state.task?.sliceCollection || state.run?.slicePrChild
     ? '并行切片沿用收集时冻结的范围' : '未固定路径策略';
   const mode = pinnedMode(policy);
-  return mode === 'strict' ? '工单开工时固定 · 严格白名单 开启 · ' + policy.allowlist.length + ' 条路径'
+  return mode === 'strict' ? '工单开工时固定 · 严格白名单 开启 · ' + (policy.allowlist ?? []).length + ' 条路径'
     : mode === 'open' ? '工单开工时固定 · 严格白名单 关闭' : '工单开工时固定 · 模式引入前的登记';
 }
 
@@ -335,7 +338,7 @@ const sensitiveGate = {
   },
   focus(state) {
     const policy = pin(state);
-    const block = latestBlock(state, state.run.gateEvidence.blocks.filter(row => row.version === policy.version));
+    const block = latestBlock(state, (state.run?.gateEvidence?.blocks ?? []).filter(row => row.version === policy.version));
     if (!block) return null;
     return {title: '敏感路径门禁拦截 · 候选推送前', reason: '候选 ' + block.candidateSha + ' 在推送前被拒。', event: {
       eventId: block.eventId, title: '事件 #' + block.eventId + ' · ' + block.activity + ' · 敏感路径门禁',
@@ -369,7 +372,7 @@ const allowedPaths = {
     const applicability = [unavailable, waiting].includes(scope.status) ? '待核实'
       : scope.status === notApplicable ? '不适用' : '适用';
     const available = state.run?.status === 'available';
-    const rejections = available ? state.run.gateEvidence.scopeRejections ?? [] : [];
+    const rejections = available ? state.run.gateEvidence?.scopeRejections ?? [] : [];
     const published = state.run?.gateEvidence?.publication;
     const lines = rejections.map(row => runEvent(state, row) + ' · ' + row.activity + '\n被拒候选 ' + row.candidateSha +
       '\n' + row.reason + '\n历史只保留拒绝原因，没有清单外的具体路径。');
@@ -393,7 +396,7 @@ const allowedPaths = {
     ], events: [...rejections, published].filter(Boolean).map(row => row.eventId)};
   },
   focus(state) {
-    const row = state.run.gateEvidence.scopeRejections?.at(-1);
+    const row = state.run?.gateEvidence?.scopeRejections?.at(-1);
     if (!row) return null;
     return {title: '路径范围检查拦截 · 候选推送前', reason: '候选 ' + row.candidateSha + ' 没有通过工单开工时固定的范围核对。', event: {
       eventId: row.eventId, title: '事件 #' + row.eventId + ' · ' + row.activity + ' · 路径范围检查',
@@ -404,9 +407,10 @@ const allowedPaths = {
   },
   project(state) {
     const {enabled, paths} = state.project?.pathAllowlist ?? {};
-    const setting = state.project ? '严格白名单 ' + (enabled ? '开启' : '关闭') + ' · ' + paths.length + ' 条路径'
+    const list = Array.isArray(paths) ? paths : [];
+    const setting = state.project ? '严格白名单 ' + (enabled ? '开启' : '关闭') + ' · ' + list.length + ' 条路径'
       : state.projectError || '请选择接入项目，读取当前设置。';
-    return {summary: !state.project ? ['待选择项目'] : [(enabled ? '开启' : '关闭') + ' · ' + paths.length + ' 条路径'], facts: [
+    return {summary: !state.project ? ['待选择项目'] : [(enabled ? '开启' : '关闭') + ' · ' + list.length + ' 条路径'], facts: [
       ['当前设置', setting, true],
       ['命中后果', '开启时按工单开工时固定的清单逐文件核对，清单外的改动在候选推送前被拒，源仓装有项目级 Git 钩子时本地提交同样被拦；关闭时只按敏感路径门禁核对。', true],
       ['生效范围', pathModesNote, true],
@@ -450,7 +454,7 @@ const requiredCi = {
     ], events: ci ? [ci.eventId] : watching && publication ? [publication.eventId] : []};
   },
   focus(state) {
-    const {ci, publication} = state.run.gateEvidence;
+    const {ci, publication} = state.run?.gateEvidence ?? {};
     if (!ci) {
       if (state.run.phase !== 'checking-ci' || state.run.executionStatus !== 'RUNNING') return null;
       return {title: '必需 CI 检查 · 检查中', reason: publication
@@ -505,7 +509,7 @@ const mergeApproval = {
     ], events: [approval, merge].filter(Boolean).map(row => row.eventId)};
   },
   focus(state) {
-    const {approval, merge, ci} = state.run.gateEvidence;
+    const {approval, merge, ci} = state.run?.gateEvidence ?? {};
     if (merge) return {title: '候选已合并', reason: '合并回执与批准绑定同一 PR 和候选 SHA。', event: {
       eventId: merge.eventId, title: '事件 #' + merge.eventId + ' · 合并回执', detail: '合并 SHA ' + merge.sha,
       next: '这条执行记录可按原 Run 回读。'}};
@@ -580,7 +584,7 @@ function headline(entries, state) {
       {title: focus.rule.title + ' · ' + focus.stage, reason: '', event: null};
     return {...base, kind: focus.status.kind, rule: focus, title, reason, event, others: blocked.filter(entry => entry !== focus)};
   }
-  if (run.phase === 'merged' && run.gateEvidence.merge) return {...base, kind: 'pass', ...mergeApproval.focus(state)};
+  if (run.phase === 'merged' && run.gateEvidence?.merge) return {...base, kind: 'pass', ...mergeApproval.focus(state)};
   const merged = run.phase === 'merged';
   return {...base, kind: 'none', title: merged ? '已签收合并，执行事件未保留' : '没有阻断或等待中的门禁',
     reason: merged ? '签收索引只记录了合并结果，没有各条门禁的执行事件；标为无证据的条目不视为通过。'

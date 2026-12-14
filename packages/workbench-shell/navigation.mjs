@@ -95,8 +95,9 @@ export function withNavigation(html, available) {
   const marker = /<!-- workbench-navigation:([\w-]+) -->/;
   const current = marker.exec(html)?.[1];
   if (!current) return html;
-  const home = entries[current]?.href ?? entries[available[0]].href;
+  const home = entries[current]?.href ?? entries[available[0]]?.href ?? '/';
   const items = available
+    .filter((key) => Object.hasOwn(entries, key))
     .map((key) => {
       const { href, label, path } = entries[key];
       const currentAttribute =

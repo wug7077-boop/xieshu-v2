@@ -427,3 +427,30 @@ test('项目规则里的三条本地规则共用项目级钩子的安装状态',
   assert.match(factsOf(entry)['说明'], /当前安装状态在「项目规则」查看/);
   assert.equal(factsOf(entry)['原工作树'], '正在读取本项目的可选工作树…');
 });
+
+test('证据或策略字段缺省时，门禁推导与聚焦均安全降级不崩溃', () => {
+  const missingEvidence = {
+    status: 'available', workflowId: 'wf-partial', runId: 'run-partial', issue: 99,
+    evidenceSource: 'history', candidateSha: ordinary.repaired, pr, phase: 'merged', executionStatus: 'COMPLETED',
+    gateEvidence: undefined,
+  };
+  const partialPolicy = {state: 'pinned', mode: 'strict', version: ordinary.version, digest: ordinary.digest};
+  const partialProject = {...project, pathAllowlist: undefined};
+  const state = stateFor({run: missingEvidence, policy: partialPolicy, project: partialProject});
+
+  const summary = deliverySummary(rules, state);
+  assert.equal(summary.kind, 'none');
+  const projects = projectEntries(rules, state);
+  assert.deepEqual(projects.find(entry => entry.rule.id === 'allowed-paths').summary, ['关闭 · 0 条路径']);
+
+  // 各规则 focus 在缺 blocks/scopeRejections/gateEvidence 时均安全返回 null，不抛异常。
+  const sensitive = rules.find(rule => rule.id === 'sensitive-path');
+  const allowed = rules.find(rule => rule.id === 'allowed-paths');
+  const ci = rules.find(rule => rule.id === 'required-ci');
+  const approval = rules.find(rule => rule.id === 'merge-approval');
+  assert.equal(sensitive.focus({...state, run: {...missingEvidence, gateEvidence: {pathPolicyDigest: ordinary.digest}}}), null);
+  assert.equal(allowed.focus(state), null);
+  assert.equal(ci.focus(state), null);
+  assert.ok(approval.focus(state));
+});
+

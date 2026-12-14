@@ -17,16 +17,18 @@ async function api(route, body) {
     headers: {'Content-Type': 'application/json'},
     body: JSON.stringify(body),
   });
-  const result = await response.json();
-  if (!response.ok) throw new Error(result.error ?? '观察者情报暂不可用');
-  return result;
+  if (!response.ok) {
+    const fallback = await response.json().catch(() => ({}));
+    throw new Error(fallback?.error ?? `观察者情报暂不可用（HTTP ${response.status}）`);
+  }
+  return await response.json();
 }
 
 function feedback(text, error = false) {
   const node = el('feedback');
   node.hidden = !text;
   node.textContent = text;
-  node.dataset.error = error;
+  node.dataset.error = String(Boolean(error));
 }
 
 function option(value, label, disabled = false) {

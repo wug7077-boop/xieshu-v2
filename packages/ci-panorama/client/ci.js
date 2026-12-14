@@ -12,6 +12,7 @@ const state = {
   interval: 30000,
   timer: null,
   loading: false,
+  queued: false,
 };
 
 function esc(value) {
@@ -25,11 +26,34 @@ function css(name, fallback) {
   return (value && value.trim()) || fallback;
 }
 
+let themeCache = null;
+function theme() {
+  if (!themeCache) themeCache = {
+    card: css('--card', '#fff'),
+    border: css('--border', '#e5e5e4'),
+    foreground: css('--foreground', '#171717'),
+    muted: css('--muted-foreground', '#71717a'),
+  };
+  return themeCache;
+}
+
+// 只接受 http(s)，其余链接降级为 '#'，避免 javascript: 等协议被点击。
+function safeUrl(value) {
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : '#';
+  } catch {
+    return '#';
+  }
+}
+
+let paletteCache = null;
 function palette() {
-  return [
+  if (!paletteCache) paletteCache = [
     css('--chart-1', '#2563eb'), css('--chart-2', '#d97706'), css('--chart-3', '#0d9488'),
     css('--chart-4', '#9333ea'), css('--chart-5', '#db2777'),
   ];
+  return paletteCache;
 }
 
 const COLORS = { muted: '#a1a1aa' };
@@ -134,7 +158,7 @@ function repoCard(p) {
 }
 
 function flowSvg(p) {
-  const workflows = p.workflows;
+  const workflows = Array.isArray(p.workflows) ? p.workflows : [];
   if (!workflows.length)
     return '<div class="notice">此仓库没有启用中的 workflow。</div>';
   const nodeW = 196, gap = 34, startX = 236;
@@ -143,13 +167,14 @@ function flowSvg(p) {
   // 统一基准画布宽度：各项目触发链的框显示尺寸一致，workflow 多时平滑收窄。
   const width = Math.max(960, lastCenter + nodeW / 2 + 10);
   const markerId = 'arr-' + p.repository.replace(/[^A-Za-z0-9_-]/g, '-');
-  const lineColor = css('--muted-foreground', '#71717a');
+  const colors = theme();
+  const lineColor = colors.muted;
   const parts = [];
   parts.push(`<svg viewBox="0 0 ${width} ${h}" role="img" aria-label="触发链简图">`);
   parts.push(`<defs><marker id="${markerId}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto" markerUnits="strokeWidth"><path d="M0,0 L8,4 L0,8 Z" fill="context-stroke"/></marker></defs>`);
   // 总线布局：入口接入主干，每个 workflow 一条专属分支，事件标签归属到分支。
-  parts.push(`<rect x="12" y="20" width="170" height="56" rx="10" fill="${css('--card', '#fff')}" stroke="${css('--border', '#e5e5e4')}"/>`);
-  parts.push(`<text x="24" y="42" font-size="12.5" font-weight="700" fill="${css('--foreground', '#171717')}">GitHub 事件</text>`);
+  parts.push(`<rect x="12" y="20" width="170" height="56" rx="10" fill="${colors.card}" stroke="${colors.border}"/>`);
+  parts.push(`<text x="24" y="42" font-size="12.5" font-weight="700" fill="${colors.foreground}">GitHub 事件</text>`);
   parts.push(`<text x="24" y="60" font-size="10" fill="${lineColor}">按各分支标注的事件分派</text>`);
   parts.push(`<path d="M182,48 C196,48 192,${busY - 16} 206,${busY - 6} L206,${busY}" fill="none" stroke="${lineColor}" stroke-width="1.6"/>`);
   parts.push(`<path d="M206,${busY} H${lastCenter}" fill="none" stroke="${lineColor}" stroke-width="1.6"/>`);
@@ -158,21 +183,22 @@ function flowSvg(p) {
     const y = 16;
     const cx = x + nodeW / 2;
     const color = colorOf(w.colorIndex);
-    parts.push(`<rect x="${x}" y="${y}" width="${nodeW}" height="64" rx="10" fill="${css('--card', '#fff')}" stroke="${css('--border', '#e5e5e4')}"/>`);
+    const events = Array.isArray(w.events) ? w.events : [];
+    parts.push(`<rect x="${x}" y="${y}" width="${nodeW}" height="64" rx="10" fill="${colors.card}" stroke="${colors.border}"/>`);
     parts.push(`<rect x="${x + 1.5}" y="${y + 8}" width="4" height="48" rx="2" fill="${color}"/>`);
     parts.push(`<circle cx="${x + 19.5}" cy="${y + 24}" r="3.5" fill="${color}"/>`);
     const name = w.name.length > 18 ? w.name.slice(0, 17) + '…' : w.name;
     // 9px 等宽字体下 40 字符约 172 单位，节点内宽 180，留出右侧余量。
     const path = w.path.length > 40 ? w.path.slice(0, 39) + '…' : w.path;
-    parts.push(`<text x="${x + 27}" y="${y + 28}" font-size="11.5" font-weight="700" fill="${css('--foreground', '#171717')}">${esc(name)}</text>`);
+    parts.push(`<text x="${x + 27}" y="${y + 28}" font-size="11.5" font-weight="700" fill="${colors.foreground}">${esc(name)}</text>`);
     parts.push(`<text x="${x + 16}" y="${y + 47}" font-size="10" fill="${lineColor}">${esc(w.total)} 次运行</text>`);
     parts.push(`<text x="${x + 16}" y="${y + 62}" font-size="9" fill="${lineColor}">${esc(path)}</text>`);
     // workflow_run 的来源是本仓其他 workflow 的完成事件，用虚线区分直接触发。
-    const isChained = w.events.includes('workflow_run') && w.events.length === 1;
+    const isChained = events.includes('workflow_run') && events.length === 1;
     const dash = isChained ? ' stroke-dasharray="5 4"' : '';
     parts.push(`<path d="M${cx},${busY} V${y + 66}" fill="none" stroke="${lineColor}" stroke-width="1.6"${dash} marker-end="url(#${markerId})"/>`);
-    const label = w.events.length
-      ? (w.events.length > 2 ? w.events.slice(0, 2).join(' / ') + ' 等' : w.events.join(' / '))
+    const label = events.length
+      ? (events.length > 2 ? events.slice(0, 2).join(' / ') + ' 等' : events.join(' / '))
       : '—';
     parts.push(`<text x="${cx}" y="${labelY}" font-size="9.5" fill="${lineColor}" text-anchor="middle">${esc(label)}</text>`);
   });
@@ -181,7 +207,7 @@ function flowSvg(p) {
 }
 
 function barChart(p) {
-  const workflows = p.workflows;
+  const workflows = Array.isArray(p.workflows) ? p.workflows : [];
   if (!workflows.length) return '<div class="notice">此仓库没有启用中的 workflow。</div>';
   const max = Math.max(...workflows.map((w) => w.total), 1);
   const rows = workflows.map((w) => {
@@ -217,36 +243,39 @@ function barChart(p) {
 }
 
 function timeline(p) {
-  const items = p.timeline.slice(0, 8);
+  const items = Array.isArray(p.timeline) ? p.timeline.slice(0, 8) : [];
   if (!items.length) return '';
   const kinds = { 'first-run': 'first', failure: 'red', latest: '' };
   return `<div class="tl"><div class="tl-items">${items.map((item) => {
     const suffix = item.kind === 'failure' ? (item.fixed ? '（已重跑通过）' : '（未见重跑）') : '';
-    const text = item.url ? `<a href="${esc(item.url)}" target="_blank" rel="noreferrer">${esc(item.text)}</a>` : esc(item.text);
+    const href = safeUrl(item.url);
+    const text = item.url && href !== '#' ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(item.text)}</a>` : esc(item.text);
     return `<div class="tl-item ${kinds[item.kind] ?? ''}"><span class="pt"></span>` +
       `<div class="t mono">${fmtTime(item.time)}</div><div class="d">${text}${suffix}</div></div>`;
   }).join('')}</div></div>`;
 }
 
 function workflowCards(p) {
-  if (!p.workflows.length) return '';
-  return `<div class="cards">${p.workflows.map((w) => {
+  const workflows = Array.isArray(p.workflows) ? p.workflows : [];
+  if (!workflows.length) return '';
+  return `<div class="cards">${workflows.map((w) => {
     const ok = w.byConclusion.success ?? 0;
     const bad = w.byConclusion.failure ?? 0;
     const skip = w.byConclusion.skipped ?? 0;
     const other = otherCount(w);
     const scope = w.windowExact ? '结论分布为全量' : `结论分布为最近 ${w.windowSize} 条`;
+    const failureCount = Array.isArray(w.failures) ? w.failures.length : 0;
     return `<div class="wf card" data-idx="${w.colorIndex}">
       <div class="head"><span class="dot" data-dot="${w.colorIndex}"></span><span class="nm">${esc(w.name)}</span><span class="file mono">${esc(w.path)}</span></div>
       ${w.note ? `<div class="duty">
         <p class="duty-sum">${esc(w.note.summary)}</p>
         ${w.note.items?.length ? `<ul class="duty-list">${w.note.items.map((item) => `<li>${esc(item)}</li>`).join('')}</ul>` : ''}
       </div>` : ''}
-      <div class="badges">${(w.events.length ? w.events : ['—']).map((e) => `<span class="badge">${esc(e)}</span>`).join('')}</div>
+      <div class="badges">${(Array.isArray(w.events) && w.events.length ? w.events : ['—']).map((e) => `<span class="badge">${esc(e)}</span>`).join('')}</div>
       <ul>
         <li>累计 <b>${esc(w.total)}</b> 次运行，${scope}</li>
         <li>首次运行 <span class="mono">${fmtSpan(w.firstRunAt) || '—'}</span>，最近 <span class="mono">${fmtSpan(w.lastRunAt) || '—'}</span></li>
-        <li>窗口内最近失败 ${w.failures.length} 次${w.failures.length ? '，分支：' + esc([...new Set(w.failures.map((f) => f.branch ?? '?'))].join('、')) : ''}</li>
+        <li>窗口内最近失败 ${failureCount} 次${failureCount ? '，分支：' + esc([...new Set(w.failures.map((f) => f.branch ?? '?'))].join('、')) : ''}</li>
       </ul>
       <div class="stat"><span><b>${w.total}</b> 次</span><span><span class="ok-ic">✓ ${ok}</span> 成功</span>${bad ? `<span><span class="bad-ic">✗ ${bad}</span> 失败</span>` : ''}${skip ? `<span>⏭ ${skip} 跳过</span>` : ''}${other ? `<span>⏹ ${other} 其他</span>` : ''}</div>
     </div>`;
@@ -254,16 +283,20 @@ function workflowCards(p) {
 }
 
 function failureTable(p) {
-  const rows = p.recentFailures;
+  const rows = Array.isArray(p.recentFailures) ? p.recentFailures : [];
   const content = rows.length
-    ? rows.map((f) => `<tr>
+    ? rows.map((f) => {
+        const href = safeUrl(f.url);
+        const runLink = href !== '#' ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">Run ↗</a>` : '—';
+        return `<tr>
         <td class="mono">${fmtTime(f.createdAt)}</td>
         <td class="mono">${esc(f.branch ?? '—')}</td>
         <td>${esc(f.workflowName ?? '')}</td>
         <td><span class="res bad">✗ 失败</span></td>
         <td>${f.fixed ? '已重跑通过' : '窗口内未见重跑'}</td>
-        <td><a href="${esc(f.url ?? '#')}" target="_blank" rel="noreferrer">Run ↗</a></td>
-      </tr>`).join('')
+        <td>${runLink}</td>
+      </tr>`;
+      }).join('')
     : '<tr><td colspan="6" class="empty-row">窗口内无失败记录</td></tr>';
   return `<div class="table-box card"><table>
     <thead><tr><th>时间</th><th>分支</th><th>Workflow</th><th>结果</th><th>后续</th><th>链接</th></tr></thead>
@@ -277,16 +310,18 @@ function renderProject(p) {
       <div class="error-card">读取失败：${esc(p.error)}</div>
     </section>`;
   }
+  const repoHref = safeUrl(p.htmlUrl);
+  const actionsLink = repoHref !== '#' ? `<a href="${esc(repoHref)}/actions" target="_blank" rel="noreferrer">在 GitHub 打开 ↗</a>` : '';
   return `<section class="project" data-repository="${esc(p.repository)}">
-    <h2><span class="mono">${esc(p.repository)}</span>${p.role ? `<span class="role">${esc(p.role)}</span>` : ''}<a href="${esc(p.htmlUrl ?? '#')}/actions" target="_blank" rel="noreferrer">在 GitHub 打开 ↗</a></h2>
+    <h2><span class="mono">${esc(p.repository)}</span>${p.role ? `<span class="role">${esc(p.role)}</span>` : ''}${actionsLink}</h2>
     ${repoCard(p)}
     <div class="block-label">触发链 <span class="n">谁触发谁</span></div>
     ${flowSvg(p)}
     <div class="block-label">运行统计 <span class="n">${esc(p.totalRuns)} 次</span></div>
     ${barChart(p)}
-    ${p.timeline.length ? `<div class="block-label">时间线 <span class="n">首跑 · 失败 · 最近</span></div>${timeline(p)}` : ''}
-    ${p.workflows.length ? `<div class="block-label">Workflow 明细 <span class="n">${esc(p.workflows.length)} 条流水线</span></div>${workflowCards(p)}` : ''}
-    <div class="block-label">失败记录 <span class="n">窗口内 ${esc(p.recentFailures.length)} 次</span></div>
+    ${Array.isArray(p.timeline) && p.timeline.length ? `<div class="block-label">时间线 <span class="n">首跑 · 失败 · 最近</span></div>${timeline(p)}` : ''}
+    ${Array.isArray(p.workflows) && p.workflows.length ? `<div class="block-label">Workflow 明细 <span class="n">${esc(p.workflows.length)} 条流水线</span></div>${workflowCards(p)}` : ''}
+    <div class="block-label">失败记录 <span class="n">窗口内 ${esc(Array.isArray(p.recentFailures) ? p.recentFailures.length : 0)} 次</span></div>
     ${failureTable(p)}
   </section>`;
 }
@@ -312,6 +347,8 @@ function stylePass(root) {
 /* ---------- 总渲染 ---------- */
 
 function renderAll() {
+  themeCache = null;
+  paletteCache = null;
   if (!state.data) return;
   const projects = state.data.projects;
   renderChips(projects);
@@ -325,7 +362,11 @@ function renderAll() {
 }
 
 async function load(manual = false) {
-  if (state.loading) return;
+  // 在途时只排队：等当前响应落地后立刻补一轮，保证添加/移除后的清单以最新数据呈现。
+  if (state.loading) {
+    state.queued = true;
+    return;
+  }
   state.loading = true;
   const status = document.getElementById('poll-status');
   try {
@@ -340,6 +381,10 @@ async function load(manual = false) {
     status.textContent = '刷新失败：' + error.message;
   } finally {
     state.loading = false;
+    if (state.queued) {
+      state.queued = false;
+      void load();
+    }
   }
 }
 

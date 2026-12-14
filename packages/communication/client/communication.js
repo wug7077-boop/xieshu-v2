@@ -77,7 +77,25 @@ const waitingLabelOf = drive => {
     typeof kind === 'string' && Object.hasOwn(labels, kind) && typeof labels[kind] === 'string'
     ? labels[kind] : '';
 };
-const timeOf = value => new Date(value).toLocaleString('zh-CN', {hour12: false});
+const timeOf = value => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? '—' : date.toLocaleString('zh-CN', {hour12: false});
+};
+const arrayOf = value => Array.isArray(value) ? value : [];
+const linesOf = value => Array.isArray(value) ? value.join('\n') : (value ?? '');
+// 客户端只把 http(s) 回执渲染成可点击链接，其余值降级为纯文本。
+function safeHttpUrl(value) {
+  if (typeof value !== 'string') return null;
+  try {
+    const parsed = new URL(value);
+    return parsed.protocol === 'https:' || parsed.protocol === 'http:' ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}
+// 仓库名必须是 owner/name 形式才允许拼 GitHub 链接，异常值不渲染链接。
+const githubRepositoryUrl = repository => typeof repository === 'string' && /^[\w.-]+\/[\w.-]+$/.test(repository)
+  ? 'https://github.com/' + repository : null;
 
 function whoOf(actor) {
   if (actor.role === 'source') return '登记来源 · ' + actor.principal;
@@ -501,8 +519,8 @@ function renderInvestigation(event, requests) {
   const {path, commit, blob} = investigation.draft;
   for (const [label, value] of [['主题', investigation.topic], ['执行方式', hostPermissions ? '宿主权限实跑' : '只读'],
     ...(investigation.executionNotice ? [['权限说明', investigation.executionNotice]] : []),
-    ['允许范围', investigation.permissions.join('\n')],
-    ['待查问题', investigation.questions.join('\n')], ['目标工作树', investigation.target.path + '\n' + investigation.target.identity],
+    ['允许范围', linesOf(investigation.permissions)],
+    ['待查问题', linesOf(investigation.questions)], ['目标工作树', investigation.target.path + '\n' + investigation.target.identity],
     ['代码基准', investigation.codeBase], ['决定 ID', decisionId], ['预览版本', card?.revision ?? investigation.revision],
     ['固定草稿', [path, commit, blob].join('\n')]]) {
     facts.append(element('dt', '', label), element('dd', '', value));
@@ -561,7 +579,7 @@ function answerForm(request) {
     const group = element('div', 'choices');
     group.setAttribute('role', 'radiogroup');
     group.setAttribute('aria-label', label);
-    for (const option of request.options) {
+    for (const option of arrayOf(request.options)) {
       const radio = document.createElement('input');
       radio.type = 'radio';
       radio.name = 'answer-' + request.requestId;
@@ -599,7 +617,7 @@ function renderDraft(event, current) {
   body.append(element('p', 'text', draft.goal));
   if (draft.context) body.append(element('p', 'text', draft.context));
   for (const [title, values] of [['范围', draft.boundaries], ['关键例子', draft.examples]]) {
-    if (!values.length) continue;
+    if (!Array.isArray(values) || !values.length) continue;
     const items = element('ul', 'draft-list');
     items.append(...values.map(value => element('li', '', value)));
     body.append(element('h4', '', title), items);
@@ -630,8 +648,11 @@ function renderDraft(event, current) {
 }
 
 function deliveryLink({kind, url}) {
-  const link = element('a', 'reference', kind === 'merge' ? '合并回执' : '部署回执');
-  link.href = url;
+  const label = kind === 'merge' ? '合并回执' : '部署回执';
+  const href = safeHttpUrl(url);
+  if (!href) return element('span', 'reference', label);
+  const link = element('a', 'reference', label);
+  link.href = href;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   return link;
@@ -642,19 +663,20 @@ function renderWakeAlert(item, event) {
   const {wakeKey, deliveredAt, itemIds} = event.alert;
   const thread = view.thread;
   const threadId = thread.threadId;
-  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
   const task = String(thread.task);
   const subject = thread.issue == null ? '--task ' + (/^[a-z0-9][a-z0-9-]{0,127}$/.test(task) ? task : quote(task))
-    : '--issue ' + thread.issue;
+    : '--issue ' + (Number.isSafeInteger(thread.issue) ? thread.issue : quote(String(thread.issue)));
+  const repo = /^[\w.-]+(\/[\w.-]+)?$/.test(thread.repository) ? thread.repository : quote(thread.repository);
   const target = thread.instanceId === undefined ? subject
     : `${subject} --project-id ${quote(thread.projectId)} --container ${quote(thread.containerId)} --instance ${quote(thread.instanceId)}`;
   const list = element('ul', 'options');
-  list.append(...(event.pendingItemIds ?? itemIds).map(id => element('li', '', id)));
+  list.append(...arrayOf(event.pendingItemIds ?? itemIds).map(id => element('li', '', id)));
   item.classList.add('wake-overdue');
   item.append(element('h3', 'delivery-title', '唤醒已送达，主会话认领超时'),
     element('p', 'text', '送达时间 · ' + timeOf(deliveredAt)), list,
     element('p', 'hint', '在原主会话交接时回读待办'),
-    element('code', '', `npm run project -- communication read ${thread.repository} ${target}`));
+    element('code', '', `npm run project -- communication read ${repo} ${target}`));
   if (event.wakeStatus === 'superseded' || event.wakeStatus === 'settled') {
     item.append(element('p', 'hint', event.wakeStatus === 'settled' ? '主会话已接手' : '已登记手动补发'));
     return;
@@ -759,6 +781,7 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
     const label = reason === 'providerResponseFailed' ? '模型服务响应失败'
       : reason === 'turnFailed' ? '本轮执行失败' : 'Orca 发出运行告警';
     const evidence = element('details', 'worker-evidence');
+    evidence.dataset.detailKey = event.type + ':' + event.sequence;
     evidence.append(element('summary', '', '查看告警来源'), element('p', '',
       `委托 ${delegationId} · 派发 ${source.dispatchId} · 原生邮件 ${source.messageId}`));
     item.classList.add('worker-alert');
@@ -780,16 +803,25 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
       'awaiting-review-risk-decision': '审查停损，等待人工裁决', 'awaiting-approval': '等待人工合并批准',
       merged: '已合入主线', cancelled: '交付已取消', closed: '交付已结项', failed: '交付执行失败'};
     item.append(element('h3', 'delivery-title', '交付状态更新'), element('p', 'text', labels[phase] ?? phase));
+    const githubBase = githubRepositoryUrl(repository);
     if (pr) {
-      const link = element('a', '', 'PR #' + pr);
-      link.href = 'https://github.com/' + repository + '/pull/' + pr;
-      item.append(link);
+      if (githubBase) {
+        const link = element('a', '', 'PR #' + pr);
+        link.href = githubBase + '/pull/' + encodeURIComponent(pr);
+        item.append(link);
+      } else {
+        item.append(element('p', 'text', 'PR #' + pr));
+      }
     }
     if (sha) item.append(element('p', 'text', '候选 SHA · ' + sha));
     if (mergeSha) {
-      const link = element('a', '', '合并提交 · ' + mergeSha);
-      link.href = 'https://github.com/' + repository + '/commit/' + mergeSha;
-      item.append(link);
+      if (githubBase) {
+        const link = element('a', '', '合并提交 · ' + mergeSha);
+        link.href = githubBase + '/commit/' + encodeURIComponent(mergeSha);
+        item.append(link);
+      } else {
+        item.append(element('p', 'text', '合并提交 · ' + mergeSha));
+      }
     }
   } else if (event.type === 'agent.paused') {
     item.append(element('h3', 'delivery-title', '主 Agent 申报阻塞'), element('p', 'text', event.pause.reason));
@@ -802,11 +834,12 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
       'Worker 会话 ' + event.actor.session,
     ]), element('p', 'text', reportNote));
     const evidence = element('details', 'worker-evidence');
+    evidence.dataset.detailKey = event.type + ':' + event.sequence;
     evidence.append(element('summary', '', '委托回执与产物'), element('p', '', '原生邮件 ' + source.messageId + ' · 派发 ' + source.dispatchId));
     if (candidate) evidence.append(element('p', '', '候选 SHA ' + candidate.sha));
-    if (outputs.length) {
+    if (arrayOf(outputs).length) {
       const artifacts = element('ul', 'options');
-      artifacts.append(...outputs.map(output => element('li', '', (output.label ?? output.kind) + ' · ' + output.reference)));
+      artifacts.append(...arrayOf(outputs).map(output => element('li', '', (output.label ?? output.kind) + ' · ' + output.reference)));
       evidence.append(artifacts);
     }
     item.append(evidence);
@@ -824,8 +857,8 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
     const links = note([
       ...(event.notice || event.message.replyTo === null ? [] : [pointer(event.message.replyTo,
         event.message.draftItem ? '提议修改条目 ' + event.message.draftItem : '回复')]),
-      ...event.message.references.map(reference => referenceLabel(reference, references)),
-      ...(event.message.delivery?.receipts ?? []).map(deliveryLink),
+      ...arrayOf(event.message.references).map(reference => referenceLabel(reference, references)),
+      ...arrayOf(event.message.delivery?.receipts).map(deliveryLink),
     ]);
     if (links) item.append(links);
   } else if (event.type === 'input.requested') {
@@ -840,7 +873,7 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
     ]));
     if (request.kind === 'choice') {
       const options = element('ul', 'options');
-      options.append(...request.options.map(option => element('li', '', option)));
+      options.append(...arrayOf(request.options).map(option => element('li', '', option)));
       item.append(options);
     }
     if (request.stage === 'open' && canWrite()) item.append(answerForm(request));
@@ -920,6 +953,7 @@ async function submitMergeApproval(sourceThreadId, pr, sha) {
       decisionId: 'merge-' + crypto.randomUUID(),
       pr,
       sha,
+      actor: actorOfService(service),
       status: 'submitting',
       message: '正在核对原 Run 并提交合并批准…',
     };
@@ -927,6 +961,10 @@ async function submitMergeApproval(sourceThreadId, pr, sha) {
   } else if (current.status === 'submitting' || current.status === 'accepted') {
     return;
   } else {
+    if (!actorMatchesForRetry(current, service)) {
+      showFeedback('当前工作台授权主体已变化或无法核实，原合并批准保留待核对状态，不能沿原决定重投。', 'error');
+      return;
+    }
     current.status = 'submitting';
     current.message = '正在沿原决定 ID（' + current.decisionId + '）重试合并批准…';
   }
@@ -1210,15 +1248,29 @@ function renderThread() {
   for (const form of timeline.querySelectorAll('form[data-request]')) {
     drafts.set(form.dataset.request, form.querySelector('textarea')?.value ?? form.querySelector('input:checked')?.value ?? '');
   }
+  const openDetails = new Set([...timeline.querySelectorAll('details')]
+    .filter(node => node.open && node.dataset.detailKey).map(node => node.dataset.detailKey));
   const latestDraft = events.findLast(event => event.type === 'draft.submitted');
-  timeline.replaceChildren(...events.map(event => renderEvent(event, requests, references, latestDraft?.sequence, thread.readSequence, thread.repository)));
+  timeline.replaceChildren(...events.map(event => {
+    try {
+      return renderEvent(event, requests, references, latestDraft?.sequence, thread.readSequence, thread.repository);
+    } catch (error) {
+      // 单条历史事件缺字段时降级为错误行，不影响其余事件渲染。
+      return element('li', 'event', '此事件渲染失败 · #' + event.sequence + ' · ' + (error?.message ?? '未知原因'));
+    }
+  }));
   for (const form of timeline.querySelectorAll('form[data-request]')) {
     const draft = drafts.get(form.dataset.request) ?? '';
     const textarea = form.querySelector('textarea');
     const fields = [...form.querySelectorAll('input, textarea')];
     if (textarea) textarea.value = draft;
-    else fields.find(radio => radio.value === draft)?.setAttribute('checked', '');
+    for (const radio of fields) {
+      if (radio.type === 'radio') radio.checked = radio.value === draft;
+    }
     if (form.dataset.request === focused) fields[0]?.focus();
+  }
+  for (const node of timeline.querySelectorAll('details')) {
+    if (node.dataset.detailKey && openDetails.has(node.dataset.detailKey)) node.open = true;
   }
   syncInFlightControls();
   // 从「调查详情」回到任务对话时定位到原审批事件；首次渲染前目标还不存在。
@@ -1251,9 +1303,12 @@ function renderComposer() {
 
 function renderThreads() {
   byId('thread-count').textContent = threads.length || '';
-  list.replaceChildren(...threads.map(thread => {
+  const focusedId = list.contains(document.activeElement)
+    ? document.activeElement.dataset.threadId : null;
+  const replacement = threads.map(thread => {
     const button = element('button', 'thread-item' + (thread.agentStopped ? ' has-stopped-agent' : ''));
     button.type = 'button';
+    button.setAttribute('data-thread-id', thread.threadId);
     button.setAttribute('aria-current', String(thread.threadId === threadId));
     button.append(element('span', 'thread-subject', subjectOf(thread)));
     const state = element('span', 'thread-state');
@@ -1269,7 +1324,12 @@ function renderThreads() {
     const item = element('li');
     item.append(button);
     return item;
-  }));
+  });
+  list.replaceChildren(...replacement);
+  if (focusedId) {
+    replacement.find(item => item.querySelector('button')?.dataset.threadId === focusedId)
+      ?.querySelector('button').focus({preventScroll: true});
+  }
   threadEmpty.hidden = Boolean(threads.length);
   threadEmpty.textContent = !repository ? '尚未登记仓库。' : '该仓库的事项尚未绑定任务主会话。';
 }
@@ -1379,6 +1439,7 @@ async function submitAnswer(form, request) {
   const textarea = form.querySelector('textarea');
   const picked = textarea?.value.trim() ?? form.querySelector('input:checked')?.value;
   if (!picked) return showFeedback(request.kind === 'choice' ? '请先选择一个选项。' : '请先填写答复。', 'error');
+  drafts.set(request.requestId, picked);
   const source = threadId;
   const sourceEpoch = viewEpoch;
   const inView = () => threadId === source && viewEpoch === sourceEpoch;
@@ -1487,6 +1548,7 @@ byId('composer').addEventListener('submit', async event => {
         renderComposer();
       }
       if (inView()) showFeedback('这条消息此前已记录。任务主 Agent 下次运行时读回。', 'ok');
+      if (inView()) await refresh({reason: 'after-write'});
       return;
     }
     if (check.status === 'conflict' || op.state === 'conflict') {
@@ -1541,6 +1603,7 @@ byId('composer').addEventListener('submit', async event => {
 cancelProposal.addEventListener('click', () => {
   proposal = undefined;
   renderComposer();
+  showFeedback('已取消关联草稿条目，发送后将作为普通留言。');
 });
 
 repositoryPicker.addEventListener('change', () => {

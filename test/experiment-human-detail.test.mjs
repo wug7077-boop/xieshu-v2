@@ -48,6 +48,17 @@ test('首次找到原 PR 仅确认候选身份，CI 和批准仍在后续步骤'
   }
 });
 
+test('mode 字典同时翻译发布方式与试验适配器', async () => {
+  const { window, labels } = await humanDetail();
+  window.renderExperimentHumanDetail({
+    row: { layer: 'engine', stage: 'slice-pr-delivery', eventId: '7',
+      input: { mode: 'split' }, output: { mode: 'local-temporal-fixture-adapters' } },
+    eventLabel: '#7', display: {}, canOpenRelated: () => false,
+  });
+  assert.ok(labels.includes('分开发布'));
+  assert.ok(labels.includes('本地 Temporal 与试验适配器'));
+});
+
 test('首次推送的阅读视图把恢复当时的零次建 PR 与后续创建分开', async () => {
   const { window, labels, buttons } = await humanDetail();
   const candidateSha = 'a'.repeat(40);
