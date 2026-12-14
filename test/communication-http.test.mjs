@@ -2147,6 +2147,57 @@ test('projects/issue-approval records workbench approver, enforces idempotency/4
   assert.equal(store.communicationThread(issueTaskId(repository, 44)), null);
   assert.equal(store.issueApproval(repository, 44)?.decisionId, 'wb-dec-44');
 
+  // Regression (Finding 1): CLI approves R1 without bound session -> GitHub drifts to R2 (or non-ready) ->
+  // workbench submitting R1 + CLI decisionId under a NEW operationKey must NOT replay CLI receipt or finalize thread.
+  issueBodies.set(`${repository}#45`, {title: 'CLI then drifted #45', body: readyBody});
+  const thread45 = issueTaskId(repository, 45);
+  const session45 = '55555555-5555-4555-8555-555555555555';
+  store.putCommunicationThread({
+    threadId: thread45, repository, issue: 45, task: null, sessionId: session45, boundAt: now(), readSequence: 0,
+  });
+  const agent45 = credential('agent', repository, 'agent45', {threadId: thread45, session: session45});
+  assert.equal((await post(agent45, 'issue-drafts', {
+    repository, issue: 45, operationKey: 'draft-45', expectedVersion: null,
+    draft: {title: 'CLI then drifted #45', goal: '完成工作台批准', items: [{id: 'goal', text: '完成工作台批准', status: 'confirmed'}]},
+  }, {'x-xieshu-session': session45})).status, 200);
+  const preview45R1 = await previewIssue(repository, 45, {request: fakeRequest});
+  const {approveIssue: directApproveIssue} = await import('../src/control/issue-approval.mjs');
+  const cli45 = await directApproveIssue(repository, 45, preview45R1.card.revision, 'cli-dec-45', {
+    store, request: fakeRequest, now,
+  });
+  assert.equal(cli45.source.type, 'project-cli');
+  assert.equal(store.communicationThread(thread45).finalization, undefined);
+  assert.equal(service.view(thread45, {role: 'agent', session: session45}).driveState.reason, '等待 E 工单定稿');
+  // Drift #45 on GitHub to R2.
+  issueBodies.set(`${repository}#45`, {title: 'CLI then drifted #45', body: readyBody + '\n- AC2: 变更后版本'});
+  const cliHijack = await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-workbench-reuse-cli-45', repository, issue: 45,
+    revision: preview45R1.card.revision, decisionId: 'cli-dec-45',
+  });
+  assert.equal(cliHijack.status, 409);
+  assert.equal(cliHijack.body.code, 'decision-id-conflict');
+  assert.equal(store.communicationThread(thread45).finalization, undefined);
+  assert.equal(service.view(thread45, {role: 'agent', session: session45}).driveState.reason, '等待 E 工单定稿');
+  assert.deepEqual(store.issueApproval(repository, 45), cli45);
+
+  // Same workbench grant reusing its own unbound decisionId under a NEW operationKey after thread binding + GitHub drift
+  // must run live preview and reject with 409 revision-mismatch without finalizing thread.
+  const thread44 = issueTaskId(repository, 44);
+  store.putCommunicationThread({
+    threadId: thread44, repository, issue: 44, task: null,
+    sessionId: '33333333-3333-4333-8333-333333333333', boundAt: now(), readSequence: 0,
+  });
+  issueBodies.set(`${repository}#44`, {title: 'Unbound issue 44', body: readyBody + '\n- AC2: 变更'});
+  const driftedReuse = await post(workbenchToken, 'projects/issue-approval', {
+    operationKey: 'op-wb-reuse-drifted-44', repository, issue: 44,
+    revision: preview44.card.revision, decisionId: 'wb-dec-44',
+  });
+  assert.equal(driftedReuse.status, 409);
+  assert.equal(driftedReuse.body.code, 'revision-mismatch');
+  assert.equal(store.communicationThread(thread44).finalization, undefined);
+  // Restore #44 body for the atomic rollback check below.
+  issueBodies.set(`${repository}#44`, {title: 'Unbound issue 44', body: readyBody});
+
   // AC5: removed project returns 4xx even when grant existed previously.
   store.put({...store.get('other/repo'), state: 'removed'});
   const removedResp = await post(workbenchToken, 'projects/issue-approval', {
@@ -2156,10 +2207,6 @@ test('projects/issue-approval records workbench approver, enforces idempotency/4
   assert.equal(store.issueApproval('other/repo', 42), null);
 
   // Atomic rollback: command_receipts trigger rolls back decision and thread finalization.
-  store.putCommunicationThread({
-    threadId: issueTaskId(repository, 44), repository, issue: 44, task: null,
-    sessionId: '33333333-3333-4333-8333-333333333333', boundAt: now(), readSequence: 0,
-  });
   db.exec(`CREATE TRIGGER reject_issue_approval_receipt BEFORE INSERT ON command_receipts
     BEGIN SELECT RAISE(ABORT, 'fixture: receipt write failed'); END`);
   const rolledBack = await post(workbenchToken, 'projects/issue-approval', {
@@ -2167,5 +2214,5 @@ test('projects/issue-approval records workbench approver, enforces idempotency/4
   });
   assert.equal(rolledBack.status, 500);
   assert.equal(store.issueApprovalDecision('wb-dec-rollback'), null);
-  assert.equal(store.communicationThread(issueTaskId(repository, 44)).finalization, undefined);
+  assert.equal(store.communicationThread(thread44).finalization, undefined);
 });

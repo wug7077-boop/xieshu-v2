@@ -43,8 +43,8 @@ function conversationOf(store, decision, session) {
 }
 
 // 定稿确认保留原回执，和任务对话的受理入口无关。
-function confirmConversationInTx(store, decision, {session, finalizeThread = false} = {}, now) {
-  if (!finalizeThread && !session) return;
+function pendingThreadFinalization(store, decision, {session, finalizeThread = false} = {}) {
+  if (!finalizeThread && !session) return null;
   const thread = store.communicationThread(issueTaskId(decision.repository, decision.issue));
   const active = store.issueApproval(decision.repository, decision.issue);
   // 回执须是本事项当前生效的决定，仓库、工单号和审阅版本一致；同一决定的重试保留首次确认的时间。
@@ -52,7 +52,13 @@ function confirmConversationInTx(store, decision, {session, finalizeThread = fal
       (!finalizeThread && thread.sessionId !== session) ||
       active?.decisionId !== decision.decisionId || active.repository !== decision.repository ||
       active.issue !== decision.issue || active.revision !== decision.revision ||
-      thread.finalization?.decisionId === decision.decisionId) return;
+      thread.finalization?.decisionId === decision.decisionId) return null;
+  return thread;
+}
+
+function confirmConversationInTx(store, decision, options, now) {
+  const thread = pendingThreadFinalization(store, decision, options);
+  if (!thread) return;
   store.putCommunicationThread({...thread, finalization: {decisionId: decision.decisionId, revision: decision.revision, at: now()}});
 }
 
@@ -76,19 +82,29 @@ export async function approveIssue(repository, number, revision, decisionId, {
 
   let expectedDecisionId;
   let receipt;
+  let verifyLivePreview = false;
   runWithStore(store => {
     const previous = store.issueApprovalDecision(decisionId);
     if (previous) {
       if (!sameContext(previous, repository, number, revision)) {
         throw Object.assign(new Error('决定 ID 已用于不同的仓库、工单或版本'), {status: 409, code: 'decision-id-conflict'});
       }
+      if (approvalSource.type === 'workbench' && !isDeepStrictEqual(previous.source, approvalSource)) {
+        throw Object.assign(new Error('决定 ID 已被其他批准来源或批准人使用'), {status: 409, code: 'decision-id-conflict'});
+      }
       receipt = previous;
-    } else expectedDecisionId = store.issueApproval(repository, number)?.decisionId ?? null;
+      if (approvalSource.type === 'workbench' && (commit || pendingThreadFinalization(store, previous, {session, finalizeThread}))) {
+        verifyLivePreview = true;
+      }
+    } else {
+      expectedDecisionId = store.issueApproval(repository, number)?.decisionId ?? null;
+      verifyLivePreview = true;
+    }
   });
 
-  if (receipt && !session && !finalizeThread && !commit) return receipt;
+  if (receipt && !verifyLivePreview && !session && !finalizeThread && !commit) return receipt;
   let decision;
-  if (!receipt) {
+  if (verifyLivePreview) {
     let preview;
     try {
       preview = await previewIssue(repository, number, {request});
@@ -109,8 +125,10 @@ export async function approveIssue(repository, number, revision, decisionId, {
     if (preview.card.revision !== revision) {
       throw Object.assign(new Error('工单版本已变化，请重新预览并定稿'), {status: 409, code: 'revision-mismatch'});
     }
-    decision = {decisionId, repository: repository.toLowerCase(), issue: number, revision, card: preview.card,
-      source: approvalSource, decidedAt: now()};
+    if (!receipt) {
+      decision = {decisionId, repository: repository.toLowerCase(), issue: number, revision, card: preview.card,
+        source: approvalSource, decidedAt: now()};
+    }
   }
   return runWithStore(store => {
     const write = () => {

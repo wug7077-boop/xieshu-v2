@@ -97,8 +97,68 @@ export function formatFieldValue(value) {
   return JSON.stringify(value);
 }
 
+const ATTEMPT_STORAGE_KEY = 'xieshu.project-admin.issue-approval-attempts.v1';
+
+function resolveStorage(provided) {
+  if (provided !== undefined) return provided;
+  try {
+    const candidate = globalThis.localStorage;
+    if (candidate && typeof candidate.getItem === 'function' && typeof candidate.setItem === 'function') {
+      return candidate;
+    }
+  } catch {
+    // Ignore restricted storage contexts.
+  }
+  return null;
+}
+
+function readStoredAttempts(store) {
+  if (!store) return {};
+  try {
+    const raw = store.getItem(ATTEMPT_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveStoredAttempt(store, key, attempt) {
+  if (!store) return;
+  try {
+    const data = readStoredAttempts(store);
+    if (attempt) {
+      data[key] = {
+        operationKey: attempt.operationKey,
+        decisionId: attempt.decisionId,
+        repository: attempt.repository,
+        issue: attempt.issue,
+        revision: attempt.revision,
+        message: attempt.message,
+      };
+    } else {
+      delete data[key];
+    }
+    if (Object.keys(data).length) {
+      store.setItem(ATTEMPT_STORAGE_KEY, JSON.stringify(data));
+    } else if (typeof store.removeItem === 'function') {
+      store.removeItem(ATTEMPT_STORAGE_KEY);
+    } else {
+      store.setItem(ATTEMPT_STORAGE_KEY, '{}');
+    }
+  } catch {
+    // Ignore storage quota or serialization errors.
+  }
+}
+
+function defaultUncertainMessage(revision, decisionId) {
+  return '上次定稿批准（版本 ' + revision.slice(0, 12) + '，决定 ID：' + decisionId +
+    '）提交结果不明，点击将沿原操作键与决定 ID 核对回执，不会重复批准。';
+}
+
 export function issueFinalizationPanel({
-  request, add, badge, facts, githubLink, stamp, randomId = () => crypto.randomUUID(),
+  request, add, badge, facts, githubLink, stamp, randomId = () => crypto.randomUUID(), storage,
 }) {
   const form = q('issue-query-form');
   const input = q('issue-number');
@@ -121,6 +181,7 @@ export function issueFinalizationPanel({
 
   const cache = new Map();
   const approvalAttempts = new Map();
+  const attemptStorage = resolveStorage(storage);
   let repository;
   let projectState;
   let sequence = 0;
@@ -288,19 +349,59 @@ export function issueFinalizationPanel({
     return typeof rev === 'string' && /^[a-f0-9]{64}$/.test(rev) ? rev : null;
   }
 
-  function attemptKey(repo, issue, revision) {
-    return `${repo}:${issue}:${revision}`;
+  function issueAttemptKey(repo, issue) {
+    return `${repo.toLowerCase()}:${issue}`;
+  }
+
+  function hydrateStoredAttempt(key) {
+    const stored = readStoredAttempts(attemptStorage)[key];
+    if (!stored || typeof stored.operationKey !== 'string' || typeof stored.decisionId !== 'string' ||
+        typeof stored.revision !== 'string' || !/^[a-f0-9]{64}$/.test(stored.revision)) {
+      return undefined;
+    }
+    const hydrated = {
+      operationKey: stored.operationKey,
+      decisionId: stored.decisionId,
+      repository: stored.repository,
+      issue: stored.issue,
+      revision: stored.revision,
+      status: 'uncertain',
+      message: typeof stored.message === 'string' && stored.message
+        ? stored.message
+        : defaultUncertainMessage(stored.revision, stored.decisionId),
+    };
+    approvalAttempts.set(key, hydrated);
+    return hydrated;
+  }
+
+  function getAttempt(repo, issue) {
+    if (!repo || !issue) return undefined;
+    const key = issueAttemptKey(repo, issue);
+    return approvalAttempts.get(key) ?? hydrateStoredAttempt(key);
   }
 
   function activeAttempt(entry) {
-    const rev = readyRevisionOf(entry);
-    if (!repository || !entry || !rev) return undefined;
-    return approvalAttempts.get(attemptKey(repository, entry.issue, rev));
+    if (!repository || !entry?.issue) return undefined;
+    return getAttempt(repository, entry.issue);
+  }
+
+  function reconcileWithReadback(repo, issue, readback) {
+    const attempt = getAttempt(repo, issue);
+    if (!attempt || attempt.status !== 'uncertain' || !readback || readback.decisionId !== attempt.decisionId) {
+      return;
+    }
+    saveStoredAttempt(attemptStorage, issueAttemptKey(repo, issue), null);
+    attempt.status = 'accepted';
+    attempt.receipt = readback;
+    const approver = readback.source?.actorScope ? ' · 批准人 ' + readback.source.actorScope : '';
+    attempt.message = '已核对原定稿批准已落库 · 决定 ID ' + readback.decisionId + approver;
   }
 
   function renderApproveBar(entry) {
     const rev = readyRevisionOf(entry);
-    if (!rev) {
+    const attempt = activeAttempt(entry);
+    const pending = attempt?.status === 'uncertain' || attempt?.status === 'submitting';
+    if (!rev && !pending) {
       approveBar.hidden = true;
       approveRevision.textContent = '';
       approveStatus.textContent = '';
@@ -308,28 +409,64 @@ export function issueFinalizationPanel({
       approveSubmit.disabled = true;
       return;
     }
-    const attempt = activeAttempt(entry);
     const removed = projectState === 'removed';
     const submitting = attempt?.status === 'submitting';
-    const alreadyApproved = entry.readback?.revision === rev;
+    if (pending) {
+      const sameRevision = rev === attempt.revision;
+      approveBar.hidden = false;
+      approveRevision.textContent = attempt.revision;
+      approveSubmit.disabled = removed || Boolean(entry.loading) || submitting;
+      approveSubmit.textContent = submitting
+        ? '正在核对原定稿批准…'
+        : sameRevision
+          ? '沿原决定 ID 重试批准'
+          : '核对原待决批准回执';
+      if (removed) {
+        approveStatus.textContent = '项目已卸载，不可批准定稿。';
+        approveStatus.dataset.state = '';
+      } else if (submitting) {
+        approveStatus.textContent = attempt.message;
+        approveStatus.dataset.state = '';
+      } else if (rev && !sameRevision) {
+        approveStatus.textContent = '工单预览已变更为新版本（' + rev.slice(0, 12) +
+          '），但上一笔版本 ' + attempt.revision.slice(0, 12) +
+          ' 的批准结果仍不明（决定 ID：' + attempt.decisionId +
+          '）。请先点击沿原操作键与决定 ID 核对回执，确认未落库后再批准新版本。';
+        approveStatus.dataset.state = 'error';
+      } else if (!rev) {
+        approveStatus.textContent = '当前预览未就绪，但上一笔版本 ' + attempt.revision.slice(0, 12) +
+          ' 的批准结果仍不明（决定 ID：' + attempt.decisionId +
+          '）。点击将沿原操作键与决定 ID 核对回执。';
+        approveStatus.dataset.state = 'error';
+      } else {
+        approveStatus.textContent = attempt.message;
+        approveStatus.dataset.state = 'error';
+      }
+      return;
+    }
+    const alreadyApproved = entry.readback?.revision === rev && entry.diff?.status !== 'changed';
+    const alreadyApprovedByWorkbench = alreadyApproved && entry.readback?.source?.type === 'workbench';
+    const matchingAttempt = attempt && (attempt.revision === rev || attempt.showForRevision === rev) ? attempt : undefined;
     approveBar.hidden = false;
     approveRevision.textContent = rev;
-    approveSubmit.disabled = removed || Boolean(entry.loading) || submitting;
-    approveSubmit.textContent = submitting
-      ? '正在批准定稿…'
-      : attempt?.status === 'uncertain'
-        ? '沿原决定 ID 重试批准'
-        : alreadyApproved
-          ? '重新批准当前版本定稿'
-          : '批准当前版本定稿';
+    approveSubmit.disabled = removed || Boolean(entry.loading) || alreadyApprovedByWorkbench;
+    approveSubmit.textContent = alreadyApprovedByWorkbench
+      ? '当前版本已批准定稿'
+      : alreadyApproved
+        ? '以工作台身份批准当前版本定稿'
+        : '批准当前版本定稿';
     if (removed) {
       approveStatus.textContent = '项目已卸载，不可批准定稿。';
       approveStatus.dataset.state = '';
-    } else if (attempt?.message) {
-      approveStatus.textContent = attempt.message;
-      approveStatus.dataset.state = attempt.status === 'uncertain' || attempt.status === 'rejected' ? 'error' : '';
+    } else if (matchingAttempt?.message) {
+      approveStatus.textContent = matchingAttempt.message;
+      approveStatus.dataset.state = matchingAttempt.status === 'rejected' ? 'error' : '';
+    } else if (alreadyApprovedByWorkbench) {
+      approveStatus.textContent = '当前预览版本已由工作台批准定稿（决定 ID：' + (entry.readback.decisionId ?? '—') + '）。';
+      approveStatus.dataset.state = '';
     } else if (alreadyApproved) {
-      approveStatus.textContent = '当前预览版本已定稿（决定 ID：' + (entry.readback.decisionId ?? '—') + '）。';
+      approveStatus.textContent = '当前预览版本已有 CLI 定稿记录（决定 ID：' + (entry.readback.decisionId ?? '—') +
+        '）；点击可以工作台身份生成新决定 ID 批准并推进任务对话。';
       approveStatus.dataset.state = '';
     } else {
       approveStatus.textContent = '确认审阅上述完整预览版本后点击批准；若已绑定任务对话将同步推进定稿。';
@@ -433,6 +570,7 @@ export function issueFinalizationPanel({
       if (cache.get(repo) === pending) cancelPending(repo);
       return;
     }
+    const readback = readbackRes.status === 'fulfilled' ? readbackRes.value : undefined;
     cache.set(repo, {
       issue,
       issueText: String(issue),
@@ -442,9 +580,10 @@ export function issueFinalizationPanel({
       previewError: previewRes.status === 'rejected' ? previewRes.reason.message : undefined,
       diff: diffRes.status === 'fulfilled' ? diffRes.value : undefined,
       diffError: diffRes.status === 'rejected' ? diffRes.reason.message : undefined,
-      readback: readbackRes.status === 'fulfilled' ? readbackRes.value : undefined,
+      readback,
       readbackError: readbackRes.status === 'rejected' ? readbackRes.reason.message : undefined,
     });
+    reconcileWithReadback(repo, issue, readback);
     if (repository === repo) paint({ syncInput: true });
   }
 
@@ -452,28 +591,40 @@ export function issueFinalizationPanel({
     if (!repository || projectState === 'removed') return;
     const repo = repository;
     const entry = cache.get(repo);
-    const revision = readyRevisionOf(entry);
-    if (!entry || entry.loading || !revision) return;
+    if (!entry || entry.loading || !entry.issue) return;
     const issue = entry.issue;
-    const key = attemptKey(repo, issue, revision);
-    let current = approvalAttempts.get(key);
-    if (!current || current.status === 'rejected' || current.status === 'accepted') {
+    const key = issueAttemptKey(repo, issue);
+    const readyRev = readyRevisionOf(entry);
+    let current = getAttempt(repo, issue);
+    let reconcilingOtherRevision = false;
+    if (current?.status === 'submitting') {
+      return;
+    }
+    if (current?.status === 'uncertain') {
+      reconcilingOtherRevision = Boolean(readyRev && readyRev !== current.revision);
+      current.status = 'submitting';
+      current.message = '正在沿原决定 ID（' + current.decisionId + '）核对定稿批准…';
+    } else {
+      if (!readyRev) return;
+      const alreadyApprovedByWorkbench = entry.readback?.revision === readyRev &&
+        entry.diff?.status !== 'changed' &&
+        entry.readback?.source?.type === 'workbench';
+      if (alreadyApprovedByWorkbench) return;
       current = {
         operationKey: randomId(),
         decisionId: 'issue-' + randomId(),
         repository: repo,
         issue,
-        revision,
+        revision: readyRev,
         status: 'submitting',
         message: '正在向控制端提交定稿批准…',
       };
       approvalAttempts.set(key, current);
-    } else if (current.status === 'submitting') {
-      return;
-    } else {
-      current.status = 'submitting';
-      current.message = '正在沿原决定 ID（' + current.decisionId + '）重放定稿批准…';
     }
+    saveStoredAttempt(attemptStorage, key, {
+      ...current,
+      message: defaultUncertainMessage(current.revision, current.decisionId),
+    });
     if (repository === repo) paint();
     try {
       const receipt = await request({
@@ -481,12 +632,14 @@ export function issueFinalizationPanel({
         confirmed: true,
         repository: repo,
         issue,
-        revision,
+        revision: current.revision,
         decisionId: current.decisionId,
         operationKey: current.operationKey,
       });
+      saveStoredAttempt(attemptStorage, key, null);
       current.status = 'accepted';
       current.receipt = receipt;
+      delete current.showForRevision;
       const approver = receipt.source?.actorScope ? ' · 批准人 ' + receipt.source.actorScope : '';
       current.message = '已批准定稿 · 决定 ID ' + receipt.decisionId + approver;
       const latest = cache.get(repo);
@@ -529,9 +682,14 @@ export function issueFinalizationPanel({
         if (error.operationKey) current.operationKey = error.operationKey;
         current.message = (error.message || '控制端响应超时') +
           ' 提交结果不明，再次点击将沿用原决定 ID（' + current.decisionId + '）重放，不会重复批准。';
+        saveStoredAttempt(attemptStorage, key, current);
       } else {
+        saveStoredAttempt(attemptStorage, key, null);
         current.status = 'rejected';
-        current.message = error.message || '定稿批准被拒绝';
+        const latestReady = readyRevisionOf(cache.get(repo));
+        if (reconcilingOtherRevision && latestReady) current.showForRevision = latestReady;
+        current.message = (error.message || '定稿批准被拒绝') +
+          (reconcilingOtherRevision ? '（已确认原待决批准未落库，可按当前预览重新批准。）' : '');
       }
       if (repository === repo) {
         paint();

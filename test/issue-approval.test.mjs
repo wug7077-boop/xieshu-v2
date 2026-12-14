@@ -372,4 +372,62 @@ test('workbench source records actorScope and advances explicit thread finalizat
   });
   assert.deepEqual(unboundApproved.source, {type: 'workbench', actorScope: 'grant-workbench-01'});
   assert.equal(store.communicationThread(issueTaskId(repo, unboundIssue)), null);
+
+  // If a thread is bound later and GitHub moves to R2, reusing the old workbench decisionId
+  // must NOT skip live preview or finalize the thread for stale R1.
+  const lateThreadId = issueTaskId(repo, unboundIssue);
+  store.putCommunicationThread({
+    threadId: lateThreadId, repository: repo, issue: unboundIssue, task: null,
+    sessionId: '33333333-3333-4333-8333-333333333333', boundAt: now(), readSequence: 0,
+  });
+  const driftedRequest = async (repository, endpoint) => {
+    const res = await anyIssue(repository, endpoint);
+    return {...res, body: res.body + '\n新增范围说明'};
+  };
+  await assert.rejects(
+    approveIssue(repo, unboundIssue, unboundPreview.card.revision, 'wb-dec-unbound', {
+      store,
+      request: driftedRequest,
+      now,
+      source: {type: 'workbench', actorScope: 'grant-workbench-01'},
+      finalizeThread: true,
+    }),
+    error => error.status === 409 && error.code === 'revision-mismatch',
+  );
+  assert.equal(store.communicationThread(lateThreadId).finalization, undefined);
+
+  // Workbench approval must never adopt a CLI decisionId or another actor's decisionId.
+  const cliIssue = issue + 100;
+  const cliThreadId = issueTaskId(repo, cliIssue);
+  store.putCommunicationThread({
+    threadId: cliThreadId, repository: repo, issue: cliIssue, task: null,
+    sessionId: '44444444-4444-4444-8444-444444444444', boundAt: now(), readSequence: 0,
+  });
+  const cliPreview = await previewIssue(repo, cliIssue, {request: anyIssue});
+  const cliDecision = await approveIssue(repo, cliIssue, cliPreview.card.revision, 'cli-dec-no-session', {
+    store, request: anyIssue, now,
+  });
+  assert.equal(cliDecision.source.type, 'project-cli');
+  assert.equal(store.communicationThread(cliThreadId).finalization, undefined);
+  await assert.rejects(
+    approveIssue(repo, cliIssue, cliPreview.card.revision, 'cli-dec-no-session', {
+      store,
+      request: driftedRequest,
+      now,
+      source: {type: 'workbench', actorScope: 'grant-workbench-01'},
+      finalizeThread: true,
+    }),
+    error => error.status === 409 && error.code === 'decision-id-conflict',
+  );
+  assert.equal(store.communicationThread(cliThreadId).finalization, undefined);
+  await assert.rejects(
+    approveIssue(repo, issue, card.revision, 'wb-dec-1', {
+      store,
+      request: current,
+      now,
+      source: {type: 'workbench', actorScope: 'grant-workbench-02'},
+      finalizeThread: true,
+    }),
+    error => error.status === 409 && error.code === 'decision-id-conflict',
+  );
 });
