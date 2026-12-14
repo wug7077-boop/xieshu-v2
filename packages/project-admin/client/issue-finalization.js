@@ -427,6 +427,9 @@ export function issueFinalizationPanel({
       } else if (submitting) {
         approveStatus.textContent = attempt.message;
         approveStatus.dataset.state = '';
+      } else if (attempt.retryBlocked) {
+        approveStatus.textContent = attempt.message;
+        approveStatus.dataset.state = 'error';
       } else if (rev && !sameRevision) {
         approveStatus.textContent = '工单预览已变更为新版本（' + rev.slice(0, 12) +
           '），但上一笔版本 ' + attempt.revision.slice(0, 12) +
@@ -449,9 +452,9 @@ export function issueFinalizationPanel({
     const matchingAttempt = attempt && (attempt.revision === rev || attempt.showForRevision === rev) ? attempt : undefined;
     approveBar.hidden = false;
     approveRevision.textContent = rev;
-    approveSubmit.disabled = removed || Boolean(entry.loading) || alreadyApprovedByWorkbench;
+    approveSubmit.disabled = removed || Boolean(entry.loading);
     approveSubmit.textContent = alreadyApprovedByWorkbench
-      ? '当前版本已批准定稿'
+      ? '重新批准当前版本并同步任务对话'
       : alreadyApproved
         ? '以工作台身份批准当前版本定稿'
         : '批准当前版本定稿';
@@ -462,7 +465,8 @@ export function issueFinalizationPanel({
       approveStatus.textContent = matchingAttempt.message;
       approveStatus.dataset.state = matchingAttempt.status === 'rejected' ? 'error' : '';
     } else if (alreadyApprovedByWorkbench) {
-      approveStatus.textContent = '当前预览版本已由工作台批准定稿（决定 ID：' + (entry.readback.decisionId ?? '—') + '）。';
+      approveStatus.textContent = '当前预览版本已由工作台批准定稿（决定 ID：' + (entry.readback.decisionId ?? '—') +
+        '）；若该工单在批准后才绑定任务对话，点击将以工作台身份生成新决定 ID 现拉校验并显式推进 thread.finalization。';
       approveStatus.dataset.state = '';
     } else if (alreadyApproved) {
       approveStatus.textContent = '当前预览版本已有 CLI 定稿记录（决定 ID：' + (entry.readback.decisionId ?? '—') +
@@ -597,19 +601,17 @@ export function issueFinalizationPanel({
     const readyRev = readyRevisionOf(entry);
     let current = getAttempt(repo, issue);
     let reconcilingOtherRevision = false;
+    const retryingUncertain = current?.status === 'uncertain';
     if (current?.status === 'submitting') {
       return;
     }
-    if (current?.status === 'uncertain') {
+    if (retryingUncertain) {
       reconcilingOtherRevision = Boolean(readyRev && readyRev !== current.revision);
+      delete current.retryBlocked;
       current.status = 'submitting';
       current.message = '正在沿原决定 ID（' + current.decisionId + '）核对定稿批准…';
     } else {
       if (!readyRev) return;
-      const alreadyApprovedByWorkbench = entry.readback?.revision === readyRev &&
-        entry.diff?.status !== 'changed' &&
-        entry.readback?.source?.type === 'workbench';
-      if (alreadyApprovedByWorkbench) return;
       current = {
         operationKey: randomId(),
         decisionId: 'issue-' + randomId(),
@@ -677,14 +679,24 @@ export function issueFinalizationPanel({
         }
       }
     } catch (error) {
-      if (!error.status || error.status >= 500) {
+      const inconclusiveRetry = retryingUncertain && [401, 403, 408, 429].includes(error.status);
+      if (!error.status || error.status >= 500 || inconclusiveRetry) {
         current.status = 'uncertain';
         if (error.operationKey) current.operationKey = error.operationKey;
-        current.message = (error.message || '控制端响应超时') +
-          ' 提交结果不明，再次点击将沿用原决定 ID（' + current.decisionId + '）重放，不会重复批准。';
+        if (inconclusiveRetry) {
+          current.retryBlocked = true;
+          current.message = (error.message || '授权或请求受阻') +
+            ' 未能核对原待决批准回执（决定 ID：' + current.decisionId +
+            '），原操作键与决定 ID 已保留；恢复权限或稍后再次点击将继续沿原键核对。';
+        } else {
+          delete current.retryBlocked;
+          current.message = (error.message || '控制端响应超时') +
+            ' 提交结果不明，再次点击将沿用原决定 ID（' + current.decisionId + '）重放，不会重复批准。';
+        }
         saveStoredAttempt(attemptStorage, key, current);
       } else {
         saveStoredAttempt(attemptStorage, key, null);
+        delete current.retryBlocked;
         current.status = 'rejected';
         const latestReady = readyRevisionOf(cache.get(repo));
         if (reconcilingOtherRevision && latestReady) current.showForRevision = latestReady;

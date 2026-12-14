@@ -30,7 +30,7 @@ npm run project -- issue-policy owner/repo off
 
 预览可在接入前运行，读取开放或已关闭 GitHub Issue 的正文和可选方案。返回 `ready` 或 `needs-attention`，可据工单现有写法核对原因。已关闭工单可用来确认格式，新开工仍要求工单开放。预览只读 GitHub，准入模式的切换只写控制端项目登记。
 
-在「项目接入」页的「工单定稿」区，可按所选项目输入正整数工单号，一次回读 `issue-preview` 预览结果、`issue-diff` 与已批准版本的逐字段差异，以及 `issue-readback` 当前定稿决定（只读查询显式不带宿主会话，不返回 `conversation`）。预览为 `ready` 后，维护者可按审阅过的完整 `card.revision` 直接点击批准定稿：请求经 `@xieshu-v2/daemon-client` 转发至 4330 `POST /v1/projects/issue-approval`（写入超时 240 秒以覆盖 Issue 与独立方案现拉及只读重试上限，由页面生成决定 ID，回执不明时沿原决定 ID 与 `operationKey` 重放），记录 `source.type = "workbench"` 与批准人，并在已绑定任务对话时按 `issueTaskId` 显式推进 `thread.finalization`。该区同时只读展示当前项目的 `issuePolicy` 与 `admission.requireApprovedRevision` 生效值和来源；修订准入开关仍在「容器配置」（`/xieshu/config/`）中统一修改。
+在「项目接入」页的「工单定稿」区，可按所选项目输入正整数工单号，一次回读 `issue-preview` 预览结果、`issue-diff` 与已批准版本的逐字段差异，以及 `issue-readback` 当前定稿决定（只读查询显式不带宿主会话，不返回 `conversation`）。预览为 `ready` 后，维护者可按审阅过的完整 `card.revision` 直接点击批准定稿：请求经 `@xieshu-v2/daemon-client` 转发至 4330 `POST /v1/projects/issue-approval`（超时与凭据配置见[工作台普通配置写入](../reference/dsh-plugins.md#工作台普通配置写入)，由页面生成决定 ID，回执不明时沿原决定 ID 与 `operationKey` 重放），记录 `source.type = "workbench"` 与批准人，并在已绑定任务对话时按 `issueTaskId` 显式推进 `thread.finalization`。该区同时只读展示当前项目的 `issuePolicy` 与 `admission.requireApprovedRevision` 生效值和来源；修订准入开关仍在「容器配置」（`/xieshu/config/`）中统一修改。
 
 项目通过接入验收后可设置 `required` 或 `off`。设置优先于项目清单里的 `issueAdmission`，同时适用于单 Issue 和双切片开工。`required` 在新登记前检查内容，`off` 关闭这一项检查。两种模式都遵循项目的暂停、退出和已有交付门禁。已经登记的任务沿原 Run 和任务卡续办。卸载仍须排空在途工作，历史保留，重接时由新接入配置决定准入模式。
 

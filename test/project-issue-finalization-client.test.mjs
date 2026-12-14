@@ -450,11 +450,14 @@ test('工单定稿批准在预览 ready 后显示按钮、回执不明沿原决�
   assert.equal(byId('issue-readback-state').textContent, '已定稿');
   assert.match(textOf(byId('issue-readback-body')), /工作台（workbench）/);
   assert.match(textOf(byId('issue-readback-body')), /wb-principal-99/);
-  // 同一版本已由工作台批准后禁用按钮，不再发重复批准。
-  assert.equal(byId('issue-approve-submit').disabled, true);
-  assert.equal(byId('issue-approve-submit').textContent, '当前版本已批准定稿');
+  // 同版本已有工作台定稿决定时按钮保持可点击，以便批准后才绑定任务对话的场景重新批准并推进 thread.finalization。
+  assert.equal(byId('issue-approve-submit').disabled, false);
+  assert.equal(byId('issue-approve-submit').textContent, '重新批准当前版本并同步任务对话');
   await panel.approve();
-  assert.equal(approveCalls.length, 2);
+  assert.equal(approveCalls.length, 3);
+  assert.notEqual(approveCalls[2].decisionId, expectedDecisionId);
+  assert.notEqual(approveCalls[2].operationKey, expectedOperationKey);
+  assert.equal(approveCalls[2].revision, rev);
 
   // 未批准工单 4xx 拒绝后，下次提交生成新的 decisionId 和 operationKey。
   currentReadback = null;
@@ -464,20 +467,20 @@ test('工单定稿批准在预览 ready 后显示按钮、回执不明沿原决�
     throw Object.assign(new Error('工单版本已变化'), { status: 409, code: 'revision-mismatch' });
   };
   await panel.approve();
-  assert.equal(approveCalls.length, 3);
-  const rejectedDecisionId = approveCalls[2].decisionId;
-  const rejectedOperationKey = approveCalls[2].operationKey;
+  assert.equal(approveCalls.length, 4);
+  const rejectedDecisionId = approveCalls[3].decisionId;
+  const rejectedOperationKey = approveCalls[3].operationKey;
   assert.equal(byId('issue-approve-status').dataset.state, 'error');
   await panel.approve();
-  assert.equal(approveCalls.length, 4);
-  assert.notEqual(approveCalls[3].decisionId, rejectedDecisionId);
-  assert.notEqual(approveCalls[3].operationKey, rejectedOperationKey);
+  assert.equal(approveCalls.length, 5);
+  assert.notEqual(approveCalls[4].decisionId, rejectedDecisionId);
+  assert.notEqual(approveCalls[4].operationKey, rejectedOperationKey);
 
   // 已卸载项目禁用批准按钮且不发请求。
   panel.render({ project: { state: 'removed', profile: { repository: 'acme/app' } } });
   assert.equal(byId('issue-approve-submit').disabled, true);
   await panel.approve();
-  assert.equal(approveCalls.length, 4);
+  assert.equal(approveCalls.length, 5);
 });
 
 test('回执不明在刷新工作台或预览变化后仍保留原操作键与决定 ID，直到核对落库或确认未落库', async t => {
@@ -609,15 +612,76 @@ test('回执不明在刷新工作台或预览变化后仍保留原操作键与�
   assert.notEqual(approveCalls[2].operationKey, firstOpKey);
   assert.ok(kv.size > 0);
 
-  // 刷新工作台后，服务端 readback 已返回该 decisionId：自动核对完成、清掉持久化待办并禁用重复批准。
+  // 刷新工作台后，服务端 readback 已返回该 decisionId：自动核对完成并清掉持久化待办；
+  // 按钮仍保持可点击，以便批准后才绑定任务对话时补推 thread.finalization。
   currentReadback = landedReceipt;
   currentDiffStatus = 'matches';
   const panel3 = makePanel();
   await panel3.query('42');
   assert.equal(kv.size, 0, 'matching readback decisionId reconciles and clears persisted attempt');
-  assert.equal(byId('issue-approve-submit').disabled, true);
-  assert.equal(byId('issue-approve-submit').textContent, '当前版本已批准定稿');
+  assert.equal(byId('issue-approve-submit').disabled, false);
+  assert.equal(byId('issue-approve-submit').textContent, '重新批准当前版本并同步任务对话');
   assert.match(byId('issue-approve-status').textContent, /已核对原定稿批准已落库/);
+
+  // 场景 3：uncertain 待核对记录重试遇 403/401/408/429（授权受阻或限流）时不得清除持久化原键或声称未落库；
+  // 恢复权限后再次点击仍沿原 operationKey/decisionId 核对成功。
+  currentReadback = null;
+  currentDiffStatus = 'unapproved';
+  currentPreview = {
+    repository: 'acme/app', issue: 60, state: 'open', status: 'ready',
+    card: { title: '工单 60 R1', revision: rev1, goal: '目标', scope: '范围', acceptanceItems: { AC1: '通过' } },
+  };
+  await panel3.query('60');
+  // 对照：首次（非 uncertain）即遇 403 时正常清除持久化并标为 rejected。
+  approveHandler = async () => {
+    throw Object.assign(new Error('凭据无权限'), { status: 403, code: 'forbidden' });
+  };
   await panel3.approve();
-  assert.equal(approveCalls.length, 3);
+  assert.equal(kv.size, 0, 'first-attempt 403 must not leave a pending uncertain record');
+  assert.equal(byId('issue-approve-submit').textContent, '批准当前版本定稿');
+
+  // 制造 uncertain 待决记录（503），随后预览变为 R2，重试遇 403 与 401 均保留原键且不声称未落库。
+  approveHandler = async () => {
+    throw Object.assign(new Error('控制端响应超时'), { status: 503, code: 'control-end-timeout' });
+  };
+  await panel3.approve();
+  const uncertainOpKey = approveCalls.at(-1).operationKey;
+  const uncertainDecId = approveCalls.at(-1).decisionId;
+  assert.ok(kv.size > 0);
+
+  currentPreview = {
+    repository: 'acme/app', issue: 60, state: 'open', status: 'ready',
+    card: { title: '工单 60 R2', revision: rev2, goal: '目标2', scope: '范围', acceptanceItems: { AC1: '通过' } },
+  };
+  const panel4 = makePanel();
+  await panel4.query('60');
+  for (const [status, msg] of [[403, '仓库授权已暂停'], [401, '凭据已失效'], [408, '请求超时'], [429, '请求过于频繁']]) {
+    approveHandler = async () => {
+      throw Object.assign(new Error(msg), { status });
+    };
+    await panel4.approve();
+    assert.equal(approveCalls.at(-1).operationKey, uncertainOpKey);
+    assert.equal(approveCalls.at(-1).decisionId, uncertainDecId);
+    assert.equal(approveCalls.at(-1).revision, rev1);
+    assert.ok(kv.size > 0, `status ${status} during uncertain retry must keep persisted keys`);
+    assert.doesNotMatch(byId('issue-approve-status').textContent, /未落库/);
+    assert.match(byId('issue-approve-status').textContent, /原操作键与决定 ID 已保留/);
+    assert.match(byId('issue-approve-submit').textContent, /核对原待决批准回执/);
+  }
+
+  // 恢复权限后再次点击，沿原 operationKey/decisionId 核对成功并清除持久化记录。
+  approveHandler = async (body) => ({
+    decisionId: body.decisionId,
+    repository: body.repository,
+    issue: body.issue,
+    revision: body.revision,
+    decidedAt: '2026-12-14T00:10:00.000Z',
+    source: { type: 'workbench', actorScope: 'wb-principal-99' },
+    card: { title: '工单 60 R1', revision: rev1, goal: '目标', scope: '范围', acceptanceItems: { AC1: '通过' } },
+  });
+  await panel4.approve();
+  assert.equal(approveCalls.at(-1).operationKey, uncertainOpKey);
+  assert.equal(approveCalls.at(-1).decisionId, uncertainDecId);
+  assert.equal(approveCalls.at(-1).revision, rev1);
+  assert.equal(kv.size, 0, 'successful reconciliation clears persisted attempt');
 });
