@@ -78,7 +78,8 @@ if (verb === 'api' && issue !== undefined && subcommand === '--hostname' && args
   const sessionId = option('--to')?.replace(/^orca_session_id:/, '');
   const row = sessions().find(candidate => candidate.sessionId === sessionId);
   const body = option('--body');
-  if (row?.sliceId !== 'B' || row.feedback || option('--type') !== 'status' ||
+  // Experiment runs this transport against both the legacy status sender and the current handoff sender.
+  if (row?.sliceId !== 'B' || row.feedback || !['status', 'handoff'].includes(option('--type')) ||
       !body?.includes(workflowId + '/B <完整SHA>')) throw new Error('Unexpected split repair feedback');
   const messageId = 'msg_split_repair';
   const feedback = {messageId, body};

@@ -317,6 +317,25 @@ test('registered task installs an independent persistent controller before reach
   assert.equal(f.calls().filter(args => args.includes('enable')).length, 1);
 });
 
+test('新控制服务沿用启动端的无凭据代理与绕行设置，不把代理认证信息写进 unit', linux, t => {
+  const f = fixture(t);
+  const result = f.run({
+    HTTPS_PROXY: 'http://127.0.0.1:7890', http_proxy: 'http://[::1]:3128/',
+    NO_PROXY: 'localhost,127.0.0.1,::1', no_proxy: '.internal',
+    HTTP_PROXY: 'http://user:private-token@proxy.example', https_proxy: 'http://proxy.example?api_key=private-token',
+    ALL_PROXY: 'socks5://proxy.example:1080', all_proxy: 'http://proxy.example/private-token',
+  });
+  assert.equal(result.status, 0, result.stderr);
+  const spec = readFileSync(f.unit, 'utf8');
+  for (const entry of ['HTTPS_PROXY=http://127.0.0.1:7890', 'http_proxy=http://[::1]:3128/',
+    'NO_PROXY=localhost,127.0.0.1,::1', 'no_proxy=.internal', 'ALL_PROXY=socks5://proxy.example:1080']) {
+    assert.ok(spec.includes('Environment="' + entry + '"'), entry);
+  }
+  assert.doesNotMatch(spec, /private-token|Environment="(?:HTTP_PROXY|https_proxy|all_proxy)=/);
+  assert.equal(f.run({HTTPS_PROXY: 'http://other.example:3128'}).status, 0);
+  assert.equal(readFileSync(f.unit, 'utf8'), spec);
+});
+
 test('the startup receipt reports the frozen starter and reassesses its slot on reentry', linux, async t => {
   const f = fixture(t);
   const starter = {sessionId: '00000000-0000-4000-8000-000000000042', workspaceIdentity: 'first-worktree'};
