@@ -49,7 +49,7 @@ npm run project -- issue-readback owner/repo 18
 
 `reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。双切片仍按通用工单策略登记，已开工任务沿原 Run 续办。[修订与定稿](../agents/issue-tracker.md#修订定稿与首次开工核对)
 
-在同一 Temporal 服务、操作主机和状态目录，用同一清单重复运行命令会接回该登记。CLI 中断后也用原命令接手。若看到 `awaiting-worktree-reconciliation`，表示已经发起创建，尚缺原树或会话的证据。重入会用原操作键核对。工作台「任务对话」从登记库投影绑定与交付跃迁。开工回执中的 `registration` 用于下文的状态和批准命令。
+在同一 Temporal 服务、操作主机和状态目录，用同一清单重复运行命令会接回该登记。CLI 中断后也用原命令接手。普通 V2 工单在计划冻结后、尚未发起 `worktree create` 前若遇 `orca repo list` 或建树前 Git 查询暂态失败，会保持 `launching`（`verdict: "read-unavailable"`）并自动退避复用原计划恢复；若看到 `awaiting-worktree-reconciliation`，表示已跨过创建边界、身份/分支冲突或缺少写前证据，重入只用原操作键核对，不重复建树。工作台「任务对话」从登记库投影绑定与交付跃迁。开工回执中的 `registration` 用于下文的状态和批准命令。
 
 ### 只读验收
 

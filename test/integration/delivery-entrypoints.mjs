@@ -13,6 +13,7 @@ const scenarios = [
   ['issue-intake.mjs', 'managed-intake-recovery', [], {}, 30],
   ['issue-intake.mjs', 'review-stale-head', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'stale-head'}, 13],
   ['issue-intake.mjs', 'managed-issue-revision', [], {XIESHU_ISSUE_ADMISSION_TRIAL: 'revision'}, 12],
+  ['issue-intake.mjs', 'managed-pre-create-recovery', [], {XIESHU_ISSUE_ADMISSION_TRIAL: 'pre-create-recovery'}, 12],
   ['issue-intake.mjs', 'managed-hook-preflight', [], {XIESHU_ISSUE_ADMISSION_TRIAL: 'hook-preflight'}, 7],
 ];
 
