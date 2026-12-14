@@ -641,7 +641,7 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     approveInvestigation: (id, body, actor) => call('POST', thread(id) + '/investigation-approvals', { body, actor, deadline: 195_000 }),
     approveMerge: (id, body, actor) => call('POST', thread(id) + '/merge-approvals', { body, actor, deadline: 60_000 }),
     acceptReviewRisk: (id, body, actor) => call('POST', thread(id) + '/review-risk-acceptances', { body, actor, deadline: 60_000 }),
-    approveIssue: body => call('POST', '/projects/issue-approval', { body, deadline: 60_000 }),
+    approveIssue: body => call('POST', '/projects/issue-approval', { body, deadline: 240_000 }),
     confirmRead: (id, sequence, actor) => call('PUT', thread(id) + '/read-position', { body: { sequence }, actor }),
   };
 }

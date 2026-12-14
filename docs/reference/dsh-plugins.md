@@ -39,7 +39,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 ## 工作台普通配置写入
 
-容器配置、Agent 配置、项目暂停、路径白名单和工单定稿批准分别调用 4330 的 `POST /v1/config/{global,project,container}`、`POST /v1/agents/profiles`、`POST /v1/projects/pause`、`POST /v1/projects/path-allowlist` 和 `POST /v1/projects/issue-approval`（按路由放宽写超时至 60 秒以完成现拉预览核对）。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 与 `credentialFile`，凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码与本次 `operationKey`；回执待核对沿用原键，同键异载荷返回 409。[凭据配置](../how-to/operator-communication.md)
+容器配置、Agent 配置、项目暂停、路径白名单和工单定稿批准分别调用 4330 的 `POST /v1/config/{global,project,container}`、`POST /v1/agents/profiles`、`POST /v1/projects/pause`、`POST /v1/projects/path-allowlist` 和 `POST /v1/projects/issue-approval`（按路由放宽写超时至 240 秒以覆盖 Issue 与独立方案两次串行现拉及其只读重试上限）。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 与 `credentialFile`，凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码与本次 `operationKey`；回执待核对沿用原键，同键异载荷返回 409。[凭据配置](../how-to/operator-communication.md)
 
 高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 或 Temporal 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。`project-admin`、`document-governance`、`worktrees`、`investigations`、`gate-diagnostics` 与 `precommit-workbench` 统一复用 `@xieshu-v2/project-console` 执行可信子进程：服务端按精确白名单筛选环境变量并按命令与目标（项目级 vs `--user`）授予最小凭据，滤除推送/会话/发布等无关令牌；诊断保留 120 秒与 8 MiB，其余保留 60 秒与 2 MiB，卸载时立即停止接单并排干已受理在途任务；已走 4330 的配置写入绝不静默回退到本地 CLI。
 

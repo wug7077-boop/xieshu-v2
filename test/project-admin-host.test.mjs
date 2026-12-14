@@ -698,7 +698,7 @@ test('AC5: 工单只读查询在工单号非正整数、仓库格式非法或含
   assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line)), [['issue-preview', longOwnerRepo, '17']]);
 });
 
-test('工作台工单定稿批准走 4330 写控、推进绑定线程并保持 60s 写超时与 503 回执核对', async t => {
+test('工作台工单定稿批准走 4330 写控、推进绑定线程并保持 240s 写超时与 503 回执核对', async t => {
   const { ctx, origin, temp } = await host(t);
   const fixturePath = path.join(temp, 'gh-approve-fixtures.json');
   const binDir = await installFakeGh(temp, fixturePath);
@@ -811,12 +811,12 @@ test('工作台工单定稿批准走 4330 写控、推进绑定线程并保持 6
   assert.equal(diff.status, 'matches');
 });
 
-test('工单定稿批准在控制端超时或停机时使用 60s 写超时、返回 503 与原操作键且零子进程', async t => {
+test('工单定稿批准在控制端超时或停机时使用 240s 写超时（覆盖双次串行现拉与重试上限）、返回 503 与原操作键且零子进程', async t => {
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   const seenTimeouts = [];
   t.mock.method(AbortSignal, 'timeout', ms => {
     seenTimeouts.push(ms);
-    return timeout(ms === 60_000 ? 1000 : ms);
+    return timeout(ms === 240_000 ? 1000 : ms);
   });
   await checkUnavailableControl(t, await host(t), projectAdmin, mount + 'api/projects', {
     action: 'issue-approve',
@@ -826,5 +826,7 @@ test('工单定稿批准在控制端超时或停机时使用 60s 写超时、返
     revision: 'a'.repeat(64),
     decisionId: 'dec-unavailable',
   }, '/v1/projects/issue-approval');
-  assert.ok(seenTimeouts.includes(60_000), 'issue-approve should configure 60s daemon write timeout');
+  // previewIssue 可串行执行 Issue + 独立方案 2 次只读 API（每次上限 60s + 1.5s + 45s = 106.5s，合计 213s）。
+  const configured = seenTimeouts.find(ms => ms >= 213_000);
+  assert.equal(configured, 240_000, 'issue-approve should configure 240s daemon write timeout above 213s live preview ceiling');
 });

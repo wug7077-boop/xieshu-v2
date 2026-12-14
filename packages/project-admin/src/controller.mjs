@@ -27,11 +27,16 @@ function injectionArgs(command, body) {
   return args;
 }
 
+// previewIssue performs up to 2 serial GitHub API reads (issue + pinned design doc),
+// each with withReadOnlyRetry (maxElapsedMs 60s + max retry delay 1.5s + 45s per gh call = 106.5s).
+// 240s covers the full 213s worst-case live preview budget plus local commit headroom (< Node 300s requestTimeout).
+const ISSUE_APPROVAL_TIMEOUT_MS = 240_000;
+
 export function projectAdmin(config) {
   const commands = projectCommands(config);
   const { run } = commands;
   const write = createDaemonCommand(config, 'projects/pause');
-  const approve = createDaemonCommand(config, 'projects/issue-approval', { timeout: 60_000 });
+  const approve = createDaemonCommand(config, 'projects/issue-approval', { timeout: ISSUE_APPROVAL_TIMEOUT_MS });
   function execute(body, requestOrigin) {
     const injection = injectionActions.get(body?.action);
     if (injection) return run(injectionArgs(injection, body));

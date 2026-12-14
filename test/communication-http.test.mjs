@@ -2216,3 +2216,92 @@ test('projects/issue-approval records workbench approver, enforces idempotency/4
   assert.equal(store.issueApprovalDecision('wb-dec-rollback'), null);
   assert.equal(store.communicationThread(thread44).finalization, undefined);
 });
+
+test('projects/issue-approval concurrent same-key retry replays committed receipt even when GitHub drifts to R2 or needs-attention', async t => {
+  const readyBody = '## 目标\n并发重试核对原回执\n## 范围\n控制端\n## 验收条件\n- AC1: 原键重放';
+  const driftedBody = readyBody + '\n- AC2: 后续编辑改为 R2';
+  const incompleteBody = '## 目标\n后续编辑缺验收条件\n## 范围\n控制端';
+
+  const gates = new Map();
+  const waitGate = key => new Promise(resolve => {
+    const bucket = gates.get(key) ?? [];
+    bucket.push(resolve);
+    gates.set(key, bucket);
+  });
+  const waitForCalls = async (key, expected) => {
+    while ((gates.get(key)?.length ?? 0) < expected) {
+      await new Promise(resolve => setImmediate(resolve));
+    }
+  };
+  const releaseNext = (key, result) => {
+    const resolve = gates.get(key).shift();
+    resolve(result);
+  };
+
+  let clock = 0;
+  const now = () => `2026-12-14T09:00:${String(++clock).padStart(2, '0')}.000Z`;
+  const fakeRequest = async (repo, endpoint) => {
+    const num = Number(endpoint.split('/')[1]);
+    return waitGate(`${repo.toLowerCase()}#${num}`);
+  };
+  const {store, credential, post} = await workbenchControlFixture(t, {request: fakeRequest, now});
+  const workbenchToken = credential('workbench', repository, 'wb');
+
+  for (const [issueNum, nextBody, expectedFreshStatus] of [[46, driftedBody, 409], [47, incompleteBody, 422]]) {
+    const key = `${repository.toLowerCase()}#${issueNum}`;
+    const r1Issue = {
+      number: issueNum, state: 'open', title: `Race issue #${issueNum}`, body: readyBody,
+      html_url: `https://github.com/${repository}/issues/${issueNum}`,
+    };
+    const nextIssue = {
+      number: issueNum, state: 'open', title: `Race issue #${issueNum}`, body: nextBody,
+      html_url: `https://github.com/${repository}/issues/${issueNum}`,
+    };
+    const previewP = previewIssue(repository, issueNum, {request: fakeRequest});
+    await waitForCalls(key, 1);
+    releaseNext(key, r1Issue);
+    const previewR1 = await previewP;
+    assert.equal(previewR1.status, 'ready');
+    const rev1 = previewR1.card.revision;
+
+    const threadId = issueTaskId(repository, issueNum);
+    store.putCommunicationThread({
+      threadId, repository, issue: issueNum, task: null,
+      sessionId: `66666666-6666-4666-8666-6666666666${issueNum}`, boundAt: now(), readSequence: 0,
+    });
+
+    const payload = {
+      operationKey: `op-race-${issueNum}`,
+      repository,
+      issue: issueNum,
+      revision: rev1,
+      decisionId: `wb-dec-race-${issueNum}`,
+    };
+    // Both requests pass initial receipt check before request 1 commits.
+    const req1 = post(workbenchToken, 'projects/issue-approval', payload);
+    const req2 = post(workbenchToken, 'projects/issue-approval', payload);
+    await waitForCalls(key, 2);
+
+    // Request 1 reads R1 and commits decision + thread finalization + command_receipts.
+    releaseNext(key, r1Issue);
+    const res1 = await req1;
+    assert.equal(res1.status, 200, JSON.stringify(res1.body));
+    assert.equal(store.communicationThread(threadId).finalization?.decisionId, payload.decisionId);
+
+    // Request 2 reads the newly edited R2 (or needs-attention) after request 1 already committed.
+    // Must replay res1 (200) via command_receipts instead of returning 409/422.
+    releaseNext(key, nextIssue);
+    const res2 = await req2;
+    assert.equal(res2.status, 200, JSON.stringify(res2.body));
+    assert.deepEqual(res2.body, res1.body);
+
+    // Control check: a DIFFERENT operationKey with stale R1 still gets 409/422.
+    const freshReq = post(workbenchToken, 'projects/issue-approval', {
+      ...payload, operationKey: `op-race-fresh-${issueNum}`, decisionId: `wb-dec-fresh-${issueNum}`,
+    });
+    await waitForCalls(key, 1);
+    releaseNext(key, nextIssue);
+    const freshRes = await freshReq;
+    assert.equal(freshRes.status, expectedFreshStatus, JSON.stringify(freshRes.body));
+  }
+});

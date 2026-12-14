@@ -35,18 +35,27 @@ export function workbenchCommands(store, { request, now } = {}) {
       return projects.setPathAllowlist(payload.repository, payload.enabled, payload.paths, commit);
     }
     if (commandType === 'projects/issue-approval') {
-      if (operationKey !== undefined) {
-        const previous = withAuthorization(() => store.matchingCommandReceipt(command));
-        if (previous) return previous.receipt;
+      const replayReceipt = () => operationKey === undefined
+        ? null
+        : withAuthorization(() => store.matchingCommandReceipt(command));
+      const previous = replayReceipt();
+      if (previous) return previous.receipt;
+      try {
+        return await approveIssue(payload.repository, payload.issue, payload.revision, payload.decisionId, {
+          store,
+          commit,
+          request,
+          now,
+          source: {type: 'workbench', actorScope: grant.id},
+          finalizeThread: true,
+        });
+      } catch (error) {
+        // A concurrent original request with the same operationKey may have committed while
+        // this retry was fetching GitHub (e.g., before GitHub drifted to R2 or needs-attention).
+        const committed = replayReceipt();
+        if (committed) return committed.receipt;
+        throw error;
       }
-      return approveIssue(payload.repository, payload.issue, payload.revision, payload.decisionId, {
-        store,
-        commit,
-        request,
-        now,
-        source: {type: 'workbench', actorScope: grant.id},
-        finalizeThread: true,
-      });
     }
     throw new TypeError('未知工作台控制命令');
   };

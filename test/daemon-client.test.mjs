@@ -134,7 +134,7 @@ test('createDaemonCommand honors per-route write timeout and validates invalid v
   await defaultCmd.run({ repository: 'owner/repo', operationKey: 'op-default' }, origin);
   assert.deepEqual(timeout.mock.calls[0].arguments, [10_000]);
 
-  const slowCmd = createDaemonCommand({ origin, api, credentialFile: file }, 'projects/issue-approval', { timeout: 60_000 });
+  const slowCmd = createDaemonCommand({ origin, api, credentialFile: file }, 'projects/issue-approval', { timeout: 240_000 });
   await slowCmd.run({ repository: 'owner/repo', operationKey: 'op-slow' }, origin);
-  assert.deepEqual(timeout.mock.calls[1].arguments, [60_000]);
+  assert.deepEqual(timeout.mock.calls[1].arguments, [240_000]);
 });
