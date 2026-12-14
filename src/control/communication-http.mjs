@@ -28,6 +28,7 @@ const WORKBENCH_COMMAND_FIELDS = {
   'config/container': ['repository', 'containerId', 'operationKey', 'expectedRevision', 'set', 'unset'],
   'projects/pause': ['repository', 'operationKey'],
   'projects/path-allowlist': ['repository', 'enabled', 'paths', 'operationKey'],
+  'projects/issue-approval': ['operationKey', 'repository', 'issue', 'revision', 'decisionId'],
 };
 
 const notFound = () => communicationError(404, 'not-found', '接口路径不存在');
@@ -242,14 +243,29 @@ export function createCommunicationServer(service, {
           : ['repository', 'containerId'];
         onlyQuery(query, config && read ? targetFields : []);
         const allowlist = controlCommand === 'projects/path-allowlist';
+        const issueApproval = controlCommand === 'projects/issue-approval';
         const body = config && read ? query : onlyFields(await readJson(req, allowlist ? PATH_ALLOWLIST_BODY_LIMIT : BODY_LIMIT),
           WORKBENCH_COMMAND_FIELDS[controlCommand], '工作台控制命令');
         const profile = controlCommand === 'agents/profiles';
-        if (profile || !config && body.operationKey !== undefined) validateOperationKey(body.operationKey, allowlist ? 512 : undefined);
+        if (profile || issueApproval || !config && body.operationKey !== undefined) {
+          validateOperationKey(body.operationKey, allowlist ? 512 : undefined);
+        }
         const global = controlCommand === 'config/global' || profile && body.repository === undefined;
         if (!global) body.repository = communicationRepository(body.repository);
         if (allowlist && (typeof body.enabled !== 'boolean' || typeof body.paths !== 'string')) {
           throw communicationError(400, 'invalid-body', '路径白名单需要布尔值 enabled 和路径文本');
+        }
+        if (issueApproval) {
+          if (!Number.isSafeInteger(body.issue) || body.issue <= 0) {
+            throw communicationError(400, 'invalid-issue', '工单编号须为正整数');
+          }
+          if (typeof body.revision !== 'string' || !/^[a-f0-9]{64}$/.test(body.revision)) {
+            throw communicationError(400, 'invalid-revision', '预览版本须为 64 位小写十六进制哈希');
+          }
+          if (typeof body.decisionId !== 'string' || !body.decisionId.trim()) {
+            throw communicationError(400, 'invalid-decision-id', '决定 ID 不能为空');
+          }
+          body.decisionId = body.decisionId.trim();
         }
         function authorize() {
           const current = authenticate(req.headers, service.grant);
@@ -625,6 +641,7 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     approveInvestigation: (id, body, actor) => call('POST', thread(id) + '/investigation-approvals', { body, actor, deadline: 195_000 }),
     approveMerge: (id, body, actor) => call('POST', thread(id) + '/merge-approvals', { body, actor, deadline: 60_000 }),
     acceptReviewRisk: (id, body, actor) => call('POST', thread(id) + '/review-risk-acceptances', { body, actor, deadline: 60_000 }),
+    approveIssue: body => call('POST', '/projects/issue-approval', { body, deadline: 240_000 }),
     confirmRead: (id, sequence, actor) => call('PUT', thread(id) + '/read-position', { body: { sequence }, actor }),
   };
 }

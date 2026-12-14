@@ -30,7 +30,7 @@ npm run project -- issue-policy owner/repo off
 
 预览可在接入前运行，读取开放或已关闭 GitHub Issue 的正文和可选方案。返回 `ready` 或 `needs-attention`，可据工单现有写法核对原因。已关闭工单可用来确认格式，新开工仍要求工单开放。预览只读 GitHub，准入模式的切换只写控制端项目登记。
 
-在「项目接入」页的「工单定稿」只读区，也可按所选项目输入正整数工单号，一次回读 `issue-preview` 预览结果、`issue-diff` 与已批准版本的逐字段差异，以及 `issue-readback` 当前定稿决定（显式不带宿主会话，不返回 `conversation`）。该区同时只读展示当前项目的 `issuePolicy` 与 `admission.requireApprovedRevision` 生效值和来源；修订准入开关仍在「容器配置」（`/xieshu/config/`）中统一修改，定稿批准仍由维护者通过 CLI 办理。
+在「项目接入」页的「工单定稿」区，可按所选项目输入正整数工单号，一次回读 `issue-preview` 预览结果、`issue-diff` 与已批准版本的逐字段差异，以及 `issue-readback` 当前定稿决定（只读查询显式不带宿主会话，不返回 `conversation`）。预览为 `ready` 后，维护者可按审阅过的完整 `card.revision` 直接点击批准定稿：请求经 `@xieshu-v2/daemon-client` 转发至 4330 `POST /v1/projects/issue-approval`（超时与凭据配置见[工作台普通配置写入](../reference/dsh-plugins.md#工作台普通配置写入)，由页面生成决定 ID，回执不明时沿原决定 ID 与 `operationKey` 重放），记录 `source.type = "workbench"` 与批准人，并在已绑定任务对话时按 `issueTaskId` 显式推进 `thread.finalization`。该区同时只读展示当前项目的 `issuePolicy` 与 `admission.requireApprovedRevision` 生效值和来源；修订准入开关仍在「容器配置」（`/xieshu/config/`）中统一修改。
 
 项目通过接入验收后可设置 `required` 或 `off`。设置优先于项目清单里的 `issueAdmission`，同时适用于单 Issue 和双切片开工。`required` 在新登记前检查内容，`off` 关闭这一项检查。两种模式都遵循项目的暂停、退出和已有交付门禁。已经登记的任务沿原 Run 和任务卡续办。卸载仍须排空在途工作，历史保留，重接时由新接入配置决定准入模式。
 
@@ -56,7 +56,7 @@ npm run workbench -- --profile project-admin --temporal-address localhost:7233
 
 真实交付页从同源的 `GET /xieshu/projects/api/repositories` 读取登记中的仓库全名数组。项目详情和管理操作继续使用 `/xieshu/projects/api/projects`。
 
-工作台经服务端请求 4330 保存三层配置（`POST /v1/config/{global,project,container}`）、Agent 配置（`POST /v1/agents/profiles`）、项目暂停（`POST /v1/projects/pause`）和路径白名单（`POST /v1/projects/path-allowlist`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。[工作台写入与凭据](../reference/dsh-plugins.md#工作台普通配置写入)
+工作台经服务端请求 4330 保存三层配置（`POST /v1/config/{global,project,container}`）、Agent 配置（`POST /v1/agents/profiles`）、项目暂停（`POST /v1/projects/pause`）、路径白名单（`POST /v1/projects/path-allowlist`）和工单定稿批准（`POST /v1/projects/issue-approval`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。[工作台写入与凭据](../reference/dsh-plugins.md#工作台普通配置写入)
 
 ### 容器配置工作台与本地 CLI
 

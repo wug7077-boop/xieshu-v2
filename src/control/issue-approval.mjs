@@ -8,8 +8,26 @@ import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 function validIssue(repository, number) {
   if (!isValidRepository(repository) || !Number.isSafeInteger(number) || number <= 0) {
-    throw new Error('需要有效仓库和工单编号');
+    throw Object.assign(new Error('需要有效仓库和工单编号'), {status: 400, code: 'invalid-issue'});
   }
+}
+
+function normalizeApprovalSource(source) {
+  if (source === undefined) return {type: 'project-cli', command: 'issue-approve'};
+  if (!source || typeof source !== 'object' || Array.isArray(source)) {
+    throw Object.assign(new Error('无效的定稿批准来源'), {status: 400, code: 'invalid-approval-source'});
+  }
+  if (source.type === 'project-cli') {
+    return {type: 'project-cli', command: source.command ?? 'issue-approve'};
+  }
+  if (source.type === 'workbench') {
+    const actorScope = typeof source.actorScope === 'string' ? source.actorScope.trim() : '';
+    if (!actorScope) {
+      throw Object.assign(new Error('工作台定稿批准需要记录批准人'), {status: 400, code: 'invalid-approval-source'});
+    }
+    return {type: 'workbench', actorScope};
+  }
+  throw Object.assign(new Error('不支持的定稿批准来源：' + String(source.type)), {status: 400, code: 'invalid-approval-source'});
 }
 
 function sameContext(record, repository, issue, revision) {
@@ -25,57 +43,114 @@ function conversationOf(store, decision, session) {
 }
 
 // 定稿确认保留原回执，和任务对话的受理入口无关。
-function confirmConversationInTx(store, decision, session, now) {
-  if (!session) return;
+function pendingThreadFinalization(store, decision, {session, finalizeThread = false} = {}) {
+  if (!finalizeThread && !session) return null;
   const thread = store.communicationThread(issueTaskId(decision.repository, decision.issue));
   const active = store.issueApproval(decision.repository, decision.issue);
   // 回执须是本事项当前生效的决定，仓库、工单号和审阅版本一致；同一决定的重试保留首次确认的时间。
-  if (!thread || thread.issue !== decision.issue || thread.sessionId !== session ||
+  if (!thread || thread.repository?.toLowerCase() !== decision.repository || thread.issue !== decision.issue ||
+      (!finalizeThread && thread.sessionId !== session) ||
       active?.decisionId !== decision.decisionId || active.repository !== decision.repository ||
       active.issue !== decision.issue || active.revision !== decision.revision ||
-      thread.finalization?.decisionId === decision.decisionId) return;
+      thread.finalization?.decisionId === decision.decisionId) return null;
+  return thread;
+}
+
+function confirmConversationInTx(store, decision, options, now) {
+  const thread = pendingThreadFinalization(store, decision, options);
+  if (!thread) return;
   store.putCommunicationThread({...thread, finalization: {decisionId: decision.decisionId, revision: decision.revision, at: now()}});
 }
 
 export async function approveIssue(repository, number, revision, decisionId, {
-  request, filename, now = () => new Date().toISOString(), session,
+  request, filename, store: providedStore, commit, source, finalizeThread = false,
+  now = () => new Date().toISOString(), session,
 } = {}) {
   validIssue(repository, number);
   if (!/^[a-f0-9]{64}$/.test(revision ?? '') || typeof decisionId !== 'string' || !decisionId.trim()) {
-    throw new Error('批准需要预览版本和非空决定 ID');
+    throw Object.assign(new Error('批准需要预览版本和非空决定 ID'), {status: 400, code: 'invalid-issue-approval'});
   }
+  const approvalSource = normalizeApprovalSource(source);
   decisionId = decisionId.trim();
   if (session) session = normalizeSessionId(session);
-  const storePath = filename ?? await projectStorePath();
-  let store = openProjectStore(storePath);
+  const storePath = providedStore ? null : (filename ?? await projectStorePath());
+  const runWithStore = action => {
+    if (providedStore) return action(providedStore);
+    const opened = openProjectStore(storePath);
+    try { return action(opened); } finally { opened.close(); }
+  };
+
   let expectedDecisionId;
   let receipt;
-  try {
+  let verifyLivePreview = false;
+  runWithStore(store => {
     const previous = store.issueApprovalDecision(decisionId);
     if (previous) {
-      if (!sameContext(previous, repository, number, revision)) throw new Error('决定 ID 已用于不同的仓库、工单或版本');
+      if (!sameContext(previous, repository, number, revision)) {
+        throw Object.assign(new Error('决定 ID 已用于不同的仓库、工单或版本'), {status: 409, code: 'decision-id-conflict'});
+      }
+      if (approvalSource.type === 'workbench' && !isDeepStrictEqual(previous.source, approvalSource)) {
+        throw Object.assign(new Error('决定 ID 已被其他批准来源或批准人使用'), {status: 409, code: 'decision-id-conflict'});
+      }
       receipt = previous;
-    } else expectedDecisionId = store.issueApproval(repository, number)?.decisionId ?? null;
-  } finally { store.close(); }
+      if (approvalSource.type === 'workbench' && (commit || pendingThreadFinalization(store, previous, {session, finalizeThread}))) {
+        verifyLivePreview = true;
+      }
+    } else {
+      expectedDecisionId = store.issueApproval(repository, number)?.decisionId ?? null;
+      verifyLivePreview = true;
+    }
+  });
 
-  if (receipt && !session) return receipt;
+  if (receipt && !verifyLivePreview && !session && !finalizeThread && !commit) return receipt;
   let decision;
-  if (!receipt) {
-    const preview = await previewIssue(repository, number, {request});
-    if (preview.status !== 'ready') throw new Error('当前工单无法生成定稿卡：' + preview.reason);
-    if (preview.card.revision !== revision) throw new Error('工单版本已变化，请重新预览并定稿');
-    decision = {decisionId, repository: repository.toLowerCase(), issue: number, revision, card: preview.card,
-      source: {type: 'project-cli', command: 'issue-approve'}, decidedAt: now()};
+  if (verifyLivePreview) {
+    let preview;
+    try {
+      preview = await previewIssue(repository, number, {request});
+    } catch (error) {
+      if (error?.status) throw error;
+      if (error?.conflictReason === 'binding-or-scope') {
+        throw Object.assign(error, {status: 422, code: 'invalid-issue-target'});
+      }
+      const detail = `${error?.stderr ?? ''} ${error?.message ?? ''}`;
+      if (/\bHTTP\s+404\b/.test(detail)) {
+        throw Object.assign(error, {status: 404, code: 'issue-not-found'});
+      }
+      throw Object.assign(error, {status: 502, code: 'github-read-failed'});
+    }
+    if (preview.status !== 'ready') {
+      throw Object.assign(new Error('当前工单无法生成定稿卡：' + preview.reason), {status: 422, code: 'issue-not-ready'});
+    }
+    if (preview.card.revision !== revision) {
+      throw Object.assign(new Error('工单版本已变化，请重新预览并定稿'), {status: 409, code: 'revision-mismatch'});
+    }
+    if (!receipt) {
+      decision = {decisionId, repository: repository.toLowerCase(), issue: number, revision, card: preview.card,
+        source: approvalSource, decidedAt: now()};
+    }
   }
-  store = openProjectStore(storePath);
-  try {
-    store.transaction(() => {
-      if (decision) receipt = store.putIssueApprovalDecision(decision, expectedDecisionId);
-      confirmConversationInTx(store, receipt, session, now);
-    });
-    const conversation = conversationOf(store, receipt, session);
-    return conversation ? {...receipt, conversation} : receipt;
-  } finally { store.close(); }
+  return runWithStore(store => {
+    const write = () => {
+      if (decision) {
+        try {
+          receipt = store.putIssueApprovalDecision(decision, expectedDecisionId);
+        } catch (error) {
+          if (error?.message === '决定 ID 已用于不同的仓库、工单或版本') {
+            throw Object.assign(error, {status: 409, code: 'decision-id-conflict'});
+          }
+          if (error?.message === '读取期间已有更新的批准决定，请重新预览') {
+            throw Object.assign(error, {status: 409, code: 'approval-conflict'});
+          }
+          throw error;
+        }
+      }
+      confirmConversationInTx(store, receipt, {session, finalizeThread}, now);
+      const conversation = conversationOf(store, receipt, session);
+      return conversation ? {...receipt, conversation} : receipt;
+    };
+    return commit ? commit(write) : store.transaction(write);
+  });
 }
 
 export async function readIssueApproval(repository, number, {filename, session} = {}) {

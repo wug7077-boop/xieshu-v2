@@ -1,10 +1,11 @@
 import { readContainerConfig, writeContainerConfig } from './container-config.mjs';
 import { prepareAgentProfileMutation } from './agent-profiles.mjs';
+import { approveIssue } from './issue-approval.mjs';
 import { projectLifecycle } from './project-lifecycle.mjs';
 
 // Authentication is checked again inside the write transaction, after any installing-project PR readback.
-export function workbenchCommands(store) {
-  const projects = projectLifecycle(store);
+export function workbenchCommands(store, { request, now } = {}) {
+  const projects = projectLifecycle(store, ...(request ? [{request}] : []));
   return async (commandType, {operationKey, ...payload}, grant, authorize, {read = false} = {}) => {
     if (commandType.startsWith('config/')) {
       const scope = commandType.slice('config/'.length);
@@ -32,6 +33,29 @@ export function workbenchCommands(store) {
     }
     if (commandType === 'projects/path-allowlist') {
       return projects.setPathAllowlist(payload.repository, payload.enabled, payload.paths, commit);
+    }
+    if (commandType === 'projects/issue-approval') {
+      const replayReceipt = () => operationKey === undefined
+        ? null
+        : withAuthorization(() => store.matchingCommandReceipt(command));
+      const previous = replayReceipt();
+      if (previous) return previous.receipt;
+      try {
+        return await approveIssue(payload.repository, payload.issue, payload.revision, payload.decisionId, {
+          store,
+          commit,
+          request,
+          now,
+          source: {type: 'workbench', actorScope: grant.id},
+          finalizeThread: true,
+        });
+      } catch (error) {
+        // A concurrent original request with the same operationKey may have committed while
+        // this retry was fetching GitHub (e.g., before GitHub drifted to R2 or needs-attention).
+        const committed = replayReceipt();
+        if (committed) return committed.receipt;
+        throw error;
+      }
     }
     throw new TypeError('未知工作台控制命令');
   };

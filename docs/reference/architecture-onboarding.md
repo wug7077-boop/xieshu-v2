@@ -22,7 +22,7 @@
 
 沟通写命令在登记库的同一短同步写事务（`BEGIN IMMEDIATE`）中核对操作键、执行领域变更并写入 `command_receipts`。回执按作用域、调用主体和操作键唯一标识，保存命令类型、规范化载荷的摘要及原回执。同键重试先核对类型和摘要，匹配时取回原结果，即使对象版本已经推进也不会重复追加事件。类型或摘要变化返回 HTTP 409（`idempotency-payload-mismatch`）。新操作继续核对其版本前提和待答状态。
 
-4328 通过服务端 `@xieshu-v2/daemon-client` 请求 4330 的配置、Agent、暂停和路径白名单写入口。沟通控制端在 CLI 装配时注入处理器，只受理 `workbench`、`operator` 凭据。仓级命令在写事务内核对授权与登记，再回放或写入回执。仓库未登记或已退出时返回 403。状态、变更序列和操作键回执在同一短同步事务内提交。载荷冲突返回 409。控制端配置错误、不可达或超时时，4328 返回带错误码和操作键的 503。
+4328 通过服务端 `@xieshu-v2/daemon-client` 请求 4330 的配置、Agent、暂停、路径白名单和工单定稿批准（`POST /v1/projects/issue-approval`）写入口。沟通控制端在 CLI 装配时注入处理器，只受理 `workbench`、`operator` 凭据。仓级命令在写事务内核对授权与登记，再回放或写入回执；工单定稿批准先在事务外现拉预览核对 `ready` 与 `revision`（按路由放宽写超时，详见[工作台普通配置写入](dsh-plugins.md#工作台普通配置写入)），再在同一短同步事务内持久化定稿决定（记录 `{type:'workbench', actorScope}` 批准人）、按 `issueTaskId` 显式推进已绑定任务对话的 `thread.finalization` 并写入操作键回执。仓库未登记或已退出时返回 403。状态、变更序列和操作键回执在同一短同步事务内提交。载荷冲突或决定 ID 冲突返回 409，预览非 `ready` 返回 422。控制端配置错误、不可达或超时时，4328 返回带错误码和操作键的 503。
 
 高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 或 Temporal 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。审查模型目录及项目巡检提供只读入口。
 
