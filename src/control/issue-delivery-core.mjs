@@ -18,6 +18,7 @@ import { isIssueReviewEnabled } from './config-read.mjs';
 import { advanceDeliveryCandidateReview, reconcileDeliveryCandidateReview } from './issue-delegation.mjs';
 import { issueReviewStatus, independentReviewer } from './issue-review.mjs';
 import { collectIssueWorkerMail, sameReportAssignment } from './issue-worker-mail.mjs';
+import { createWorkflowBlobResolver } from './managed-workflow-blob.mjs';
 import { openProjectStore } from './project-store.mjs';
 
 const SHA = /^[a-f0-9]{40}$/;
@@ -179,12 +180,20 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     }
     return authorization();
   }
+  const resolveWorkflowBlob = createWorkflowBlobResolver({
+    filename,
+    repository: project.repository,
+    operationId: workflowId,
+    project,
+    managed,
+  });
+
   function githubFor(context) {
     const {task, target} = context;
     const {input} = task;
-    return githubFactory(() => ({project, managed, approvalFile, pathPolicy: managed.pathPolicy,
-      workflowId: threadId, workspaceIdentity: input.workspaceIdentity, branch: input.branch, sessionId: input.sessionId,
-      candidateSha: target.sha, worktreePath: taskPath(task), allowMovedLocalHead: true}));
+    return githubFactory(() => ({project, managed, ...(resolveWorkflowBlob && {resolveWorkflowBlob}), approvalFile,
+      pathPolicy: managed.pathPolicy, workflowId: threadId, workspaceIdentity: input.workspaceIdentity, branch: input.branch,
+      sessionId: input.sessionId, candidateSha: target.sha, worktreePath: taskPath(task), allowMovedLocalHead: true}));
   }
 
   const reviewRespectsSeverity = version => !['v1', 'v2'].includes(version);
@@ -304,8 +313,21 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
   }
 
   function checkVerdict(context, result, {includeFailureReceipt = false} = {}) {
-    if (result.status === 'read-unavailable') return {verdict: 'read-unavailable', reason: 'verification-read-unavailable'};
+    if (result.status === 'read-unavailable') {
+      return {
+        verdict: 'read-unavailable',
+        reason: 'verification-read-unavailable',
+        ...(result.summary && {summary: result.summary}),
+      };
+    }
     if (result.head !== context.target.sha) return {verdict: 'wait', reason: 'verification-target-changed'};
+    if (result.status === 'config-drift') {
+      return {
+        verdict: 'block-for-human',
+        reason: result.reason ?? 'project-ci-config-drift',
+        ...(result.summary && {summary: result.summary}),
+      };
+    }
     if (result.status === 'failed') {
       return {
         verdict: 'reject-to-author',

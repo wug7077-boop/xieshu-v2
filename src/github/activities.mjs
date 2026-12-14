@@ -671,18 +671,42 @@ export async function inspectCandidate(input, pr, sha) {
   if (pull.head.sha !== sha || pull.state !== 'open') return { ...result, status: 'stale' };
   const managed = input[localDelivery]?.managed ?? JSON.parse(process.env.XIESHU_MANAGED_PROJECT ?? 'null');
   if (managed) {
+    let effectiveWorkflowBlob = managed.workflowBlob;
+    if (typeof input[localDelivery]?.resolveWorkflowBlob === 'function') {
+      let resolved;
+      try {
+        resolved = await input[localDelivery].resolveWorkflowBlob();
+      } catch {
+        return {...result, status: 'read-unavailable', summary: '暂时无法核对项目 CI 配置'};
+      }
+      if (resolved?.status === 'read-unavailable') {
+        return {...result, status: 'read-unavailable', summary: '暂时无法核对项目 CI 配置'};
+      }
+      if (resolved?.status === 'rejected') {
+        return {...result, status: 'config-drift', reason: 'project-ci-config-drift',
+          summary: '项目 CI 配置漂移，请核对并重新验收项目 CI 配置后恢复'};
+      }
+      if (resolved?.status === 'ok') {
+        effectiveWorkflowBlob = resolved.workflowBlob;
+      }
+    }
     try {
       const [{repo, file}, candidate, workflow] = await Promise.all([
         observeProject(context.project),
         readRepoFile(context.repository, workflowPath(context.project), sha),
         workflowMetadata(context.project),
       ]);
-      if (repo.id !== managed.repositoryId || file?.sha !== managed.workflowBlob ||
-          candidate?.sha !== managed.workflowBlob || workflow.state !== 'active' || workflow.path !== workflowPath(context.project)) {
-        return {...result, status: 'pending', summary: '项目 CI 配置漂移，等待维护者核对'};
+      if (repo.id !== managed.repositoryId || !effectiveWorkflowBlob || file?.sha !== effectiveWorkflowBlob ||
+          workflow?.state !== 'active' || workflow?.path !== workflowPath(context.project)) {
+        return {...result, status: 'config-drift', reason: 'project-ci-config-drift',
+          summary: '项目 CI 配置漂移，请核对并重新验收项目 CI 配置后恢复'};
+      }
+      if (candidate?.sha !== effectiveWorkflowBlob) {
+        return {...result, status: 'config-drift', reason: 'candidate-workflow-drift',
+          summary: '候选分支 CI 配置与已验收基线不符，请同步基线或核对工作流改动'};
       }
     } catch {
-      return {...result, status: 'pending', summary: '暂时无法核对项目 CI 配置'};
+      return {...result, status: 'read-unavailable', summary: '暂时无法核对项目 CI 配置'};
     }
   }
   return readCandidateCheck({repository: context.repository, branch: context.branch, base: context.base,
@@ -798,6 +822,12 @@ export async function mergeCandidate(input, pr, sha, {beforeWrite} = {}) {
   let mergeWriteStarted = false;
   if (!pull.merged) {
     const observed = await inspectCandidate(input, pr, sha);
+    if (observed.status === 'read-unavailable') {
+      throw new InitialReadUnavailable(observed.summary ?? '合并前无法核对项目 CI 配置，合并请求尚未发送');
+    }
+    if (observed.status === 'config-drift') {
+      check(false, observed.summary ?? '项目 CI 配置漂移，合并请求已拒绝', observed.reason ?? 'project-ci-config-drift');
+    }
     const gate = candidateMergeGate({ repository: context.repository, pr, sha, currentHead: pull.head.sha, approval, check: observed });
     if (gate === 'pending-check') throw new MergeCheckPendingBeforeWrite('已批准候选的 CI 尚未完成，合并请求尚未发送');
     if (input.verifyForMerge) {

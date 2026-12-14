@@ -12,6 +12,7 @@ import { readWorktreeWriter } from '../agents/writer-claims.mjs';
 import { requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 import { sliceDeliveryTarget } from '../domain/slice-delivery.mjs';
 import { admitProjectTask } from './project-admission.mjs';
+import { projectStorePath } from './project-store.mjs';
 import { readExecutionConfig } from './config-read.mjs';
 import { readProject } from './read-project.mjs';
 import { decodePayload, loadSliceDeliverySource, loadSliceRepairPolicies } from './slice-delivery-source.mjs';
@@ -136,8 +137,9 @@ export async function runSlicePrDelivery(args) {
     const sliceRepairPolicies = await loadSliceRepairPolicies(configured, (repository, id) =>
       readExecutionConfig(undefined, store => store?.operation(repository, id)));
     const {workflowId} = configured.request;
+    const filename = await projectStorePath({required: false});
     const managed = await admitProjectTask(configured.project, {id: workflowId, workflowId, type: 'slicePrDelivery',
-      sourceWorkflowId, sourceRunId});
+      sourceWorkflowId, sourceRunId}, {filename});
     const taskQueue = 'xieshu-v2-slice-pr/' + workflowId;
     const started = await client.workflow.start('slicePrDelivery', {
       workflowId, taskQueue, args: [configured.request],
@@ -166,7 +168,7 @@ export async function runSlicePrDelivery(args) {
     const worker = await Worker.create({
       connection: native, taskQueue,
       workflowsPath: fileURLToPath(new URL('../engine/slice-pr-delivery.ts', import.meta.url)),
-      activities: slicePrActivities({...configured, handle, runId, managed, sliceRepairPolicies}),
+      activities: slicePrActivities({...configured, handle, runId, managed, sliceRepairPolicies, filename}),
     });
     const stop = () => worker.shutdown();
     process.once('SIGTERM', stop);

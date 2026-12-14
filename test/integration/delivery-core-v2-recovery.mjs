@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { Client, Connection } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
+import { bindDeliveryWriter } from '../../src/agents/delivery-writer-binding.mjs';
 import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
 import { watchForChange } from '../../src/control/activity-watch.mjs';
 import { digest, grantAccess, machineCredential } from '../../src/control/communication-access.mjs';
@@ -31,6 +32,8 @@ import {
 } from '../../src/domain/delivery-core.mjs';
 import { issueTaskId, taskApprovalFile } from '../../src/domain/issue-task.mjs';
 import { matchesMergeApprovalRecord } from '../../src/domain/merge-approval.mjs';
+import { bindPathPolicy } from '../../src/domain/path-policy.mjs';
+import { projectDigest } from '../../src/domain/project.mjs';
 
 const execFileAsync = promisify(execFile);
 const deliveryCli = fileURLToPath(new URL('../../bin/delivery.mjs', import.meta.url));
@@ -2493,5 +2496,207 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   const approvalFailed = approvalResults.find(result => result.status === 'rejected');
   if (approvalFailed) throw approvalFailed.reason;
 
-  console.log('deliveryCoreV2 #328+: 35 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence, #420 4330 merge-approval & #421 4330 review-risk-acceptance + CLI conflict + restart recovery)');
+  // #443 AC6 integration: unverified workflowBlob drift triggers block-for-human + continuation wake,
+  // then updating projects.workflowBlob in registry.sqlite + recheck signal unblocks and passes CI.
+  const runWorkflowBlobDriftRecoveryScenario = async () => {
+    const scratch = await mkdtemp(path.join(tmpdir(), 'xieshu-blob-drift-443-int-'));
+    const prevPath = process.env.PATH;
+    const prevOrca = process.env.ORCA_CLI_COMMAND;
+    const prevState = process.env.XIESHU_INT_443_GH_STATE;
+    const originalProject = store.get(repository);
+    try {
+      const issue = 68;
+      const threadId = issueTaskId(repository, issue);
+      const branch = 'xieshu/' + threadId;
+      const sourceSession = '11111111-1111-4111-8111-111111111168';
+      const workspaceIdentity = 'wt2:local:blob-drift-68';
+      const profile = originalProject?.profile ?? {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'test', allowedPaths: ['sum.mjs']};
+      const profileDigestValue = projectDigest(profile);
+      const pathPolicy = bindPathPolicy(repository, threadId, {rules: [], exceptions: []}, {mode: 'open'});
+      const blobA = 'a'.repeat(40);
+      const blobB = 'b'.repeat(40);
+      const testedSha = 'd'.repeat(40);
+
+      const repoDir = path.join(scratch, 'repo');
+      const stateRoot = path.join(scratch, 'state');
+      const binDir = path.join(scratch, 'bin');
+      await mkdir(repoDir, {recursive: true});
+      await mkdir(stateRoot, {recursive: true});
+      await mkdir(binDir, {recursive: true});
+      const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.com',
+        '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args], {cwd: repoDir, encoding: 'utf8'}).trim();
+      git('init', '-b', 'main');
+      git('remote', 'add', 'origin', 'https://github.com/' + repository + '.git');
+      await writeFile(path.join(repoDir, 'sum.mjs'), 'export const a = 1;\n');
+      git('add', 'sum.mjs');
+      git('commit', '-m', 'base');
+      const realBaseSha = git('rev-parse', 'HEAD');
+      git('checkout', '-b', branch);
+      await writeFile(path.join(repoDir, 'sum.mjs'), 'export const a = 2;\n');
+      git('add', 'sum.mjs');
+      git('commit', '-m', 'candidate');
+      const realCandidateSha = git('rev-parse', 'HEAD');
+      const realTree = await realpath(repoDir);
+
+      const taskInput = {
+        workflowId: threadId, repository, issue, baseBranch: 'main', branch, baseSha: realBaseSha,
+        profileDigest: profileDigestValue, pathPolicyDigest: pathPolicy.digest, pathMode: pathPolicy.mode,
+        sessionId: sourceSession, workspaceIdentity, verifyForMerge: true,
+      };
+      const taskReceipt = {
+        result: {
+          worktree: {path: realTree, branch: 'refs/heads/' + branch, identity: {key: workspaceIdentity}},
+          launch: {outcome: {sessionId: sourceSession}},
+        },
+      };
+      await bindDeliveryWriter(realTree, taskInput, taskReceipt);
+
+      const stateFile = path.join(scratch, 'gh-state.json');
+      const ghPath = path.join(binDir, 'gh');
+      const orcaPath = path.join(binDir, 'orca');
+      await writeFile(orcaPath, `#!/usr/bin/env node
+const cfg = JSON.parse(require('node:fs').readFileSync(process.env.XIESHU_INT_443_GH_STATE, 'utf8'));
+process.stdout.write(JSON.stringify({ok: true, result: {worktree: {
+  id: 'wt-68', identity: {key: cfg.workspaceIdentity}, repoId: 'repo-68',
+  projectId: 'github:' + cfg.repository, path: cfg.tree, branch: 'refs/heads/' + cfg.branch, head: cfg.headSha,
+}}}));
+`);
+      await chmod(orcaPath, 0o755);
+      await writeFile(ghPath, `#!/usr/bin/env node
+const fs = require('node:fs');
+const cfg = JSON.parse(fs.readFileSync(process.env.XIESHU_INT_443_GH_STATE, 'utf8'));
+const endpoint = process.argv.slice(2).find(a => a.startsWith('repos/'));
+const prefix = 'repos/' + cfg.repository;
+const fail = msg => { process.stderr.write(msg); process.exit(1); };
+const ok = v => { process.stdout.write(JSON.stringify(v)); process.exit(0); };
+if (endpoint === prefix + '/pulls/' + cfg.pr) {
+  ok({
+    number: cfg.pr, state: 'open', merged: false,
+    head: {sha: cfg.headSha, ref: cfg.branch, repo: {full_name: cfg.repository}},
+    base: {ref: 'main', repo: {full_name: cfg.repository}},
+    body: '<!-- xieshu-v2-pilot ' + cfg.threadId + ' -->',
+  });
+}
+if (endpoint === prefix) ok({full_name: cfg.repository, id: 17});
+if (endpoint === prefix + '/git/ref/heads/main') ok({ref: 'refs/heads/main', object: {type: 'commit', sha: cfg.baseSha}});
+if (endpoint === prefix + '/contents/.github/workflows/ci.yml?ref=' + cfg.baseSha) {
+  ok({type: 'file', encoding: 'base64', sha: cfg.baseBlob, content: Buffer.from('on: pull_request\\n').toString('base64')});
+}
+if (endpoint === prefix + '/contents/.github/workflows/ci.yml?ref=' + cfg.headSha) {
+  ok({type: 'file', encoding: 'base64', sha: cfg.candidateBlob, content: Buffer.from('on: pull_request\\n').toString('base64')});
+}
+if (endpoint === prefix + '/actions/workflows/ci.yml') ok({state: 'active', path: '.github/workflows/ci.yml'});
+if (endpoint.startsWith(prefix + '/actions/workflows/ci.yml/runs?')) {
+  ok({workflow_runs: [{
+    id: 6801, workflow_id: 91, run_attempt: 1, head_sha: cfg.headSha,
+    head_repository: {full_name: cfg.repository}, head_branch: cfg.branch,
+    event: 'pull_request', pull_requests: [{number: cfg.pr, base: {ref: 'main', sha: cfg.baseSha}, head: {ref: cfg.branch, sha: cfg.headSha}}],
+    status: 'completed', conclusion: 'success', html_url: 'https://github.com/' + cfg.repository + '/actions/runs/6801',
+  }]});
+}
+if (endpoint === prefix + '/actions/runs/6801/attempts/1/jobs') ok({jobs: [{name: cfg.job, head_sha: cfg.headSha, conclusion: 'success'}]});
+if (endpoint.startsWith(prefix + '/actions/runs/6801/artifacts')) {
+  ok({artifacts: [{id: 1, expired: false, workflow_run: {id: 6801, head_sha: cfg.headSha},
+    name: ['delivery-verification', 6801, 1, cfg.headSha, cfg.baseSha, cfg.testedSha].join('-')}]});
+}
+if (endpoint === prefix + '/commits/' + cfg.testedSha) ok({sha: cfg.testedSha, parents: [{sha: cfg.baseSha}, {sha: cfg.headSha}]});
+if (endpoint === prefix + '/branches/main') ok({commit: {sha: cfg.baseSha}});
+fail('unexpected: ' + endpoint);
+`);
+      await chmod(ghPath, 0o755);
+      await writeFile(stateFile, JSON.stringify({
+        repository, threadId, pr, branch, baseSha: realBaseSha, headSha: realCandidateSha, testedSha,
+        tree: realTree, workspaceIdentity, job: profile.job, baseBlob: blobB, candidateBlob: blobB,
+      }));
+      process.env.PATH = binDir + path.delimiter + process.env.PATH;
+      process.env.ORCA_CLI_COMMAND = orcaPath;
+      process.env.XIESHU_INT_443_GH_STATE = stateFile;
+
+      const managed = {repositoryId: 17, workflowBlob: blobA, pathPolicy};
+      store.put({profile, state: 'active', repositoryId: 17, workflowBlob: blobA, onboardPlan: 'fixture-onboard'});
+
+      const providers = Object.fromEntries(entries.map(gate => [gate.id, gate.kind === 'readonly'
+        ? {...gate, evaluate: evidence}
+        : {...gate, provider: gate.id, dispatch: (key, context) => {
+          if (gate.id === 'publish-candidate') return applied({pr, head: context.target.sha});
+          if (gate.id === 'merge-candidate') return applied({mergeSha});
+          return applied({operationId: key});
+        }, reconcile: assert.fail}]));
+
+      await run(issue, entries, providers, async ({handle, workflowId}) => {
+        // ① 未验收漂移触发 block-for-human，并产出续办待办唤醒主 Agent。
+        const blocked = await until('issue 68 config-drift block-for-human', async () => {
+          const state = await handle.query('state');
+          return state.phase === 'checking-ci' && state.gateId === 'candidate-verification' &&
+            state.verdict === 'block-for-human' && state;
+        }, 30_000);
+        assert.equal(blocked.reason, 'project-ci-config-drift');
+        const cont = await handle.query('continuationState');
+        assert.equal(cont.items.length, 1);
+        assert.equal(cont.items[0].ready, true);
+        assert.equal(cont.items[0].next, 'project-ci-config-drift');
+        consumeDeliveryTransitions(store);
+        assert.ok(store.pendingWakeOutbox(threadId).length >= 1, 'config-drift block-for-human must schedule main-agent wake');
+
+        // ② 操作员验收更新登记库 projects.workflowBlob = blobB（历史 operations.managed 保持 blobA），经 recheck 解除阻断并读取 CI 通过。
+        store.put({profile, state: 'active', repositoryId: 17, workflowBlob: blobB, onboardPlan: 'fixture-onboard'});
+        assert.equal(store.operation(repository, workflowId).managed.workflowBlob, blobA);
+        await handle.signal('recheckIssueWorktree');
+
+        const ready = await phase(handle, 'awaiting-approval', 'e68');
+        assert.equal(ready.target.sha, realCandidateSha);
+        assert.equal(ready.pr, pr);
+        assert.equal(ready.verdict, 'wait');
+
+        await handle.cancel();
+        await assert.rejects(handle.result());
+        const {events} = await handle.fetchHistory();
+        assert.equal(events.filter(event => event.workflowTaskFailedEventAttributes).length, 0);
+      }, (activities, {workflowId, runId}) => {
+        const existingOp = store.operation(repository, workflowId);
+        store.putOperation(repository, {...existingOp, managed});
+        const production = issueDeliveryCoreActivities({
+          request: {
+            workflowId: threadId, repository, issue, stateRoot,
+            profileDigest: profileDigestValue, pathPolicyDigest: pathPolicy.digest,
+            gateManifest: issueDeliveryManifest,
+          },
+          project: profile,
+          managed,
+          filename,
+          runId,
+          attachIssueConversation: async () => {},
+        });
+        let emitted = false;
+        return {
+          planIssueWorkspace: () => ({operationId: 'plan-443-68'}),
+          launchIssueWorkspace: () => ({status: 'bound', binding: {input: taskInput, receipt: taskReceipt}}),
+          bindDeliveryCore: () => ({sessionId: sourceSession}),
+          async watchDeliveryTarget(_task, prior) {
+            if (!emitted) {
+              emitted = true;
+              return {repository, pr: null, branch, sha: realCandidateSha, baseSha: realBaseSha,
+                policyDigest: pathPolicy.digest, reportId: 'e68'};
+            }
+            await delay(100);
+            return prior ?? null;
+          },
+          evaluateGate: context => context.gate.id === 'candidate-verification'
+            ? production.evaluateGate(context)
+            : activities.evaluateGate(context),
+        };
+      }, 'CANCELED', false, {}, 60_000);
+    } finally {
+      if (originalProject) store.put(originalProject);
+      process.env.PATH = prevPath;
+      if (prevOrca === undefined) delete process.env.ORCA_CLI_COMMAND;
+      else process.env.ORCA_CLI_COMMAND = prevOrca;
+      if (prevState === undefined) delete process.env.XIESHU_INT_443_GH_STATE;
+      else process.env.XIESHU_INT_443_GH_STATE = prevState;
+      await rm(scratch, {recursive: true, force: true});
+    }
+  };
+  await runWorkflowBlobDriftRecoveryScenario();
+
+  console.log('deliveryCoreV2 #328+: 36 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence, #420 4330 merge-approval, #421 4330 review-risk-acceptance + CLI conflict + restart recovery, #443 workflowBlob drift block-for-human + recheck recovery)');
 }
