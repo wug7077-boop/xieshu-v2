@@ -736,6 +736,57 @@ test('base-drift feedback omits pr, includes drift metadata, and classifies clos
   );
 });
 
+test('#444 base-drift feedback distinguishes pre-publish (pr: null) from published PR (pr: 439) and leaves non-baseDrift prompt unchanged', async () => {
+  const dir = path.join(root, 'base-drift-pr-prompt-receipts');
+  process.env.V2_RECEIPT_DIR = dir;
+  const fixture = cliFixture();
+  const sentBodies = new Map();
+  const target = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      const subject = args[args.indexOf('--subject') + 1];
+      sentBodies.set(subject, args[args.indexOf('--body') + 1]);
+      return JSON.stringify({ result: { message: { id: `msg_444_${sentBodies.size}` } } });
+    }
+    return fixture(exe, args, options);
+  });
+  const baseDrift = {
+    sha: head, baseSha: '1'.repeat(40), remoteBaseSha: '2'.repeat(40), baseBranch: 'main', round: 1, reason: 'base-diverged',
+  };
+
+  // Pre-publish (pr: null): preserves existing "rebase 或 merge" prompt and omits pr: line.
+  await sendFeedback(target, {
+    key: 'drift-pre-publish', sha: head, pr: null, checkUrl: null, baseDrift, summary: '首次推送前目标分支已前移',
+  });
+  const prePublishBody = sentBodies.get('候选反馈 drift-pre-publish');
+  assert.doesNotMatch(prePublishBody, /^pr:/m);
+  assert.match(prePublishBody, /baseDrift:/);
+  assert.match(prePublishBody, /同步最新目标分支（rebase 或 merge）/);
+  assert.doesNotMatch(prePublishBody, /严禁 rebase/);
+  assert.match(prePublishBody, /XIESHU_BLOCKED/);
+
+  // Published PR (pr: 439): requires git merge, forbids rebase/history rewrite, and requires preserving receipt.sha ancestor.
+  await sendFeedback(target, {
+    key: 'drift-published-pr', sha: head, pr: 439, checkUrl: null, baseDrift, summary: '已有 PR 目标分支已前移',
+  });
+  const publishedBody = sentBodies.get('候选反馈 drift-published-pr');
+  assert.match(publishedBody, /^pr: 439$/m);
+  assert.match(publishedBody, /baseDrift:/);
+  assert.match(publishedBody, /使用 git merge 同步最新目标分支/);
+  assert.match(publishedBody, /严禁 rebase、commit --amend 或任何改写已发布 PR 历史的操作/);
+  assert.match(publishedBody, new RegExp(`保留原已发布提交 ${head} 与最新目标分支为祖先`));
+  assert.doesNotMatch(publishedBody, /rebase 或 merge/);
+  assert.match(publishedBody, /XIESHU_BLOCKED/);
+
+  // Non-baseDrift feedback on an existing PR keeps the original prompt unchanged.
+  await sendFeedback(target, {
+    key: 'normal-pr-439', sha: head, pr: 439, checkUrl: 'https://example.invalid/check', summary: 'CI failed',
+  });
+  const normalBody = sentBodies.get('候选反馈 normal-pr-439');
+  assert.match(normalBody, /^pr: 439$/m);
+  assert.doesNotMatch(normalBody, /baseDrift:/);
+  assert.match(normalBody, /请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：/);
+});
+
 test('sendFeedback resolves coordinator --from with clean env and rolls back only explicit pre-send refusals', async t => {
   const dir = path.join(root, 'coordinator-feedback-receipts');
   process.env.V2_RECEIPT_DIR = dir;

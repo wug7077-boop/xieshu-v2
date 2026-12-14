@@ -120,7 +120,9 @@ function messageBody(input, receipt, runtime) {
     : '';
   const prePublish = (receipt.pathGate || receipt.baseDrift || Boolean(reviewBlock)) && receipt.pr == null;
   const prompt = receipt.baseDrift
-    ? '请根据以上反馈在当前工作树同步最新目标分支（rebase 或 merge），处理冲突并重新完成验证。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：'
+    ? (receipt.pr == null
+      ? '请根据以上反馈在当前工作树同步最新目标分支（rebase 或 merge），处理冲突并重新完成验证。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：'
+      : `请根据以上反馈在当前工作树使用 git merge 同步最新目标分支，处理冲突并重新完成验证。严禁 rebase、commit --amend 或任何改写已发布 PR 历史的操作；新提交必须同时保留原已发布提交 ${receipt.sha} 与最新目标分支为祖先，以保证发布门禁快进推送原 PR。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：`)
     : '请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：';
   return [
     `workflowId: ${input.workflowId}`,
