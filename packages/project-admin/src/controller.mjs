@@ -6,6 +6,7 @@ const injectionActions = new Map([
   ['injection-plan', 'plan'],
   ['injection-apply', 'apply'],
 ]);
+const issueReadActions = new Set(['issue-preview', 'issue-diff', 'issue-readback']);
 
 function injectionArgs(command, body) {
   let target;
@@ -34,6 +35,15 @@ export function projectAdmin(config) {
     const injection = injectionActions.get(body?.action);
     if (injection) return run(injectionArgs(injection, body));
     const repo = validateRepository(body?.repository);
+    if (issueReadActions.has(body.action)) {
+      if (Object.keys(body).some(key => !['action', 'repository', 'issue'].includes(key))) {
+        badRequest('工单只读查询只接受仓库和工单编号');
+      }
+      if (!Number.isSafeInteger(body.issue) || body.issue < 1) {
+        badRequest('请填写正整数工单编号');
+      }
+      return run([body.action, repo, String(body.issue)]);
+    }
     if (body.action === 'stop-guard') {
       if (Object.keys(body).some(key => !['action', 'repository', 'identity'].includes(key)))
         badRequest('交卷自检只接受项目与工作树');

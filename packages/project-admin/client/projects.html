@@ -152,6 +152,70 @@
                 </details>
               </div>
             </section>
+            <section class="card issue-card" id="issue-finalization-card" aria-labelledby="issue-finalization-heading">
+              <header class="card-head">
+                <div class="header-name">
+                  <h3 id="issue-finalization-heading">工单定稿</h3>
+                  <span class="pill neutral" id="issue-finalization-state"></span>
+                </div>
+                <form class="issue-query-form" id="issue-query-form">
+                  <label class="issue-input-label">
+                    <span class="subtle">工单号</span>
+                    <input
+                      type="text"
+                      inputmode="numeric"
+                      pattern="[1-9][0-9]*"
+                      class="field issue-number-input"
+                      id="issue-number"
+                      name="issue"
+                      placeholder="例如 419"
+                      aria-label="工单编号"
+                      required
+                    />
+                  </label>
+                  <button type="submit" class="btn primary" id="issue-query-submit">查询定稿</button>
+                </form>
+              </header>
+              <div class="issue-policy-bar" id="issue-policy-bar" aria-label="准入策略只读摘要">
+                <dl class="issue-policy-list">
+                  <div>
+                    <dt>工单格式准入（issuePolicy）</dt>
+                    <dd id="issue-policy-value">—</dd>
+                  </div>
+                  <div>
+                    <dt>修订定稿准入（admission.requireApprovedRevision）</dt>
+                    <dd>
+                      <span id="revision-admission-value">—</span>
+                      <span class="issue-policy-link"><!-- container-config-link --></span>
+                    </dd>
+                  </div>
+                </dl>
+              </div>
+              <p class="issue-notice subtle" id="issue-finalization-notice" role="status"></p>
+              <div class="issue-panels" id="issue-finalization-panels" hidden>
+                <section class="issue-panel" aria-labelledby="issue-preview-title">
+                  <div class="issue-panel-head">
+                    <h4 id="issue-preview-title">预览与准入结果</h4>
+                    <span class="pill neutral" id="issue-preview-state"></span>
+                  </div>
+                  <div id="issue-preview-body"></div>
+                </section>
+                <section class="issue-panel" aria-labelledby="issue-diff-title">
+                  <div class="issue-panel-head">
+                    <h4 id="issue-diff-title">与获批版本差异</h4>
+                    <span class="pill neutral" id="issue-diff-state"></span>
+                  </div>
+                  <div id="issue-diff-body"></div>
+                </section>
+                <section class="issue-panel" aria-labelledby="issue-readback-title">
+                  <div class="issue-panel-head">
+                    <h4 id="issue-readback-title">当前定稿决定</h4>
+                    <span class="pill neutral" id="issue-readback-state"></span>
+                  </div>
+                  <div id="issue-readback-body"></div>
+                </section>
+              </div>
+            </section>
             <div class="detail-grid">
               <div class="stack">
                 <details class="card box project-config" open>

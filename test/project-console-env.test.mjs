@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { projectCommandEnv, projectCommands } from '@xieshu-v2/project-console';
+import { projectCommandEnv, projectCommands, validateRepository } from '@xieshu-v2/project-console';
+import { isValidRepository } from '../src/domain/project.mjs';
 import { gateController } from '../packages/gate-diagnostics/src/controller.mjs';
 import { precommitWorkbench } from '../packages/precommit-workbench/src/controller.mjs';
 
@@ -18,6 +19,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       GITHUB_TOKEN, GH_TOKEN, GH_HOST, XIESHU_OPERATOR_CREDENTIAL, XIESHU_COMMUNICATION_HOME,
       XIESHU_PUSH_TOKEN, XIESHU_WORKBENCH_CREDENTIAL,
       ORCA_AGENT_SESSION_SPAWN_TOKEN, ORCA_AGENT_LAUNCH_TOKEN, ORCA_TERMINAL_HANDLE,
+      ORCA_AGENT_SESSION_ID, ORCA_WORKTREE_ID, ORCA_STRUCTURED_SESSION,
       NODE_AUTH_TOKEN, GIT_SERVICE_TOKEN, GH_UPLOAD_TOKEN, NODE_UNRELATED_VALUE,
       UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
       TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE,
@@ -28,6 +30,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       GITHUB_TOKEN, GH_TOKEN, GH_HOST, XIESHU_OPERATOR_CREDENTIAL, XIESHU_COMMUNICATION_HOME,
       XIESHU_PUSH_TOKEN, XIESHU_WORKBENCH_CREDENTIAL,
       ORCA_AGENT_SESSION_SPAWN_TOKEN, ORCA_AGENT_LAUNCH_TOKEN, ORCA_TERMINAL_HANDLE,
+      ORCA_AGENT_SESSION_ID, ORCA_WORKTREE_ID, ORCA_STRUCTURED_SESSION,
       NODE_AUTH_TOKEN, GIT_SERVICE_TOKEN, GH_UPLOAD_TOKEN, NODE_UNRELATED_VALUE,
       UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
       TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE,
@@ -54,6 +57,9 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     ORCA_AGENT_SESSION_SPAWN_TOKEN: 'fixture-spawn-token',
     ORCA_AGENT_LAUNCH_TOKEN: 'fixture-launch-token',
     ORCA_TERMINAL_HANDLE: 'term_fixture_1',
+    ORCA_AGENT_SESSION_ID: '11111111-1111-4111-8111-111111111111',
+    ORCA_WORKTREE_ID: 'wt::/tmp/fixture',
+    ORCA_STRUCTURED_SESSION: '1',
     UNRELATED_SERVICE_TOKEN: 'fixture-secret',
     AWS_SECRET_ACCESS_KEY: 'fixture-aws-secret',
     TEMPORAL_ADDRESS: 'inherited',
@@ -102,6 +108,27 @@ test('project CLI inherits runtime variables and configured overrides only', asy
   assert.deepEqual(await consoleCommands.run(['gate-diagnose', 'projects']), {
     argv: ['gate-diagnose', 'projects'],
     ORCA_CLI_COMMAND: 'fixture-cli',
+    GIT_AUTHOR_NAME: 'fixture-git',
+    XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
+    TEMPORAL_ADDRESS: 'configured',
+    XIESHU_PROJECT_STATE: statePath,
+  });
+  // 工单定稿只读命令显式剔除全部 ORCA_* 变量（含 ORCA_AGENT_SESSION_ID / ORCA_CLI_COMMAND），
+  // issue-preview / issue-diff 保留 GitHub 读取环境变量，issue-readback 不带 GitHub 或操作员凭据。
+  for (const command of ['issue-preview', 'issue-diff']) {
+    assert.deepEqual(await consoleCommands.run([command, 'test/repo', '419']), {
+      argv: [command, 'test/repo', '419'],
+      GIT_AUTHOR_NAME: 'fixture-git',
+      XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
+      GITHUB_TOKEN: 'fixture-github-token',
+      GH_TOKEN: 'fixture-gh-token',
+      GH_HOST: 'github.com',
+      TEMPORAL_ADDRESS: 'configured',
+      XIESHU_PROJECT_STATE: statePath,
+    });
+  }
+  assert.deepEqual(await consoleCommands.run(['issue-readback', 'test/repo', '419']), {
+    argv: ['issue-readback', 'test/repo', '419'],
     GIT_AUTHOR_NAME: 'fixture-git',
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
     TEMPORAL_ADDRESS: 'configured',
@@ -191,6 +218,39 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       GIT_CONFIG_VALUE_OLD: 'drop-stray',
     },
   }), { PATH: '/usr/bin' });
+});
+
+test('validateRepository 与领域规则 isValidRepository 对合法及非法仓库边界完全一致', () => {
+  const cases = [
+    'a/b',
+    'owner/repo',
+    'owner/repo.name_1-2',
+    'a'.repeat(39) + '/repo',
+    'a-b/repo',
+    'owner/.hidden',
+    'a'.repeat(40) + '/repo',
+    'owner-/repo',
+    '-owner/repo',
+    'owner/.',
+    'owner/..',
+    'owner/a..b',
+    'owner/..a',
+    'owner/a..',
+    'owner/repo/extra',
+    'owner',
+    '',
+    null,
+    undefined,
+    123,
+  ];
+  for (const candidate of cases) {
+    const expected = isValidRepository(candidate);
+    if (expected) {
+      assert.equal(validateRepository(candidate), candidate, String(candidate));
+    } else {
+      assert.throws(() => validateRepository(candidate), { status: 400 }, String(candidate));
+    }
+  }
 });
 
 test('AC2 三路保持输出上限、stdin、结构化失败回执、卸载排干语义且 4330 写入绝不回退本地 CLI', async t => {

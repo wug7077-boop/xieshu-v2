@@ -17,6 +17,7 @@ const files = new Map([
   ['', ['projects.html', 'text/html']],
   ['projects.js', ['projects.js', 'text/javascript']],
   ['injection.js', ['injection.js', 'text/javascript']],
+  ['issue-finalization.js', ['issue-finalization.js', 'text/javascript']],
   ['projects.css', ['projects.css', 'text/css']],
 ]);
 
@@ -115,7 +116,18 @@ export function createHandler(origin, controller, navigation = () => ['projects'
       const link = pages.includes('governance')
         ? '<a id="governance-link" href="/xieshu/governance/">文档治理</a>'
         : '';
-      return send(asset[1], withNavigation(text.replace('<!-- governance-link -->', link), pages));
+      const configLink = pages.includes('container-config')
+        ? '<a id="container-config-link" class="link-button" href="/xieshu/config/">前往容器配置</a>'
+        : '<span id="container-config-note" class="subtle">只读，修改需装配容器配置插件（/xieshu/config/）</span>';
+      return send(
+        asset[1],
+        withNavigation(
+          text
+            .replace('<!-- governance-link -->', link)
+            .replace('<!-- container-config-link -->', configLink),
+          pages,
+        ),
+      );
     } catch (error) {
       const status = [400, 401, 403, 404, 409, 413, 415, 422, 502, 503].includes(error.status)
         ? error.status
