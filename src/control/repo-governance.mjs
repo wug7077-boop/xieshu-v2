@@ -22,7 +22,6 @@ import {
   verifyGovernanceCompliance,
 } from '../domain/code-governance.mjs';
 import { isValidRepository } from '../domain/project.mjs';
-import { resolveProjectConfig } from '../platform/contracts/platform-settings.mjs';
 import {
   collectRepoSnapshot,
   DEFAULT_MANIFEST_PATH,
@@ -246,7 +245,7 @@ function evaluateInjectionDimension(project, injectionReport, { l1Enabled }) {
     if (['requirement-clarification', 'project-git-hooks', 'agent-stop-guard', 'agent-pretool-guard'].includes(row.id)) {
       continue;
     }
-    // L1 git-hooks: strictly verified by switch (gitHooks.installationRequested / gitHookDemand).
+    // L1 git-hooks: strictly verified by effective store.gitHookDemand(repo).demanders
     if (row.id === 'git-hooks') {
       if (!l1Enabled) continue;
       blockingChecks.push({
@@ -420,7 +419,7 @@ function buildHookPillarItems(injectionReport, { l1Enabled, repoReachable }) {
     l1Enabled,
     timings: ['pre-commit', 'submit'],
     detail: !l1Enabled
-      ? '项目未启用 L1 Git Hook 开关（gitHooks.installationRequested=false），按开关跳过核验'
+      ? '当前项目无有效 L1 Git Hook 安装需求（开关关闭、仅只读容器或项目已暂停），按开关跳过核验'
       : (gitHook?.reason ?? (gitHookStatus === 'pass' ? 'L1 pre-commit / pre-push 钩子与放行令牌一致' : 'L1 项目级 Git 钩子待安装或同步')),
     anchor: gitHook?.path ?? null,
     actionCategory: !l1Enabled || gitHookStatus === 'pass'
@@ -824,13 +823,10 @@ async function inspectSingleProject(store, project, {
     if (Object.hasOwn(waiverCounts, w.status)) waiverCounts[w.status] += 1;
   }
 
-  // Project config & L1 git-hooks switch
-  const identity = store.projectIdentity(repository);
-  const projectConfigValues = identity
-    ? resolveProjectConfig(store.projectConfig(identity.projectId).document).values
-    : resolveProjectConfig({}).values;
+  // L1 git-hooks switch: authoritative source is store.gitHookDemand(repository).demanders
+  // (covers project-level default, container-level overrides, read-only containers, and paused state).
   const gitHookDemand = store.gitHookDemand(repository);
-  const l1Enabled = Boolean(projectConfigValues.gitHooks.installationRequested || gitHookDemand.demanders.length > 0);
+  const l1Enabled = gitHookDemand.demanders.length > 0;
 
   const checkout = await resolveLocalCheckout(repository, { repoDirMap, run, env });
   const deliveryDim = evaluateDeliveryDimension(project, checkout);

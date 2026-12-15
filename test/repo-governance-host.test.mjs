@@ -1056,4 +1056,99 @@ test('AC3: 4 维接管总览 5 档语义（pending-verification -> healthy 经 C
     assert.match(noticeEl.textContent, failureCase.expectedPattern, `${failureCase.label} should surface real reason`);
     assert.doesNotMatch(noticeEl.textContent, /同步完成/, `${failureCase.label} must never report sync completed`);
   }
+
+  // 7. Regression: l1Enabled strictly follows store.gitHookDemand(repo).demanders (even when project-level default stays true)
+  const containerOffRepo = 'acme/container-off-demo';
+  const readonlyRepo = 'acme/readonly-only-demo';
+  const pausedRepo = 'acme/paused-demo';
+  const fContainerOff = createManagedRepoFixture(root, containerOffRepo, { withManifest: true, withWorkflow: true, tier: 'standard' });
+  const fReadonly = createManagedRepoFixture(root, readonlyRepo, { withManifest: true, withWorkflow: true, tier: 'standard' });
+  const fPaused = createManagedRepoFixture(root, pausedRepo, { withManifest: true, withWorkflow: true, tier: 'standard' });
+
+  store.save({
+    state: 'active',
+    workflowBlob: fContainerOff.workflowBlob,
+    profile: { repository: containerOffRepo, baseBranch: 'main', workflow: 'xieshu-delivery.yml', job: 'verify', allowedPaths: ['src'] },
+  });
+  const containerOffId = store.projectIdentity(containerOffRepo).projectId;
+  store.putContainerConfigOverride(
+    containerOffId,
+    'single-pr-default',
+    { set: { 'gitHooks.installationRequested': false } },
+    { expectedRevision: 0 },
+  );
+
+  store.save({
+    state: 'active',
+    profile: { repository: readonlyRepo, baseBranch: 'main', containers: { 'read-only-acceptance': {} } },
+  });
+
+  store.save({
+    state: 'paused',
+    workflowBlob: fPaused.workflowBlob,
+    profile: { repository: pausedRepo, baseBranch: 'main', workflow: 'xieshu-delivery.yml', job: 'verify', allowedPaths: ['src'] },
+  });
+
+  for (const [r, fixture] of [[containerOffRepo, fContainerOff], [readonlyRepo, fReadonly], [pausedRepo, fPaused]]) {
+    assert.equal(store.gitHookDemand(r).demanders.length, 0, `${r} should have zero effective gitHookDemand`);
+    store.putCodeGovernanceBinding({
+      repository: r,
+      template: 'node-js-ts@1',
+      traits: [],
+      tier: 'standard',
+      protectedPaths: ['docs/code-governance.json'],
+    }, { operationKey: `l1-reg-${r}`, actorScope: 'test', boundBy: 'test' });
+    cache.writeCached(r, fixture.commitSha, {
+      artifactName: 'gate-report',
+      runId: 888,
+      runUrl: `https://github.com/${r}/actions/runs/888`,
+      report: {
+        schemaVersion: 1,
+        commitSha: fixture.commitSha,
+        repository: r,
+        generatedAt: '2026-12-16T00:00:00Z',
+        mode: 'ci',
+        gates: [
+          { id: 'architecture', status: 'pass', durationMs: 10, violations: [], skipped: false },
+          { id: 'hygiene', status: 'pass', durationMs: 10, violations: [], skipped: false },
+          { id: 'test', status: 'pass', durationMs: 10, violations: [], skipped: false },
+          { id: 'typecheck', status: 'pass', durationMs: 10, violations: [], skipped: false },
+        ],
+      },
+    });
+    repoDirMap.set(r.toLowerCase(), fixture.repoDir);
+  }
+
+  const disabledGitHookInjection = async () => ({
+    items: [
+      { id: 'cli', scope: 'user', status: 'pass', reason: 'installed', path: '/tmp/bin/xieshu' },
+      { id: 'hook-launcher', scope: 'user', status: 'pass', reason: 'installed', path: '/tmp/bin/xieshu-hook' },
+      { id: 'user-pretool-hook-claude', scope: 'user', status: 'pass', configurationStatus: 'pass', reason: 'ok' },
+      { id: 'user-stop-hook-claude', scope: 'user', status: 'pass', configurationStatus: 'pass', reason: 'ok' },
+      { id: 'git-hooks', scope: 'repository', status: 'disabled', reason: '项目级 Git 钩子开关已停用' },
+    ],
+  });
+
+  for (const [r, expectedTakeover] of [
+    [containerOffRepo, 'healthy'],
+    [readonlyRepo, 'healthy'],
+    [pausedRepo, 'needs-attention'],
+  ]) {
+    const det = await repoGovernanceDetail(store, r, {
+      statePath,
+      cache,
+      repoDirMap,
+      inspectInjection: disabledGitHookInjection,
+      readGovernance: cleanDocs,
+      skipRemote: true,
+    });
+    assert.equal(det.l1Enabled, false, `${r} l1Enabled should be false`);
+    assert.equal(det.takeover.dimensions.injection.status, 'pass', `${r} injection dimension must stay pass when L1 disabled`);
+    assert.equal(det.takeover.status, expectedTakeover, `${r} takeover status should match expected`);
+    const l1Item = det.items.find(item => item.id === 'injected:l1-git-hooks');
+    assert.equal(l1Item.status, 'disabled', `${r} L1 item status should be disabled`);
+    assert.equal(l1Item.isGap, false, `${r} L1 item must not be a gap`);
+    assert.equal(l1Item.actionCategory, 'none', `${r} L1 item must not offer local-fix`);
+    assert.equal(l1Item.localFixAction, undefined, `${r} L1 item must not offer git-hooks-install`);
+  }
 });
