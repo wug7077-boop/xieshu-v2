@@ -22,6 +22,7 @@ import { verifyChildMerge } from './child-merge-verification.mjs';
 import { readIssueMerge } from './issue-merge-readback.mjs';
 import { issueObserver } from './issue-observer.mjs';
 import { agentCatalog, listAgentProfiles, listRoleAgentModels } from './agent-profiles.mjs';
+import { codeGovernanceControl } from './code-governance.mjs';
 import { workbenchCommands } from './workbench-commands.mjs';
 import { wakeGateway } from './wake-gateway.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
@@ -145,6 +146,7 @@ async function serve(values) {
       {
         port, workbenchCommands: workbenchCommands(store), wakeGateway: gateway, onWakeQueued: triggerWakePoll,
         delegations: issueDelegationClient(store), continuation: issueContinuationClient(store),
+        codeGovernance: codeGovernanceControl(store),
         agentProfiles: {
           catalog: query => agentCatalog({...query, store}),
           models: query => listRoleAgentModels({...query, store}),

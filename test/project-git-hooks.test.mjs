@@ -394,24 +394,17 @@ test('受管交付树按范围与空白分级拦截，同仓其他检出保持�
   assert.match(outside.err, /不要用 --no-verify 绕过/);
   ok(git(target.path, 'rm', '--cached', '--quiet', '--', 'src/other.mjs'));
   await rm(path.join(target.path, 'src/other.mjs'));
+  // 精简后的 L1 钩子不再因行尾空白阻断受管任务树的普通代码提交。
   await stage(target.path, 'src/sum.mjs', 'export const sum = 2; \n');
-  assert.match(blocked(target.path, 'commit', '-m', '尾随空白').text, /trailing whitespace/);
-  await stage(target.path, 'src/sum.mjs', '<<<<<<< HEAD\nleft\n=======\nright\n>>>>>>> other\n');
-  assert.match(blocked(target.path, 'commit', '-m', '冲突标记').text, /leftover conflict marker/);
-  // 未暂存的问题留在工作区：钩子只看暂存内容。
-  await stage(target.path, 'src/sum.mjs', 'export const sum = 2;\n');
-  await writeFile(path.join(target.path, 'src/sum.mjs'), 'export const sum = 3; \n');
-  ok(git(target.path, 'commit', '-m', '只提交暂存内容'));
-  await writeFile(path.join(target.path, 'src/sum.mjs'), 'export const sum = 2;\n');
-  // 部分提交（显式路径）核对的就是本次要提交的内容：未选中的暂存文件不参与检查，选中的文件有问题照拦。
+  ok(git(target.path, 'commit', '-m', '尾随空白放行'));
+  // 部分提交（显式路径）核对的就是本次要提交的内容：未选中的暂存文件不参与检查，选中的越界路径照拦。
   await stage(target.path, 'src/sum.mjs', 'export const sum = 4;\n');
   await stage(target.path, 'src/other.mjs', 'changed but not selected\n');
   assert.match(blocked(target.path, 'commit', '-m', 'whole tree includes an outside path').text, /超出该任务的允许范围/);
   ok(git(target.path, 'commit', '-m', 'clean explicit path', '--', 'src/sum.mjs'));
   assert.equal(ok(git(target.path, 'diff', '--cached', '--name-only')), 'src/other.mjs');
-  await stage(target.path, 'src/sum.mjs', 'bad partial \n');
-  assert.match(blocked(target.path, 'commit', '-m', 'bad partial', '--', 'src/sum.mjs').text,
-    /src\/sum\.mjs:1: trailing whitespace/);
+  await stage(target.path, 'src/sum.mjs', 'trailing partial \n');
+  ok(git(target.path, 'commit', '-m', 'trailing partial allowed', '--', 'src/sum.mjs'));
   // 显式 --no-verify 才能绕过本地阻断；越界候选在发布前仍被拒绝。
   await stage(target.path, 'src/other.mjs', 'export const other = 1;\n');
   ok(git(target.path, 'commit', '--no-verify', '-m', '显式绕过'));
@@ -437,11 +430,11 @@ test('敏感路径只输出结构化警告并放行，全历史阻断留给发�
   const platformRule = git(target.path, 'commit', '-m', 'platform rule');
   assert.equal(platformRule.code, 0, platformRule.text);
   assert.deepEqual(firstJson(platformRule).violations, [{ path: '.github/workflows/ci.yml', rule: 'platform.github-workflows' }]);
-  // 提示之外另有空白问题时仍然阻断：JSON 保持警告形态，阻断原因跟在后面。
+  // 敏感路径含行尾空白时同样只输出结构化警告并放行，不再被空白规则阻断。
   await stage(target.path, 'release/bad.yml', 'name: bad \n');
-  const both = blocked(target.path, 'commit', '-m', 'warned and blocked');
-  assert.equal(firstJson(both).status, 'warning');
-  assert.match(both.text, /trailing whitespace/);
+  const warnedTrailing = git(target.path, 'commit', '-m', 'warned with trailing whitespace');
+  assert.equal(warnedTrailing.code, 0, warnedTrailing.text);
+  assert.equal(firstJson(warnedTrailing).status, 'warning');
 });
 
 test('切片任务按切片自己的白名单绑定：清单外的文件提交被阻断', async t => {
@@ -743,7 +736,7 @@ test('开关停用或项目暂停时拒绝安装；停用不移除已安装的�
   assert.deepEqual([kept.status, kept.enabled], ['pass', false]);
   const active = await claim(tree, target, { binding: bindingOf(scope(), head(target)) });
   await stage(target.path, 'bad', 'bad \n');
-  assert.match(blocked(target.path, 'commit', '-m', 'still guarded').text, /trailing whitespace/);
+  assert.match(blocked(target.path, 'commit', '-m', 'still guarded').text, /超出该任务的允许范围/);
   assert.equal((await projectGitHooks('uninstall', paused, { run })).status, 'retained');
   const claims = await openWriterClaims(tree.main);
   try { claims.release(active); } finally { claims.close(); }
@@ -896,13 +889,11 @@ test('派工把任务绑定交给写入者：治理派工带绑定，手工启�
   assert.equal(manual.status, 'confirmed');
   await hooks('install');
   assert.deepEqual(bindings(tree), [{ operationId: 'plan-1', role: 'governance', baseSha: base }]);
-  // 治理树不固定白名单：计划外的干净文档放行，空白与冲突标记照拦，敏感路径只提示。
+  // 治理树不固定白名单：计划外文档与行尾空白均放行，敏感路径只提示。
   await stage(target.path, 'docs/unplanned.md', '计划外的文档\n');
   ok(git(target.path, 'commit', '-m', 'unplanned but clean'));
   await stage(target.path, 'docs/dirty.md', 'dirty \n');
-  assert.match(blocked(target.path, 'commit', '-m', 'trailing whitespace').text, /trailing whitespace/);
-  ok(git(target.path, 'rm', '--cached', '--quiet', '--', 'docs/dirty.md'));
-  await rm(path.join(target.path, 'docs/dirty.md'));
+  ok(git(target.path, 'commit', '-m', 'trailing whitespace allowed'));
   await stage(target.path, '.github/workflows/x.yml', 'name: x\n');
   const warned = git(target.path, 'commit', '-m', 'sensitive');
   assert.equal(warned.code, 0, warned.text);

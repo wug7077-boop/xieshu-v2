@@ -95,6 +95,7 @@ function guardFacts(location, registry, {home, env}) {
     tempRoots: [...new Set(tempRoots.map(root => path.resolve(root)))],
     protectedRead,
     protectedWrite,
+    governanceManifestPaths: [path.join(location.top, 'docs', 'code-governance.json')],
     gitConfigPaths: protectedWrite.filter(target => target.includes(path.sep + 'config')),
     agentConfigDirs: agentConfigDirs(home),
   };

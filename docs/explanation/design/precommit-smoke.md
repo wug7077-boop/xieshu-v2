@@ -35,7 +35,7 @@ npm run project -- git-hooks uninstall owner/repo
 | 单工单 | `delivery` | 建树后的 HEAD | 工单登记时固定的策略；模式引入前的登记沿用项目清单 |
 | 候选委托 | `delivery` | 委托范围的基线 | 项目敏感路径规则，按委托范围收紧为严格白名单 |
 | 切片 | `slice` | 切片基线 | 严格白名单，清单为该切片的 `allowedPaths` |
-| 文档治理 | `governance` | 任务基线 | 不固定白名单：只查空白与冲突标记，提示敏感路径 |
+| 文档治理 | `governance` | 任务基线 | 不固定白名单：按固定 Floor 校验路径，提示敏感路径 |
 
 切片的任务 ID 是 `<父任务 ID>/<切片 ID>`，其余入口用各自的 Workflow ID。审查树与手动 writer 树的 claim 不带绑定。
 
@@ -45,7 +45,7 @@ npm run project -- git-hooks uninstall owner/repo
 
 1. 严格白名单按 Git 索引报告的实际路径核对精确条目和目录前缀，清单外的路径阻断提交。`src/foo/` 覆盖 `src/foo` 与其后代。符号链接只按其自身的 Git 条目匹配，Git 不会沿链接暂存目标内容。用 `src/foo/../foobar/a` 暂存时，路径检查使用 Git 报告的 `src/foobar/a`。
 2. 一般路径模式下，命中敏感路径只提示后放行；同一提交另有越界路径时一并阻断。项目清单中的精确例外照常放行。
-3. 路径检查通过或只提示后，运行 `git diff --cached --check --no-ext-diff --no-textconv --`，按 Git 的空白与冲突标记规则阻断新增的问题。
+3. 精简后的 `pre-commit` 已移除 `git diff --cached --check`，不再因行尾空白阻断受管任务树的普通代码提交；只读验收工作树继续拒绝一切提交与推送。
 4. 空暂存提交放行。
 
 阻断或提示时，标准错误的第一行是 JSON（`status`、`taskId`、`version`、`violations`，越界时另有 `outside`），后面是给人看的说明。阻断时 HEAD 与暂存区保持不变。

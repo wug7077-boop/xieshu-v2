@@ -78,14 +78,7 @@ try {
           (scopeExtension ? '\n若任务确需这些普通路径，请由操作员在可信控制树追加扩窗：' + scopeExtension : '') +
           '\n只提交任务范围内的改动；不要用 --no-verify 绕过，超出范围的候选在发布前仍会被拒绝。');
       }
-      let status = outside.length ? 1 : 0;
-      try {
-        git(['diff', '--cached', '--check', ...diff], 32 * 1024 * 1024);
-      } catch (error) {
-        process.stderr.write(error.stdout + error.stderr);
-        status = 1;
-      }
-      process.exitCode = status;
+      process.exitCode = outside.length ? 1 : 0;
     }
   }
 } catch (error) {

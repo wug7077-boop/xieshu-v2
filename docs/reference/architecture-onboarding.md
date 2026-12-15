@@ -40,6 +40,8 @@
 
 文档治理页面由独立 DSH 插件提供，经固定项目 CLI 读取计划、确认派发和查询进度。工作台启动器管理治理 Worker，独立执行也可由 `governance-worker` 轮询原队列。页面的装卸和查询均不触发 Worker 启停。文档治理派发用已确认的目录迁移计划登记一个 Workflow。计划标识包含控制仓治理规范的共用段，派工简报和候选复查使用该计划固定的原文。回执丢失时按原分支、操作标记和基线核对独立 Orca 工作树。脚本把无冲突的变更暂存，已执行的补丁可用暂存路径和反向检查回读。Claude 复用工作树写入权与首发简报回执。候选须从原会话回报，完整 SHA 与工作树 HEAD 一致，工作树干净且只含受支持文件类型的改动，治理复查没有待处理项。迁移计划之外的文档改动不再拦截候选，路径和差异随本地候选记录，供维护者在派发进度中审阅。该 Workflow 在本地候选核对后结束。
 
+代码治理的权威策略绑定与豁免审批持久化在 `registry.sqlite` 的 `code_governance_bindings` 与 `code_governance_waivers` 两张表（外键级联至 `projects(repository)`，保持 `journal_mode=delete` 与 `PRAGMA foreign_keys = ON`）。写入经 `command_receipts` 实现同键幂等与 409 冲突保护，并在同一事务经触发器向 `change_stream` 投影 `code-governance-binding` 与 `code-governance-waiver` 变更。控制端通过 `npm run project -- code-governance` 与 4330 `/v1/code-governance/*` 管理绑定和审批（`approve`/`reject`/`revoke` 仅限 `workbench`/`operator`）；受管仓 Agent 通过 `xieshu governance` CLI 操作本分支 `docs/code-governance.json`、运行零入侵 `run-gates` 输出 `gate-report.json` 并提交 `pending` 豁免申请，所有合规判定复用 [代码治理领域模块](../../src/domain/code-governance.mjs)。[代码治理控制端](../../src/control/code-governance.mjs) · [治理技能](../../skills/xieshu-governance/SKILL.md)
+
 所有受管仓库的新交付和手动写入权申请在原入口登记；暂停接单与登记共用事务。原登记保留清单摘要、CI 文件版本、Temporal 地址和 Workflow ID，接回时继续使用原绑定。退出前，控制端从 Temporal 读回在途或已收齐待发布的 Run，从仓库写入权数据库检查仍有效的占用。从源码导出的试验和未登记的旧项目沿用原入口。项目就绪与候选 CI 共用按 PR、分支和完整 SHA 找回检查的规则，项目管理调用和定期巡检属于控制端，各交付 Workflow 持有自己的步骤和决定。可单独装卸的 DSH 项目管理插件提供页面和受限命令入口，共用原登记与交付规则。
 
 ### 工作树显示名与盘点

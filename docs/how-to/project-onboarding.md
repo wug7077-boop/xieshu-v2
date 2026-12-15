@@ -111,7 +111,7 @@ npm run --silent project -- injection apply owner/repo
 
 项目级 Git Hook 有安装需求时，在源仓 Git 公共目录安装一套 `pre-commit` 与 `pre-push`，覆盖带任务绑定的受管任务树。需求由项目和可写容器有效配置决定，只读验收容器不要求安装。源仓已有外部 hook 或外部 `core.hooksPath` 时，清单会报告冲突。
 
-在已登记仓库的任意 Git 子目录中可运行以下命令。将 `~/.local/bin` 加入 `PATH`，也可直接使用 `~/.local/bin/xieshu`。三端可显式调用 `xieshu-flow` Skill。Codex 会话按客户端的 `/hooks` 提示审阅新装或变更的 Hook。
+在已登记仓库的任意 Git 子目录中可运行以下命令。将 `~/.local/bin` 加入 `PATH`，也可直接使用 `~/.local/bin/xieshu`。共享底座向三端同步注入 `xieshu-flow` 与 `xieshu-governance` 两个 Skill（后者条目 ID 为 `governance-skill-{claude,codex,antigravity}`，固化代码治理、新增门禁 5 步规范、解清单冲突走 `apply-manifest` 与文档治理命令）。Codex 会话按客户端的 `/hooks` 提示审阅新装或变更的 Hook。
 
 ```sh
 xieshu status
@@ -120,7 +120,25 @@ xieshu injection status
 xieshu clarification start my-topic
 xieshu clarification open my-topic
 xieshu issue-preview 96
+xieshu governance inspect
+xieshu governance plan-adapt
+xieshu governance init
+xieshu governance apply-manifest <draft.json|->
+xieshu governance gate register|update|remove ...
+xieshu governance waiver propose|list|sync ...
+xieshu governance run-gates [--mode local|ci]
+xieshu governance verify [--ci]
+xieshu governance docs check|apply|verify
 TEMPORAL_ADDRESS=localhost:7233 xieshu task 96
+```
+
+控制端操作员使用 `npm run project -- code-governance`（脱离 DSH 宿主独立运行）管理权威策略绑定、多仓矩阵与豁免审批；受管仓内 Agent 侧 `xieshu governance` 禁止覆盖 `--state`/`--now`/`--cwd`/`--commit-sha` 等受控参数，且 `waiver propose` 仅生成 `pending` 待操作员审批：
+
+```sh
+npm run project -- code-governance bind owner/repo --template node-js-ts@1 --tier standard --protected-path docs/code-governance.json --operation-key bind-1
+npm run project -- code-governance show owner/repo
+npm run project -- code-governance matrix [owner/repo]
+npm run project -- code-governance waiver approve|reject|revoke <waiverId> --operation-key <key>
 ```
 
 项目卸载先用 `xieshu injection plan --uninstall` 预览，再运行 `xieshu injection apply --uninstall`。有在途任务或 writer claim 时卸载拒绝。项目卸载关闭澄清、项目级 Git 钩子和 Stop 的项目开关，并清理可安全移除的托管项。工具执行前护栏是只读平台 Floor。共享 Git 公共目录还有其他需求者时，钩子条目返回 `retained` 和剩余清单。最后一个需求者退出后按安装指纹卸载。共享底座和原工单准入策略保留。重新注入会恢复这些项目开关。

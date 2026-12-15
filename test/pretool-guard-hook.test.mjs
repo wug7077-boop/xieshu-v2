@@ -1128,3 +1128,35 @@ test('AC2/AC4 Antigravity 状态库不可读 Fail-Closed 与只读验收树写�
     assert.deepEqual(fireAgy(tool, args), {decision: 'allow'}, tool);
   }
 });
+
+test('受管写工作树拦截直接修改 docs/code-governance.json 并提示改用 xieshu governance，主树与非受管树放行', async t => {
+  const f = fixture(t);
+  await f.bind('confirmed');
+  const manifestAbs = path.join(f.tree, 'docs/code-governance.json');
+  const callTool = (tool_name, tool_input, cwd = f.tree) =>
+    invoke(f, JSON.stringify({hook_event_name: 'PreToolUse', cwd, tool_name, tool_input}));
+
+  // 文件编辑工具与 Shell 重定向在受管树被拒
+  for (const res of [
+    callTool('Write', {file_path: manifestAbs, content: '{}'}),
+    callTool('Edit', {file_path: manifestAbs, old_string: 'a', new_string: 'b'}),
+    pretool(f, 'echo "{}" > docs/code-governance.json'),
+    pretool(f, 'echo "{}" | tee docs/code-governance.json'),
+    pretool(f, 'sed -i "s/standard/observe/" docs/code-governance.json'),
+  ]) {
+    assert.equal(denied(res), true);
+    assert.match(res.hookSpecificOutput.permissionDecisionReason, /xieshu governance/);
+  }
+
+  // 只读与走 xieshu governance CLI 放行
+  assert.equal(denied(callTool('Read', {file_path: manifestAbs})), false);
+  assert.equal(denied(pretool(f, 'xieshu governance apply-manifest /tmp/draft.json')), false);
+  assert.equal(denied(pretool(f, 'mkdir -p docs')), false);
+
+  // 主树放行
+  assert.equal(denied(callTool('Write', {file_path: path.join(f.source, 'docs/code-governance.json'), content: '{}'}, f.source)), false);
+
+  // 释放 claim 后（非受管树）放行
+  await f.release();
+  assert.equal(denied(pretool(f, 'echo "{}" > docs/code-governance.json')), false);
+});

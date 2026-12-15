@@ -200,7 +200,6 @@ console.log(JSON.stringify({ok: true, result}));
   const blocked = git(fixture.target, 'commit', '-m', 'reject bad staged');
   assert.equal(blocked.status, 1);
   assert.match(blocked.stdout + blocked.stderr, /超出该任务的允许范围/);
-  assert.match(blocked.stdout + blocked.stderr, /trailing whitespace/);
   ok(fixture.sibling, 'commit', '-m', 'unmanaged sibling');
   await ctx.plugin(precommit, {...config, projectNavigation:true});
   assert.deepEqual(await read(), installed);

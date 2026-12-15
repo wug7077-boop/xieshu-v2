@@ -503,10 +503,12 @@ function protectedTargets(facts) {
   const base = facts.cwd;
   const home = facts.home;
   const resolve = target => configPath(base, target, home);
+  const root = resolve(facts.treeRoot ?? base);
   const readOnly = (facts.protectedRead ?? []).map(resolve);
   const write = [...(facts.protectedWrite ?? []), ...(facts.gitConfigPaths ?? [])].map(resolve);
   const agents = (facts.agentConfigDirs ?? []).map(resolve);
-  return {readOnly, write, agents, root: resolve(facts.treeRoot ?? base), temp: (facts.tempRoots ?? []).map(resolve)};
+  const governanceManifests = (facts.governanceManifestPaths ?? [path.join(root, 'docs', 'code-governance.json')]).map(resolve);
+  return {readOnly, write, agents, governanceManifests, root, temp: (facts.tempRoots ?? []).map(resolve)};
 }
 
 /** 默认把保护路径的祖先也算命中：删除或改写祖先同样破坏受保护内容。只读核对只认保护路径本身与子路径。 */
@@ -648,6 +650,9 @@ function evaluatePaths(payload, segments, facts, initialBase = facts.cwd) {
   }
   if (writes.some(target => matched(target, limits.agents))) {
     return deny('R4', '禁止修改用户级 Agent 配置');
+  }
+  if (writes.some(target => matched(target, limits.governanceManifests, false))) {
+    return deny('code-governance-manifest', '禁止直接修改 docs/code-governance.json，请改用 xieshu governance（如 xieshu governance apply-manifest / init / gate）以经控制端校验写入');
   }
   if (toolWrites.some(target => !under(limits.root, target) && !limits.temp.some(temp => under(temp, target)))) {
     return deny('R4', '禁止写入受管工作树之外的路径');
