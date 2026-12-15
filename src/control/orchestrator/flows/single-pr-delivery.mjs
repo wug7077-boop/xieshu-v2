@@ -48,6 +48,7 @@ export const singlePrDeliveryFlow = {
         title: input.title ?? (input.issue ? `Issue #${input.issue}` : '单 PR 自动交付'),
         baseBranch: input.baseBranch ?? configSnapshot.baseBranch ?? 'main',
         branch: input.branch ?? null,
+        cwd: input.cwd ?? null,
         worktreePath: input.worktreePath ?? null,
         brief: input.brief ?? '',
         pathPolicy: input.pathPolicy ?? configSnapshot.pathPolicy ?? null,

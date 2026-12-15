@@ -10,7 +10,7 @@ const npmRoot = '(?:^|(?:^|/)node_modules/)';
 const externalClients = `${npmRoot}(@octokit/|@temporalio/(client|worker|activity)(/|$)|undici(/|$))`;
 const dshPackages = `${npmRoot}(@deepseek-ai/|@cordisjs/|cordis(/|$))`;
 const browserClients = '^packages/[^/]+/client/';
-const workbenchPackages = '^packages/(agent-profiles|container-config|ci-panorama|communication|document-governance|experiment-workbench|gate-diagnostics|investigations|issue-observer|precommit-workbench|project-admin|workbench-shell|worktrees)/';
+const workbenchPackages = '^packages/(agent-profiles|container-config|ci-panorama|communication|document-governance|experiment-workbench|gate-diagnostics|investigations|issue-observer|orchestration-board|precommit-workbench|project-admin|workbench-shell|worktrees)/';
 // Additional page bundles inherit the boundary for their entire package, including server code.
 const discoveredPageBundles = fs.globSync('packages/*/client')
   .map(dir => `^packages/${escapeRegExp(path.basename(path.dirname(dir)))}/`);
@@ -71,7 +71,7 @@ const knownDshBundles = [
   'agent-profiles', 'ci-panorama', 'communication', 'container-config',
   'document-governance', 'experiment-records', 'experiment-runner',
   'experiment-workbench', 'gate-diagnostics', 'investigations',
-  'issue-observer', 'precommit-workbench', 'project-admin', 'worktrees',
+  'issue-observer', 'orchestration-board', 'precommit-workbench', 'project-admin', 'worktrees',
 ];
 const knownSharedLibraries = [
   'daemon-client', 'experiment-trace', 'project-console', 'workbench-shell',

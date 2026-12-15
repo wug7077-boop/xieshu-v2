@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>协枢 · 编排与验收看板</title>
+  <link rel="stylesheet" href="/xieshu/shell.css">
+  <link rel="stylesheet" href="board.css">
+</head>
+<body>
+<!-- workbench-navigation:orchestration -->
+<main class="board-page">
+  <header class="board-header">
+    <div>
+      <h1>编排与验收看板</h1>
+      <p class="board-subtitle">统一实时视图 · 消费 6 原语内核与标准产物协议（零流程专属前端）</p>
+    </div>
+    <div class="board-toolbar">
+      <div id="lock-strip" class="lock-strip" aria-label="活跃资源锁"></div>
+      <span id="agent-meter" class="pill pill-info">Agents 0/0</span>
+      <button id="refresh-btn" type="button" class="btn">刷新</button>
+    </div>
+  </header>
+
+  <section class="board-lanes" aria-label="状态泳道">
+    <div class="lane-card"><span class="lane-label">运行 / 排队</span><strong id="count-active">0</strong></div>
+    <div class="lane-card"><span class="lane-label">待人工裁决</span><strong id="count-waiting">0</strong></div>
+    <div class="lane-card"><span class="lane-label">已完成</span><strong id="count-completed">0</strong></div>
+    <div class="lane-card"><span class="lane-label">失败 / 取消</span><strong id="count-failed">0</strong></div>
+  </section>
+
+  <section class="board-layout">
+    <aside class="board-list-panel">
+      <div class="panel-head">
+        <h2>并发编排运行树</h2>
+        <select id="status-filter" aria-label="按状态筛选">
+          <option value="">全部状态</option>
+          <option value="queued,running,waiting">仅活跃</option>
+          <option value="waiting">仅待裁决</option>
+          <option value="completed">已完成</option>
+          <option value="failed,cancelled">失败/取消</option>
+        </select>
+      </div>
+      <div id="run-list" class="run-list"></div>
+    </aside>
+
+    <section class="board-detail-panel">
+      <div id="detail-empty" class="empty-state">选择左侧任意编排运行实例，查看父子协作树、逐项 AC 验收证据与人工裁决卡。</div>
+      <div id="detail-view" hidden>
+        <div class="detail-head">
+          <div>
+            <h2 id="detail-title"></h2>
+            <p id="detail-meta" class="board-subtitle"></p>
+          </div>
+          <button id="cancel-run-btn" type="button" class="btn btn-danger" hidden>级联取消整棵树</button>
+        </div>
+
+        <div class="detail-section">
+          <h3>父子协作树 &amp; 步骤进度</h3>
+          <div id="detail-tree" class="tree-list"></div>
+        </div>
+
+        <div class="detail-section">
+          <h3>待人工裁决（统一 /waits/:id/resolve）</h3>
+          <div id="detail-waits" class="card-stack"></div>
+        </div>
+
+        <div class="detail-section">
+          <h3>标准产物与逐项验收证据</h3>
+          <div id="detail-artifacts" class="card-stack"></div>
+        </div>
+
+        <div class="detail-section">
+          <h3>实时时间线</h3>
+          <ol id="detail-events" class="event-list"></ol>
+        </div>
+      </div>
+    </section>
+  </section>
+</main>
+<script type="module" src="board.js"></script>
+</body>
+</html>

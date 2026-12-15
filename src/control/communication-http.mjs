@@ -205,10 +205,13 @@ export function createCommunicationServer(service, {
       if (parts.length > 6) throw notFound();
       const [version, resource, threadId, sub, requestId, tail] = parts;
       const read = method === 'GET';
-      if (orchestratorRoute && url.pathname.startsWith('/api/')) {
+      if (orchestratorRoute && (url.pathname.startsWith('/api/') || url.pathname.startsWith('/v1/orchestrator/'))) {
         if (!['operator', 'workbench', 'agent'].includes(grant.role)) denied();
+        const normalizedPath = url.pathname.startsWith('/v1/orchestrator/')
+          ? '/api/' + url.pathname.slice('/v1/orchestrator/'.length)
+          : url.pathname;
         const handled = await orchestratorRoute({
-          req, res, pathname: url.pathname, query, readJson, grant,
+          req, res, pathname: normalizedPath, query, readJson, grant,
           actor: `${grant.role}:${grant.id ?? grant.session ?? 'local'}`,
         });
         if (handled) return;

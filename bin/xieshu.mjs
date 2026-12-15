@@ -4,11 +4,14 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { command } from '../src/agents/native-orca.mjs';
-import { issueTaskLocation, projectTemporalAddress } from '../src/control/issue-task-entry.mjs';
-import { assertIssueDeliveryAvailable, validateDeliveryEngine } from '../src/control/delivery-engine.mjs';
-import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { parseGitHubRemote } from '../src/domain/clarification-hook.mjs';
+import {
+  runDaemonCommand,
+  runDaemonUnitCommand,
+  runOrchestratorSubcommand,
+  submitIssueTaskToDaemon,
+} from '../src/control/orchestrator/cli.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const usage = `在已登记项目的 Git 工作树中使用协枢
@@ -23,8 +26,10 @@ const usage = `在已登记项目的 Git 工作树中使用协枢
   xieshu issue-readback <工单号>
   xieshu communication show|read|ack|message|ask|answer|close|submit-draft|decision|re-nudge <工单号> [参数]
   xieshu governance inspect|plan-adapt|init|apply-manifest|gate|waiver|run-gates|verify|docs [参数]
-  xieshu approval-path <工单号>
-  xieshu task <工单号>`;
+  xieshu daemon [--host 127.0.0.1] [--port 4330] [--no-wake]
+  xieshu daemon-unit [--print | --install] [--port 4330]
+  xieshu run list|start|show|cancel|resolve|locks [参数]
+  xieshu task <工单号> [--api <URL>]`;
 const clarificationReads = ['open', 'start', 'inventory', 'verify', 'history'];
 const clarificationInputs = ['save', 'preview', 'record', 'agree', 'close'];
 const clarificationDecisions = ['dispatch', 'status'];
@@ -80,37 +85,10 @@ async function runProject(repository, args) {
   return run('project.mjs', args, {...process.env, INIT_CWD: await invocationCwd(repository)});
 }
 
-async function runTask(repository, issue) {
-  const registry = await projectStorePath();
-  const store = openProjectStore(registry, {readOnly: true});
-  let reservation, address;
-  try {
-    ({reservation} = issueTaskLocation(store, repository, Number(issue)));
-    const direct = !reservation && store.operation(repository, issueTaskId(repository, Number(issue)));
-    assertIssueDeliveryAvailable(reservation ?? direct);
-    const override = process.env.TEMPORAL_ADDRESS;
-    if (override && reservation?.address && override !== reservation.address) {
-      throw new Error('工单控制服务须使用原登记的 Temporal 地址：' + reservation.address);
-    }
-    address = reservation?.address || override || projectTemporalAddress(store, repository);
-  } finally { store.close(); }
-  if (!address) {
-    throw new Error('未配置项目的 Temporal 地址，请由操作员运行 npm run project -- temporal-address ' +
-      repository + ' <主机:端口>，或为本次开工设置 TEMPORAL_ADDRESS');
-  }
-  const env = {...process.env, TEMPORAL_ADDRESS: address, INIT_CWD: await invocationCwd(repository)};
-  const profile = (await command(process.execPath, [path.join(root, 'bin/project.mjs'), 'profile', repository], root)).trim();
-  if (!path.isAbsolute(profile)) throw new Error('控制端未返回登记项目的清单绝对路径');
-  if (process.platform !== 'linux') return run('run-task.mjs', ['--issue', issue, profile], env);
-  const { startIssueController } = await import('../src/control/issue-controller.mjs');
-  const receipt = await startIssueController({
-    repository, issue: Number(issue), root, profile, registry, reservation, env,
-  });
-  const {status, occupiedByThreadId, reason} = receipt.starterContinuation;
-  if (status !== 'eligible') {
-    console.warn(`工单 #${issue} 自动续办告警 [${status}]：${reason}${occupiedByThreadId ? `（${occupiedByThreadId}）` : ''}`);
-  }
-  console.log(JSON.stringify(receipt));
+async function runTask(repository, issue, { api } = {}) {
+  const cwd = await invocationCwd(repository);
+  const receipt = await submitIssueTaskToDaemon({ repository, issue, cwd, api });
+  console.log(JSON.stringify(receipt, null, 2));
 }
 
 async function main([action, ...args]) {
@@ -165,21 +143,28 @@ async function main([action, ...args]) {
     if (result !== undefined) console.log(JSON.stringify(result, null, 2));
     return;
   }
-  if (action === 'approval-path' && args.length === 1 && issueNumber(args[0])) {
-    const repository = await registeredFromDirectory();
-    const store = openProjectStore(await projectStorePath(), {readOnly: true});
-    try {
-      const {approvalFile} = issueTaskLocation(store, repository, Number(args[0]));
-      if (!approvalFile) throw new Error('该工单没有可核实的交付批准文件路径，请核对原开工登记');
-      console.log(approvalFile);
-    } finally { store.close(); }
-    return;
+  if (action === 'daemon') {
+    return runDaemonCommand(args);
+  }
+  if (action === 'daemon-unit') {
+    return runDaemonUnitCommand(args);
+  }
+  if (action === 'run') {
+    return runOrchestratorSubcommand(args, {
+      defaultRepository: () => registeredFromDirectory().catch(() => null),
+    });
   }
   if (action === 'task') {
-    const issue = args[0] === '--issue' && args.length === 2 ? args[1] : args.length === 1 ? args[0] : undefined;
+    let issue;
+    let api;
+    for (let i = 0; i < args.length; i++) {
+      if (args[i] === '--issue' && i + 1 < args.length) issue = args[++i];
+      else if (args[i] === '--api' && i + 1 < args.length) api = args[++i];
+      else if (!args[i].startsWith('-') && issue === undefined) issue = args[i];
+      else throw new Error(usage);
+    }
     if (!issueNumber(issue)) throw new Error(usage);
-    validateDeliveryEngine(process.env.XIESHU_DELIVERY_ENGINE);
-    return runTask(await registeredFromDirectory(), issue);
+    return runTask(await registeredFromDirectory(), issue, { api });
   }
   if (action === 'clarification') {
     const [operation, topic, argument, revision] = args;

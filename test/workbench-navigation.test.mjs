@@ -16,6 +16,7 @@ import ExperimentRunner from '@xieshu-v2/experiment-runner';
 import * as workbench from '@xieshu-v2/experiment-workbench';
 import * as investigations from '@xieshu-v2/investigations';
 import * as observer from '@xieshu-v2/issue-observer';
+import * as orchestration from '@xieshu-v2/orchestration-board';
 import * as precommit from '@xieshu-v2/precommit-workbench';
 import * as projectAdmin from '@xieshu-v2/project-admin';
 import * as worktrees from '@xieshu-v2/worktrees';
@@ -27,6 +28,7 @@ import experiment from '../profiles/dsh/experiment.json' with { type: 'json' };
 import gateDiagnosticsProfile from '../profiles/dsh/gate-diagnostics.json' with { type: 'json' };
 import observe from '../profiles/dsh/observe.json' with { type: 'json' };
 import observerProfile from '../profiles/dsh/observer.json' with { type: 'json' };
+import orchestrationProfile from '../profiles/dsh/orchestration.json' with { type: 'json' };
 import precommitProfile from '../profiles/dsh/precommit.json' with { type: 'json' };
 import projectAdminProfile from '../profiles/dsh/project-admin.json' with { type: 'json' };
 
@@ -40,6 +42,7 @@ const defaultPages = [
   '/xieshu/ci/',
   '/xieshu/communication/',
   '/xieshu/observer/',
+  '/xieshu/orchestration/',
 ];
 const optionalPages = [
   ['@xieshu-v2/document-governance', '/xieshu/governance/'],
@@ -72,6 +75,7 @@ async function startHost(t, profile) {
     ['@xieshu-v2/experiment-workbench', [workbench]],
     ['@xieshu-v2/investigations', [investigations, projectConfig]],
     ['@xieshu-v2/issue-observer', [observer, {}]],
+    ['@xieshu-v2/orchestration-board', [orchestration, {}]],
     ['@xieshu-v2/precommit-workbench', [precommit, projectConfig]],
     ['@xieshu-v2/project-admin', [projectAdmin, projectConfig]],
     ['@xieshu-v2/worktrees', [worktrees, projectConfig]],
@@ -125,6 +129,7 @@ for (const [profile, page] of [
   [documentGovernanceProfile, '/xieshu/governance/'],
   [gateDiagnosticsProfile, '/xieshu/gate-diagnostics/'],
   [observerProfile, '/xieshu/observer/'],
+  [orchestrationProfile, '/xieshu/orchestration/'],
   [precommitProfile, '/xieshu/precommit/'],
   [projectAdminProfile, '/xieshu/projects/'],
 ]) {
@@ -188,6 +193,10 @@ test('sidebar links follow plugin mounts and disposals on their own host', async
   await fibers.get('@xieshu-v2/issue-observer').dispose();
   await assertNavigation(origin, available.filter((page) => page !== '/xieshu/observer/'));
   await mount('@xieshu-v2/issue-observer');
+
+  await fibers.get('@xieshu-v2/orchestration-board').dispose();
+  await assertNavigation(origin, available.filter((page) => page !== '/xieshu/orchestration/'));
+  await mount('@xieshu-v2/orchestration-board');
 
   for (const [bundle] of optionalPages.toReversed()) {
     await fibers.get(bundle).dispose();
