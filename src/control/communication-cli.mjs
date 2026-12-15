@@ -146,7 +146,7 @@ async function serve(values) {
       {
         port, workbenchCommands: workbenchCommands(store), wakeGateway: gateway, onWakeQueued: triggerWakePoll,
         delegations: issueDelegationClient(store), continuation: issueContinuationClient(store),
-        codeGovernance: codeGovernanceControl(store),
+        codeGovernance: codeGovernanceControl(store, { storePath }),
         agentProfiles: {
           catalog: query => agentCatalog({...query, store}),
           models: query => listRoleAgentModels({...query, store}),

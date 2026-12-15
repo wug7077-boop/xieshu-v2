@@ -272,6 +272,100 @@ function addVerification(list, stage, receipt) {
   addFact(list, stage + "基线 SHA", receipt.baseSha);
 }
 
+const govShaFormat = /^[a-f0-9]{40}$/;
+const govGateStatus = { pass: "通过", fail: "失败", error: "异常", warn: "告警", skipped: "跳过" };
+
+function formatGovDuration(ms) {
+  if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
+  if (ms < 1000) return Math.round(ms) + "ms";
+  return (ms / 1000).toFixed(1) + "s";
+}
+
+function safeGovernanceHref(url, repository) {
+  if (typeof url === "string" && url.startsWith("/xieshu/repo-governance/")) return url;
+  return "/xieshu/repo-governance/" + (typeof repository === "string" && repository ? "?repository=" + encodeURIComponent(repository) : "");
+}
+
+function addCodeGovernanceSummary(list, rawSummary, candidateSha, repository) {
+  if (!rawSummary || typeof rawSummary !== "object") return;
+  if (typeof candidateSha !== "string" || !govShaFormat.test(candidateSha)) return;
+  if (rawSummary.candidateSha !== candidateSha) return;
+  const report = rawSummary.report && typeof rawSummary.report === "object" &&
+      rawSummary.report.commitSha === candidateSha && Array.isArray(rawSummary.report.gates)
+    ? rawSummary.report
+    : null;
+  const conflicts = Array.isArray(rawSummary.conflicts)
+    ? rawSummary.conflicts.filter((item) => item && typeof item === "object" && typeof item.code === "string")
+    : [];
+  if (!report && !conflicts.length) return;
+  const governanceHref = safeGovernanceHref(rawSummary.governanceUrl, rawSummary.repository ?? repository);
+
+  if (conflicts.length) {
+    const alert = element("div");
+    alert.className = "code-governance-conflict";
+    alert.setAttribute("role", "alert");
+    alert.dataset.governanceConflicts = "true";
+    const head = element("div");
+    head.className = "code-governance-conflict-head";
+    const title = element("strong", "候选清单与控制端权威绑定冲突");
+    const link = element("a", "前往治理中心核对");
+    link.href = governanceHref;
+    link.dataset.governanceLink = "true";
+    head.append(title, " ", link);
+    alert.append(head);
+    const ul = element("ul");
+    ul.className = "code-governance-conflict-list";
+    for (const conflict of conflicts) {
+      const li = element("li");
+      const code = element("code", conflict.code);
+      code.className = "code-governance-code";
+      li.append(code, " ", element("span", conflict.message || conflict.code));
+      ul.append(li);
+    }
+    alert.append(ul);
+    addFact(list, "代码治理冲突", alert);
+  }
+
+  if (report) {
+    const wrap = element("div");
+    wrap.className = "code-governance-summary";
+    wrap.dataset.governanceReport = "true";
+    const head = element("div");
+    head.className = "code-governance-summary-head";
+    const text = `${report.passed}/${report.total} 门禁通过 · ${report.skipped} 跳过 · 耗时 ${formatGovDuration(report.durationMs)} · 匹配 SHA` +
+      (report.failed > 0 ? ` · ${report.failed} 失败` : "");
+    const badge = element("span", text);
+    badge.className = "code-governance-badge" + (report.failed > 0 ? " is-failed" : report.total > 0 ? " is-passed" : "");
+    const link = element("a", "代码治理中心");
+    link.href = governanceHref;
+    link.className = "code-governance-link";
+    link.dataset.governanceLink = "true";
+    head.append(badge, " ", link);
+    wrap.append(head);
+
+    const details = element("details");
+    details.className = "code-governance-details";
+    details.append(element("summary", `展开门禁明细（${report.gates.length} 项）`));
+    const ul = element("ul");
+    ul.className = "code-governance-gate-list";
+    for (const gate of report.gates) {
+      const li = element("li");
+      const id = element("code", gate.id);
+      const status = element("span", govGateStatus[gate.status] || gate.status);
+      status.className = "code-governance-gate-status is-" + (gate.status === "pass" ? "pass" : gate.status === "fail" || gate.status === "error" ? "fail" : "warn");
+      li.append(id, " ", status, " · ", formatGovDuration(gate.durationMs));
+      if (gate.skipReason) li.append(" · 原因：", gate.skipReason);
+      if (Array.isArray(gate.violations) && gate.violations.length) {
+        li.append(" · ", gate.violations[0].message || gate.violations[0].code);
+      }
+      ul.append(li);
+    }
+    details.append(ul);
+    wrap.append(details);
+    addFact(list, "代码治理门禁", wrap);
+  }
+}
+
 const phaseText = (phase) =>
   typeof phase === "string" && Object.hasOwn(phaseNames, phase) ? phaseNames[phase] : null;
 
@@ -436,6 +530,12 @@ function renderRecord() {
       addFact(delivery, "CI 状态", factWithEvent(checkStatus[record.ciStatus] || record.ciStatus, evidence.ci));
   }
   addVerification(delivery, "合并前重测", verification?.premerge);
+  addCodeGovernanceSummary(
+    delivery,
+    record.codeGovernanceSummary ?? record.gateEvidence?.codeGovernanceSummary,
+    candidateSha,
+    repository,
+  );
   addFact(delivery, "合并 SHA", factWithEvent(mergeSha, evidence.merge));
   if (githubReadback?.merged)
     addFact(delivery, "GitHub 回读", factWithEvent(["已合并", githubReadback.mergedAt].filter(Boolean).join(" · "), evidence.merge));

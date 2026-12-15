@@ -267,3 +267,80 @@ test('unloading and reassembling workbench bundles preserves both instances for 
   assert.deepEqual(await views(), first);
   assert.deepEqual(persisted(), before);
 });
+
+test('workbench communication proxy transparently relays read-only codeGovernanceSummary without blocking merge approvals', async t => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-comm-wb-gov-'));
+  const statePath = path.join(temp, 'registry.sqlite');
+  const store = openProjectStore(statePath);
+  const sha = 'c'.repeat(40);
+  const intakeRunId = 'run-wb-gov-1';
+  store.put({ profile: { repository: REPO, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['src'] }, state: 'active' });
+  const submittedApprovals = [];
+  const service = communicationService(store, {
+    storePath: statePath,
+    mergeApprovals: async (_thread, body) => {
+      submittedApprovals.push(body);
+      return { status: 'accepted', pr: body.pr, sha: body.sha, decisionId: body.decisionId };
+    },
+    codeGovernanceSummary: ({ candidateSha }) => ({
+      candidateSha,
+      repository: REPO,
+      governanceUrl: '/xieshu/repo-governance/?repository=acme%2Fdemo',
+      binding: { repository: REPO, template: 'node-js-ts@1', traits: [], tier: 'strict', manifestPath: 'docs/code-governance.json' },
+      report: {
+        commitSha: candidateSha,
+        mode: 'ci',
+        generatedAt: '2026-12-16T00:00:00Z',
+        total: 2,
+        passed: 2,
+        failed: 0,
+        warned: 0,
+        skipped: 0,
+        durationMs: 3200,
+        gates: [
+          { id: 'architecture', status: 'pass', durationMs: 1100, skipped: false, violationCount: 0 },
+          { id: 'test', status: 'pass', durationMs: 2100, skipped: false, violationCount: 0 },
+        ],
+      },
+      conflicts: [{ code: 'binding-mismatch', field: 'tier', expected: 'strict', actual: 'observe', message: '禁止降级管控档位' }],
+    }),
+  });
+  const { threadId } = service.bind({ repository: REPO, issue: 475, session: SESSION });
+  store.putCommunicationThread({ ...store.communicationThread(threadId), continuation: { intakeRunId, sessionId: SESSION } });
+  store.putThreadDriveSnapshot(threadId, {
+    intakeRunId,
+    revision: 1,
+    observedAt: Date.now(),
+    delivery: { state: 'active', phase: 'awaiting-approval', pr: 475, sha },
+  });
+  const listening = await listenCommunication(service, { port: 0 });
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await listening.close();
+    store.close();
+    await rm(temp, { recursive: true, force: true });
+  });
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
+  const origin = ctx.webServer.getOrigin();
+  const env = { XIESHU_COMMUNICATION_HOME: temp };
+  const cred = grantAccess(store, { role: 'workbench', repository: REPO, api: listening.url, env });
+  await ctx.plugin(communication, { api: listening.url, credentialFile: cred.file });
+
+  const viewResp = await fetch(origin + mount + 'api/threads/' + threadId);
+  assert.equal(viewResp.status, 200);
+  const viewBody = await viewResp.json();
+  assert.equal(viewBody.codeGovernanceSummary.candidateSha, sha);
+  assert.equal(viewBody.codeGovernanceSummary.report.passed, 2);
+  assert.equal(viewBody.codeGovernanceSummary.conflicts[0].code, 'binding-mismatch');
+
+  // Read-only governance summary does not alter or block merge approval submission contract.
+  const approveResp = await fetch(origin + mount + 'api/threads/' + threadId + '/merge-approvals', {
+    method: 'POST',
+    headers: { Origin: origin, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ operationKey: 'op-approve-475', decisionId: 'merge-475', pr: 475, sha }),
+  });
+  assert.equal(approveResp.status, 200);
+  assert.equal(submittedApprovals.length, 1);
+  assert.equal(submittedApprovals[0].decisionId, 'merge-475');
+});

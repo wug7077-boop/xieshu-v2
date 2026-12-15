@@ -2380,3 +2380,118 @@ test('取消关联草稿条目后提示将按普通留言发送', async () => {
   assert.equal(page.node('draft-proposal').hidden, true);
   assert.match(page.node('feedback').textContent, /已取消关联草稿条目/);
 });
+
+test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可展开明细与治理中心直链，并对降档/未批豁免显示顶部红框警示（AC1, AC2, AC3）', async () => {
+  const sha = 'a'.repeat(40);
+  const oldSha = 'b'.repeat(40);
+  const summary = thread({ businessType: 'single-pr', capabilities: ['communication-thread', 'pr-merge'], lastSequence: 0 });
+  let govSummary = null;
+  const approvedPosts = [];
+
+  const page = await openPage([
+    service(() => ({ channel: 'parallel' })),
+    listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({
+      body: {
+        thread: summary,
+        channel: 'parallel',
+        requests: [],
+        references: {},
+        investigations: [],
+        events: [],
+        driveState: approvalWait(475, sha),
+        availableActions: ['merge-approval'],
+        capabilityLabels: { 'communication-thread': '任务对话', 'pr-merge': 'PR 合并' },
+        ...(govSummary !== null && { codeGovernanceSummary: govSummary }),
+      },
+    })],
+    [new RegExp(`^api/threads/${THREAD}/merge-approvals$`), body => {
+      approvedPosts.push(body);
+      return { body: { status: 'accepted', pr: body.pr, sha: body.sha, decisionId: body.decisionId } };
+    }],
+  ], { search: `?thread=${THREAD}` });
+
+  const slot = () => page.node('thread-actions');
+
+  // AC3: 无 gate-report.json / 未接入代码治理的旧 PR 平滑降级，无额外区块且不阻塞审批
+  assert.equal(slot().querySelector('[data-governance-report]'), null);
+  assert.equal(slot().querySelector('[data-governance-conflicts]'), null);
+  assert.equal(slot().querySelector('button[data-action="merge-approval"]').disabled, false);
+
+  // AC1: 匹配当前完整候选 SHA 的 gate-report.json 展示通过数、跳过数、总耗时、可展开分项明细与治理中心直链
+  govSummary = {
+    candidateSha: sha,
+    repository: 'acme/demo',
+    governanceUrl: '/xieshu/repo-governance/?repository=acme%2Fdemo',
+    binding: { repository: 'acme/demo', template: 'node-js-ts@1', traits: [], tier: 'strict', manifestPath: 'docs/code-governance.json' },
+    report: {
+      commitSha: sha,
+      mode: 'ci',
+      generatedAt: AT,
+      total: 10,
+      passed: 10,
+      failed: 0,
+      warned: 0,
+      skipped: 0,
+      durationMs: 9400,
+      gates: [
+        { id: 'architecture', status: 'pass', durationMs: 1200, skipped: false, violationCount: 0 },
+        { id: 'test', status: 'pass', durationMs: 8200, skipped: false, violationCount: 0 },
+      ],
+    },
+    conflicts: [],
+  };
+  await page.tick();
+
+  const reportEl = slot().querySelector('[data-governance-report]');
+  assert.ok(reportEl);
+  assert.match(reportEl.textContent, /10\/10 门禁通过 · 0 跳过 · 耗时 9\.4s · 匹配 SHA/);
+  const details = reportEl.querySelector('details');
+  assert.ok(details);
+  assert.match(details.textContent, /architecture.*通过.*1\.2s/s);
+  assert.match(details.textContent, /test.*通过.*8\.2s/s);
+  const govLink = reportEl.querySelector('a[data-governance-link]');
+  assert.ok(govLink);
+  assert.equal(govLink.href, '/xieshu/repo-governance/?repository=acme%2Fdemo');
+  assert.equal(slot().querySelector('[data-governance-conflicts]'), null);
+
+  // AC2: 私降档位（binding-mismatch）+ 未批豁免（unapproved-waiver）在审批卡顶部红框警示，且 SHA 不一致的旧回执绝不展示绿灯
+  govSummary = {
+    candidateSha: sha,
+    repository: 'acme/demo',
+    governanceUrl: '/xieshu/repo-governance/?repository=acme%2Fdemo',
+    binding: { repository: 'acme/demo', template: 'node-js-ts@1', traits: [], tier: 'strict', manifestPath: 'docs/code-governance.json' },
+    report: {
+      commitSha: oldSha, // 不匹配当前 candidateSha -> 客户端亦必须忽略，不展示旧绿灯
+      mode: 'ci',
+      total: 10,
+      passed: 10,
+      failed: 0,
+      warned: 0,
+      skipped: 0,
+      durationMs: 9400,
+      gates: [{ id: 'test', status: 'pass', durationMs: 9400, skipped: false, violationCount: 0 }],
+    },
+    conflicts: [
+      { code: 'binding-mismatch', field: 'tier', expected: 'strict', actual: 'observe', message: '禁止降级管控档位：控制端绑定 "strict"，清单声明 "observe"' },
+      { code: 'unapproved-waiver', waiverId: 'w-bypass', message: '豁免 "w-bypass" 未在控制端批准列表登记' },
+    ],
+  };
+  await page.tick();
+
+  const panel = slot().querySelector('.merge-approval-panel');
+  assert.ok(panel);
+  const conflictEl = panel.children[0];
+  assert.equal(conflictEl.attributes.role, 'alert');
+  assert.equal(conflictEl.dataset.governanceConflicts, 'true');
+  assert.match(conflictEl.textContent, /binding-mismatch/);
+  assert.match(conflictEl.textContent, /unapproved-waiver/);
+  assert.equal(slot().querySelector('[data-governance-report]'), null, '旧 SHA 回执绝不能展示绿灯');
+
+  // 合并批准原有按钮与提交流程不受只读扩展影响
+  await slot().querySelector('button[data-action="merge-approval"]').fire('click');
+  await page.settle();
+  assert.equal(approvedPosts.length, 1);
+  assert.equal(approvedPosts[0].pr, 475);
+  assert.equal(approvedPosts[0].sha, sha);
+});
