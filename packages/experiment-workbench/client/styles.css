@@ -189,6 +189,20 @@ ol.steps.grouped .step .step-button { padding-left: 24px; }
 .delivery-shell dd { min-width: 0; color: var(--ink); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .delivery-shell dd a { color: var(--link); }
 .delivery-shell dd .fact-event-link { display: inline-block; margin-left: 8px; white-space: nowrap; }
+.code-governance-conflict { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 2px solid var(--bad); border-radius: 8px; background: var(--bad-bg); color: var(--bad); font-size: 12px; }
+.code-governance-conflict-head, .code-governance-summary-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
+.code-governance-conflict-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 3px; }
+.code-governance-code { padding: 1px 5px; border-radius: 4px; background: rgba(185, 28, 28, 0.12); font: 600 11px/1.4 var(--mono); }
+.code-governance-summary { display: flex; flex-direction: column; gap: 6px; }
+.code-governance-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: var(--soft-2); color: var(--ink); font-size: 11.5px; font-weight: 600; }
+.code-governance-badge.is-passed { background: var(--ok-bg); color: var(--ok); }
+.code-governance-badge.is-warn { background: var(--wait-bg); color: var(--wait); }
+.code-governance-badge.is-failed { background: var(--bad-bg); color: var(--bad); }
+.code-governance-details summary { color: var(--muted); font-size: 12px; cursor: pointer; }
+.code-governance-gate-list { margin: 5px 0 0; padding-left: 16px; display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.code-governance-gate-status.is-pass { color: var(--ok); font-weight: 600; }
+.code-governance-gate-status.is-fail { color: var(--bad); font-weight: 600; }
+.code-governance-gate-status.is-warn { color: var(--wait); font-weight: 600; }
 .delivery-origin, .timeline-controls, .timeline-meta { color: var(--muted); }
 .delivery-origin { margin-bottom: 10px; font-size: 12px; }
 .pane-switch { display: none; margin-bottom: 10px; }

@@ -972,7 +972,7 @@ async function submitMergeApproval(sourceThreadId, pr, sha) {
     current.message = '正在沿原决定 ID（' + current.decisionId + '）重试合并批准…';
   }
   renderedActions = '';
-  renderThreadActions(view.availableActions, view.thread, view.driveState);
+  renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
   showFeedback(current.message);
   try {
     const receipt = await checked(await fetch('api/threads/' + sourceThreadId + '/merge-approvals', {
@@ -1008,7 +1008,7 @@ async function submitMergeApproval(sourceThreadId, pr, sha) {
   }
   if (!inView()) return;
   renderedActions = '';
-  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState);
+  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
   await refresh({reason: 'after-write'});
 }
 
@@ -1041,7 +1041,7 @@ async function submitReviewRiskAcceptance(sourceThreadId, sha, reasonInput) {
     current.message = '正在沿原决定 ID（' + current.decisionId + '）重试风险放行…';
   }
   renderedActions = '';
-  renderThreadActions(view.availableActions, view.thread, view.driveState);
+  renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
   showFeedback(current.message);
   try {
     const receipt = await checked(await fetch('api/threads/' + sourceThreadId + '/review-risk-acceptances', {
@@ -1077,12 +1077,116 @@ async function submitReviewRiskAcceptance(sourceThreadId, sha, reasonInput) {
   }
   if (!inView()) return;
   renderedActions = '';
-  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState);
+  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
   await refresh({reason: 'after-write'});
 }
 
+const SHA40_RE = /^[a-f0-9]{40}$/;
+const GATE_STATUS_LABELS = {pass: '通过', fail: '失败', error: '异常', warn: '告警', skipped: '跳过'};
+
+function formatGovDuration(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '—';
+  if (ms < 1000) return Math.round(ms) + 'ms';
+  return (ms / 1000).toFixed(1) + 's';
+}
+
+function safeGovernanceUrl(url, repo) {
+  if (typeof url === 'string' && url.startsWith('/xieshu/repo-governance/')) return url;
+  return '/xieshu/repo-governance/' + (typeof repo === 'string' && repo ? '?repository=' + encodeURIComponent(repo) : '');
+}
+
+// 仅接受与当前完整 40 位候选 SHA 精确匹配的代码治理摘要，SHA 不符时绝不展示旧回执绿灯。
+function matchedGovernanceSummary(summary, expectedSha, repo) {
+  if (!summary || typeof summary !== 'object' || typeof expectedSha !== 'string' || !SHA40_RE.test(expectedSha)) {
+    return null;
+  }
+  if (summary.candidateSha !== expectedSha) return null;
+  const rawReport = summary.report;
+  const report = rawReport && typeof rawReport === 'object' &&
+      rawReport.commitSha === expectedSha && Array.isArray(rawReport.gates)
+    ? rawReport
+    : null;
+  const conflicts = Array.isArray(summary.conflicts)
+    ? summary.conflicts.filter(item => item && typeof item === 'object' && typeof item.code === 'string')
+    : [];
+  if (!report && !conflicts.length) return null;
+  return {
+    candidateSha: expectedSha,
+    governanceUrl: safeGovernanceUrl(summary.governanceUrl, summary.repository ?? repo),
+    binding: summary.binding ?? null,
+    report,
+    conflicts,
+  };
+}
+
+function renderGovernanceConflicts(conflicts, governanceUrl) {
+  const box = element('div', 'code-governance-conflict');
+  box.setAttribute('role', 'alert');
+  box.setAttribute('data-governance-conflicts', 'true');
+  const head = element('div', 'code-governance-conflict-head');
+  head.append(element('strong', 'code-governance-conflict-title', '代码治理冲突警示 · 候选清单与控制端权威绑定不一致'));
+  const link = element('a', 'code-governance-link', '前往治理中心核对');
+  link.href = governanceUrl;
+  link.setAttribute('data-governance-link', 'true');
+  head.append(link);
+  box.append(head);
+  const items = element('ul', 'code-governance-conflict-list');
+  for (const conflict of conflicts) {
+    const row = element('li', 'code-governance-conflict-item');
+    row.append(element('code', 'code-governance-code', conflict.code), ' ',
+      element('span', '', conflict.message || conflict.code));
+    items.append(row);
+  }
+  box.append(items);
+  return box;
+}
+
+function renderGovernanceReportSummary(report, governanceUrl, binding, keepOpen) {
+  const box = element('div', 'code-governance-summary');
+  box.setAttribute('data-governance-report', 'true');
+  const head = element('div', 'code-governance-summary-head');
+  const warned = Number.isFinite(report.warned) ? report.warned : 0;
+  const skipped = Number.isFinite(report.skipped) ? report.skipped : 0;
+  const allPassed = report.total > 0 && report.passed === report.total && warned === 0 && skipped === 0;
+  const tone = report.failed > 0 ? 'is-stopped' : allPassed ? 'is-enabled' : 'is-wait';
+  const summaryText = `${report.passed}/${report.total} 门禁通过 · ${skipped} 跳过` +
+    (warned > 0 ? ` · ${warned} 告警` : '') +
+    ` · 耗时 ${formatGovDuration(report.durationMs)} · 匹配 SHA` +
+    (report.failed > 0 ? ` · ${report.failed} 失败` : '');
+  head.append(element('span', 'pill ' + tone, summaryText));
+  if (binding?.tier) head.append(element('span', 'hint', '绑定档位 ' + binding.tier));
+  const link = element('a', 'code-governance-link', '代码治理中心');
+  link.href = governanceUrl;
+  link.setAttribute('data-governance-link', 'true');
+  head.append(link);
+  box.append(head);
+
+  const details = element('details', 'code-governance-details');
+  details.open = Boolean(keepOpen);
+  details.append(element('summary', '', `展开门禁明细（${report.gates.length} 项）`));
+  const gateList = element('ul', 'code-governance-gate-list');
+  for (const gate of report.gates) {
+    const row = element('li', 'code-governance-gate-item');
+    const gateTone = gate.status === 'pass' ? 'is-enabled'
+      : gate.status === 'fail' || gate.status === 'error' ? 'is-stopped' : 'is-wait';
+    row.append(
+      element('code', 'reference', gate.id),
+      element('span', 'pill ' + gateTone, GATE_STATUS_LABELS[gate.status] ?? gate.status),
+      element('span', 'hint', formatGovDuration(gate.durationMs)),
+    );
+    if (gate.skipReason) row.append(element('span', 'hint', '原因：' + gate.skipReason));
+    if (Array.isArray(gate.violations) && gate.violations.length) {
+      row.append(element('span', 'hint merge-approval-status is-error', gate.violations[0].message || gate.violations[0].code));
+    }
+    gateList.append(row);
+  }
+  details.append(gateList);
+  box.append(details);
+  return box;
+}
+
 // 按服务端下发的 availableActions 渲染线程级操作区。
-function renderThreadActions(availableActions, thread, driveState) {
+function renderThreadActions(availableActions, thread, driveState, codeGovernanceSummary) {
   const actions = Array.isArray(availableActions) ? availableActions : [];
   const slot = byId('thread-actions');
   slot.dataset.availableActions = actions.join(',');
@@ -1105,13 +1209,21 @@ function renderThreadActions(availableActions, thread, driveState) {
     const key = thread.threadId + ':' + pr + ':' + sha;
     const current = mergeApprovals.get(key);
     const writable = canWrite();
+    const gov = matchedGovernanceSummary(codeGovernanceSummary, sha, thread.repository);
     const signature = JSON.stringify(['merge-approval', thread.threadId, actions, pr, sha, writable,
-      current?.status ?? null, current?.decisionId ?? null, current?.message ?? null]);
+      current?.status ?? null, current?.decisionId ?? null, current?.message ?? null, gov]);
     if (signature === renderedActions) return;
+    const wasDetailsOpen = Boolean(slot.querySelector('details.code-governance-details')?.open);
     renderedActions = signature;
     slot.replaceChildren();
 
     const panel = element('div', 'merge-approval-panel');
+    if (gov?.conflicts.length) {
+      panel.append(renderGovernanceConflicts(gov.conflicts, gov.governanceUrl));
+    }
+    if (gov?.report) {
+      panel.append(renderGovernanceReportSummary(gov.report, gov.governanceUrl, gov.binding, wasDetailsOpen));
+    }
     const meta = element('div', 'merge-approval-meta');
     meta.append(element('span', 'hint', '核对合并目标 '));
     const pull = element('a', '', 'PR #' + pr);
@@ -1236,7 +1348,7 @@ function renderThread() {
           : element('span', 'hint', driveState.reason));
     }
   }
-  renderThreadActions(availableActions, thread, driveState);
+  renderThreadActions(availableActions, thread, driveState, view.codeGovernanceSummary);
   // 审批卡失效或等待原因变化时可以没有新事件。
   const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.releasedAt,
     thread.capabilities, canWrite(),

@@ -32,6 +32,7 @@ import { recordIssueReview } from './issue-review.mjs';
 import { grantAccess, permitsAction, threadBusinessContext } from './communication-access.mjs';
 import { wakeAlertProjections } from './wake-gateway.mjs';
 import { communicationDrive, threadDeliveryTerminal } from './communication-drive.mjs';
+import { readCandidateCodeGovernanceSummary } from './code-governance.mjs';
 import { acceptanceDefinition } from '../business/acceptance/index.mjs';
 import {
   capabilityActionsFor,
@@ -160,6 +161,7 @@ export function communicationService(store, {
   now = () => new Date().toISOString(), monotonicNow = () => performance.now(), storePath, run, observer, readMerge,
   mergeApprovals = mergeApprovalClient(store),
   reviewRiskAcceptances = reviewRiskAcceptanceClient(store),
+  codeGovernanceSummary,
 } = {}) {
   const channel = () => operatorInteractionChannel(store);
   const reportBackoff = new Map();
@@ -468,6 +470,7 @@ export function communicationService(store, {
 
   return {
     observer,
+    hasCodeGovernanceSummary: true,
     grant: key => store.communicationGrant(key),
     binding: id => threadFor(id),
     isRegistered,
@@ -620,6 +623,35 @@ export function communicationService(store, {
       const {events, requests, lastSequence, driveState, agentStopped} = readThread(thread);
       const alerts = wakeAlertProjections(store, threadId, events);
       const business = threadBusiness(store, thread);
+      let governanceSummary = null;
+      if (driveState?.waiting?.kind === 'merge-approval' &&
+          typeof driveState.waiting.sha === 'string' && /^[a-f0-9]{40}$/.test(driveState.waiting.sha)) {
+        const displayRepository = store.get(thread.repository)?.profile?.repository ?? thread.repository;
+        try {
+          governanceSummary = codeGovernanceSummary
+            ? codeGovernanceSummary({
+                store,
+                storePath,
+                thread,
+                repository: displayRepository,
+                candidateSha: driveState.waiting.sha,
+                now: now(),
+              })
+            : readCandidateCodeGovernanceSummary({
+                store,
+                storePath,
+                repository: displayRepository,
+                candidateSha: driveState.waiting.sha,
+                threadId: thread.threadId,
+                issue: thread.issue,
+                workspaceIdentity: thread.continuation?.workspaceIdentity,
+                now: now(),
+              });
+        } catch {
+          // 只读门禁实证投影异常绝不阻塞原有任务对话与合并审批
+          governanceSummary = null;
+        }
+      }
       return { thread: { ...thread, ...business, lastSequence, updatedAt: events.at(-1)?.at ?? thread.boundAt }, channel: channel(),
         entry: communicationEntry(),
         events: events.map(event => event.type === 'claim-overdue'
@@ -629,6 +661,7 @@ export function communicationService(store, {
         driveState, agentStopped,
         availableActions: availableActionsFor(thread, business.capabilities, driveState, actor, auth),
         capabilityLabels: capabilityLabelsFor(business.capabilities),
+        ...(governanceSummary && { codeGovernanceSummary: governanceSummary }),
         requests: requests.map(request => ({ ...request, stage: requestStage(request, thread.readSequence) })) };
     },
 

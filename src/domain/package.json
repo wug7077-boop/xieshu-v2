@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./project": "./project.mjs"
+    "./project": "./project.mjs",
+    "./code-governance": "./code-governance.mjs"
   },
-  "files": ["project.mjs"]
+  "files": ["project.mjs", "code-governance.mjs"]
 }

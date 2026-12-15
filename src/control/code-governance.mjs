@@ -7,7 +7,20 @@
  */
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  constants as fsConstants,
+  existsSync,
+  fstatSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import path from 'node:path';
 import {
   listGovernanceTemplates,
@@ -15,6 +28,7 @@ import {
   parseGateReport,
   resolveGovernanceTemplate,
   SCHEMA_VERSION,
+  summarizeCandidateCodeGovernance,
   summarizeTakeoverHealth,
   validateManifestUpdate,
   verifyGovernanceCompliance,
@@ -1024,13 +1038,244 @@ export function codeGovernanceMatrix(store, { repository, permitsRepository } = 
   };
 }
 
+const GATE_REPORT_READ_LIMIT = 2 * 1024 * 1024;
+const GITHUB_REMOTE_RE = /(?:github\.com[:/])([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/i;
+
+function readSafeUtf8File(filePath, limit = GATE_REPORT_READ_LIMIT) {
+  let fd;
+  try {
+    fd = openSync(filePath, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.size > limit) return null;
+    const raw = readFileSync(fd, 'utf8');
+    return Buffer.byteLength(raw, 'utf8') <= limit ? raw : null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== undefined) {
+      try { closeSync(fd); } catch { /* ignore close error */ }
+    }
+  }
+}
+
+function safeConfinedPath(rootDir, relativePath) {
+  if (typeof relativePath !== 'string' || !relativePath || path.isAbsolute(relativePath)) return null;
+  const base = path.resolve(rootDir);
+  const resolved = path.resolve(base, relativePath);
+  if (resolved !== base && !resolved.startsWith(base + path.sep)) return null;
+  return resolved;
+}
+
+function gitRemoteRepository(cwd) {
+  const remote = readGitOutput(cwd, ['remote', 'get-url', 'origin'])?.trim();
+  if (!remote) return null;
+  return GITHUB_REMOTE_RE.exec(remote)?.[1] ?? null;
+}
+
+function inferRepoDirFromStorePath(storePath, repository) {
+  if (typeof storePath !== 'string' || !path.isAbsolute(storePath)) return null;
+  // 典型路径：<repo>/.git/xieshu-v2/projects/registry.sqlite
+  const projectsDir = path.dirname(storePath);
+  const xieshuDir = path.dirname(projectsDir);
+  const gitDir = path.dirname(xieshuDir);
+  if (path.basename(projectsDir) !== 'projects' || path.basename(xieshuDir) !== 'xieshu-v2') return null;
+  const candidate = path.basename(gitDir) === '.git' ? path.dirname(gitDir) : gitDir;
+  if (!existsSync(candidate)) return null;
+  const remoteRepo = gitRemoteRepository(candidate);
+  if (!remoteRepo || remoteRepo.toLowerCase() !== repository.toLowerCase()) return null;
+  return candidate;
+}
+
+function collectCandidateRepoDirs({ store, storePath, repository, threadId, issue, workspaceIdentity, repoDirs = [] }) {
+  const dirs = [];
+  const seen = new Set();
+  const addDir = (dir) => {
+    if (typeof dir !== 'string' || !dir) return;
+    const resolved = path.resolve(dir);
+    if (seen.has(resolved)) return;
+    try {
+      if (!statSync(resolved).isDirectory()) return;
+    } catch {
+      return;
+    }
+    seen.add(resolved);
+    dirs.push(resolved);
+  };
+
+  for (const dir of repoDirs) addDir(dir);
+
+  if (store?.worktreeNames) {
+    let rows = [];
+    try {
+      rows = store.worktreeNames(repository) ?? [];
+    } catch {
+      rows = [];
+    }
+    const rankOf = (row) => {
+      if (workspaceIdentity && row.identity === workspaceIdentity) return 0;
+      if (threadId && (row.initialName === threadId || row.branch === 'refs/heads/xieshu/' + threadId)) return 1;
+      if (row.source === 'intake' && issue != null && row.issue === issue) return 2;
+      return 3;
+    };
+    const sorted = [...rows].sort((a, b) => rankOf(a) - rankOf(b));
+    for (const row of sorted) {
+      if (typeof row.path === 'string' && path.isAbsolute(row.path)) addDir(row.path);
+    }
+  }
+
+  const inferred = inferRepoDirFromStorePath(storePath, repository);
+  if (inferred) addDir(inferred);
+  return dirs;
+}
+
+function readCandidateManifestAtSha(dirs, candidateSha, manifestPath) {
+  for (const dir of dirs) {
+    if (readGitOutput(dir, ['cat-file', '-e', `${candidateSha}^{commit}`]) === null) continue;
+    const blob = readGitOutput(dir, ['show', `${candidateSha}:${manifestPath}`]);
+    return { commitFound: true, manifestRaw: blob };
+  }
+  return { commitFound: false, manifestRaw: null };
+}
+
+function pickMatchingGateReport(filePaths, candidateSha, repository) {
+  let localMatch = null;
+  const seen = new Set();
+  for (const filePath of filePaths) {
+    if (typeof filePath !== 'string' || !filePath) continue;
+    const resolved = path.resolve(filePath);
+    if (seen.has(resolved)) continue;
+    seen.add(resolved);
+    const raw = readSafeUtf8File(resolved);
+    if (!raw) continue;
+    let parsed;
+    try {
+      parsed = parseGateReport(raw);
+    } catch {
+      continue;
+    }
+    if (parsed.commitSha !== candidateSha) continue;
+    if (parsed.repository !== undefined && repository && parsed.repository.toLowerCase() !== repository.toLowerCase()) {
+      continue;
+    }
+    if (parsed.mode === 'ci') return parsed;
+    localMatch ??= parsed;
+  }
+  return localMatch;
+}
+
+/**
+ * 为合并审批卡与只读读模型采集指定完整 40 位候选 SHA 的代码治理实证摘要与绑定冲突结论：
+ * - 完全只读，绝不修改工作树、SQLite 或批准原件。
+ * - 严格按 candidateSha === report.commitSha 匹配 gate-report.json，SHA 不一致时一律忽略。
+ * - 当控制端存在权威绑定时，直接经 `git show <candidateSha>:<manifestPath>` 读取候选提交中的清单并核对降档/未批豁免冲突。
+ */
+export function readCandidateCodeGovernanceSummary({
+  store,
+  storePath,
+  repository,
+  candidateSha,
+  threadId,
+  issue,
+  workspaceIdentity,
+  repoDirs = [],
+  reportPaths = [],
+  now = new Date().toISOString(),
+} = {}) {
+  if (typeof candidateSha !== 'string' || !SHA40_RE.test(candidateSha)) return null;
+  if (typeof repository !== 'string' || !repository) return null;
+
+  let binding = null;
+  let approvedWaivers = [];
+  if (store) {
+    try {
+      binding = store.codeGovernanceBinding?.(repository) ?? null;
+      if (binding) {
+        approvedWaivers = store.approvedCodeGovernanceWaivers?.(repository) ?? [];
+      }
+    } catch {
+      binding = null;
+      approvedWaivers = [];
+    }
+  }
+
+  const dirs = collectCandidateRepoDirs({
+    store,
+    storePath,
+    repository,
+    threadId,
+    issue,
+    workspaceIdentity,
+    repoDirs,
+  });
+
+  const manifestPath = binding?.manifestPath ?? DEFAULT_MANIFEST_PATH;
+  const { manifestRaw } = readCandidateManifestAtSha(dirs, candidateSha, manifestPath);
+
+  const extraReportRelPaths = new Set([DEFAULT_GATE_REPORT_PATH]);
+  if (manifestRaw !== null) {
+    try {
+      const parsedManifest = parseCodeGovernanceManifest(manifestRaw);
+      for (const ci of parsedManifest.ciBindings ?? []) {
+        if (ci.reportPath) extraReportRelPaths.add(ci.reportPath);
+      }
+    } catch {
+      // 损坏清单交由 summarizeCandidateCodeGovernance 报告 invalid-manifest
+    }
+  }
+
+  const candidateReportFiles = [...reportPaths];
+  if (store?.operation && threadId) {
+    try {
+      const intake = store.operation(repository, `${threadId}-intake`);
+      const stateRoot = intake?.intakeRequest?.stateRoot;
+      if (typeof stateRoot === 'string' && path.isAbsolute(stateRoot)) {
+        candidateReportFiles.push(path.join(stateRoot, threadId, 'gate-report.json'));
+      }
+    } catch {
+      // ignore unavailable intake metadata
+    }
+  }
+  for (const dir of dirs) {
+    for (const relPath of extraReportRelPaths) {
+      const safe = safeConfinedPath(dir, relPath);
+      if (safe) candidateReportFiles.push(safe);
+    }
+  }
+
+  const matchedReport = pickMatchingGateReport(candidateReportFiles, candidateSha, repository);
+  return summarizeCandidateCodeGovernance({
+    candidateSha,
+    repository: binding?.repository ?? repository,
+    report: matchedReport,
+    binding,
+    approvedWaivers,
+    manifest: manifestRaw,
+    now,
+  });
+}
+
 /**
  * 4330 HTTP 控制面适配器（复用 project-store 事务、command_receipts 幂等与 409 冲突保护）。
  */
-export function codeGovernanceControl(store) {
+export function codeGovernanceControl(store, { storePath } = {}) {
   return {
     matrix({ repository, permitsRepository }) {
       return store.readSnapshot(() => codeGovernanceMatrix(store, { repository, permitsRepository }));
+    },
+    candidateSummary({ thread, candidateSha, repoDirs, reportPaths, now }) {
+      if (!thread?.repository || typeof candidateSha !== 'string') return null;
+      return store.readSnapshot(() => readCandidateCodeGovernanceSummary({
+        store,
+        storePath,
+        repository: thread.repository,
+        candidateSha,
+        threadId: thread.threadId,
+        issue: thread.issue,
+        workspaceIdentity: thread.continuation?.workspaceIdentity,
+        repoDirs,
+        reportPaths,
+        now,
+      }));
     },
     getBindings({ repository, permitsRepository }) {
       return store.readSnapshot(() => {
