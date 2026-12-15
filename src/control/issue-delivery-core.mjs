@@ -6,6 +6,7 @@ import { Context } from '@temporalio/activity';
 import { bindDeliveryWriter, checkFeedbackWriter } from '../agents/delivery-writer-binding.mjs';
 import { command } from '../agents/native-orca.mjs';
 import { observeDeliveryCandidate, reconcileFeedback, sendFeedback } from '../agents/orca.mjs';
+import { inspectOrcaWorkerLifecycle } from '../agents/worker-dispatch.mjs';
 import { compactReviewFindings, formatReviewSummary, normalizePathGateDetail } from '../domain/author-feedback.mjs';
 import { evaluateReviewFeedback, parseGateManifest, validateReviewRiskAcceptance } from '../domain/delivery-core.mjs';
 import { partitionReviewFindings } from '../domain/issue-review.mjs';
@@ -17,7 +18,7 @@ import { issueCoordinatorSettings, resolveLiveCoordinatorHandle } from './contro
 import { deliveryCoreActivities } from './delivery-core-activities.mjs';
 import { isIssueReviewEnabled } from './config-read.mjs';
 import { advanceDeliveryCandidateReview, reconcileDeliveryCandidateReview } from './issue-delegation.mjs';
-import { issueReviewStatus, independentReviewer } from './issue-review.mjs';
+import { classifyDeliveryReviewFailure, issueReviewStatus, independentReviewer } from './issue-review.mjs';
 import { collectIssueWorkerMail, sameReportAssignment } from './issue-worker-mail.mjs';
 import { openProjectStore } from './project-store.mjs';
 
@@ -70,10 +71,19 @@ const upgradedReviewCircuitBreakerPins = [
   upgrade('merge-review', 'v4'),
   upgrade('author-feedback', 'v3'),
 ];
+// Review resilience pins:
+// - review-dispatch@v2 supports bounded deterministic re-dispatch with prior failure summary.
+// - candidate-review@v5 / merge-review@v5 consume rejected worker_done mail, native failure alerts and worker lifecycle.
+const upgradedReviewResiliencePins = [
+  upgrade('review-dispatch', 'v2'),
+  upgrade('candidate-review', 'v5'),
+  upgrade('merge-review', 'v5'),
+];
 const latestById = new Map([
   ...upgradedEvidencePins,
   ...upgradedReviewSeverityPins,
   ...upgradedReviewCircuitBreakerPins,
+  ...upgradedReviewResiliencePins,
 ].map(gate => [gate.id, gate]));
 export const issueDeliveryManifest = parseGateManifest(firstManifest.entries.map(gate =>
   latestById.get(gate.id) ?? gate));
@@ -83,6 +93,7 @@ const implementationPins = [
   ...upgradedEvidencePins,
   ...upgradedReviewSeverityPins,
   ...upgradedReviewCircuitBreakerPins,
+  ...upgradedReviewResiliencePins,
 ];
 
 function rejectCandidate(error, gate) {
@@ -101,7 +112,8 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
   resolveCoordinator = resolveLiveCoordinatorHandle,
   githubFactory = githubActivitiesFor, githubApi = api,
   collectReviewMail = collectIssueWorkerMail,
-  advanceReview = advanceDeliveryCandidateReview} = {}) {
+  advanceReview = advanceDeliveryCandidateReview,
+  inspectWorkerLifecycle = inspectOrcaWorkerLifecycle} = {}) {
   const threadId = request.workflowId;
   const workflowId = threadId + '-intake';
   const policyDigest = request.pathPolicyDigest ?? request.profileDigest;
@@ -172,6 +184,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
 
   const reviewRespectsSeverity = version => !['v1', 'v2'].includes(version);
   const reviewHonorsRiskAcceptance = version => typeof version === 'string' && !['v1', 'v2', 'v3'].includes(version);
+  const reviewDetectsMalformedOrExited = version => typeof version === 'string' && !['v1', 'v2', 'v3', 'v4'].includes(version);
   const candidateReviewVersion =
     request.gateManifest?.entries?.find(entry => entry.id === 'candidate-review')?.implementationVersion;
   const mergeReviewVersion =
@@ -179,8 +192,14 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
   const candidateReviewRespectsSeverity = reviewRespectsSeverity(candidateReviewVersion);
   const mergeReviewRespectsSeverity = reviewRespectsSeverity(mergeReviewVersion);
   const mergeReviewHonorsRiskAcceptance = reviewHonorsRiskAcceptance(mergeReviewVersion);
+  const mergeReviewDetectsMalformedOrExited = reviewDetectsMalformedOrExited(mergeReviewVersion);
 
-  async function reviewFeedback(context, operationId, {structured = false, respectSeverity = false, honorRiskAcceptance = false} = {}) {
+  async function reviewFeedback(context, operationId, {
+    structured = false,
+    respectSeverity = false,
+    honorRiskAcceptance = false,
+    detectMalformedOrExited = false,
+  } = {}) {
     const {target} = context;
     const store = openProjectStore(filename, {readOnly: true});
     try {
@@ -199,10 +218,19 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
       let conclusion = persistedInStore ? record.reviewReceipt.conclusion : undefined;
       if (review.status !== 'completed') {
         // A 4330 outage must not hide a valid report in the original Orca Run inbox.
+        const alerts = [];
         const receipt = await collectReviewMail(store, thread, {}, (_assignment, observed) => {
           conclusion ??= observed;
           return {duplicate: false};
-        }, {operationId});
+        }, {
+          operationId,
+          ...(detectMalformedOrExited && {
+            recordAlert: (_assignment, alert) => {
+              alerts.push(alert);
+              return {duplicate: false};
+            },
+          }),
+        });
         if (!conclusion && (receipt.unavailable || receipt.incomplete)) return {verdict: 'read-unavailable', reason: 'review-mail-unavailable'};
         if (conclusion) {
           const latestThread = store.communicationThread(threadId);
@@ -218,6 +246,27 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
           persistedInStore = latestReview.status === 'completed';
           if (persistedInStore) conclusion = latestRecord.reviewReceipt.conclusion;
           review = persistedInStore ? latestReview : {...review, status: 'completed'};
+        } else if (detectMalformedOrExited) {
+          const lifecycle = record.assignee?.dispatchId
+            ? await inspectWorkerLifecycle(record.assignee.dispatchId, record.target?.path)
+            : null;
+          const anomaly = classifyDeliveryReviewFailure({
+            delegationId: record.operationId,
+            sha: target.sha,
+            rejected: receipt.rejected,
+            alerts,
+            lifecycle,
+          });
+          if (anomaly?.kind === 'read-unavailable') {
+            return {verdict: 'read-unavailable', reason: anomaly.reason};
+          }
+          if (anomaly) {
+            return {
+              verdict: 'block-for-human',
+              reason: anomaly.reason,
+              receipt: anomaly.receipt,
+            };
+          }
         }
       }
       const evaluation = evaluateReviewFeedback(target, {...review, findings: conclusion?.findings}, {respectSeverity});
@@ -323,11 +372,13 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
       structured: context.gate.implementationVersion !== 'v1',
       respectSeverity: reviewRespectsSeverity(context.gate.implementationVersion),
       honorRiskAcceptance: reviewHonorsRiskAcceptance(context.gate.implementationVersion),
+      detectMalformedOrExited: reviewDetectsMalformedOrExited(context.gate.implementationVersion),
     }),
     'merge-review': context => reviewFeedback(context, context.review?.operationId, {
       structured: context.gate.implementationVersion !== 'v1',
       respectSeverity: reviewRespectsSeverity(context.gate.implementationVersion),
       honorRiskAcceptance: reviewHonorsRiskAcceptance(context.gate.implementationVersion),
+      detectMalformedOrExited: reviewDetectsMalformedOrExited(context.gate.implementationVersion),
     }),
     async 'publication-readback'(context) {
       const {target, task} = context;
@@ -353,9 +404,18 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
   const effects = {
     'review-dispatch': {
       async dispatch(key, context) {
+        const retryAttempt = context.gate?.implementationVersion !== 'v1' &&
+          Number.isSafeInteger(context.reviewRecovery?.attempt) && context.reviewRecovery.attempt > 0
+          ? context.reviewRecovery.attempt
+          : 0;
+        const retrySummary = retryAttempt > 0 && typeof context.reviewRecovery?.priorFailureSummary === 'string'
+          ? context.reviewRecovery.priorFailureSummary
+          : undefined;
         const result = await withAsyncStore(store => advanceReview(store, registration(context.task),
           {sha: context.target.sha, reportId: context.target.reportId, diffBaseSha: context.target.baseSha},
-          {operationKey: key, respectSeverity: candidateReviewRespectsSeverity, async beforeReviewLaunch() {
+          {operationKey: key, respectSeverity: candidateReviewRespectsSeverity,
+            ...(retryAttempt > 0 && {retryAttempt, ...(retrySummary && {retrySummary})}),
+            async beforeReviewLaunch() {
             let hold;
             try { hold = await assertMayWrite(context); }
             catch (error) { hold = rejected('read-unavailable', error.message); }
@@ -380,7 +440,9 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
       githubFor, inputFor: context => context.task.input,
       async beforeMerge(context) {
         const review = await reviewFeedback(context, context.review?.operationId, {
-          respectSeverity: mergeReviewRespectsSeverity, honorRiskAcceptance: mergeReviewHonorsRiskAcceptance,
+          respectSeverity: mergeReviewRespectsSeverity,
+          honorRiskAcceptance: mergeReviewHonorsRiskAcceptance,
+          detectMalformedOrExited: mergeReviewDetectsMalformedOrExited,
         });
         if (review.verdict !== 'pass') {
           throw Object.assign(new Error('合并前审查证据已变化'), {conflictReason: 'review-changed-before-merge'});

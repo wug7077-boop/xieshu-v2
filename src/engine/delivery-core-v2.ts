@@ -29,6 +29,7 @@ type Workspace = {status: 'bound'; binding: Omit<Task, 'plan'>} |
 type Approval = {repository: string; pr: number; sha: string; decisionId: string};
 type ReviewRiskDecision = {repository: string; sha: string; decisionId: string; reason: string};
 type ReviewRiskAcceptance = {sha: string; delegationId: string | null; decisionId: string; reason: string};
+type ReviewRecovery = {attempt: number; priorDelegationId?: string; priorFailureSummary?: string};
 type ReviewCircuitBreakerState = {
   roundCount: number;
   maxRounds: number;
@@ -64,7 +65,7 @@ type Input = {engineVersion: 'v2'; workflowId: string; repository: string; issue
 type GateContext = {instanceId: string; stage: string; round: number; target: Candidate; manifestDigest: string;
   gate: Gate; task?: Task; approval?: Approval; verification?: unknown; previousPublication?: Candidate; feedback?: Outcome;
   stageOutcomes?: Record<string, Outcome>; review?: unknown; repairHistory?: RepairMemoryEntry[];
-  repeat?: RepairRepeatAnalysis; reviewRiskAcceptance?: ReviewRiskAcceptance};
+  repeat?: RepairRepeatAnalysis; reviewRiskAcceptance?: ReviewRiskAcceptance; reviewRecovery?: ReviewRecovery};
 type State = {engineVersion: 'v2'; phase: string; publishedSequence: number; target?: Candidate; stage?: string;
   gateId?: string; verdict?: Verdict; reason?: string; publicationConfirmed?: boolean; mergeSha?: string; pr?: number | null; sha?: string;
   reportId?: string; attempt?: number; reviewCircuitBreaker?: ReviewCircuitBreakerState};
@@ -109,9 +110,24 @@ const finishUpdate = defineUpdate<Response, [Command]>('finishContinuation');
 
 const SHA = /^[a-f0-9]{40}$/;
 const COMMAND_KEY = /^[\w.:-]{1,128}$/;
+const MAX_REVIEW_RECOVERY_RETRIES = 1;
 const stagePhase: Record<string, string> = {'pre-publish': 'publishing', candidate: 'checking-ci', 'pre-merge': 'rechecking-for-merge',
   feedback: 'sending-feedback'};
 const sameCandidate = (left?: Candidate, right?: Candidate) => sameGateTarget(left, right) && left?.reportId === right?.reportId;
+
+function recoverableReviewFailure(outcome?: Outcome): {priorDelegationId?: string; summary: string} | null {
+  if (outcome?.verdict !== 'block-for-human') return null;
+  const receipt = outcome.receipt && typeof outcome.receipt === 'object'
+    ? outcome.receipt as Record<string, unknown>
+    : null;
+  if (receipt?.recoverable !== true) return null;
+  if (!['review-malformed-submission', 'review-worker-exited'].includes(String(receipt.kind ?? ''))) return null;
+  const priorDelegationId = typeof receipt.delegationId === 'string' && receipt.delegationId ? receipt.delegationId : undefined;
+  const summary = typeof outcome.reason === 'string' && outcome.reason.trim()
+    ? boundFeedbackText(outcome.reason.trim(), 500)
+    : String(receipt.kind);
+  return {priorDelegationId, summary};
+}
 
 function confirmedMergeSha(outcome?: Outcome) {
   const sha = (outcome?.receipt as {mergeSha?: string} | undefined)?.mergeSha;
@@ -137,6 +153,10 @@ export async function deliveryCoreV2(input: Input) {
     ['v1', 'v2', 'v3'].includes(gate?.implementationVersion));
   const reviewCircuitBreaker = !slicePublication && !preparedOnly && !legacyReviewPin &&
     patched('delivery-core-v2-review-circuit-breaker-v1');
+  const hasReviewResiliencePin = Array.isArray(manifest?.entries) && manifest.entries.some(gate =>
+    gate?.id === 'candidate-review' && !['v1', 'v2', 'v3', 'v4'].includes(gate?.implementationVersion));
+  const reviewRecoveryEnabled = !slicePublication && !preparedOnly && hasReviewResiliencePin &&
+    patched('delivery-core-v2-review-recovery-v1');
   // Check canonical order and digest even when an Issue has yet to produce a candidate.
   const startupTarget = input.target ?? {repository: input.repository, pr: null, branch: input.baseBranch,
     sha: 'unselected', baseSha: 'unselected', policyDigest: 'unselected'};
@@ -781,6 +801,13 @@ export async function deliveryCoreV2(input: Input) {
         const stageConfirmed = merged || (publicationRecorded && finalEffect);
         if (revision !== version && !stageConfirmed) return {staleEffects: effects};
         if (outcome.verdict !== 'pass') {
+          if (reviewRecoveryEnabled && stage === 'pre-publish' && gate.id === 'candidate-review') {
+            const currentAttempt = extras.reviewRecovery?.attempt ?? 0;
+            const recoverable = currentAttempt < MAX_REVIEW_RECOVERY_RETRIES ? recoverableReviewFailure(outcome) : null;
+            if (recoverable) {
+              return {outcome, outcomes, reviewRetryNeeded: recoverable, ...retainedEffects()};
+            }
+          }
           if (!await gateChanged(context, outcome, observed ? stillCurrent : undefined)) {
             retry = true;
             break;
@@ -1007,7 +1034,29 @@ export async function deliveryCoreV2(input: Input) {
       }
 
       let activeRiskAcceptance: ReviewRiskAcceptance | undefined;
+      let activeReviewRecovery: ReviewRecovery | undefined;
       let publish = await evaluateStage('pre-publish', target, version, version);
+      if (reviewRecoveryEnabled) {
+        while (revision === version && publish?.reviewRetryNeeded &&
+            (activeReviewRecovery?.attempt ?? 0) < MAX_REVIEW_RECOVERY_RETRIES) {
+          const nextAttempt = (activeReviewRecovery?.attempt ?? 0) + 1;
+          activeReviewRecovery = {
+            attempt: nextAttempt,
+            ...(publish.reviewRetryNeeded.priorDelegationId && {priorDelegationId: publish.reviewRetryNeeded.priorDelegationId}),
+            priorFailureSummary: publish.reviewRetryNeeded.summary,
+          };
+          const entered = await transition('review.retrying', {
+            phase: 'awaiting-review',
+            target,
+            stage: 'pre-publish',
+            gateId: 'candidate-review',
+            verdict: 'wait',
+            reason: 'review-auto-retry',
+          }, null, () => revision === version);
+          if (!entered) break;
+          publish = await evaluateStage('pre-publish', target, version, version, {reviewRecovery: activeReviewRecovery});
+        }
+      }
       let pr = confirmedPublicationPr(publish?.outcomes?.['publish-candidate'] ??
         publish?.staleEffects?.get('publish-candidate'), target);
       if (pr) recordPublication(target, pr, version);
@@ -1049,7 +1098,10 @@ export async function deliveryCoreV2(input: Input) {
             decisionId: reviewRiskAccepted!.decision.decisionId,
             reason: reviewRiskAccepted!.decision.reason,
           };
-          publish = await evaluateStage('pre-publish', target, version, version, {reviewRiskAcceptance: activeRiskAcceptance});
+          publish = await evaluateStage('pre-publish', target, version, version, {
+            reviewRiskAcceptance: activeRiskAcceptance,
+            ...(activeReviewRecovery && {reviewRecovery: activeReviewRecovery}),
+          });
           pr = confirmedPublicationPr(publish?.outcomes?.['publish-candidate'] ??
             publish?.staleEffects?.get('publish-candidate'), target);
           if (pr) recordPublication(target, pr, version);

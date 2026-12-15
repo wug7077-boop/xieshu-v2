@@ -269,7 +269,7 @@ function extractReachableDeliveryCorePhases(sourceText, {
       let thenModes = scope.modes;
       if (/\bpreparedOnly\b/.test(condText)) {
         thenModes = []; // preparedOnly is neither ordinary issue delivery nor slice publication
-      } else if (/\breviewCircuitBreaker\b/.test(condText) || /\binput\.coordinationOnly\b/.test(condText)) {
+      } else if (/\breviewCircuitBreaker\b/.test(condText) || /\breviewRecoveryEnabled\b/.test(condText) || /\binput\.coordinationOnly\b/.test(condText)) {
         thenModes = scope.modes.filter(m => m === 'ordinary');
       } else if (/\bconcurrentSliceRepair\b/.test(condText)) {
         thenModes = scope.modes.filter(m => m === 'sliceRepairable');

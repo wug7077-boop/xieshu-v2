@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { communicationError } from '../domain/communication.mjs';
 import { normalizeIssueDelegation } from '../domain/issue-delegation.mjs';
@@ -9,7 +10,7 @@ import { matchesPath, projectDigest } from '../domain/project.mjs';
 import { check, command, liveOrcaTerminalHandle, nativeWriteUnsent, sessionIdFormat } from '../agents/native-orca.mjs';
 import { delegationParent, prepareDelegationTree } from '../agents/delegation-worktree.mjs';
 import { readCandidate } from '../agents/orca.mjs';
-import { coordinatorHandleFormat, createOrcaRun, observeOrcaWorker, recoverOrcaRun, startOrcaWorker, terminalHandleFormat } from '../agents/worker-dispatch.mjs';
+import { coordinatorHandleFormat, createOrcaRun, inspectOrcaWorkerLifecycle, observeOrcaWorker, recoverOrcaRun, startOrcaWorker, terminalHandleFormat } from '../agents/worker-dispatch.mjs';
 import { readWorkspaceLaunch, refusedWorkspaceLaunch, startWorkspaceWriter, workspaceBinding } from '../agents/workspace-writer.mjs';
 import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs';
 import { communicationService } from './communication.mjs';
@@ -18,8 +19,14 @@ import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { isDualCandidateEnabled, isIssueReviewEnabled, isProjectGitHooksEnabled, isWorktreeDisplayNameEnabled } from './config-read.mjs';
 import { requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 import { delegationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
-import { currentIssueReview, deliveryIssueReview, independentReviewer, issueReviewStatus, recordIssueReview } from './issue-review.mjs';
+import { classifyDeliveryReviewFailure, currentIssueReview, deliveryIssueReview, independentReviewer, issueReviewStatus, recordIssueReview } from './issue-review.mjs';
 import { collectIssueWorkerMail } from './issue-worker-mail.mjs';
+
+const quoteShell = value => `'${String(value).replaceAll("'", "'\\''")}'`;
+function defaultReviewSubmitCommand() {
+  const projectCli = fileURLToPath(new URL('../../bin/project.mjs', import.meta.url));
+  return `${[process.execPath, projectCli].map(quoteShell).join(' ')} communication submit-review`;
+}
 
 const coordinatorUnavailable = 'Orca 后台派工需要可用协调终端（4330 发件终端不可用或未配置 XIESHU_ORCA_COORDINATOR_HANDLE）';
 const coordinatorPreparations = new Map();
@@ -74,7 +81,7 @@ function currentTask(store, threadId, actor, intake, binding) {
   return {thread, profile: project.profile, policy: policy ?? bindWorktreeScope(repository, workflowId, project.profile.allowedPaths)};
 }
 
-function authorizedScope(request, binding, policy, { diffBaseSha = binding.baseSha, respectSeverity = true } = {}) {
+function authorizedScope(request, binding, policy, { diffBaseSha = binding.baseSha, respectSeverity = true, retrySummary } = {}) {
   const strict = policy.mode === 'strict' || Boolean(policy.allowlist);
   const paths = request.paths ?? (strict ? policy.allowlist : null);
   const outside = strict && paths.filter(path => !policy.allowlist.some(rule => matchesPath(rule, path)));
@@ -88,11 +95,15 @@ function authorizedScope(request, binding, policy, { diffBaseSha = binding.baseS
       {paths: [...new Set([...(outside || []), ...(sensitive || [])])]});
   }
   const {mode = 'full', source} = request.review ?? {};
+  const normalizedRetry = typeof retrySummary === 'string' && retrySummary.trim()
+    ? retrySummary.trim().slice(0, 500)
+    : undefined;
   return {kind: request.kind, objective: request.objective, paths, baseSha: request.sha ?? binding.baseSha,
     ...(request.kind === 'review' && {review: {mode, diffBaseSha,
       ...(binding.sessionId && {executorSessionId: binding.sessionId}),
       ...(source && {source}),
-      ...(respectSeverity === false && {respectSeverity: false})}})};
+      ...(respectSeverity === false && {respectSeverity: false}),
+      ...(normalizedRetry && {retrySummary: normalizedRetry})}})};
 }
 
 function sameWork(left, right) {
@@ -134,7 +145,10 @@ function frozenBrief(record, issueCard) {
     details.push('登记时固定的验收条件：', ...issueCard.acceptance.split('\n').map(line => '> ' + line));
   }
   if (scope.review) {
-    return [...details, ...reviewerBrief(record)].join('\n');
+    return [...details, ...reviewerBrief(record, {
+      submitCommand: defaultReviewSubmitCommand(),
+      retryNotice: scope.review.retrySummary,
+    })].join('\n');
   }
   if (scope.kind === 'candidate') {
     details.push(`本轮候选 ${record.slot}。完成后在当前工作树本地提交，回报完整 SHA、测试与验收证据。`);
@@ -652,7 +666,16 @@ async function verifiedReviewDiffBase(run, treePath, baseSha, candidateSha, diff
 
 /** Verify new review assignments against the delivery handoff and collect mail for an existing assignment. */
 export async function advanceDeliveryCandidateReview(store, registration, candidate,
-  {run = command, observe = readCandidate, operationKey, beforeReviewLaunch, respectSeverity = true} = {}) {
+  {
+    run = command,
+    observe = readCandidate,
+    operationKey,
+    beforeReviewLaunch,
+    respectSeverity = true,
+    retryAttempt = 0,
+    retrySummary,
+    inspectWorkerLifecycle = inspectOrcaWorkerLifecycle,
+  } = {}) {
   const {binding, orcaCallerSessionId} = registration;
   const actor = {role: 'agent', session: store.communicationThread(binding.workflowId)?.sessionId};
   // Orca verifies the inherited caller identity independently of the Issue conversation owner.
@@ -663,7 +686,8 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
   const records = store.issueDelegations(ctx.thread.threadId);
   let record = operationKey ? records.find(item => item.deliveryGateKey === operationKey && isDeepStrictEqual(item.owner, ctx.owner))
     : deliveryIssueReview(records, ctx.owner, candidate?.sha);
-  if (record?.status !== 'assigned' || !record.assignee) {
+  const wasAlreadyAssigned = record?.status === 'assigned' && Boolean(record.assignee);
+  if (!wasAlreadyAssigned) {
     let parentTree, observed;
     try {
       parentTree = (await ctx.parent()).tree;
@@ -676,17 +700,45 @@ export async function advanceDeliveryCandidateReview(store, registration, candid
       return {status: 'candidate-changed'};
     }
     const diffBaseSha = await verifiedReviewDiffBase(run, parentTree.path, binding.baseSha, observed.sha, candidate?.diffBaseSha);
-    const request = normalizeIssueDelegation({key: 'delivery-review-' + observed.sha, kind: 'review', sha: observed.sha,
+    const keySuffix = Number.isSafeInteger(retryAttempt) && retryAttempt > 0 ? `-retry-${retryAttempt}` : '';
+    const request = normalizeIssueDelegation({key: 'delivery-review-' + observed.sha + keySuffix, kind: 'review', sha: observed.sha,
       objective: '核对交付候选的验收条件、代码差异、相关调用者和测试证据，报告可定位的缺陷及影响。',
       review: {required: true, source: '交付会话已交卷'}});
-    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy, {diffBaseSha, respectSeverity}));
+    record = await delegateOne(ctx, request, authorizedScope(request, binding, ctx.policy, {
+      diffBaseSha,
+      respectSeverity,
+      ...(retrySummary && {retrySummary}),
+    }));
   }
+  let reviewAnomaly;
   if (record.status === 'assigned' && !record.reviewReceipt) {
-    await collectIssueWorkerMail(store, ctx.thread, {}, (delegation, conclusion, mail) =>
-      recordIssueReview(store, ctx.thread.threadId, delegation, conclusion, mail), {run, operationId: record.operationId});
+    const alerts = [];
+    const mailReceipt = await collectIssueWorkerMail(store, ctx.thread, {}, (delegation, conclusion, mail) =>
+      recordIssueReview(store, ctx.thread.threadId, delegation, conclusion, mail), {
+      run,
+      operationId: record.operationId,
+      recordAlert: (_delegation, alert) => {
+        alerts.push(alert);
+        return {duplicate: false};
+      },
+    });
+    const refreshed = store.issueDelegations(ctx.thread.threadId).find(item => item.operationId === record.operationId);
+    if (wasAlreadyAssigned && !refreshed?.reviewReceipt && !mailReceipt.unavailable && !mailReceipt.incomplete) {
+      const lifecycle = record.assignee?.dispatchId
+        ? await inspectWorkerLifecycle(record.assignee.dispatchId, record.target?.path ?? record.worktree?.path, run)
+        : null;
+      const anomaly = classifyDeliveryReviewFailure({
+        delegationId: record.operationId,
+        sha: candidate?.sha ?? record.scope?.baseSha,
+        rejected: mailReceipt.rejected,
+        alerts,
+        lifecycle,
+      });
+      if (anomaly && anomaly.kind !== 'read-unavailable') reviewAnomaly = anomaly;
+    }
   }
   return {status: record.status, ...(operationKey && record.operationId && {operationId: record.operationId}),
-    ...(record.reason && {reason: record.reason})};
+    ...(record.reason && {reason: record.reason}), ...(reviewAnomaly && {reviewAnomaly})};
 }
 
 /** Read the original receipt or prove the next substage has not crossed its write boundary. */

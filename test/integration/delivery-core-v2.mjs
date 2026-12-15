@@ -425,13 +425,13 @@ try {
   const runManifestAndAdmissionChecks = async () => {
     const expectedLatestVersions = new Map([
       ['candidate-base', 'v1'],
-      ['review-dispatch', 'v1'],
-      ['candidate-review', 'v4'],
+      ['review-dispatch', 'v2'],
+      ['candidate-review', 'v5'],
       ['push-initial-candidate', 'v2'],
       ['publish-candidate', 'v2'],
       ['publication-readback', 'v1'],
       ['candidate-verification', 'v2'],
-      ['merge-review', 'v4'],
+      ['merge-review', 'v5'],
       ['verification-rerun', 'v1'],
       ['verified-rerun', 'v3'],
       ['merge-candidate', 'v1'],
@@ -447,10 +447,15 @@ try {
     const legacyRerunV2Entries = legacyV1Entries.map(entry =>
       entry.id === 'verified-rerun' ? pinAt(entry, 'v2') : entry);
     const legacyReviewV2Entries = issueDeliveryManifest.entries.map(entry =>
-      ['candidate-review', 'merge-review', 'author-feedback'].includes(entry.id) ? pinAt(entry, 'v2') : entry);
+      entry.id === 'review-dispatch' ? pinAt(entry, 'v1')
+        : ['candidate-review', 'merge-review', 'author-feedback'].includes(entry.id) ? pinAt(entry, 'v2') : entry);
     const legacyReviewV3Entries = issueDeliveryManifest.entries.map(entry =>
-      ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v3')
-        : entry.id === 'author-feedback' ? pinAt(entry, 'v2') : entry);
+      entry.id === 'review-dispatch' ? pinAt(entry, 'v1')
+        : ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v3')
+          : entry.id === 'author-feedback' ? pinAt(entry, 'v2') : entry);
+    const legacyReviewV4Entries = issueDeliveryManifest.entries.map(entry =>
+      entry.id === 'review-dispatch' ? pinAt(entry, 'v1')
+        : ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v4') : entry);
     const legacyV3Providers = Object.fromEntries(legacyReviewV3Entries.map(pin => [pin.id, pin.kind === 'readonly'
       ? {...pin, evaluate: evidence}
       : {...pin, provider: pin.id, dispatch: () => applied({ok: true}), reconcile: assert.fail}]));
@@ -460,6 +465,7 @@ try {
         [21, legacyRerunV2Entries],
         [28, legacyReviewV2Entries],
         [29, legacyReviewV3Entries],
+        [90, legacyReviewV4Entries],
         [27, issueDeliveryManifest.entries],
       ].map(([issue, entries]) => {
         const manifestProviders = Object.fromEntries(entries.map(pin => [pin.id, pin.kind === 'readonly'
@@ -468,7 +474,7 @@ try {
         return run(issue, entries, manifestProviders, async ({handle}) => {
           assert.equal((await handle.result()).phase, 'closed');
         }, (_activities, {threadId, runId}) => {
-          // The production factory must load all historical v1, verified-rerun@v2, review@v2, review@v3, and latest v4/v3 pins.
+          // The production factory must load all historical v1, verified-rerun@v2, review@v2/v3/v4, and latest v5/v2 pins.
           const {validateGateStage} = issueDeliveryCoreActivities({request: {workflowId: threadId, repository,
             stateRoot: root, gateManifest: parseGateManifest(entries)}, project: profile, managed: {}, filename, runId});
           return {validateGateStage};
