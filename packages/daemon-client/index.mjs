@@ -54,11 +54,14 @@ export function createDaemonProxy({
         headers: { authorization: 'Bearer ' + token, ...(write ? { 'content-type': 'application/json' } : {}) },
         body: payload,
       });
-      const body = await response.json().catch(error => {
+      try {
+        return { status: response.status, body: await response.json() };
+      } catch (error) {
         if (!(error instanceof SyntaxError)) throw error;
-        return { error: '控制端沟通接口返回了无法识别的内容', code: 'bad-response' };
-      });
-      return { status: response.status, body };
+        return { status: response.ok ? 502 : response.status, body: {
+          error: '控制端沟通接口返回了无法识别的内容', code: 'bad-response',
+        } };
+      }
     } catch (error) {
       if (error.status) throw error;
       if (write && deadline?.aborted) return { status: 503, body: {

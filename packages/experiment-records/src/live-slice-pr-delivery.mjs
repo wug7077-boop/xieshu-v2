@@ -3,6 +3,7 @@ import { temporalTimeline } from './delivery-event.mjs';
 import { issueSliceSource } from './live-slice-collection.mjs';
 import { eventStatus } from './temporal-event-presentation.mjs';
 import { slicePrCoreState } from './v2-core-state.mjs';
+import { BRANCH } from './project-fields.mjs';
 export { slicePrCoreState };
 
 export const slicePrType = 'slicePrDelivery';
@@ -12,7 +13,6 @@ const identifier = /^[a-zA-Z0-9][\w.-]{0,99}$/;
 const runId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 const sha = /^[a-f0-9]{40}$/;
 const hash = /^[a-f0-9]{64}$/;
-const branch = /^(?!.*\.\.)(?!.*\/\/)[\w-][\w./-]{0,199}$/;
 const parentId = /^slice-pr-[a-f\d]{32}$/;
 const childId = /^(slice-pr-[a-f\d]{32})-(1|2|combined)$/;
 const commonParentPhases = new Set(['delivering', 'merged', 'needs-attention']);
@@ -63,7 +63,7 @@ export function slicePrParent(info, start, input) {
     const expected = id + '-' + (input.mode === 'split' ? index + 1 : 'combined');
     const child = item?.input;
     if (!matches(identifier, item?.id) || child?.workflowId !== expected || child.repository !== input.repository ||
-        !matches(branch, child.branch) || !matches(branch, child.baseBranch) || !matches(sha, child.baseSha) ||
+        !BRANCH.test(child.branch) || !BRANCH.test(child.baseBranch) || !matches(sha, child.baseSha) ||
         !modeAndSource(child.sliceDelivery, id) || child.sliceDelivery.mode !== input.mode || child.sliceDelivery.issue !== input.issue ||
         !sourceSlices(child.sliceDelivery) || (input.mode === 'split' ?
           item.id !== child.sliceDelivery.slices[0].id || item.sha !== child.sliceDelivery.slices[0].sha : item.id !== 'combined')) return null;
@@ -91,7 +91,7 @@ export function slicePrChild(info, start, input) {
       !matches(runId, start.parentWorkflowExecution.runId) || input?.workflowId !== info.workflowId ||
       !modeAndSource(input.sliceDelivery, parent) || !sourceSlices(input.sliceDelivery) ||
       !issueSliceSource(input.repository, input.sliceDelivery.sourceWorkflowId, input.sliceDelivery.issue) ||
-      !matches(hash, input.profileDigest) || !matches(branch, input.branch) || !matches(branch, input.baseBranch) ||
+      !matches(hash, input.profileDigest) || !BRANCH.test(input.branch) || !BRANCH.test(input.baseBranch) ||
       !matches(sha, input.baseSha) || !matches(/^wt2:.+$/, input.workspaceIdentity)) return null;
   const candidateSha = info.type === 'deliveryCoreV2' ? input.target?.sha : input.candidateSha;
   if (!matches(sha, candidateSha) || (info.type === 'deliveryCoreV2' && !pinnedSliceTarget(input, candidateSha))) return null;

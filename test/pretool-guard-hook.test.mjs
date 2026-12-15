@@ -43,7 +43,7 @@ const facts = Object.freeze({
 const payload = (toolName, toolInput, agent = 'claude') => ({
   agent, event: 'PreToolUse', cwd: facts.cwd, toolName, toolInput,
 });
-const shell = (command, agent = 'claude') => payload(agent === 'codex' ? 'Bash' : 'Bash', {command}, agent);
+const shell = (command, agent = 'claude') => payload('Bash', {command}, agent);
 const rule = (toolName, toolInput, agent = 'claude') =>
   evaluatePreToolGuard({payload: payload(toolName, toolInput, agent), facts});
 
@@ -104,6 +104,17 @@ function fixture(t, {bound = true} = {}) {
         return holder ? claims.release({...resource, ...holder}, holder).status : null;
       } finally { claims.close(); }
     },
+    reserveReadonly() {
+      const store = openProjectStore(registry);
+      try {
+        const {projectId} = store.projectIdentity(repository);
+        const acceptance = {projectId, containerId: 'acceptance', instanceId: 'read-only'};
+        store.putContainer({projectId, containerId: acceptance.containerId, name: 'acceptance', businessType: 'acceptance'});
+        store.putInstance(acceptance);
+        store.reserveReadonlyWorkspace({...acceptance, bindingId: 'readonly-fixture',
+          workspaceIdentity: resource.workspaceIdentity, gitDir});
+      } finally { store.close(); }
+    },
   };
 }
 
@@ -141,6 +152,44 @@ test('read-only worktrees deny Git file output, including long-option abbreviati
     'git -C . diff --out=out', 'sh -c "git show --output out"',
   ], {facts: readonly});
   expectRule('pass', ['git diff -- --output', 'git log --format=oneline', 'git show HEAD:docs/a'], {facts: readonly});
+});
+
+test('Codex 补丁按目标和角色检查，Markdown 命令示例只在 Bash 执行时拒绝', async t => {
+  const f = fixture(t);
+  await f.bind('confirmed', 'delivery', ['docs/notes.md']);
+  const command = 'git commit --no-verify';
+  const edit = (field, target = 'docs/notes.md') => invoke(f, JSON.stringify({
+    hook_event_name: 'PreToolUse', cwd: f.tree, tool_name: 'apply_patch',
+    tool_input: {[field]: '*** Begin Patch\n*** Add File: ' + target + '\n+禁止使用 `' + command + '`。\n*** End Patch'},
+  }), {agent: 'codex'});
+  for (const field of ['command', 'patch']) {
+    assert.deepEqual(edit(field), {});
+    assert.match(edit(field, f.registry).hookSpecificOutput.permissionDecisionReason, /控制面/);
+    assert.match(edit(field, '/outside/notes.md').hookSpecificOutput.permissionDecisionReason, /工作树之外/);
+  }
+  assert.ok(denied(pretool(f, command, 'codex')));
+  await f.release();
+  f.reserveReadonly();
+  for (const field of ['command', 'patch']) {
+    assert.match(edit(field).hookSpecificOutput.permissionDecisionReason, /只读验收/);
+  }
+});
+
+test('只读验收三端允许核对来源和基线，仍拒绝分支、远端和文件写入', t => {
+  const f = fixture(t);
+  f.reserveReadonly();
+  const queries = ['git merge-base --is-ancestor main HEAD', 'git rev-list --count main..HEAD',
+    'git branch --show-current', 'git remote get-url origin'];
+  const command = queries.join(' && ');
+  for (const agent of ['claude', 'codex']) assert.deepEqual(pretool(f, command, agent), {});
+  assert.deepEqual(invoke(f, JSON.stringify({hookEventName: 'PreToolUse', cwd: f.tree,
+    toolCall: {name: 'run_command', args: {CommandLine: command}}}), {agent: 'antigravity'}), {decision: 'allow'});
+  expectRule('read-only-workspace', [
+    'git branch feature', 'git branch --show-current -D feature', 'git remote set-url origin other',
+    'git remote add other url', 'git rev-list --count HEAD --output=file', 'git rev-list --out=file HEAD',
+    'git merge-base --is-ancestor main HEAD > result', 'git remote get-url origin && git branch -D feature',
+    'git branch --show-current | tee current', 'git rev-list --count $(git remote remove origin)',
+  ], {facts: {...facts, readonly: true}});
 });
 
 test('AC1 parse and shell splitting separate quoted strings, assignments and redirections', () => {
@@ -1042,15 +1091,7 @@ test('AC2/AC4 Antigravity 状态库不可读 Fail-Closed 与只读验收树写�
 
   // 切换为只读验收工作树，验证写工具、写 Shell 与副作用工具全部被拒，只读查询放行。
   await f.release();
-  const store = openProjectStore(f.registry);
-  try {
-    const {projectId} = store.projectIdentity(repository);
-    const acceptance = {projectId, containerId: 'acceptance', instanceId: 'agy-ro'};
-    store.putContainer({projectId, containerId: acceptance.containerId, name: 'acceptance', businessType: 'acceptance'});
-    store.putInstance(acceptance);
-    store.reserveReadonlyWorkspace({...acceptance, bindingId: 'readonly-agy-fixture',
-      workspaceIdentity: f.resource.workspaceIdentity, gitDir: f.gitDir});
-  } finally { store.close(); }
+  f.reserveReadonly();
 
   const deniedCalls = [
     ['write_file', {Path: path.join(f.tree, 'a.txt')}],

@@ -76,6 +76,16 @@ test('container config DSH bundle reads, writes and streams via its same-origin 
   }
   assert.equal((await patch()).status, 403);
   assert.equal((await patch({Origin: 'http://example.invalid'})).status, 403);
+  const request = globalThis.fetch;
+  const invalid = t.mock.method(globalThis, 'fetch', (url, options) =>
+    url === control.url + '/v1/config/container' && options.method === 'POST'
+      ? new Response('{"private":' + options.headers.authorization)
+      : request(url, options));
+  const malformed = await patch({Origin: origin});
+  invalid.mock.restore();
+  assert.equal(malformed.status, 502);
+  assert.equal(malformed.body.code, 'bad-response');
+  assert.doesNotMatch(JSON.stringify(malformed.body), /private|Bearer/);
   const cursor = store.readChanges().watermark;
   const stream = await fetch(page + 'api/events', {
     headers: {'last-event-id': String(cursor)}, signal: AbortSignal.timeout(5000),

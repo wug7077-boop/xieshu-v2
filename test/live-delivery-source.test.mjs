@@ -3,6 +3,8 @@ import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
 import proto from '@temporalio/proto';
+import { parseProject } from '../src/domain/project.mjs';
+import { issueDeliveryManifest } from '../src/control/issue-delivery-core.mjs';
 import { createLiveDeliverySource } from '../packages/experiment-records/src/live-deliveries.mjs';
 import { slicePrProjection } from '../packages/experiment-records/src/live-slice-pr-delivery.mjs';
 
@@ -60,6 +62,51 @@ function createClient(history, fixtureHistory, queryResult = { phase: 'awaiting-
 function fakeConnection() {
   return { async ensureConnected() {}, async close() {} };
 }
+
+test('真实交付列表、指定 Run 和启动事件按项目接入规则核对仓库与分支', async t => {
+  const start = (await makeHistory(true)).events[0].toJSON();
+  const attrs = start.workflowExecutionStartedEventAttributes;
+  const payload = attrs.input.payloads[0];
+  const initial = JSON.parse(Buffer.from(payload.data, 'base64'));
+  const temporal = createClient(null, await makeHistory(false));
+  const source = createLiveDeliverySource({address: 'fixture', connectionFactory: fakeConnection, clientFactory: () => temporal});
+  t.after(() => source.close());
+  function setStart(input) {
+    payload.data = Buffer.from(JSON.stringify({...initial, ...input})).toString('base64');
+    temporal.histories.set(activeRunId, proto.temporal.api.history.v1.History.fromObject({events: [start]}));
+  }
+  for (const [repository, baseBranch] of [
+    ['local/mock', 'main'], ['local/.github', 'main'], ['local/mock', '发布/稳定'],
+    ['local/mock', 'abc+123'], ['local/mock', 'a'.repeat(201)], ['local/mock', '_topic'],
+  ]) {
+    const project = parseProject({repository, baseBranch});
+    setStart({...project, branch: baseBranch});
+    const [row] = await source.list();
+    assert.equal(row?.repository, repository, baseBranch);
+    const record = await source.read(row.workflowId, row.runId);
+    assert.equal(record.targetBranch, baseBranch);
+    assert.equal(record.phase, 'awaiting-approval');
+    assert.equal(record.events[0]?.branch, baseBranch);
+    const event = await source.event(row.workflowId, 1, row.runId);
+    assert.equal(event.fields.repository, repository);
+    assert.equal(event.fields.targetBranch, baseBranch);
+  }
+  async function rejected(input) {
+    setStart(input);
+    assert.deepEqual(await source.list(), [], JSON.stringify(input));
+    await assert.rejects(source.read(workflowId, activeRunId), {status: 404});
+  }
+  for (const invalid of [{repository: 'owner-/name'}, {repository: 'local/a..b'},
+    {baseBranch: 'topic.lock'}, {baseBranch: 'a'.repeat(256)}, {baseBranch: 'bad//branch'}]) {
+    assert.throws(() => parseProject({repository: 'local/mock', baseBranch: 'main', ...invalid}));
+    await rejected(invalid);
+  }
+  await rejected({branch: 'topic.lock'});
+  await rejected({profileDigest: 'invalid'});
+  await rejected({workflowId: 'other'});
+  attrs.taskQueue.name = 'other';
+  await rejected({});
+});
 
 test('lists only run-task workflows with the exact task queue and bound run input', async () => {
   const history = await makeHistory(true, 78);
@@ -622,8 +669,88 @@ test('工作台从原发布队列回读 v2 子 Run 的查询、批准回执和�
   }
 });
 
+test('普通单从真实门禁清单投影发布、首轮 CI、批准后重测和合并，跳过错误关联的回执', async t => {
+  const repository = 'acme/tool';
+  const id = 'issue-55-' + createHash('sha256').update(repository).digest('hex').slice(0, 24);
+  const taskQueue = 'xieshu-v2-' + id + '-intake';
+  const baseBranch = 'main';
+  const target = {repository, pr: 12, branch: 'xieshu/' + id, sha: 'b'.repeat(40), baseSha: 'c'.repeat(40),
+    policyDigest: 'd'.repeat(64), reportId: 'report-1'};
+  const mergeSha = 'e'.repeat(40);
+  const approval = {repository, pr: target.pr, sha: target.sha, decisionId: 'decision-12'};
+  const verification = {repository, pr: target.pr, headBranch: target.branch, headSha: target.sha, baseBranch,
+    baseSha: target.baseSha, testedSha: 'f'.repeat(40), runId: 7001, attempt: 1};
+  const events = [];
+  const payload = (...args) => ({payloads: args.map(value => ({
+    metadata: {encoding: 'anNvbi9wbGFpbg=='}, data: Buffer.from(JSON.stringify(value)).toString('base64'),
+  }))});
+  function event(type, name, attributes) {
+    const eventId = events.length + 1;
+    events.push({eventId, eventType: 'EVENT_TYPE_' + type, [name + 'EventAttributes']: attributes});
+    return eventId;
+  }
+  function completed(name, args, result) {
+    const scheduledEventId = event('ACTIVITY_TASK_SCHEDULED', 'activityTaskScheduled',
+      {activityType: {name}, input: payload(...args)});
+    return event('ACTIVITY_TASK_COMPLETED', 'activityTaskCompleted', {scheduledEventId, result: payload(result)});
+  }
+  function passed(gateId, receipt, context = {}, extra = {}) {
+    const gate = issueDeliveryManifest.entries.find(entry => entry.id === gateId);
+    const input = {gate, target, instanceId: activeRunId, stage: gate.timing, round: 1,
+      manifestDigest: issueDeliveryManifest.manifestDigest, ...context};
+    if (gate.kind === 'readonly') {
+      return completed('evaluateGate', [input], {...target, verdict: 'pass', evidenceId: 'proof', receipt, ...extra});
+    }
+    const operationKey = 'delivery-gate:' + String(events.length).padStart(64, '0');
+    return completed('dispatchGateOnce', [input, operationKey], {verdict: 'pass', operationKey, receipt, ...extra});
+  }
+  event('WORKFLOW_EXECUTION_STARTED', 'workflowExecutionStarted', {
+    workflowType: {name: 'deliveryCoreV2'}, taskQueue: {name: taskQueue}, originalExecutionRunId: activeRunId,
+    input: payload({workflowId: id, issue: 55, engineVersion: 'v2', repository, baseBranch, gateManifest: issueDeliveryManifest,
+      profileDigest: 'a'.repeat(64), pathPolicyDigest: target.policyDigest}),
+  });
+  const candidate = completed('watchDeliveryTarget', [], {...target, pr: null});
+  passed('publish-candidate', {pr: target.pr, head: target.sha, needsReadback: true}, {target: {...target, pr: null}});
+  const publication = passed('publication-readback');
+  const ci = passed('candidate-verification', verification);
+  passed('candidate-verification', verification, {instanceId: fixtureRunId});
+  passed('candidate-verification', verification, {manifestDigest: '0'.repeat(64)});
+  passed('candidate-verification', verification, {}, {sha: '0'.repeat(40)});
+  passed('candidate-verification', {...verification, headBranch: 'unrelated'});
+  passed('candidate-verification', {...verification, baseSha: '1'.repeat(40)});
+  const accepted = event('WORKFLOW_EXECUTION_UPDATE_ACCEPTED', 'workflowExecutionUpdateAccepted',
+    {acceptedRequest: {input: {name: 'approve', args: payload(approval)}}});
+  event('WORKFLOW_EXECUTION_UPDATE_COMPLETED', 'workflowExecutionUpdateCompleted',
+    {acceptedEventId: accepted, outcome: {success: payload({status: 'accepted', pr: target.pr, sha: target.sha})}});
+  passed('verification-rerun', {runId: 7001, previousAttempt: 1, expectedAttempt: 2}, {approval, verification});
+  const rerun = passed('verified-rerun', {...verification, attempt: 2}, {approval, verification});
+  passed('verified-rerun', {...verification, attempt: 3}, {approval, verification});
+  const merge = passed('merge-candidate', {mergeSha}, {approval});
+  passed('merge-candidate', {mergeSha}, {approval}, {operationKey: 'delivery-gate:' + 'f'.repeat(64)});
+  event('WORKFLOW_EXECUTION_COMPLETED', 'workflowExecutionCompleted',
+    {result: payload({engineVersion: 'v2', phase: 'merged', target, mergeSha})});
+  const temporal = createClient(proto.temporal.api.history.v1.History.fromObject({events}));
+  temporal.executions.splice(0, 2, {workflowId: id + '-intake', runId: activeRunId, type: 'deliveryCoreV2',
+    taskQueue, status: {name: 'COMPLETED'}, startTime: new Date()});
+  const source = createLiveDeliverySource({address: 'fixture', connectionFactory: fakeConnection, clientFactory: () => temporal});
+  t.after(() => source.close());
+  const record = await source.read(id, activeRunId);
+  const evidence = record.gateEvidence;
+  assert.equal(record.ciStatus, 'passed');
+  assert.deepEqual(record.evidenceEvents, {candidate, ci, merge});
+  assert.equal(evidence.publication.eventId, publication);
+  assert.equal(evidence.approval.eventId, accepted);
+  assert.deepEqual(evidence.merge, {eventId: merge, sha: mergeSha});
+  for (const [stage, eventId, attempt] of [['candidate', ci, 1], ['premerge', rerun, 2]]) {
+    const checkUrl = 'https://github.com/acme/tool/actions/runs/7001/attempts/' + attempt;
+    assert.deepEqual(evidence.verification[stage], {eventId, status: 'passed', runId: 7001, attempt, checkUrl,
+      baseSha: target.baseSha, testedSha: verification.testedSha});
+    assert.equal((await source.event(id, eventId, activeRunId)).fields.checkUrl, checkUrl);
+  }
+});
+
 test('工作台在线交付源可列出并只读回读处于审查停损待人工裁决的普通单 PR deliveryCoreV2 Run', async () => {
-  const repository = 'local/mock';
+  const {repository, baseBranch} = parseProject({repository: 'local/.github', baseBranch: '发布/稳定'});
   const issue = 88;
   const id = 'issue-88-' + createHash('sha256').update(repository).digest('hex').slice(0, 24);
   const intakeWorkflowId = id + '-intake';
@@ -640,7 +767,7 @@ test('工作台在线交付源可列出并只读回读处于审查停损待人�
     workflowId: id,
     repository,
     issue,
-    baseBranch: 'main',
+    baseBranch,
     profileDigest: 'a'.repeat(64),
     maxReviewRounds: 3,
     gateManifest: { manifestDigest: 'b'.repeat(64), entries: [] },
@@ -690,7 +817,7 @@ test('工作台在线交付源可列出并只读回读处于审查停损待人�
       workflowExecutionStartedEventAttributes: {
         workflowType: { name: 'issueTaskIntake' },
         taskQueue: { name: taskQueue },
-        input: payload({ workflowId: id, repository, issue, baseBranch: 'main', profileDigest: 'a'.repeat(64) }),
+        input: payload({ workflowId: id, repository, issue, baseBranch, profileDigest: 'a'.repeat(64) }),
       },
     }],
   });
@@ -773,8 +900,11 @@ test('工作台在线交付源可列出并只读回读处于审查停损待人�
     assert.equal(listed[0].workflowType, 'deliveryCoreV2');
     assert.equal(listed[0].issue, issue);
     assert.equal(listed[0].runs.length, 2);
+    assert.equal((await source.event(id, 1, olderRegRunId)).fields.targetBranch, baseBranch);
+    assert.equal((await source.event(id, 1, activeRunId)).repository, repository);
 
     const record = await source.read(id);
+    assert.equal(record.targetBranch, baseBranch);
     assert.deepEqual(temporal.queries, ['state']);
     assert.equal(record.workflowId, id);
     assert.equal(record.temporalWorkflowId, intakeWorkflowId);

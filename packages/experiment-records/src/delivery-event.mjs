@@ -1,15 +1,14 @@
 import { createHash } from 'node:crypto';
 import { initialPushStatus, mergeReceiptStatus, mergeReceiptReason } from '@xieshu-v2/experiment-trace';
-import { historyEventLayer, slicePrGateObservation } from '@xieshu-v2/experiment-trace/layers';
+import { historyEventLayer, ordinaryDeliveryGateObservation, slicePrGateObservation } from '@xieshu-v2/experiment-trace/layers';
 import { describeTemporalEvents } from './temporal-event-presentation.mjs';
 import { validateDeliveryCoreV2State } from './v2-core-state.mjs';
+import { BRANCH, REPOSITORY } from './project-fields.mjs';
 
 const START = 'EVENT_TYPE_WORKFLOW_EXECUTION_STARTED';
 const SCHEDULE = 'EVENT_TYPE_ACTIVITY_TASK_SCHEDULED';
 const ACCEPT = 'EVENT_TYPE_WORKFLOW_EXECUTION_UPDATE_ACCEPTED';
 const SHA = /^[0-9a-f]{40}$/i;
-const REPOSITORY = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9._-]{1,100}$/i;
-const BRANCH = /^(?![-/]|.*(?:\.\.|\/\.|\/\/)|.*\/$)[a-z0-9][a-z0-9._/-]{0,254}$/i;
 const ID = /^[a-z0-9][a-z0-9._:-]{0,199}$/i;
 const REVIEW_RISK_DECISION_ID = /^[^\r\n\u0000-\u001f\u007f]{1,128}$/;
 const TERMINAL_PHASES = ['merged', 'reconciliation-required', 'repair-budget-exhausted'];
@@ -23,9 +22,7 @@ function match(value, expression) {
 }
 
 function repository(value) {
-  const name = match(value, REPOSITORY);
-  if (name.includes('..') || name.endsWith('/.')) invalid();
-  return name;
+  return match(value, REPOSITORY);
 }
 
 function integer(value) {
@@ -118,7 +115,7 @@ function verificationIdentity(proof, input, pr, sha) {
     baseSha: match(proof.baseSha, SHA), testedSha: match(proof.testedSha, SHA)};
 }
 
-const sliceGateActivities = {
+const coreGateActivities = {
   'push-initial-candidate': 'pushInitialCandidate',
   'publish-candidate': 'publishCandidate',
   'publication-readback': 'confirmCreatedPublication',
@@ -128,15 +125,24 @@ const sliceGateActivities = {
   'merge-candidate': 'mergeCandidate',
   'author-feedback': 'sendFeedback',
 };
-const sliceCoreActivities = new Set(['evaluateGate', 'watchGate', 'ensureGateIntent', 'dispatchGateOnce',
+const coreActivities = new Set(['evaluateGate', 'watchGate', 'ensureGateIntent', 'dispatchGateOnce',
   'reconcileGateByOriginalKey', 'watchDeliveryTarget']);
 
-function sliceCoreActivityFields(start, schedule, result, scheduledEventId) {
+function coreActivityFields(start, schedule, result, scheduledEventId) {
   const activityType = schedule.activityType?.name;
   const input = payload(start.input);
-  if (start.workflowType?.name !== 'deliveryCoreV2' || input?.engineVersion !== 'v2' || !input.sliceDelivery) invalid();
+  if (start.workflowType?.name !== 'deliveryCoreV2' || input?.engineVersion !== 'v2') invalid();
+  const ordinary = !input.sliceDelivery;
+  if (ordinary && !Array.isArray(input.gateManifest?.entries)) invalid();
   const repo = repository(input.repository);
   if (activityType === 'watchDeliveryTarget') {
+    if (ordinary) {
+      if (result?.repository !== repo) invalid();
+      return {activity: 'readCandidate', activityType, repository: repo, scheduledEventId,
+        ...(result.pr != null && {pr: integer(result.pr)}),
+        candidateSha: match(result.sha, SHA),
+        ...(result.reportId && {reportFingerprint: fingerprint(result.reportId)})};
+    }
     const prior = payload(schedule.input, 1);
     if (input.maxRepairs !== 1 || input.sliceDelivery.mode !== 'split' || !result || result.sha === input.target?.sha ||
         !['repository', 'branch', 'baseSha', 'policyDigest'].every(key => result[key] === input.target?.[key]) ||
@@ -144,14 +150,23 @@ function sliceCoreActivityFields(start, schedule, result, scheduledEventId) {
     return {activity: 'readCandidate', activityType, repository: repo, scheduledEventId,
       pr: integer(result.pr), candidateSha: match(result.sha, SHA), reportFingerprint: fingerprint(result.reportId)};
   }
-  const gate = slicePrGateObservation(start, schedule, result);
+  const observe = ordinary ? ordinaryDeliveryGateObservation : slicePrGateObservation;
+  const gate = observe(start, schedule, result);
   if (!gate) invalid();
   const {target, gate: {id: gateId}, approval, verification} = gate.context;
   const {verdict, receipt} = gate.result;
-  const activity = sliceGateActivities[gateId];
+  const activity = coreGateActivities[gateId];
+  if (!activity) invalid();
   const candidateSha = match(target.sha, SHA);
   const fields = {activity, activityType, gateId, verdict, repository: repo, scheduledEventId, candidateSha,
     ...(target.pr !== null && {pr: integer(target.pr)})};
+
+  function verified(proof) {
+    // 普通单先启动，稍后才绑定工作树和候选分支。
+    if (ordinary && proof?.baseSha !== target.baseSha) invalid();
+    const scope = ordinary ? {repository: repo, branch: target.branch, baseBranch: input.baseBranch} : input;
+    return verificationIdentity(proof, scope, fields.pr, candidateSha);
+  }
 
   if (gateId === 'candidate-verification' || gateId === 'verified-rerun') {
     fields.verificationStage = gateId === 'candidate-verification' ? 'candidate' : 'premerge';
@@ -159,15 +174,15 @@ function sliceCoreActivityFields(start, schedule, result, scheduledEventId) {
     fields.status = verdict === 'pass' ? 'passed' : verdict === 'reject-to-author' || Object.hasOwn(receipt ?? {}, 'checkUrl')
       ? 'failed' : verdict === 'block-for-human' ? 'stale' : 'pending';
     if (gateId === 'verified-rerun') {
-      const baseline = verificationIdentity(verification, input, fields.pr, candidateSha);
+      const baseline = verified(verification);
       fields.verificationRunId = baseline.verificationRunId;
       fields.expectedAttempt = baseline.verificationAttempt + 1;
       if (verdict === 'pass') {
-        Object.assign(fields, verificationIdentity(receipt, input, fields.pr, candidateSha));
+        Object.assign(fields, verified(receipt));
         if (fields.verificationRunId !== baseline.verificationRunId || fields.verificationAttempt !== fields.expectedAttempt) invalid();
       }
     } else if (verdict === 'pass') {
-      Object.assign(fields, verificationIdentity(receipt, input, fields.pr, candidateSha));
+      Object.assign(fields, verified(receipt));
     }
     Object.assign(fields, ciLink(receipt?.checkUrl, repo));
     const attempt = fields.verificationAttempt ?? fields.expectedAttempt;
@@ -182,13 +197,17 @@ function sliceCoreActivityFields(start, schedule, result, scheduledEventId) {
       return {...fields, head: candidateSha};
     case 'publish-candidate':
     case 'publication-readback':
+      // 普通单核实 PR 与远端分支后仅返回 pass，目标身份由只读证据绑定。
+      if (ordinary && gateId === 'publication-readback' && receipt == null && target.pr !== null) {
+        return {...fields, pr: integer(target.pr), head: candidateSha, status: 'confirmed', remoteHead: candidateSha};
+      }
       if (receipt?.head !== candidateSha || (target.pr !== null && target.pr !== receipt.pr) ||
           (gateId === 'publication-readback' && receipt.remoteHead !== candidateSha)) invalid();
       return {...fields, pr: integer(receipt.pr), head: candidateSha,
         ...(gateId === 'publication-readback' ? {status: 'confirmed', remoteHead: candidateSha} :
           receipt.needsReadback ? {status: 'created'} : {})};
     case 'verification-rerun': {
-      const baseline = verificationIdentity(verification, input, fields.pr, candidateSha);
+      const baseline = verified(verification);
       if (receipt?.runId !== baseline.verificationRunId || receipt?.expectedAttempt !== baseline.verificationAttempt + 1 ||
           receipt?.previousAttempt !== baseline.verificationAttempt) invalid();
       return {...fields, status: 'requested', verificationRunId: baseline.verificationRunId,
@@ -415,28 +434,34 @@ function projectBusinessEvent(event, lookup) {
       const attrs = event.workflowExecutionStartedEventAttributes;
       const input = payload(attrs?.input);
       const workflowType = attrs.workflowType?.name;
-      const core = workflowType === 'deliveryCoreV2' && input?.engineVersion === 'v2' && input.sliceDelivery;
+      const core = workflowType === 'deliveryCoreV2' && input?.engineVersion === 'v2';
+      const ordinary = core && !input.sliceDelivery;
       if (workflowType !== 'autoSinglePr' && !core) invalid();
+      if (ordinary && !Array.isArray(input.gateManifest?.entries)) invalid();
       const issue = input.issue ?? input.sliceDelivery?.issue;
       fields = {
         workflowType,
         repository: repository(input?.repository),
         ...(issue !== undefined && { issue: integer(issue) }),
-        branch: match(input.branch, BRANCH),
         targetBranch: match(input.baseBranch, BRANCH),
-        initialHead: match(input.baseSha, SHA),
-        workspaceFingerprint: fingerprint(input.workspaceIdentity),
-        ...(input.sessionId !== undefined || input.sliceDelivery?.mode !== 'combined' ? {sessionFingerprint: fingerprint(input.sessionId)} : {}),
-        ...(core && {candidateSha: match(input.target?.sha, SHA)}),
       };
+      if (!ordinary) {
+        Object.assign(fields, {
+          branch: match(input.branch, BRANCH),
+          initialHead: match(input.baseSha, SHA),
+          workspaceFingerprint: fingerprint(input.workspaceIdentity),
+          ...(input.sessionId !== undefined || input.sliceDelivery?.mode !== 'combined' ? {sessionFingerprint: fingerprint(input.sessionId)} : {}),
+          ...(core && {candidateSha: match(input.target?.sha, SHA)}),
+        });
+      }
       break;
     }
     case 'EVENT_TYPE_ACTIVITY_TASK_COMPLETED': {
       const attrs = event.activityTaskCompletedEventAttributes;
       const schedule = previous(attrs?.scheduledEventId, SCHEDULE);
       const scheduled = schedule.activityTaskScheduledEventAttributes;
-      fields = sliceCoreActivities.has(scheduled.activityType?.name)
-        ? sliceCoreActivityFields(previous(1, START).workflowExecutionStartedEventAttributes,
+      fields = coreActivities.has(scheduled.activityType?.name)
+        ? coreActivityFields(previous(1, START).workflowExecutionStartedEventAttributes,
           scheduled, payload(attrs.result), Number(schedule.eventId))
         : activityFields(attrs, scheduled, Number(schedule.eventId));
       break;
@@ -802,11 +827,10 @@ const businessEvents = new Set([
 // Read only the public arguments of the product's own activity signatures.
 function scheduleFields(name, input) {
   if (!name || !input) return {};
-  if (sliceCoreActivities.has(name)) return {};
+  if (coreActivities.has(name)) return {};
   const fields = {};
   const task = payload(input);
-  if (typeof task?.repository === 'string' && REPOSITORY.test(task.repository))
-    fields.repository = repository(task.repository);
+  if (task?.repository !== undefined) fields.repository = repository(task.repository);
   if (input.payloads.length < 2) return fields;
   const first = payload(input, 1);
   if (name === 'readCandidate' || name === 'watchCandidate' || name === 'watchIssueReview') {

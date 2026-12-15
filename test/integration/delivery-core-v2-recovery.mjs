@@ -20,6 +20,7 @@ import { deliveryCoreActivities } from '../../src/control/delivery-core-activiti
 import { consumeDeliveryTransitions } from '../../src/control/delivery-transition-consumer.mjs';
 import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../../src/control/issue-delivery-core.mjs';
 import { recoverMergeApprovalCommands } from '../../src/control/merge-approval-client.mjs';
+import { pendingIssueWorkspace } from '../../src/control/run-issue-task.mjs';
 import {
   recoverReviewRiskAcceptanceCommands,
   reviewRiskAcceptanceUpdateId,
@@ -50,7 +51,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   });
 
   function runIssue(issue, body, {reads = {}, watches = {}, effects = {}, observeTransition, terminal,
-    manifestEntries = entries, inputOverrides = {}} = {}) {
+    manifestEntries = entries, inputOverrides = {}, timeoutMs} = {}) {
     let sampled = initial;
     const watchCalls = [];
     const writes = [];
@@ -89,7 +90,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           await observeTransition?.(event);
           return activities.publishTransitionEvent(event, ...args);
         },
-      }), terminal, false, inputOverrides);
+      }), terminal, false, inputOverrides, timeoutMs);
 
     async function observe(change) {
       const next = watchCalls.length;
@@ -201,10 +202,11 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     const releaseWrite = Promise.withResolvers();
     const persistPass = Promise.withResolvers();
     const feedback = Promise.withResolvers();
-    const expiries = [];
+    const reads = [];
+    let readsAtDispatch;
     const expiringRead = context => {
       const expiresAt = Date.now() + 1_500;
-      expiries.push(expiresAt);
+      reads.push({id: context.gate.id, expiresAt});
       return {...evidence(context), expiresAt};
     };
     const confirmed = async () => {
@@ -217,7 +219,9 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       try {
         await handle.executeUpdate('approve', {args: [approval]});
         await writeStarted.promise;
-        await delay(Math.max(...expiries) - Date.now() + 25);
+        // A slow worker can legitimately refresh expired evidence before dispatch.
+        assert.deepEqual(readsAtDispatch.slice(-2).map(read => read.id), ['merge-review', 'verified-rerun']);
+        await delay(readsAtDispatch.at(-1).expiresAt - Date.now() + 25);
         releaseWrite.resolve();
         if (reconcile) {
           await mergeObserved.promise;
@@ -229,7 +233,8 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
         assert.equal(result.phase, 'merged');
         assert.equal(result.mergeSha, mergeSha);
         assert.equal(result.target.baseSha, target.baseSha);
-        assert.equal(expiries.length, 2, 'expired readonly gates must not be replayed after the merge');
+        assert.deepEqual(reads, readsAtDispatch, 'expired readonly gates must not be replayed after the merge');
+        assert.equal(gateCalls(writes, 'merge-candidate').length, 1);
         const [write] = gateCalls(writes, 'merge-candidate');
         assert.deepEqual(gateCalls(reconciliations, 'merge-candidate').map(({key}) => key), reconcile ? [write.key] : []);
         assert.equal(gateCalls(writes, 'author-feedback').length, 0);
@@ -242,7 +247,13 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       'merge-review': expiringRead,
       'verified-rerun': expiringRead,
     }, effects: {
-      'merge-candidate': {dispatch: reconcile ? () => ({status: 'pending'}) : confirmed, reconcile: confirmed},
+      'merge-candidate': {
+        dispatch() {
+          readsAtDispatch = reads.slice();
+          return reconcile ? {status: 'pending'} : confirmed();
+        },
+        reconcile: confirmed,
+      },
       'author-feedback': {dispatch() {
         feedback.resolve({phase: 'author-feedback'});
         return applied({});
@@ -548,6 +559,8 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     assert.deepEqual(mergeReviewContexts.at(-1).reviewRiskAcceptance, passedCandidateReview.reviewRiskAcceptance);
     assert.deepEqual(gateCalls(writes, 'merge-candidate')[0].context.reviewRiskAcceptance, passedCandidateReview.reviewRiskAcceptance);
   }, {
+    // This case starts six real CLI processes in sequence, each with its own Temporal client.
+    timeoutMs: 120_000,
     reads: {
       'candidate-base'(context) {
         baseReads.push(context.target.sha);
@@ -1692,6 +1705,8 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       const realCandidateSha = git('rev-parse', 'HEAD');
       const realTree = await realpath(tree);
       const workspaceIdentity = 'wt2:td02-b1-60';
+      const workerSession = '22222222-2222-4222-8222-222222222260';
+      let stopped = true, stoppedReads = 0, writes = 0;
       const profileDigest = 'b'.repeat(64);
       const pathPolicyDigest = 'c'.repeat(64);
       let githubAttempts = 0;
@@ -1699,11 +1714,35 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       const providers = Object.fromEntries(entries.map(gate => [gate.id, gate.kind === 'readonly'
         ? {...gate, evaluate: evidence}
         : {...gate, provider: gate.id, dispatch: (key, context) => {
+          writes++;
           if (gate.id === 'publish-candidate') return applied({pr, head: context.target.sha});
           if (gate.id === 'merge-candidate') return applied({mergeSha});
           return applied({operationId: key});
         }, reconcile: assert.fail}]));
-      await run(60, entries, providers, async ({handle}) => {
+      await run(60, entries, providers, async ({handle, threadId, runId, service, workflowId}) => {
+        // The checkout advanced, but the bound worker stopped before delivering a candidate.
+        await until('stopped worker is re-observed on the original Run', async () =>
+          stoppedReads >= 2 && (await handle.query('state')).reason === 'worker-session-stopped');
+        assert.equal(githubAttempts, 0);
+        assert.equal(writes, 0);
+        const {items} = await handle.query('continuationState');
+        assert.equal(items.length, 1);
+        assert.match(items[0].next, /异常停止/);
+        consumeDeliveryTransitions(store);
+        const {sessionId} = store.communicationThread(threadId);
+        const {driveState} = service.drive(threadId, {role: 'agent', session: sessionId});
+        assert.equal(driveState.state, 'RUNNABLE');
+        assert.deepEqual(driveState.pending.map(item => item.itemId), [items[0].id]);
+        assert.equal(store.pendingWakeOutbox(threadId).length, 1);
+        const live = createLiveDeliverySource({address});
+        try {
+          const record = await live.read(threadId, runId);
+          assert.equal(record.phase, 'discovering-candidate');
+          assert.equal(record.reason, 'worker-session-stopped');
+          assert.equal(record.verdict, 'block-for-human');
+        } finally { await live.close(); }
+        await Worker.runReplayHistory({workflowBundle}, await handle.fetchHistory(), workflowId);
+        stopped = false;
         for (const [index, seconds] of [5, 10, 20].entries()) {
           const timer = await until('td02 B1 real watch backoff timer ' + index, async () =>
             (await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes)[index],
@@ -1721,6 +1760,10 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
         githubOnline = true;
         const ready = await phase(handle, 'awaiting-approval', 'e60');
         assert.equal(ready.target.sha, realCandidateSha);
+        assert.deepEqual((await handle.query('continuationState')).items, []);
+        consumeDeliveryTransitions(store);
+        assert.equal(store.pendingWakeOutbox(threadId).length, 0);
+        assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'candidate.worker-stopped').length, 1);
         const afterRecovery = await until('td02 B1 post-recovery backoff timer', async () =>
           (await handle.fetchHistory()).events.filter(event => event.timerStartedEventAttributes)[4],
           20_000);
@@ -1743,15 +1786,19 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
             }}});
           }
           if (args[0] === 'agent' && args[1] === 'list') {
-            return JSON.stringify({ok: true, result: {truncated: false, agents: [{orcaSessionId: sourceSession, worktreeId: 'wt-60', state: 'done'}]}});
+            return JSON.stringify({ok: true, result: {truncated: false, agents: [{orcaSessionId: workerSession, worktreeId: 'wt-60', state: 'done'}]}});
           }
           if (args[0] === 'agent' && args[1] === 'show') {
-            return JSON.stringify({ok: true, result: {orcaSessionId: sourceSession, places: [{worktreeId: 'wt-60', state: 'done'}]}});
+            return JSON.stringify({ok: true, result: {orcaSessionId: workerSession, places: [{worktreeId: 'wt-60', state: 'done'}]}});
           }
           if (args[0] === 'agent' && args[1] === 'read') {
-            return JSON.stringify({ok: true, result: {orcaSessionId: sourceSession, state: 'done', entries: [
-              {id: 'e60', kind: 'message', role: 'assistant', text: `ready\nXIESHU_CANDIDATE ${threadId} ${realCandidateSha}`},
-            ]}});
+            const entries = [{kind: 'message', role: 'assistant', text: '正在验证候选'}, {kind: 'error', id: 'stop-60'}];
+            if (stopped) {
+              stoppedReads++;
+              return JSON.stringify({ok: true, result: {orcaSessionId: workerSession, entries}});
+            }
+            entries.push({id: 'e60', kind: 'message', role: 'assistant', text: `ready\nXIESHU_CANDIDATE ${threadId} ${realCandidateSha}`});
+            return JSON.stringify({ok: true, result: {orcaSessionId: workerSession, state: 'done', entries}});
           }
           throw new Error(`unexpected command: ${exe} ${args.join(' ')}`);
         };
@@ -1780,12 +1827,12 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
             binding: {
               input: {
                 workflowId: threadId, repository, issue: 60, profileDigest, pathPolicyDigest,
-                sessionId: sourceSession, branch: target.branch, baseSha: realBaseSha, workspaceIdentity,
+                sessionId: workerSession, branch: target.branch, baseSha: realBaseSha, workspaceIdentity,
               },
               receipt: {
                 result: {
                   worktree: {path: realTree, branch: 'refs/heads/' + target.branch, identity: {key: workspaceIdentity}},
-                  launch: {outcome: {sessionId: sourceSession}},
+                  launch: {outcome: {sessionId: workerSession}},
                 },
               },
             },
@@ -1794,7 +1841,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           watchDeliveryTarget: (taskArg, prior) =>
             production.watchDeliveryTarget({...taskArg, input: {...taskArg.input, commandRunner}}, prior),
         };
-      }, 'CANCELED', false, {}, 60_000);
+      }, 'CANCELED', false, {profileDigest}, 60_000);
     } finally {
       await rm(scratch, {recursive: true, force: true});
     }
@@ -2508,7 +2555,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     };
 
     const makeWorkspaceActivities = ({issue, fixture, faults = {}}) => {
-      const metrics = {planCalls: 0, launchCalls: 0, recoverCalls: 0, creates: 0, agentLaunches: 0, launchOpIds: []};
+      const metrics = {planCalls: 0, launchCalls: 0, recoverCalls: 0, createAttempts: 0, creates: 0, agentLaunches: 0, launchOpIds: []};
       const sessionId = sessionUuid(issue);
       let frozenPlan;
       let tree;
@@ -2541,6 +2588,10 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           }]}});
         }
         if (group === 'worktree' && action === 'create') {
+          metrics.createAttempts++;
+          if (faults.createUnsent && metrics.createAttempts === 1) {
+            return JSON.stringify({ok: false, error: {message: 'transport unavailable', data: {requestSent: false}}});
+          }
           metrics.creates++;
           await gitExec(['worktree', 'add', '--quiet', '-b', frozenPlan.branch, fixture.treePath, frozenPlan.baseRef], fixture.source);
           tree = {
@@ -2550,6 +2601,10 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
             head: fixture.baseSha, baseRef: frozenPlan.baseRef,
             comment: 'xieshu-issue-intake ' + frozenPlan.operationId, displayName: frozenPlan.workflowId,
           };
+          if (faults.conflictingCreateReceipt) {
+            return JSON.stringify({ok: false, error: {message: 'create receipt lost',
+              data: {requestSent: false, operationId: 'native-create-' + issue}}});
+          }
           return JSON.stringify({ok: true, result: {worktree: tree}});
         }
         if (group === 'worktree' && action === 'list') {
@@ -2587,9 +2642,9 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
         }
         throw new Error('unexpected command ' + program + ' ' + args.join(' '));
       };
-      const observeWorktree = async (plan, {recover}) => {
+      const observeWorktree = async (plan, {recover, nativeOperationId}) => {
         try {
-          const receipt = await prepareIssueWorktree(plan, {run: runCmd, recover});
+          const receipt = await prepareIssueWorktree(plan, {run: runCmd, recover, nativeOperationId});
           return {
             status: 'bound',
             binding: {
@@ -2598,18 +2653,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
             },
           };
         } catch (error) {
-          const preCreate = !recover && error.code === 'ISSUE_WORKTREE_PENDING' &&
-            error.preCreateReadUnavailable === true && !error.operationId && !error.writer;
-          return {
-            status: 'pending',
-            nativeOperationId: error.operationId,
-            reason: error.message,
-            ...(error.writer && {writer: error.writer}),
-            ...(preCreate && {
-              preCreateReadUnavailable: true,
-              ...(error.preCreateReadStage && {preCreateReadStage: error.preCreateReadStage}),
-            }),
-          };
+          return pendingIssueWorkspace(error, {recover});
         }
       };
       const activities = {
@@ -2637,9 +2681,10 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           }
           return observeWorktree(plan, {recover: false});
         },
-        async recoverIssueWorkspace(plan) {
+        async recoverIssueWorkspace(plan, nativeOperationId) {
           metrics.recoverCalls++;
-          return observeWorktree(plan, {recover: true});
+          metrics.recoveredOperationId = nativeOperationId;
+          return observeWorktree(plan, {recover: true, nativeOperationId});
         },
         bindDeliveryCore: async () => ({sessionId}),
         watchDeliveryTarget: async () => { await delay(100); return null; },
@@ -2669,7 +2714,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
         activities: {...baseActivities, ...env.activities},
       });
       try {
-        await worker.runUntil(() => verify({handle, workflowId, runId, ...env}), {promiseCompletionTimeout: '5s'});
+        await worker.runUntil(() => verify({handle, workflowId, threadId, runId, ...env}), {promiseCompletionTimeout: '5s'});
       } finally {
         await handle.terminate('pre-create test cleanup').catch(() => {});
       }
@@ -2821,6 +2866,33 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           assert.equal(metrics.creates, 0);
           assert.equal(metrics.agentLaunches, 0);
         }),
+
+        runScenario(77, {createUnsent: true}, async ({handle, workflowId, threadId, runId, metrics, getFrozenPlan}) => {
+          const state = await phase(handle, 'discovering-candidate');
+          assert.equal(state.verdict, undefined);
+          const retry = store.transitionEvents(threadId, runId).filter(row => row.kind === 'workspace.create-unsent');
+          assert.equal(retry.length, 1);
+          assert.equal(retry[0].payload.state.phase, 'launching');
+          assert.equal(retry[0].payload.state.verdict, 'read-unavailable');
+          assert.match(retry[0].payload.state.reason, /建树请求未发出/);
+          assert.deepEqual([metrics.planCalls, metrics.launchCalls, metrics.recoverCalls], [1, 2, 0]);
+          assert.deepEqual(metrics.launchOpIds, [getFrozenPlan().operationId, getFrozenPlan().operationId]);
+          assert.deepEqual([metrics.createAttempts, metrics.creates, metrics.agentLaunches], [2, 1, 1]);
+          const history = await handle.fetchHistory();
+          assert.ok(history.events.some(event => event.timerFiredEventAttributes));
+          await Worker.runReplayHistory({workflowBundle}, history, workflowId);
+        }),
+
+        runScenario(78, {conflictingCreateReceipt: true}, async ({handle, workflowId, threadId, runId, metrics}) => {
+          await phase(handle, 'discovering-candidate');
+          const reconciliation = store.transitionEvents(threadId, runId).filter(row => row.kind === 'workspace.reconciling');
+          assert.equal(reconciliation.length, 1);
+          assert.equal(reconciliation[0].payload.state.verdict, 'reconcile-required');
+          assert.equal(metrics.recoveredOperationId, 'native-create-78');
+          assert.deepEqual([metrics.planCalls, metrics.launchCalls, metrics.recoverCalls], [1, 1, 1]);
+          assert.deepEqual([metrics.createAttempts, metrics.creates, metrics.agentLaunches], [1, 1, 1]);
+          await Worker.runReplayHistory({workflowBundle}, await handle.fetchHistory(), workflowId);
+        }),
       ]);
     } finally {
       await rm(tempRoot, {recursive: true, force: true});
@@ -2835,5 +2907,5 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   const approvalFailed = approvalResults.find(result => result.status === 'rejected');
   if (approvalFailed) throw approvalFailed.reason;
 
-  console.log('deliveryCoreV2 #328+: 42 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence, #420 4330 merge-approval, #421 4330 review-risk-acceptance & #447 pre-create workspace recovery/restart/refusal/replay)');
+  console.log('deliveryCoreV2 #328+: 44 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence, #420 4330 merge-approval, #421 4330 review-risk-acceptance & #447 pre-create workspace recovery/restart/refusal/replay, unsent create & conflicting receipt)');
 }

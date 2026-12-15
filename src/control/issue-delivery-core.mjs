@@ -1,10 +1,11 @@
+import { applied, dispatchDeliveryEffect, githubDeliveryEffects, pending, rejected } from './delivery-effects.mjs';
 import { createHash } from 'node:crypto';
 import { mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { Context } from '@temporalio/activity';
 import { bindDeliveryWriter, checkFeedbackWriter } from '../agents/delivery-writer-binding.mjs';
 import { command } from '../agents/native-orca.mjs';
-import { readCandidate, reconcileFeedback, sendFeedback } from '../agents/orca.mjs';
+import { observeDeliveryCandidate, reconcileFeedback, sendFeedback } from '../agents/orca.mjs';
 import { compactReviewFindings, formatReviewSummary, normalizePathGateDetail } from '../domain/author-feedback.mjs';
 import { evaluateReviewFeedback, parseGateManifest, validateReviewRiskAcceptance } from '../domain/delivery-core.mjs';
 import { partitionReviewFindings } from '../domain/issue-review.mjs';
@@ -84,21 +85,7 @@ const implementationPins = [
   ...upgradedReviewCircuitBreakerPins,
 ];
 
-const applied = receipt => ({status: 'applied', receipt});
-const pending = () => ({status: 'pending'});
-const rejected = (verdict, reason, extra) => ({status: 'rejected', error: {verdict, reason, ...extra}});
-
-function readback(receipt, accepts, project = value => value) {
-  if (receipt?.status === 'confirmed' && accepts(receipt)) return applied(project(receipt));
-  if (receipt?.reason?.includes('unavailable')) throw new Error(receipt.reason);
-  return pending();
-}
-
-function effectError(error, gate) {
-  if (['InitialReadUnavailable', 'MergeCheckPendingBeforeWrite', 'FeedbackTargetUnavailable',
-    'ScopeExtensionLedgerUnreadable'].includes(error?.constructor?.name)) {
-    return rejected('read-unavailable', error.message);
-  }
+function rejectCandidate(error, gate) {
   if (error?.type === 'SensitivePathsBlocked' &&
       ['push-initial-candidate', 'publish-candidate'].includes(gate?.id) &&
       gate?.implementationVersion !== 'v1') {
@@ -106,11 +93,7 @@ function effectError(error, gate) {
     const pathGate = normalizePathGateDetail(raw);
     return rejected('reject-to-author', error.message, pathGate ? {receipt: {kind: 'path-gate', pathGate}} : undefined);
   }
-  if (['SensitivePathsBlocked', 'BaseBranchDiverged', 'MergeVerificationChangedBeforeWrite'].includes(error?.type) ||
-      error?.conflictReason === 'base-diverged') return rejected('reject-to-author', error.message);
-  if (error?.conflictReason) return rejected('block-for-human', error.conflictReason);
-  // No certainty about the external write boundary. The executor will read back the same intent.
-  throw error;
+  return rejected('reject-to-author', error.message);
 }
 
 export function issueDeliveryCoreActivities({request, project, managed, filename, runId, attachIssueConversation,
@@ -320,11 +303,6 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     return {verdict: 'pass', receipt: result.verification};
   }
 
-  function repairFor(context) {
-    const previous = context.previousPublication;
-    return previous?.pr && previous.sha !== context.target.sha ? {pr: previous.pr, previousSha: previous.sha} : undefined;
-  }
-
   const reads = {
     async 'candidate-base'(context) {
       const {task, target} = context;
@@ -398,80 +376,17 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         return receipt ? applied(receipt) : pending();
       },
     },
-    'push-initial-candidate': {
-      async dispatch(_key, context) {
-        const {task, target} = context;
-        if (target.pr) return applied({head: target.sha, observedPr: target.pr});
-        const receipt = await githubFor(context).pushInitialCandidate(task.input, target.sha);
-        return receipt.head === target.sha ? applied(receipt) : pending();
-      },
-      async reconcile(_key, context) {
-        const {task, target} = context;
-        if (target.pr) return applied({head: target.sha, observedPr: target.pr});
-        const receipt = await githubFor(context).reconcileInitialPush(task.input, target.sha);
-        return readback(receipt, observed => observed.remoteHead === target.sha, () => ({head: target.sha}));
-      },
-    },
-    'publish-candidate': {
-      async dispatch(key, context) {
-        const {task, target, previousPublication} = context;
-        if (previousPublication?.sha === target.sha && target.pr) return this.reconcile(key, context);
-        const github = githubFor(context);
-        const initial = !context.previousPublication && !target.pr;
-        const prepared = context.stageOutcomes['push-initial-candidate']?.receipt;
-        const receipt = await github.publishCandidate(task.input, target.sha, repairFor(context),
-          initial ? {...prepared, recordCreatedPr: true} : undefined);
-        if (receipt.status === 'created') {
-          // Persist the exact PR from the create reply even if the follow-up read is temporarily unavailable.
-          return applied({pr: receipt.pr, head: target.sha, needsReadback: true});
+    ...githubDeliveryEffects({
+      githubFor, inputFor: context => context.task.input,
+      async beforeMerge(context) {
+        const review = await reviewFeedback(context, context.review?.operationId, {
+          respectSeverity: mergeReviewRespectsSeverity, honorRiskAcceptance: mergeReviewHonorsRiskAcceptance,
+        });
+        if (review.verdict !== 'pass') {
+          throw Object.assign(new Error('合并前审查证据已变化'), {conflictReason: 'review-changed-before-merge'});
         }
-        return receipt.head === target.sha && Number.isSafeInteger(receipt.pr) && receipt.pr > 0 &&
-          (target.pr === null || target.pr === receipt.pr) ? applied(receipt) : pending();
       },
-      async reconcile(_key, context) {
-        const {task, target} = context;
-        const github = githubFor(context);
-        const repair = repairFor(context);
-        const receipt = await (repair ? github.reconcilePublication(task.input, target.sha, repair) :
-          target.pr ? github.confirmCreatedPublication(task.input, target.sha, target.pr) :
-            github.reconcileInitialPublication(task.input, target.sha));
-        return readback(receipt, observed => observed.head === target.sha && observed.remoteHead === target.sha &&
-          observed.pr > 0 && (target.pr === null || observed.pr === target.pr), ({pr, head}) => ({pr, head}));
-      },
-    },
-    'verification-rerun': {
-      async dispatch(_key, context) {
-        const {task, target, verification, approval} = context;
-        if (!verification || verification.baseSha !== target.baseSha) return rejected('block-for-human', 'verification-baseline-mismatch');
-        return applied(await githubFor(context).requestVerificationRerun(task.input, approval, target.pr, target.sha, verification));
-      },
-      async reconcile(_key, context) {
-        const {task, target, verification} = context;
-        const receipt = await githubFor(context).reconcileVerificationRequest(task.input, target.pr, target.sha, verification);
-        return receipt ? applied(receipt) : pending();
-      },
-    },
-    'merge-candidate': {
-      async dispatch(_key, context) {
-        const {task, target, approval, verification} = context;
-        const receipt = await githubFor(context).mergeCandidate({...task.input, approval, verification}, target.pr, target.sha,
-          {beforeWrite: async () => {
-            if ((await reviewFeedback(context, context.review?.operationId, {
-              respectSeverity: mergeReviewRespectsSeverity,
-              honorRiskAcceptance: mergeReviewHonorsRiskAcceptance,
-            })).verdict !== 'pass') {
-              throw Object.assign(new Error('合并前审查证据已变化'), {conflictReason: 'review-changed-before-merge'});
-            }
-          }});
-        return SHA.test(receipt.mergeSha ?? '') ? applied(receipt) : pending();
-      },
-      async reconcile(_key, context) {
-        const {task, target, approval} = context;
-        const receipt = await githubFor(context).reconcileMerge(task.input, approval);
-        return readback(receipt, observed => observed.pr === target.pr && observed.head === target.sha &&
-          SHA.test(observed.mergeSha ?? ''), ({mergeSha}) => ({mergeSha}));
-      },
-    },
+    }),
     'author-feedback': {
       async dispatch(key, context) {
         const {task} = context;
@@ -525,8 +440,7 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
         try { hold = await assertMayWrite(context); }
         catch (error) { return rejected('read-unavailable', error.message); }
         if (hold) return hold;
-        try { return await effects[id].dispatch(key, context); }
-        catch (error) { return effectError(error, context.gate); }
+        return dispatchDeliveryEffect(effects[id], key, context, failure => rejectCandidate(failure, context.gate));
       },
       reconcile: (key, context) => effects[id].reconcile(key, context),
     };
@@ -579,15 +493,25 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
     async watchDeliveryTarget(task, prior) {
       checkRun();
       const tree = taskPath(task);
+      const previous = prior?.workerStopped ? prior.previous : prior;
       let latest, failed;
       await watchForChange(async () => {
         try {
-          const candidate = await readCandidate(task.input, task.input.baseSha, tree);
-          if (!candidate && !prior) return null;
-          const sha = candidate?.sha ?? (await command('git', ['rev-parse', 'HEAD'], tree)).trim();
-          const reportId = candidate?.reportId ?? (sha === prior?.sha ? prior.reportId : undefined);
-          latest = {repository: request.repository, pr: prior?.pr ?? null, branch: task.input.branch,
-            sha, reportId, baseSha: await currentBase(), policyDigest};
+          const {head, candidate, workerStopped} = await observeDeliveryCandidate(task.input, task.input.baseSha, tree);
+          if (workerStopped) {
+            // A stopped turn must not hide changes to an already reported candidate.
+            latest = {workerStopped, previous};
+            if (previous?.reportId && previous.sha !== head) {
+              latest = {...previous, sha: head, reportId: undefined};
+            } else if (previous?.reportId) {
+              const baseSha = await currentBase();
+              if (previous.baseSha !== baseSha) latest = {...previous, baseSha};
+            }
+          } else if (candidate || previous) {
+            const reportId = candidate?.reportId ?? (head === previous?.sha ? previous.reportId : undefined);
+            latest = {repository: request.repository, pr: previous?.pr ?? null, branch: task.input.branch,
+              sha: head, reportId, baseSha: await currentBase(), policyDigest};
+          } else latest = null;
           return latest;
         } catch (error) {
           failed = error;

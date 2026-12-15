@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
 import { bindDeliveryWriter } from '../src/agents/delivery-writer-binding.mjs';
-import { orca } from '../src/agents/native-orca.mjs';
+import { nativeWriteUnsent, orca } from '../src/agents/native-orca.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
-import { observeBoundCandidate, readCandidate, reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
+import { observeBoundCandidate, observeDeliveryCandidate, readCandidate, reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
 import { createOrcaRun, recoverOrcaRun, startOrcaWorker } from '../src/agents/worker-dispatch.mjs';
 
 const workflowId = 'pilot-workflow';
@@ -30,6 +30,51 @@ test('#309 native errors retain explicit pre-effect refusal from Orca', async ()
   }
 });
 
+test('#448 nativeWriteUnsent accepts clean unsent/no-effects proofs and rejects contradictory evidence', async () => {
+  const runEnvelope = envelope => async () => JSON.stringify(envelope);
+  for (const [args, data] of [
+    [['worktree', 'create'], {requestSent: false}],
+    [['worktree', 'create'], {effectsApplied: false, receipt: {}}],
+    [['orchestration', 'worker-start'], {requestSent: false}],
+    [['orchestration', 'worker-start'], {effectsApplied: false}],
+    [['orchestration', 'run-create'], {requestSent: false}],
+  ]) {
+    await assert.rejects(orca(runEnvelope({ok: false, error: {code: 'transport_unavailable', message: 'unsent', data}}), args),
+      error => nativeWriteUnsent(error) === true);
+  }
+  assert.equal(nativeWriteUnsent(Object.assign(new Error('spawn'), {code: 'ENOENT', syscall: 'spawn orca-ide'})), true);
+  assert.equal(nativeWriteUnsent(Object.assign(new Error('open'), {code: 'ENOENT', syscall: 'open'})), false);
+
+  for (const [args, envelope] of [
+    [['worktree', 'create'], {ok: false, error: {code: 'x', message: 'm', data: {requestSent: false, requestId: 'req-1'}}}],
+    [['worktree', 'create'], {ok: false, error: {code: 'x', message: 'm', data: {requestSent: false, operationId: 'op-1'}}}],
+    [['worktree', 'create'], {ok: false, error: {code: 'x', message: 'm', data: {requestSent: false, worktree: {id: 'r::/p'}}}}],
+    [['worktree', 'create'], {ok: false, error: {code: 'x', message: 'm', data: {requestSent: false, effectsApplied: true}}}],
+    [['orchestration', 'worker-start'], {ok: false, error: {code: 'x', message: 'm', data: {requestSent: false, turnStart: 'observed'}}}],
+    [['orchestration', 'worker-start'], {ok: false, error: {code: 'x', message: 'm', data: {effectsApplied: false, turnStart: true}}}],
+    [['orchestration', 'worker-start'], {ok: false, error: {code: 'x', message: 'm', data: {effectsApplied: false, recovery: {orchestrationRequestId: 'req-2'}}}}],
+    [['orchestration', 'worker-start'], {ok: false, error: {code: 'x', message: 'm', data: {requestSent: false, recovery: {disposition: 'outcome_unknown'}}}}],
+    [['orchestration', 'worker-start'], {ok: false, error: {code: 'x', message: 'm', data: {requestSent: false}}, result: {mutation: {requestId: 'req-3'}}}],
+    [['orchestration', 'run-create'], {ok: false, error: {code: 'x', message: 'm', data: {requestSent: false, operationId: 'op-2'}}}],
+  ]) {
+    await assert.rejects(orca(runEnvelope(envelope), args), error => nativeWriteUnsent(error) === false);
+  }
+});
+
+test('run-create keeps the same recovery identities on successful and failed envelopes', async () => {
+  for (const [result, expected] of [
+    [{run: {id: 'run_42'}}, {runId: 'run_42'}],
+    [{runId: 'run_42'}, {runId: 'run_42'}],
+    [{requestId: 'req_42'}, {requestId: 'req_42'}],
+  ]) {
+    const invoke = async () => JSON.stringify({ok: false, id: 'transport', result, error: {data: {requestSent: false}}});
+    await assert.rejects(createOrcaRun('term_service', 'test', tree, invoke), error => {
+      assert.deepEqual(error.receipt, expected);
+      return !nativeWriteUnsent(error);
+    });
+  }
+});
+
 test('#389 A2 run-create uses the mutation key independently of the transport envelope', async () => {
   const requestId = '92a03510-2c39-40a0-b9c1-0d9a015fd884';
   const invoke = fields => createOrcaRun('term_service', 'xieshu:issue:operation', tree, async () => {
@@ -37,6 +82,8 @@ test('#389 A2 run-create uses the mutation key independently of the transport en
   });
   for (const fields of [
     {error: {data: {orchestrationRequestId: requestId, requestId: 'transport'}}},
+    {error: {data: {orchestrationRequestId: requestId, receipt: {requestId: 'transport'}}}},
+    {error: {data: {receipt: {requestId: 'transport'}}}, result: {mutation: {requestId}}},
     {error: {data: {recovery: {orchestrationRequestId: requestId}}}},
     {result: {mutation: {requestId}}},
   ]) {
@@ -125,7 +172,7 @@ function git(args, cwd = tree) {
 function cliFixture({ finalText = `XIESHU_CANDIDATE ${workflowId} ${head}`, done = true,
   bound = true, sessions = [sessionId], reportedMessage = null, earlierEntries = [], closed = false,
   truncated = false, listWorktreeId = 'repo-id::/tmp/pilot', historySessionId = sessionId,
-  placeStates = [done ? 'done' : 'working'], laterEntries = [] } = {}) {
+  placeStates = [done ? 'done' : 'working'], laterEntries = [], history = {} } = {}) {
   return async (exe, args, options) => {
     if (exe === 'git') {
       if (args[0] === 'remote') return { stdout: 'git@github.com:wug7077-boop/xieshu-v2-pilot.git\n' };
@@ -148,7 +195,7 @@ function cliFixture({ finalText = `XIESHU_CANDIDATE ${workflowId} ${head}`, done
       orcaSessionId: historySessionId, state: done ? 'done' : 'working',
       entries: [...earlierEntries, { kind: 'message', role: 'assistant', text: finalText, messageId: null },
         ...(reportedMessage ? [{ kind: 'message', role: 'user', text: reportedMessage, messageId: 'msg_recovered' }] : []),
-        ...laterEntries],
+        ...laterEntries], ...history,
     } });
     throw new Error(`unexpected Orca command: ${args.join(' ')}`);
   };
@@ -232,6 +279,34 @@ test('reads a completed candidate when its single panel remains working', async 
     observation: await observeBoundCandidate(target),
   }, { candidate: { sha: head, reportId: report.reportId }, observation: { done: true, head, report } });
   assert.equal(await readCandidate(target, head), null);
+});
+
+test('a bound done panel and a final error identify one stopped turn even without history.state', async () => {
+  const progress = {kind: 'message', role: 'assistant', text: '正在验证候选'};
+  const error = {kind: 'error'};
+  const stopped = {state: undefined, entries: [progress, error]};
+  const sample = (history, options) => observeDeliveryCandidate(input(cliFixture({...options, history})));
+  const first = await sample(stopped);
+  assert.equal(first.head, head);
+  assert.equal(first.candidate, null);
+  assert.match(first.workerStopped, /^[a-f0-9]{64}$/);
+  assert.deepEqual(await sample(stopped), first);
+  assert.equal(await readCandidate(input(cliFixture({history: stopped}))), null);
+  const next = await sample({...stopped, entries: [...stopped.entries, {kind: 'message', role: 'user', id: 'resume'}, error]});
+  assert.notEqual(next.workerStopped, first.workerStopped);
+  const old = {kind: 'message', role: 'assistant', text: `XIESHU_CANDIDATE ${workflowId} ${head}`};
+  assert.equal((await sample({entries: [old, error]})).candidate, null);
+  for (const [history, options] of [
+    [{...stopped, truncated: true}], [{...stopped, hasMore: true}], [{...stopped, state: 'working'}],
+    [stopped, {placeStates: ['working']}], [stopped, {placeStates: ['done', 'done']}],
+    [{entries: [old, error, {kind: 'message', role: 'user', text: '继续'}]}],
+    [{entries: [error, progress]}], [{entries: [{...progress, text: 'error'}]}],
+    [{entries: [error, {...old, text: `XIESHU_CANDIDATE wrong-task ${head}`}]}],
+  ]) assert.deepEqual(await sample(history, options), {head, candidate: null});
+  await assert.rejects(sample(stopped, {bound: false}), /not bound/);
+  await assert.rejects(sample(stopped, {truncated: true}), /not unique/);
+  const resumed = await sample({entries: [error, {...old, id: 'resumed-report'}]}, {placeStates: ['working']});
+  assert.deepEqual(resumed, {head, candidate: {sha: head, reportId: 'resumed-report'}});
 });
 
 test('does not treat a working panel as complete without the exact final candidate evidence', async () => {
@@ -480,6 +555,7 @@ test('recovers the original Orca inbox message, rejecting quotes, other subjects
       sends++;
       body = args[args.indexOf('--body') + 1];
       subject = args[args.indexOf('--subject') + 1];
+      assert.equal(args[args.indexOf('--type') + 1], 'handoff');
       throw new Error('response lost');
     }
     if (args[0] === 'agent' && args[1] === 'read') {
@@ -1005,6 +1081,29 @@ test('sendFeedback resolves coordinator --from with clean env and rolls back onl
     /outcome is unresolved/
   );
   assert.equal(withReqAttempts, 1);
+});
+
+test('feedback keeps its original intent on conflicting native send receipts', async () => {
+  process.env.V2_RECEIPT_DIR = path.join(root, 'feedback-conflicts');
+  const fixture = cliFixture();
+  for (const [key, evidence] of Object.entries({
+    nested: {receipt: {message: {id: 'msg_accepted'}}},
+    operation: {operationId: 'op_1'}, applied: {effectsApplied: true},
+  })) {
+    let attempts = 0;
+    const target = input(async (exe, args, options) => {
+      if (args[0] !== 'orchestration' || args[1] !== 'send') return fixture(exe, args, options);
+      attempts++;
+      const failure = JSON.stringify({ok: false, error: {code: 'no_active_sender_terminal',
+        message: 'ambiguous', data: {requestSent: false, ...evidence}}});
+      if (key === 'nested') return failure;
+      throw Object.assign(new Error('exit 1'), {stderr: failure});
+    });
+    const send = () => sendFeedback(target, {key, sha: head});
+    await assert.rejects(send, /ambiguous/);
+    await assert.rejects(send, /outcome is unresolved/);
+    assert.equal(attempts, 1);
+  }
 });
 
 test('renders reviewFeedback block for pre-publish and pre-merge while reconciling legacy v1 intents byte-for-byte', async () => {

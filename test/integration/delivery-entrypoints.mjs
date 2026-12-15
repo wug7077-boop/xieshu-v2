@@ -5,6 +5,7 @@ import path from 'node:path';
 
 // Ordered longest-first (LPT) so concurrent execution and sharding minimize tail wall-clock time.
 const scenarios = [
+  ['issue-intake.mjs', 'review-unsent', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'unsent'}, 72],
   ['slice-pr-delivery.mjs', 'split-repair-lost-feedback', ['split-repair'], {XIESHU_SLICE_LOST_FEEDBACK_TRIAL: '1'}, 67],
   ['slice-pr-delivery.mjs', 'combined-pr', ['combined'], {}, 55],
   ['issue-intake.mjs', 'review-plugin-toggle', [], {XIESHU_ISSUE_CORE_V2_TRIAL: '1', XIESHU_REVIEW_RECOVERY_TRIAL: 'plugin-toggle'}, 36],

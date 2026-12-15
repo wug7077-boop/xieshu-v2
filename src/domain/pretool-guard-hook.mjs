@@ -342,11 +342,15 @@ const COMMIT_GLUED_VALUES = new Set(['u', 'S']);
 // --no-verify 及其唯一前缀缩写（--no-veri、--no-verif）；Git 对更短的 --no-v、--no-ver 报歧义，一并拒绝。
 const noVerify = word => /^--no-v(?:er(?:i(?:f(?:y)?)?)?)?(?![a-z])/i.test(word);
 
-const readonlyGit = new Set(['status', 'log', 'show', 'diff', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file', 'grep', 'blame']);
+const readonlyGit = new Set(['status', 'log', 'show', 'diff', 'ls-files', 'ls-tree', 'rev-parse', 'cat-file', 'grep', 'blame',
+  'merge-base', 'rev-list']);
 // Git also accepts unambiguous long-option prefixes. Arguments after -- are paths.
-function gitWritesInReadonly(git) {
-  if (!readonlyGit.has(git.sub)) return true;
-  for (const arg of git.args) {
+function gitWritesInReadonly({sub, args}) {
+  // branch 和 remote 同时支持写入，只允许核对当前分支和远端地址的查询形式。
+  const query = (sub === 'branch' && args.length === 1 && args[0] === '--show-current') ||
+    (sub === 'remote' && args.length === 2 && args[0] === 'get-url' && !args[1].startsWith('-'));
+  if (!query && !readonlyGit.has(sub)) return true;
+  for (const arg of args) {
     if (arg === '--') break;
     if (/^--o(?:u(?:t(?:p(?:u(?:t)?)?)?)?)?(?:=|$)/.test(arg)) return true;
   }
@@ -656,9 +660,10 @@ export function evaluatePreToolGuard({payload, facts}) {
   if (!payload || payload.malformed || payload.event !== 'PreToolUse' || !facts) return pass();
   const tool = payload.toolName.split('.').at(-1);
   const antigravity = payload.agent === 'antigravity';
+  // Codex 的 apply_patch 也用 command 携带补丁正文。仅命令工具需要 Shell 解析。
   const command = antigravity
     ? (tool === 'run_command' ? (payload.toolInput?.CommandLine ?? payload.toolInput?.command) : undefined)
-    : (payload.toolInput?.command ?? payload.toolInput?.cmd);
+    : (tool === 'Bash' ? (payload.toolInput?.command ?? payload.toolInput?.cmd) : undefined);
   const commandBase = antigravity && tool === 'run_command' && typeof payload.toolInput?.Cwd === 'string' && payload.toolInput.Cwd
     ? configPath(payload.cwd, payload.toolInput.Cwd, facts.home)
     : facts.cwd;

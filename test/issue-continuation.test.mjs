@@ -157,6 +157,7 @@ test('Orca 续办复核原结构化会话和身份，按原请求与原邮件核
     if (group === 'orchestration' && cmd === 'send') {
       nativeSends++;
       assert.equal(argv[argv.indexOf('--to') + 1], recipient);
+      assert.equal(argv[argv.indexOf('--type') + 1], 'handoff');
       return JSON.stringify({ ok: false, error: { code: 'receipt_lost', data: { orchestrationRequestId: 'native-original' } } });
     }
     return JSON.stringify({ ok: true, result });
@@ -175,4 +176,32 @@ test('Orca 续办复核原结构化会话和身份，按原请求与原邮件核
   assert.deepEqual(await transport.receipt(sessionId, mail, attempt), { messageId: 'msg_original' });
   assert.deepEqual(await transport.receipt(sessionId, mail, attempt, (await locate()).transcript), { messageId: 'msg_original', observed: true });
   assert.equal(nativeSends, 1);
+});
+
+test('续办只认本次 handoff 的唯一原件，兼容 Orca 单引号回执和邮件说明', async () => {
+  const sender = issueContinuationOrca();
+  const mail = {subject: '协枢待办 event-1', body: '请回读\n事件 #42'};
+  const envelope = [
+    '──── From: TERM_1 (term_1) (handoff) ────',
+    'Subject: ' + mail.subject, mail.body,
+    `[Reply: orca orchestration reply --id msg_42 --from orca_session_id:${sessionId} --body '...']`,
+    '────────────────────────────────────────────────────────────',
+    '', '[Agent mail. Status never wakes: read the task.]',
+  ].join('\n');
+  const observe = (...texts) => sender.receipt(sessionId, mail, {}, {
+    orcaSessionId: sessionId, entries: texts.map(text => ({kind: 'message', role: 'user', text})),
+  });
+  assert.deepEqual(await observe(envelope), {messageId: 'msg_42', observed: true});
+  assert.deepEqual(await observe(envelope, envelope.replace('msg_42', 'msg_other')), {});
+  const first = envelope.split('\n\n[Agent mail.')[0].replace('handoff', 'status').replace('msg_42', 'msg_first');
+  const batch = '[Orca: 2 messages, oldest first; a later message from the same sender may supersede an earlier one.]\n\n'
+    + first + '\n\n' + envelope;
+  assert.deepEqual(await observe(batch), {});
+  assert.deepEqual(await observe(batch.replace('事件 #42', '另一条\n\n事件')), {messageId: 'msg_42', observed: true});
+  assert.deepEqual(await observe(batch.replace('msg_42', 'msg_first').replace('2 messages', '3 messages')), {});
+  for (const other of [envelope.replace('handoff', 'question'), envelope.replace('event-1', 'event-2'),
+    envelope.replace(sessionId, '00000000-0000-4000-8000-000000000099'),
+    envelope.replace('#42', '#43'), envelope + '\n引用', '转发\n' + envelope]) {
+    assert.deepEqual(await observe(other), {});
+  }
 });

@@ -48,14 +48,66 @@ function row(event, stage, title, layer, outcome, input, output, decision, relat
     relatedEventIds: related.map(id), technical: false, evidence: 'history'};
 }
 
-export function deliveryCoreActivityRow(start, schedule, event) {
+export function ordinaryDeliveryGateObservation(start, schedule, result) {
   if (start?.workflowType?.name !== DELIVERY_CORE) return null;
   const request = corePayload(start.input);
   if (request?.engineVersion !== 'v2' || request.sliceDelivery) return null;
+  const activity = schedule?.activityType?.name;
+  const context = corePayload(schedule?.input);
+  const gate = context?.gate;
+  const manifest = request.gateManifest;
+  if (!Object.hasOwn(definitions, gate?.id) || !Array.isArray(manifest?.entries) ||
+      !manifest.manifestDigest || !start.originalExecutionRunId) return null;
+  const pin = manifest.entries.find(entry => entry?.id === gate.id);
+  const readonly = pin?.kind === 'readonly';
+  const target = context.target;
+  const policyDigest = request.pathPolicyDigest ?? request.profileDigest;
+  if (!pin || !Object.keys(pin).every(key => pin[key] === gate[key]) || context.stage !== pin.timing ||
+      context.manifestDigest !== manifest.manifestDigest || context.instanceId !== start.originalExecutionRunId ||
+      !Number.isSafeInteger(context.round) || context.round < 1 || target?.repository !== request.repository ||
+      !safeSha(target?.sha) || !safeSha(target?.baseSha) || !(target.pr === null || prNumber(target.pr)) ||
+      typeof target.branch !== 'string' || !target.branch ||
+      (policyDigest && target.policyDigest !== policyDigest) ||
+      !(readonly ? readActivities : effectActivities).has(activity) || !verdicts.has(result?.verdict)) return null;
+  const operationKey = readonly ? undefined : corePayload(schedule.input, 1);
+  if (!readonly && (!KEY.test(operationKey ?? '') || result.operationKey !== operationKey)) return null;
+  if (readonly && ['pass', 'wait', 'reject-to-author', 'block-for-human'].includes(result.verdict) &&
+      (!result.evidenceId || !['repository', 'pr', 'branch', 'sha', 'baseSha', 'policyDigest'].every(key => result[key] === target[key]))) return null;
+
+  return {context, result, readonly, operationKey};
+}
+
+function gateRow(start, schedule, event, result) {
+  const scheduled = schedule.activityTaskScheduledEventAttributes;
+  const observation = ordinaryDeliveryGateObservation(start, scheduled, result);
+  if (!observation) return null;
+  const {context, readonly, operationKey} = observation;
+  const {gate, target} = context;
+  const activity = scheduled.activityType.name;
+  const [stage, title] = definitions[gate.id];
+  const recovery = activity === 'reconcileGateByOriginalKey';
+  const receipt = result.receipt;
+  return {...row(event, stage + (recovery ? '-reconciliation' : ''), recovery ? '沿原键只读核对 · ' + title : title,
+    readonly ? 'domain' : 'pattern', result.verdict,
+    fields({candidateSha: target.sha, baseSha: target.baseSha, pr: target.pr, round: context.round, operationKey}),
+    fields({verdict: result.verdict, status: ['passed', 'failed', 'pending', 'confirmed'].includes(receipt?.status) ? receipt.status : undefined,
+      pr: prNumber(receipt?.pr) ? receipt.pr : undefined, head: safeSha(receipt?.head), remoteHead: safeSha(receipt?.remoteHead),
+      mergeSha: safeSha(receipt?.mergeSha), testedSha: safeSha(receipt?.testedSha),
+      attempt: Number.isSafeInteger(receipt?.attempt) ? receipt.attempt : undefined,
+      expectedAttempt: Number.isSafeInteger(receipt?.expectedAttempt) ? receipt.expectedAttempt : undefined}),
+    recovery ? '使用原意图的操作键查证外部结果。' : readonly ? '按固定清单核对本轮候选与观测证据。' : '分离式门禁执行器按意图账本派发一次。',
+    [schedule]), iteration: context.round};
+}
+
+export function deliveryCoreActivityRow(start, schedule, event) {
   const scheduled = schedule?.activityTaskScheduledEventAttributes;
   const activity = scheduled?.activityType?.name;
-  const context = corePayload(scheduled?.input);
   const result = corePayload(event.activityTaskCompletedEventAttributes?.result);
+  if (readActivities.has(activity) || effectActivities.has(activity)) return gateRow(start, schedule, event, result);
+  if (start?.workflowType?.name !== DELIVERY_CORE) return null;
+  const request = corePayload(start.input);
+  if (request?.engineVersion !== 'v2' || request.sliceDelivery) return null;
+  const context = corePayload(scheduled?.input);
   if (activity === 'watchDeliveryTarget' && result?.repository === request.repository && safeSha(result.sha) && REPORT.test(result.reportId ?? '')) {
     return row(event, 'candidate-read', '读取原会话候选', 'pattern', 'observed',
       {previousSha: safeSha(corePayload(scheduled.input, 1)?.sha)},
@@ -97,35 +149,7 @@ export function deliveryCoreActivityRow(start, schedule, event) {
       fields({phase: /^[a-z-]{1,60}$/.test(phase) ? phase : undefined, verdict: verdicts.has(verdict) ? verdict : undefined,
         sequence: result.sequence}), '原 Run 的状态跃迁已由 SQLite 确认。', [schedule]), technical: true};
   }
-  const gate = context?.gate;
-  const manifest = request.gateManifest;
-  if (!Object.hasOwn(definitions, gate?.id) || !Array.isArray(manifest?.entries)) return null;
-  const pin = manifest.entries.find(entry => entry?.id === gate.id);
-  const readonly = pin?.kind === 'readonly';
-  const target = context.target;
-  if (!pin || !Object.keys(pin).every(key => pin[key] === gate[key]) || context.stage !== pin.timing ||
-      context.manifestDigest !== manifest.manifestDigest || context.instanceId !== start.originalExecutionRunId ||
-      !Number.isSafeInteger(context.round) || context.round < 1 || target?.repository !== request.repository ||
-      !safeSha(target?.sha) || !safeSha(target?.baseSha) || !(target.pr === null || prNumber(target.pr)) ||
-      !(readonly ? readActivities : effectActivities).has(activity) || !verdicts.has(result?.verdict)) return null;
-  const operationKey = readonly ? undefined : corePayload(scheduled.input, 1);
-  if (!readonly && (!KEY.test(operationKey ?? '') || result.operationKey !== operationKey)) return null;
-  if (readonly && ['pass', 'wait', 'reject-to-author', 'block-for-human'].includes(result.verdict) &&
-      (!result.evidenceId || !['repository', 'pr', 'branch', 'sha', 'baseSha', 'policyDigest'].every(key => result[key] === target[key]))) return null;
-
-  const [stage, title] = definitions[gate.id];
-  const recovery = activity === 'reconcileGateByOriginalKey';
-  const receipt = result.receipt;
-  return {...row(event, stage + (recovery ? '-reconciliation' : ''), recovery ? '沿原键只读核对 · ' + title : title,
-    readonly ? 'domain' : 'pattern', result.verdict,
-    fields({candidateSha: target.sha, baseSha: target.baseSha, pr: target.pr, round: context.round, operationKey}),
-    fields({verdict: result.verdict, status: ['passed', 'failed', 'pending', 'confirmed'].includes(receipt?.status) ? receipt.status : undefined,
-      pr: prNumber(receipt?.pr) ? receipt.pr : undefined, head: safeSha(receipt?.head), remoteHead: safeSha(receipt?.remoteHead),
-      mergeSha: safeSha(receipt?.mergeSha), testedSha: safeSha(receipt?.testedSha),
-      attempt: Number.isSafeInteger(receipt?.attempt) ? receipt.attempt : undefined,
-      expectedAttempt: Number.isSafeInteger(receipt?.expectedAttempt) ? receipt.expectedAttempt : undefined}),
-    recovery ? '使用原意图的操作键查证外部结果。' : readonly ? '按固定清单核对本轮候选与观测证据。' : '分离式门禁执行器按意图账本派发一次。',
-    [schedule]), iteration: context.round};
+  return null;
 }
 
 function requireProof(ok, reason) {

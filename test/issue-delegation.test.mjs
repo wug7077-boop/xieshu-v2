@@ -12,6 +12,7 @@ import { communicationClient, listenCommunication } from '../src/control/communi
 import { issueCoordinatorSettings } from '../src/control/controller-wake-client.mjs';
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation, reconcileDeliveryCandidateReview } from '../src/control/issue-delegation.mjs';
+import { dispatchOnce, ensureIntent, reconcileByOriginalKey } from '../src/control/separated-gate-executor.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { putSetting, setSetting } from './fixtures/config-settings.mjs';
@@ -47,7 +48,7 @@ const candidate = {key: 'implementation', round: 'r1', kind: 'candidate', object
 const acceptance = 'AC1 核对固定基线\nAC2 回报测试证据';
 
 // 钩子开关固定在建树计划里：由原工单登记的 Activity 交给派工入口。
-async function fixture(t, {enableHooks = false, background = false, openPathPolicy = false} = {}) {
+async function fixture(t, {enableHooks = false, background = false, openPathPolicy = false, monotonicNow} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-issue-delegation-test-'));
   const git = (cwd, ...args) => command('git', args, cwd).then(value => value.trim());
   let listening, store;
@@ -98,7 +99,7 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
       finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
   }
 
-  const state = {starts: [], creates: [], loseCreate: false, loseStart: false, holdReadback: false, holdB: false,
+  const state = {starts: [], creates: [], createAttempts: 0, workerStartAttempts: 0, loseCreate: false, loseStart: false, holdReadback: false, holdB: false,
     failNextSessionList: 0, runLookups: [], runListReads: 0,
     terminal: false, mail: [], runs: [], runCurrent: [], inboxes: [], checkedTerminals: [], senderAvailable: true,
     advertisedHandle: COORDINATOR, coordinatorTerminal: {handle: COORDINATOR, connected: true, writable: true,
@@ -119,13 +120,28 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
     switch (args.slice(0, 2).join(' ')) {
       case 'repo list': return reply({repos: [repo]});
       case 'worktree list': return reply({worktrees: trees});
-      case 'worktree show': return reply({worktree: lookup(option('--worktree'))});
+      case 'worktree show': {
+        const worktree = lookup(option('--worktree'));
+        if (state.showWorktreeError && worktree?.parentWorktreeId) {
+          if (state.showWorktreeError instanceof Error) throw state.showWorktreeError;
+          return JSON.stringify({ok: false, error: state.showWorktreeError});
+        }
+        return reply({worktree});
+      }
       case 'worktree set': {
         const worktree = lookup(option('--worktree'));
+        if (state.setWorktreeError) {
+          if (state.setWorktreeError instanceof Error) throw state.setWorktreeError;
+          return JSON.stringify({ok: false, error: state.setWorktreeError});
+        }
         worktree.displayName = option('--display-name');
         return reply({worktree});
       }
       case 'worktree create': {
+        state.createAttempts++;
+        await state.beforeCreate?.();
+        if (state.createError instanceof Error) throw state.createError;
+        if (state.createError) return JSON.stringify({ok: false, error: state.createError});
         const parent = lookup(option('--parent-worktree'));
         const worktree = await createTree({name: option('--name'), branch: option('--branch'), base: option('--base-branch'),
           issue: Number(option('--issue')), parent: parent.id, comment: option('--comment')});
@@ -175,9 +191,12 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
           state.runs.map(item => ({id: item.runId, coordinator_handle: state.hideRunCoordinator ? null : item.coordinator,
             objective: item.objective}))});
       case 'orchestration worker-start': {
+        state.workerStartAttempts++;
         const worktree = lookup(option('--worktree'));
         const brief = await readFile(option('--spec-file'), 'utf8');
         const coordinator = option('--from');
+        await state.beforeWorkerStart?.();
+        if (state.workerRefusal instanceof Error) throw state.workerRefusal;
         if (state.workerRefusal) return JSON.stringify({ok: false, error: state.workerRefusal});
         const agent = option('--agent');
         const model = args.includes('--model') ? option('--model') : null;
@@ -264,7 +283,7 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
   const id = communicationThreadId(REPOSITORY, {issue: 1}).threadId;
   const otherId = communicationThreadId(REPOSITORY, {issue: 2}).threadId;
   const service = communicationService(store, {run});
-  const gateway = background ? wakeGateway(store, filename, {transport: {
+  const gateway = background ? wakeGateway(store, filename, {monotonicNow, transport: {
     senderTerminalHandle: async () => state.senderAvailable ? state.advertisedHandle : null,
   }}) : undefined;
   const listen = port => listenCommunication(service, {port, delegations, wakeGateway: gateway});
@@ -1776,7 +1795,8 @@ test('TD-01a B2: legacy v1/v2 Runs dispatch strict-findings brief while v3 Runs 
 });
 
 test('#392 AC2: independent review frozenBrief forwards issueCard scope/excluded and enforces non-expansion red line', async t => {
-  const f = await fixture(t, {background: true});
+  // This fixture probes the sender once. Multiple real Git worktrees can outlast that probe on slow hosts.
+  const f = await fixture(t, {background: true, monotonicNow: () => 0});
   const parent = f.trees.find(tree => tree.linkedIssue === 1);
   const fullCard = {
     scope: '仅修改 src/domain/issue-card.mjs 与 src/control/issue-delegation.mjs',
@@ -1886,4 +1906,449 @@ test('#392 AC2: independent review frozenBrief forwards issueCard scope/excluded
   assert.equal(nestedSubReview.status, 'assigned');
   const review5 = f.store.issueDelegations(f.id).find(item => item.operationId === nestedSubReview.operationId);
   assert.ok(review5.brief.includes('登记时固定的排除（非目标）：\n> ### 方案\n> 迁移数据库'));
+});
+
+for (const [label, failure] of [
+  ['requestSent=false', {code: 'transport_unavailable', message: '建树请求未发送', data: {requestSent: false}}],
+  ['effectsApplied=false', {code: 'worktree_create_refused', message: '建树未生效', data: {effectsApplied: false}}],
+  ['spawn ENOENT', Object.assign(new Error('spawn orca-ide ENOENT'), {code: 'ENOENT', syscall: 'spawn orca-ide'})],
+]) {
+  test(`#448 AC1/AC2: worktree create ${label} without receipt resets attempt, reports unsent and recovers`, async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    f.state.createError = failure;
+    const first = await advance();
+    assert.equal(first.status, 'read-unavailable');
+    assert.equal(first.reason, failure.message);
+    assert.equal(record().treeAttempted, undefined);
+    assert.equal(record().treeAttemptId, undefined);
+    assert.equal(record().target, undefined);
+    assert.equal(f.state.createAttempts, 1);
+    assert.equal(f.state.creates.length, 0);
+    assert.equal(f.state.starts.length, 0);
+    assert.deepEqual(await reconcile(), {status: 'unsent'});
+
+    f.state.createError = undefined;
+    const assigned = await advance();
+    assert.deepEqual(assigned, {status: 'assigned', operationId: record().operationId});
+    assert.equal(record().operationId, first.operationId);
+    assert.deepEqual(await reconcile(), {operationId: assigned.operationId});
+    assert.equal(f.state.creates.length, 1);
+    assert.equal(f.state.starts.length, 1);
+    const {operation} = await readWorktreeWriter(record().target.path,
+      {repository: REPOSITORY, workspaceIdentity: record().target.identity});
+    assert.equal(operation.launchState, 'confirmed');
+    assert.equal(operation.sessionId, record().assignee.sessionId);
+    const publicRecord = (await f.main.delegations(f.id)).delegations[0];
+    assert.equal(Object.hasOwn(publicRecord, 'treeAttemptId'), false);
+    assert.equal(Object.hasOwn(publicRecord, 'treeAttempted'), false);
+  });
+}
+
+for (const [label, failure] of [
+  ['requestSent=false', {code: 'transport_unavailable', message: '派工请求未发送', data: {requestSent: false}}],
+  ['effectsApplied=false', {code: 'worker_start_refused', message: '派工未生效', data: {effectsApplied: false}}],
+  ['spawn ENOENT', Object.assign(new Error('spawn orca-ide ENOENT'), {code: 'ENOENT', syscall: 'spawn orca-ide'})],
+]) {
+  test(`#448 AC1/AC2: worker-start ${label} without receipt resets writer claim, reports unsent and recovers`, async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    f.state.workerRefusal = failure;
+    const first = await advance();
+    assert.deepEqual(first, {status: 'read-unavailable', reason: failure.message});
+    const original = record();
+    assert.equal(original.receipt, undefined);
+    assert.equal(f.state.creates.length, 1);
+    assert.equal(f.state.starts.length, 0);
+    assert.equal(f.state.workerStartAttempts, 1);
+    const beforeRecovery = await readWorktreeWriter(original.target.path,
+      {repository: REPOSITORY, workspaceIdentity: original.target.identity});
+    assert.equal(beforeRecovery.operation.launchState, 'reserved');
+    assert.deepEqual(await reconcile(), {status: 'unsent'});
+
+    f.state.workerRefusal = undefined;
+    const assigned = await advance();
+    assert.deepEqual(assigned, {status: 'assigned', operationId: original.operationId});
+    assert.deepEqual(await reconcile(), {operationId: original.operationId});
+    assert.equal(f.state.creates.length, 1);
+    assert.equal(f.state.runs.length, 1);
+    assert.equal(f.state.starts.length, 1);
+    assert.equal(record().coordinatorRunId, original.coordinatorRunId);
+    const afterRecovery = await readWorktreeWriter(original.target.path,
+      {repository: REPOSITORY, workspaceIdentity: original.target.identity});
+    assert.equal(afterRecovery.operation.launchState, 'confirmed');
+    assert.equal(afterRecovery.operation.sessionId, record().assignee.sessionId);
+  });
+}
+
+test('#448 AC1: manual chat-coordinator delegation recovers from worker-start requestSent=false without forcing terminal coordinator', async t => {
+  const f = await fixture(t);
+  f.state.workerRefusal = {code: 'transport_unavailable', message: '派工请求未发送', data: {requestSent: false}};
+  const pending = await f.main.delegate(f.id, worker);
+  assert.equal(pending.status, 'pending-reconciliation');
+  const stored = f.store.issueDelegations(f.id)[0];
+  assert.equal(stored.requireTerminalCoordinator, undefined);
+  assert.equal(f.state.creates.length, 1);
+  assert.equal(f.state.starts.length, 0);
+
+  f.state.workerRefusal = undefined;
+  const assigned = await f.main.delegate(f.id, worker);
+  assert.equal(assigned.status, 'assigned');
+  assert.equal(assigned.operationId, pending.operationId);
+  assert.equal(f.state.creates.length, 1);
+  assert.equal(f.state.starts.length, 1);
+});
+
+test('#448 AC2: contradictory evidence on worktree create or worker-start stays read-only pending and never resends', async t => {
+  const contradictory = [
+    ['requestId', {code: 'transport_unavailable', message: '带 requestId', data: {requestSent: false, requestId: 'req-contradict'}}],
+    ['orchestrationRequestId', {code: 'transport_unavailable', message: '带 orchestrationRequestId', data: {effectsApplied: false, orchestrationRequestId: 'req-orch'}}],
+    ['operationId', {code: 'worktree_refused', message: '带 operationId', data: {requestSent: false, operationId: 'op-contradict'}}],
+    ['turnStart string', {code: 'worker_refused', message: '带 turnStart', data: {requestSent: false, turnStart: 'observed'}}],
+    ['turnStart boolean', {code: 'worker_refused', message: '带布尔 turnStart', data: {effectsApplied: false, turnStart: true}}],
+    ['effectsApplied true', {code: 'contradict', message: '副作用矛盾', data: {requestSent: false, effectsApplied: true}}],
+    ['opaque receipt', {code: 'contradict', message: '非空回执', data: {requestSent: false, receipt: {opaque: 'v'}}}],
+  ];
+  for (const [label, error] of [...contradictory,
+    ['worktree payload', {code: 'contradict', message: '带工作树回执', data: {requestSent: false, worktree: {id: 'r::/p'}}}],
+  ]) {
+    await t.test('worktree create ' + label, async t => {
+      const f = await fixture(t, {background: true});
+      const {advance, reconcile, record} = backgroundReview(f);
+      f.state.createError = error;
+      assert.equal((await advance()).status, 'pending-reconciliation');
+      assert.equal(record().treeAttempted, true);
+      assert.equal(await reconcile(), null);
+      f.state.createError = undefined;
+      assert.equal((await advance()).status, 'pending-reconciliation');
+      assert.equal(f.state.createAttempts, 1);
+      assert.equal(f.state.creates.length, 0);
+      assert.equal(f.state.starts.length, 0);
+    });
+  }
+  for (const [label, error] of contradictory) {
+    await t.test('worker-start ' + label, async t => {
+      const f = await fixture(t, {background: true});
+      const {advance, reconcile, record} = backgroundReview(f);
+      f.state.workerRefusal = error;
+      assert.equal((await advance()).status, 'pending-reconciliation');
+      const original = record();
+      const writer = await readWorktreeWriter(original.target.path,
+        {repository: REPOSITORY, workspaceIdentity: original.target.identity});
+      assert.equal(writer.operation.launchState, 'attempted');
+      if (error.data.operationId) assert.equal(writer.operation.nativeOperationId, error.data.operationId);
+      assert.equal(await reconcile(), null);
+      f.state.workerRefusal = undefined;
+      assert.equal((await advance()).status, 'pending-reconciliation');
+      assert.equal(f.state.workerStartAttempts, 1);
+      assert.equal(f.state.starts.length, 0);
+    });
+  }
+});
+
+test('#448 AC2: post-create observation/naming refusal and lost create receipt never reset treeAttempted', async t => {
+  await t.test('post-create worktree show requestSent=false preserves treeAttempted and reconciles existing tree', async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    f.state.showWorktreeError = {code: 'transport_unavailable', message: '回读工作树未发送', data: {requestSent: false}};
+    assert.equal((await advance()).status, 'pending-reconciliation');
+    assert.equal(record().treeAttempted, true);
+    assert.equal(record().target, undefined);
+    assert.equal(f.state.creates.length, 1);
+    assert.equal(await reconcile(), null);
+
+    f.state.showWorktreeError = undefined;
+    assert.deepEqual(await reconcile(), {status: 'unsent'});
+    const assigned = await advance();
+    assert.equal(assigned.status, 'assigned');
+    assert.equal(f.state.createAttempts, 1);
+    assert.equal(f.state.creates.length, 1);
+    assert.equal(f.state.starts.length, 1);
+  });
+
+  await t.test('post-create worktree set effectsApplied=false never resets treeAttempted', async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, record} = backgroundReview(f);
+    f.state.setWorktreeError = {code: 'worktree_set_refused', message: '改名未生效', data: {effectsApplied: false}};
+    assert.equal((await advance()).status, 'assigned');
+    assert.equal(record().treeAttempted, true);
+    assert.equal(f.state.createAttempts, 1);
+    assert.equal(f.state.creates.length, 1);
+    assert.equal(f.state.starts.length, 1);
+  });
+
+  await t.test('lost worktree create receipt reconciles original tree without creating a second tree', async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    f.state.loseCreate = true;
+    assert.equal((await advance()).status, 'pending-reconciliation');
+    assert.equal(record().treeAttempted, true);
+    assert.equal(f.state.creates.length, 1);
+    f.state.loseCreate = false;
+    assert.deepEqual(await reconcile(), {status: 'unsent'});
+    assert.equal((await advance()).status, 'assigned');
+    assert.equal(f.state.createAttempts, 1);
+    assert.equal(f.state.creates.length, 1);
+    assert.equal(f.state.starts.length, 1);
+  });
+});
+
+test('#448 AC3: concurrent reentry during unsent worktree create and worker-start preserves single external write', async t => {
+  await t.test('concurrent worktree create unsent resets once and recovers cleanly', async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.state.beforeCreate = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    f.state.createError = {code: 'transport_unavailable', message: '并发建树未发送', data: {requestSent: false}};
+
+    const first = advance();
+    await entered.promise;
+    const second = await advance();
+    assert.equal(second.status, 'pending-reconciliation');
+    assert.equal(f.state.createAttempts, 1);
+    assert.equal(await reconcile(), null);
+
+    release.resolve();
+    const firstResult = await first;
+    assert.equal(firstResult.status, 'read-unavailable');
+    assert.equal(record().treeAttempted, undefined);
+    assert.deepEqual(await reconcile(), {status: 'unsent'});
+
+    f.state.beforeCreate = undefined;
+    f.state.createError = undefined;
+    const assigned = await advance();
+    assert.equal(assigned.status, 'assigned');
+    assert.equal(f.state.createAttempts, 2);
+    assert.equal(f.state.creates.length, 1);
+    assert.equal(f.state.starts.length, 1);
+  });
+
+  await t.test('concurrent worker-start unsent resets writer claim once and dispatches once on recovery', async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.state.beforeWorkerStart = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    f.state.workerRefusal = {code: 'transport_unavailable', message: '并发派工未发送', data: {requestSent: false}};
+
+    const first = advance();
+    await entered.promise;
+    const second = await advance();
+    assert.equal(second.status, 'pending-reconciliation');
+    assert.equal(f.state.workerStartAttempts, 1);
+    assert.equal(await reconcile(), null);
+
+    release.resolve();
+    const firstResult = await first;
+    assert.equal(firstResult.status, 'read-unavailable');
+    const claimBefore = await readWorktreeWriter(record().target.path,
+      {repository: REPOSITORY, workspaceIdentity: record().target.identity});
+    assert.equal(claimBefore.operation.launchState, 'reserved');
+    assert.deepEqual(await reconcile(), {status: 'unsent'});
+
+    f.state.beforeWorkerStart = undefined;
+    f.state.workerRefusal = undefined;
+    const assigned = await advance();
+    assert.equal(assigned.status, 'assigned');
+    assert.equal(f.state.creates.length, 1);
+    assert.equal(f.state.workerStartAttempts, 2);
+    assert.equal(f.state.starts.length, 1);
+    const claimAfter = await readWorktreeWriter(record().target.path,
+      {repository: REPOSITORY, workspaceIdentity: record().target.identity});
+    assert.equal(claimAfter.operation.launchState, 'confirmed');
+  });
+});
+
+test('#448 AC3: restart after unsent worktree create or worker-start recovers from SQLite without duplicate writes', async t => {
+  for (const stage of ['worktree-create', 'worker-start']) {
+    await t.test('restart after ' + stage, async t => {
+      const f = await fixture(t, {background: true});
+      const firstSession = backgroundReview(f);
+      const failure = {code: 'transport_unavailable', message: stage + ' 未发送', data: {requestSent: false}};
+      if (stage === 'worktree-create') f.state.createError = failure;
+      else f.state.workerRefusal = failure;
+
+      assert.equal((await firstSession.advance()).status, 'read-unavailable');
+      const originalId = firstSession.record().operationId;
+
+      const reopened = openProjectStore(f.filename);
+      t.after(() => reopened.close());
+      const afterRestart = backgroundReview({...f, store: reopened});
+      assert.deepEqual(await afterRestart.reconcile(), {status: 'unsent'});
+
+      f.state.createError = undefined;
+      f.state.workerRefusal = undefined;
+      const assigned = await afterRestart.advance();
+      assert.deepEqual(assigned, {status: 'assigned', operationId: originalId});
+      assert.equal(f.state.creates.length, 1);
+      assert.equal(f.state.starts.length, 1);
+      const claim = await readWorktreeWriter(afterRestart.record().target.path,
+        {repository: REPOSITORY, workspaceIdentity: afterRestart.record().target.identity});
+      assert.equal(claim.operation.launchState, 'confirmed');
+    });
+  }
+});
+
+test('#448 AC3: withdrawn delegation blocks reset and stops further external writes', async t => {
+  await t.test('withdrawn during worktree create unsent never revives or writes again', async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.state.beforeCreate = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    f.state.createError = {code: 'transport_unavailable', message: '建树未发送', data: {requestSent: false}};
+
+    const pending = advance();
+    await entered.promise;
+    const withdrawn = await f.main.delegate(f.id, {action: 'withdraw', delegationId: record().operationId});
+    assert.equal(withdrawn.status, 'withdrawn');
+    release.resolve();
+
+    const result = await pending;
+    assert.equal(result.status, 'withdrawn');
+    assert.equal(record().status, 'withdrawn');
+    assert.equal(record().treeAttempted, true);
+    assert.equal(await reconcile(), null);
+    f.state.beforeCreate = undefined;
+    f.state.createError = undefined;
+    assert.equal((await advance()).status, 'withdrawn');
+    assert.equal(f.state.createAttempts, 1);
+    assert.equal(f.state.creates.length, 0);
+    assert.equal(f.state.starts.length, 0);
+  });
+
+  await t.test('withdrawn during worker-start unsent refuses writer reset and makes zero further writes', async t => {
+    const f = await fixture(t, {background: true});
+    const {advance, reconcile, record} = backgroundReview(f);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    f.state.beforeWorkerStart = async () => {
+      entered.resolve();
+      await release.promise;
+    };
+    f.state.workerRefusal = {code: 'transport_unavailable', message: '派工未发送', data: {requestSent: false}};
+
+    const pending = advance();
+    await entered.promise;
+    const withdrawn = await f.main.delegate(f.id, {action: 'withdraw', delegationId: record().operationId});
+    assert.equal(withdrawn.status, 'withdrawn');
+    release.resolve();
+
+    const result = await pending;
+    assert.equal(result.status, 'withdrawn');
+    assert.equal(record().status, 'withdrawn');
+    const claim = await readWorktreeWriter(record().target.path,
+      {repository: REPOSITORY, workspaceIdentity: record().target.identity});
+    assert.equal(claim.operation.launchState, 'attempted');
+    assert.equal(await reconcile(), null);
+
+    f.state.beforeWorkerStart = undefined;
+    f.state.workerRefusal = undefined;
+    assert.equal((await advance()).status, 'withdrawn');
+    assert.equal(f.state.workerStartAttempts, 1);
+    assert.equal(f.state.starts.length, 0);
+  });
+});
+
+test('#448 AC3: post-dispatch readback refusal with requestSent=false preserves attempted claim and reconciles single dispatch', async t => {
+  const f = await fixture(t, {background: true});
+  const {advance, reconcile, record} = backgroundReview(f);
+  f.state.readRefusal = {code: 'transport_unavailable', message: '派发后回读未发送', data: {requestSent: false}};
+  assert.equal((await advance()).status, 'pending-reconciliation');
+  const original = record();
+  const claimPending = await readWorktreeWriter(original.target.path,
+    {repository: REPOSITORY, workspaceIdentity: original.target.identity});
+  assert.equal(claimPending.operation.launchState, 'attempted');
+  assert.equal(f.state.starts.length, 1);
+  assert.equal(await reconcile(), null);
+
+  f.state.readRefusal = undefined;
+  assert.deepEqual(await reconcile(), {operationId: original.operationId});
+  assert.equal((await advance()).status, 'assigned');
+  assert.equal(f.state.creates.length, 1);
+  assert.equal(f.state.workerStartAttempts, 1);
+  assert.equal(f.state.starts.length, 1);
+  const claimConfirmed = await readWorktreeWriter(original.target.path,
+    {repository: REPOSITORY, workspaceIdentity: original.target.identity});
+  assert.equal(claimConfirmed.operation.launchState, 'confirmed');
+  assert.equal(claimConfirmed.operation.sessionId, f.state.starts[0].sessionId);
+});
+
+test('#448 AC1/AC2: separated review-dispatch gate retries unsent worktree create and worker-start on the same key without withdrawal', async t => {
+  const f = await fixture(t, {background: true});
+  const handoff = {sha: f.baseSha, reportId: 'gate-report'};
+  const gate = {id: 'review-dispatch', kind: 'side-effect', timing: 'pre-publish', implementationVersion: 'v1', paramsDigest: 'p1'};
+  const provider = {
+    provider: 'review-dispatch',
+    implementationVersion: 'v1',
+    paramsDigest: 'p1',
+    async dispatch(key) {
+      const result = await advanceDeliveryCandidateReview(f.store, f.registration, handoff, {
+        run: f.run, observe: async () => handoff, operationKey: key,
+      });
+      if (result.status === 'assigned') return {status: 'applied', receipt: {operationId: result.operationId}};
+      if (result.status === 'read-unavailable') return {status: 'rejected', error: {verdict: 'read-unavailable', reason: result.reason}};
+      return {status: 'pending'};
+    },
+    async reconcile(key) {
+      const receipt = await reconcileDeliveryCandidateReview(f.store, f.registration, key, {run: f.run});
+      if (receipt?.status === 'unsent') return {status: 'unsent', reason: 'review-substage-unsent'};
+      return receipt ? {status: 'applied', receipt} : {status: 'pending'};
+    },
+  };
+  const binding = {
+    instanceId: f.id, gateId: gate.id, stage: 'pre-publish', provider: provider.provider,
+    repository: REPOSITORY, pr: null, branch: f.registration.binding.branch,
+    targetSha: f.baseSha, baseSha: f.baseSha, policyDigest: f.registration.binding.pathPolicyDigest, round: 1,
+  };
+  const context = {
+    instanceId: f.id, stage: 'pre-publish', round: 1, gate,
+    target: {repository: REPOSITORY, pr: null, branch: f.registration.binding.branch,
+      sha: f.baseSha, baseSha: f.baseSha, policyDigest: f.registration.binding.pathPolicyDigest},
+  };
+
+  const firstIntent = ensureIntent(f.store, binding, {retryReadUnavailable: true});
+  f.state.createError = {code: 'transport_unavailable', message: '建树未发送', data: {requestSent: false}};
+  const createFailed = await dispatchOnce(f.store, firstIntent.operationKey, provider, context);
+  assert.equal(createFailed.verdict, 'read-unavailable');
+  assert.equal(createFailed.retryableRead, true);
+  assert.deepEqual(await reconcileDeliveryCandidateReview(f.store, f.registration, firstIntent.operationKey, {run: f.run}), {status: 'unsent'});
+
+  // Same key re-arms when retryReadUnavailable is set; now inject worker-start unsent and simulate crashed dispatch -> reconcile sees unsent.
+  f.state.createError = undefined;
+  f.state.workerRefusal = {code: 'transport_unavailable', message: '派工未发送', data: {requestSent: false}};
+  const secondIntent = ensureIntent(f.store, binding, {retryReadUnavailable: true});
+  assert.equal(secondIntent.operationKey, firstIntent.operationKey);
+  const workerFailed = await dispatchOnce(f.store, secondIntent.operationKey, provider, context);
+  assert.equal(workerFailed.verdict, 'read-unavailable');
+  assert.equal(workerFailed.retryableRead, true);
+  assert.equal(f.state.creates.length, 1);
+  assert.equal(f.state.starts.length, 0);
+
+  // Also prove reconcileByOriginalKey converts an uncertain dispatched intent whose substage reset to unsent into retryable read-unavailable.
+  const thirdIntent = ensureIntent(f.store, binding, {retryReadUnavailable: true});
+  f.store.transitionGateIntent(thirdIntent.operationKey, 'dispatched');
+  const reconciled = await reconcileByOriginalKey(f.store, thirdIntent.operationKey, provider, context);
+  assert.equal(reconciled.verdict, 'read-unavailable');
+  assert.equal(reconciled.reason, 'review-substage-unsent');
+  assert.equal(reconciled.retryableRead, true);
+
+  f.state.workerRefusal = undefined;
+  const finalIntent = ensureIntent(f.store, binding, {retryReadUnavailable: true});
+  assert.equal(finalIntent.operationKey, firstIntent.operationKey);
+  const confirmed = await dispatchOnce(f.store, finalIntent.operationKey, provider, context);
+  assert.equal(confirmed.verdict, 'pass');
+  assert.equal(confirmed.receipt.operationId, f.store.issueDelegations(f.id)[0].operationId);
+  assert.equal(f.state.creates.length, 1);
+  assert.equal(f.state.starts.length, 1);
 });

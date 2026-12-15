@@ -154,7 +154,8 @@ test('authoritative recovery preserves external Git Hooks when no Git Hook is de
       const file = path.join(scenario === 'default hooks directory' ? path.join(gitDirectory, 'hooks') : externalDirectory, 'pre-commit');
       const content = '#!/bin/sh\n# User-owned Git hook\nexit 0\n';
       await mkdir(path.dirname(file), {recursive: true});
-      await writeFile(file, content, {mode: 0o755});
+      await writeFile(file, content);
+      await chmod(file, 0o755);
       const configured = [];
       if (scenario !== 'default hooks directory') configured.push(externalDirectory);
       if (scenario === 'mixed hooksPath') configured.push(managedDirectory);

@@ -13,7 +13,8 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { Client, Connection, WorkflowNotFoundError } from '@temporalio/client';
 import { readWorktreeWriter } from '../../src/agents/writer-claims.mjs';
-import { issueTaskId } from '../../src/domain/issue-task.mjs';
+import { issueTaskId, taskApprovalFile } from '../../src/domain/issue-task.mjs';
+import { buildMergeApprovalRecord } from '../../src/domain/merge-approval.mjs';
 import { projectDigest } from '../../src/domain/project.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
 import { registerIssueTask } from '../../src/control/run-issue-task.mjs';
@@ -196,6 +197,7 @@ DatabaseSync.prototype.exec = function(sql) {
       assert.ok(!(await trace()).some(row => row.action === 'create-pr'));
       assert.ok(!store.communicationEvents(threadId).some(event => ['worker.alerted', 'review.reported'].includes(event.type)));
     }
+    if (recoveryTrial === 'unsent') await writeFile(path.join(root, 'review-ci-pass'), sha);
     await writeFile(path.join(root, 'review-inbox.json'), JSON.stringify([...inbox, {
       id: 'v2-review-mail', sequence: inbox.length + 1, run_id: runId, to_handle: 'run:' + runId,
       from_handle: 'orca_session_id:' + sessionId, type: 'worker_done', subject: REVIEW_REPORT_SUBJECT,
@@ -205,16 +207,31 @@ DatabaseSync.prototype.exec = function(sql) {
     }]));
     const published = await until('publication with 4330 unavailable', async () => {
       const state = await handle.query('state');
-      return state.publicationConfirmed && state.pr === 37 && state;
+      return state.publicationConfirmed && state.pr === 37 &&
+        (recoveryTrial !== 'unsent' || state.phase === 'awaiting-approval') && state;
     });
     assert.equal(published.sha, sha);
     assert.equal(store.threadDriveSnapshot(threadId), null);
     assert.equal(store.transitionEvents(threadId, reservation.runId).length, published.publishedSequence);
+    const merge = recoveryTrial === 'unsent' && await holdMergeBeforeWrite({handle, store, threadId, published, env});
     await killGroup(child);
+    if (merge) await rm(path.join(root, 'hold-merge-read'));
 
     launch(17, 'v2-resumed.log');
     const resumed = await until('same v2 Run resumed after worker exit', () => cliBinding('v2-resumed.log', row => row.engineVersion === 'v2'));
     assert.equal(resumed.runId, reservation.runId);
+    if (merge) {
+      await until('automatic recovery after pre-merge outage', async () => (await handle.describe()).status.name === 'COMPLETED');
+      const result = await handle.result();
+      assert.equal(result.phase, 'merged');
+      assert.equal(result.continuation.runId, reservation.runId);
+      assert.equal(result.mergeSha, 'e'.repeat(40));
+      assert.equal(result.sha, sha);
+      assert.equal(result.pr, 37);
+      const confirmed = store.gateIntent(merge.operationKey);
+      assert.equal(confirmed.state, 'confirmed');
+      assert.equal(confirmed.receipt.mergeSha, result.mergeSha);
+    }
     const runs = await executions(client);
     assert.deepEqual(runs, [{id: workflowId, runId: reservation.runId, type: 'deliveryCoreV2'}]);
     const history = await handle.fetchHistory();
@@ -225,17 +242,77 @@ DatabaseSync.prototype.exec = function(sql) {
     assert.equal(ledger.filter(row => row.action === 'create-pr').length, 1);
     assert.equal(ledger.filter(row => row.action === 'review-tree').length, recoveryTrial === 'stale-head' ? 2 : 1);
     assert.equal(ledger.filter(row => row.action === 'review-start').length, 1);
+    if (recoveryTrial === 'unsent') {
+      assert.deepEqual(ledger.filter(row => /^review-(tree|start)(-unsent)?$/.test(row.action))
+        .map(row => [row.action, row.sha]), [
+        ['review-tree-unsent', sha], ['review-tree', sha], ['review-start-unsent', sha], ['review-start', sha],
+      ]);
+      assert.equal(store.issueDelegations(threadId).length, 1);
+      assert.equal(store.operation(repository, workflowId).runId, reservation.runId);
+      const intents = store.gateIntents({instanceId: reservation.runId, stage: 'pre-publish', targetSha: sha})
+        .filter(intent => intent.gateId === 'review-dispatch');
+      assert.equal(intents.length, 1);
+      assert.equal(intents[0].state, 'confirmed');
+      assert.equal(intents[0].operationKey, review.deliveryGateKey);
+      assert.equal(intents[0].receipt.operationId, review.operationId);
+      const retries = store.transitionEvents(threadId, reservation.runId).map(row => row.payload.state)
+        .filter(state => state.verdict === 'read-unavailable').map(state => state.reason);
+      assert.ok(retries.includes('review-tree refused before dispatch'));
+      assert.ok(retries.includes('review-start refused before dispatch'));
+      const mergeCalls = history.events.filter(event => {
+        const attrs = event.activityTaskScheduledEventAttributes;
+        return ['dispatchGateOnce', 'reconcileGateByOriginalKey'].includes(attrs?.activityType.name) &&
+          decodeInput(attrs.input).gate.id === 'merge-candidate';
+      });
+      assert.deepEqual(mergeCalls.map(({activityTaskScheduledEventAttributes: attrs}) =>
+        [attrs.activityType.name, decodeInput(attrs.input, 1)]), [
+        ['dispatchGateOnce', merge.operationKey], ['dispatchGateOnce', merge.operationKey],
+      ]);
+      assert.ok(history.events.some(event => event.timerFiredEventAttributes &&
+        Number(event.timerFiredEventAttributes.startedEventId) > Number(mergeCalls[0].eventId) &&
+        Number(event.eventId) < Number(mergeCalls[1].eventId)));
+      assert.equal(ledger.filter(row => row.action === 'rerun-post').length, 1);
+      assert.deepEqual(ledger.filter(row => row.action === 'merge-put'), [{action: 'merge-put', sha}]);
+      const {Worker} = await import('@temporalio/worker');
+      await Worker.runReplayHistory({workflowsPath: path.join(control, 'src/engine/delivery-core-v2.ts')}, history, workflowId);
+    }
     await assertDeliveryPortsOffline();
     const report = {status: 'passed', controllerCommit: revision, engineVersion: 'v2', runId: reservation.runId,
       offlinePorts,
-      pr: 37, sha, reviewRecovery: recoveryTrial || 'reservation-busy', transitionCount: published.publishedSequence,
+      pr: 37, sha, reviewRecovery: recoveryTrial || 'reservation-busy', transitionCount: store.transitionEvents(threadId, reservation.runId).length,
+      ...(merge && {mergeRecovery: {operationKey: merge.operationKey, phase: 'merged', reruns: 1, puts: 1, replay: 'passed'}}),
       communicationApi: env.XIESHU_COMMUNICATION_API};
     await Promise.all([json('report.json', report), json('delivery-history.json', history), json('transport.json', ledger)]);
     console.log(JSON.stringify(report));
   } finally { store.close(); }
 }
 
-const decodeInput = container => JSON.parse(Buffer.from(container.payloads[0].data).toString());
+const decodeInput = (container, index = 0) => JSON.parse(Buffer.from(container.payloads[index].data).toString());
+
+async function holdMergeBeforeWrite({handle, store, threadId, published, env}) {
+  const {runId, pr, sha} = published;
+  const approval = {repository, pr, sha, decisionId: 'recovery-approval', source: 'local trial'};
+  await writeFile(taskApprovalFile(env.XIESHU_STATE_DIR, threadId),
+    JSON.stringify(buildMergeApprovalRecord({workflowId: threadId, ...approval})), {flag: 'wx'});
+  assert.equal((await handle.executeUpdate('approve', {args: [approval]})).status, 'accepted');
+  const waiting = await until('merge preflight backoff', async () => {
+    const state = await handle.query('state');
+    return state.gateId === 'merge-candidate' && state.verdict !== 'pass' && state;
+  });
+  assert.equal(waiting.verdict, 'read-unavailable');
+  assert.equal(waiting.reason, '合并前核对暂不可用，尚未发送合并请求');
+  const intents = store.gateIntents({instanceId: runId, stage: 'pre-merge', targetSha: sha});
+  const rerun = intents.find(intent => intent.gateId === 'verification-rerun');
+  assert.equal(rerun.state, 'confirmed');
+  assert.equal(rerun.receipt.expectedAttempt, 2);
+  const merge = intents.find(intent => intent.gateId === 'merge-candidate');
+  assert.equal(merge.state, 'failed');
+  assert.equal(merge.error.reason, waiting.reason);
+  const ledger = await trace();
+  assert.ok(ledger.some(row => row.action === 'merge-read-offline'));
+  assert.ok(!ledger.some(row => row.action === 'merge-put'));
+  return merge;
+}
 
 async function checkTaskConversation(registry, threadId, sessionId, env) {
   const {communicationService} = await import('../../src/control/communication.mjs');

@@ -28,6 +28,7 @@
   "dependencies": {
     "@temporalio/client": "1.26.0",
     "@temporalio/common": "1.26.0",
+    "@xieshu-v2/domain": "0.1.0",
     "@xieshu-v2/experiment-trace": "0.1.0"
   }
 }
