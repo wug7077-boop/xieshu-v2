@@ -61,3 +61,11 @@
 
 - 通过 `@xieshu-v2/project-console` 调用控制端固定命令，共用登记库与 Temporal 地址；工作台启动器管理 `governance-worker`，自定义宿主可独立运行该 CLI。检查报告随带非阻断的 `audit` 体检结果（活文档体积/行数清点、预算与 100 KB 读取上限告警、相对链接与锚点核对），页面在「上下文体检」卡呈现并支持复制只读四分类体检提示词。页面轮询只读进度，列出本地候选实际改动路径及计划外改动差异供维护者审阅；卸载释放路由并等待在途命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../how-to/project-onboarding.md#文档治理检查与补齐)
 - **固定试验回读（S12–S14）**：返修试验夹具记录模拟 Orca 传输与回执丢失，S12 回读资源端 SQLite 账本与写入权回执，S13/S14a/S14b 在同一父任务下展示双切片收集与分开/合成子交付 Run 的 Temporal 与外部证据。[V2 试验驱动](../../test/integration/delivery-core-v2-experiment.mjs)
+
+## 多仓治理中心
+
+独立的 `@xieshu-v2/repo-governance` bundle 注入本机 `webServer`，在 `/xieshu/repo-governance/` 提供多仓治理工作台（`observe`/`experiment` 默认装配，支持 `--profile repo-governance` 或 `--repo-governance`）。[插件入口](../../packages/repo-governance/src/index.mjs) · [独立 profile](../../profiles/dsh/repo-governance.json) · [缓存模块](../../src/control/code-governance-cache.mjs)
+
+- **前置边界与缓存**：100% 仅面向 `registry.sqlite` 已接入受管仓，未接入仓不进入总览或单仓详情。云端 CI `gate-report.json` Artifact 按不可变 `(repository, commitSha)` 在本机持久化只读缓存，命中后零重复拉取，未命中后台异步补拉不阻塞首屏。
+- **4 维接管健康总览与 Tab 1「7 大机械治理清单」**：首屏呈现 ① 交付通道 / ② 规则与护栏注入（L1 按开关核验）/ ③ 文档治理 / ④ 代码治理的 5 档总态、核验时间与提交 SHA（无首轮实证标 `pending-verification`，不可达标 `unknown`）。单仓 Tab 1 提供 7 格速览卡、7 大落点分组（三端 Hook / L1 `pre-push` / 高危黑名单 / `xieshu` CLI 归入 ⑤ Hook 与护栏，`xieshu-delivery.yml` 归入 ⑦ CI 与合并门禁）、来源筛选芯片（全部 / 协枢注入 / 模板要求 / 项目追加 / 缺口）与「按 7 大落点 ⇄ 按 6 执行时机泳道」视角切换；Tab 2 预留文档治理台账占位。
+- **策略、豁免与 3+1 入口**：策略绑定与豁免审批/驳回/撤回经 `@xieshu-v2/daemon-client` 同源代理 4330（保留 `operationKey` 幂等与 409 冲突反馈）；本机确定性修复与只读聚合经 `@xieshu-v2/project-console` 最小环境子进程（`allowGitHub: false`、`allowOperatorCredential: false`）执行；入口 ② 纯函数生成 GitHub 原生 `/issues/new?...` 预填链接，工作台服务端零 GitHub 写凭据；入口 ③ 按 `(repository, selectionDigest)` 防重唤起本仓原生 Orca 会话；第 ④ 类外部/环境冲突（外部 `core.hooksPath`、GitHub 设置、4330 未启动）展示精确原因与外链，绝不强覆盖。卸载释放路由、导航与在途请求。

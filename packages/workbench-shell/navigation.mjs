@@ -24,6 +24,11 @@ export const entries = {
     label: '文档治理',
     path: '<path d="M5 3h10l4 4v14H5zM9 11h6M9 15h6"/>',
   },
+  'repo-governance': {
+    href: '/xieshu/repo-governance/',
+    label: '多仓治理',
+    path: '<path d="M12 3 4 7v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V7l-8-4Z"/><path d="m9 12 2 2 4-4"/>',
+  },
   precommit: {
     href: '/xieshu/precommit/',
     label: '门禁管理',
