@@ -780,6 +780,31 @@ describe('validateManifestUpdate write guard (AC2)', () => {
     });
     assert.equal(rExpired.ok, false);
     assert.ok(rExpired.violations.some((v) => v.code === VIOLATION_CODES.UNAPPROVED_WAIVER && v.reason === 'expired'));
+
+    // 省略 now 时含过期/未过期豁免必须 fail-closed，绝不加入 activeWaivers 绕过槽位或门禁校验
+    const rOmittedNowExpired = validateManifestUpdate({
+      previous: manifest,
+      next: nextExpired,
+      binding,
+      approvedWaivers: [expiredWaiver],
+    });
+    assert.equal(rOmittedNowExpired.ok, false);
+    assert.ok(rOmittedNowExpired.violations.some((v) =>
+      v.code === VIOLATION_CODES.UNAPPROVED_WAIVER && v.reason === 'missing-evaluation-time'));
+    assert.ok(rOmittedNowExpired.violations.some((v) =>
+      v.code === VIOLATION_CODES.MISSING_REQUIRED_SLOT && v.slot === 'hygiene.lockfile-integrity'));
+    assert.equal(rOmittedNowExpired.waived.length, 0);
+
+    const rOmittedNowFuture = validateManifestUpdate({
+      previous: manifest,
+      next: nextUnapproved,
+      binding,
+      approvedWaivers: [approvedWaiver],
+    });
+    assert.equal(rOmittedNowFuture.ok, false);
+    assert.ok(rOmittedNowFuture.violations.some((v) =>
+      v.code === VIOLATION_CODES.UNAPPROVED_WAIVER && v.reason === 'missing-evaluation-time'));
+    assert.equal(rOmittedNowFuture.waived.length, 0);
   });
 
   test('rejects narrowing protectedPaths relative to previous manifest or binding (protected-path-narrowed)', () => {
@@ -817,11 +842,18 @@ describe('validateManifestUpdate write guard (AC2)', () => {
 });
 
 describe('verifyGovernanceCompliance full checks & double-insurance sentinel (AC2)', () => {
-  test('rejects missing anchors across files, scripts, workflows, and workflow jobs (missing-anchor)', () => {
+  test('rejects missing anchors across files, scripts, workflows, workflow jobs, and orchestrator workflow jobs (missing-anchor)', () => {
     const { binding, manifest, repoSnapshot } = buildXieshuV2Fixture();
     repoSnapshot.files = repoSnapshot.files.filter((f) => f !== 'scripts/check-hygiene.mjs');
     delete repoSnapshot.packageScripts['check:architecture'];
     repoSnapshot.workflows['.github/workflows/delivery-checks.yml'] = { jobs: { 'other-job': { steps: [] } } };
+    manifest.orchestrators.push({
+      id: 'ci-orchestrator',
+      workflow: '.github/workflows/delivery-checks.yml',
+      job: 'renamed-orchestrator-job',
+      timings: ['pr-ci'],
+      gates: ['architecture'],
+    });
 
     const res = verifyGovernanceCompliance({ binding, manifest, repoSnapshot, mode: 'local', now: NOW });
     assert.equal(res.ok, false);
@@ -829,6 +861,10 @@ describe('verifyGovernanceCompliance full checks & double-insurance sentinel (AC
     assert.ok(missing.some((v) => v.path === 'scripts/check-hygiene.mjs'));
     assert.ok(missing.some((v) => v.script === 'check:architecture'));
     assert.ok(missing.some((v) => v.kind === 'ci-workflow-job' && v.job === 'delivery-checks'));
+    assert.ok(missing.some((v) =>
+      v.kind === 'orchestrator-workflow-job'
+      && v.orchestratorId === 'ci-orchestrator'
+      && v.job === 'renamed-orchestrator-job'));
   });
 
   test('enforces non-empty and existing testFiles on custom gates in standard/strict tiers, but not observe (missing-gate-tests)', () => {
@@ -991,6 +1027,97 @@ describe('verifyGovernanceCompliance full checks & double-insurance sentinel (AC
     const rFailObserve = verifyGovernanceCompliance({ ...fFail, mode: 'ci', now: NOW });
     assert.equal(rFailObserve.ok, true, JSON.stringify(rFailObserve.violations));
     assert.equal(rFailObserve.warnings.length, 1);
+
+    // 6. 省略 now 时，verifyGovernanceCompliance 对已过期豁免同样 fail-closed，禁止绕过 unexpected-skipped-gate
+    const fOmitNow = buildXieshuV2Fixture();
+    const expiredSkipWaiver = {
+      id: 'w-expired-skip',
+      repository: fOmitNow.binding.repository,
+      gateId: 'typecheck',
+      rule: VIOLATION_CODES.UNEXPECTED_SKIPPED_GATE,
+      reason: 'expired waiver',
+      expiresAt: PAST_EXPIRY,
+      approvedBy: 'maintainer@xieshu',
+    };
+    fOmitNow.manifest.waivers = [expiredSkipWaiver];
+    fOmitNow.report.gates[0] = { id: 'typecheck', status: 'skipped', durationMs: 0, violations: [], skipped: true };
+    const rOmitNow = verifyGovernanceCompliance({
+      binding: fOmitNow.binding,
+      approvedWaivers: [expiredSkipWaiver],
+      manifest: fOmitNow.manifest,
+      repoSnapshot: fOmitNow.repoSnapshot,
+      report: fOmitNow.report,
+      mode: 'ci',
+    });
+    assert.equal(rOmitNow.ok, false);
+    assert.equal(rOmitNow.summary.ciVerified, false);
+    assert.ok(rOmitNow.violations.some((v) =>
+      v.code === VIOLATION_CODES.UNAPPROVED_WAIVER && v.reason === 'missing-evaluation-time'));
+    assert.ok(rOmitNow.violations.some((v) =>
+      v.code === VIOLATION_CODES.UNEXPECTED_SKIPPED_GATE && v.gateId === 'typecheck'));
+
+    // 7. 跨仓/fork 报告（repository 不匹配）与本地报告（mode: 'local'）在 --ci 模式均被拒绝且 ciVerified === false
+    const fCrossRepo = buildXieshuV2Fixture();
+    fCrossRepo.report.repository = 'attacker/xieshu-v2';
+    const rCrossRepo = verifyGovernanceCompliance({ ...fCrossRepo, mode: 'ci', now: NOW });
+    assert.equal(rCrossRepo.ok, false);
+    assert.equal(rCrossRepo.summary.ciVerified, false);
+    assert.ok(rCrossRepo.violations.some((v) =>
+      v.code === VIOLATION_CODES.INVALID_GATE_REPORT && v.reason === 'repository-mismatch'));
+
+    const fLocalModeReport = buildXieshuV2Fixture();
+    fLocalModeReport.report.mode = 'local';
+    const rLocalModeReport = verifyGovernanceCompliance({ ...fLocalModeReport, mode: 'ci', now: NOW });
+    assert.equal(rLocalModeReport.ok, false);
+    assert.equal(rLocalModeReport.summary.ciVerified, false);
+    assert.ok(rLocalModeReport.violations.some((v) =>
+      v.code === VIOLATION_CODES.INVALID_GATE_REPORT && v.reason === 'mode-mismatch'));
+
+    // 8. 空 ciBindings / 全 required: false / 仅引用空 gates 编排器 / 漏绑必选 pr-ci 槽位 + 空 gates 报告在 --ci 模式均必须拒绝
+    const fEmptyCiBindings = buildXieshuV2Fixture();
+    fEmptyCiBindings.manifest.ciBindings = [];
+    fEmptyCiBindings.repoSnapshot.workflows = {};
+    fEmptyCiBindings.report.gates = [];
+    const rEmptyCiBindings = verifyGovernanceCompliance({ ...fEmptyCiBindings, mode: 'ci', now: NOW });
+    assert.equal(rEmptyCiBindings.ok, false);
+    assert.equal(rEmptyCiBindings.summary.ciVerified, false);
+    assert.ok(rEmptyCiBindings.violations.some((v) =>
+      v.code === VIOLATION_CODES.MISSING_GATE_RESULT && v.reason === 'no-required-ci-gates'));
+    assert.ok(rEmptyCiBindings.violations.some((v) =>
+      v.code === VIOLATION_CODES.MISSING_GATE_RESULT && v.reason === 'empty-gate-report'));
+
+    const fOptionalCi = buildXieshuV2Fixture();
+    fOptionalCi.manifest.ciBindings[0].required = false;
+    fOptionalCi.report.gates = [];
+    const rOptionalCi = verifyGovernanceCompliance({ ...fOptionalCi, mode: 'ci', now: NOW });
+    assert.equal(rOptionalCi.ok, false);
+    assert.equal(rOptionalCi.summary.ciVerified, false);
+    assert.ok(rOptionalCi.violations.some((v) =>
+      v.code === VIOLATION_CODES.MISSING_GATE_RESULT && v.reason === 'no-required-ci-gates'));
+
+    const fEmptyOrchCi = buildXieshuV2Fixture();
+    fEmptyOrchCi.manifest.orchestrators.push({
+      id: 'empty-orch',
+      anchor: 'scripts/delivery-verification.mjs',
+      timings: ['pr-ci'],
+      gates: [],
+    });
+    fEmptyOrchCi.manifest.ciBindings[0].gates = ['empty-orch'];
+    fEmptyOrchCi.report.gates = [];
+    const rEmptyOrchCi = verifyGovernanceCompliance({ ...fEmptyOrchCi, mode: 'ci', now: NOW });
+    assert.equal(rEmptyOrchCi.ok, false);
+    assert.equal(rEmptyOrchCi.summary.ciVerified, false);
+    assert.ok(rEmptyOrchCi.violations.some((v) =>
+      v.code === VIOLATION_CODES.MISSING_GATE_RESULT && v.reason === 'no-required-ci-gates'));
+
+    const fMissingSlotInCi = buildXieshuV2Fixture();
+    fMissingSlotInCi.manifest.ciBindings[0].gates = fMissingSlotInCi.manifest.ciBindings[0].gates.filter((id) => id !== 'architecture');
+    fMissingSlotInCi.report.gates = fMissingSlotInCi.report.gates.filter((g) => g.id !== 'architecture');
+    const rMissingSlotInCi = verifyGovernanceCompliance({ ...fMissingSlotInCi, mode: 'ci', now: NOW });
+    assert.equal(rMissingSlotInCi.ok, false);
+    assert.equal(rMissingSlotInCi.summary.ciVerified, false);
+    assert.ok(rMissingSlotInCi.violations.some((v) =>
+      v.code === VIOLATION_CODES.MISSING_GATE_RESULT && v.reason === 'unbound-ci-slot' && v.slot === 'architecture'));
   });
 });
 

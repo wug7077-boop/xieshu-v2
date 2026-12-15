@@ -1321,7 +1321,19 @@ function reconcileWaivers(manifestWaivers, approvedWaivers, binding, nowMs) {
       continue;
     }
 
-    if (nowMs !== null && Date.parse(approved.expiresAt) <= nowMs) {
+    if (nowMs === null) {
+      violations.push({
+        code: VIOLATION_CODES.UNAPPROVED_WAIVER,
+        waiverId: declared.id,
+        gateId: declared.gateId,
+        reason: 'missing-evaluation-time',
+        expiresAt: approved.expiresAt,
+        message: `豁免 "${declared.id}" 含有效期 (${approved.expiresAt})，缺少有效的核验时间 now，按 fail-closed 拒绝生效`,
+      });
+      continue;
+    }
+
+    if (Date.parse(approved.expiresAt) <= nowMs) {
       violations.push({
         code: VIOLATION_CODES.UNAPPROVED_WAIVER,
         waiverId: declared.id,
@@ -2001,6 +2013,18 @@ export function verifyGovernanceCompliance({
           workflow: orch.workflow,
           message: `编排器 "${orch.id}" 登记的 workflow "${orch.workflow}" 不存在`,
         });
+      } else if (orch.job) {
+        const wfInfo = workflowJobMaps.get(orch.workflow);
+        if (wfInfo?.hasJobMap && !wfInfo.jobs.has(orch.job)) {
+          violations.push({
+            code: VIOLATION_CODES.MISSING_ANCHOR,
+            kind: 'orchestrator-workflow-job',
+            orchestratorId: orch.id,
+            workflow: orch.workflow,
+            job: orch.job,
+            message: `编排器 "${orch.id}" 登记的 workflow job "${orch.workflow}#${orch.job}" 不存在`,
+          });
+        }
       }
     }
     for (const refGateId of orch.gates) {
@@ -2275,9 +2299,32 @@ export function verifyGovernanceCompliance({
     }
   }
 
-  // Stage 7: gate-report.json SHA consistency, zero unexpected skipped, and CI completeness
+  // Stage 7: gate-report.json repository/mode/SHA consistency, zero unexpected skipped, and CI completeness
   let reportShaMatched = false;
+  const expectedCiGateIds = new Set();
   if (parsedReport) {
+    if (parsedReport.repository !== undefined && parsedReport.repository !== parsedBinding.repository) {
+      violations.push({
+        code: VIOLATION_CODES.INVALID_GATE_REPORT,
+        field: 'repository',
+        reason: 'repository-mismatch',
+        expected: parsedBinding.repository,
+        actual: parsedReport.repository,
+        message: `gate-report.json 的 repository (${parsedReport.repository}) 与控制端绑定仓库 (${parsedBinding.repository}) 不一致`,
+      });
+    }
+
+    if (normalizedMode === 'ci' && parsedReport.mode !== undefined && parsedReport.mode !== 'ci') {
+      violations.push({
+        code: VIOLATION_CODES.INVALID_GATE_REPORT,
+        field: 'mode',
+        reason: 'mode-mismatch',
+        expected: 'ci',
+        actual: parsedReport.mode,
+        message: `--ci 模式下拒绝非 CI 报告（gate-report.json.mode="${parsedReport.mode}"）`,
+      });
+    }
+
     if (snapshot.commitSha !== undefined) {
       if (parsedReport.commitSha !== snapshot.commitSha) {
         violations.push({
@@ -2343,8 +2390,7 @@ export function verifyGovernanceCompliance({
         }
       }
 
-      // Ensure all required CI-bound gates reported a result
-      const expectedCiGateIds = new Set();
+      // Collect all gates bound to required CI jobs (directly or via orchestrator.gates)
       for (const ci of parsedManifest.ciBindings) {
         if (!ci.required) continue;
         for (const refId of ci.gates) {
@@ -2357,6 +2403,49 @@ export function verifyGovernanceCompliance({
             }
           }
         }
+      }
+
+      // Every required pr-ci template slot (unless slot itself is waived) must be bound in required ciBindings
+      const waivedSlots = new Set(
+        slotCheck.waived
+          .filter((item) => item.rule === VIOLATION_CODES.MISSING_REQUIRED_SLOT)
+          .map((item) => item.gateId),
+      );
+      for (const slotId of slotCheck.templateSpec.requiredSlotIds) {
+        const slotDef = slotCheck.templateSpec.slots[slotId];
+        if (!slotDef?.timings?.includes('pr-ci') || waivedSlots.has(slotId)) continue;
+        const fulfillingGates = parsedManifest.gates.filter((g) => g.fulfillsSlots.includes(slotId));
+        if (fulfillingGates.length === 0) continue; // already reported as missing-required-slot
+        const boundFulfilling = fulfillingGates.filter((g) => expectedCiGateIds.has(g.id));
+        if (boundFulfilling.length === 0) {
+          const waiver = findMatchingWaiver(activeWaivers, slotId, VIOLATION_CODES.MISSING_GATE_RESULT);
+          if (waiver) {
+            waived.push({ waiverId: waiver.id, gateId: slotId, rule: VIOLATION_CODES.MISSING_GATE_RESULT });
+          } else {
+            violations.push({
+              code: VIOLATION_CODES.MISSING_GATE_RESULT,
+              slot: slotId,
+              reason: 'unbound-ci-slot',
+              message: `--ci 模式下必选 pr-ci 槽位 "${slotId}" 未绑定到任何 required ciBindings`,
+            });
+          }
+        }
+      }
+
+      if (expectedCiGateIds.size === 0) {
+        violations.push({
+          code: VIOLATION_CODES.MISSING_GATE_RESULT,
+          reason: 'no-required-ci-gates',
+          message: '--ci 模式下缺少有效的必选 CI 门禁绑定（ciBindings 为空、无 required 绑定或仅引用空门禁编排器）',
+        });
+      }
+
+      if (parsedReport.gates.length === 0) {
+        violations.push({
+          code: VIOLATION_CODES.MISSING_GATE_RESULT,
+          reason: 'empty-gate-report',
+          message: '--ci 模式下 gate-report.json 的 gates 不能为空',
+        });
       }
 
       for (const gateId of expectedCiGateIds) {
@@ -2376,7 +2465,12 @@ export function verifyGovernanceCompliance({
   }
 
   const ok = violations.length === 0;
-  const ciVerified = normalizedMode === 'ci' && ok && parsedReport !== null && reportShaMatched;
+  const ciVerified = normalizedMode === 'ci'
+    && ok
+    && parsedReport !== null
+    && reportShaMatched
+    && expectedCiGateIds.size > 0
+    && parsedReport.gates.length > 0;
 
   return deepFreeze({
     ok,
