@@ -174,12 +174,14 @@ try {
     ];
     const manifest = parseGateManifest(merge ? gates : []);
     const handle = await client.workflow.start('deliveryCoreV2', {workflowId, taskQueue, args: [{
-      workflowId: threadId, repository, issue, baseBranch: 'main', engineVersion: 'v2', gateManifest: manifest,
+      workflowId: threadId, repository, issue, baseBranch: 'main', profileDigest: projectDigest(profile),
+      engineVersion: 'v2', gateManifest: manifest,
       ...(!merge && {target}),
     }]});
     const runId = handle.firstExecutionRunId;
-    store.putOperation(repository, {id: workflowId, workflowId, runId, engineVersion: 'v2',
-      type: 'issueTaskIntake', state: 'reserved', onboardPlan: 'continuation-fixture', address});
+    store.putOperation(repository, {id: workflowId, workflowId, runId, repository, profileDigest: projectDigest(profile),
+      engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved', onboardPlan: 'continuation-fixture', address,
+      intakeRequest: {repository, profileDigest: projectDigest(profile), workflowId: threadId, issue, engineVersion: 'v2'}});
     const writes = [];
     const providers = gates.map(gate => ({...gate, provider: gate.id,
       dispatch(_key, context) {
@@ -312,6 +314,23 @@ try {
   assert.equal(delivered.mergeSha, mergeSha);
   assert.deepEqual(child.writes.at(-1), {gate: 'merge-candidate', sha: candidate, approval});
   await child.stop();
+
+  // AC2 order 1: doctor archives the completed ordinary V2 child BEFORE parent verification.
+  const childIntakeId = issueTaskId(repository, 81) + '-intake';
+  const [archivedChild] = await inspectOperations([store.operation(repository, childIntakeId)]);
+  assert.equal(archivedChild.state, 'done');
+  assert.equal(archivedChild.runId, childRunId);
+  store.putOperation(repository, archivedChild);
+  assert.deepEqual(await inspectOperations([store.operation(repository, childIntakeId)]), []);
+  // Archived V2 child remains read-only readable on its bound Run, and cannot resume writes.
+  const childThreadId = issueTaskId(repository, 81);
+  const childSession = randomUUID();
+  communication.bind({repository, issue: 81, session: childSession});
+  store.putCommunicationThread({...store.communicationThread(childThreadId),
+    continuation: {intakeRunId: childRunId, sessionId: childSession}});
+  const childAgent = credential('agent', childSession, childThreadId, 81);
+  assert.equal((await operator.continuation(childThreadId)).mode, 'closed');
+  await assert.rejects(childAgent.changeContinuation(childThreadId, 'claim', {id: 'child:verify'}), {status: 409});
 
   await waitFor(busyParent, '先结束的子 Run 由忙碌父单保留',
     current => current.items.some(item => item.id === 'child:verify' && item.ready));
@@ -450,6 +469,13 @@ try {
     current.items.find(item => item.id === 'child:v2-child')?.invalid === true);
   assert.equal(mixedState.items[0].evidence.phase, 'closed');
   assert.equal(mixedState.items[0].evidence.runId, otherChild.runId);
+  // AC2 order 2: doctor archives the completed ordinary V2 child AFTER parent verification.
+  const otherChildIntakeId = issueTaskId(repository, 197) + '-intake';
+  const [archivedOtherChild] = await inspectOperations([store.operation(repository, otherChildIntakeId)]);
+  assert.equal(archivedOtherChild.state, 'done');
+  assert.equal(archivedOtherChild.runId, otherChild.runId);
+  store.putOperation(repository, archivedOtherChild);
+  assert.deepEqual(await inspectOperations([store.operation(repository, otherChildIntakeId)]), []);
 
   // 4330 can deliver the answer while the parent is paused. Resuming the original
   // Run must recover that same receipt, including after the agent confirms reading.

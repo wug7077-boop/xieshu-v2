@@ -68,8 +68,26 @@ function observerContext(thread, check, controlRoot, communicationTargetArgs) {
   return `[xieshu:observer:private] 工单恢复核对 ${check.id}。只供本单主 Agent 核对及处置。回读结论、未结事项和原回执：${read}`;
 }
 
-function continuationContext(thread, controlRoot, communicationTargetArgs) {
-  return `本工单已登记自动续办。接手待办前先回读并认领：npm --prefix ${shell(controlRoot)} run --silent project -- communication continuation ${thread.repository} ${communicationTargetArgs(thread)}`;
+function projectCliPrefix({controlRoot = communicationControlRoot, statePath} = {}) {
+  const cli = path.join(controlRoot, 'bin', 'project.mjs');
+  const state = statePath ? `XIESHU_PROJECT_STATE=${shell(statePath)} ` : '';
+  return `${state}${shell(process.execPath)} ${shell(cli)}`;
+}
+
+function communicationTarget(thread, communicationTargetArgs, api) {
+  return `${shell(thread.repository)} ${communicationTargetArgs(thread)}${api ? ` --api ${shell(api)}` : ''}`;
+}
+
+function continuationContext(thread, {controlRoot, statePath, api, driveState}, communicationTargetArgs) {
+  const cli = `${projectCliPrefix({controlRoot, statePath})} communication`;
+  const target = communicationTarget(thread, communicationTargetArgs, api);
+  const lines = [`本工单已登记自动续办。接手待办前先回读并认领：${cli} continuation ${target}`];
+  const checks = (driveState?.pending ?? []).filter(item => item.kind === 'continuation' && item.verifyMerge && item.itemId);
+  if (checks.length) {
+    lines.push('以下待办只需核对子单 PR 合入，回读确认后直接运行以下命令即可认领、核对并回传，无需再读 read 或另发消息：',
+      ...checks.map(item => `${cli} continuation-verify ${target} --item ${shell(item.itemId)}`));
+  }
+  return lines.join('\n');
 }
 
 export async function deliverPending(client, session, options) {
@@ -77,7 +95,7 @@ export async function deliverPending(client, session, options) {
   return delivery;
 }
 
-async function deliverPendingWithSignature(client, session, {controlRoot = communicationControlRoot, threadId, resumeKey, pinThread} = {}) {
+async function deliverPendingWithSignature(client, session, {controlRoot = communicationControlRoot, statePath, api, threadId, resumeKey, pinThread} = {}) {
   const actor = { role:'agent', session };
   const thread = (await client.threads({session},actor)).threads[0];
   if (!thread || (threadId !== undefined && thread.threadId !== threadId)) return {delivery: null};
@@ -94,7 +112,8 @@ async function deliverPendingWithSignature(client, session, {controlRoot = commu
   const observation = resumeKey && thread.issue
     ? (await client.resumeObservation(thread.threadId, resumeKey).catch(() => null))?.observation : null;
   const managed = continuationManaged || Boolean(thread.continuation);
-  const startupContext = [communication, managed && continuationContext(thread, controlRoot, communicationTargetArgs)].filter(Boolean).join('\n\n');
+  const startupContext = [communication,
+    managed && continuationContext(thread, {controlRoot, statePath, api, driveState}, communicationTargetArgs)].filter(Boolean).join('\n\n');
   const context = [startupContext, observation && observerContext(thread, observation, controlRoot, communicationTargetArgs)].filter(Boolean).join('\n\n');
   const delivery = {threadId:thread.threadId,channel,readSequence:thread.readSequence,pending,openRequests,context,
     ...(managed && {continuationManaged: true}),
@@ -206,14 +225,16 @@ async function archiveNativeReply(client, delivery, payload, agent, turn, journa
     {operationKey:'native-assistant-' + turn.turn, text, replyTo:turn.received});
 }
 
-async function stopInstructions(delivery) {
+async function stopInstructions(delivery, {statePath, api} = {}) {
   const { buildCommunicationContext, communicationTargetArgs } = await import('../domain/communication.mjs');
   const {thread, driveState} = delivery;
-  const prefix = `npm --prefix ${shell(communicationControlRoot)} run --silent project --`;
-  const target = `${thread.repository} ${communicationTargetArgs(thread)}`;
+  const prefix = projectCliPrefix({controlRoot: communicationControlRoot, statePath});
+  const target = communicationTarget(thread, communicationTargetArgs, api);
   const communication = (action, args = '') => `${prefix} communication ${action} ${target}${args}`;
   const lines = ['协枢仍有本轮应办理的事项。继续推进到合法交接点。'];
-  if (delivery.continuationManaged) lines.push(continuationContext(thread, communicationControlRoot, communicationTargetArgs));
+  if (delivery.continuationManaged) {
+    lines.push(continuationContext(thread, {controlRoot: communicationControlRoot, statePath, api, driveState}, communicationTargetArgs));
+  }
   const input = driveState.pending.filter(item => ['user-message', 'user-answer'].includes(item.kind));
   const through = input.reduce((last, item) => Math.max(last, item.sequence), 0);
   const pending = delivery.pending.filter(event => event.sequence <= through);
@@ -254,7 +275,7 @@ async function stopInstructions(delivery) {
 
 const stoppedNotice = sequence => `协枢已在「任务对话」的事件 #${sequence} 汇报本次异常停止，待办仍可从原任务继续办理。`;
 
-async function guardStop(client, delivery, eventName, journal, turn) {
+async function guardStop(client, delivery, eventName, journal, turn, cliContext) {
   const {threadId} = delivery.thread;
   const snapshot = {...delivery, threadId, readSequence: delivery.thread.readSequence, channel: delivery.entry};
   const reason = endingReasons[eventName];
@@ -263,7 +284,7 @@ async function guardStop(client, delivery, eventName, journal, turn) {
     journal.clearDrive(threadId);
     return {delivery: snapshot, output: {systemMessage: stoppedNotice(action.reported)}};
   }
-  if (action.block) return {delivery: snapshot, output: {decision:'block', reason: await stopInstructions(delivery)}};
+  if (action.block) return {delivery: snapshot, output: {decision:'block', reason: await stopInstructions(delivery, cliContext)}};
   if (!action.report) return {delivery: snapshot, output:{}};
   try {
     const receipt = await client.reportStop(threadId, action.report);
@@ -272,7 +293,7 @@ async function guardStop(client, delivery, eventName, journal, turn) {
     const systemMessage = stoppedNotice(receipt.sequence);
     const ids = new Set(delivery.driveState.pending.map(item => item.id));
     if (!reason && !receipt.stoppage.pending.every(item => ids.has(item.id))) {
-      return {delivery: snapshot, output: {decision:'block', reason: await stopInstructions(delivery), systemMessage}};
+      return {delivery: snapshot, output: {decision:'block', reason: await stopInstructions(delivery, cliContext), systemMessage}};
     }
     return {delivery: snapshot, output:{systemMessage}};
   } catch (error) {
@@ -280,11 +301,11 @@ async function guardStop(client, delivery, eventName, journal, turn) {
       journal.clearDrive(threadId);
       const changed = {...delivery, driveState: error.driveState, pending: []};
       return {delivery: {...snapshot, driveState: error.driveState}, output: !reason && changed.driveState.state === 'RUNNABLE'
-        ? {decision:'block', reason: await stopInstructions(changed)} : {}};
+        ? {decision:'block', reason: await stopInstructions(changed, cliContext)} : {}};
     }
     const systemMessage = '协枢尚未确认停止报告的写入回执，已保留原操作键。';
     return {delivery: snapshot, unavailable:true, reason:error.code ?? 'stop-report-unavailable', output: reason ? {systemMessage}
-      : {decision:'block', reason:systemMessage + '\n' + await stopInstructions(delivery), systemMessage}};
+      : {decision:'block', reason:systemMessage + '\n' + await stopInstructions(delivery, cliContext), systemMessage}};
   }
 }
 
@@ -420,7 +441,8 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
         const awaiting = visibleTurn && turn.native_turn && turn.received_thread_id === stop.thread.threadId;
         if (!awaiting) journal.stopped(turn.turn);
       }
-      const result = await guardStop(client, stop, eventName, journal, turn);
+      const result = await guardStop(client, stop, eventName, journal, turn,
+        {statePath: env.XIESHU_PROJECT_STATE, api: credential.api});
       if (antigravity && result.output.decision === 'block') {
         result.output = {decision: 'continue', reason: result.output.reason};
       }
@@ -443,8 +465,9 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     // 首读仍在途时也可能改绑。并发同轮只能沿最先查到的线程继续。
     const pinThread = nativePrompt && !turn.received && !turn.received_thread_id
       ? threadId => journal.prepareArchive(turn, {threadId}) : undefined;
+    const cliContext = {statePath: env.XIESHU_PROJECT_STATE, api: credential.api};
     let {delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session,
-      {resumeKey, threadId: turn?.received_thread_id ?? undefined, pinThread});
+      {resumeKey, threadId: turn?.received_thread_id ?? undefined, pinThread, ...cliContext});
     if (!delivery) {
       // The first submission may bind the issue inside this native turn.
       if ((invocation || eventName === 'UserPromptSubmit') && turn?.human) journal.exclude(turn.turn);
@@ -455,7 +478,7 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
       if (!failure) {
         try {
           ({delivery, startupSignature, hasContinuationPending} = await deliverPendingWithSignature(client, session,
-            {resumeKey, threadId: delivery.threadId}));
+            {resumeKey, threadId: delivery.threadId, ...cliContext}));
           if (!delivery) return {output:{}};
         } catch (error) {
           const status = turn.received ? '本轮输入已归档' : '本轮答复未受理';

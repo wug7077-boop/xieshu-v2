@@ -73,12 +73,14 @@ export function issueContinuationClient(store, { open = onIntake, openV2 } = {})
       }
     }
     const project = store.get(binding.repository);
-    // Project health archives closed parents. Keep their final receipt readable on the bound Run only.
-    const archivedParentRead = action === 'read' && reservation?.state === 'done' && !reservation.discarded &&
-      !v2 && reservation.intakeRequest?.coordinationOnly === true && reservation.runId &&
-      reservation.runId === binding.continuation?.intakeRunId;
+    // Project health archives closed parents and completed V2 deliveries. Keep their final receipt readable on the bound Run only.
+    const archivedRead = action === 'read' && reservation?.state === 'done' && !reservation.discarded &&
+      reservation.runId && reservation.runId === binding.continuation?.intakeRunId && (v2
+        ? !reservation.intakeRequest?.coordinationOnly && !reservation.intakeRequest?.acceptance &&
+          (!reservation.intakeRequest || reservation.intakeRequest.engineVersion === 'v2')
+        : reservation.intakeRequest?.coordinationOnly === true);
     if (!binding.issue || !project || reservation?.type !== 'issueTaskIntake' || reservation.workflowId !== workflowId ||
-        (reservation.state !== 'reserved' && !archivedParentRead) || reservation.onboardPlan !== project.onboardPlan || !reservation.address) {
+        (reservation.state !== 'reserved' && !archivedRead) || reservation.onboardPlan !== project.onboardPlan || !reservation.address) {
       throw communicationError(409, 'continuation-not-registered', '本事项缺少原普通工单或父单协调登记');
     }
     try {

@@ -125,11 +125,25 @@ async function serve(values) {
     senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000, blockedLookupTtlMs: 8_000,
     refreshMergedDelivery: service.refreshMergedDelivery, collectWakeReports: service.collectWakeReports,
     recordWakeOverdue: service.recordWakeOverdue});
+  let waking, recovering, recoveringApprovals, recoveringRiskAcceptances;
+  let wakeQueued = false;
+  let closed = false;
+  const triggerWakePoll = () => {
+    if (closed) return;
+    if (waking) { wakeQueued = true; return; }
+    wakeQueued = false;
+    waking = gateway.poll()
+      .catch(error => console.error('任务唤醒核对失败', error.message))
+      .finally(() => {
+        waking = undefined;
+        if (wakeQueued && !closed) triggerWakePoll();
+      });
+  };
   try {
     await gateway.initializeSender();
     listening = await listenCommunication(service,
       {
-        port, workbenchCommands: workbenchCommands(store), wakeGateway: gateway,
+        port, workbenchCommands: workbenchCommands(store), wakeGateway: gateway, onWakeQueued: triggerWakePoll,
         delegations: issueDelegationClient(store), continuation: issueContinuationClient(store),
         agentProfiles: {
           catalog: query => agentCatalog({...query, store}),
@@ -153,7 +167,6 @@ async function serve(values) {
   }
   process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
     url: listening.url, store: storePath, pid: process.pid }) + '\n');
-  let waking, recovering, recoveringApprovals, recoveringRiskAcceptances;
   let startupApprovalRecovery = true;
   const pollWakes = () => {
     try { consumeDeliveryTransitions(store); }
@@ -168,11 +181,11 @@ async function serve(values) {
     }
     recoveringRiskAcceptances ??= recoverReviewRiskAcceptanceCommands(store)
       .catch(error => console.error('审查停损风险放行恢复失败', error.message)).finally(() => { recoveringRiskAcceptances = undefined; });
-    waking = gateway.poll().catch(error => console.error('任务唤醒核对失败', error.message));
+    triggerWakePoll();
   };
   pollWakes();
   const timer = setInterval(pollWakes, 3500);
-  const stop = () => { void listening.close(); };
+  const stop = () => { closed = true; wakeQueued = false; void listening.close(); };
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
   await once(listening.server, 'close');
@@ -269,17 +282,26 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
     case 'continuation': {
       const status = await client.continuation(threadId);
       if (role !== 'agent') return status;
-      const root = fileURLToPath(new URL('../../', import.meta.url)).replaceAll("'", "'\\''");
-      const prefix = `npm --prefix '${root}' run --silent project -- communication`;
-      const target = `${subject.repository} ${communicationTargetArgs(subject)}`;
-      const checks = status.mode === 'active' ? (status.items ?? []).filter(canVerifyChildMerge) : [];
+      const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
+      const projectCli = fileURLToPath(new URL('../../bin/project.mjs', import.meta.url));
+      const statePrefix = env.XIESHU_PROJECT_STATE ? `XIESHU_PROJECT_STATE=${quote(env.XIESHU_PROJECT_STATE)} ` : '';
+      const prefix = `${statePrefix}${[process.execPath, projectCli].map(quote).join(' ')} communication`;
+      const target = `${quote(subject.repository)} ${communicationTargetArgs(subject)}${credential.api ? ` --api ${quote(credential.api)}` : ''}`;
+      const items = status.items ?? [];
+      const checks = status.mode === 'active' ? items.filter(canVerifyChildMerge) : [];
+      const hasOtherOpen = status.mode !== 'active' ||
+        items.some(item => (item.ready || item.claim) && !item.result && !item.invalid && !canVerifyChildMerge(item));
+      const verifyInstructions = checks.map(item =>
+        `本项只需核对 PR 合入，运行以下命令即可认领、核对并回传，无需另发消息。\n${prefix} continuation-verify ${target} --item ${quote(item.id)}`);
       return { ...status, instructions: [
-        ...checks.map(item => `本项只需核对 PR 合入，运行以下命令即可认领、核对并回传，无需另发消息。\n${prefix} continuation-verify ${target} --item ${item.id}`),
-        '其他任务按计划逐项办理。手动回传使用认领响应中的 claim.operationKey，唤醒键仅用于投递。',
-        `${prefix} continuation-claim ${target} --item <待办 ID>`,
-        '已认领项沿原操作键和业务回执核对，勿重复办理。用户答复先 read、ack，回传时以 --reply-to 关联答复事件。',
-        `${prefix} message ${target} --operation-key <原认领键> --text <实际结果或具体阻塞>`,
-        `${prefix} continuation-result ${target} --item <待办 ID> --operation-key <原认领键> --sequence <结果事件序号> --outcome completed|blocked`,
+        ...verifyInstructions,
+        ...(!checks.length || hasOtherOpen ? [
+          '其他任务按计划逐项办理。手动回传使用认领响应中的 claim.operationKey，唤醒键仅用于投递。',
+          `${prefix} continuation-claim ${target} --item <待办 ID>`,
+          '已认领项沿原操作键和业务回执核对，勿重复办理。用户答复先 read、ack，回传时以 --reply-to 关联答复事件。',
+          `${prefix} message ${target} --operation-key <原认领键> --text <实际结果或具体阻塞>`,
+          `${prefix} continuation-result ${target} --item <待办 ID> --operation-key <原认领键> --sequence <结果事件序号> --outcome completed|blocked`,
+        ] : []),
       ] };
     }
     case 'continuation-verify':
@@ -332,7 +354,9 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
     case 'decision':
       return client.decision(threadId, required(values['decision-key'], '决定键（--decision-key）'));
     case 'read': {
-      const delivery = await deliverPending(client, agent().session, { threadId });
+      const delivery = await deliverPending(client, agent().session, {
+        threadId, statePath: env.XIESHU_PROJECT_STATE, api: credential.api,
+      });
       if (!delivery) throw new Error('该事项未绑定到当前任务主会话');
       return delivery;
     }

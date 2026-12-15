@@ -31,7 +31,8 @@ async function onOriginalRun(reservation, action, command, updateId, store) {
       const handle = client.workflow.getHandle(reservation.workflowId, reservation.runId);
       const info = await handle.describe();
       if (info.type !== 'deliveryCoreV2' || info.runId !== reservation.runId ||
-          info.taskQueue !== 'xieshu-v2-' + reservation.workflowId) {
+          info.taskQueue !== 'xieshu-v2-' + reservation.workflowId ||
+          (reservation.state === 'done' && info.status.name === 'RUNNING')) {
         throw communicationError(409, 'continuation-owner-changed', '原 v2 工单 Run 无法确认');
       }
       if (info.status.name !== 'RUNNING') {

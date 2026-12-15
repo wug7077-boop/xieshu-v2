@@ -299,24 +299,41 @@ export function wakeGateway(store, filename, {
     const {repository, threadId} = rows[0];
     const thread = store.communicationThread(threadId);
     const url = typeof api === 'function' ? api() : api;
-    const cli = 'XIESHU_PROJECT_STATE=' + quote(filename) + ' ' + [process.execPath, projectCli, 'communication'].map(quote).join(' ');
+    const cli = 'XIESHU_PROJECT_STATE=' + quote(filename) + ' ' + [process.execPath, projectCli].map(quote).join(' ') + ' communication';
     const target = [quote(repository), communicationTargetArgs(thread), ...(url ? ['--api', quote(url)] : [])].join(' ');
     const latestUser = Math.max(0, ...rows.filter(row => ['input.resolved','message.recorded'].includes(row.kind)).map(row => row.sequence));
+    const snapshot = store.threadDriveSnapshot(threadId);
+    const verifyMergeIds = new Set(snapshot?.intakeRunId && snapshot.intakeRunId === thread?.continuation?.intakeRunId
+      ? (snapshot.ready ?? []).filter(item => item.verifyMerge).map(item => item.id) : []);
+    const needsRead = rows.some(row => row.kind !== 'continuation' || row.itemIds.some(id => id.startsWith('reply:')));
     const details = [];
+    let continuationListed = false;
+    const verifyListed = new Set();
     for (const row of rows) {
       if (row.mail && !row.pendingItemIds) { details.push(row.mail.body); continue; }
       if (row.decisionId) {
         const decision = store.investigationDecision(row.decisionId);
         details.push(investigationWakeMail({...decision, wake: decision.wake ?? row}, filename).body);
       }
-      if (row.kind === 'continuation') details.push(cli + ' continuation ' + target + '，回读并认领当前可办项。');
+      if (row.kind === 'continuation') {
+        if (!continuationListed) {
+          continuationListed = true;
+          details.push(cli + ' continuation ' + target + '，回读并认领当前可办项。');
+        }
+        for (const id of row.itemIds) {
+          if (!verifyMergeIds.has(id) || verifyListed.has(id)) continue;
+          verifyListed.add(id);
+          details.push('本项只需核对 PR 合入，回读确认后直接运行以下命令即可认领、核对并回传，无需再读 read 或另发消息：\n' +
+            cli + ' continuation-verify ' + target + ' --item ' + quote(id));
+        }
+      }
     }
     const first = candidates[0];
     const subject = '协枢待办 ' + (first.decisionId ?
       store.investigationDecision(first.decisionId).wake?.operationKey ?? first.operationKey : first.operationKey);
     return {subject, body: [
       '协枢任务对话 ' + threadId + ' 有待办。请在原会话回读最新状态。',
-      cli + ' read ' + target,
+      ...(needsRead ? [cli + ' read ' + target] : []),
       ...rows.map(row => (row.sequence ? '事件 #' + row.sequence + ' ' : '') + row.itemIds.join('、')),
       ...(latestUser ? [cli + ' ack ' + target + ' --sequence ' + latestUser] : []), ...details,
     ].join('\n')};

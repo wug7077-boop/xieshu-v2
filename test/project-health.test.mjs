@@ -137,3 +137,103 @@ test('doctor settles a completed parent so offboard can proceed while a mismatch
   assert.equal(store.operation(repository, mismatch.id).state, 'reserved');
   await assert.rejects(service.planOffboard(repository), /仍有在途任务/);
 });
+
+test('inspection and doctor archive completed ordinary V2 deliveryCoreV2 runs idempotently while keeping running runs and independent writers', async t => {
+  const runs = new Map();
+  t.mock.method(Connection, 'connect', async () => ({close: async () => {}}));
+  t.mock.method(WorkflowClient.prototype, 'getHandle', (id, runId) => {
+    const run = runs.get(id);
+    return {
+      describe: async () => {
+        if (!run) throw new Error('missing');
+        if (runId && run.strictRunLookup && runId !== run.runId) {
+          const {WorkflowNotFoundError} = await import('@temporalio/client');
+          throw new WorkflowNotFoundError('not found', id, runId);
+        }
+        return {runId: run.runId, type: run.describeType ?? run.type, taskQueue: run.taskQueue, status: {name: run.status}};
+      },
+      async fetchHistory() {
+        assert.equal(runId, run.runId);
+        if (run.historyError) throw new Error(run.historyError);
+        return {events: [{workflowExecutionStartedEventAttributes: {
+          workflowType: {name: run.type},
+          originalExecutionRunId: run.originalRunId ?? run.runId,
+          taskQueue: run.taskQueue ? {name: run.taskQueue} : undefined,
+          input: {payloads: [{data: Buffer.from(run.rawInput ?? JSON.stringify(run.input))}]},
+        }}]};
+      },
+    };
+  });
+
+  const makeV2 = (id, {issue = 81, status = 'RUNNING', runId = id + '-run', op = {}, remote = {}, runOverrides = {}} = {}) => {
+    const workflowId = id + '-intake';
+    const taskQueue = 'xieshu-v2-' + workflowId;
+    const run = {
+      runId, type: 'deliveryCoreV2', status, taskQueue,
+      input: {repository, profileDigest, workflowId: id, issue, engineVersion: 'v2', ...remote},
+      ...runOverrides,
+    };
+    runs.set(workflowId, run);
+    const operation = {
+      id: workflowId, workflowId, repository, profileDigest, type: 'issueTaskIntake',
+      engineVersion: 'v2', runId, address: 'test-temporal:7233', state: 'reserved',
+      intakeRequest: {repository, profileDigest, workflowId: id, issue, engineVersion: 'v2'},
+      ...op,
+    };
+    return {run, operation};
+  };
+
+  const store = openProjectStore(':memory:');
+  t.after(() => store.close());
+  store.put({profile: {repository, baseBranch: 'main'}, repositoryId: 17, onboardPlan: 'onboard', state: 'paused'});
+  const {run: childRun, operation: childOp} = makeV2('issue-81-child', {status: 'RUNNING'});
+  store.putOperation(repository, childOp);
+
+  let writers = [{id: 'writer-1', type: 'writer', state: 'held', workflowId: 'issue-81-child', workspaceIdentity: 'wt:1'}];
+  const service = projectLifecycle(store, {readWriters: async () => writers, health: async () => ({checks: []})});
+
+  // Running deliveryCoreV2 stays reserved and in outstanding.
+  const whileRunning = await service.doctor(repository);
+  assert.deepEqual(whileRunning.outstanding.map(row => row.id), [childOp.id, 'writer-1']);
+  assert.equal(store.operation(repository, childOp.id).state, 'reserved');
+  await assert.rejects(service.planOffboard(repository), /仍有在途任务/);
+
+  // Completed deliveryCoreV2 settles to done, independent writer still blocks offboard.
+  childRun.status = 'COMPLETED';
+  const afterMerge = await service.doctor(repository);
+  assert.deepEqual(afterMerge.outstanding.map(row => row.id), ['writer-1']);
+  assert.equal(store.operation(repository, childOp.id).state, 'done');
+  assert.equal(store.operation(repository, childOp.id).runId, childRun.runId);
+  await assert.rejects(service.planOffboard(repository), /仍有在途任务/);
+
+  // Repeated doctor stays idempotent and offboard proceeds once writer is released.
+  writers = [];
+  const repeated = await service.doctor(repository);
+  assert.deepEqual(repeated.outstanding, []);
+  assert.equal(store.operation(repository, childOp.id).state, 'done');
+  assert.equal((await service.planOffboard(repository)).kind, 'offboard');
+
+  // Negative cases: wrong Run, repo, digest, task, mode, discarded, unknown status, malformed payload, or query failure.
+  const badCases = [
+    makeV2('wrong-run', {status: 'COMPLETED', op: {runId: 'other-run'}}),
+    makeV2('missing-bound-run', {status: 'COMPLETED', op: {runId: 'other-run'}, runOverrides: {strictRunLookup: true}}),
+    makeV2('wrong-original-run', {status: 'COMPLETED', runOverrides: {originalRunId: 'different-origin'}}),
+    makeV2('wrong-repo', {status: 'COMPLETED', remote: {repository: 'other/repo'}}),
+    makeV2('wrong-digest', {status: 'COMPLETED', remote: {profileDigest: 'e'.repeat(64)}}),
+    makeV2('missing-digest', {status: 'COMPLETED', op: {profileDigest: undefined}, remote: {profileDigest: undefined}}),
+    makeV2('wrong-workflow', {status: 'COMPLETED', remote: {workflowId: 'other-task'}}),
+    makeV2('wrong-issue', {status: 'COMPLETED', remote: {issue: 99}}),
+    makeV2('wrong-queue', {status: 'COMPLETED', runOverrides: {taskQueue: 'xieshu-v2-other'}}),
+    makeV2('wrong-v1-remote', {status: 'COMPLETED', runOverrides: {type: 'issueTaskIntake'}}),
+    makeV2('wrong-non-v2-op', {status: 'COMPLETED', op: {engineVersion: undefined}}),
+    makeV2('wrong-v2-coord', {status: 'COMPLETED', op: {intakeRequest: {engineVersion: 'v2', coordinationOnly: true}}}),
+    makeV2('wrong-v2-accept', {status: 'COMPLETED', remote: {acceptance: 'read-only'}}),
+    makeV2('discarded-v2', {status: 'COMPLETED', op: {discarded: true}}),
+    makeV2('unknown-status', {status: 'UNSPECIFIED'}),
+    makeV2('bad-payload', {status: 'COMPLETED', runOverrides: {rawInput: '{not-json'}}),
+    makeV2('history-failure', {status: 'COMPLETED', runOverrides: {historyError: 'temporal unavailable'}}),
+  ];
+  for (const {operation} of badCases) {
+    assert.deepEqual(await inspectOperations([operation]), [], operation.id);
+  }
+});
