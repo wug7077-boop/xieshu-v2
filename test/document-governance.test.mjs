@@ -1,12 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { fileURLToPath } from 'node:url';
-import { runInNewContext } from 'node:vm';
-import { readDocumentGovernance, applyDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
+import { readDocumentGovernance, applyDocumentGovernance, readLocalDocumentGovernance, readRecentGovernanceCommits } from '../src/control/document-governance.mjs';
+import { projectDocumentInjectionStatus } from '../src/domain/document-governance.mjs';
 import { governanceTask } from '../src/control/governance-dispatch.mjs';
 import { governanceActivities } from '../src/control/governance-activities.mjs';
 import { issueCard } from '../src/domain/issue-card.mjs';
@@ -16,9 +15,13 @@ const project = {repositoryId:17,state:'active',
   profile:{repository,baseBranch:'main',workflow:'ci.yml',job:'candidate-test',allowedPaths:['README.md']}};
 const git = (cwd,...args) => execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trimEnd();
 
-test('the packaged governance overview matches the rules document', () => {
-  const generator = fileURLToPath(new URL('../scripts/generate-governance-overview.mjs', import.meta.url));
-  execFileSync(process.execPath, [generator, '--check']);
+test('the rules document maintains the shared governance block and legacy rules asset is removed', async () => {
+  const source = await readFile(new URL('../docs/document-governance.md', import.meta.url), 'utf8');
+  assert.match(source, /^<!-- xieshu:governance:start -->$[\s\S]+^<!-- xieshu:governance:end -->$/m);
+  await assert.rejects(
+    access(new URL('../packages/document-governance/client/governance-rules.txt', import.meta.url)),
+    { code: 'ENOENT' },
+  );
 });
 
 test('a shared topic layout update is proposed even when the older fixed directories already exist', async t=>{
@@ -500,7 +503,7 @@ test('governance inspection, defaults, dispatch and client prompts do not requir
     assert.equal(report.changes.find(change=>change.path===guide),undefined);
   });
 
-  await t.test('fresh template, dispatch prompt, client governance prompt and shared rules omit Matt requirements', async t=>{
+  await t.test('fresh template, dispatch prompt and shared rules omit Matt requirements', async t=>{
     const {file,commit,options}=await fixture(t);
     await file('README.md','# 项目\n');
     commit();
@@ -510,28 +513,85 @@ test('governance inspection, defaults, dispatch and client prompts do not requir
 
     const task=governanceTask(project,planning,'governance-no-matt');
     assert.ok(!task.prompt.includes('/to-spec') && !task.prompt.includes('$mattpocock-skills:implement-spec') && !task.prompt.includes('implement-spec'));
-
-    const rulesAsset=await readFile(new URL('../packages/document-governance/client/governance-rules.txt',import.meta.url),'utf8');
-    assert.ok(!rulesAsset.includes('/to-spec') && !rulesAsset.includes('$mattpocock-skills:implement-spec') && !rulesAsset.includes('implement-spec'));
-
-    const nodes=new Map();
-    const element=()=>({children:[],textContent:'',append(child){this.children.push(child);},replaceChildren(){this.children=[];}});
-    const select=selector=>{
-      if (!nodes.has(selector)) nodes.set(selector,element());
-      return nodes.get(selector);
-    };
-    select('#governance-prompt').textContent=rulesAsset.trimEnd();
-    const page={
-      document:{createElement:element,querySelector:select},
-      fetch:async()=>({ok:true,json:async()=>[]}),
-    };
-    const clientSource=new URL('../packages/document-governance/client/governance.js',import.meta.url);
-    runInNewContext(await readFile(clientSource,'utf8'),page);
-    page.showGovernancePrompt(repository,planning.report);
-    const clientPrompt=select('#governance-prompt').textContent;
-    assert.ok(clientPrompt.includes(planning.report.sharedRules));
-    assert.ok(!clientPrompt.includes('/to-spec') && !clientPrompt.includes('$mattpocock-skills:implement-spec') && !clientPrompt.includes('implement-spec'));
+    assert.ok(!planning.report.sharedRules.includes('/to-spec') && !planning.report.sharedRules.includes('implement-spec'));
   });
+});
+
+test('AC1: docs/history/ 超过 160 份不触发硬上限，接通 forbiddenLinks 并产出 5 分区台账与本机 Orca 对象库复用', async t => {
+  const { root, repo, file, commit, options } = await fixture(t);
+  await file('README.md', '# 项目\n\n参见 [已停用进度](docs/other/progress.md)。\n');
+  await file('docs/other/progress.md', '# 旧进度\n');
+  await file('docs/other/legacy-note.md', '# 待归类积压\n');
+  await file('docs/explanation/design/oversized.md', '# 超大解释说明\n' + 'x'.repeat(50_000) + '\n');
+  for (let i = 0; i < 165; i++) {
+    await file(`docs/history/archive-${String(i).padStart(3, '0')}.md`, `# 历史归档 ${i}\n`);
+  }
+  commit();
+
+  // 1) Local read succeeds despite > 160 files in docs/history/
+  const local = await readLocalDocumentGovernance(repo);
+  assert.equal(local.report.blocked, false);
+  assert.equal(local.report.audit.summary.explanationDocCount, 1);
+  assert.equal(local.report.audit.summary.explanationOverBudgetCount, 1);
+  assert.equal(local.report.audit.summary.otherBacklogCount, 2);
+  assert.ok(
+    local.report.audit.brokenLinks.some(
+      link => link.source === 'README.md' && link.resolved === 'docs/other/progress.md' && link.reason === 'forbidden-target',
+    ),
+    '引用停用文档 docs/other/progress.md 必须触发 forbidden-target 告警',
+  );
+
+  // 2) 5-zone read-only structured projection + document injection status
+  assert.deepEqual(
+    local.report.ledger.zones.map(z => z.id),
+    ['resident-entries', 'governance-rules', 'live-docs', 'frozen-drafts', 'actionable-issues'],
+  );
+  const frozenZone = local.report.ledger.zones.find(z => z.id === 'frozen-drafts');
+  assert.equal(frozenZone.entries.find(e => e.path === 'docs/history').fileCount, 165);
+  assert.equal(local.report.ledger.summary.frozenHistoryCount, 165);
+  assert.ok(local.report.ledger.actionableItems.some(item => item.kind === 'broken-link' && item.reason === 'forbidden-target'));
+  assert.ok(local.report.ledger.actionableItems.some(item => item.kind === 'size-warning' && item.path === 'docs/explanation/design/oversized.md'));
+  assert.ok(local.report.ledger.actionableItems.some(item => item.kind === 'other-backlog' && item.path === 'docs/other/legacy-note.md'));
+
+  const injStatus = projectDocumentInjectionStatus({
+    report: local.report,
+    injectionReport: {
+      items: [
+        { id: 'skill-claude', status: 'pass' },
+        { id: 'governance-skill-claude', status: 'drifted' },
+      ],
+    },
+    repoReachable: true,
+  });
+  assert.equal(injStatus.items.length, 4);
+  assert.equal(injStatus.items.find(i => i.id === 'doc-inj:xieshu-flow-skill').status, 'pass');
+  assert.equal(injStatus.items.find(i => i.id === 'doc-inj:xieshu-governance-skill').status, 'drifted');
+  assert.equal(injStatus.items.find(i => i.id === 'doc-inj:xieshu-governance-skill').localFixable, true);
+
+  // 3) Cross-repo read prefers local Orca source repo object store with ZERO fetchSnapshot calls
+  const emptyGit = path.join(root, 'empty-control.git');
+  git(root, 'init', '--bare', emptyGit);
+  let fetchCalls = 0;
+  const remoteViaLocalOrca = await readDocumentGovernance(project, {
+    request: options.request,
+    objectDirectory: emptyGit,
+    resolveSourceRepo: async targetRepo => {
+      assert.equal(targetRepo, repository);
+      return repo;
+    },
+    fetchSnapshot: async () => {
+      fetchCalls += 1;
+      throw new Error('should not fetch remotely when local Orca source repo already has commit');
+    },
+  });
+  assert.equal(fetchCalls, 0);
+  assert.equal(remoteViaLocalOrca.report.baseSha, local.report.baseSha);
+  assert.equal(remoteViaLocalOrca.report.ledger.summary.frozenHistoryCount, 165);
+
+  // 4) Recent governance commits helper returns local commits
+  const commits = await readRecentGovernanceCommits(repo);
+  assert.ok(commits.length >= 1);
+  assert.equal(commits[0].sha, local.report.baseSha);
 });
 
 test('a governance candidate records changes outside the plan and still rejects unsupported file types', async t=>{

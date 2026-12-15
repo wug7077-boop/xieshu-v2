@@ -1,7 +1,7 @@
 import { putSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -14,11 +14,10 @@ import * as precommit from '@xieshu-v2/precommit-workbench';
 import { registerNavigation, withNavigation } from '@xieshu-v2/workbench-shell';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { admitProjectTask } from '../src/control/project-admission.mjs';
 import { smokeFixture } from '../src/control/gate-smoke.mjs';
 import { bindPathPolicy, bindWorktreeScope, parsePathPolicy } from '../src/domain/path-policy.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
-import { checkUnavailableControl, liveWorkbenchControl } from './fixtures/workbench-control.mjs';
+import { liveWorkbenchControl } from './fixtures/workbench-control.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mount = '/xieshu/precommit/';
@@ -92,7 +91,8 @@ console.log(JSON.stringify({ok: true, result}));
   await ctx.plugin(projectAdmin, config);
   assert.doesNotMatch(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
   const instance = await ctx.plugin(precommit, {...config, projectNavigation:true});
-  assert.match(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
+  // Independent /xieshu/precommit/ sidebar navigation is retired; precommit does not inject a sidebar link.
+  assert.doesNotMatch(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
   assert.match(await (await fetch(origin + mount)).text(), /href="\/xieshu\/projects\/"/);
   assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(), [
     {repository:tunnel, state:'active'}, {repository:pilot, state:'active'},
@@ -104,25 +104,26 @@ console.log(JSON.stringify({ok: true, result}));
     createHash('sha256').update(tree.identity.key).digest('hex').slice(0, 12));
   assert(!list.some(item => [base.identity.key, foreign.identity.key].includes(item.identity)));
 
-  // 页面只剩交付检查与项目规则两个视图：工作树 Hook 视图、提交前检查试验入口与旧接口都不再提供。
+  // 页面只剩交付检查与项目规则两个视图：路径白名单表单、工作树 Hook 视图、提交前检查试验入口与旧接口都不再提供。
   const page = await (await fetch(origin + mount)).text();
   assert.match(page, /<h1>门禁管理<\/h1>/);
   for (const view of ['交付检查', '项目规则']) {
     assert.match(page, new RegExp(`role="tab"[^>]*>${view}</button>`));
   }
   for (const marker of ['data-git-hooks="status"', 'data-git-hooks="install"', 'data-git-hooks="uninstall"',
-    'id="git-hooks-notice"', 'data-gate-allowlist="save"']) {
+    'id="git-hooks-notice"']) {
     assert.ok(page.includes(marker), marker);
   }
   for (const stale of ['工作树 Hook', 'data-precommit-action', 'data-worktree-config', 'data-smoke-action',
-    '提交前检查试验', 'id="precommit-source-config"']) {
+    '提交前检查试验', 'id="precommit-source-config"', 'id="gate-allowlist-editor"',
+    'id="gate-allowlist-paths"', 'id="gate-allowlist-enabled"', 'data-gate-allowlist="save"']) {
     assert.ok(!page.includes(stale), stale);
   }
-  assert.match(page, /aria-current="page">.*门禁管理/);
+  assert.doesNotMatch(page, /href="\/xieshu\/precommit\/"/);
   assert.doesNotMatch(page, /gate-diagnostics/);
   assert.doesNotMatch(await (await fetch(origin + mount + 'precommit.js')).text(),
-    /api\/precommit-smoke|api\/precommit-worktree|api\/worktree-config/);
-  for (const route of ['api/precommit-smoke', 'api/precommit-worktree', 'api/worktree-config']) {
+    /api\/precommit-smoke|api\/precommit-worktree|api\/worktree-config|api\/gate-allowlist/);
+  for (const route of ['api/precommit-smoke', 'api/precommit-worktree', 'api/worktree-config', 'api/gate-allowlist']) {
     // 旧接口读取时不存在，写入落到只读入口的统一拒绝。
     assert.equal((await fetch(origin + mount + route)).status, 404, route);
     assert.equal((await fetch(origin + mount + route, {method: 'POST', headers: {Origin: origin},
@@ -240,24 +241,6 @@ console.log(JSON.stringify({ok: true, result}));
   assert.equal(external.status, 1);
   assert.match(external.stderr, /fixture-existing-hook/);
   await rm(old);
-
-  // 项目白名单与项目级钩子互不影响：保存白名单不改钩子状态，钩子操作不改白名单。
-  const gateAllowlist = async () => (await (await fetch(origin + mount + 'api/gate-context?repository=' +
-    encodeURIComponent(pilot))).json()).pathAllowlist;
-  const allowlist = async (enabled, paths) => {
-    const response = await fetch(origin + mount + 'api/gate-allowlist', {method: 'POST',
-      headers: {Origin: origin, 'Content-Type': 'application/json'},
-      body: JSON.stringify({repository: pilot, enabled, paths, confirmed: true})});
-    assert.equal(response.status, 200, (await response.json())?.error);
-  };
-  const beforeHooks = await read();
-  await allowlist(true, 'README.md\nsrc/new.mjs');
-  assert.deepEqual(await read(), beforeHooks);
-  assert.equal((await change('install')).status, 'pass');
-  assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
-  switchHooks(pilot, false);
-  assert.equal((await change('uninstall')).status, 'disabled');
-  assert.deepEqual(await gateAllowlist(), {enabled: true, paths: ['README.md', 'src/new.mjs']});
 });
 
 test('gate readback works with optional delivery and diagnostic services on the same host', async t => {
@@ -350,136 +333,29 @@ test('gate readback works with optional delivery and diagnostic services on the 
   assert.equal((await fetch(origin + href)).status, 404);
 });
 
-test('the gate page saves each project’s path allowlist on its own and new tasks pin the saved setting', async t => {
+test('the gate page retires path-allowlist form and api/gate-allowlist while preserving read-only gate-context', async t => {
   const {ctx, origin, temp} = await host(t);
   const statePath = path.join(temp, 'registry.sqlite');
   seed(statePath);
-  const config = {repository: root, statePath, ...await liveWorkbenchControl(t, statePath, pilot, tunnel)};
-  const instance = await ctx.plugin(precommit, config);
+  await ctx.plugin(precommit, {repository: root, statePath});
   const endpoint = origin + mount + 'api/gate-allowlist';
-  const post = (route, body, headers = {Origin: origin}) => fetch(route, {
-    method: 'POST', headers: {'Content-Type': 'application/json', ...headers}, body: JSON.stringify(body),
-  });
   const context = async repository => (await fetch(origin + mount + 'api/gate-context?' +
     new URLSearchParams({repository}))).json();
-  const saved = {repository: pilot, enabled: true, paths: 'README.md', confirmed: true};
 
-  // 未配置的项目以接入清单为初始白名单，开关关闭，登记不被改写。
   for (const repository of [pilot, tunnel]) {
     assert.deepEqual((await context(repository)).pathAllowlist, {enabled: false, paths: ['README.md']});
   }
   const page = await (await fetch(origin + mount)).text();
-  assert.match(page, /id="gate-allowlist-paths"/);
-  assert.match(page, /id="gate-allowlist-enabled"/);
-  assert.match(page, /data-gate-allowlist="save"/);
+  assert.doesNotMatch(page, /id="gate-allowlist-paths"/);
+  assert.doesNotMatch(page, /id="gate-allowlist-enabled"/);
+  assert.doesNotMatch(page, /data-gate-allowlist="save"/);
 
-  // 写入只接受当前页面的同源 JSON 与显式确认。
-  assert.equal((await fetch(endpoint)).status, 405);
-  assert.equal((await post(endpoint, saved, {})).status, 403);
-  assert.equal((await post(endpoint, saved, {Origin: 'https://example.invalid'})).status, 403);
-  assert.equal((await post(endpoint, saved, {Origin: origin, 'Content-Type': 'text/plain'})).status, 415);
-  // 被拒绝的请求答复后不得继续执行写入。
-  assert.deepEqual((await context(pilot)).pathAllowlist, {enabled: false, paths: ['README.md']});
-  assert.equal((await post(endpoint, {...saved, confirmed: false})).status, 400);
-  assert.equal((await post(endpoint, {...saved, worktree: root})).status, 400);
-  assert.equal((await post(endpoint, {...saved, operationKey: 123})).status, 400);
-  assert.equal((await post(endpoint + '?identity=wt2:x', saved)).status, 400);
-  assert.equal((await post(endpoint, {...saved, repository: 'example/unregistered'})).status, 403);
-
-  // 坏路径和启用空名单被拒，原配置仍可回读。
-  const invalid = await post(endpoint, {...saved, paths: 'README.md\n../outside.mjs'});
-  assert.equal(invalid.status, 422);
-  assert.match((await invalid.json()).error, /无效路径「\.\.\/outside\.mjs」/);
-  const empty = await post(endpoint, {...saved, paths: ' \n'});
-  assert.equal(empty.status, 422);
-  assert.match((await empty.json()).error, /清单不能为空/);
-  assert.deepEqual((await context(pilot)).pathAllowlist, {enabled: false, paths: ['README.md']});
-
-  const write = {...saved, operationKey: 'allowlist-save'};
-  assert.equal((await post(endpoint, write)).status, 200);
-  const conflict = await post(endpoint, {...write, enabled: false});
-  assert.equal(conflict.status, 409);
-  assert.deepEqual(await conflict.json(), {error: '操作键已用于不同的命令或载荷',
-    code: 'idempotency-payload-mismatch', operationKey: write.operationKey});
-
-  // 两个项目各自保存不同的清单并独立启停；超过 64 KiB 的清单也能保存。
-  const save = async (repository, enabled, paths) => {
-    const response = await post(endpoint, {repository, enabled, paths, confirmed: true});
-    const result = await response.json();
-    assert.equal(response.status, 200, result?.error);
-    return result;
-  };
-  const prefix = 'fixtures/long-project-path/'.repeat(5);
-  const long = Array.from({length: 512}, (_, i) => prefix + 'module-' + i + '.mjs');
-  const sorted = [...new Set(['zz/new.test.mjs', ...long, 'README.md'])].sort();
-  assert.deepEqual(await save(pilot, true, ['zz/new.test.mjs', ...long, 'README.md', 'README.md'].join('\n')),
-    {repository: pilot, state: 'active', pathAllowlist: {enabled: true, paths: sorted}});
-  assert.deepEqual(await save(tunnel, false, 'docs/guide.md'),
-    {repository: tunnel, state: 'active', pathAllowlist: {enabled: false, paths: ['docs/guide.md']}});
-  assert.deepEqual((await context(pilot)).pathAllowlist, {enabled: true, paths: sorted});
-  assert.deepEqual((await context(tunnel)).pathAllowlist, {enabled: false, paths: ['docs/guide.md']});
-
-  // 工单开工时固定当时的设置：之后的编辑只影响新登记的工单，已登记的续办读回原快照。
-  const health = {checkedAt: new Date().toISOString(), checks: []};
-  const admit = (repository, issue, options = {}) => {
-    const id = issueTaskId(repository, issue) + '-intake';
-    return admitProjectTask({repository, baseBranch: 'main', workflow: 'ci.yml', job: 'candidate-test',
-      allowedPaths: ['README.md']}, {id, workflowId: id, type: 'issueTaskIntake'}, {filename: statePath, health: async () => health, ...options});
-  };
-  // 60 号在大清单启用时开工，之后关闭开关再换清单启用：已登记的范围不变，新登记的工单用新设置。
-  const earlier = await admit(pilot, 60);
-  await save(pilot, false, 'src/main.mjs\ntest/new.test.mjs');
-  const later = await admit(pilot, 61);
-  await save(pilot, true, 'docs/other.md');
-  const newest = await admit(pilot, 63);
-  assert.equal(earlier.pathPolicy.mode, 'strict');
-  assert.deepEqual(earlier.pathPolicy.allowlist, sorted);
-  assert.equal(later.pathPolicy.mode, 'open');
-  assert.equal(newest.pathPolicy.mode, 'strict');
-  assert.deepEqual(newest.pathPolicy.allowlist, ['docs/other.md']);
-  assert.deepEqual((await admit(pilot, 60)).pathPolicy, earlier.pathPolicy);
-  assert.deepEqual((await admit(pilot, 61)).pathPolicy, later.pathPolicy);
-  const tunnelTask = await admit(tunnel, 62);
-  assert.equal(tunnelTask.pathPolicy.mode, 'open');
-  const tasks = project => (project.tasks ?? []).map(({issue, policy}) =>
-    [issue, policy.state, policy.mode ?? null, policy.allowlist ?? null]);
-  assert.deepEqual(tasks(await context(pilot)), [[60, 'pinned', 'strict', sorted], [61, 'pinned', 'open', null],
-    [63, 'pinned', 'strict', ['docs/other.md']]]);
-  assert.deepEqual(tasks(await context(tunnel)), [[62, 'pinned', 'open', null]]);
-
-  // 宿主重启或刷新后回读的仍是登记中的配置。
-  await instance.dispose();
-  await ctx.plugin(precommit, config);
-  assert.deepEqual((await context(pilot)).pathAllowlist, {enabled: true, paths: ['docs/other.md']});
-  assert.deepEqual((await context(tunnel)).pathAllowlist, {enabled: false, paths: ['docs/guide.md']});
-});
-
-test('a full 256 KiB legacy allowlist body fits with a UUID or a 512-character operation key', async t => {
-  const {ctx, origin, temp} = await host(t);
-  const statePath = path.join(temp, 'registry.sqlite');
-  seed(statePath);
-  await ctx.plugin(precommit, {repository: root, statePath, ...await liveWorkbenchControl(t, statePath, pilot)});
-  const endpoint = origin + mount + 'api/gate-allowlist';
-  const legacy = {repository: pilot, enabled: true, paths: 'README.md', confirmed: true};
-  legacy.paths += ' '.repeat(262_144 - Buffer.byteLength(JSON.stringify(legacy)));
-  assert.equal(Buffer.byteLength(JSON.stringify(legacy)), 262_144);
-
-  const post = body => fetch(endpoint, {method: 'POST',
-    headers: {Origin: origin, 'Content-Type': 'application/json'}, body: JSON.stringify(body)});
-  for (const operationKey of [randomUUID(), 'a'.repeat(512)]) {
-    const response = await post({...legacy, operationKey});
-    const result = await response.json();
-    assert.equal(response.status, 200, result.error);
-    assert.deepEqual(result.pathAllowlist, {enabled: true, paths: ['README.md']});
-  }
-  const tooLong = await post({...legacy, operationKey: 'a'.repeat(513)});
-  assert.equal(tooLong.status, 400);
-  assert.equal((await tooLong.json()).code, 'invalid-identifier');
-});
-
-test('路径白名单在控制端超时、停机或配置错误时返回 503 和原操作键，零子进程', async t => {
-  await checkUnavailableControl(t, await host(t), precommit, mount + 'api/gate-allowlist',
-    {repository: pilot, enabled: true, paths: 'README.md', confirmed: true}, '/v1/projects/path-allowlist');
+  assert.equal((await fetch(endpoint)).status, 404);
+  assert.equal((await fetch(endpoint, {
+    method: 'POST',
+    headers: {Origin: origin, 'Content-Type': 'application/json'},
+    body: JSON.stringify({repository: pilot, enabled: true, paths: 'README.md', confirmed: true}),
+  })).status, 405);
 });
 
 test('disposal waits for an accepted Git hooks command to finish', async (t) => {

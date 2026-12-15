@@ -19,20 +19,10 @@ export const entries = {
     path:
       '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
   },
-  governance: {
-    href: '/xieshu/governance/',
-    label: '文档治理',
-    path: '<path d="M5 3h10l4 4v14H5zM9 11h6M9 15h6"/>',
-  },
   'repo-governance': {
     href: '/xieshu/repo-governance/',
-    label: '多仓治理',
+    label: '治理中心',
     path: '<path d="M12 3 4 7v6c0 5 3.5 8 8 9 4.5-1 8-4 8-9V7l-8-4Z"/><path d="m9 12 2 2 4-4"/>',
-  },
-  precommit: {
-    href: '/xieshu/precommit/',
-    label: '门禁管理',
-    path: '<path d="M7 3h10v4H7z"/><path d="M5 5v16h14V5"/><path d="m8 14 2 2 5-5"/>',
   },
   'gate-diagnostics': {
     href: '/xieshu/gate-diagnostics/',
@@ -79,6 +69,7 @@ export const entries = {
 };
 
 const mounted = new WeakMap();
+const legacyRedirects = new WeakMap();
 
 // Scope entries to the Cordis host and remove them when the owning plugin unloads.
 export function registerNavigation(ctx, ...keys) {
@@ -89,6 +80,57 @@ export function registerNavigation(ctx, ...keys) {
     return () => { for (const key of keys) pages.delete(key); };
   });
   return () => Object.keys(entries).filter(key => pages.has(key));
+}
+
+export function createLegacyRedirectHandler(origin, legacyMount, targetHref) {
+  const expectedHost = new URL(origin).host;
+  return (req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    const json = (code, data) => {
+      res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify(data));
+    };
+    if (req.headers.host !== expectedHost || (req.headers.origin && req.headers.origin !== origin)) {
+      return json(403, { error: '请从本机工作台地址访问' });
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.setHeader('Allow', 'GET, HEAD');
+      return json(405, { error: '不支持该操作' });
+    }
+    const { pathname, search } = new URL(req.url, origin);
+    if (pathname === legacyMount || pathname === legacyMount + '/') {
+      res.writeHead(308, { Location: targetHref + search });
+      return res.end();
+    }
+    return json(404, { error: '路径不存在' });
+  };
+}
+
+// Ref-counted legacy redirect so co-mounted bundles share one prefix route without colliding.
+export function registerLegacyRedirect(ctx, host, legacyMount, targetHref) {
+  let table = legacyRedirects.get(ctx.root);
+  if (!table) {
+    table = new Map();
+    legacyRedirects.set(ctx.root, table);
+  }
+  ctx.effect(() => {
+    let slot = table.get(legacyMount);
+    if (!slot) {
+      const handler = createLegacyRedirectHandler(host.getOrigin(), legacyMount, targetHref);
+      const unregister = host.register({ kind: 'prefix', path: legacyMount, handler });
+      slot = { count: 0, unregister };
+      table.set(legacyMount, slot);
+    }
+    slot.count += 1;
+    return () => {
+      slot.count -= 1;
+      if (slot.count <= 0) {
+        table.delete(legacyMount);
+        return slot.unregister();
+      }
+    };
+  });
 }
 
 export function readShellCss() {

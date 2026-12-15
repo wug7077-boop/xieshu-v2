@@ -35,7 +35,7 @@ test('collectArchitectureFacts extracts exact real counts from current codebase'
   assert.equal(facts.packages.total, 19);
   assert.equal(facts.packages.dshBundles.length, 15);
   assert.equal(facts.packages.sharedLibraries.length, 4);
-  assert.equal(facts.routes.length, 14);
+  assert.equal(facts.routes.length, 12);
   assert.equal(facts.workbenchCommands.length, 6);
 
   assert.equal(facts.workflows.topLevel.length, 6);

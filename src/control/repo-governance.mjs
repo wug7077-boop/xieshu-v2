@@ -21,6 +21,10 @@ import {
   summarizeTakeoverHealth,
   verifyGovernanceCompliance,
 } from '../domain/code-governance.mjs';
+import {
+  projectDocumentInjectionStatus,
+  projectDocumentLedger,
+} from '../domain/document-governance.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import {
   collectRepoSnapshot,
@@ -28,7 +32,10 @@ import {
   serializeCodeGovernanceManifest,
 } from './code-governance.mjs';
 import { createCodeGovernanceReportCache, defaultCacheDir } from './code-governance-cache.mjs';
-import { readLocalDocumentGovernance } from './document-governance.mjs';
+import {
+  readLocalDocumentGovernance,
+  readRecentGovernanceCommits,
+} from './document-governance.mjs';
 import { projectInjection } from './project-injection.mjs';
 import { repositoryKey } from './project-store.mjs';
 
@@ -959,6 +966,17 @@ async function inspectSingleProject(store, project, {
     approvedWaivers,
   });
 
+  const docReport = docsDim.report ?? null;
+  const docLedger = docReport?.ledger ?? projectDocumentLedger({ report: docReport });
+  const docInjectionStatus = projectDocumentInjectionStatus({
+    report: docReport,
+    injectionReport,
+    repoReachable: checkout.reachable,
+  });
+  const recentDocCommits = checkout.reachable
+    ? await readRecentGovernanceCommits(checkout.path)
+    : [];
+
   return {
     ...baseSummary,
     sourcePath: checkout.path,
@@ -974,6 +992,21 @@ async function inspectSingleProject(store, project, {
     items: checklist.items,
     externalPrerequisites: checklist.externalPrerequisites,
     templates: listTemplateCatalog(),
+    documentGovernance: {
+      status: docsDim.status,
+      reason: docsDim.reason,
+      reachable: checkout.reachable,
+      baseSha: docReport?.baseSha ?? commitSha ?? null,
+      tracker: docReport?.tracker ?? 'github',
+      injectionStatus: docInjectionStatus,
+      recentCommits: recentDocCommits,
+      summary: docLedger.summary,
+      zones: docLedger.zones,
+      actionableItems: docLedger.actionableItems,
+      brokenLinks: docReport?.audit?.brokenLinks ?? [],
+      sizeWarnings: docReport?.audit?.sizeWarnings ?? [],
+      otherBacklog: docReport?.audit?.otherBacklog ?? [],
+    },
   };
 }
 
@@ -1133,8 +1166,26 @@ function writeLaunchLedger(filename, ledger) {
 }
 
 export function buildGovernanceOrcaPrompt({ repository, itemIds, items = [], selectionDigest }) {
+  const isDocsOnly = itemIds.length > 0 && itemIds.every(id => {
+    const found = items.find(entry => entry.id === id);
+    return found ? found.pillar === 'docs' : id.startsWith('docs:');
+  });
+  const intro = isDocsOnly
+    ? `请在本受管仓库 ${repository} 内办理多仓治理中心选中的文档治理待治项（防重指纹 ${selectionDigest.slice(0, 12)}）。`
+    : `请在本受管仓库 ${repository} 内办理多仓治理中心选中的机械治理欠账（防重指纹 ${selectionDigest.slice(0, 12)}）。`;
+  const steps = isDocsOnly
+    ? [
+        '1. 先运行 `xieshu governance docs check` 核对当前文档台账、共用治理规则段、预算与断链清单。',
+        '2. 核对并修补勾选的冲突、待迁移/待同步文档、超预算活文档、断链/停用引用与 `docs/other/` 积压，保留 `docs/history/` 与 `.scratch/` 冻结快照不回头重写。',
+        '3. 完成后运行 `xieshu governance docs verify` 与仓内文档链接测试确认全部通过，再经标准 PR 流程提交审阅。',
+      ]
+    : [
+        '1. 先运行 `xieshu governance inspect` 与 `xieshu governance plan-adapt` 核对当前受控策略与槽位缺口。',
+        '2. 修改 `docs/code-governance.json` 时一律通过 `xieshu governance init / apply-manifest / gate / waiver` 命令办理，勿直接绕过护栏编辑受保护清单。',
+        '3. 补齐门禁与测试后运行 `xieshu governance run-gates` 与 `xieshu governance verify` 取证。',
+      ];
   const lines = [
-    `请在本受管仓库 ${repository} 内办理多仓治理中心选中的机械治理欠账（防重指纹 ${selectionDigest.slice(0, 12)}）。`,
+    intro,
     '',
     '选中欠账清单：',
     ...itemIds.map(id => {
@@ -1143,9 +1194,7 @@ export function buildGovernanceOrcaPrompt({ repository, itemIds, items = [], sel
     }),
     '',
     '办理约定：',
-    '1. 先运行 `xieshu governance inspect` 与 `xieshu governance plan-adapt` 核对当前受控策略与槽位缺口。',
-    '2. 修改 `docs/code-governance.json` 时一律通过 `xieshu governance init / apply-manifest / gate / waiver` 命令办理，勿直接绕过护栏编辑受保护清单。',
-    '3. 补齐门禁与测试后运行 `xieshu governance run-gates` 与 `xieshu governance verify` 取证。',
+    ...steps,
   ];
   return lines.join('\n');
 }

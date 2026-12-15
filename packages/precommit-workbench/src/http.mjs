@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
-import { entries, readShellCss, withNavigation } from '@xieshu-v2/workbench-shell';
+import { readShellCss, withNavigation } from '@xieshu-v2/workbench-shell';
 
-export const mount = entries.precommit.href.slice(0, -1);
+export const mount = '/xieshu/precommit';
 const assets = new Map([
   ['', ['index.html', 'text/html']],
   ['precommit.js', ['precommit.js', 'text/javascript']],
@@ -81,16 +81,6 @@ export function createHandler(origin, controller, navigation) {
         }
         if (sameOriginJson()) return;
         return json(200, await controller.changeGitHooks(await readBody(req)));
-      }
-      if (route === 'api/gate-allowlist') {
-        if (req.method !== 'POST') {
-          res.setHeader('Allow', 'POST');
-          return json(405, {error: '路径白名单需要显式写入请求'});
-        }
-        if (search) return json(400, {error: '路径白名单不接受查询参数'});
-        if (sameOriginJson()) return;
-        // 在原有 256 KiB 正文上为操作键预留空间。
-        return json(200, await controller.allowlist(await readBody(req, 262_144 + 1024), req.headers.origin));
       }
       if (!read) {
         res.setHeader('Allow', 'GET, HEAD');

@@ -38,6 +38,7 @@ const state = {
   sourceFilter: 'all',
   layoutMode: 'pillars',
   selectedItemIds: new Set(),
+  selectedDocItemIds: new Set(),
   daemonAvailable: false,
   daemonStatusText: '检测中',
   pendingPolicyKey: null,
@@ -454,6 +455,260 @@ function renderDetail() {
   renderPolicyForm();
   renderWaivers();
   renderPrerequisites();
+  renderDocumentGovernanceTab();
+}
+
+const DOC_KIND_LABELS = {
+  conflict: '冲突',
+  change: '待同步',
+  'size-warning': '超预算',
+  'broken-link': '断链定位',
+  'other-backlog': 'other 积压',
+};
+
+const LINK_REASON_LABELS = {
+  'missing-target': '目标不存在',
+  'missing-anchor': '锚点缺失',
+  'forbidden-target': '引用已停用文档',
+  'invalid-encoding': '编码无效',
+};
+
+function formatBytes(bytes) {
+  const num = Number(bytes ?? 0);
+  if (!Number.isFinite(num) || num < 1024) return `${Math.max(0, Math.round(num || 0))} B`;
+  return `${(num / 1024).toFixed(1)} KB`;
+}
+
+function githubBlobHref(repository, sha, filePath) {
+  if (!repository || !sha || !filePath) return null;
+  const encodedPath = filePath.split('/').map(encodeURIComponent).join('/');
+  return `https://github.com/${repository}/blob/${sha}/${encodedPath}`;
+}
+
+function renderBudgetBar(entry) {
+  if (!entry.exists) return el('span', { className: 'rg-muted' }, '未创建');
+  const hasCap = entry.maxBytes !== null || entry.maxLines !== null || entry.unreadOverLimit;
+  const sizeParts = [
+    entry.maxBytes !== null
+      ? `${formatBytes(entry.bytes)} / ${formatBytes(entry.maxBytes)}`
+      : formatBytes(entry.bytes),
+  ];
+  if (entry.maxLines !== null) {
+    sizeParts.push(`${entry.lines ?? '-'} / ${entry.maxLines} 行`);
+  } else if (entry.lines !== null) {
+    sizeParts.push(`${entry.lines} 行`);
+  }
+  if (entry.unreadOverLimit) sizeParts.push('超 100 KB 读取上限');
+
+  if (!hasCap) {
+    return el('div', { className: 'rg-budget' },
+      el('span', { className: 'rg-budget-text mono' }, sizeParts.join(' · ')),
+    );
+  }
+  const pct = Math.min(100, Math.max(0, Math.round((entry.budgetRatio ?? 0) * 100)));
+  const tone = entry.overBudget || entry.unreadOverLimit ? 'is-bad' : pct >= 80 ? 'is-warn' : 'is-ok';
+  const fill = el('div', { className: `rg-budget-fill ${tone}` });
+  fill.style.width = `${pct}%`;
+  return el('div', { className: 'rg-budget' },
+    el('div', {
+      className: 'rg-budget-track',
+      role: 'progressbar',
+      'aria-valuenow': String(pct),
+      'aria-valuemin': '0',
+      'aria-valuemax': '100',
+    }, fill),
+    el('span', { className: 'rg-budget-text mono' }, `${sizeParts.join(' · ')} (${pct}%)`),
+  );
+}
+
+function updateDocsSelectionBar() {
+  const count = state.selectedDocItemIds.size;
+  const countEl = byId('docs-selected-count');
+  if (countEl) countEl.textContent = `已勾选 ${count} 项文档待治项`;
+  const issueBtn = byId('btn-docs-entry-issue');
+  const orcaBtn = byId('btn-docs-entry-orca');
+  if (issueBtn) issueBtn.disabled = count === 0;
+  if (orcaBtn) orcaBtn.disabled = count === 0;
+}
+
+function renderDocFileEntry(entry) {
+  return el('div', { className: 'rg-doc-row', dataset: { docPath: entry.path } },
+    el('div', { className: 'rg-doc-main' },
+      el('div', { className: 'rg-item-title-row' },
+        el('strong', { className: 'mono' }, entry.path),
+        pill(entry.status),
+        entry.label ? el('span', { className: 'rg-tag' }, entry.label) : null,
+        entry.brokenLinkCount > 0 ? el('span', { className: 'rg-pill rg-pill-bad' }, `断链 ${entry.brokenLinkCount}`) : null,
+      ),
+      el('div', { className: 'rg-muted' }, entry.detail ?? ''),
+    ),
+    el('div', { className: 'rg-doc-metrics' }, renderBudgetBar(entry)),
+  );
+}
+
+function renderDocFrozenEntry(entry) {
+  const sampleText = entry.samplePaths?.length
+    ? `示例：${entry.samplePaths.slice(0, 6).join('、')}${entry.fileCount > 6 ? ` 等 ${entry.fileCount} 份` : ''}`
+    : '';
+  return el('div', { className: 'rg-doc-row', dataset: { docPath: entry.path } },
+    el('div', { className: 'rg-doc-main' },
+      el('div', { className: 'rg-item-title-row' },
+        el('strong', { className: 'mono' }, entry.path + '/'),
+        pill(entry.status),
+        el('span', { className: 'rg-tag' }, entry.mode === 'frozen' ? '只读冻结' : '草稿/本地'),
+        entry.excludedFromLimit ? el('span', { className: 'rg-tag' }, '排除出 160 份上限') : null,
+      ),
+      el('div', { className: 'rg-muted' }, entry.detail ?? ''),
+      sampleText ? el('div', { className: 'rg-muted mono' }, sampleText) : null,
+    ),
+    el('div', { className: 'rg-doc-metrics mono rg-muted' }, `${entry.fileCount ?? 0} 份 · ${formatBytes(entry.totalBytes ?? 0)}`),
+  );
+}
+
+function renderDocActionableItem(item, repo, baseSha) {
+  const checkbox = el('input', {
+    type: 'checkbox',
+    checked: state.selectedDocItemIds.has(item.id),
+    disabled: !item.selectable,
+    'aria-label': `勾选文档待治项 ${item.title}`,
+    onChange: event => {
+      if (event.target.checked) state.selectedDocItemIds.add(item.id);
+      else state.selectedDocItemIds.delete(item.id);
+      updateDocsSelectionBar();
+    },
+  });
+
+  const locatorNodes = [];
+  if (item.kind === 'broken-link') {
+    const href = githubBlobHref(repo, baseSha, item.source);
+    locatorNodes.push(
+      el('div', { className: 'rg-link-locator' },
+        el('span', { className: 'rg-tag' }, LINK_REASON_LABELS[item.reason] ?? item.reason ?? '断链'),
+        el('span', { className: 'mono' }, `${item.source} → ${item.target}`),
+        item.resolved && item.resolved !== item.target
+          ? el('span', { className: 'rg-muted mono' }, `（解析：${item.resolved}）`)
+          : null,
+        href
+          ? el('a', { className: 'btn btn-sm', href, target: '_blank', rel: 'noopener noreferrer' }, '直定位源码 ↗')
+          : null,
+      ),
+    );
+  }
+
+  return el('div', { className: 'rg-item', dataset: { docItemId: item.id, docKind: item.kind } },
+    checkbox,
+    el('div', { className: 'rg-item-main' },
+      el('div', { className: 'rg-item-title-row' },
+        el('strong', {}, item.title),
+        pill(item.status),
+        el('span', { className: 'rg-tag' }, DOC_KIND_LABELS[item.kind] ?? item.kind),
+      ),
+      el('div', { className: 'rg-muted' }, item.detail ?? ''),
+      ...locatorNodes,
+      item.anchor ? el('div', { className: 'rg-item-tags' }, el('span', { className: 'rg-tag mono' }, item.anchor)) : null,
+    ),
+    el('div', { className: 'rg-item-actions' }),
+  );
+}
+
+function renderDocumentGovernanceTab() {
+  const detail = state.detail;
+  const docGov = detail?.documentGovernance;
+  const injWrap = byId('docs-injection-strip');
+  const sumWrap = byId('docs-summary-strip');
+  const commitsWrap = byId('docs-recent-commits');
+  const zonesWrap = byId('docs-zones-container');
+  const metaNode = byId('docs-meta');
+  if (!injWrap || !sumWrap || !commitsWrap || !zonesWrap) return;
+
+  if (!docGov) {
+    injWrap.replaceChildren(el('p', { className: 'rg-muted' }, '暂无文档治理台账数据。'));
+    sumWrap.replaceChildren();
+    commitsWrap.replaceChildren();
+    zonesWrap.replaceChildren();
+    updateDocsSelectionBar();
+    return;
+  }
+
+  if (metaNode) {
+    const shaShort = docGov.baseSha ? docGov.baseSha.slice(0, 8) : '不可达';
+    metaNode.textContent = `tracker: ${docGov.tracker ?? 'github'} · 提交 ${shaShort} · ${docGov.reason ?? ''}`;
+  }
+
+  const injItems = docGov.injectionStatus?.items ?? [];
+  injWrap.replaceChildren(...injItems.map(item =>
+    el('div', { className: 'rg-dim-card', dataset: { docInjection: item.id } },
+      el('div', { className: 'rg-dim-card-head' },
+        el('strong', {}, item.label),
+        pill(item.status),
+      ),
+      el('div', { className: 'rg-muted' }, item.detail ?? ''),
+      item.localFixable
+        ? el('div', { className: 'rg-item-actions' },
+            el('button', {
+              type: 'button',
+              className: 'btn btn-sm',
+              onClick: () => runLocalInjectionSync('user'),
+            }, '① 同步本机共享底座'),
+          )
+        : null,
+    ),
+  ));
+
+  const summary = docGov.summary ?? {};
+  sumWrap.replaceChildren(
+    ...[
+      ['活文档总数', summary.liveDocCount ?? 0],
+      ['设计与解释 (explanation)', `${summary.explanationDocCount ?? 0} 份`],
+      ['超预算告警', summary.sizeWarningCount ?? 0],
+      ['断链 / 停用引用', summary.brokenLinkCount ?? 0],
+      ['docs/other/ 积压', summary.otherBacklogCount ?? 0],
+      ['冻结历史 (history)', `${summary.frozenHistoryCount ?? 0} 份`],
+      ['待治项合计', summary.actionableCount ?? 0],
+    ].map(([label, value]) => el('div', { className: 'rg-stat-card' },
+      el('span', { className: 'rg-muted' }, label),
+      el('strong', {}, String(value)),
+    )),
+  );
+
+  const commits = docGov.recentCommits ?? [];
+  if (commits.length === 0) {
+    commitsWrap.replaceChildren(
+      el('p', { className: 'rg-muted' }, docGov.reachable ? '近期暂无触及文档治理目录的提交记录。' : '本机源仓不可达，无法读取最近合入治理提交摘要。'),
+    );
+  } else {
+    commitsWrap.replaceChildren(...commits.map(c =>
+      el('div', { className: 'rg-commit-row' },
+        el('span', { className: 'rg-tag mono' }, c.shortSha),
+        el('strong', { className: 'rg-commit-subject' }, c.subject),
+        el('span', { className: 'rg-muted mono' }, `${c.author} · ${c.committedAt}`),
+      ),
+    ));
+  }
+
+  const zones = docGov.zones ?? [];
+  zonesWrap.replaceChildren(...zones.map(zone => {
+    const entries = zone.entries ?? [];
+    let bodyNodes;
+    if (entries.length === 0) {
+      bodyNodes = [el('div', { className: 'rg-item rg-muted' }, zone.id === 'actionable-issues' ? '当前无待治理或异常条目' : '该分区暂无文档条目')];
+    } else if (zone.id === 'frozen-drafts') {
+      bodyNodes = entries.map(renderDocFrozenEntry);
+    } else if (zone.id === 'actionable-issues') {
+      bodyNodes = entries.map(item => renderDocActionableItem(item, detail.repository, docGov.baseSha));
+    } else {
+      bodyNodes = entries.map(renderDocFileEntry);
+    }
+    return el('article', { className: 'rg-group', id: `doc-zone-${zone.id}`, dataset: { docZone: zone.id } },
+      el('header', { className: 'rg-group-head' },
+        el('div', {}, el('strong', {}, zone.label), ' ', pill(zone.status), ' ', el('span', { className: 'rg-muted' }, zone.description)),
+        el('span', { className: 'rg-muted' }, `${zone.count ?? entries.length} 项`),
+      ),
+      el('div', { className: 'rg-group-list' }, ...bodyNodes),
+    );
+  }));
+
+  updateDocsSelectionBar();
 }
 
 function syncToggleButtons() {
@@ -481,9 +736,10 @@ async function loadOverview() {
 async function openRepoDetail(repository) {
   state.selectedRepo = repository;
   state.selectedItemIds.clear();
+  state.selectedDocItemIds.clear();
   state.pendingPolicyKey = null;
   state.pendingWaiverKeys.clear();
-  setStatus(`正在核验 ${repository} 的 7 大机械治理清单…`);
+  setStatus(`正在核验 ${repository} 的治理台账与清单…`);
   await checkDaemonService();
   const res = await apiJson(`./api/detail?repository=${encodeURIComponent(repository)}`);
   if (!res.ok) {
@@ -601,9 +857,10 @@ async function runLocalInjectionSync(scope) {
   else await loadOverview();
 }
 
-async function openIssuePreviewModal() {
-  if (!state.detail || state.selectedItemIds.size === 0) return;
-  const selectedItems = (state.detail.items ?? []).filter(item => state.selectedItemIds.has(item.id));
+async function openIssuePreviewModal(customItems) {
+  if (!state.detail) return;
+  const selectedItems = customItems ?? (state.detail.items ?? []).filter(item => state.selectedItemIds.has(item.id));
+  if (selectedItems.length === 0) return;
   const res = await apiJson('./api/issue-draft', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -611,7 +868,7 @@ async function openIssuePreviewModal() {
       repository: state.detail.repository,
       items: selectedItems,
       binding: state.detail.binding,
-      commitSha: state.detail.commitSha,
+      commitSha: state.detail.documentGovernance?.baseSha ?? state.detail.commitSha,
     }),
   });
   if (!res.ok) {
@@ -627,9 +884,10 @@ async function openIssuePreviewModal() {
   else dialog.setAttribute('open', 'open');
 }
 
-async function launchOrcaForSelected() {
-  if (!state.detail || state.selectedItemIds.size === 0) return;
-  const selectedItems = (state.detail.items ?? []).filter(item => state.selectedItemIds.has(item.id));
+async function launchOrcaForSelected(customItems) {
+  if (!state.detail) return;
+  const selectedItems = customItems ?? (state.detail.items ?? []).filter(item => state.selectedItemIds.has(item.id));
+  if (selectedItems.length === 0) return;
   setNotice('正在执行入口 ③：按 (repository, selectionDigest) 防重唤起本仓原生 Orca 会话…');
   const res = await apiJson('./api/orca-launch', {
     method: 'POST',
@@ -717,6 +975,18 @@ async function decideWaiver(waiverId, action) {
   }
 }
 
+function setActiveTab(target) {
+  const next = target === 'docs' ? 'docs' : 'mechanical';
+  state.activeTab = next;
+  for (const b of document.querySelectorAll('[data-tab]')) {
+    const active = b.dataset.tab === next;
+    b.classList.toggle('is-active', active);
+    b.setAttribute('aria-selected', String(active));
+  }
+  byId('tab-panel-mechanical').hidden = next !== 'mechanical';
+  byId('tab-panel-docs').hidden = next !== 'docs';
+}
+
 function bindEvents() {
   byId('btn-reload').addEventListener('click', () => {
     if (state.selectedRepo) void openRepoDetail(state.selectedRepo);
@@ -730,21 +1000,18 @@ function bindEvents() {
     byId('overview-section').hidden = false;
     const url = new URL(location.href);
     url.searchParams.delete('repository');
+    url.searchParams.delete('repo');
     history.replaceState(null, '', url);
     void loadOverview();
   });
 
   for (const tabBtn of document.querySelectorAll('[data-tab]')) {
     tabBtn.addEventListener('click', () => {
-      const target = tabBtn.dataset.tab;
-      state.activeTab = target;
-      for (const b of document.querySelectorAll('[data-tab]')) {
-        const active = b.dataset.tab === target;
-        b.classList.toggle('is-active', active);
-        b.setAttribute('aria-selected', String(active));
-      }
-      byId('tab-panel-mechanical').hidden = target !== 'mechanical';
-      byId('tab-panel-docs').hidden = target !== 'docs';
+      setActiveTab(tabBtn.dataset.tab);
+      const url = new URL(location.href);
+      if (state.activeTab === 'docs') url.searchParams.set('tab', 'docs');
+      else url.searchParams.delete('tab');
+      history.replaceState(null, '', url);
     });
   }
 
@@ -780,6 +1047,27 @@ function bindEvents() {
   byId('btn-entry-local-sync').addEventListener('click', () => void runLocalInjectionSync('project'));
   byId('btn-entry-issue').addEventListener('click', () => void openIssuePreviewModal());
   byId('btn-entry-orca').addEventListener('click', () => void launchOrcaForSelected());
+  byId('btn-docs-select-all')?.addEventListener('click', () => {
+    const items = state.detail?.documentGovernance?.actionableItems ?? [];
+    for (const item of items) {
+      if (item.selectable) state.selectedDocItemIds.add(item.id);
+    }
+    renderDocumentGovernanceTab();
+  });
+  byId('btn-docs-clear-selection')?.addEventListener('click', () => {
+    state.selectedDocItemIds.clear();
+    renderDocumentGovernanceTab();
+  });
+  byId('btn-docs-entry-issue')?.addEventListener('click', () => {
+    const items = (state.detail?.documentGovernance?.actionableItems ?? [])
+      .filter(item => state.selectedDocItemIds.has(item.id));
+    void openIssuePreviewModal(items);
+  });
+  byId('btn-docs-entry-orca')?.addEventListener('click', () => {
+    const items = (state.detail?.documentGovernance?.actionableItems ?? [])
+      .filter(item => state.selectedDocItemIds.has(item.id));
+    void launchOrcaForSelected(items);
+  });
   byId('policy-form').addEventListener('submit', event => void submitPolicyBinding(event));
   byId('btn-refresh-waivers').addEventListener('click', () => {
     if (state.selectedRepo) void openRepoDetail(state.selectedRepo);
@@ -803,7 +1091,11 @@ function bindEvents() {
 
 bindEvents();
 
-const initialRepo = new URLSearchParams(location.search).get('repository');
+const initialParams = new URLSearchParams(location.search);
+if (initialParams.get('tab') === 'docs') {
+  setActiveTab('docs');
+}
+const initialRepo = initialParams.get('repository') || initialParams.get('repo');
 if (initialRepo) {
   void openRepoDetail(initialRepo);
 } else {

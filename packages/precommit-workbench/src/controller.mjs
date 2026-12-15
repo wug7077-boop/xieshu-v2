@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto';
-import { createDaemonCommand } from '@xieshu-v2/daemon-client';
 import { badRequest, projectCommands, validateRepository } from '@xieshu-v2/project-console';
 import { deliveryReadback } from './delivery-readback.mjs';
 
@@ -20,7 +19,6 @@ export function precommitWorkbench(config = {}, getRecords = () => undefined) {
     },
   );
 
-  const writeAllowlist = createDaemonCommand(config, 'projects/path-allowlist');
   const active = new Set();
   let accepting = true;
   const invoke = args => commands.run(args);
@@ -39,9 +37,8 @@ export function precommitWorkbench(config = {}, getRecords = () => undefined) {
 
   async function dispose() {
     accepting = false;
-    const allowlistDone = writeAllowlist.dispose();
     await Promise.allSettled(active);
-    await Promise.all([commands.dispose(), allowlistDone]);
+    await commands.dispose();
   }
 
   /** 工作树指纹与真实交付记录里的绑定同一算法：页面据此把原 Run 的绑定核对到本项目唯一的工作树。 */
@@ -59,27 +56,12 @@ export function precommitWorkbench(config = {}, getRecords = () => undefined) {
     return invoke(['git-hooks', body.action, validateRepository(body.repository)]);
   }
 
-  /** 名单与开关在同一次项目登记更新中保存，只影响之后登记的新普通工单。 */
-  function setPathAllowlist(body, requestOrigin) {
-    if (!body || typeof body !== 'object' || Array.isArray(body) || body.confirmed !== true ||
-        typeof body.enabled !== 'boolean' || typeof body.paths !== 'string' ||
-        (body.operationKey !== undefined && typeof body.operationKey !== 'string') ||
-        Object.keys(body).some(key => !['repository', 'enabled', 'paths', 'confirmed', 'operationKey'].includes(key))) {
-      badRequest('请确认指定项目的路径白名单和开关');
-    }
-    const repository = validateRepository(body.repository);
-    return writeAllowlist.run({repository, enabled: body.enabled, paths: body.paths,
-      ...(body.operationKey !== undefined && {operationKey: body.operationKey}),
-    }, requestOrigin);
-  }
-
   const delivery = deliveryReadback(getRecords, badRequest);
   return {
     projects: () => run(() => invoke(['gate-diagnose', 'projects'])),
     trees: repo => run(() => trees(repo)),
     gitHooks: repo => run(() => invoke(['git-hooks', 'status', validateRepository(repo)])),
     changeGitHooks: body => run(() => changeGitHooks(body)),
-    allowlist: setPathAllowlist,
     context: repo => run(() => invoke(['gate-context', validateRepository(repo)])),
     deliveries: repo => run(() => delivery.list(validateRepository(repo))),
     delivery: (repo, id, runId) => run(() => delivery.run(validateRepository(repo), id, runId)),

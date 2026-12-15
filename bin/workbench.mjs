@@ -8,7 +8,6 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { startGovernanceWorker } from './governance-worker-process.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -55,7 +54,7 @@ const enableCommunication =
 const enableObserver = !standalone || profileName === 'observer';
 const enableAgentProfiles = !standalone || profileName === 'agent-profiles' || values['agent-profiles'];
 const enableContainerConfig = !standalone || profileName === 'container-config' || values['container-config'];
-const enableRepoGovernance = !standalone || profileName === 'repo-governance' || values['repo-governance'];
+const enableRepoGovernance = !standalone || profileName === 'repo-governance' || profileName === 'document-governance' || values['repo-governance'];
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('端口应在 1 到 65535 之间');
@@ -174,7 +173,7 @@ try {
   if (enableGovernance) {
     patch.push({
       id: 'xieshu-v2-document-governance',
-      config: { repository: root, ...(temporalAddress && { temporalAddress }) },
+      config: {},
     });
   }
   if (enableRepoGovernance) {
@@ -261,12 +260,6 @@ try {
     env: { ...process.env, DSH_HOME: home },
     stdio: 'inherit',
   });
-  let stopWorker;
-  if (enableGovernance && !values['dump-config']) {
-    host.once('spawn', () => {
-      stopWorker = startGovernanceWorker(root, temporalAddress);
-    });
-  }
   const stop = () => host.kill('SIGTERM');
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
@@ -284,7 +277,6 @@ try {
     );
     process.exitCode = 1;
   } finally {
-    await stopWorker?.();
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
   }

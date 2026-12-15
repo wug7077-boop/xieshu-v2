@@ -1,10 +1,12 @@
 import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { command, sourceRepo } from '../agents/native-orca.mjs';
 import { isGovernanceInput, planDocumentGovernance } from '../domain/document-governance.mjs';
 import { parseProject } from '../domain/project.mjs';
 import { api, run } from '../github/api.mjs';
@@ -83,8 +85,31 @@ async function planGitCommit(repository, branch, commit, directory, sharedRules)
     (await execute('git',['--no-replace-objects','cat-file','blob',row.sha],{cwd:directory,maxBuffer:105_000})).stdout,sharedRules);
 }
 
+async function resolveOrcaObjectDirectory(repository) {
+  try {
+    const fastRun = (program, args, cwd) => command(program, args, cwd, { timeout: 3000 });
+    const repo = await sourceRepo(repository, fastRun);
+    return repo?.path ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function attachLocalAlternates(bareDirectory, sourceDirectory) {
+  if (!sourceDirectory) return;
+  try {
+    const commonDir = (await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], sourceDirectory)).trim();
+    const objectsDir = path.join(commonDir, 'objects');
+    if (existsSync(objectsDir)) {
+      await writeFile(path.join(bareDirectory, 'objects', 'info', 'alternates'), objectsDir + '\n');
+    }
+  } catch {
+    // Best-effort local object reuse; fall back to normal shallow fetch.
+  }
+}
+
 export async function readDocumentGovernance(registered, {
-  request = api, objectDirectory = controlTree, fetchSnapshot = fetchGitSnapshot,
+  request = api, objectDirectory, resolveSourceRepo, fetchSnapshot = fetchGitSnapshot,
 } = {}) {
   const {repository,baseBranch} = parseProject(registered.profile);
   const read = (owner, endpoint) => readGitHubWithRetry(request, owner, endpoint);
@@ -93,12 +118,25 @@ export async function readDocumentGovernance(registered, {
     throw new Error('GitHub 仓库身份与项目登记不符');
   }
   if (!sha.test(baseSha ?? '')) throw new Error('目标分支提交不可读');
-  if (await hasCommit(objectDirectory,baseSha)) {
-    return planGitCommit(repository,baseBranch,baseSha,objectDirectory);
+
+  // Prefer reusing the local Orca source repo object store before controlTree or remote git fetch.
+  let localSourceDir = null;
+  if (typeof resolveSourceRepo === 'function') {
+    try { localSourceDir = await resolveSourceRepo(repository); } catch { localSourceDir = null; }
+  } else if (objectDirectory === undefined) {
+    localSourceDir = await resolveOrcaObjectDirectory(repository);
   }
+  const candidates = [...new Set([localSourceDir, objectDirectory ?? controlTree].filter(Boolean))];
+  for (const candidateDir of candidates) {
+    if (await hasCommit(candidateDir, baseSha)) {
+      return planGitCommit(repository, baseBranch, baseSha, candidateDir);
+    }
+  }
+
   const directory = await mkdtemp(path.join(tmpdir(),'xieshu-governance-snapshot-'));
   try {
     await run('git',['init','--bare','--quiet'],directory);
+    await attachLocalAlternates(directory, localSourceDir);
     await fetchSnapshot(directory,repository,baseSha);
     if (await run('git',['rev-parse','FETCH_HEAD'],directory) !== baseSha) {
       throw new Error('下载的 Git 快照与目标提交不符');
@@ -106,6 +144,41 @@ export async function readDocumentGovernance(registered, {
     return await planGitCommit(repository,baseBranch,baseSha,directory);
   } finally {
     await rm(directory,{recursive:true,force:true});
+  }
+}
+
+const GOVERNANCE_LOG_PATHS = [
+  'AGENTS.md', 'CLAUDE.md', 'README.md', 'HANDOFF.md', 'GLOSSARY.md',
+  'docs', '.github/ISSUE_TEMPLATE',
+];
+
+export async function readRecentGovernanceCommits(directory, { limit = 8 } = {}) {
+  if (!directory) return [];
+  try {
+    const cwd = await realpath(directory);
+    const format = '%H%x1f%h%x1f%aI%x1f%an%x1f%s';
+    const { stdout } = await execute(
+      'git',
+      ['log', `-n`, String(limit), `--format=${format}`, '--', ...GOVERNANCE_LOG_PATHS],
+      { cwd, maxBuffer: 512 * 1024 },
+    );
+    return stdout
+      .split('\n')
+      .map(line => line.trim())
+      .filter(Boolean)
+      .map(line => {
+        const [commitSha, shortSha, committedAt, author, ...subjectParts] = line.split('\x1f');
+        return {
+          sha: commitSha,
+          shortSha,
+          committedAt,
+          author,
+          subject: subjectParts.join('\x1f'),
+        };
+      })
+      .filter(item => sha.test(item.sha ?? ''));
+  } catch {
+    return [];
   }
 }
 

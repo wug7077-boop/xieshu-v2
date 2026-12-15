@@ -1,5 +1,5 @@
 import { isLoopbackHost } from '@deepseek-ai/dsh-host-webserver';
-import { registerNavigation } from '@xieshu-v2/workbench-shell';
+import { registerLegacyRedirect, registerNavigation } from '@xieshu-v2/workbench-shell';
 import { repoGovernanceController } from './controller.mjs';
 import { createHandler, key, mount } from './http.mjs';
 
@@ -12,6 +12,7 @@ export function apply(ctx, config) {
   const origin = host.getOrigin();
   const controller = repoGovernanceController({ ...config, origin });
   const handler = createHandler(origin, controller, registerNavigation(ctx, key));
+  registerLegacyRedirect(ctx, host, '/xieshu/governance', mount + '/');
   ctx.effect(() => {
     const unregister = host.register({ kind: 'prefix', path: mount, handler });
     return () => Promise.all([controller.dispose(), unregister()]);

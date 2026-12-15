@@ -82,12 +82,6 @@
 .rule-events a + a { margin-left: 8px; }
 a.plain { color: inherit; }
 
-/* 项目规则里的白名单编辑，整块放在声明了编辑能力的条目内 */
-#gate-allowlist-editor { padding: 0 14px 12px; background: var(--soft); }
-.allowlist-editor { display: grid; gap: 4px; margin-top: 10px; color: var(--muted); font: 12px var(--mono); }
-.allowlist-editor textarea { width: 100%; min-height: 12em; padding: 8px 10px; resize: vertical; color: var(--ink); font: 12px/1.6 var(--mono); }
-#gate-allowlist-editor .check { display: flex; align-items: center; gap: 6px; color: var(--ink); }
-
 /* 项目规则里的项目级 Git 钩子：安装状态与安装入口 */
 .hook-card { padding: 16px; }
 .hook-card + .title-row { margin-top: 18px; }
