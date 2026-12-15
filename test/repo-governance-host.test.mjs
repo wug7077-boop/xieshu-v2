@@ -249,12 +249,27 @@ if (args[0] === 'worktree' && args[1] === 'list') {
   process.exit(0);
 }
 if (args[0] === 'agent' && args[1] === 'launch') {
+  const surfaceIdx = args.indexOf('--surface');
+  const surface = surfaceIdx >= 0 ? args[surfaceIdx + 1] : null;
+  if (surface !== 'chat') {
+    console.log(JSON.stringify({ ok: false, error: { code: 'invalid_surface', message: 'missing --surface chat' } }));
+    process.exit(1);
+  }
   const promptIdx = args.indexOf('--prompt');
   const prompt = promptIdx >= 0 ? args[promptIdx + 1] : '';
+  const worktreeIdx = args.indexOf('--worktree');
+  const worktreeSel = worktreeIdx >= 0 ? args[worktreeIdx + 1] : '';
   const sessionId = '11111111-2222-4333-8444-' + String(state.launches.length + 1).padStart(12, '0');
-  state.launches.push({ sessionId, prompt, args });
+  state.launches.push({ sessionId, prompt, args, surface, worktreeSel });
   writeFileSync(stateFile, JSON.stringify(state, null, 2));
-  console.log(JSON.stringify({ ok: true, result: { sessionId } }));
+  console.log(JSON.stringify({
+    ok: true,
+    result: {
+      worktreeId: 'wt-1',
+      outcome: { kind: 'structured', sessionId },
+      prompt: { outcome: 'journaled' },
+    },
+  }));
   process.exit(0);
 }
 if (args[0] === 'agent' && args[1] === 'show') {
@@ -679,7 +694,26 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   assert.equal(launch2Json.deduplicated, true);
   assert.equal(launch2Json.selectionDigest, launch1Json.selectionDigest);
   assert.equal(launch2Json.sessionId, launch1Json.sessionId);
-  assert.equal(JSON.parse(readFileSync(orcaLogFile, 'utf8')).launches.length, 1);
+  const loggedLaunches = JSON.parse(readFileSync(orcaLogFile, 'utf8')).launches;
+  assert.equal(loggedLaunches.length, 1);
+  assert.equal(loggedLaunches[0].surface, 'chat');
+
+  // Entry ①: injection-apply with expired/unknown planId returns HTTP 409 (never silent 200 success)
+  const expiredApply = await fetch(page + 'api/local-fix', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', Origin: origin },
+    body: JSON.stringify({
+      action: 'injection-apply',
+      scope: 'project',
+      repository: repoReady,
+      planId: '0'.repeat(64),
+      confirmed: true,
+    }),
+  });
+  assert.equal(expiredApply.status, 409);
+  const expiredApplyJson = await expiredApply.json();
+  assert.equal(expiredApplyJson.code, 'injection-plan-expired');
+  assert.equal(expiredApplyJson.result?.expired, true);
 
   // Unmount -> 404; remount -> 200 and state preserved
   await fiber.dispose();
@@ -743,7 +777,8 @@ test('AC3: 4 维接管总览 5 档语义（pending-verification -> healthy 经 C
   ]);
   const cleanInjection = async project => ({
     items: [
-      { id: 'hook-launcher', scope: 'user', status: 'pass', reason: 'ok' },
+      { id: 'cli', scope: 'user', status: 'pass', reason: 'installed', path: '/tmp/bin/xieshu' },
+      { id: 'hook-launcher', scope: 'user', status: 'pass', reason: 'installed', path: '/tmp/bin/xieshu-hook' },
       { id: 'user-pretool-hook-claude', scope: 'user', status: 'pass', configurationStatus: 'pass', reason: 'ok' },
       { id: 'user-stop-hook-claude', scope: 'user', status: 'pass', configurationStatus: 'pass', reason: 'ok' },
       {
@@ -900,4 +935,125 @@ test('AC3: 4 维接管总览 5 档语义（pending-verification -> healthy 经 C
   assert.ok(harness.filteredChecklistItems(detail.items).every(i => i.source === 'template-required'));
   harness.state.sourceFilter = 'gap';
   assert.ok(harness.filteredChecklistItems(detail.items).every(i => i.isGap === true));
+
+  // 5. Regression: cli status (missing / drifted / conflict / launcher-directory-not-on-path) must surface in Pillar ⑤ even when hook-launcher is pass
+  for (const scenario of [
+    {
+      cli: { id: 'cli', scope: 'user', status: 'missing', reason: 'not-installed', path: '/tmp/.local/bin/xieshu' },
+      expectedStatus: 'missing',
+      expectedAction: 'local-fix',
+      expectedLocalFix: 'injection-sync-user',
+      expectPrereq: false,
+    },
+    {
+      cli: { id: 'cli', scope: 'user', status: 'drifted', reason: 'managed-file-differs', path: '/tmp/.local/bin/xieshu' },
+      expectedStatus: 'drifted',
+      expectedAction: 'local-fix',
+      expectedLocalFix: 'injection-sync-user',
+      expectPrereq: false,
+    },
+    {
+      cli: { id: 'cli', scope: 'user', status: 'conflict', reason: 'other-entry-with-same-name', path: '/tmp/.local/bin/xieshu' },
+      expectedStatus: 'conflict',
+      expectedAction: 'external-prerequisite',
+      expectedLocalFix: undefined,
+      expectPrereq: true,
+    },
+    {
+      cli: { id: 'cli', scope: 'user', status: 'disabled', reason: 'launcher-directory-not-on-path', path: '/tmp/.local/bin/xieshu' },
+      expectedStatus: 'disabled',
+      expectedAction: 'external-prerequisite',
+      expectedLocalFix: undefined,
+      expectPrereq: true,
+    },
+  ]) {
+    const cliDetail = await repoGovernanceDetail(store, repo, {
+      statePath,
+      cache,
+      repoDirMap,
+      inspectInjection: async () => ({
+        items: [
+          scenario.cli,
+          { id: 'hook-launcher', scope: 'user', status: 'pass', reason: 'installed', path: '/tmp/.local/bin/xieshu-hook' },
+          { id: 'user-pretool-hook-claude', scope: 'user', status: 'pass', configurationStatus: 'pass', reason: 'ok' },
+          { id: 'user-stop-hook-claude', scope: 'user', status: 'pass', configurationStatus: 'pass', reason: 'ok' },
+          { id: 'git-hooks', scope: 'repository', status: 'pass', reason: 'ok' },
+        ],
+      }),
+      readGovernance: cleanDocs,
+      skipRemote: true,
+    });
+    const cliCardItem = cliDetail.items.find(item => item.id === 'injected:xieshu-cli');
+    assert.equal(cliCardItem.status, scenario.expectedStatus);
+    assert.equal(cliCardItem.isGap, true);
+    assert.equal(cliCardItem.actionCategory, scenario.expectedAction);
+    assert.equal(cliCardItem.localFixAction, scenario.expectedLocalFix);
+    const hookPillar = cliDetail.pillarCards.find(card => card.id === 'hook');
+    assert.ok(hookPillar.gaps >= 1);
+    assert.equal(hookPillar.status, scenario.expectedStatus);
+    const cliPrereq = cliDetail.externalPrerequisites.find(p => p.id === 'injected:xieshu-cli');
+    assert.equal(Boolean(cliPrereq), scenario.expectPrereq);
+    if (scenario.cli.reason === 'launcher-directory-not-on-path') {
+      assert.match(cliCardItem.detail, /launcher-directory-not-on-path|PATH/);
+      assert.match(cliPrereq.guidance, /PATH/);
+    }
+  }
+
+  // 6. Regression: client runLocalInjectionSync never swallows expired / blockers / failed results as success (even on HTTP 200)
+  for (const failureCase of [
+    {
+      label: 'expired',
+      applyResponse: { ok: true, status: 200, body: { result: { expired: true, blockers: [], results: [] } } },
+      expectedPattern: /过期/,
+    },
+    {
+      label: 'blockers',
+      applyResponse: { ok: true, status: 200, body: { result: { expired: false, blockers: [{ repository: repo, reasons: ['uninstall-in-progress'] }], results: [] } } },
+      expectedPattern: /阻断|uninstall-in-progress/,
+    },
+    {
+      label: 'failed-step',
+      applyResponse: { ok: true, status: 200, body: { result: { expired: false, blockers: [], results: [{ id: 'cli', status: 'failed', reason: 'EACCES' }] } } },
+      expectedPattern: /失败.*cli.*EACCES/,
+    },
+    {
+      label: 'http-409',
+      applyResponse: { ok: false, status: 409, body: { error: '注入预览计划已过期', result: { expired: true, blockers: [], results: [] } } },
+      expectedPattern: /过期/,
+    },
+  ]) {
+    let callIdx = 0;
+    const failureHarness = runInNewContext(
+      clientScript.slice(0, clientScript.lastIndexOf('bindEvents();')) + '\n({ state, runLocalInjectionSync });',
+      {
+        document: doc,
+        URL,
+        URLSearchParams,
+        location: { href: 'http://127.0.0.1:4328/xieshu/repo-governance/', search: '' },
+        history: { replaceState() {} },
+        fetch: async () => {
+          callIdx += 1;
+          if (callIdx === 1) {
+            return {
+              ok: true,
+              status: 200,
+              json: async () => ({ plan: { planId: 'a'.repeat(64), blockers: [] } }),
+            };
+          }
+          return {
+            ok: failureCase.applyResponse.ok,
+            status: failureCase.applyResponse.status,
+            json: async () => failureCase.applyResponse.body,
+          };
+        },
+      },
+    );
+    failureHarness.state.selectedRepo = repo;
+    await failureHarness.runLocalInjectionSync('project');
+    const noticeEl = getEl('notice-banner');
+    assert.equal(noticeEl.hidden, false, `${failureCase.label} should show notice banner`);
+    assert.equal(noticeEl.dataset.kind, 'error', `${failureCase.label} should set error notice kind`);
+    assert.match(noticeEl.textContent, failureCase.expectedPattern, `${failureCase.label} should surface real reason`);
+    assert.doesNotMatch(noticeEl.textContent, /同步完成/, `${failureCase.label} must never report sync completed`);
+  }
 });

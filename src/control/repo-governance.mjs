@@ -308,10 +308,29 @@ function buildHookPillarItems(injectionReport, { l1Enabled, repoReachable }) {
   const rawItems = injectionReport?.items ?? [];
   const byId = new Map(rawItems.map(item => [item.id, item]));
 
-  // 1. xieshu CLI / hook-launcher
+  // 1. xieshu CLI 与用户级 Hook 启动器（同时核验 cli 与 hook-launcher 两项，与顶部 ② 规则与护栏注入保持一致）
+  const cliItem = byId.get('cli');
   const launcher = byId.get('hook-launcher');
-  const launcherStatus = launcher ? (launcher.status === 'pass' ? 'pass' : launcher.status) : (repoReachable ? 'missing' : 'unknown');
-  const launcherIsConflict = launcherStatus === 'conflict' || launcher?.reason === 'launcher-directory-not-on-path';
+  const cliLauncherRows = [cliItem, launcher].filter(Boolean);
+  const cliNotOnPath = cliItem?.reason === 'launcher-directory-not-on-path';
+  const launcherStatuses = cliLauncherRows.map(row => row.status);
+  const launcherStatus = launcherStatuses.length > 0
+    ? worstItemStatus(launcherStatuses, repoReachable ? 'missing' : 'unknown')
+    : (repoReachable ? 'missing' : 'unknown');
+  const hasConflict = cliLauncherRows.some(row => row.status === 'conflict');
+  const hasLocalFixableGap = cliLauncherRows.some(row => ['missing', 'drifted'].includes(row.status));
+  const launcherExternalOnly = hasConflict || (cliNotOnPath && !hasLocalFixableGap);
+  const launcherDetailParts = [];
+  if (cliItem && cliItem.status !== 'pass') {
+    launcherDetailParts.push(
+      cliNotOnPath
+        ? `xieshu CLI 已生成但所在目录未在 PATH 中（${cliItem.path ?? '~/.local/bin/xieshu'}，launcher-directory-not-on-path）`
+        : `xieshu CLI: ${cliItem.status}${cliItem.reason ? ` (${cliItem.reason})` : ''}`,
+    );
+  }
+  if (launcher && launcher.status !== 'pass') {
+    launcherDetailParts.push(`hook-launcher: ${launcher.status}${launcher.reason ? ` (${launcher.reason})` : ''}`);
+  }
   items.push({
     id: 'injected:xieshu-cli',
     pillar: 'hook',
@@ -320,15 +339,18 @@ function buildHookPillarItems(injectionReport, { l1Enabled, repoReachable }) {
     status: launcherStatus,
     isGap: launcherStatus !== 'pass',
     timings: ['pretool', 'submit'],
-    detail: launcher?.reason ?? (launcherStatus === 'pass' ? 'xieshu / hook-launcher 已就绪' : '缺少用户级 Hook 启动器或未在 PATH 中'),
-    anchor: launcher?.path ?? null,
+    detail: launcherDetailParts.length > 0
+      ? launcherDetailParts.join('；')
+      : (launcherStatus === 'pass' ? 'xieshu CLI 与用户级 hook-launcher 已就绪' : '缺少 xieshu CLI 或用户级 Hook 启动器'),
+    anchor: (cliItem && cliItem.status !== 'pass' ? cliItem.path : null) ?? launcher?.path ?? cliItem?.path ?? null,
     actionCategory: launcherStatus === 'pass'
       ? 'none'
-      : launcherIsConflict
+      : launcherExternalOnly
         ? 'external-prerequisite'
         : 'local-fix',
-    ...(launcherStatus !== 'pass' && !launcherIsConflict && { localFixAction: 'injection-sync-user' }),
-    forceOverwriteBlocked: launcherIsConflict,
+    ...(launcherStatus !== 'pass' && !launcherExternalOnly && { localFixAction: 'injection-sync-user' }),
+    ...(cliNotOnPath && { pathPrerequisiteReason: 'launcher-directory-not-on-path' }),
+    forceOverwriteBlocked: launcherExternalOnly,
   });
 
   // 2. 高危黑名单 / PreTool R1-R4 与清单护栏
@@ -445,7 +467,7 @@ function summarizePillarCards(items) {
     const group = items.filter(item => item.pillar === meta.id);
     const gaps = group.filter(item => item.isGap);
     const passed = group.filter(item => item.status === 'pass');
-    const activeStatuses = group.filter(item => item.status !== 'disabled').map(item => item.status);
+    const activeStatuses = group.filter(item => item.status !== 'disabled' || item.isGap).map(item => item.status);
     const status = group.length === 0
       ? 'pending-verification'
       : activeStatuses.length === 0
@@ -485,16 +507,18 @@ function buildChecklistAndPrerequisites({
   items.push(...hookItems);
 
   for (const h of hookItems) {
-    if (h.actionCategory === 'external-prerequisite') {
+    if (h.actionCategory === 'external-prerequisite' || h.pathPrerequisiteReason === 'launcher-directory-not-on-path') {
       externalPrerequisites.push({
         id: h.id,
-        category: 'local-conflict',
+        category: h.pathPrerequisiteReason === 'launcher-directory-not-on-path' ? 'environment' : 'local-conflict',
         title: h.title,
         reason: h.detail,
         forceOverwriteBlocked: true,
         guidance: h.id === 'injected:l1-git-hooks'
           ? '检测到源仓已有外部 core.hooksPath 或 .git/hooks 冲突，协枢绝不强覆盖。请先人工核对并清理外部钩子配置后再重试。'
-          : '该前置条件须由操作员在本地环境确认，协枢不会强行覆写外部配置。',
+          : h.pathPrerequisiteReason === 'launcher-directory-not-on-path'
+            ? 'xieshu CLI 启动器已写入但所在目录未在 shell PATH 中（launcher-directory-not-on-path）。请将该目录加入 PATH 后重新核验，协枢不自动改写用户 shell 配置。'
+            : '该前置条件须由操作员在本地环境确认，协枢不会强行覆写外部配置。',
       });
     }
   }
@@ -1225,6 +1249,7 @@ export async function launchGovernanceOrcaSession(store, {
       'agent', 'launch',
       '--worktree', selector,
       '--agent', selectedAgent,
+      '--surface', 'chat',
       '--prompt', prompt,
     ], repo.path);
   } catch (error) {
@@ -1234,11 +1259,19 @@ export async function launchGovernanceOrcaSession(store, {
     );
   }
 
-  const sessionId = launchReply.result?.sessionId
+  const sessionId = launchReply.result?.outcome?.sessionId
+    ?? launchReply.result?.launch?.outcome?.sessionId
+    ?? launchReply.result?.sessionId
     ?? launchReply.result?.orcaSessionId
     ?? launchReply.result?.launch?.sessionId
     ?? launchReply.result?.agent?.orcaSessionId
     ?? null;
+  if (!sessionId) {
+    throw Object.assign(
+      new Error('唤起 Orca 原生会话后未收到结构化会话 ID 回执，请核对 Orca 会话列表后重试'),
+      { status: 503, code: 'orca-receipt-missing' },
+    );
+  }
   const launchedAt = new Date().toISOString();
 
   ledger.entries[dedupKey] = {

@@ -142,6 +142,40 @@ export function repoGovernanceController(config = {}) {
         badRequest('请先预览并确认完整 64 位注入计划 ID');
       }
       const applied = await commands.run(['injection', 'apply', target, '--plan-id', body.planId]);
+      const blockers = Array.isArray(applied?.blockers) ? applied.blockers : [];
+      const results = Array.isArray(applied?.results) ? applied.results : [];
+      const failed = results.filter(item => item?.status === 'failed');
+      if (applied?.expired || blockers.length > 0 || applied?.positionBlocker) {
+        const blockerSummary = blockers
+          .map(b => [b.repository ?? b.id ?? b.scope, Array.isArray(b.reasons) ? b.reasons.join('、') : b.reason].filter(Boolean).join('：'))
+          .filter(Boolean)
+          .join('；');
+        return {
+          status: 409,
+          body: {
+            action,
+            scope: body.scope,
+            code: applied?.expired ? 'injection-plan-expired' : 'injection-blocked',
+            error: applied?.expired
+              ? '注入预览计划已过期，未执行，请重新预览后再同步'
+              : (blockerSummary ? `本机注入同步存在阻断项，未执行：${blockerSummary}` : '本机注入同步存在阻断项，未执行'),
+            result: applied,
+          },
+        };
+      }
+      if (failed.length > 0) {
+        const detail = failed.map(item => `${item.id ?? '未知项'}${item.reason ? `（${item.reason}）` : ''}`).join('、');
+        return {
+          status: 422,
+          body: {
+            action,
+            scope: body.scope,
+            code: 'injection-apply-failed',
+            error: `本机注入同步失败 ${failed.length} 项：${detail}`,
+            result: applied,
+          },
+        };
+      }
       return { status: 200, body: { action, scope: body.scope, result: applied } };
     }
 

@@ -1,6 +1,6 @@
 # 工作台使用与运维指南
 
-本页回答：如何启动和使用协枢 V2 的各类工作台页面（门禁管理、试验可视化与真实交付、工作树盘点与补名、门禁诊断、任务对话、容器配置、Agent 配置、观察者情报）。项目总览见[README](../../README.md)，插件装配与验收见[DSH 插件开发架构](../reference/dsh-plugins.md)。
+本页回答：如何启动和使用协枢 V2 的各类工作台页面（门禁管理、试验可视化与真实交付、工作树盘点与补名、门禁诊断、任务对话、容器配置、Agent 配置、观察者情报、多仓治理）。项目总览见[README](../../README.md)，插件装配与验收见[DSH 插件开发架构](../reference/dsh-plugins.md)。
 
 ## 门禁管理工作台
 
@@ -151,3 +151,17 @@ npm run project -- agents reset review --repository owner/repo
 打开 <http://127.0.0.1:4328/xieshu/observer/>，为已绑定原主会话的 Issue 选择观察者。类型和名称来自该会话所在的 Orca 工作树。本机 Codex 和 Claude 可执行只读核对，最近的记录保留当时的承办类型、结论和原回执链接。配置按 Issue 保存在沟通控制端，关闭页面后仍有效。
 
 原主会话在中断后恢复、准备报告整单交付时收到核对回执。负责人可以回读已核事实和缺项，再沿当前入口办理交付。独立页面用 `npm run workbench -- --profile observer` 启动。[配置与复测](operator-communication-delegation.md#观察者核对)
+
+## 多仓治理中心
+
+「多仓治理」位于 `/xieshu/repo-governance/`，100% 仅面向 `registry.sqlite` 已接入受管仓，提供多仓 4 维接管健康总览、单仓 Tab 1「7 大机械治理清单」、经 4330 的策略绑定与豁免审批以及 3+1 分类处理入口。它随 `observe` 与 `experiment` 默认装配，也支持独立启动或按 `--repo-governance` 与其他页面组合：
+
+```sh
+npm run workbench -- --profile repo-governance
+npm run workbench -- --profile observe
+npm run workbench -- --profile project-admin --repo-governance
+```
+
+- **首屏 4 维接管健康总览**：按 ① 交付通道 / ② 规则与护栏注入（L1 按项目开关核验）/ ③ 文档治理 / ④ 代码治理展示 5 档总态、核验时间与提交 SHA。云端 CI `gate-report.json` Artifact 按不可变 `(repository, commitSha)` 在本机持久化只读缓存（命中零重复拉取，未命中异步补拉不阻塞首屏）；尚未完成与当前 SHA 匹配的首轮实证标 `pending-verification`，本机或控制端不可达标 `unknown`。
+- **单仓 Tab 1「7 大机械治理清单」**：顶部 7 格速览卡下按 7 大落点分组（三端 Hook / L1 `pre-push` / 高危黑名单 / `xieshu` CLI 归入 ⑤ Hook 与护栏，`xieshu-delivery.yml` 归入 ⑦ CI 与合并门禁），支持来源筛选芯片（全部 / 协枢注入 / 模板要求 / 项目追加 / 缺口）与「按 7 大落点 ⇄ 按 6 执行时机泳道」视角切换；Tab 2 预留文档治理台账占位。
+- **策略与 3+1 入口**：模板/特征/档位绑定与豁免审批/驳回/撤回经 4330 代理（保留 `operationKey` 幂等与 409 冲突反馈）。入口 ① 就地同步本机确定性注入或 L1 Git Hook（计划过期、阻断或失败会明确提示）；入口 ② 预览标准工单并生成 GitHub 原生 `/issues/new?...` 预填链接，工作台服务端零 GitHub 写凭据；入口 ③ 按 `(repository, selectionDigest)` 防重唤起本仓原生 Orca 会话；第 ④ 类外部/环境冲突（外部 `core.hooksPath`、PATH 缺失、GitHub 分支设置、4330 未启动）仅展示精确原因与外链，绝不强覆盖。[插件装配](../reference/dsh-plugins-catalog.md#多仓治理中心) · [控制端 CLI](project-onboarding.md#受管项目注入)

@@ -514,6 +514,43 @@ async function runLocalGitHooksInstall() {
   await openRepoDetail(state.selectedRepo);
 }
 
+function formatInjectionBlockers(blockers) {
+  return (blockers ?? []).map(blocker => {
+    if (typeof blocker === 'string') return blocker;
+    const target = blocker?.repository ?? blocker?.id ?? blocker?.scope ?? '';
+    const reasons = Array.isArray(blocker?.reasons)
+      ? blocker.reasons.join('、')
+      : (blocker?.reason ?? blocker?.message ?? '');
+    return [target, reasons].filter(Boolean).join('：');
+  }).filter(Boolean).join('；');
+}
+
+function describeInjectionApplyFailure(result) {
+  if (!result || typeof result !== 'object') return null;
+  if (result.expired) {
+    return '注入预览计划已过期，未执行，请重新预览后再同步';
+  }
+  const blockers = Array.isArray(result.blockers) ? result.blockers : [];
+  if (blockers.length > 0) {
+    const summary = formatInjectionBlockers(blockers);
+    return summary ? `控制端已拒绝本机注入同步：${summary}` : '控制端存在阻断项，未执行本机注入同步';
+  }
+  if (result.positionBlocker) {
+    const summary = formatInjectionBlockers([result.positionBlocker]);
+    return summary ? `本机注入同步受位置阻断未执行：${summary}` : '本机注入同步受位置阻断未执行';
+  }
+  const results = Array.isArray(result.results) ? result.results : [];
+  const failed = results.filter(item => item?.status === 'failed');
+  if (failed.length > 0) {
+    const details = failed
+      .map(item => `${item.id ?? '未知项'}${item.reason ? `（${item.reason}）` : ''}`)
+      .join('、');
+    const succeeded = results.length - failed.length;
+    return `本机注入同步失败（成功 ${succeeded} 项，失败 ${failed.length} 项）：${details}`;
+  }
+  return null;
+}
+
 async function runLocalInjectionSync(scope) {
   const payload = scope === 'user'
     ? { action: 'injection-plan', scope: 'user' }
@@ -529,8 +566,11 @@ async function runLocalInjectionSync(scope) {
     return;
   }
   const plan = planRes.body.plan;
-  if (plan?.blockers?.length) {
-    setNotice(`本机注入存在阻断项，已中止自动应用：${plan.blockers.map(b => b.reasons?.join('；')).join('；')}`, 'error');
+  if (plan?.blockers?.length || plan?.positionBlocker) {
+    const summary = formatInjectionBlockers(
+      plan?.blockers?.length ? plan.blockers : [plan.positionBlocker],
+    );
+    setNotice(`本机注入存在阻断项，已中止自动应用${summary ? `：${summary}` : ''}`, 'error');
     return;
   }
   const applyPayload = scope === 'user'
@@ -541,11 +581,22 @@ async function runLocalInjectionSync(scope) {
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(applyPayload),
   });
-  if (!applyRes.ok) {
-    setNotice(applyRes.body?.error || '执行本机注入同步失败', 'error');
+  const applyResult = applyRes.body?.result;
+  const applyFailure = describeInjectionApplyFailure(applyResult);
+  if (!applyRes.ok || applyFailure) {
+    setNotice(applyFailure || applyRes.body?.error || '执行本机注入同步失败', 'error');
+    if (Array.isArray(applyResult?.results) && applyResult.results.some(item => item?.status !== 'failed')) {
+      if (state.selectedRepo) await openRepoDetail(state.selectedRepo);
+      else await loadOverview();
+    }
     return;
   }
-  setNotice('入口 ① 本机注入同步完成，正在重新核验…');
+  const appliedCount = Array.isArray(applyResult?.results) ? applyResult.results.length : 0;
+  setNotice(
+    appliedCount > 0
+      ? `入口 ① 本机注入同步完成（已执行 ${appliedCount} 项），正在重新核验…`
+      : '入口 ① 本机注入核验完成（无需变更），正在重新核验…',
+  );
   if (state.selectedRepo) await openRepoDetail(state.selectedRepo);
   else await loadOverview();
 }

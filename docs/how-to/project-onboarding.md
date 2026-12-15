@@ -138,6 +138,10 @@ TEMPORAL_ADDRESS=localhost:7233 xieshu task 96
 npm run project -- code-governance bind owner/repo --template node-js-ts@1 --tier standard --protected-path docs/code-governance.json --operation-key bind-1
 npm run project -- code-governance show owner/repo
 npm run project -- code-governance matrix [owner/repo]
+npm run project -- code-governance overview [--cache-dir <dir>] [--skip-remote]
+npm run project -- code-governance detail owner/repo [--cache-dir <dir>] [--skip-remote]
+npm run project -- code-governance cache-fetch owner/repo <commitSha> [--cache-dir <dir>]
+npm run project -- code-governance launch-orca owner/repo < payload.json
 npm run project -- code-governance waiver approve|reject|revoke <waiverId> --operation-key <key>
 ```
 
