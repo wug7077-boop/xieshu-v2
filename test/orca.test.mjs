@@ -860,6 +860,196 @@ test('base-drift feedback omits pr, includes drift metadata, and classifies clos
   );
 });
 
+test('#444 base-drift feedback distinguishes pre-publish (pr: null) from published PR (pr: 439) and leaves non-baseDrift prompt unchanged', async () => {
+  const dir = path.join(root, 'base-drift-pr-prompt-receipts');
+  process.env.V2_RECEIPT_DIR = dir;
+  const fixture = cliFixture();
+  const sentBodies = new Map();
+  const target = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      const subject = args[args.indexOf('--subject') + 1];
+      sentBodies.set(subject, args[args.indexOf('--body') + 1]);
+      return JSON.stringify({ result: { message: { id: `msg_444_${sentBodies.size}` } } });
+    }
+    return fixture(exe, args, options);
+  });
+  const baseDrift = {
+    sha: head, baseSha: '1'.repeat(40), remoteBaseSha: '2'.repeat(40), baseBranch: 'main', round: 1, reason: 'base-diverged',
+  };
+
+  // Pre-publish (pr: null): preserves existing "rebase 或 merge" prompt and omits pr: line.
+  await sendFeedback(target, {
+    key: 'drift-pre-publish', sha: head, pr: null, checkUrl: null, baseDrift, summary: '首次推送前目标分支已前移',
+  });
+  const prePublishBody = sentBodies.get('候选反馈 drift-pre-publish');
+  assert.doesNotMatch(prePublishBody, /^pr:/m);
+  assert.match(prePublishBody, /baseDrift:/);
+  assert.match(prePublishBody, /同步最新目标分支（rebase 或 merge）/);
+  assert.doesNotMatch(prePublishBody, /严禁 rebase/);
+  assert.match(prePublishBody, /XIESHU_BLOCKED/);
+
+  // Published PR (pr: 439): requires git merge, forbids rebase/history rewrite, and checks remote PR head vs receipt.sha.
+  await sendFeedback(target, {
+    key: 'drift-published-pr', sha: head, pr: 439, checkUrl: null, baseDrift, summary: '已有 PR 目标分支已前移',
+  });
+  const publishedBody = sentBodies.get('候选反馈 drift-published-pr');
+  assert.match(publishedBody, /^pr: 439$/m);
+  assert.match(publishedBody, /baseDrift:/);
+  assert.match(publishedBody, /使用 git merge 同步最新目标分支/);
+  assert.match(publishedBody, /严禁 rebase、commit --amend 或任何改写已发布 PR #439 历史的操作/);
+  assert.match(publishedBody, new RegExp(`git fetch origin ${branch} 核对远端分支 origin/${branch}`));
+  assert.match(publishedBody, new RegExp(`未必与本次候选 ${head} 相同`));
+  assert.match(publishedBody, new RegExp(`保留 PR #439 远端已发布头提交（若 ${head} 已发布则为 ${head}；若 ${head} 未包含 origin/${branch}，须先合入或基于 origin/${branch} 恢复其祖先关系）与最新目标分支为祖先`));
+  assert.doesNotMatch(publishedBody, /原已发布提交/);
+  assert.doesNotMatch(publishedBody, /rebase 或 merge/);
+  assert.match(publishedBody, /XIESHU_BLOCKED/);
+
+  // Published PR with unpublished amended candidate SHA (B != remote PR head A) and refs/heads/ branch input:
+  // must not mislabel B as the published PR head and must direct ancestry recovery against normalized origin/<branch>.
+  const amendedSha = 'b'.repeat(40);
+  await sendFeedback({ ...target, branch: `refs/heads/${branch}` }, {
+    key: 'drift-published-pr-amended',
+    sha: amendedSha,
+    pr: 439,
+    checkUrl: null,
+    baseDrift: { ...baseDrift, sha: amendedSha },
+    summary: '未发布返修候选基线漂移',
+  });
+  const amendedBody = sentBodies.get('候选反馈 drift-published-pr-amended');
+  assert.match(amendedBody, /^pr: 439$/m);
+  assert.match(amendedBody, new RegExp(`^sha: ${amendedSha}$`, 'm'));
+  assert.match(amendedBody, new RegExp(`git fetch origin ${branch} 核对远端分支 origin/${branch}`));
+  assert.doesNotMatch(amendedBody, /origin\/refs\/heads\//);
+  assert.doesNotMatch(amendedBody, /原已发布提交/);
+  assert.match(amendedBody, new RegExp(`未必与本次候选 ${amendedSha} 相同`));
+  assert.match(amendedBody, new RegExp(`若 ${amendedSha} 未包含 origin/${branch}，须先合入或基于 origin/${branch} 恢复其祖先关系`));
+
+  // Non-baseDrift feedback on an existing PR keeps the original prompt unchanged.
+  await sendFeedback(target, {
+    key: 'normal-pr-439', sha: head, pr: 439, checkUrl: 'https://example.invalid/check', summary: 'CI failed',
+  });
+  const normalBody = sentBodies.get('候选反馈 normal-pr-439');
+  assert.match(normalBody, /^pr: 439$/m);
+  assert.doesNotMatch(normalBody, /baseDrift:/);
+  assert.match(normalBody, /请根据以上反馈修复问题，运行测试，并提交修复。修复提交通过验证后，在本 Orca 会话的最终答复最后一行输出：/);
+});
+
+test('#444 reconciles pre-upgrade published-PR baseDrift intents byte-for-byte via inbox and native request without resending', async () => {
+  const dir = path.join(root, 'legacy-drift-reconcile-receipts');
+  process.env.V2_RECEIPT_DIR = dir;
+  const fixture = cliFixture();
+  const baseDrift = {
+    sha: head, baseSha: '1'.repeat(40), remoteBaseSha: '2'.repeat(40), baseBranch: 'main', round: 1, reason: 'base-diverged',
+  };
+  const feedback = {
+    key: 'drift-pr-439-upgrade', sha: head, pr: 439, checkUrl: null, baseDrift, summary: '已有 PR 目标分支已前移',
+  };
+  const legacyBody = [
+    `workflowId: ${workflowId}`,
+    `key: ${feedback.key}`,
+    `sha: ${head}`,
+    'pr: 439',
+    `baseDrift: ${JSON.stringify(baseDrift)}`,
+    'checkUrl: ',
+    `summary: ${feedback.summary}`,
+    '',
+    '请根据以上反馈在当前工作树同步最新目标分支（rebase 或 merge），处理冲突并重新完成验证。若新主线导致原定契约或验收条件必须调整，请按任务卡输出 XIESHU_BLOCKED 并停止交卷；验证通过后，在本 Orca 会话的最终答复最后一行输出：',
+    `XIESHU_CANDIDATE ${workflowId} <完整SHA>`,
+    '不要推送远端，也不要自行创建 PR。',
+  ].join('\n');
+
+  // Seed an attempted intent file, then rewrite its body to the exact pre-#444 payload to simulate an in-flight upgrade.
+  let sends = 0;
+  let newBody = '';
+  const entries = [];
+  let nativeRequest = null;
+  const target = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      sends++;
+      newBody = args[args.indexOf('--body') + 1];
+      throw new Error('response lost');
+    }
+    if (args[0] === 'orchestration' && args[1] === 'request-show') {
+      return JSON.stringify({ result: nativeRequest });
+    }
+    if (args[0] === 'agent' && args[1] === 'read') {
+      return JSON.stringify({ result: { orcaSessionId: sessionId, state: 'done', entries } });
+    }
+    return fixture(exe, args, options);
+  });
+
+  await assert.rejects(sendFeedback(target, feedback), /response lost/);
+  assert.equal(sends, 1);
+  assert.notEqual(newBody, legacyBody);
+  const [name] = await readdir(dir);
+  const file = path.join(dir, name);
+  const seeded = JSON.parse(await readFile(file, 'utf8'));
+  await writeFile(file, JSON.stringify({ ...seeded, body: legacyBody }, null, 2) + '\n');
+
+  // Before delivery appears: reconcile stays pending, sendFeedback refuses to resend, and mismatched targets still fail.
+  assert.deepEqual(await reconcileFeedback(target, feedback), { status: 'pending' });
+  await assert.rejects(sendFeedback(target, feedback), /outcome is unresolved/);
+  await assert.rejects(reconcileFeedback(target, { ...feedback, pr: 440 }), /different feedback/);
+  await assert.rejects(reconcileFeedback(target, { ...feedback, sha: '9'.repeat(40) }), /different feedback/);
+  await assert.rejects(reconcileFeedback(target, { ...feedback, summary: 'different' }), /different feedback/);
+  assert.equal(sends, 1);
+
+  // When Orca inbox holds the exact pre-upgrade envelope, reconcileFeedback and sendFeedback confirm without resending.
+  const envelope = [
+    '──── From: ORCA_SESSION_ID:SENDER (orca_session_id:sender) (status) ────',
+    'Subject: 候选反馈 ' + feedback.key,
+    legacyBody,
+    `[Reply: orca orchestration reply --id msg_legacy_drift_inbox --from orca_session_id:${sessionId} --body "..."]`,
+    '────────────────────────────────────────────────────────────',
+  ].join('\n');
+  entries.push({ kind: 'message', role: 'user', text: envelope });
+  assert.deepEqual(await reconcileFeedback(target, feedback), { status: 'confirmed', messageId: 'msg_legacy_drift_inbox' });
+  assert.deepEqual(await sendFeedback(target, feedback), { messageId: 'msg_legacy_drift_inbox' });
+  assert.equal(sends, 1);
+  const completed = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(completed.state, 'complete');
+  assert.equal(completed.body, legacyBody);
+
+  // Native request-show reconciliation matches the original recorded legacyBody and rejects a mismatched body.
+  entries.length = 0;
+  await writeFile(file, JSON.stringify({
+    ...seeded, body: legacyBody, state: 'pending', nativeRequestId: 'req-legacy-drift',
+  }, null, 2) + '\n');
+  nativeRequest = {
+    state: 'completed', method: 'orchestration.send', requestId: 'req-legacy-drift',
+    receipt: { message: { id: 'msg_wrong_body', to_handle: 'orca_session_id:' + sessionId, subject: '候选反馈 ' + feedback.key, body: newBody } },
+  };
+  assert.deepEqual(await reconcileFeedback(target, feedback), { status: 'pending' });
+  nativeRequest.receipt.message = {
+    id: 'msg_legacy_drift_native', to_handle: 'orca_session_id:' + sessionId, subject: '候选反馈 ' + feedback.key, body: legacyBody,
+  };
+  assert.deepEqual(await reconcileFeedback(target, feedback), { status: 'confirmed', messageId: 'msg_legacy_drift_native' });
+  assert.equal(sends, 1);
+
+  // Pre-upgrade unattempted intent (no attemptedAt) stays pending on reconcile and upgrades to the merge-only prompt on first send.
+  let unattemptedSentBody = '';
+  let unattemptedSends = 0;
+  const unattemptedTarget = input(async (exe, args, options) => {
+    if (args[0] === 'orchestration' && args[1] === 'send') {
+      unattemptedSends++;
+      unattemptedSentBody = args[args.indexOf('--body') + 1];
+      return JSON.stringify({ result: { message: { id: 'msg_upgraded_send' } } });
+    }
+    return fixture(exe, args, options);
+  });
+  const unattemptedRecord = { ...seeded, body: legacyBody, state: 'pending' };
+  delete unattemptedRecord.attemptedAt;
+  await writeFile(file, JSON.stringify(unattemptedRecord, null, 2) + '\n');
+  assert.deepEqual(await reconcileFeedback(unattemptedTarget, feedback), { status: 'pending' });
+  assert.equal(unattemptedSends, 0);
+  assert.deepEqual(await sendFeedback(unattemptedTarget, feedback), { messageId: 'msg_upgraded_send' });
+  assert.equal(unattemptedSends, 1);
+  assert.equal(unattemptedSentBody, newBody);
+  const upgraded = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(upgraded.state, 'complete');
+  assert.equal(upgraded.body, newBody);
+});
+
 test('sendFeedback resolves coordinator --from with clean env and rolls back only explicit pre-send refusals', async t => {
   const dir = path.join(root, 'coordinator-feedback-receipts');
   process.env.V2_RECEIPT_DIR = dir;
