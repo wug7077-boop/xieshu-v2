@@ -17,6 +17,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「工作树」/「调查详情」→ `worktrees` / `investigations` | `/xieshu/worktrees/` 与 `/xieshu/investigations/` 经 `project-console` 执行只读盘点与预览。[详述](dsh-plugins-catalog.md#工作树与调查详情) |
 | 「Agent 配置」/「容器配置」/「观察者情报」/「任务对话」→ 4330 | 分别挂载 `/xieshu/{agents,config,observer,communication}/`，经 `@xieshu-v2/daemon-client` 同源代理访问 4330，凭据留在宿主服务端；Claude、Codex 与 Antigravity 三端角色与本机无工具观察者对称接入。[详述](dsh-plugins-catalog.md#任务对话) |
 | 「文档治理」→ `document-governance` → `project-console` | `/xieshu/governance/` 展示全景图、计划预览、确认派发与进度轮询。[详述](dsh-plugins-catalog.md#文档治理) |
+| 「多仓治理」→ `repo-governance` → `project-console` + `daemon-client` | `/xieshu/repo-governance/` 提供已接入仓 4 维接管健康总览、单仓 Tab 1「7 大机械治理清单」（来源筛选与 6 时机泳道切换）、经 4330 代理的策略与豁免操作，以及 3+1 分类处理入口（入口 ② 仅拼装 GitHub `/issues/new?...` 预填链接，零后端写凭据）。[详述](dsh-plugins-catalog.md#多仓治理中心) |
 
 工作台页面共用 `@xieshu-v2/workbench-shell`，各插件装配时登记导航、卸载时释放。工作台只监听本机回环地址，只呈现三层步骤、差异和取证范围；真实交付是否合入仍以托管端对应 PR 与 SHA 为准。
 
@@ -43,9 +44,9 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 `daemon-client` 收到无法解析的成功响应时向页面返回 HTTP 502 和 `bad-response`。上游已返回错误状态时保留其状态码。容器配置页还会核对 `revision` 与 `overrides`，回执不明时保留当前输入与原操作键。
 
-容器配置、Agent 配置、项目暂停和路径白名单分别调用 4330 的 `POST /v1/config/{global,project,container}`、`POST /v1/agents/profiles`、`POST /v1/projects/pause` 和 `POST /v1/projects/path-allowlist`。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 与 `credentialFile`，凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码与本次 `operationKey`；回执待核对沿用原键，同键异载荷返回 409。[凭据配置](../how-to/operator-communication.md)
+容器配置、Agent 配置、项目暂停、路径白名单与多仓代码治理策略/豁免分别调用 4330 的 `POST /v1/config/{global,project,container}`、`POST /v1/agents/profiles`、`POST /v1/projects/pause`、`POST /v1/projects/path-allowlist` 和 `POST /v1/code-governance/{bindings,waivers}`。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 与 `credentialFile`，凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码与本次 `operationKey`；回执待核对沿用原键，同键异载荷返回 409。[凭据配置](../how-to/operator-communication.md)
 
-高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 或 Temporal 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。`project-admin`、`document-governance`、`worktrees`、`investigations`、`gate-diagnostics` 与 `precommit-workbench` 统一复用 `@xieshu-v2/project-console` 执行可信子进程：服务端按精确白名单筛选环境变量并按命令与目标（项目级 vs `--user`）授予最小凭据，滤除推送/会话/发布等无关令牌；诊断保留 120 秒与 8 MiB，其余保留 60 秒与 2 MiB，卸载时立即停止接单并排干已受理在途任务；已走 4330 的配置写入绝不静默回退到本地 CLI。
+高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 或 Temporal 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。`project-admin`、`document-governance`、`repo-governance`、`worktrees`、`investigations`、`gate-diagnostics` 与 `precommit-workbench` 统一复用 `@xieshu-v2/project-console` 执行可信子进程：服务端按精确白名单筛选环境变量并按命令与目标（项目级 vs `--user`）授予最小凭据，滤除推送/会话/发布等无关令牌（`repo-governance` 显式关闭 GitHub 与操作员写凭据，入口 ② 仅在服务端纯函数拼装浏览器预填链接）；诊断保留 120 秒与 8 MiB，`repo-governance` 保留 60 秒与 4 MiB，其余保留 60 秒与 2 MiB，卸载时立即停止接单并排干已受理在途任务；已走 4330 的配置写入绝不静默回退到本地 CLI。
 
 执行策略在「容器配置」维护，项目编排和单 PR 容器编排均提供审查停损轮次设置。审查模型在「Agent 配置」维护。登记库退役由维护者在本地执行 CLI。[登记库退役](../how-to/project-onboarding.md#配置盘点与退役)
 
@@ -65,16 +66,18 @@ node --test test/container-config-host.test.mjs test/workbench-navigation.test.m
 npm run workbench -- --profile communication --dump-config
 npm run workbench -- --profile observer --dump-config
 npm run workbench -- --profile document-governance --dump-config
+npm run workbench -- --profile repo-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
 node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/readonly-pages-host.test.mjs test/live-delivery-http.test.mjs
 node --test test/communication-workbench.test.mjs test/communication-client.test.mjs test/communication.test.mjs test/communication-http.test.mjs
 node --test test/business-acceptance.test.mjs test/sqlite-journal-matrix.test.mjs test/browser-credentials.test.mjs
 node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs test/daemon-client.test.mjs
 node --test test/precommit-workbench-host.test.mjs test/workbench-navigation.test.mjs test/delivery-gates.test.mjs
+node --test test/repo-governance-host.test.mjs test/project-health.test.mjs
 node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
 ```
 
-仅试验配置应列出 `xieshu-v2-experiment-runner`。`observe` 与 `experiment` 均应包含 `xieshu-v2-container-config`、`xieshu-v2-worktrees`、`xieshu-v2-investigations`、`xieshu-v2-agent-profiles` 与 `xieshu-v2-communication`。宿主测试核对独立装卸与重装、导航去重、退役页面的请求拒绝、冷库预览及任务对话审批回执。
+仅试验配置应列出 `xieshu-v2-experiment-runner`。`observe` 与 `experiment` 均应包含 `xieshu-v2-container-config`、`xieshu-v2-worktrees`、`xieshu-v2-investigations`、`xieshu-v2-agent-profiles`、`xieshu-v2-communication` 与 `xieshu-v2-repo-governance`。宿主测试核对独立装卸与重装、导航去重、退役页面的请求拒绝、冷库预览及任务对话审批回执。
 
 ## 门禁诊断插件验收
 

@@ -237,3 +237,71 @@ test('inspection and doctor archive completed ordinary V2 deliveryCoreV2 runs id
     assert.deepEqual(await inspectOperations([operation]), [], operation.id);
   }
 });
+
+test('accessCheck allows GitHub merge_queue branch rules while still blocking required_linear_history', async () => {
+  const baseSha = 'a'.repeat(40);
+  const workflowBlob = 'b'.repeat(40);
+  const workflowText = 'name: ci\non: [pull_request]\njobs:\n  checks:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
+  const profile = {
+    repository: 'example/merge-queue-repo',
+    baseBranch: 'main',
+    workflow: 'ci.yml',
+    job: 'checks',
+    allowedPaths: ['src'],
+  };
+  const registered = {
+    profile,
+    state: 'active',
+    repositoryId: 42,
+    workflowBlob,
+  };
+  let rules = [{type: 'merge_queue'}];
+  let protection = {required_status_checks: {contexts: ['checks']}};
+  const request = async (_repo, endpoint) => {
+    if (endpoint === '') {
+      return {id: 42, full_name: profile.repository, archived: false, disabled: false,
+        allow_merge_commit: true, permissions: {push: true}};
+    }
+    if (endpoint === 'git/ref/heads/main') return {object: {sha: baseSha}};
+    if (endpoint === 'contents/.github/workflows/ci.yml?ref=' + baseSha) {
+      return {sha: workflowBlob, content: Buffer.from(workflowText).toString('base64'), encoding: 'base64'};
+    }
+    if (endpoint === 'actions/workflows/ci.yml') {
+      return {state: 'active', path: '.github/workflows/ci.yml'};
+    }
+    if (endpoint === 'issues?state=open&per_page=1' || endpoint === 'pulls?state=open&per_page=1') return [];
+    if (endpoint === 'actions/runs?per_page=1' || endpoint.startsWith('actions/workflows/ci.yml/runs')) return {workflow_runs: []};
+    if (endpoint === 'branches/main') return {name: 'main', protected: true};
+    if (endpoint === 'rules/branches/main') return rules;
+    if (endpoint === 'branches/main/protection') return protection;
+    throw new Error('unexpected endpoint: ' + endpoint);
+  };
+  const inspect = () => projectHealth(registered, {
+    request,
+    address: 'fixture:7233',
+    findOrca: async () => ({id: 'repo-1', path: '/tmp/repo'}),
+    inspectTemporal: async () => ({name: 'Temporal', status: 'pass', detail: 'ok'}),
+    inspectSender: async () => ({name: '4330 唤醒发件身份', status: 'pass', detail: 'ready'}),
+  });
+
+  // merge_queue alone MUST pass and record mergeQueue: true in evidence
+  const withQueue = await inspect();
+  const accessQueue = withQueue.checks.find(check => check.name === 'GitHub 访问');
+  assert.equal(accessQueue.status, 'pass');
+  assert.deepEqual(accessQueue.evidence.rules, ['merge_queue']);
+  assert.equal(accessQueue.evidence.mergeQueue, true);
+
+  // required_linear_history (even alongside merge_queue) MUST remain blocked
+  rules = [{type: 'merge_queue'}, {type: 'required_linear_history'}];
+  const withLinear = await inspect();
+  const accessLinear = withLinear.checks.find(check => check.name === 'GitHub 访问');
+  assert.equal(accessLinear.status, 'blocked');
+  assert.match(accessLinear.detail, /线性历史/);
+  assert.doesNotMatch(accessLinear.detail, /合并队列/);
+
+  // Branch protection required_linear_history.enabled also stays blocked
+  rules = [{type: 'merge_queue'}];
+  protection = {required_linear_history: {enabled: true}};
+  const withProtectionLinear = await inspect();
+  assert.equal(withProtectionLinear.checks.find(check => check.name === 'GitHub 访问').status, 'blocked');
+});

@@ -18,6 +18,7 @@ import * as investigations from '@xieshu-v2/investigations';
 import * as observer from '@xieshu-v2/issue-observer';
 import * as precommit from '@xieshu-v2/precommit-workbench';
 import * as projectAdmin from '@xieshu-v2/project-admin';
+import * as repoGovernance from '@xieshu-v2/repo-governance';
 import * as worktrees from '@xieshu-v2/worktrees';
 import agentProfilesProfile from '../profiles/dsh/agent-profiles.json' with { type: 'json' };
 import communicationProfile from '../profiles/dsh/communication.json' with { type: 'json' };
@@ -29,6 +30,7 @@ import observe from '../profiles/dsh/observe.json' with { type: 'json' };
 import observerProfile from '../profiles/dsh/observer.json' with { type: 'json' };
 import precommitProfile from '../profiles/dsh/precommit.json' with { type: 'json' };
 import projectAdminProfile from '../profiles/dsh/project-admin.json' with { type: 'json' };
+import repoGovernanceProfile from '../profiles/dsh/repo-governance.json' with { type: 'json' };
 
 const defaultPages = [
   '/xieshu/experiments/',
@@ -40,6 +42,7 @@ const defaultPages = [
   '/xieshu/ci/',
   '/xieshu/communication/',
   '/xieshu/observer/',
+  '/xieshu/repo-governance/',
 ];
 const optionalPages = [
   ['@xieshu-v2/document-governance', '/xieshu/governance/'],
@@ -74,6 +77,7 @@ async function startHost(t, profile) {
     ['@xieshu-v2/issue-observer', [observer, {}]],
     ['@xieshu-v2/precommit-workbench', [precommit, projectConfig]],
     ['@xieshu-v2/project-admin', [projectAdmin, projectConfig]],
+    ['@xieshu-v2/repo-governance', [repoGovernance, projectConfig]],
     ['@xieshu-v2/worktrees', [worktrees, projectConfig]],
   ]);
   const fibers = new Map();
@@ -127,6 +131,7 @@ for (const [profile, page] of [
   [observerProfile, '/xieshu/observer/'],
   [precommitProfile, '/xieshu/precommit/'],
   [projectAdminProfile, '/xieshu/projects/'],
+  [repoGovernanceProfile, '/xieshu/repo-governance/'],
 ]) {
   test(`the ${profile.name} serves its standalone page`, async t => {
     const {origin} = await startHost(t, profile);
@@ -188,6 +193,10 @@ test('sidebar links follow plugin mounts and disposals on their own host', async
   await fibers.get('@xieshu-v2/issue-observer').dispose();
   await assertNavigation(origin, available.filter((page) => page !== '/xieshu/observer/'));
   await mount('@xieshu-v2/issue-observer');
+
+  await fibers.get('@xieshu-v2/repo-governance').dispose();
+  await assertNavigation(origin, available.filter((page) => page !== '/xieshu/repo-governance/'));
+  await mount('@xieshu-v2/repo-governance');
 
   for (const [bundle] of optionalPages.toReversed()) {
     await fibers.get(bundle).dispose();
