@@ -42,6 +42,8 @@ C worker-reports "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
 
 ### 收件、回读和处置
 
+交付流程核实发布前审查通过后，4330 会在下一轮收件时提前检查对应的审查邮箱，其他委托保留原退避。若报告暂时取不到，CI 和待批准卡片可显示原门禁放行时间。这个时间只说明门禁已放行，报告详情仍取自原邮件。
+
 原主会话的沟通 Hook 取件时会补收。控制端只读 Orca 原 Run 邮箱，核对 Run、Task、Dispatch、原派发的发送身份及本单会话，并在同一线程记录报告。已有委托缺少发送身份快照时，按原 Task 回读派发回执。普通 `worker_done` 邮件也可按原回执收件，成功记作 `done`，未完成记作 `stuck`，保留邮件说明及随附的 `reportPath`。收件后，任务对话显示四种状态、候选轮次角色、说明、出处及产物。Worker 报告与主 Agent 的核收各有事件。原业务流程继续核对候选、合并和部署回执。
 
 4330 的自动收件跳过已退出项目。对活跃委托，原 Run 邮箱空读或读取失败后从 15 秒起逐次翻倍等待，封顶 5 分钟。线程已合并、结项、取消、执行失败或超时后，自动收件跳过候选委托，未收齐的审查、测试和调查依次等待 15 秒、60 秒、5 分钟，之后每隔至少 30 分钟补收。对同一委托归属，更新的全量审查会取代旧全量审查，即使更新的审查已撤回。定向审查继续按自己的委托收取。收到新报告、待收委托变化或服务重启会重置退避。原主会话随时可用 `collect-reports` 回查原委托并重置自动收件间隔。
@@ -122,7 +124,28 @@ XIESHU_ISSUE_CORE_V2_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
 
 绑定的主 Agent 用 `communication message` 发送进展、阻塞和结果，用 `communication ask` 提出待答问题，再核对返回的事件序号。普通工单的待办由交付跃迁生成。只有协调职责的父单使用 `npm run task -- --coordinate <父单编号> <项目清单>`，操作端用 `XIESHU_OPERATOR_CREDENTIAL` 登记协调计划。
 
-父单的每项计划填写 `when: "child-terminal"`、`childIssue`、原单 PR 交付的 `childRunId`、`phase`、`action` 及具体 `next`。终点可选 `merged`、`repair-budget-exhausted` 或 `reconciliation-required`。只读核对用 `action: "verify"`。部署用 `deployment`，后续开工用 `start-issue` 并填写 `targetIssue`。两者各需 `authorization: {"requestId":"<父单原选择请求 ID>","option":"<准确选项>"}`。操作端把明确针对该动作的原请求写入计划，答复匹配后才可接手，实际部署或开工仍在原授权入口办理。缺少这项授权的待办显示为待决定。计划按原 Run 固定，登记回执不明时提交同一计划核对。
+父单用独立的本仓 Orca 主会话。前台 `--coordinate` 不经过普通工单的服务安装步骤，操作端需先绑定该会话，并给父单控制进程授予事项级唤醒凭据。以下命令在可信控制树执行，`SESSION` 是父单会话的实际 UUID，`PROFILE` 是已登记项目清单路径。沿用该项目的登记库、状态目录和 Temporal 地址。
+
+```sh
+npm run project -- communication bind "$REPO" --issue "$PARENT" --session "$SESSION"
+npm run project -- communication grant "$REPO" --role agent --issue "$PARENT" --session "$SESSION"
+npm run project -- communication grant "$REPO" --role controller --issue "$PARENT"
+npm run task -- --coordinate "$PARENT" "$PROFILE"
+```
+
+保持父单进程运行。在另一操作终端取得子单原 Run ID 后，执行 `npm run project -- communication continuation-register "$REPO" --issue "$PARENT" < plan.json`。父单只核对计划指定的 Run。子单合入后，等父单认领并回传结果，再由操作端结项。
+
+父单的每项计划填写 `when: "child-terminal"`、`childIssue`、原单 PR 交付的 `childRunId`、`phase`、`action` 及具体 `next`。终点可选 `merged`、`repair-budget-exhausted` 或 `reconciliation-required`。一般只读核对用 `action: "verify"`，按 `next` 逐项核实。部署用 `deployment`，后续开工用 `start-issue` 并填写 `targetIssue`。两者各需 `authorization: {"requestId":"<父单原选择请求 ID>","option":"<准确选项>"}`。操作端把明确针对该动作的原请求写入计划，答复匹配后才可接手，实际部署或开工仍在原授权入口办理。缺少这项授权的待办显示为待决定。计划按原 Run 固定，登记回执不明时提交同一计划核对。
+
+**核对子单合入。** 原主会话先用 `communication continuation` 查看待办。只要求核对 PR 合入时，登记 `phase: "merged"` 和 `action: "verify-merge"`。原主会话可用返回的命令一次完成认领、只读核对和回传。以下示例的步骤键为 `verify`。
+
+```sh
+npm run project -- communication continuation-verify "$REPO" --issue "$PARENT" --item child:verify
+```
+
+命令用子单原 Run 的目标分支、PR 和两个完整 SHA 核对 GitHub，校验仓库、分支、流程标记与实际合并状态。成功时按 `claim.operationKey` 登记一条摘要并回传结果序号。无需复制 SHA、指定操作键或另发消息。回执不明时重跑同一命令，已写入的摘要会按原键找回，已办结时返回原结果。核对不符时保留待办。原键已有其他正文时先核对原事件，勿换键重发。
+
+若计划另有验收要求或旧记录缺少目标分支，沿原认领和回传步骤逐项核实。手动办理时用认领响应的 `claim.operationKey` 关联消息和结果。唤醒键仅用于投递核对。
 
 `replies` 默认为 `true`。接入时尚未回答的请求和接入后提交的请求可被续办。只验证答复链路可以登记 `{"replies":true}`。两端提交的答复都沿原请求续办，重复回读不会新增答复。
 

@@ -803,6 +803,9 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
       'awaiting-review-risk-decision': '审查停损，等待人工裁决', 'awaiting-approval': '等待人工合并批准',
       merged: '已合入主线', cancelled: '交付已取消', closed: '交付已结项', failed: '交付执行失败'};
     item.append(element('h3', 'delivery-title', '交付状态更新'), element('p', 'text', labels[phase] ?? phase));
+    if (event.delivery.reviewGatePassedAt) {
+      item.append(note(['发布前审查门禁已放行 · ' + timeOf(event.delivery.reviewGatePassedAt) + '。审查报告另行收件。']));
+    }
     const githubBase = githubRepositoryUrl(repository);
     if (pr) {
       if (githubBase) {

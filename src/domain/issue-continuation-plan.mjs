@@ -8,7 +8,7 @@ export const STARTUP_CONTINUATION_PLAN = {
 
 const deliveryConditions = ['candidate', 'ci-passed', 'ci-failed'];
 const childPhases = ['merged', 'repair-budget-exhausted', 'reconciliation-required'];
-const childActions = ['verify', 'deployment', 'start-issue'];
+const childActions = ['verify', 'verify-merge', 'deployment', 'start-issue'];
 const stepId = /^[a-z][a-z0-9-]{0,47}$/;
 const fail = message => { throw communicationError(422, 'invalid-continuation', message); };
 const issueNumber = value => Number.isSafeInteger(value) && value > 0;
@@ -38,6 +38,7 @@ export function normalizeContinuationPlan(input, { issue, coordinationOnly }) {
         !childPhases.includes(phase) || !childActions.includes(action)) {
       fail('父单步骤须固定子工单、交付 Run、终点和后续动作');
     }
+    if (action === 'verify-merge' && phase !== 'merged') fail('核对合入须指定 merged 终点');
     if (action === 'start-issue' ? !issueNumber(targetIssue) || targetIssue === issue || targetIssue === childIssue : targetIssue !== undefined) {
       fail('后续开工须固定另一张工单');
     }

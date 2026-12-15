@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { candidateMergeGate } from '../domain/shadow.mjs';
 import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchCreatedPublication, matchInitialPublicationRemote, observeInitialPush } from '../domain/initial-publication.mjs';
-import { observeMergeReceipt } from '../domain/merge-receipt.mjs';
+import { observeMergeReceipt, pullRequestMarker as marker } from '../domain/merge-receipt.mjs';
 import { effectiveAllowedPaths, evaluateCommitPaths, matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
 import { readScopeExtensions, ScopeExtensionLedgerUnreadable } from '../agents/path-scope-extensions.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
@@ -133,11 +133,6 @@ async function confirmInitialPull(context, input, sha, pr, { propagateReadError 
       branch: binding.branch, pr, head: null, reason: 'pull-read-unavailable',
     };
   }
-}
-
-function marker(workflowId) {
-  // Retain the old marker so existing pilot PR readback remains compatible.
-  return `<!-- xieshu-v2-pilot ${workflowId} -->`;
 }
 
 function validateIssue(issue) {

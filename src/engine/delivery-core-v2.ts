@@ -91,8 +91,11 @@ const workspaceReads = proxyActivities<Activities>({startToCloseTimeout: '5 minu
 const writes = proxyActivities<Activities>({startToCloseTimeout: '3 minutes', retry: {maximumAttempts: 1}});
 const durable = proxyActivities<Activities>({startToCloseTimeout: '15 seconds',
   retry: {initialInterval: '1 second', maximumInterval: '30 seconds'}});
-const watches = proxyActivities<Activities>({startToCloseTimeout: '6 minutes', scheduleToStartTimeout: '15 seconds',
-  heartbeatTimeout: '25 seconds', cancellationType: ActivityCancellationType.TRY_CANCEL, retry: {maximumAttempts: 1}});
+const watchOptions = {startToCloseTimeout: '6 minutes', scheduleToStartTimeout: '15 seconds',
+  heartbeatTimeout: '25 seconds', retry: {maximumAttempts: 1}} as const;
+const watches = proxyActivities<Activities>({...watchOptions, cancellationType: ActivityCancellationType.TRY_CANCEL});
+const targetMonitor = proxyActivities<Pick<Activities, 'watchDeliveryTarget'>>({...watchOptions,
+  cancellationType: ActivityCancellationType.WAIT_CANCELLATION_COMPLETED});
 
 const stateQuery = defineQuery('state');
 const issueStatus = defineQuery('issueStatus');
@@ -422,7 +425,10 @@ export async function deliveryCoreV2(input: Input) {
           const checked = rechecks;
           let sampled: TargetObservation | null;
           try {
-            sampled = await watches.watchDeliveryTarget(bound, lastSampled);
+            // Join the in-flight Activity before closing the Run. Existing schedules replay with TRY_CANCEL.
+            const observer = patched('delivery-core-v2-await-target-cancellation-v1') ? targetMonitor : watches;
+            sampled = await observer.watchDeliveryTarget(bound, lastSampled);
+            if (scope.consideredCancelled) return; // A final sample can race the cancellation request.
           } catch {
             if (scope.consideredCancelled) return;
             if (patched('delivery-core-v2-monitor-backoff-v1')) {

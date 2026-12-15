@@ -34,11 +34,19 @@ function deliveryItem(step, delivery) {
   return { ...item, ready: true };
 }
 
+export function canVerifyChildMerge(item) {
+  const {step, evidence} = item ?? {};
+  return item?.kind === 'child' && step?.when === 'child-terminal' && step.action === 'verify-merge' &&
+    step.phase === 'merged' && item.ready === true && !item.result &&
+    evidence?.state === 'ended' && evidence.phase === 'merged' && evidence.issue === step.childIssue &&
+    evidence.runId === step.childRunId && typeof evidence.baseBranch === 'string' && !!evidence.baseBranch;
+}
+
 function childItem(step, child, authority) {
   const item = { id: 'child:' + step.id, step, kind: 'child',
     evidence: { issue: step.childIssue, runId: step.childRunId, ...child, ...(authority && { authority }) } };
   if (!child || child.state === 'unavailable') return { ...item, reason: '等待核对指定子单原交付 Run' };
-  if (step.action !== 'verify' && !authority) return { ...item, reason: '等待该部署或开工动作的独立授权' };
+  if (!['verify', 'verify-merge'].includes(step.action) && !authority) return { ...item, reason: '等待该部署或开工动作的独立授权' };
   if (child.state !== 'ended') return { ...item, reason: '等待指定子单交付 Run 结束' };
   if (child.phase !== step.phase || (step.phase === 'merged' &&
       (!sha.test(child.sha ?? '') || !sha.test(child.mergeSha ?? '') || !issueNumber(child.pr)))) {

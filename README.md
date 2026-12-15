@@ -16,6 +16,7 @@
 
 ## 方案与进度
 
+- 父单只需核对子单 PR 合入时，登记 `verify-merge`，原主会话可用 [`communication continuation-verify`](docs/how-to/operator-communication-delegation.md#工单主会话自动续办) 对照原 Run 与 GitHub，生成摘要并回传。部署和业务验收另行取证。
 - 新会话从[仓库协作约定](AGENTS.md)开始。设计插件时参照[DSH 开发架构](docs/reference/dsh-plugins.md)。
 - [ADR-0001](docs/adr/0001-thin-kernel-event-bus-spi.md)记录薄内核、事件总线与分离式门禁 SPI 的架构决策；[ADR-0002](docs/adr/0002-retire-v1-delivery-engine.md)记录 V1 交付引擎退场边界。
 - [技术栈与架构约束](docs/reference/architecture.md#技术栈与架构约束)规定运行环境、三层职责、模块依赖门禁与专题索引。

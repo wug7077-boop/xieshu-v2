@@ -770,7 +770,8 @@ export function communicationService(store, {
           reportBackoff.delete(threadId);
           continue;
         }
-        const ended = Boolean(threadDeliveryTerminal(store, thread));
+        const snapshot = store.threadDriveSnapshot(threadId);
+        const ended = Boolean(threadDeliveryTerminal(store, thread, snapshot));
         const assignments = pendingReportAssignments(thread, ended);
         if (!assignments.length) {
           reportBackoff.delete(threadId);
@@ -784,7 +785,13 @@ export function communicationService(store, {
         const due = [];
         for (const [key, group] of groups) {
           const ids = new Set(group.map(item => item.operationId));
-          const fingerprint = JSON.stringify([...ids].sort());
+          // Reset only the original review mailbox, once per verified pass, even when
+          // multiple delivery transitions were consumed in the same 4330 poll.
+          const pass = snapshot?.reviewPass;
+          const verified = !ended && pass && group.some(item => item.operationId === pass.delegationId &&
+            item.deliveryReview && item.owner.runId === snapshot.intakeRunId &&
+            item.scope.baseSha === pass.sha && item.scope.review?.diffBaseSha === pass.baseSha);
+          const fingerprint = JSON.stringify([[...ids].sort(), verified ? pass.delegationId : null]);
           const sequence = ended ? store.latestCommunicationSequence(threadId) : store.latestWorkerReportSequence(threadId, key);
           const prior = current.get(key);
           const retry = prior?.fingerprint === fingerprint && prior.sequence === sequence ? prior : undefined;
