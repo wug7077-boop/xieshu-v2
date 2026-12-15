@@ -120,7 +120,7 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   const catalog = await (await fetch(origin + mount + 'api/catalog')).json();
   const ids = catalog.gates.map(gate => gate.id);
   // 提交与直推两条规则改由项目级 Git 钩子承担：诊断只收窄为交卷自检与发布前门禁。
-  assert.deepEqual(ids.toSorted(), ['agent-stop-guard', 'allowed-paths', 'failing-gate', 'fixture-gate', 'sensitive-path']);
+  assert.deepEqual(ids.toSorted(), ['agent-stop-guard', 'allowed-paths', 'code-governance', 'failing-gate', 'fixture-gate', 'sensitive-path']);
   assert.equal(catalog.gates.find(gate => gate.id === 'fixture-gate').status, 'ready');
   assert.deepEqual(catalog.timings, {commit: '提交前', submit: '交卷前', publish: '候选推送前', merge: '合并前'});
   // 门禁管理页的规则索引与诊断目录使用同一组时机名称。
@@ -132,7 +132,7 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   assert.equal(allowed.status, 'ready');
   assert.deepEqual(allowed.timings.map(use => use.label), ['候选推送前']);
   assert.deepEqual(allowed.capabilities, {health: true, smoke: true});
-  assert.deepEqual(catalog.gates.map(gate => gate.timings.map(use => use.at)), [['submit'], ['publish'], ['publish'], ['commit'], ['commit']]);
+  assert.deepEqual(catalog.gates.map(gate => gate.timings.map(use => use.at)), [['submit'], ['publish'], ['commit'], ['publish'], ['commit'], ['commit']]);
 
   assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(),
     [{repository, state: 'active', onboardPlan: 'plan-gate'}]);
@@ -202,6 +202,7 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   assert.equal(all.gates['failing-gate'].verdict, 'error');
   assert.equal(all.gates['allowed-paths'].verdict, 'passed');
   assert.equal(all.gates['agent-stop-guard'].verdict, 'passed');
+  assert.equal(all.gates['code-governance'].verdict, 'passed');
   assert.equal((await smokeOne('allowed-paths')).verdict, 'passed');
 
   assert.equal((await fetch(origin + mount + 'api/catalog', {

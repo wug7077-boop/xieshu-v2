@@ -132,7 +132,7 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
         authorizeScope(current);
         return (repo, id, kind) => {
           if (kind === 'global-config') return (!repository || repository === 'global') && !threadId && permitsGlobalConfig(current);
-          if (['agent-profile', 'project-config', 'container-config'].includes(kind) &&
+          if (['agent-profile', 'project-config', 'container-config', 'code-governance-binding', 'code-governance-waiver'].includes(kind) &&
               !['workbench', 'operator'].includes(current.role)) return false;
           if (repo === 'global') return !repository && !threadId && permitsAllRegisteredProjects(current, service);
           return permits(current, repo, id) && service.isRegistered(repo) &&
@@ -174,7 +174,7 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
 export function createCommunicationServer(service, {
-  delegations, continuation, mergeApprovals, reviewRiskAcceptances, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
+  delegations, continuation, mergeApprovals, reviewRiskAcceptances, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, codeGovernance, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
 } = {}) {
   const subscriptions = new Set();
   const server = createServer(async (req, res) => {
@@ -261,6 +261,106 @@ export function createCommunicationServer(service, {
         authorize();
         if (!workbenchCommands) throw communicationError(503, 'command-unavailable', '工作台控制命令未装配');
         return send(200, await workbenchCommands(controlCommand, body, grant, authorize, {read}));
+      }
+      if (resource === 'code-governance') {
+        if (!codeGovernance) throw communicationError(503, 'command-unavailable', '代码治理控制接口未装配');
+        const permitsRepo = (current, repo) => service.isRegistered(repo) && (
+          current.role === 'agent'
+            ? current.scopes.some(s => s.repository === repo)
+            : permits(current, repo)
+        );
+        if (parts.length === 3 && threadId === 'matrix') {
+          if (!['workbench', 'operator'].includes(grant.role) || entry !== undefined) denied();
+          if (!read) throw methodNotAllowed('GET, HEAD');
+          onlyQuery(query, ['repository']);
+          const repository = query.repository === undefined ? undefined : communicationRepository(query.repository);
+          if (repository !== undefined && !permitsRepo(grant, repository)) denied();
+          return send(200, codeGovernance.matrix({
+            repository,
+            permitsRepository: repo => permitsRepo(grant, repo),
+          }));
+        }
+        if (parts.length === 3 && threadId === 'bindings') {
+          if (read) {
+            if (!['workbench', 'operator', 'agent'].includes(grant.role) || (grant.role !== 'agent' && entry !== undefined)) denied();
+            onlyQuery(query, ['repository']);
+            const repository = query.repository === undefined ? undefined : communicationRepository(query.repository);
+            if (repository === undefined) {
+              if (grant.role === 'agent') denied();
+            } else if (!permitsRepo(grant, repository)) denied();
+            return send(200, codeGovernance.getBindings({
+              repository,
+              permitsRepository: repo => permitsRepo(grant, repo),
+            }));
+          }
+          if (method !== 'POST') throw methodNotAllowed('GET, HEAD, POST');
+          if (!['workbench', 'operator'].includes(grant.role) || entry !== undefined) denied();
+          onlyQuery(query, []);
+          const body = onlyFields(await readJson(req), [
+            'repository', 'template', 'traits', 'tier', 'protectedPaths',
+            'manifestPath', 'bindingVersion', 'expectedRevision', 'operationKey',
+          ], '代码治理策略绑定');
+          validateOperationKey(body.operationKey);
+          body.repository = communicationRepository(body.repository);
+          function authorize() {
+            const current = authenticate(req.headers, service.grant);
+            if (current.id !== grant.id || current.role !== grant.role) denied();
+            if (!permitsRepo(current, body.repository)) denied();
+          }
+          authorize();
+          return send(200, codeGovernance.putBinding(body, grant, authorize));
+        }
+        if (parts.length === 3 && threadId === 'waivers') {
+          if (read) {
+            if (!['workbench', 'operator', 'agent'].includes(grant.role) || (grant.role !== 'agent' && entry !== undefined)) denied();
+            onlyQuery(query, ['repository', 'status']);
+            const repository = query.repository === undefined ? undefined : communicationRepository(query.repository);
+            if (repository === undefined) {
+              if (grant.role === 'agent') denied();
+            } else if (!permitsRepo(grant, repository)) denied();
+            return send(200, codeGovernance.listWaivers({
+              repository,
+              status: query.status,
+              permitsRepository: repo => permitsRepo(grant, repo),
+            }));
+          }
+          if (method !== 'POST') throw methodNotAllowed('GET, HEAD, POST');
+          if (!['workbench', 'operator', 'agent'].includes(grant.role) || (grant.role !== 'agent' && entry !== undefined)) denied();
+          onlyQuery(query, []);
+          const body = onlyFields(await readJson(req), [
+            'repository', 'id', 'gateId', 'rule', 'reason', 'expiresAt', 'operationKey',
+          ], '代码治理豁免申请');
+          validateOperationKey(body.operationKey);
+          body.repository = communicationRepository(body.repository);
+          function authorize() {
+            const current = authenticate(req.headers, service.grant);
+            if (current.id !== grant.id || current.role !== grant.role) denied();
+            if (!permitsRepo(current, body.repository)) denied();
+          }
+          authorize();
+          return send(200, codeGovernance.proposeWaiver(body, grant, authorize));
+        }
+        if (parts.length === 5 && threadId === 'waivers' && ['approve', 'reject', 'revoke'].includes(requestId)) {
+          if (!['workbench', 'operator'].includes(grant.role) || entry !== undefined) denied();
+          if (method !== 'POST') throw methodNotAllowed('POST');
+          onlyQuery(query, []);
+          let waiverId;
+          try { waiverId = decodeURIComponent(sub); } catch { throw notFound(); }
+          if (!waiverId || !/^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$/.test(waiverId)) throw notFound();
+          const body = onlyFields(await readJson(req), ['repository', 'operationKey', 'note', 'signature'], '代码治理豁免审批');
+          validateOperationKey(body.operationKey);
+          if (body.repository !== undefined) body.repository = communicationRepository(body.repository);
+          function authorize(id = waiverId) {
+            const current = authenticate(req.headers, service.grant);
+            if (current.id !== grant.id || current.role !== grant.role) denied();
+            if (body.repository !== undefined && !permitsRepo(current, body.repository)) denied();
+            const owner = codeGovernance.waiverOwner(id);
+            if (owner && !permitsRepo(current, owner.toLowerCase())) denied();
+          }
+          authorize(waiverId);
+          return send(200, codeGovernance.decideWaiver(waiverId, requestId, body, grant, authorize));
+        }
+        throw notFound();
       }
       if (resource === 'events' && parts.length === 2) {
         if (!read) throw methodNotAllowed('GET, HEAD');
@@ -630,5 +730,13 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     approveMerge: (id, body, actor) => call('POST', thread(id) + '/merge-approvals', { body, actor, deadline: 60_000 }),
     acceptReviewRisk: (id, body, actor) => call('POST', thread(id) + '/review-risk-acceptances', { body, actor, deadline: 60_000 }),
     confirmRead: (id, sequence, actor) => call('PUT', thread(id) + '/read-position', { body: { sequence }, actor }),
+    codeGovernanceMatrix: query => call('GET', '/code-governance/matrix', { query }),
+    codeGovernanceBindings: query => call('GET', '/code-governance/bindings', { query }),
+    putCodeGovernanceBinding: body => call('POST', '/code-governance/bindings', { body }),
+    codeGovernanceWaivers: query => call('GET', '/code-governance/waivers', { query }),
+    proposeCodeGovernanceWaiver: body => call('POST', '/code-governance/waivers', { body }),
+    approveCodeGovernanceWaiver: (waiverId, body) => call('POST', `/code-governance/waivers/${encodeURIComponent(waiverId)}/approve`, { body }),
+    rejectCodeGovernanceWaiver: (waiverId, body) => call('POST', `/code-governance/waivers/${encodeURIComponent(waiverId)}/reject`, { body }),
+    revokeCodeGovernanceWaiver: (waiverId, body) => call('POST', `/code-governance/waivers/${encodeURIComponent(waiverId)}/revoke`, { body }),
   };
 }

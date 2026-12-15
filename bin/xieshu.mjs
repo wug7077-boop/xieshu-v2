@@ -22,6 +22,7 @@ const usage = `在已登记项目的 Git 工作树中使用协枢
   xieshu issue-approve <工单号> <预览版本> <决定 ID>
   xieshu issue-readback <工单号>
   xieshu communication show|read|ack|message|ask|answer|close|submit-draft|decision|re-nudge <工单号> [参数]
+  xieshu governance inspect|plan-adapt|init|apply-manifest|gate|waiver|run-gates|verify|docs [参数]
   xieshu approval-path <工单号>
   xieshu task <工单号>`;
 const clarificationReads = ['open', 'start', 'inventory', 'verify', 'history'];
@@ -146,6 +147,21 @@ async function main([action, ...args]) {
     const repository = await registeredFromDirectory();
     const { communicationCommand } = await import('../src/control/communication-cli.mjs');
     const result = await communicationCommand([operation, repository, ...flags], {issue, cwd: await invocationCwd(repository)});
+    if (result !== undefined) console.log(JSON.stringify(result, null, 2));
+    return;
+  }
+  if (action === 'governance') {
+    const { codeGovernanceCommand, AGENT_GOVERNANCE_USAGE } = await import('../src/control/code-governance-cli.mjs');
+    if (args.length === 0 || (args.length === 1 && ['--help', '-h', 'help'].includes(args[0]))) {
+      console.log(AGENT_GOVERNANCE_USAGE);
+      return;
+    }
+    const repository = await registeredFromDirectory();
+    const result = await codeGovernanceCommand(args, {
+      mode: 'agent',
+      repository,
+      cwd: await invocationCwd(repository),
+    });
     if (result !== undefined) console.log(JSON.stringify(result, null, 2));
     return;
   }

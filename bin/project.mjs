@@ -51,6 +51,7 @@ const usage = `项目管理
   npm run project -- governance-dispatch <owner/repo> <完整计划 ID> <完整基线 SHA>
   npm run project -- governance-progress <owner/repo> [完整计划 ID]
   npm run project -- governance-worker
+  npm run project -- code-governance bind|show|matrix|waiver|inspect|plan-adapt|init|apply-manifest|gate|run-gates|verify|docs [参数见 code-governance --help]
   npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
   npm run project -- plan offboard <owner/repo>
   npm run project -- profile <owner/repo>
@@ -95,7 +96,7 @@ const projectCommands = new Set([
   'clarification-hooks', 'stop-guard-hooks', 'pretool-guard-hooks', 'injection', 'worktree-inventory', 'worktree-name',
   'repositories', 'gate-context', 'git-hooks', 'temporal-address', 'issue-preview', 'issue-approve', 'issue-readback',
   'issue-diff', 'governance-local', 'governance-worker', 'governance-dispatch', 'governance-progress', 'governance',
-  'governance-apply',
+  'governance-apply', 'code-governance',
 ]);
 const firstArgument = process.argv[2];
 if (firstArgument && !firstArgument.startsWith('-') && !projectCommands.has(firstArgument)) {
@@ -106,7 +107,8 @@ if (firstArgument && !firstArgument.startsWith('-') && !projectCommands.has(firs
 // 沟通子命令的参数较多，由 communication-cli 自行解析，不扩大通用参数表。
 const communication = process.argv[2] === 'communication';
 const config = process.argv[2] === 'config';
-const {positionals, values} = communication || config ? {positionals: [], values: {}} : parseArgs({allowPositionals: true, options: {
+const codeGovernance = process.argv[2] === 'code-governance';
+const {positionals, values} = communication || config || codeGovernance ? {positionals: [], values: {}} : parseArgs({allowPositionals: true, options: {
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
@@ -354,6 +356,14 @@ try {
   if (communication) {
     const {communicationCommand} = await import('../src/control/communication-cli.mjs');
     const result = await communicationCommand(process.argv.slice(3));
+    if (result !== undefined) print(result);
+  }
+  else if (codeGovernance) {
+    const {codeGovernanceCommand} = await import('../src/control/code-governance-cli.mjs');
+    const result = await codeGovernanceCommand(process.argv.slice(3), {
+      mode: 'control',
+      cwd: process.env.INIT_CWD || process.cwd(),
+    });
     if (result !== undefined) print(result);
   }
   else if (config && ['show', 'set', 'unset'].includes(process.argv[3])) {

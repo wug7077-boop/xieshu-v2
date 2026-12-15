@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
-  closeSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  closeSync, existsSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
   renameSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -11,7 +11,19 @@ const root = fileURLToPath(new URL('../../', import.meta.url));
 const cliMarker = '# Managed by Xieshu: cli';
 const hookLauncherMarker = '# Managed by Xieshu: hook-launcher';
 const skillMarker = '<!-- Managed by Xieshu: xieshu-flow -->';
+const governanceSkillMarker = '<!-- Managed by Xieshu: xieshu-governance -->';
 const quote = value => "'" + value.replaceAll("'", "'\"'\"'") + "'";
+
+function readGovernanceSkill(controlRoot) {
+  const candidates = [
+    path.resolve(controlRoot, 'skills', 'xieshu-governance', 'SKILL.md'),
+    path.resolve(root, 'skills', 'xieshu-governance', 'SKILL.md'),
+  ];
+  for (const filename of candidates) {
+    if (existsSync(filename)) return readFileSync(filename, 'utf8');
+  }
+  throw new Error('缺少内置技能文件 skills/xieshu-governance/SKILL.md');
+}
 
 export function hookLauncherPath(home = homedir()) {
   return path.resolve(home, '.local/bin/xieshu-hook');
@@ -51,7 +63,8 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
     '- 原主会话用 `xieshu communication show <工单号>` 查看任务对话，用 `xieshu communication read <工单号>` 回读待办，并按回读提示确认已读。操作员可用 `xieshu approval-path <工单号>` 核对原交付的批准文件路径。',
     '',
   ].join('\n');
-  const skillPath = (...parts) => path.resolve(...parts, 'xieshu-flow', 'SKILL.md');
+  const skillPath = (name, ...parts) => path.resolve(...parts, name, 'SKILL.md');
+  const governanceSkill = readGovernanceSkill(controlRoot);
   const claudeHome = path.isAbsolute(env.CLAUDE_CONFIG_DIR ?? '') ? env.CLAUDE_CONFIG_DIR : path.join(home, '.claude');
   const codexHome = path.isAbsolute(env.CODEX_HOME ?? '') ? env.CODEX_HOME : path.join(home, '.codex');
   const specs = [
@@ -60,12 +73,24 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
         .map(directory => path.resolve(directory, 'xieshu'))},
     {id: 'hook-launcher', path: hookLauncherPath(home), contents: hookLauncher,
       marker: hookLauncherMarker, mode: 0o755},
-    {id: 'skill-claude', path: skillPath(claudeHome, 'skills')},
-    {id: 'skill-codex', path: skillPath(home, '.agents/skills'), alternatives: [skillPath(codexHome, 'skills')]},
-    {id: 'skill-antigravity', path: skillPath(home, '.gemini/config/skills'), alternatives: [
-      skillPath(home, '.gemini/antigravity/skills'), skillPath(home, '.gemini/antigravity-cli/skills'),
-      skillPath(home, '.gemini/skills'),
+    {id: 'skill-claude', path: skillPath('xieshu-flow', claudeHome, 'skills')},
+    {id: 'skill-codex', path: skillPath('xieshu-flow', home, '.agents/skills'), alternatives: [skillPath('xieshu-flow', codexHome, 'skills')]},
+    {id: 'skill-antigravity', path: skillPath('xieshu-flow', home, '.gemini/config/skills'), alternatives: [
+      skillPath('xieshu-flow', home, '.gemini/antigravity/skills'), skillPath('xieshu-flow', home, '.gemini/antigravity-cli/skills'),
+      skillPath('xieshu-flow', home, '.gemini/skills'),
     ]},
+    {id: 'skill-governance-claude', path: skillPath('xieshu-governance', claudeHome, 'skills'),
+      contents: governanceSkill, marker: governanceSkillMarker},
+    {id: 'skill-governance-codex', path: skillPath('xieshu-governance', home, '.agents/skills'),
+      contents: governanceSkill, marker: governanceSkillMarker,
+      alternatives: [skillPath('xieshu-governance', codexHome, 'skills')]},
+    {id: 'skill-governance-antigravity', path: skillPath('xieshu-governance', home, '.gemini/config/skills'),
+      contents: governanceSkill, marker: governanceSkillMarker,
+      alternatives: [
+        skillPath('xieshu-governance', home, '.gemini/antigravity/skills'),
+        skillPath('xieshu-governance', home, '.gemini/antigravity-cli/skills'),
+        skillPath('xieshu-governance', home, '.gemini/skills'),
+      ]},
   ];
   return specs.map(spec => ({contents: skill, marker: skillMarker, mode: 0o644, ...spec}));
 }
