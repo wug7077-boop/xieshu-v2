@@ -33,7 +33,7 @@ export function issueContinuationActivities({ request, runId, client, filename, 
   const { repository, issue, workflowId, profileDigest, coordinationOnly } = request;
   const scope = acceptanceScope(request);
   const intakeId = workflowId + '-intake';
-  const verifiedSources = new Set();
+  const verifiedSources = new Map();
 
   function checkRun() {
     const execution = Context.current().info.workflowExecution;
@@ -165,16 +165,17 @@ export function issueContinuationActivities({ request, runId, client, filename, 
       if (!correctWorkflow ||
           input?.repository?.toLowerCase() !== repository.toLowerCase() || input.issue !== sourceIssue || input.workflowId !== workflow ||
           started.originalExecutionRunId !== sourceRun) return null;
-      verifiedSources.add(key);
+      verifiedSources.set(key, input.baseBranch);
     }
-    return handle;
+    return {handle, baseBranch: verifiedSources.get(key)};
   }
 
   async function deliveryFacts(workflow, sourceRun, sourceIssue, version) {
     try {
       return await client.connection.withDeadline(Date.now() + 5000, async () => {
-        const handle = await originalDelivery(workflow, sourceRun, sourceIssue, version);
-        if (!handle) return unavailable;
+        const source = await originalDelivery(workflow, sourceRun, sourceIssue, version);
+        if (!source) return unavailable;
+        const {handle, baseBranch} = source;
         const info = await handle.describe();
         if (info.status.name === 'RUNNING') {
           const view = await handle.query(version === 'v2' ? 'state' : 'continuationEvidence');
@@ -182,7 +183,7 @@ export function issueContinuationActivities({ request, runId, client, filename, 
         }
         if (info.status.name !== 'COMPLETED') return { state: 'ended', runId: sourceRun, phase: info.status.name };
         const { phase, pr, sha, mergeSha } = await handle.result({ followRuns: false });
-        return { state: 'ended', runId: sourceRun, phase, pr, sha, mergeSha };
+        return { state: 'ended', runId: sourceRun, phase, pr, sha, mergeSha, ...(baseBranch && {baseBranch}) };
       });
     } catch {
       return unavailable;

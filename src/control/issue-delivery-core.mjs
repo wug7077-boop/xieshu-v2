@@ -494,10 +494,12 @@ export function issueDeliveryCoreActivities({request, project, managed, filename
       checkRun();
       const tree = taskPath(task);
       const previous = prior?.workerStopped ? prior.previous : prior;
+      const {heartbeat, cancellationSignal} = Context.current();
+      const headWatch = {heartbeat, signal: cancellationSignal};
       let latest, failed;
       await watchForChange(async () => {
         try {
-          const {head, candidate, workerStopped} = await observeDeliveryCandidate(task.input, task.input.baseSha, tree);
+          const {head, candidate, workerStopped} = await observeDeliveryCandidate(task.input, task.input.baseSha, tree, headWatch);
           if (workerStopped) {
             // A stopped turn must not hide changes to an already reported candidate.
             latest = {workerStopped, previous};

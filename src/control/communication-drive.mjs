@@ -1,7 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { existsSync } from 'node:fs';
 import { deliveryTerminalPhase, mainAgentDrive } from '../domain/main-agent-drive.mjs';
-import { continuationItems } from '../domain/issue-continuation.mjs';
+import { canVerifyChildMerge, continuationItems } from '../domain/issue-continuation.mjs';
 import { digest } from './communication-access.mjs';
 import { investigationState } from './investigation-events.mjs';
 import { settleWakeItems } from './wake-outbox.mjs';
@@ -65,6 +65,7 @@ export function communicationDrive(store, {thread, events, requests, delegations
 
 function readyItem(item) {
   return {id: item.id, ...(item.step?.next && {next: item.step.next}),
+    ...(canVerifyChildMerge(item) && {verifyMerge: true}),
     ...(item.evidence?.answer?.sequence && {answerSequence: item.evidence.answer.sequence})};
 }
 

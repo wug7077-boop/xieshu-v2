@@ -237,6 +237,10 @@ async function stopInstructions(delivery) {
     } else if (item.kind === 'continuation') {
       const args = ` --item ${shell(item.itemId)}`;
       if (item.next) lines.push(`  ${item.next}`);
+      if (item.verifyMerge) {
+        lines.push(`  运行以下命令认领、核对 PR 合入并回传，成功后无需另发消息。\n  ${communication('continuation-verify', args)}`);
+        continue;
+      }
       if (item.claim) {
         const key = shell(item.claim.operationKey);
         lines.push('  沿原认领键核对业务回执和结果事件。回执不明时保持原键。',

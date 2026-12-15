@@ -725,6 +725,11 @@ test('CLI resolves a legacy task in its repository and selects the requested ins
   const checks = await cli('bind', [...scoped, '--session', other]);
   assert.equal(main.threadId, issueTaskId(repository, 7));
   assert.notEqual(checks.threadId, main.threadId);
+  // 前台父单通过 CLI 获取事项级唤醒凭据，不能借用同一编号的验收实例。
+  const controller = await cli('grant', [...issue, '--role', 'controller']);
+  assert.equal(controller.threadId, main.threadId);
+  assert.equal(machineCredential('controller', main.threadId, env).api, server.url);
+  assert.equal(machineCredential('controller', checks.threadId, env), null);
   for (const [args, sessionId, text] of [[issue, session, 'delivery'], [scoped, other, 'acceptance']]) {
     await cli('grant', [...args, '--role', 'agent', '--session', sessionId]);
     await cli('message', [...args, '--operation-key', 'start', '--text', text], sessionId);

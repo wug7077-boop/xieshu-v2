@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { COMMUNICATION_SCHEMA_VERSION, SESSION_ID_PATTERN } from '../domain/communication.mjs';
+import { deliveryIssueReview } from './issue-review.mjs';
 import { enqueueWake, settleWakeItems } from './wake-outbox.mjs';
 
 export const DELIVERY_TRANSITION_CONSUMER = 'communication-v2';
@@ -47,13 +48,34 @@ function milestoneFor(state) {
   return null;
 }
 
-function projectMilestone(store, thread, event, state) {
+// The read-only gate can verify the original mailbox before 4330 finishes its backoff.
+// Carry that fact only until the matching report arrives or the candidate changes.
+function pendingReviewPass(store, thread, event, previous) {
+  const {target, stage, gateId, verdict} = event.payload.state;
+  if (!validSha(target?.sha) || !validSha(target.baseSha) || target.repository !== event.repository) return;
+  const evaluated = event.kind === 'gate.evaluated' && stage === 'pre-publish' && gateId === 'candidate-review';
+  if (evaluated) {
+    if (verdict !== 'pass') return;
+  } else if (previous?.sha !== target.sha || previous.baseSha !== target.baseSha || previous.reportId !== target.reportId) return;
+  const owner = {runId: event.runId, mainSessionId: thread.sessionId};
+  const review = deliveryIssueReview(store.issueDelegations(thread.threadId), owner, target.sha);
+  if (review?.status !== 'assigned' || !review.assignee || review.reviewReceipt ||
+      review.scope.review.diffBaseSha !== target.baseSha) return;
+  if (!evaluated) return previous.delegationId === review.operationId ? previous : undefined;
+  return {delegationId: review.operationId, sha: target.sha, baseSha: target.baseSha, reportId: target.reportId,
+    passedAt: event.recordedAt};
+}
+
+function projectMilestone(store, thread, event, state, reviewPass) {
   const milestone = milestoneFor(state);
   if (!milestone) return;
   const {threadId, sessionId, continuation} = thread;
   const key = createHash('sha256').update(JSON.stringify([event.runId, ...milestone.key])).digest('hex');
   const operationKey = 'delivery-milestone-' + key;
   if (store.communicationOperation(threadId, operationKey)) return;
+  if (reviewPass && ['checking-ci', 'awaiting-approval'].includes(state.phase)) {
+    milestone.delivery.reviewGatePassedAt = reviewPass.passedAt;
+  }
 
   const reportId = state.target?.reportId;
   const executorSessionId = typeof reportId === 'string' ? /^([^#]+)#.+$/.exec(reportId)?.[1] : undefined;
@@ -101,8 +123,10 @@ function projectTransition(store, thread, event) {
   if (mergedDelivery) {
     if (!thread.mergedDelivery) store.putCommunicationThread({...thread, mergedDelivery});
   }
+  let reviewPass;
   if (thread.issue && event.workflowId === thread.threadId + '-intake') {
-    projectMilestone(store, thread, event, state);
+    reviewPass = pendingReviewPass(store, thread, event, previous?.reviewPass);
+    projectMilestone(store, thread, event, state, reviewPass);
   }
   const reviewCircuitBreaker = state.reviewCircuitBreaker && typeof state.reviewCircuitBreaker === 'object'
     ? {
@@ -115,7 +139,7 @@ function projectTransition(store, thread, event) {
     : undefined;
   // The existing snapshot trigger writes the corresponding change_stream row in this transaction.
   store.putThreadDriveSnapshot(thread.threadId, {engineVersion: 'v2', intakeRunId: event.runId, revision: event.sequence,
-    observedAt: Date.parse(event.recordedAt), terminal, ready,
+    observedAt: Date.parse(event.recordedAt), terminal, ready, ...(reviewPass && {reviewPass}),
     delivery: {state: terminal ? 'ended' : 'active', phase, verdict, runId: event.runId, pr: target?.pr, sha: target?.sha,
       ...(reviewCircuitBreaker && {reviewCircuitBreaker})},
     tracking: {mode: continuation.mode, items: continuation.items.filter(item => item.claim || item.result)
