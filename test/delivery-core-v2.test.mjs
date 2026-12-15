@@ -666,13 +666,16 @@ test('TD-02 B1: issueDeliveryCoreActivities.watchDeliveryTarget returns null whe
   store.close();
 
   const controller = new AbortController();
+  let heartbeats = 0;
   t.mock.method(Context, 'current', () => ({
     info: {workflowExecution: {workflowId, runId}},
-    heartbeat: () => {},
+    heartbeat: () => { heartbeats++; },
     cancellationSignal: controller.signal,
   }));
 
   let orcaEntries = [];
+  let orcaHead = sha;
+  let historyReads = 0;
   const commandRunner = async (exe, args, options) => {
     if (exe === 'git') {
       if (args[0] === 'remote') return {stdout: `git@github.com:${repository}.git\n`};
@@ -681,7 +684,7 @@ test('TD-02 B1: issueDeliveryCoreActivities.watchDeliveryTarget returns null whe
     if (args[0] === 'worktree' && args[1] === 'show') {
       return JSON.stringify({ok: true, result: {worktree: {
         id: 'wt-b1', identity: {key: workspaceIdentity}, repoId: 'repo-b1',
-        projectId: 'github:' + repository, path: realTree, branch: 'refs/heads/' + branch, head: sha,
+        projectId: 'github:' + repository, path: realTree, branch: 'refs/heads/' + branch, head: orcaHead,
       }}});
     }
     if (args[0] === 'agent' && args[1] === 'list') {
@@ -691,6 +694,7 @@ test('TD-02 B1: issueDeliveryCoreActivities.watchDeliveryTarget returns null whe
       return JSON.stringify({ok: true, result: {orcaSessionId: sessionId, places: [{worktreeId: 'wt-b1', state: 'done'}]}});
     }
     if (args[0] === 'agent' && args[1] === 'read') {
+      historyReads++;
       return JSON.stringify({ok: true, result: {orcaSessionId: sessionId, state: 'done', entries: orcaEntries}});
     }
     throw new Error(`unexpected command: ${exe} ${args.join(' ')}`);
@@ -738,8 +742,29 @@ test('TD-02 B1: issueDeliveryCoreActivities.watchDeliveryTarget returns null whe
     dateMock.mock.restore();
   }
 
-  // (2) First-poll currentBase() network failure rejects instead of returning null.
   orcaEntries = [{id: 'e1', kind: 'message', role: 'assistant', text: `done\nXIESHU_CANDIDATE ${threadId} ${sha}`}];
+  // Pilot #75: Git advanced before Orca. Stay in this Activity, with no stale report or base reads.
+  await t.test('waits for Orca to catch up without failing the target watch', async t => {
+    orcaHead = baseSha;
+    t.after(() => { orcaHead = sha; });
+    let elapsed = 0;
+    const previousReads = historyReads;
+    const previousBeats = heartbeats;
+    const waitForHead = ms => {
+      assert.ok(ms > 0 && ms <= 5_000);
+      elapsed += ms;
+      if (elapsed >= 43_000) orcaHead = sha;
+    };
+    const observed = await activities.watchDeliveryTarget({...task, input: {...task.input, waitForHead}});
+    assert.ok(elapsed >= 43_000 && elapsed < 48_000);
+    assert.ok(heartbeats - previousBeats >= 9);
+    assert.equal(historyReads - previousReads, 1);
+    assert.equal(githubCalls, 1);
+    assert.equal(observed.sha, sha);
+    assert.equal(observed.reportId, 'e1');
+  });
+
+  // (2) First-poll currentBase() network failure rejects instead of returning null.
   githubHandler = async () => { throw new Error('ENETUNREACH first-poll'); };
   await assert.rejects(
     activities.watchDeliveryTarget(task, undefined),

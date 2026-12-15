@@ -27,6 +27,7 @@ import { openProjectStore, projectStorePath } from './project-store.mjs';
 const usage = `沟通事件
   npm run project -- communication grant global --role operator|workbench
   npm run project -- communication grant <owner/repo> --role operator|workbench|reader|source|agent [--issue N | --task ID] [--session UUID]
+  npm run project -- communication grant <owner/repo> --role controller --issue N
   npm run project -- communication install-hooks <工作树>
   npm run project -- communication re-nudge <owner/repo> --issue N --wake-key <原唤醒键> --operation-key <操作键>
   npm run project -- communication ack <owner/repo> (--issue N | --task ID) --sequence N

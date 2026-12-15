@@ -8,6 +8,7 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { CompleteAsyncError } from '@temporalio/activity';
 import { Client, Connection } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
@@ -50,7 +51,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     return state.phase === expected && (!reportId || state.target.reportId === reportId) && state;
   });
 
-  function runIssue(issue, body, {reads = {}, watches = {}, effects = {}, observeTransition, terminal,
+  function runIssue(issue, body, {reads = {}, watches = {}, effects = {}, observeTransition, terminal, pendingTargetWatch,
     manifestEntries = entries, inputOverrides = {}, timeoutMs} = {}) {
     let sampled = initial;
     const watchCalls = [];
@@ -82,6 +83,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
         bindDeliveryCore: () => ({sessionId: sourceSession}),
         async watchDeliveryTarget(_task, prior) {
           watchCalls.push({prior});
+          if (prior && pendingTargetWatch) return pendingTargetWatch(prior);
           const read = () => ({...sampled, pr: prior?.pr ?? null});
           await watchForChange(read, prior, {intervalMs: 15});
           return read();
@@ -105,12 +107,38 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     return calls.filter(({context}) => context.gate.id === id);
   }
 
+  async function assertTargetWatchSettled({events}, resolution = 'activityTaskCanceledEventAttributes') {
+    const watch = events.findLast(event =>
+      event.activityTaskScheduledEventAttributes?.activityType.name === 'watchDeliveryTarget');
+    assert.ok(watch);
+    const requested = events.findIndex(event =>
+      event.activityTaskCancelRequestedEventAttributes?.scheduledEventId === watch.eventId);
+    const settled = events.findIndex(event => event[resolution]?.scheduledEventId === watch.eventId);
+    assert.ok(requested >= 0 && settled > requested && settled < events.length - 1,
+      'the target watch must settle after cancellation is requested and before the Workflow closes');
+    await Worker.runReplayHistory({workflowBundle}, {events}, events[0].workflowExecutionStartedEventAttributes.workflowId);
+    return events[settled][resolution];
+  }
+
+  async function runLostTargetWatch() {
+    const history = await runIssue(88, async ({handle}) => {
+      await phase(handle, 'awaiting-approval');
+      await handle.executeUpdate('approve', {args: [approval]});
+      assert.equal((await handle.result()).mergeSha, mergeSha);
+    }, {
+      // Simulate a worker disappearing after accepting the Activity. No heartbeat or completion follows.
+      pendingTargetWatch() { throw new CompleteAsyncError(); },
+    });
+    const timeout = await assertTargetWatchSettled(history, 'activityTaskTimedOutEventAttributes');
+    assert.equal(timeout.failure.timeoutFailureInfo.timeoutType, 'TIMEOUT_TYPE_HEARTBEAT');
+  }
+
   const runRecoveryBatch1 = async () => {
   const ci = Promise.withResolvers();
   const allowCi = Promise.withResolvers();
   const review = Promise.withResolvers();
   const allowReview = Promise.withResolvers();
-  await runIssue(30, async ({handle, threadId, service, writes, observe}) => {
+  const mergedHistory = await runIssue(30, async ({handle, threadId, service, writes, observe}) => {
     async function duplicate(expectedPhase, reportId, aliases) {
       const before = await phase(handle, expectedPhase);
       assert.equal(before.publicationConfirmed, true);
@@ -157,9 +185,11 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     },
   }});
 
+  await assertTargetWatchSettled(mergedHistory);
+
   const firstReview = Promise.withResolvers();
   const allowFirstReview = Promise.withResolvers();
-  await runIssue(31, async ({handle, writes, observe}) => {
+  const canceledHistory = await runIssue(31, async ({handle, writes, observe}) => {
     try {
       await firstReview.promise;
       await observe({reportId: 'entry:40'});
@@ -195,6 +225,8 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
       return applied({operationId: key});
     },
   }}});
+
+  await assertTargetWatchSettled(canceledHistory);
 
   for (const reconcile of [true, false]) {
     const writeStarted = Promise.withResolvers();
@@ -1940,6 +1972,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   };
 
   const td02Results = await Promise.allSettled([
+    runLostTargetWatch(),
     runRecoveryBatch1(),
     runRecoveryBatch2(),
     runRecoveryBatch3(),
