@@ -17,6 +17,8 @@ import { recoverDeliveryContinuationCommands } from './delivery-continuation-cli
 import { mergeApprovalClient, recoverMergeApprovalCommands } from './merge-approval-client.mjs';
 import { recoverReviewRiskAcceptanceCommands, reviewRiskAcceptanceClient } from './review-risk-acceptance-client.mjs';
 import { issueContinuationClient } from './issue-continuation-client.mjs';
+import { canVerifyChildMerge } from '../domain/issue-continuation.mjs';
+import { verifyChildMerge } from './child-merge-verification.mjs';
 import { readIssueMerge } from './issue-merge-readback.mjs';
 import { issueObserver } from './issue-observer.mjs';
 import { agentCatalog, listAgentProfiles, listRoleAgentModels } from './agent-profiles.mjs';
@@ -54,6 +56,8 @@ const usage = `沟通事件
   npm run project -- communication continuation-register <owner/repo> --issue <编号> < plan.json
   npm run project -- communication continuation-mode <owner/repo> --issue <编号> --mode active|paused|closed
   npm run project -- communication continuation <owner/repo> --issue <编号> [--role operator]
+  npm run project -- communication continuation-verify <owner/repo> --issue <父单编号> --item child:<步骤键>
+                                 仅用于核对 PR 合入。按原 Run 认领、读取 GitHub、生成摘要并回传。
   npm run project -- communication continuation-claim <owner/repo> --issue <编号> --item <待办 ID>
   npm run project -- communication continuation-result <owner/repo> --issue <编号> --item <待办 ID>
                                  --operation-key <原认领键> --sequence <办理结果事件序号> --outcome completed|blocked
@@ -268,13 +272,20 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
       const root = fileURLToPath(new URL('../../', import.meta.url)).replaceAll("'", "'\\''");
       const prefix = `npm --prefix '${root}' run --silent project -- communication`;
       const target = `${subject.repository} ${communicationTargetArgs(subject)}`;
+      const checks = status.mode === 'active' ? (status.items ?? []).filter(canVerifyChildMerge) : [];
       return { ...status, instructions: [
+        ...checks.map(item => `本项只需核对 PR 合入，运行以下命令即可认领、核对并回传，无需另发消息。\n${prefix} continuation-verify ${target} --item ${item.id}`),
+        '其他任务按计划逐项办理。手动回传使用认领响应中的 claim.operationKey，唤醒键仅用于投递。',
         `${prefix} continuation-claim ${target} --item <待办 ID>`,
         '已认领项沿原操作键和业务回执核对，勿重复办理。用户答复先 read、ack，回传时以 --reply-to 关联答复事件。',
         `${prefix} message ${target} --operation-key <原认领键> --text <实际结果或具体阻塞>`,
         `${prefix} continuation-result ${target} --item <待办 ID> --operation-key <原认领键> --sequence <结果事件序号> --outcome completed|blocked`,
       ] };
     }
+    case 'continuation-verify':
+      if (!subject.issue || role !== 'agent') throw new Error('须由父单原主会话核对子单合入。');
+      return verifyChildMerge({client, actor: agent(), threadId, repository: subject.repository,
+        id: required(values.item, '待办 ID')});
     case 'continuation-register':
       return client.changeContinuation(threadId, 'register', JSON.parse(await readStdin()));
     case 'continuation-mode':

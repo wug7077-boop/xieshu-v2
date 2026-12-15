@@ -1,5 +1,10 @@
 const SHA = /^[a-f0-9]{40}$/;
 
+// Retain the old marker so existing pilot PR readback remains compatible.
+export function pullRequestMarker(workflowId) {
+  return `<!-- xieshu-v2-pilot ${workflowId} -->`;
+}
+
 function observation(status, repository, baseBranch, pr, pull, reason) {
   const head = typeof pull?.head?.sha === 'string' && SHA.test(pull.head.sha) ? pull.head.sha : null;
   return {
