@@ -332,10 +332,15 @@ function readLocalGateReport(cwd, reportPath) {
   const resolved = path.resolve(cwd, reportPath ?? DEFAULT_GATE_REPORT_PATH);
   if (!existsSync(resolved)) {
     if (explicit) throw new Error(`未找到门禁报告文件：${resolved}`);
-    return { exists: false, path: resolved, report: null };
+    return { exists: false, path: resolved, report: null, parseError: null };
   }
   const raw = readFileSync(resolved, 'utf8');
-  return { exists: true, path: resolved, report: JSON.parse(raw) };
+  try {
+    return { exists: true, path: resolved, report: JSON.parse(raw), parseError: null };
+  } catch (error) {
+    // 损坏或非 JSON 报告保留原文交由 verifyGovernanceCompliance 返回结构化 invalid-gate-report
+    return { exists: true, path: resolved, report: raw, parseError: error.message };
+  }
 }
 
 function extractAnchorFromScript(command, fileSet) {
@@ -396,10 +401,10 @@ export function planAdaptCodeGovernance({
 } = {}) {
   const snapshot = collectRepoSnapshot(cwd, { commitSha });
   const fileSet = new Set(snapshot.files);
-  const effectiveTemplate = binding?.template ?? template ?? (fileSet.has('package.json') ? 'node-js-ts@1' : 'generic-repo@1');
-  const effectiveTraits = binding?.traits ?? traits ?? [];
-  const effectiveTier = binding?.tier ?? tier ?? 'observe';
-  const effectiveManifestPath = binding?.manifestPath ?? manifestPath ?? DEFAULT_MANIFEST_PATH;
+  const effectiveTemplate = template ?? binding?.template ?? (fileSet.has('package.json') ? 'node-js-ts@1' : 'generic-repo@1');
+  const effectiveTraits = traits ?? binding?.traits ?? [];
+  const effectiveTier = tier ?? binding?.tier ?? 'observe';
+  const effectiveManifestPath = manifestPath ?? binding?.manifestPath ?? DEFAULT_MANIFEST_PATH;
   const spec = resolveGovernanceTemplate(effectiveTemplate, effectiveTraits);
 
   // Map required slots -> package.json scripts
@@ -951,7 +956,13 @@ export function inspectCodeGovernance({
     manifestStatus: manifestInfo.status,
     manifest: manifestInfo.manifest ? serializeCodeGovernanceManifest(manifestInfo.manifest) : null,
     ...(manifestInfo.error && { manifestError: manifestInfo.error }),
-    localReport: reportInfo.exists ? { path: reportInfo.path, commitSha: reportInfo.report?.commitSha ?? null } : null,
+    localReport: reportInfo.exists
+      ? {
+          path: reportInfo.path,
+          commitSha: typeof reportInfo.report === 'object' && reportInfo.report !== null ? (reportInfo.report.commitSha ?? null) : null,
+          ...(reportInfo.parseError && { parseError: reportInfo.parseError }),
+        }
+      : null,
     snapshotSummary: {
       fileCount: snapshot.files.length,
       scripts: Object.keys(snapshot.packageScripts).sort(),

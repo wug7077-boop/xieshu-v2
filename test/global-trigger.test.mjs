@@ -33,7 +33,7 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
   assert.deepEqual(entries.map(({id, status}) => [id, status]), [
     ['cli', 'missing'], ['hook-launcher', 'missing'],
     ['skill-claude', 'missing'], ['skill-codex', 'missing'], ['skill-antigravity', 'missing'],
-    ['skill-governance-claude', 'missing'], ['skill-governance-codex', 'missing'], ['skill-governance-antigravity', 'missing'],
+    ['governance-skill-claude', 'missing'], ['governance-skill-codex', 'missing'], ['governance-skill-antigravity', 'missing'],
   ]);
   assert.deepEqual(entries.map(entry => path.relative(options.home, entry.path)), [
     '.local/bin/xieshu', '.local/bin/xieshu-hook',
@@ -44,7 +44,7 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
   for (const entry of entries) {
     assert.deepEqual([applyGlobalTrigger(entry.id, 'install', options).changed, status(options, entry.id).status], [true, 'pass']);
     assert.equal(applyGlobalTrigger(entry.id, 'install', options).changed, false);
-    if (entry.id.startsWith('skill-governance-')) {
+    if (entry.id.startsWith('governance-skill-')) {
       assert.match(readFileSync(entry.path, 'utf8'), /^---\nname: xieshu-governance\ndescription: .+\n---\n/);
       assert.match(readFileSync(entry.path, 'utf8'), /xieshu governance apply-manifest/);
     } else if (entry.id.startsWith('skill-')) {

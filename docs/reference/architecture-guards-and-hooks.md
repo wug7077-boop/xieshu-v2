@@ -22,7 +22,7 @@
 
 安装面按源仓实际的 Git 公共目录归并。活跃项目中支持 `gitHooks.installationRequested` 的活跃可写容器按覆盖、容器声明、项目有效值的顺序计算需求。只读 `acceptance` 容器的在途实例仍阻止卸载。无容器的活跃项目使用项目有效值。卸载预览可撤销项目默认，同时保留显式仍启用的容器需求。卸载计划按登记库重算需求者，实际卸载在公共目录锁内再次核对；从取得卸载租约到物理卸载结束，仓级或容器级写入若会重新启用 Git Hook 需求则返回 `409 uninstall-active`。其余需求者、在途实例或活跃 writer 仍在时返回 `retained`、需求者清单和阻断原因。最后一个需求方退出后，按安装时记录的 manifest SHA-256 与托管路径核对文件，只撤销对应的本地 Git 配置值；用户的外部路径及默认 hooks 目录中的文件保留。卸载在删除前按安装回执核验并保存逐文件摘要。恢复时再次核对回执和剩余文件，核验或回读完成前保持准入阻断。[安装与卸载](../../src/control/project-git-hooks.mjs)
 
-控制端在源仓 Git 公共目录安装自包含的 `pre-commit` 与 `pre-push`、检查器闭包与 `0600` 放行令牌，`core.hooksPath` 取该目录的绝对路径；源仓已有外部 hook 或外部 `core.hooksPath` 时拒绝安装。钩子只读源仓公共目录的 `writer-claims.sqlite`，按 Git 管理目录指纹找活跃且带任务绑定的 claim（`delivery` / `slice` / `governance`），其余检出直接放行。`pre-commit` 核对严格白名单、敏感路径提示、行尾空白与冲突标记；`pre-push` 拒绝受管树直推，只认平台经环境变量传入的与 `push-token` 一致的值。claims 库只读打开，忙时等 10 秒，仍不可读时拒绝并提示重试。两条规则均为客户端尽早拦截（可用 `--no-verify` 跳过），平台发布阻断与合并门禁不依赖它们。[钩子检查器](../../src/agents/git-hook-check.mjs) · [设计与复测](../explanation/design/precommit-smoke.md) · [门禁管理装配](dsh-plugins-catalog.md#门禁管理)
+控制端在源仓 Git 公共目录安装自包含的 `pre-commit` 与 `pre-push`、检查器闭包与 `0600` 放行令牌，`core.hooksPath` 取该目录的绝对路径；源仓已有外部 hook 或外部 `core.hooksPath` 时拒绝安装。钩子只读源仓公共目录的 `writer-claims.sqlite`，按 Git 管理目录指纹找活跃且带任务绑定的 claim（`delivery` / `slice` / `governance`），其余检出直接放行。`pre-commit` 核对只读验收树禁提交、严格白名单/固定 Floor 与敏感路径提示（已移除 `git diff --cached --check`，不再因行尾空白阻断 Agent 普通提交）；`pre-push` 拒绝受管树直推，只认平台经环境变量传入的与 `push-token` 一致的值。claims 库只读打开，忙时等 10 秒，仍不可读时拒绝并提示重试。两条规则均为客户端尽早拦截（可用 `--no-verify` 跳过），平台发布阻断与合并门禁不依赖它们。[钩子检查器](../../src/agents/git-hook-check.mjs) · [设计与复测](../explanation/design/precommit-smoke.md) · [门禁管理装配](dsh-plugins-catalog.md#门禁管理)
 
 ## Agent 运行时 Stop 自检
 
@@ -38,7 +38,8 @@ Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束�
 - **R1**：绕过项目级 Git 钩子（提交 `-n`、`--no-verify` 及其唯一前缀缩写、`-c core.hooksPath=...` 与配置写入；保留推送 `-n/--dry-run`）；
 - **R2**：读写项目凭据与改写控制面状态；
 - **R3**：直接托管端写操作（`gh pr/issue/release` 写子命令与 `gh api` 有效写方法）；
-- **R4**：工作树外敏感路径写入与用户 Agent 配置目录写入。
+- **R4**：工作树外敏感路径写入与用户 Agent 配置目录写入；
+- **`code-governance-manifest`**：受管写工作树内禁止通过文件写/编辑工具或 Shell 重定向直接修改 `docs/code-governance.json`，明确提示改用 `xieshu governance`（主树与非受管树放行，只读查询与 `xieshu governance` CLI 放行）。
 
 引号内文本、只读查询、临时夹具与本树正常开发静默透传；`sudo`、`eval`、`xargs`、Git 别名、here-doc 喂给解释器及未枚举写方式不在一期范围。拒绝与放行输出均退出 `0`：Claude / Codex 拒绝输出 `hookSpecificOutput.permissionDecision="deny"`、放行输出 `{}`（绝不返回强制 allow）；Antigravity 的 `PreToolUseHookResult` 协议要求必填 `decision`（输出 `{}` 会被客户端按空决策阻断），拒绝输出 `{"decision":"deny","reason":"..."}`、放行与降级兜底输出 `{"decision":"allow"}`（仅放行 Hook 阶段，仍受客户端原生权限审批与沙箱约束）。
 
@@ -52,4 +53,4 @@ Codex 的下一条消息预测仅按已知完整模板的摘要识别。提交�
 
 ## 门禁诊断
 
-门禁诊断插件通过固定的只读控制端命令 `gate-diagnose` 读取同一份项目登记、Orca 工作树和原交付 Workflow 历史。诊断不持有安装状态，卸载不改变工作树。内置 provider 覆盖交卷自检、敏感路径与路径范围三个门禁（提交前检查由项目级 Git 钩子执行，诊断不覆盖）。未启用严格白名单的工单把路径范围检查报告为按本单配置关闭，不计入总状态。发布阶段证据只来自原交付 Run 的 `pushInitialCandidate` 与 `publishCandidate` 活动。隔离冒烟在子进程中复用生产入口与替身。交卷前的 `agent-stop-guard` provider 在可信控制端只读核对项目开关、三端两作用域 Hook 安装与当前树任务身份，诊断、门禁管理和项目接入页共用该判定。[诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)
+门禁诊断插件通过固定的只读控制端命令 `gate-diagnose` 读取同一份项目登记、Orca 工作树和原交付 Workflow 历史。诊断不持有安装状态，卸载不改变工作树。内置 provider 覆盖交卷自检（`agent-stop-guard`）、敏感路径（`sensitive-path`）、路径范围（`allowed-paths`）与代码治理护栏（`code-governance`）四个门禁。未启用严格白名单的工单把路径范围检查报告为按本单配置关闭，未绑定代码治理策略的项目把 `code-governance` 报告为按未启用关闭，均不计入总状态。发布阶段证据只来自原交付 Run 的 `pushInitialCandidate` 与 `publishCandidate` 活动。隔离冒烟在子进程中复用生产入口与替身，`code-governance` 冒烟在临时夹具中实测 PreTool 拦截直改 `docs/code-governance.json`、CLI 拒绝私降档位/未批豁免与精简 L1 钩子行为。交卷前的 `agent-stop-guard` provider 在可信控制端只读核对项目开关、三端两作用域 Hook 安装与当前树任务身份，诊断、门禁管理和项目接入页共用该判定。[诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)

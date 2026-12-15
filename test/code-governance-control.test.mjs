@@ -616,3 +616,83 @@ test('AC3: PreToolUse 三端精准拦截直改 docs/code-governance.json（主�
   assert.equal(verifyRes.status, 0, verifyRes.stderr);
   assert.equal(verifyRes.json().ok, true);
 });
+
+test('审查回归：显式参数优先于 binding、Agent 禁覆盖受控参数、损坏报告返回结构化违规、run-gates 使用规范仓库大小写', t => {
+  const { root, repoDir, env, git, repository } = createIsolatedRepoFixture(t, 'Acme/CaseDemo');
+  // 模拟工作树 origin 使用全小写，而控制端绑定保持规范混合大小写
+  git('remote', 'set-url', 'origin', 'https://github.com/acme/casedemo.git');
+
+  const bound = runNode(projectBin, [
+    'code-governance', 'bind', repository,
+    '--template', 'node-js-ts@1',
+    '--tier', 'standard',
+    '--protected-path', 'docs/code-governance.json',
+    '--operation-key', 'rev-bind-1',
+  ], { env });
+  assert.equal(bound.status, 0, bound.stderr);
+  assert.equal(bound.json().binding.repository, 'Acme/CaseDemo');
+
+  // 1. plan-adapt 显式参数优先于 binding（升档与追加特征生效）
+  const planStrict = runNode(xieshuBin, [
+    'governance', 'plan-adapt', '--tier', 'strict', '--traits', 'publishable',
+  ], { cwd: repoDir, env });
+  assert.equal(planStrict.status, 0, planStrict.stderr);
+  assert.equal(planStrict.json().tier, 'strict');
+  assert.deepEqual(planStrict.json().traits, ['publishable']);
+  assert.equal(planStrict.json().proposedManifest.tier, 'strict');
+
+  // 1b. init 显式传降档 --tier observe 与降模板 --template generic-repo@1 须被 validateManifestUpdate 拦截
+  const initDowngradeTier = runNode(xieshuBin, ['governance', 'init', '--tier', 'observe'], { cwd: repoDir, env });
+  assert.equal(initDowngradeTier.status, 1);
+  assert.equal(initDowngradeTier.json().ok, false);
+  assert.equal(initDowngradeTier.json().written, false);
+  assert.ok(initDowngradeTier.json().violations.some(v => v.code === 'binding-mismatch' && v.reason === 'tier-downgrade'));
+  assert.equal(existsSync(path.join(repoDir, 'docs/code-governance.json')), false);
+
+  const initDowngradeTpl = runNode(xieshuBin, ['governance', 'init', '--template', 'generic-repo@1'], { cwd: repoDir, env });
+  assert.equal(initDowngradeTpl.status, 1);
+  assert.equal(initDowngradeTpl.json().ok, false);
+  assert.ok(initDowngradeTpl.json().violations.some(v => v.code === 'binding-mismatch' && v.reason === 'template-downgrade'));
+
+  // 2. Agent 侧禁止覆盖 --state / --now / --cwd / --commit-sha / --manifest-path
+  for (const args of [
+    ['governance', 'verify', '--state', '/tmp/fake.sqlite'],
+    ['governance', 'verify', '--now', '2000-01-01T00:00:00Z'],
+    ['governance', 'inspect', '--cwd', '/tmp'],
+    ['governance', 'run-gates', '--commit-sha', 'a'.repeat(40)],
+    ['governance', 'init', '--manifest-path', 'other.json'],
+  ]) {
+    const blocked = runNode(xieshuBin, args, { cwd: repoDir, env });
+    assert.equal(blocked.status, 1, args.join(' '));
+    assert.match(blocked.stderr, /Agent 侧禁止覆盖受控参数/, args.join(' '));
+  }
+
+  // 3. 正常 init + 提交后，run-gates 写入规范大小写 Acme/CaseDemo，verify --ci 不报 repository-mismatch
+  const initOk = runNode(xieshuBin, ['governance', 'init'], { cwd: repoDir, env });
+  assert.equal(initOk.status, 0, initOk.stderr);
+  git('add', 'docs/code-governance.json');
+  git('commit', '--quiet', '-m', 'add manifest');
+
+  const runRes = runNode(xieshuBin, ['governance', 'run-gates', '--mode', 'ci'], { cwd: repoDir, env });
+  assert.equal(runRes.status, 0, runRes.stderr);
+  assert.equal(runRes.json().report.repository, 'Acme/CaseDemo');
+
+  const verifyCi = runNode(xieshuBin, ['governance', 'verify', '--ci'], { cwd: repoDir, env });
+  assert.equal(verifyCi.status, 0, verifyCi.stderr);
+  assert.equal(verifyCi.json().ok, true);
+  assert.equal(verifyCi.json().summary.ciVerified, true);
+
+  // 4. 损坏/非 JSON 的 gate-report.json 不抛未捕获异常，而是返回结构化 invalid-gate-report
+  const brokenReport = path.join(root, 'broken-report.json');
+  writeFileSync(brokenReport, '{not valid json');
+  const verifyBroken = runNode(xieshuBin, ['governance', 'verify', '--ci', '--report', brokenReport], { cwd: repoDir, env });
+  assert.equal(verifyBroken.status, 1);
+  const brokenJson = verifyBroken.json();
+  assert.equal(brokenJson.ok, false);
+  assert.ok(brokenJson.violations.some(v => v.code === 'invalid-gate-report'));
+
+  const inspectBroken = runNode(xieshuBin, ['governance', 'inspect', '--report', brokenReport], { cwd: repoDir, env });
+  assert.equal(inspectBroken.status, 0, inspectBroken.stderr);
+  assert.ok(inspectBroken.json().localReport.parseError);
+  assert.ok(inspectBroken.json().compliance.violations.some(v => v.code === 'invalid-gate-report'));
+});

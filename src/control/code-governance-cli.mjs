@@ -93,6 +93,11 @@ const CLI_OPTIONS = {
   'commit-sha': { type: 'string' },
 };
 
+const AGENT_FORBIDDEN_OPTIONS = [
+  'state', 'now', 'cwd', 'commit-sha', 'manifest-path',
+  'bound-by', 'expected-revision', 'binding-version', 'protected-path', 'signature', 'actor',
+];
+
 async function readStdin() {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
@@ -207,9 +212,15 @@ export async function codeGovernanceCommand(argv, { mode = 'control', repository
     console.log(usage);
     return undefined;
   }
-  const cwd = path.resolve(values.cwd ?? defaultCwd ?? process.cwd());
-  const statePath = values.state;
-  const now = values.now ?? new Date().toISOString();
+  if (mode === 'agent') {
+    const forbidden = AGENT_FORBIDDEN_OPTIONS.filter(name => values[name] !== undefined);
+    if (forbidden.length > 0) {
+      throw new Error(`Agent 侧禁止覆盖受控参数：${forbidden.map(name => '--' + name).join(', ')}`);
+    }
+  }
+  const cwd = path.resolve(mode === 'agent' ? (defaultCwd ?? process.cwd()) : (values.cwd ?? defaultCwd ?? process.cwd()));
+  const statePath = mode === 'agent' ? undefined : values.state;
+  const now = mode === 'agent' ? new Date().toISOString() : (values.now ?? new Date().toISOString());
 
   // Control-only commands: bind, show, matrix
   if (action === 'bind') {
@@ -427,25 +438,25 @@ export async function codeGovernanceCommand(argv, { mode = 'control', repository
 
   if (action === 'run-gates') {
     if (args.length > 0) throw new Error(usage);
-    let manifestPath = values['manifest-path'];
-    if (!manifestPath) {
-      try {
-        manifestPath = await withStore(statePath, { readOnly: true }, store =>
-          store.codeGovernanceBinding(repo)?.manifestPath,
-        );
-      } catch {
-        // Fallback to default manifest path if registry unavailable during local gate run.
-      }
+    let binding = null;
+    try {
+      binding = await withStore(statePath, { readOnly: true }, store =>
+        store.codeGovernanceBinding(repo),
+      );
+    } catch {
+      // Fallback to default manifest path and repo name if registry unavailable during local gate run.
     }
+    const manifestPath = values['manifest-path'] ?? binding?.manifestPath;
+    const effectiveRepository = binding?.repository ?? repo;
     const result = runCodeGovernanceGates({
       cwd,
       manifestPath,
-      repository: repo,
+      repository: effectiveRepository,
       timings: values.timing,
       gateIds: values.gate,
       mode: values.mode ?? (values.ci ? 'ci' : 'local'),
       outputPath: values.output,
-      commitSha: values['commit-sha'],
+      commitSha: mode === 'agent' ? undefined : values['commit-sha'],
     });
     if (!result.ok) process.exitCode = 1;
     return result;

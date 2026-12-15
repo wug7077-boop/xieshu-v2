@@ -79,12 +79,12 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
       skillPath('xieshu-flow', home, '.gemini/antigravity/skills'), skillPath('xieshu-flow', home, '.gemini/antigravity-cli/skills'),
       skillPath('xieshu-flow', home, '.gemini/skills'),
     ]},
-    {id: 'skill-governance-claude', path: skillPath('xieshu-governance', claudeHome, 'skills'),
+    {id: 'governance-skill-claude', path: skillPath('xieshu-governance', claudeHome, 'skills'),
       contents: governanceSkill, marker: governanceSkillMarker},
-    {id: 'skill-governance-codex', path: skillPath('xieshu-governance', home, '.agents/skills'),
+    {id: 'governance-skill-codex', path: skillPath('xieshu-governance', home, '.agents/skills'),
       contents: governanceSkill, marker: governanceSkillMarker,
       alternatives: [skillPath('xieshu-governance', codexHome, 'skills')]},
-    {id: 'skill-governance-antigravity', path: skillPath('xieshu-governance', home, '.gemini/config/skills'),
+    {id: 'governance-skill-antigravity', path: skillPath('xieshu-governance', home, '.gemini/config/skills'),
       contents: governanceSkill, marker: governanceSkillMarker,
       alternatives: [
         skillPath('xieshu-governance', home, '.gemini/antigravity/skills'),
@@ -118,7 +118,7 @@ function inspect(spec, home, stagedName) {
     const stat = lstat(spec.path);
     if (stat && (!stat.isFile() || stat.nlink !== 1)) return result('conflict', 'unmanaged-file');
     const contents = stat && readFileSync(spec.path, 'utf8');
-    const skill = spec.id.startsWith('skill-');
+    const skill = spec.id.startsWith('skill-') || spec.id.startsWith('governance-skill-');
     const markerLine = skill ? 4 : 1;
     if (stat && contents.split('\n', markerLine + 1)[markerLine] !== spec.marker) {
       return result('conflict', 'unmanaged-file');
