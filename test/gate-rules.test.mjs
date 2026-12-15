@@ -322,10 +322,10 @@ test('项目规则逐条平级显示，编辑能力决定入口，夹具规则�
     assert.ok(facts['已有配置操作'], entry.rule.id);
     assert.equal(entry.summary.length > 0, true);
   }
-  assert.equal(projects.find(entry => entry.rule.id === 'allowed-paths').rule.edit, 'allowlist');
+  assert.equal(projects.find(entry => entry.rule.id === 'allowed-paths').rule.edit, undefined);
   assert.equal(projects.find(entry => entry.rule.id === 'required-ci').rule.edit, undefined);
   assert.equal(projects.find(entry => entry.rule.id === 'sensitive-path').rule.edit, undefined);
-  assert.match(factsOf(projects.find(entry => entry.rule.id === 'allowed-paths'))['已有配置操作'], /编辑路径白名单/);
+  assert.match(factsOf(projects.find(entry => entry.rule.id === 'allowed-paths'))['已有配置操作'], /不提供该规则的编辑入口/);
   assert.match(factsOf(projects.find(entry => entry.rule.id === 'future-gate'))['已有配置操作'], /不提供该规则的编辑入口/);
   // 交付检查同样按目录收录，无专用投影的规则按声明显示且不标通过。
   const summary = deliverySummary(catalog, states);

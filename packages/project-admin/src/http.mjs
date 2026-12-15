@@ -21,7 +21,7 @@ const files = new Map([
   ['projects.css', ['projects.css', 'text/css']],
 ]);
 
-async function handleApi(req, res, origin, controller, json, hasGovernance) {
+async function handleApi(req, res, origin, controller, json) {
   if (req.method === 'GET' || req.method === 'HEAD') {
     return json(200, await controller.list());
   }
@@ -33,10 +33,6 @@ async function handleApi(req, res, origin, controller, json, hasGovernance) {
     return json(403, { error: '项目操作需要本机回环连接' });
   }
   const command = await readCommand(req, origin);
-  if (command?.action === 'governance-dispatch' && hasGovernance) {
-    res.writeHead(307, { location: '/xieshu/governance/api/governance-dispatch' });
-    return res.end();
-  }
   return json(200, await controller.execute(command, req.headers.origin));
 }
 
@@ -78,20 +74,21 @@ export function createHandler(origin, controller, navigation = () => ['projects'
           ? pathname.slice(mount.length + 1)
           : undefined);
       if (route === 'api/projects')
-        return await handleApi(req, res, origin, controller, json, navigation().includes('governance'));
+        return await handleApi(req, res, origin, controller, json);
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         res.setHeader('Allow', 'GET, HEAD');
         return json(405, { error: '此入口仅供读取' });
       }
       if (route === 'api/repositories')
         return json(200, await controller.listRepositories());
-      if ((route === 'api/governance' || route === 'api/governance-dispatch') && navigation().includes('governance')) {
-        res.writeHead(302, { location: '/xieshu/governance/' + route + search });
-        return res.end();
-      }
-      if ((route === '' || pathname === mount) && searchParams.get('tab') === 'governance' && navigation().includes('governance')) {
-        searchParams.delete('tab');
-        res.writeHead(302, { location: '/xieshu/governance/?' + searchParams });
+      if ((route === '' || pathname === mount) && searchParams.get('tab') === 'governance' && navigation().includes('repo-governance')) {
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.set('tab', 'docs');
+        if (nextParams.has('repo') && !nextParams.has('repository')) {
+          nextParams.set('repository', nextParams.get('repo'));
+          nextParams.delete('repo');
+        }
+        res.writeHead(308, { location: '/xieshu/repo-governance/?' + nextParams });
         return res.end();
       }
       if (redirect) {
@@ -113,8 +110,8 @@ export function createHandler(origin, controller, navigation = () => ['projects'
       );
       if (asset[1] !== 'text/html') return send(asset[1], text);
       const pages = navigation();
-      const link = pages.includes('governance')
-        ? '<a id="governance-link" href="/xieshu/governance/">文档治理</a>'
+      const link = pages.includes('repo-governance')
+        ? '<a id="governance-link" href="/xieshu/repo-governance/?tab=docs">治理中心</a>'
         : '';
       const configLink = pages.includes('container-config')
         ? '<a id="container-config-link" class="link-button" href="/xieshu/config/">前往容器配置</a>'

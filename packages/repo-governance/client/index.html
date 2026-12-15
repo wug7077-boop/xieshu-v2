@@ -14,7 +14,7 @@
   <header class="rg-header">
     <div>
       <h1>多仓治理中心</h1>
-      <p class="rg-subtitle">仅面向控制端 <code>registry.sqlite</code> 已接入受管仓 · 4 维接管健康总览、7 大机械治理清单与 3+1 分类处理入口</p>
+      <p class="rg-subtitle">仅面向控制端 <code>registry.sqlite</code> 已接入受管仓 · 4 维接管健康总览、Tab 1 机械治理清单、Tab 2 文档治理台账与 3+1 分类处理入口</p>
     </div>
     <div class="rg-header-actions">
       <span id="daemon-badge" class="rg-pill rg-pill-neutral">4330 检测中…</span>
@@ -57,7 +57,7 @@
       <div id="detail-four-dims" class="rg-dim-grid"></div>
       <nav class="rg-tabs" role="tablist" aria-label="单仓治理视图">
         <button type="button" role="tab" class="rg-tab is-active" id="tab-btn-mechanical" data-tab="mechanical" aria-selected="true">Tab 1 · 7 大机械治理清单</button>
-        <button type="button" role="tab" class="rg-tab" id="tab-btn-docs" data-tab="docs" aria-selected="false">Tab 2 · 文档治理台账（预留）</button>
+        <button type="button" role="tab" class="rg-tab" id="tab-btn-docs" data-tab="docs" aria-selected="false">Tab 2 · 文档治理台账</button>
       </nav>
     </div>
 
@@ -158,12 +158,52 @@
       </section>
     </div>
 
-    <!-- Tab 2: 文档治理台账（预留占位） -->
+    <!-- Tab 2: 文档治理台账 -->
     <div id="tab-panel-docs" class="rg-tab-panel" role="tabpanel" hidden>
-      <section class="card rg-section rg-placeholder">
-        <h3>文档治理台账（预留 · 子单 #4 接入）</h3>
-        <p><!-- document-governance-tab2-note --></p>
-        <p class="rg-muted">本单严格保持既有文档治理页面与 <code>document-audit.mjs</code> 不变，单仓当前文档治理维度状态已同步呈现在上方 4 维健康条中。</p>
+      <!-- 顶部文档类协枢注入状态条与体检汇总 -->
+      <section class="card rg-section" aria-label="文档类协枢注入状态">
+        <div class="rg-section-head">
+          <div>
+            <h3>文档类协枢注入状态</h3>
+            <p class="rg-muted">核对三端 <code>xieshu-flow</code> / <code>xieshu-governance</code> 技能、仓内共用治理规则段及入口/模板对齐状态</p>
+          </div>
+          <span id="docs-meta" class="mono rg-muted"></span>
+        </div>
+        <div id="docs-injection-strip" class="rg-dim-grid"></div>
+        <div id="docs-summary-strip" class="rg-summary-strip"></div>
+      </section>
+
+      <!-- 最近合入治理提交摘要 -->
+      <section class="card rg-section" aria-label="最近合入治理提交摘要">
+        <div class="rg-section-head">
+          <h3>最近合入治理提交摘要</h3>
+          <span class="rg-muted">仅从本机受管源仓只读回读最近触及常驻入口、<code>docs/</code> 与 Issue 模板的提交</span>
+        </div>
+        <div id="docs-recent-commits" class="rg-commit-list"></div>
+      </section>
+
+      <!-- 5 分区真实台账与入口 ② / ③ 联动 -->
+      <section class="card rg-section" aria-label="文档治理 5 分区真实台账">
+        <div class="rg-section-head">
+          <div>
+            <h3>文档治理 5 分区台账</h3>
+            <p class="rg-muted">分区：① 常驻入口 · ② 治理与规则 · ③ 活文档（含 <code>docs/explanation/</code> 预算）· ④ 冻结与草稿（排除出 160 份上限）· ⑤ 待治理与异常（含断链直定位与 <code>docs/other/</code> 积压）</p>
+          </div>
+        </div>
+
+        <div id="docs-action-bar" class="rg-action-bar" aria-label="文档待治项处理操作条">
+          <div class="rg-selection-info">
+            <strong id="docs-selected-count">已勾选 0 项文档待治项</strong>
+            <button type="button" class="btn btn-sm" id="btn-docs-select-all">全选待治项</button>
+            <button type="button" class="btn btn-sm" id="btn-docs-clear-selection">清空勾选</button>
+          </div>
+          <div class="rg-entry-buttons">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-docs-entry-issue" disabled title="入口 ②：按勾选文档待治项预览并生成 GitHub /issues/new 预填链接（零后端写凭据）">② 预览并生成 GitHub 治理工单</button>
+            <button type="button" class="btn btn-sm" id="btn-docs-entry-orca" disabled title="入口 ③：按 (repository, selectionDigest) 防重唤起本仓原生 Orca 会话">③ 唤起本仓 Orca 会话</button>
+          </div>
+        </div>
+
+        <div id="docs-zones-container" class="rg-checklist"></div>
       </section>
     </div>
   </section>

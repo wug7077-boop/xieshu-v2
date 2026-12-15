@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto';
 import { posix } from 'node:path';
 import { parse } from 'yaml';
-import { auditLiveDocuments } from './document-audit.mjs';
+import {
+  auditLiveDocuments,
+  budgetForLiveDoc,
+  DEFAULT_FORBIDDEN_LINKS,
+  GOVERNANCE_READ_LIMIT,
+} from './document-audit.mjs';
 import { issueTemplateField, issueTemplateFields } from './issue-card.mjs';
 
 const agents = 'AGENTS.md';
@@ -70,7 +75,7 @@ export function isGovernanceInput(path) {
   if (/^(?:AGENTS|CLAUDE)\.md$/i.test(basename)) return false;
   if (dedicated.test(basename) && !path.startsWith('docs/') &&
       ![...legacyDirectories.keys()].some(directory=>path.startsWith(directory+'/'))) return false;
-  return document.test(path) && !path.startsWith('.scratch/') &&
+  return document.test(path) && !path.startsWith('.scratch/') && !path.startsWith('docs/history/') &&
     (!/\.txt$/i.test(path) || path.startsWith('docs/'));
 }
 
@@ -265,7 +270,16 @@ function isTemplate(path) {
   return templatePath.test(path) && !/\/config\.ya?ml$/i.test(path);
 }
 
-export function planDocumentGovernance({repository, baseBranch, baseSha, files, treePaths, fileSizes, sharedRules}) {
+export function planDocumentGovernance({
+  repository,
+  baseBranch,
+  baseSha,
+  files,
+  treePaths,
+  fileSizes,
+  sharedRules,
+  forbiddenLinks = DEFAULT_FORBIDDEN_LINKS,
+}) {
   const content = defaults(repository, sharedRules);
   const moves = new Map();
   const destinations = new Set();
@@ -446,11 +460,513 @@ export function planDocumentGovernance({repository, baseBranch, baseSha, files, 
   const blocked = checks.some(check=>check.status==='conflict');
   const scriptPatch = script.map(changePatch).join('');
   const scriptPaths = [...new Set(script.flatMap(change=>[change.from,change.path]))].sort();
-  const audit = auditLiveDocuments({files, treePaths, fileSizes});
+  const audit = auditLiveDocuments({files, treePaths, fileSizes, forbiddenLinks});
   const id = createHash('sha256').update(JSON.stringify([repository,baseBranch,baseSha,sharedRules,diff,checks,dispatchPaths,scriptPaths])).digest('hex');
-  return {report:{id,repository,baseBranch,baseSha,tracker,sharedRules,blocked,checks,resources,dispatchPaths,audit,
-    changes:changes.map(({path,from,action,before,after,detail})=>({
-      path,from,action,detail:detail ?? (action==='move'?'迁至统一落点，并更新可识别的引用。':'同步更新已迁移的路径引用。'),
-      previous:action==='move'?before.slice(0,16_000):null,preview:after.slice(0,16_000),
-    }))},patch:diff,scriptPatch,scriptPaths};
+  const mappedChanges = changes.map(({path,from,action,before,after,detail})=>({
+    path,from,action,detail:detail ?? (action==='move'?'迁至统一落点，并更新可识别的引用。':'同步更新已迁移的路径引用。'),
+    previous:action==='move'?before.slice(0,16_000):null,preview:after.slice(0,16_000),
+  }));
+  const report = {id,repository,baseBranch,baseSha,tracker,sharedRules,blocked,checks,resources,dispatchPaths,audit,
+    changes:mappedChanges};
+  report.ledger = projectDocumentLedger({report, treePaths, fileSizes, files});
+  return {report,patch:diff,scriptPatch,scriptPaths};
+}
+
+export const DOCUMENT_LEDGER_ZONES = Object.freeze([
+  {
+    id: 'resident-entries',
+    index: 1,
+    label: '① 常驻入口',
+    description: 'Agent 与项目根入口文档（AGENTS.md / CLAUDE.md / README.md / HANDOFF.md / GLOSSARY.md）',
+  },
+  {
+    id: 'governance-rules',
+    index: 2,
+    label: '② 治理与规则',
+    description: '文档治理总图、Agent 专题规则与 Issue 模板（docs/document-governance.md、docs/agents/*、.github/ISSUE_TEMPLATE/*）',
+  },
+  {
+    id: 'live-docs',
+    index: 3,
+    label: '③ 活文档',
+    description: '随代码同步维护的长期知识与设计文档（docs/reference/、docs/how-to/、docs/adr/、docs/explanation/、docs/tutorials/）',
+  },
+  {
+    id: 'frozen-drafts',
+    index: 4,
+    label: '④ 冻结与草稿',
+    description: '只读冻结归档、主题草稿与拒绝提案（docs/history/、.scratch/、.out-of-scope/，不计入 160 份待核对上限）',
+  },
+  {
+    id: 'actionable-issues',
+    index: 5,
+    label: '⑤ 待治理与异常',
+    description: '冲突、待同步变更、超预算文档、断链/停用引用与 docs/other/ 积压（可勾选联动入口 ② / ③）',
+  },
+]);
+
+const RESIDENT_ENTRY_PATHS = Object.freeze([
+  ['AGENTS.md', 'Agent 入口', true],
+  ['CLAUDE.md', 'Claude 入口', false],
+  ['README.md', '项目 README', true],
+  ['HANDOFF.md', '交接摘要', false],
+  ['GLOSSARY.md', '领域术语表', false],
+]);
+
+const LIVE_DOC_CATEGORIES = Object.freeze([
+  ['docs/reference/', '参考文档'],
+  ['docs/how-to/', '操作指南'],
+  ['docs/adr/', '架构决策 (ADR)'],
+  ['docs/explanation/', '设计与解释说明'],
+  ['docs/tutorials/', '入门教程'],
+]);
+
+const FROZEN_DRAFT_DIRS = Object.freeze([
+  ['docs/history', '历史归档（冻结，不计入 160 份上限）', 'frozen'],
+  ['.scratch', '主题草稿 / 本地 Markdown tracker', 'draft'],
+  ['.out-of-scope', '明确拒绝的提案', 'frozen'],
+]);
+
+function computeBudgetRatio(bytes, maxBytes, lines, maxLines, unreadOverLimit) {
+  if (unreadOverLimit) return 1;
+  const ratios = [];
+  if (maxBytes && maxBytes > 0) ratios.push(bytes / maxBytes);
+  if (maxLines && maxLines > 0 && typeof lines === 'number') ratios.push(lines / maxLines);
+  if (ratios.length === 0) return null;
+  return Number(Math.max(...ratios).toFixed(4));
+}
+
+function normalizeEntryStatus({ exists, required, hasConflict, hasChange, overBudget, brokenCount, inapplicable }) {
+  if (inapplicable) return 'disabled';
+  if (hasConflict) return 'conflict';
+  if (overBudget || brokenCount > 0) return 'needs-attention';
+  if (hasChange) return 'drifted';
+  if (exists) return 'pass';
+  return required ? 'missing' : 'disabled';
+}
+
+function summarizeZoneStatus(entries, fallback = 'pass') {
+  if (!entries.length) return fallback;
+  const order = ['conflict', 'fail', 'error', 'needs-attention', 'drifted', 'missing', 'unknown', 'pass', 'disabled'];
+  const statuses = entries.map(item => item.status);
+  for (const candidate of order) {
+    if (statuses.includes(candidate)) return candidate;
+  }
+  return fallback;
+}
+
+export function projectDocumentLedger({ report, treePaths = new Map(), fileSizes = new Map(), files = new Map() } = {}) {
+  const audit = report?.audit ?? {
+    summary: {
+      liveDocCount: 0,
+      totalLiveBytes: 0,
+      sizeWarningCount: 0,
+      brokenLinkCount: 0,
+      unreadLargeCount: 0,
+      explanationDocCount: 0,
+      explanationBytes: 0,
+      explanationOverBudgetCount: 0,
+      otherBacklogCount: 0,
+      otherBacklogBytes: 0,
+    },
+    inventory: [],
+    sizeWarnings: [],
+    brokenLinks: [],
+    otherBacklog: [],
+  };
+  const inventoryByPath = new Map((audit.inventory ?? []).map(item => [item.path, item]));
+  const brokenBySource = new Map();
+  for (const link of audit.brokenLinks ?? []) {
+    const list = brokenBySource.get(link.source) ?? [];
+    list.push(link);
+    brokenBySource.set(link.source, list);
+  }
+  const conflictPaths = new Set();
+  for (const check of report?.checks ?? []) {
+    if (check.status !== 'conflict') continue;
+    if (check.path) conflictPaths.add(check.path);
+    if (check.from) conflictPaths.add(check.from);
+  }
+  const changeByPath = new Map();
+  for (const change of report?.changes ?? []) {
+    changeByPath.set(change.path, change);
+    if (change.from && change.from !== change.path) changeByPath.set(change.from, change);
+  }
+  const blobEntries = [];
+  if (treePaths instanceof Map) {
+    for (const [entryPath, type] of treePaths.entries()) {
+      if (type === 'blob') blobEntries.push(entryPath);
+    }
+  } else if (treePaths) {
+    for (const entryPath of treePaths) blobEntries.push(entryPath);
+  }
+  blobEntries.sort();
+  const blobSet = new Set(blobEntries);
+
+  const fileRecord = (filePath, label, { required = false, inapplicable = false, category = null } = {}) => {
+    const inv = inventoryByPath.get(filePath);
+    const exists = blobSet.has(filePath) || inv !== undefined || files.has(filePath);
+    const bytes = inv?.bytes ?? fileSizes.get(filePath) ?? (typeof files.get(filePath) === 'string' ? Buffer.byteLength(files.get(filePath)) : 0);
+    const lines = inv?.lines ?? null;
+    const budget = budgetForLiveDoc(filePath);
+    const maxBytes = inv?.maxBytes ?? budget?.maxBytes ?? null;
+    const maxLines = inv?.maxLines ?? budget?.maxLines ?? null;
+    const unreadOverLimit = inv?.unreadOverLimit ?? bytes > GOVERNANCE_READ_LIMIT;
+    const overBudget = inv?.overBudget ?? (unreadOverLimit || (maxBytes !== null && bytes > maxBytes) || (maxLines !== null && lines !== null && lines > maxLines));
+    const brokenLinks = brokenBySource.get(filePath) ?? [];
+    const change = changeByPath.get(filePath) ?? null;
+    const hasConflict = conflictPaths.has(filePath);
+    const status = normalizeEntryStatus({
+      exists,
+      required,
+      hasConflict,
+      hasChange: Boolean(change),
+      overBudget,
+      brokenCount: brokenLinks.length,
+      inapplicable,
+    });
+    return {
+      path: filePath,
+      label,
+      category,
+      exists,
+      required,
+      status,
+      bytes,
+      lines,
+      budgetId: inv?.budgetId ?? budget?.id ?? null,
+      maxBytes,
+      maxLines,
+      budgetRatio: exists ? computeBudgetRatio(bytes, maxBytes, lines, maxLines, unreadOverLimit) : null,
+      unreadOverLimit,
+      overBudget,
+      brokenLinkCount: brokenLinks.length,
+      changeAction: change?.action ?? null,
+      detail: hasConflict
+        ? (report?.checks ?? []).find(c => c.path === filePath || c.from === filePath)?.detail ?? '存在治理冲突'
+        : change?.detail ?? (overBudget ? '超出文档上下文预算' : brokenLinks.length > 0 ? `存在 ${brokenLinks.length} 处失效/停用链接` : exists ? '已就绪' : (inapplicable ? '当前 tracker 不适用' : required ? '缺失必需文档' : '按需创建')),
+    };
+  };
+
+  // Zone 1: 常驻入口
+  const residentEntries = RESIDENT_ENTRY_PATHS
+    .filter(([filePath, , required]) => required || blobSet.has(filePath) || inventoryByPath.has(filePath) || changeByPath.has(filePath))
+    .map(([filePath, label, required]) => fileRecord(filePath, label, { required }));
+
+  // Zone 2: 治理与规则
+  const governanceRuleFiles = [
+    [governance, '文档治理总图', true],
+    [issueGuide, '工单、方案与交付口径', true],
+    [taskCard, '任务卡要求', true],
+    [triage, '分诊标签', true],
+    [domain, '术语与 ADR 约定', true],
+  ];
+  const seenRulePaths = new Set(governanceRuleFiles.map(([p]) => p));
+  for (const entryPath of blobEntries) {
+    if (entryPath.startsWith('docs/agents/') && entryPath.endsWith('.md') && !seenRulePaths.has(entryPath)) {
+      governanceRuleFiles.push([entryPath, 'Agent 专题规则', false]);
+      seenRulePaths.add(entryPath);
+    }
+  }
+  const governanceEntries = governanceRuleFiles.map(([filePath, label, required]) =>
+    fileRecord(filePath, label, { required }),
+  );
+  const templateFiles = blobEntries.filter(isTemplate);
+  const trackerIsGithub = (report?.tracker ?? 'github') === 'github';
+  if (templateFiles.length > 0) {
+    for (const tplPath of templateFiles) {
+      governanceEntries.push(fileRecord(tplPath, 'GitHub Issue 模板', {
+        required: trackerIsGithub,
+        inapplicable: !trackerIsGithub,
+      }));
+    }
+  } else {
+    governanceEntries.push(fileRecord(issueTemplate, 'GitHub Issue 模板', {
+      required: trackerIsGithub,
+      inapplicable: !trackerIsGithub,
+    }));
+  }
+
+  // Zone 3: 活文档
+  const liveDocEntries = [];
+  for (const [prefix, categoryLabel] of LIVE_DOC_CATEGORIES) {
+    const matched = (audit.inventory ?? [])
+      .filter(item => item.path.startsWith(prefix))
+      .sort((a, b) => b.bytes - a.bytes || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+    for (const item of matched) {
+      liveDocEntries.push(fileRecord(item.path, categoryLabel, { required: false, category: prefix.replace(/\/$/, '') }));
+    }
+  }
+
+  // Zone 4: 冻结与草稿
+  const frozenDraftEntries = FROZEN_DRAFT_DIRS.map(([dirPath, label, mode]) => {
+    const prefix = dirPath + '/';
+    const matched = blobEntries.filter(p => p.startsWith(prefix) && posix.basename(p) !== '.gitkeep');
+    const totalBytes = matched.reduce((sum, p) => sum + (fileSizes.get(p) ?? 0), 0);
+    const hasDirConflict = conflictPaths.has(dirPath);
+    return {
+      path: dirPath,
+      label,
+      mode,
+      exists: (treePaths instanceof Map ? treePaths.has(dirPath) : false) || matched.length > 0,
+      status: hasDirConflict ? 'conflict' : 'pass',
+      fileCount: matched.length,
+      totalBytes,
+      excludedFromLimit: dirPath === 'docs/history' || dirPath === '.scratch',
+      samplePaths: matched.slice(0, 12),
+      detail: hasDirConflict
+        ? (report?.checks ?? []).find(c => c.path === dirPath)?.detail ?? '目录路径存在冲突'
+        : matched.length > 0
+          ? `共 ${matched.length} 份文件（只读冻结/草稿，不计入 160 份待核对上限）`
+          : '目录暂无归档或草稿文件',
+    };
+  });
+
+  // Zone 5: 待治理与异常 (selectable actionable items for Entry ② / ③)
+  const actionableItems = [];
+  const seenActionIds = new Set();
+  const pushAction = (item) => {
+    if (seenActionIds.has(item.id)) return;
+    seenActionIds.add(item.id);
+    actionableItems.push(item);
+  };
+
+  for (const check of report?.checks ?? []) {
+    if (check.status !== 'conflict') continue;
+    const targetPath = check.from ? `${check.from} -> ${check.path}` : check.path;
+    pushAction({
+      id: `docs:conflict:${check.path}${check.from ? `:${check.from}` : ''}`,
+      kind: 'conflict',
+      pillar: 'docs',
+      title: `文档治理冲突：${targetPath}`,
+      path: check.path,
+      sourcePath: check.from ?? check.path,
+      anchor: check.path,
+      status: 'conflict',
+      detail: check.detail,
+      selectable: true,
+    });
+  }
+
+  for (const change of report?.changes ?? []) {
+    const titlePrefix = change.action === 'move'
+      ? `待迁移：${change.from} → ${change.path}`
+      : change.action === 'create'
+        ? `待补齐：${change.path}`
+        : `待同步：${change.path}`;
+    pushAction({
+      id: `docs:change:${change.action}:${change.path}`,
+      kind: 'change',
+      pillar: 'docs',
+      title: titlePrefix,
+      path: change.path,
+      from: change.from,
+      action: change.action,
+      anchor: change.path,
+      status: change.action === 'create' ? 'missing' : 'drifted',
+      detail: change.detail,
+      selectable: true,
+    });
+  }
+
+  for (const warn of audit.sizeWarnings ?? []) {
+    pushAction({
+      id: `docs:budget:${warn.path}`,
+      kind: 'size-warning',
+      pillar: 'docs',
+      title: `文档超预算：${warn.path}`,
+      path: warn.path,
+      anchor: warn.path,
+      status: warn.unreadOverLimit ? 'fail' : 'needs-attention',
+      bytes: warn.bytes,
+      lines: warn.lines,
+      maxBytes: warn.maxBytes,
+      maxLines: warn.maxLines,
+      unreadOverLimit: warn.unreadOverLimit,
+      detail: warn.detail,
+      selectable: true,
+    });
+  }
+
+  for (const link of audit.brokenLinks ?? []) {
+    const label = link.reason === 'forbidden-target'
+      ? '引用已停用文档'
+      : link.reason === 'missing-anchor'
+        ? '失效锚点'
+        : '断链';
+    pushAction({
+      id: `docs:link:${link.source}::${link.target}`,
+      kind: 'broken-link',
+      pillar: 'docs',
+      title: `${label}：${link.source} → ${link.target}`,
+      path: link.source,
+      source: link.source,
+      target: link.target,
+      resolved: link.resolved,
+      reason: link.reason,
+      anchor: link.source,
+      status: link.reason === 'forbidden-target' ? 'fail' : 'needs-attention',
+      detail: link.detail,
+      selectable: true,
+    });
+  }
+
+  for (const backlog of audit.otherBacklog ?? []) {
+    pushAction({
+      id: `docs:other:${backlog.path}`,
+      kind: 'other-backlog',
+      pillar: 'docs',
+      title: `docs/other/ 待归类积压：${backlog.path}`,
+      path: backlog.path,
+      anchor: backlog.path,
+      status: 'needs-attention',
+      bytes: backlog.bytes,
+      detail: `积压于 docs/other/（${backlog.bytes} B），请核对后迁入固定活文档目录、归档至 docs/history/ 或删除`,
+      selectable: true,
+    });
+  }
+
+  const zones = [
+    {
+      ...DOCUMENT_LEDGER_ZONES[0],
+      status: summarizeZoneStatus(residentEntries, 'missing'),
+      count: residentEntries.length,
+      entries: residentEntries,
+    },
+    {
+      ...DOCUMENT_LEDGER_ZONES[1],
+      status: summarizeZoneStatus(governanceEntries, 'missing'),
+      count: governanceEntries.length,
+      entries: governanceEntries,
+    },
+    {
+      ...DOCUMENT_LEDGER_ZONES[2],
+      status: summarizeZoneStatus(liveDocEntries, 'pass'),
+      count: liveDocEntries.length,
+      entries: liveDocEntries,
+    },
+    {
+      ...DOCUMENT_LEDGER_ZONES[3],
+      status: summarizeZoneStatus(frozenDraftEntries, 'pass'),
+      count: frozenDraftEntries.reduce((sum, item) => sum + item.fileCount, 0),
+      entries: frozenDraftEntries,
+    },
+    {
+      ...DOCUMENT_LEDGER_ZONES[4],
+      status: actionableItems.length === 0 ? 'pass' : summarizeZoneStatus(actionableItems, 'needs-attention'),
+      count: actionableItems.length,
+      entries: actionableItems,
+    },
+  ];
+
+  return {
+    zones,
+    actionableItems,
+    summary: {
+      ...audit.summary,
+      conflictCount: (report?.checks ?? []).filter(c => c.status === 'conflict').length,
+      pendingChangeCount: (report?.changes ?? []).length,
+      actionableCount: actionableItems.length,
+      frozenHistoryCount: frozenDraftEntries[0]?.fileCount ?? 0,
+      scratchCount: frozenDraftEntries[1]?.fileCount ?? 0,
+      outOfScopeCount: frozenDraftEntries[2]?.fileCount ?? 0,
+    },
+  };
+}
+
+export function projectDocumentInjectionStatus({ report = null, injectionReport = null, repoReachable = true } = {}) {
+  const rawItems = injectionReport?.items ?? [];
+  const worst = (statuses, fallback) => {
+    if (!statuses.length) return fallback;
+    const order = ['conflict', 'fail', 'error', 'drifted', 'missing', 'unknown', 'pass'];
+    for (const candidate of order) {
+      if (statuses.includes(candidate)) return candidate;
+    }
+    return fallback;
+  };
+
+  const flowSkills = rawItems.filter(row => row.id.startsWith('skill-'));
+  const govSkills = rawItems.filter(row => row.id.startsWith('governance-skill-'));
+
+  const flowStatus = worst(flowSkills.map(r => r.status), injectionReport ? 'missing' : 'unknown');
+  const govSkillStatus = worst(govSkills.map(r => r.status), injectionReport ? 'missing' : 'unknown');
+
+  let sharedRulesStatus = repoReachable ? 'unknown' : 'unknown';
+  let sharedRulesDetail = repoReachable ? '尚未读取 docs/document-governance.md' : '本机源仓不可达，无法核对共用治理规则段';
+  let entryRulesStatus = repoReachable ? 'unknown' : 'unknown';
+  let entryRulesDetail = repoReachable ? '尚未核对 AGENTS.md 与 docs/agents/*' : '本机源仓不可达，无法核对入口与专题规则';
+
+  if (report) {
+    const rulesConflict = (report.checks ?? []).find(c => c.status === 'conflict' && c.path === governance);
+    const rulesChange = (report.changes ?? []).find(c => c.path === governance);
+    if (rulesConflict) {
+      sharedRulesStatus = 'conflict';
+      sharedRulesDetail = rulesConflict.detail;
+    } else if (rulesChange) {
+      sharedRulesStatus = rulesChange.action === 'create' ? 'missing' : 'drifted';
+      sharedRulesDetail = rulesChange.detail;
+    } else {
+      sharedRulesStatus = 'pass';
+      sharedRulesDetail = 'docs/document-governance.md 共用治理规范段与本版一致';
+    }
+
+    const ruleTargets = [agents, issueGuide, taskCard, triage, domain, '.github/ISSUE_TEMPLATE'];
+    const isRulePath = p => ruleTargets.some(target => p === target || p.startsWith(target + '/'));
+    const entryConflicts = (report.checks ?? []).filter(c => c.status === 'conflict' && isRulePath(c.path));
+    const entryChanges = (report.changes ?? []).filter(c => isRulePath(c.path));
+    if (entryConflicts.length > 0) {
+      entryRulesStatus = 'conflict';
+      entryRulesDetail = entryConflicts.map(c => `${c.path}: ${c.detail}`).join('；');
+    } else if (entryChanges.length > 0) {
+      entryRulesStatus = entryChanges.some(c => c.action === 'create') ? 'missing' : 'drifted';
+      entryRulesDetail = `存在 ${entryChanges.length} 项入口或专题规则待补齐/同步`;
+    } else {
+      entryRulesStatus = 'pass';
+      entryRulesDetail = `AGENTS.md、docs/agents/* 与模板已对齐（tracker: ${report.tracker ?? 'github'}）`;
+    }
+  }
+
+  const items = [
+    {
+      id: 'doc-inj:xieshu-flow-skill',
+      label: 'xieshu-flow 三端技能',
+      scope: 'user',
+      status: flowStatus,
+      detail: flowSkills.length > 0
+        ? flowSkills.map(r => `${r.id.replace('skill-', '')}: ${r.status}`).join(' · ')
+        : '尚未核对 Claude / Codex / Antigravity xieshu-flow 技能注入',
+      localFixable: ['missing', 'drifted'].includes(flowStatus),
+    },
+    {
+      id: 'doc-inj:xieshu-governance-skill',
+      label: 'xieshu-governance 三端技能',
+      scope: 'user',
+      status: govSkillStatus,
+      detail: govSkills.length > 0
+        ? govSkills.map(r => `${r.id.replace('governance-skill-', '')}: ${r.status}`).join(' · ')
+        : '尚未核对 Claude / Codex / Antigravity xieshu-governance 技能注入',
+      localFixable: ['missing', 'drifted'].includes(govSkillStatus),
+    },
+    {
+      id: 'doc-inj:shared-governance-rules',
+      label: '仓内共用治理规则段',
+      scope: 'repository',
+      status: sharedRulesStatus,
+      detail: sharedRulesDetail,
+      localFixable: false,
+    },
+    {
+      id: 'doc-inj:entry-and-agent-rules',
+      label: 'Agent 入口与专题规则',
+      scope: 'repository',
+      status: entryRulesStatus,
+      detail: entryRulesDetail,
+      localFixable: false,
+    },
+  ];
+
+  return {
+    status: worst(items.map(i => i.status), 'unknown'),
+    items,
+  };
 }

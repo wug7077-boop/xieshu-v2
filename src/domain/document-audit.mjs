@@ -2,6 +2,11 @@ import { posix } from 'node:path';
 
 export const GOVERNANCE_READ_LIMIT = 100_000;
 
+export const DEFAULT_FORBIDDEN_LINKS = Object.freeze([
+  'docs/other/progress.md',
+  'docs/progress.md',
+]);
+
 export const DOC_BUDGETS = [
   {
     id: 'agents-entry',
@@ -44,6 +49,13 @@ export const DOC_BUDGETS = [
     match: (filePath) =>
       (filePath.startsWith('docs/reference/') || filePath.startsWith('docs/how-to/')) &&
       filePath.endsWith('.md'),
+    maxBytes: 46_080,
+    maxLines: null,
+  },
+  {
+    id: 'explanation',
+    label: '设计与解释说明',
+    match: (filePath) => filePath.startsWith('docs/explanation/') && filePath.endsWith('.md'),
     maxBytes: 46_080,
     maxLines: null,
   },
@@ -336,6 +348,43 @@ export function auditLiveDocuments({
   const totalLiveBytes = inventory.reduce((sum, item) => sum + item.bytes, 0);
   const unreadLargeCount = inventory.filter((item) => item.unreadOverLimit).length;
 
+  const explanationDocs = inventory.filter((item) => item.budgetId === 'explanation');
+  const explanationDocCount = explanationDocs.length;
+  const explanationBytes = explanationDocs.reduce((sum, item) => sum + item.bytes, 0);
+  const explanationOverBudgetCount = explanationDocs.filter((item) => item.overBudget).length;
+
+  const otherPaths = new Set();
+  const collectOtherPath = (filePath) => {
+    if (
+      typeof filePath === 'string' &&
+      filePath.startsWith('docs/other/') &&
+      posix.basename(filePath) !== '.gitkeep'
+    ) {
+      otherPaths.add(filePath);
+    }
+  };
+  for (const filePath of files.keys()) collectOtherPath(filePath);
+  for (const filePath of fileSizes.keys()) collectOtherPath(filePath);
+  if (treePaths instanceof Map) {
+    for (const [filePath, type] of treePaths.entries()) {
+      if (type === 'blob') collectOtherPath(filePath);
+    }
+  } else if (treePaths) {
+    for (const filePath of treePaths) collectOtherPath(filePath);
+  }
+  const otherBacklog = [...otherPaths]
+    .sort()
+    .map((filePath) => {
+      const text = files.get(filePath);
+      const bytes = fileSizes.has(filePath)
+        ? fileSizes.get(filePath)
+        : typeof text === 'string'
+          ? encoder.encode(text).byteLength
+          : 0;
+      return { path: filePath, bytes };
+    });
+  const otherBacklogBytes = otherBacklog.reduce((sum, item) => sum + item.bytes, 0);
+
   return {
     summary: {
       liveDocCount: inventory.length,
@@ -343,9 +392,15 @@ export function auditLiveDocuments({
       sizeWarningCount: sizeWarnings.length,
       brokenLinkCount: brokenLinks.length,
       unreadLargeCount,
+      explanationDocCount,
+      explanationBytes,
+      explanationOverBudgetCount,
+      otherBacklogCount: otherBacklog.length,
+      otherBacklogBytes,
     },
     inventory,
     sizeWarnings,
     brokenLinks,
+    otherBacklog,
   };
 }

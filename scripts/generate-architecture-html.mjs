@@ -278,7 +278,6 @@ const CRITICAL_EDGE_CONTRACTS = [
   { id: 'e44', from: 'cli', to: 'temporal', mechanism: 'direct', evidenceFile: 'bin/delivery.mjs', requiredTerms: ['approve', 'acceptReviewRisk'] },
   { id: 'e45', from: 'bus4330', to: 'orcaWt', mechanism: 'data', evidenceFile: 'src/agents/issue-observer.mjs', requiredTerms: ['observerWorktree'] },
   { id: 'e46', from: 'bus4330', to: 'temporal', mechanism: 'data', evidenceFile: 'src/control/issue-observer.mjs', requiredTerms: ['live-delivery-source'] },
-  { id: 'e47', from: 'ui4328', to: 'workers', mechanism: 'lifecycle', evidenceFile: 'bin/workbench.mjs', requiredTerms: ['governance-worker-process'] },
   { id: 'e48', from: 'cli', to: 'dbClaims', mechanism: 'data', evidenceFile: 'src/control/project-scope-extensions.mjs', requiredTerms: ['INSERT INTO scope_extensions'] },
   { id: 'e49', from: 'cli', to: 'temporal', mechanism: 'lifecycle', evidenceFile: 'src/control/run-issue-task.mjs', requiredTerms: ['Worker'] },
 ];

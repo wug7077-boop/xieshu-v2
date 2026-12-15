@@ -155,9 +155,9 @@ npm run project -- code-governance waiver approve|reject|revoke <waiverId> --ope
 
 ### 文档治理检查与补齐
 
-用 `npm run workbench -- --profile document-governance` 单独启动治理页面；或用 `npm run workbench -- --project-admin --document-governance` 同时装配试验工作台、项目接入和文档治理。打开 `/xieshu/governance/`，选择已登记的仓库并点击「检查文档」。组合装配时也可从项目详情直接进入。按目标分支的完整 SHA 查看固定目录、现行规则及迁移计划，并在「上下文体检」卡查看非阻断的活文档体积清点、超预算/超 100 KB 告警与失效相对链接，按需点击「复制只读体检提示词」在外部会话执行四分类只读审计。选择节点可查看原路径、目标路径和内容。完整 Agent 提示词始终可以查看和复制。检查前附有协枢的共用治理规范，检查后使用该计划固定的规范，并填入目标提交、冲突和迁移清单。治理改造会先建立固定目录，方案、调研和 ADR 按实际任务写入。另一种 tracker 的目录无需处理。旧的自定义落点配置作为历史资料迁入 `docs/other/`。
+文档治理台账已正式收口至统一「治理中心」（`/xieshu/repo-governance/`）单仓 **Tab 2「文档治理台账」**；访问旧 `/xieshu/governance/` 时返回 308 跳转至 `/xieshu/repo-governance/`，前端已与 `governance-worker` 解绑。Tab 2 顶部呈现文档类协枢注入状态条（`xieshu-flow` / `xieshu-governance` 技能、仓内共用治理规则段、入口与专题规则）与最近合入治理提交摘要，下方按 5 个治理分区（常驻入口 / 治理与规则 / 活文档 / 冻结与草稿 / 待治理与异常）呈现真实台账、预算进度条（含 `docs/explanation/` 45 KB 预算）、断链直定位（接通停用文档 `forbidden-target`）与 `docs/other/` 积压，并将只读冻结的 `docs/history/` 排除出 160 份硬上限；勾选待治项可联动入口 ② 生成 GitHub 预填治理工单（零后端写凭据）或入口 ③ 按 `(repository, selectionDigest)` 防重唤起本仓原生 Orca 会话。
 
-检查出改动后，点击「派 Agent 改造」并确认本次计划处理的文件。协枢核对仓库、完整基线和计划，在独立 Orca 工作树暂存可确定的改动，再由预留时固定的治理 Agent 处理冲突并提交本地候选。「改造进度」实时显示工作树、会话、候选和对应步骤，并列出本地候选的实际改动路径；计划外的改动连同差异一并列出，留待审阅。再次派同一计划会回读原 Run。派发需要本机 Orca 和 Temporal。工作台启动器在启用治理时管理同一队列的 Worker，重启后恢复轮询。自行嵌入 DSH 宿主时，独立运行 `npm run project -- governance-worker`，用 `governance-dispatch` 与 `governance-progress` 派发和回读。
+控制端仍保留独立 CLI 入口与历史 `documentGovernance` Workflow 重放兼容；如需通过 CLI 执行治理派发与回读，可独立运行 `npm run project -- governance-worker`，配合 `governance-dispatch` 与 `governance-progress` 办理（工作台启动器不再拉起 `governance-worker`）。
 
 原治理会话保留供审阅。若要卸载项目，先结束原会话，再用既有 `writer release` 核对释放。参数中的切片 ID 为 `governance`，操作 ID 为迁移计划 ID，Workflow ID 和工作树 identity 可从 `governance-progress` 回读。
 

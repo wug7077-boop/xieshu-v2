@@ -9,8 +9,7 @@
   },
   "files": [
     "src",
-    "cordis.patch.yml",
-    "client"
+    "cordis.patch.yml"
   ],
   "dsh": {
     "bundle": {

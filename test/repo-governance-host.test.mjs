@@ -513,7 +513,22 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   const html = await htmlResp.text();
   assert.ok(html.includes('多仓 4 维接管健康总览'));
   assert.ok(html.includes('Tab 1 · 7 大机械治理清单'));
-  assert.ok(html.includes('Tab 2 · 文档治理台账（预留）'));
+  assert.ok(html.includes('Tab 2 · 文档治理台账'));
+  assert.ok(!html.includes('Tab 2 · 文档治理台账（预留）'));
+  for (const stale of ['governance-overview-tree', 'copy-governance-prompt', 'copy-audit-prompt', 'dispatch-governance', 'governance-dispatch-dialog', 'gate-allowlist-editor']) {
+    assert.ok(!html.includes(stale), stale);
+  }
+  // Legacy /xieshu/governance/ returns 308 redirect to /xieshu/repo-governance/
+  for (const legacyPath of ['/xieshu/governance', '/xieshu/governance/']) {
+    const redir = await fetch(origin + legacyPath, { redirect: 'manual' });
+    assert.equal(redir.status, 308, legacyPath);
+    assert.equal(redir.headers.get('location'), '/xieshu/repo-governance/');
+  }
+  const redirWithQuery = await fetch(origin + '/xieshu/governance/?repository=' + encodeURIComponent(repoReady), { redirect: 'manual' });
+  assert.equal(redirWithQuery.status, 308);
+  assert.equal(redirWithQuery.headers.get('location'), '/xieshu/repo-governance/?repository=' + encodeURIComponent(repoReady));
+  assert.equal((await fetch(origin + '/xieshu/governance/api/governance-dispatch', { method: 'POST', headers: { Origin: origin }, body: '{}' })).status, 405);
+  assert.equal((await fetch(origin + '/xieshu/governance/governance.js')).status, 404);
   for (const asset of ['repo-governance.js', 'repo-governance.css', 'shell.css']) {
     assert.equal((await fetch(page + asset)).status, 200, asset);
   }
@@ -614,6 +629,49 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   assert.ok(ciItems.some(i => i.id === 'ci:gate-report-receipt' && i.status === 'pending-verification'));
   assert.ok(detailReady.items.some(i => i.source === 'project-extra' && i.id === 'extra:custom-extra'));
 
+  // Tab 2 documentGovernance structured projection (injection status, recent commits, 5 zones, actionable items)
+  assert.ok(detailReady.documentGovernance, 'detail should include documentGovernance');
+  assert.equal(detailReady.documentGovernance.injectionStatus.items.length, 4);
+  assert.ok(Array.isArray(detailReady.documentGovernance.recentCommits));
+  assert.ok(detailReady.documentGovernance.recentCommits.length >= 1);
+  assert.deepEqual(
+    detailReady.documentGovernance.zones.map(z => z.id),
+    ['resident-entries', 'governance-rules', 'live-docs', 'frozen-drafts', 'actionable-issues'],
+  );
+  assert.ok(detailReady.documentGovernance.actionableItems.length > 0);
+
+  // Entry ② & Entry ③ work for Tab 2 document governance actionable items
+  const docDraftRes = await fetch(page + 'api/issue-draft', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', Origin: origin },
+    body: JSON.stringify({
+      repository: repoReady,
+      items: [detailReady.documentGovernance.actionableItems[0]],
+      commitSha: readyFixture.commitSha,
+    }),
+  });
+  assert.equal(docDraftRes.status, 200);
+  const docDraft = await docDraftRes.json();
+  assert.equal(docDraft.credentialsUsed, false);
+  assert.match(docDraft.title, /^docs\(governance\):/);
+  assert.match(docDraft.body, /xieshu governance docs check/);
+  assert.deepEqual(docDraft.labels, ['governance', 'documentation']);
+
+  const docOrcaRes = await fetch(page + 'api/orca-launch', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', Origin: origin },
+    body: JSON.stringify({
+      repository: repoReady,
+      itemIds: [detailReady.documentGovernance.actionableItems[0].id],
+      items: [detailReady.documentGovernance.actionableItems[0]],
+      confirmed: true,
+    }),
+  });
+  assert.equal(docOrcaRes.status, 200);
+  const docOrcaJson = await docOrcaRes.json();
+  assert.equal(docOrcaJson.launched, true);
+  assert.match(docOrcaJson.prompt, /xieshu governance docs check/);
+
   // Category ④ external core.hooksPath conflict on repoConflict: NEVER force-overwritten!
   const detailConflictRes = await fetch(page + 'api/detail?repository=' + encodeURIComponent(repoConflict));
   assert.equal(detailConflictRes.status, 200);
@@ -695,8 +753,9 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   assert.equal(launch2Json.selectionDigest, launch1Json.selectionDigest);
   assert.equal(launch2Json.sessionId, launch1Json.sessionId);
   const loggedLaunches = JSON.parse(readFileSync(orcaLogFile, 'utf8')).launches;
-  assert.equal(loggedLaunches.length, 1);
+  assert.equal(loggedLaunches.length, 2);
   assert.equal(loggedLaunches[0].surface, 'chat');
+  assert.equal(loggedLaunches[1].surface, 'chat');
 
   // Entry ①: injection-apply with expired/unknown planId returns HTTP 409 (never silent 200 success)
   const expiredApply = await fetch(page + 'api/local-fix', {

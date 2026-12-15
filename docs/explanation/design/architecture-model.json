@@ -91,8 +91,8 @@
       "title": "4328 DSH 工作台",
       "sub1": "{{navCount}} 条路由 · {{dshBundleCount}} 插件 + {{sharedPkgCount}} 库",
       "sub2": "对话 3s 刷新 · 配置 SSE · 浏览器零凭据",
-      "runtime": "DSH 宿主进程（bin/workbench.mjs），按 profiles/dsh/*.json（{{dshProfileCount}} 个 profile）按需装配；启用 --document-governance 时可随启动器托管治理 Worker 子进程。",
-      "desc": "操作员统一工作台：{{workbenchCmdCount}} 类常规配置写控经 @xieshu-v2/daemon-client 走 4330 HTTP（配置页经 EventSource 订阅 SSE，任务对话每 3 秒刷新且同视图在途跳过）；项目接入、核验、高权安装/冒烟与治理派发经统一环境筛选的 @xieshu-v2/project-console 调用 bin/project.mjs（诊断 120s/8MiB，其余 60s/2MiB）；真实交付经 deliveryRecords 只读查询 Temporal；CI 全景经 gh 只读查询。",
+      "runtime": "DSH 宿主进程（bin/workbench.mjs），按 profiles/dsh/*.json（{{dshProfileCount}} 个 profile）按需装配；前端已与 governance-worker 解绑，旧 /xieshu/governance/ 308 跳转至 /xieshu/repo-governance/。",
+      "desc": "操作员统一工作台：{{workbenchCmdCount}} 类常规配置写控经 @xieshu-v2/daemon-client 走 4330 HTTP（配置页经 EventSource 订阅 SSE，任务对话每 3 秒刷新且同视图在途跳过）；项目接入、核验、高权安装/冒烟与多仓治理只读核验经统一环境筛选的 @xieshu-v2/project-console 调用 bin/project.mjs（诊断 120s/8MiB，多仓治理 60s/4MiB，其余 60s/2MiB）；真实交付经 deliveryRecords 只读查询 Temporal；CI 全景经 gh 只读查询。",
       "codePaths": [
         "bin/workbench.mjs",
         "packages/workbench-shell/navigation.mjs",
@@ -272,9 +272,9 @@
       "cls": "cn-slate",
       "tag": "Activity 宿主 · 仓库托管 / 子进程 / 前台",
       "title": "工单控制器 & 治理/切片 Worker",
-      "sub1": "单工单 systemd · 治理独立或随 4328 托管",
+      "sub1": "单工单 systemd · 治理 Worker 独立常驻 CLI",
       "sub2": "切片 CLI 前台承载 Worker · 异常接回",
-      "runtime": "区分部署边界：仓库自动托管的单工单 systemd 用户服务（bin/issue-task-controller.mjs）、可独立常驻或由 4328 启动器托管子进程的治理 Worker（bin/governance-worker-process.mjs），以及由切片 CLI 前台承载的 Worker（run-slices / run-slice-pr-delivery）。",
+      "runtime": "区分部署边界：仓库自动托管的单工单 systemd 用户服务（bin/issue-task-controller.mjs）、由控制端 CLI 独立常驻的治理 Worker（bin/project.mjs governance-worker），以及由切片 CLI 前台承载的 Worker（run-slices / run-slice-pr-delivery）。",
       "desc": "实际挂载 Temporal Worker 并执行外部 Activity 适配器（调 Orca、Git、gh、SQLite）；单工单崩溃由 systemd 自动重启沿原登记接回并在终态自动 disable 释放；控制器可向 4330/Wake Gateway 只读获取 coordinatorHandle 供自动派审复用。",
       "codePaths": [
         "bin/issue-task-controller.mjs",
@@ -1300,20 +1300,6 @@
       "lx": 92,
       "ly": 162,
       "evidence": { "file": "packages/experiment-records/src/delivery-records.mjs", "pattern": "createLiveDeliverySource" }
-    },
-    {
-      "id": "e47",
-      "flows": ["observe", "delivery"],
-      "kind": "deliv",
-      "mechanism": "lifecycle",
-      "from": "ui4328",
-      "to": "workers",
-      "lbl": "托管治理 Worker",
-      "detail": "工作台启动器启用 --document-governance 时托管 bin/governance-worker-process.mjs 子进程；治理 Worker 亦可独立常驻。",
-      "d": "M182 114 L182 138 L1030 138 L1030 230",
-      "lx": 620,
-      "ly": 138,
-      "evidence": { "file": "bin/workbench.mjs", "pattern": "governance-worker-process" }
     }
   ],
   "flows": [

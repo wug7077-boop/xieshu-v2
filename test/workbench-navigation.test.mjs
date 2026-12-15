@@ -45,9 +45,7 @@ const defaultPages = [
   '/xieshu/repo-governance/',
 ];
 const optionalPages = [
-  ['@xieshu-v2/document-governance', '/xieshu/governance/'],
   ['@xieshu-v2/gate-diagnostics', '/xieshu/gate-diagnostics/'],
-  ['@xieshu-v2/precommit-workbench', '/xieshu/precommit/'],
   ['@xieshu-v2/project-admin', '/xieshu/projects/'],
 ];
 const allPages = [...defaultPages, ...optionalPages.map(([, page]) => page)];
@@ -113,6 +111,22 @@ for (const [name, profile] of Object.entries({ observe, experiment })) {
   test(`the default ${name} profile only links to its mounted pages`, async (t) => {
     const { origin } = await startHost(t, profile);
     await assertNavigation(origin, defaultPages);
+    // Sidebar has a single 「治理中心」 governance navigation entry, no independent 文档治理 or 门禁管理 entries.
+    const rgHtml = await (await fetch(origin + '/xieshu/repo-governance/')).text();
+    const menu = /<nav\b[^>]*aria-label="工作台导航"[^>]*>([\s\S]*?)<\/nav>/.exec(rgHtml)[1];
+    assert.match(menu, /href="\/xieshu\/repo-governance\/"[^>]*>.*治理中心<\/a>/);
+    assert.doesNotMatch(menu, /\/xieshu\/governance\//);
+    assert.doesNotMatch(menu, /\/xieshu\/precommit\//);
+    assert.doesNotMatch(menu, />文档治理</);
+    assert.doesNotMatch(menu, />门禁管理</);
+    // Legacy /xieshu/governance/ redirects 308 -> /xieshu/repo-governance/
+    for (const legacy of ['/xieshu/governance', '/xieshu/governance/']) {
+      for (const method of ['GET', 'HEAD']) {
+        const res = await fetch(origin + legacy, { method, redirect: 'manual' });
+        assert.equal(res.status, 308, `${name} ${method} ${legacy}`);
+        assert.equal(res.headers.get('location'), '/xieshu/repo-governance/');
+      }
+    }
     for (const suffix of ['', '/', '/worktrees?repository=acme%2Fdemo', '/investigations?repository=acme%2Fdemo']) {
       for (const method of ['GET', 'HEAD']) {
         const response = await fetch(origin + '/xieshu/flow-plugins' + suffix, {method, redirect: 'manual'});
@@ -126,18 +140,46 @@ for (const [name, profile] of Object.entries({ observe, experiment })) {
 for (const [profile, page] of [
   [agentProfilesProfile, '/xieshu/agents/'],
   [communicationProfile, '/xieshu/communication/'],
-  [documentGovernanceProfile, '/xieshu/governance/'],
+  [documentGovernanceProfile, '/xieshu/repo-governance/'],
   [gateDiagnosticsProfile, '/xieshu/gate-diagnostics/'],
   [observerProfile, '/xieshu/observer/'],
-  [precommitProfile, '/xieshu/precommit/'],
   [projectAdminProfile, '/xieshu/projects/'],
   [repoGovernanceProfile, '/xieshu/repo-governance/'],
 ]) {
   test(`the ${profile.name} serves its standalone page`, async t => {
     const {origin} = await startHost(t, profile);
     await assertNavigation(origin, [page]);
+    if (profile === documentGovernanceProfile || profile === repoGovernanceProfile) {
+      const res = await fetch(origin + '/xieshu/governance/', { redirect: 'manual' });
+      assert.equal(res.status, 308);
+      assert.equal(res.headers.get('location'), '/xieshu/repo-governance/');
+    }
   });
 }
+
+test('precommit standalone profile serves /xieshu/precommit/ without adding an independent sidebar menu item', async t => {
+  const { origin } = await startHost(t, precommitProfile);
+  const res = await fetch(origin + '/xieshu/precommit/');
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  const menu = /<nav\b[^>]*aria-label="工作台导航"[^>]*>([\s\S]*?)<\/nav>/.exec(html);
+  assert.ok(menu);
+  assert.doesNotMatch(menu[1], /\/xieshu\/precommit\//);
+  assert.doesNotMatch(menu[1], />门禁管理</);
+});
+
+test('document-governance and repo-governance share /xieshu/governance/ 308 redirect cleanly across mount/dispose order', async t => {
+  const { origin, mount, fibers } = await startHost(t, observe);
+  await mount('@xieshu-v2/document-governance');
+  await assertNavigation(origin, defaultPages);
+  assert.equal((await fetch(origin + '/xieshu/governance/', { redirect: 'manual' })).status, 308);
+
+  await fibers.get('@xieshu-v2/repo-governance').dispose();
+  assert.equal((await fetch(origin + '/xieshu/governance/', { redirect: 'manual' })).status, 308);
+
+  await fibers.get('@xieshu-v2/document-governance').dispose();
+  assert.equal((await fetch(origin + '/xieshu/governance/', { redirect: 'manual' })).status, 404);
+});
 
 test('the container-config profile links to Agent config only while it is mounted', async t => {
   const { origin, mount, fibers } = await startHost(t, containerConfigProfile);

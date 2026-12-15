@@ -8,6 +8,7 @@ import { projectCommandEnv, projectCommands, validateRepository } from '@xieshu-
 import { isValidRepository } from '../src/domain/project.mjs';
 import { gateController } from '../packages/gate-diagnostics/src/controller.mjs';
 import { precommitWorkbench } from '../packages/precommit-workbench/src/controller.mjs';
+import { projectAdmin } from '../packages/project-admin/src/controller.mjs';
 
 test('project CLI inherits runtime variables and configured overrides only', async t => {
   const repository = await mkdtemp(path.join(tmpdir(), 'project-env-'));
@@ -317,10 +318,18 @@ test('AC2 三路保持输出上限、stdin、结构化失败回执、卸载排�
     applied: false, received: { dryRun: true },
   });
 
-  // 3) precommit-workbench 的 allowlist 走 4330，失败时返回 503 并保留原操作键，绝不静默回退到本地 bin/project.mjs。
+  // 3) precommit-workbench 已移除 allowlist；project-admin 的 pause 走 4330，失败时返回 503 并保留原操作键，绝不静默回退到本地 bin/project.mjs。
+  assert.equal(precommit.allowlist, undefined);
+  const admin = projectAdmin({
+    repository,
+    origin: 'http://127.0.0.1:4328',
+    api: 'http://127.0.0.1:1',
+    credentialFile: path.join(repository, 'missing-credential.json'),
+  });
+  t.after(admin.dispose);
   await assert.rejects(
-    () => precommit.allowlist(
-      { repository: 'acme/demo', enabled: true, paths: 'README.md', confirmed: true, operationKey: 'keep-key-1' },
+    () => admin.execute(
+      { action: 'pause', repository: 'acme/demo', confirmed: true, operationKey: 'keep-key-1' },
       'http://127.0.0.1:4328',
     ),
     error => error.status === 503 && error.operationKey === 'keep-key-1',
