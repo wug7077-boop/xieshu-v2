@@ -90,7 +90,7 @@ function parsePackages(rootDir) {
 }
 
 function parseStorageFacts(rootDir) {
-  const storeTables = parseCreateTables(readText(rootDir, 'src/control/project-store.mjs'));
+  const storeTables = parseCreateTables(readText(rootDir, 'src/control/store/schema.mjs'));
   const mainTables = storeTables.filter(name => !name.startsWith('claims.'));
   const attachedClaimTables = storeTables
     .filter(name => name.startsWith('claims.'))
@@ -269,7 +269,7 @@ const CRITICAL_EDGE_CONTRACTS = [
   { id: 'e11', from: 'agImpl', to: 'gitLocal', mechanism: 'data', evidenceFile: 'src/domain/candidate-marker.mjs', requiredTerms: ['XIESHU_CANDIDATE'] },
   { id: 'e12', from: 'wfV2', to: 'ghCli', mechanism: 'activity', evidenceFile: 'src/github/activities.mjs', requiredTerms: ['publishCandidate', 'mergeApprovedCandidate'] },
   { id: 'e18', from: 'workers', to: 'wakegw', mechanism: 'direct', evidenceFile: 'src/control/controller-wake-client.mjs', requiredTerms: ['senderHealth'] },
-  { id: 'e22', from: 'wfV2', to: 'dbMain', mechanism: 'activity', evidenceFile: 'src/control/project-store.mjs', requiredTerms: ['workflow_transition_events'] },
+  { id: 'e22', from: 'wfV2', to: 'dbMain', mechanism: 'activity', evidenceFile: 'src/control/store/schema.mjs', requiredTerms: ['workflow_transition_events'] },
   { id: 'e28', from: 'bus4330', to: 'agObs', mechanism: 'lifecycle', evidenceFile: 'src/agents/issue-observer.mjs', requiredTerms: ['xieshu-observer-'] },
   { id: 'e35', from: 'hookGit', to: 'dbClaims', mechanism: 'data', evidenceFile: 'src/agents/path-scope-extensions.mjs', requiredTerms: ['scope-extensions'] },
   { id: 'e39', from: 'bus4330', to: 'temporal', mechanism: 'direct', evidenceFile: 'src/control/delivery-continuation-client.mjs', requiredTerms: ['claimContinuation', 'finishContinuation'] },
