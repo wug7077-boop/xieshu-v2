@@ -48,7 +48,7 @@ const candidate = {key: 'implementation', round: 'r1', kind: 'candidate', object
 const acceptance = 'AC1 核对固定基线\nAC2 回报测试证据';
 
 // 钩子开关固定在建树计划里：由原工单登记的 Activity 交给派工入口。
-async function fixture(t, {enableHooks = false, background = false, openPathPolicy = false} = {}) {
+async function fixture(t, {enableHooks = false, background = false, openPathPolicy = false, monotonicNow} = {}) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-issue-delegation-test-'));
   const git = (cwd, ...args) => command('git', args, cwd).then(value => value.trim());
   let listening, store;
@@ -283,7 +283,7 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
   const id = communicationThreadId(REPOSITORY, {issue: 1}).threadId;
   const otherId = communicationThreadId(REPOSITORY, {issue: 2}).threadId;
   const service = communicationService(store, {run});
-  const gateway = background ? wakeGateway(store, filename, {transport: {
+  const gateway = background ? wakeGateway(store, filename, {monotonicNow, transport: {
     senderTerminalHandle: async () => state.senderAvailable ? state.advertisedHandle : null,
   }}) : undefined;
   const listen = port => listenCommunication(service, {port, delegations, wakeGateway: gateway});
@@ -1795,7 +1795,8 @@ test('TD-01a B2: legacy v1/v2 Runs dispatch strict-findings brief while v3 Runs 
 });
 
 test('#392 AC2: independent review frozenBrief forwards issueCard scope/excluded and enforces non-expansion red line', async t => {
-  const f = await fixture(t, {background: true});
+  // This fixture probes the sender once. Multiple real Git worktrees can outlast that probe on slow hosts.
+  const f = await fixture(t, {background: true, monotonicNow: () => 0});
   const parent = f.trees.find(tree => tree.linkedIssue === 1);
   const fullCard = {
     scope: '仅修改 src/domain/issue-card.mjs 与 src/control/issue-delegation.mjs',

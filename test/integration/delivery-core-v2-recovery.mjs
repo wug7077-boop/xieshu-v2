@@ -51,7 +51,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   });
 
   function runIssue(issue, body, {reads = {}, watches = {}, effects = {}, observeTransition, terminal,
-    manifestEntries = entries, inputOverrides = {}} = {}) {
+    manifestEntries = entries, inputOverrides = {}, timeoutMs} = {}) {
     let sampled = initial;
     const watchCalls = [];
     const writes = [];
@@ -90,7 +90,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
           await observeTransition?.(event);
           return activities.publishTransitionEvent(event, ...args);
         },
-      }), terminal, false, inputOverrides);
+      }), terminal, false, inputOverrides, timeoutMs);
 
     async function observe(change) {
       const next = watchCalls.length;
@@ -559,6 +559,8 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     assert.deepEqual(mergeReviewContexts.at(-1).reviewRiskAcceptance, passedCandidateReview.reviewRiskAcceptance);
     assert.deepEqual(gateCalls(writes, 'merge-candidate')[0].context.reviewRiskAcceptance, passedCandidateReview.reviewRiskAcceptance);
   }, {
+    // This case starts six real CLI processes in sequence, each with its own Temporal client.
+    timeoutMs: 120_000,
     reads: {
       'candidate-base'(context) {
         baseReads.push(context.target.sha);
