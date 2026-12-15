@@ -9,8 +9,10 @@ async function onIntake(reservation, binding, action, body, actor) {
   try {
     const client = new Client({ connection });
     return await connection.withDeadline(Date.now() + (action === 'read' ? 8000 : 45_000), async () => {
-      const info = await client.workflow.getHandle(reservation.workflowId).describe();
-      if (!['issueTaskIntake', 'issueCoordination', 'readOnlyAcceptance'].includes(info.type) ||
+      const archivedRun = reservation.state === 'done' ? reservation.runId : undefined;
+      const info = await client.workflow.getHandle(reservation.workflowId, archivedRun).describe();
+      if ((archivedRun && (info.type !== 'issueCoordination' || info.status.name === 'RUNNING')) ||
+          !['issueTaskIntake', 'issueCoordination', 'readOnlyAcceptance'].includes(info.type) ||
           info.taskQueue !== 'xieshu-v2-' + reservation.workflowId ||
           (binding.continuation && binding.continuation.intakeRunId !== info.runId)) {
         throw communicationError(409, 'continuation-owner-changed', '原工单登记 Run 无法确认');
@@ -71,8 +73,12 @@ export function issueContinuationClient(store, { open = onIntake, openV2 } = {})
       }
     }
     const project = store.get(binding.repository);
+    // Project health archives closed parents. Keep their final receipt readable on the bound Run only.
+    const archivedParentRead = action === 'read' && reservation?.state === 'done' && !reservation.discarded &&
+      !v2 && reservation.intakeRequest?.coordinationOnly === true && reservation.runId &&
+      reservation.runId === binding.continuation?.intakeRunId;
     if (!binding.issue || !project || reservation?.type !== 'issueTaskIntake' || reservation.workflowId !== workflowId ||
-        reservation.state !== 'reserved' || reservation.onboardPlan !== project.onboardPlan || !reservation.address) {
+        (reservation.state !== 'reserved' && !archivedParentRead) || reservation.onboardPlan !== project.onboardPlan || !reservation.address) {
       throw communicationError(409, 'continuation-not-registered', '本事项缺少原普通工单或父单协调登记');
     }
     try {
