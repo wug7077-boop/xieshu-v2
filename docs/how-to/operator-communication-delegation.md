@@ -137,7 +137,7 @@ npm run task -- --coordinate "$PARENT" "$PROFILE"
 
 父单的每项计划填写 `when: "child-terminal"`、`childIssue`、原单 PR 交付的 `childRunId`、`phase`、`action` 及具体 `next`。终点可选 `merged`、`repair-budget-exhausted` 或 `reconciliation-required`。一般只读核对用 `action: "verify"`，按 `next` 逐项核实。部署用 `deployment`，后续开工用 `start-issue` 并填写 `targetIssue`。两者各需 `authorization: {"requestId":"<父单原选择请求 ID>","option":"<准确选项>"}`。操作端把明确针对该动作的原请求写入计划，答复匹配后才可接手，实际部署或开工仍在原授权入口办理。缺少这项授权的待办显示为待决定。计划按原 Run 固定，登记回执不明时提交同一计划核对。
 
-**核对子单合入。** 原主会话先用 `communication continuation` 查看待办。只要求核对 PR 合入时，登记 `phase: "merged"` 和 `action: "verify-merge"`。原主会话可用返回的命令一次完成认领、只读核对和回传。以下示例的步骤键为 `verify`。
+**核对子单合入。** 原主会话先用 `communication continuation` 查看待办。只要求核对 PR 合入时，登记 `phase: "merged"` 和 `action: "verify-merge"`。非答复类的纯续办唤醒省略多余的 `communication read`，并与会话 Hook、回读指引统一输出带 `XIESHU_PROJECT_STATE` 和 `--api` 的直连命令；仅剩 `verify-merge` 待办时直接给出 `continuation-verify`，一次完成认领、只读核对和回传。以下示例的步骤键为 `verify`。
 
 ```sh
 npm run project -- communication continuation-verify "$REPO" --issue "$PARENT" --item child:verify
@@ -147,7 +147,7 @@ npm run project -- communication continuation-verify "$REPO" --issue "$PARENT" -
 
 若计划另有验收要求或旧记录缺少目标分支，沿原认领和回传步骤逐项核实。手动办理时用认领响应的 `claim.operationKey` 关联消息和结果。唤醒键仅用于投递核对。
 
-父单结项并经项目健康检查归档后，原主会话和操作端仍可用 `communication continuation` 回看原 Run 的结果。归档不会重新开放认领、回传或模式切换。
+父单结项或普通 V2 子单完成并经项目健康检查归档后，原主会话和操作端仍可用 `communication continuation` 回看原 Run 的结果，父单也仍可沿归档子单的原 Run 核对合入。归档不会重新开放认领、回传、写入或模式切换。
 
 `replies` 默认为 `true`。接入时尚未回答的请求和接入后提交的请求可被续办。只验证答复链路可以登记 `{"replies":true}`。两端提交的答复都沿原请求续办，重复回读不会新增答复。
 

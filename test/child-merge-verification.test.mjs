@@ -1,9 +1,17 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtemp, rm} from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import {issueTaskId} from '../src/domain/issue-task.mjs';
 import {normalizeContinuationPlan} from '../src/domain/issue-continuation-plan.mjs';
 import {childMergeSummary, verifyChildMerge} from '../src/control/child-merge-verification.mjs';
 import {issueContinuationClient} from '../src/control/issue-continuation-client.mjs';
+import {communicationCommand} from '../src/control/communication-cli.mjs';
+import {communicationService} from '../src/control/communication.mjs';
+import {listenCommunication} from '../src/control/communication-http.mjs';
+import {grantAccess} from '../src/control/communication-access.mjs';
+import {openProjectStore} from '../src/control/project-store.mjs';
 
 const repository = 'example/parent';
 const actor = {role: 'agent', session: 'parent-session'};
@@ -95,4 +103,55 @@ test('结果消息已写入但确认丢失，重试按认领键找回原事件�
   assert.equal(events.length, 1);
   events[0].message.text = '另有需人工核对的结果';
   await assert.rejects(run(), /已有其他结果/);
+});
+
+test('健康检查归档后的普通 V2 子单仅可沿原 Run 只读回看，不可认领或恢复写入', async () => {
+  const childBinding = {repository, threadId: child, issue: 78, sessionId: actor.session,
+    continuation: {intakeRunId: evidence.runId, sessionId: actor.session}};
+  const archived = {type: 'issueTaskIntake', engineVersion: 'v2', state: 'done', workflowId: child + '-intake',
+    onboardPlan: 'plan', address: 'local', runId: evidence.runId, intakeRequest: {engineVersion: 'v2'}};
+  let operation = archived;
+  let reads = 0;
+  const invoke = issueContinuationClient({get: () => ({onboardPlan: 'plan'}), operation: () => operation},
+    {openV2: async (_reservation, action) => { reads++; assert.equal(action, 'read'); return {mode: 'closed', items: []}; }});
+  assert.equal((await invoke(childBinding, 'read', {}, actor)).mode, 'closed');
+  const denied = {code: 'continuation-not-registered'};
+  await assert.rejects(invoke(childBinding, 'claim', {id}, actor), denied);
+  await assert.rejects(invoke(childBinding, 'result', {id, operationKey: 'key', sequence: 1, outcome: 'completed'}, actor), denied);
+  await assert.rejects(invoke({...childBinding, continuation: undefined}, 'read', {}, actor), denied);
+  for (const change of [{discarded: true}, {runId: undefined}, {runId: 'other-run'}, {onboardPlan: 'other'},
+    {intakeRequest: {coordinationOnly: true, engineVersion: 'v2'}}, {intakeRequest: {acceptance: 'read-only', engineVersion: 'v2'}},
+    {intakeRequest: {engineVersion: 'v1'}}, {state: 'unknown'}]) {
+    operation = {...archived, ...change};
+    await assert.rejects(invoke(childBinding, 'read', {}, actor), denied);
+  }
+  assert.equal(reads, 1);
+});
+
+test('父单仅有 verify-merge 待办时 continuation 直接给出与唤醒一致的直连核对命令', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'xieshu-parent-cli-'));
+  const statePath = path.join(home, 'registry.sqlite');
+  const store = openProjectStore(statePath);
+  const session = '11111111-1111-4111-8111-111111111111';
+  store.put({profile: {repository}, state: 'active'});
+  const service = communicationService(store);
+  service.bind({repository, issue: 77, session});
+  let current = {mode: 'active', items: [item]};
+  const listening = await listenCommunication(service, {port: 0, continuation: async () => current});
+  t.after(async () => { await listening.close(); store.close(); await rm(home, {recursive: true, force: true}); });
+  const env = {XIESHU_COMMUNICATION_HOME: home, XIESHU_PROJECT_STATE: statePath, ORCA_AGENT_SESSION_ID: session};
+  grantAccess(store, {role: 'agent', repository, issue: 77, threadId, session, api: listening.url, env});
+
+  const onlyVerify = await communicationCommand(['continuation', repository, '--issue', '77', '--api', listening.url], {env});
+  assert.equal(onlyVerify.instructions.length, 1);
+  assert.match(onlyVerify.instructions[0], new RegExp(`XIESHU_PROJECT_STATE='${statePath.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}'`));
+  assert.match(onlyVerify.instructions[0], /bin\/project\.mjs' communication continuation-verify /);
+  assert.match(onlyVerify.instructions[0], new RegExp(`--api '${listening.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}' --item 'child:verify'`));
+  assert.doesNotMatch(onlyVerify.instructions[0], /npm --prefix/);
+
+  current = {mode: 'active', items: [item, {id: 'reply:req-1', kind: 'reply', ready: true, step: {id: 'r'}}]};
+  const mixed = await communicationCommand(['continuation', repository, '--issue', '77', '--api', listening.url], {env});
+  assert.ok(mixed.instructions.some(line => line.includes('continuation-verify')));
+  assert.ok(mixed.instructions.some(line => line.includes('continuation-claim')));
+  assert.ok(mixed.instructions.every(line => !line.includes('npm --prefix')));
 });

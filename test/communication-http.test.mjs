@@ -645,6 +645,14 @@ test('first internal mail after SessionStart delivers changed continuation work 
   assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
   assert.deepEqual(await mail(), {});
   assert.deepEqual(service.events(thread.threadId).events, []);
+
+  // A ready verify-merge continuation item surfaces the direct continuation-verify command with matching API.
+  db.putThreadDriveSnapshot(thread.threadId, {intakeRunId: 'run', observedAt: Date.now(),
+    tracking: {mode: 'active', items: []}, ready: [{id: 'child:verify', verifyMerge: true}]});
+  const verifyContext = (await mail()).hookSpecificOutput?.additionalContext ?? '';
+  assert.match(verifyContext, /bin\/project\.mjs' communication continuation-verify /);
+  assert.match(verifyContext, new RegExp(`--api '${listening.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}' --item 'child:verify'`));
+  assert.doesNotMatch(verifyContext, /npm --prefix/);
 });
 
 test('structured UUID or unique native Orca terminal and pane receipts identify the original session',async () => {

@@ -205,3 +205,78 @@ test('续办只认本次 handoff 的唯一原件，兼容 Orca 单引号回执�
     assert.deepEqual(await observe(other), {});
   }
 });
+
+test('父单续办在普通 V2 子单被 doctor 归档后仍可沿原 Run 读取终态，错绑或废弃子单不可用', async t => {
+  const root = mkdtempSync(path.join(tmpdir(), 'xieshu-archived-child-facts-'));
+  const filename = path.join(root, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  t.after(() => { store.close(); rmSync(root, {recursive: true, force: true}); });
+  const profileDigest = 'c'.repeat(64);
+  const address = '127.0.0.1:17349';
+  store.put({profile: {repository}, state: 'active', onboardPlan: 'plan-1'});
+  const service = communicationService(store);
+  const parentIssue = 105;
+  const parentWorkflow = issueTaskId(repository, parentIssue);
+  const parentIntake = parentWorkflow + '-intake';
+  const parentRunId = 'parent-run-1';
+  const thread = service.bind({repository, issue: parentIssue, session: sessionId});
+  const registration = {intakeRunId: parentRunId, sessionId, workspaceIdentity: 'ws-parent', startSequence: 0, openRequestIds: []};
+  store.putCommunicationThread({...thread, continuation: registration});
+  store.putOperation(repository, {id: parentIntake, workflowId: parentIntake, type: 'issueTaskIntake', state: 'reserved',
+    repository, profileDigest, onboardPlan: 'plan-1', address, runId: parentRunId, intakeRequest: {coordinationOnly: true}});
+
+  const childIssue = 107;
+  const childWorkflow = issueTaskId(repository, childIssue);
+  const childIntake = childWorkflow + '-intake';
+  const archivedChild = {
+    id: childIntake, workflowId: childIntake, type: 'issueTaskIntake', engineVersion: 'v2', state: 'done',
+    repository, profileDigest, onboardPlan: 'plan-1', address, runId: childRunId,
+    intakeRequest: {repository, profileDigest, workflowId: childWorkflow, issue: childIssue, engineVersion: 'v2'},
+  };
+  store.putOperation(repository, archivedChild);
+
+  const client = {
+    connection: {withDeadline: async (_deadline, action) => action()},
+    workflow: {
+      options: {namespace: 'default'},
+      workflowService: {
+        getWorkflowExecutionHistory: async ({execution}) => ({
+          history: {events: [{workflowExecutionStartedEventAttributes: {
+            workflowType: {name: 'deliveryCoreV2'},
+            originalExecutionRunId: execution.runId,
+            taskQueue: {name: 'xieshu-v2-' + execution.workflowId},
+            input: {payloads: [{data: Buffer.from(JSON.stringify({
+              repository, issue: childIssue, workflowId: childWorkflow, baseBranch: 'main', engineVersion: 'v2',
+            }))}]},
+          }}]},
+        }),
+      },
+      getHandle: () => ({
+        describe: async () => ({status: {name: 'COMPLETED'}}),
+        result: async () => ({phase: 'merged', pr: 115, sha: candidateSha, mergeSha}),
+        query: async () => null,
+      }),
+    },
+  };
+  t.mock.method(Context, 'current', () => ({info: {workflowExecution: {workflowId: parentIntake, runId: parentRunId}}}));
+  const activities = issueContinuationActivities({
+    request: {repository, issue: parentIssue, workflowId: parentWorkflow, profileDigest, coordinationOnly: true},
+    runId: parentRunId, client, filename, address,
+    orca: {locate: async () => ({state: 'idle', workspaceIdentity: 'ws-parent'})},
+    wakeGateway: {get: async () => null},
+  });
+  const plan = {steps: [{id: 'verify', when: 'child-terminal', childIssue, childRunId, phase: 'merged', action: 'verify-merge', next: '核对合入'}], replies: false};
+
+  const facts = await activities.readIssueContinuation({registration, plan});
+  assert.deepEqual(facts.children.verify, {
+    state: 'ended', runId: childRunId, phase: 'merged', pr: 115, sha: candidateSha, mergeSha, baseBranch: 'main',
+  });
+
+  for (const mutation of [{discarded: true}, {runId: 'other-run'}, {onboardPlan: 'other-plan'},
+    {address: '127.0.0.1:9999'}, {profileDigest: 'f'.repeat(64)}, {engineVersion: undefined},
+    {intakeRequest: {coordinationOnly: true, engineVersion: 'v2'}}, {state: 'unknown'}]) {
+    store.putOperation(repository, {...archivedChild, ...mutation});
+    const invalid = await activities.readIssueContinuation({registration, plan});
+    assert.deepEqual(invalid.children.verify, {state: 'unavailable'}, JSON.stringify(mutation));
+  }
+});

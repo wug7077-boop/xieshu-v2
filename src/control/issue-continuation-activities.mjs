@@ -217,8 +217,14 @@ export function issueContinuationActivities({ request, runId, client, filename, 
       const sources = plan.steps.filter(step => step.when === 'child-terminal').map(step => {
         const id = issueTaskId(repository, step.childIssue);
         const op = store.operation(repository, id + '-intake');
+        const archivedChild = op?.state === 'done' && !op.discarded && op.engineVersion === 'v2' &&
+          !op.intakeRequest?.coordinationOnly && !op.intakeRequest?.acceptance &&
+          typeof op.runId === 'string' && op.runId === step.childRunId;
         const valid = op?.type === 'issueTaskIntake' && op.workflowId === id + '-intake' &&
-          op.onboardPlan === project.onboardPlan && op.address === address && op.state === 'reserved';
+          op.onboardPlan === project.onboardPlan && op.address === address && !op.discarded &&
+          (!op.repository || op.repository.toLowerCase() === repository.toLowerCase()) &&
+          (!op.profileDigest || op.profileDigest === profileDigest) &&
+          (op.state === 'reserved' || archivedChild);
         return {step, id, valid: valid && (op.engineVersion !== 'v2' || op.runId === step.childRunId), version: op?.engineVersion};
       });
       return { sources, revision: store.threadDriveSnapshot(workflowId)?.revision ?? 0,

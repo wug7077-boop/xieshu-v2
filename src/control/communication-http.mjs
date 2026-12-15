@@ -174,7 +174,7 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
 export function createCommunicationServer(service, {
-  delegations, continuation, mergeApprovals, reviewRiskAcceptances, wakeGateway, workbenchCommands, agentProfiles, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
+  delegations, continuation, mergeApprovals, reviewRiskAcceptances, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
 } = {}) {
   const subscriptions = new Set();
   const server = createServer(async (req, res) => {
@@ -335,7 +335,9 @@ export function createCommunicationServer(service, {
         if (!submit) return send(200, await service.recordControllerObservation(threadId, input, {role:grant.role, principal:grant.id}));
         if (!wakeGateway) throw communicationError(503,'wake-gateway-unavailable','唤醒网关未就绪');
         if (read) return send(200, {wake: wakeGateway.get(threadId, input.operationKey) ?? null});
-        return send(200, await wakeGateway.submit(threadId, input));
+        const result = await wakeGateway.submit(threadId, input);
+        if (result?.status === 'deferred') onWakeQueued?.();
+        return send(200, result);
       }
       if (sub === 're-nudge' && requestId === undefined) {
         if (!['operator','workbench'].includes(grant.role) || entry) denied();
@@ -348,7 +350,9 @@ export function createCommunicationServer(service, {
           throw communicationError(409, 'principal-mismatch', '当前授权主体已变化，请核对原提交');
         }
         if (!wakeGateway) throw communicationError(503,'wake-gateway-unavailable','唤醒网关未就绪');
-        return send(200, await wakeGateway.renudge(threadId, {operationKey: body.operationKey, wakeKey: body.wakeKey}));
+        const result = await wakeGateway.renudge(threadId, {operationKey: body.operationKey, wakeKey: body.wakeKey});
+        if (result?.status === 'deferred') onWakeQueued?.();
+        return send(200, result);
       }
       if (sub === 'continuation' && tail === undefined && continuation) {
         onlyQuery(query, []);

@@ -121,7 +121,7 @@ V2 以登记库中匹配原 Run 的终态跃迁为证据，合并跃迁须带 PR
 
 `xieshu task` 启动回执的 `starterContinuation` 依据原登记或控制单元冻结的发起会话与只读登记库快照计算。`status` 为 `eligible`、`occupied` 或 `missing`，其余字段提供 `starterSessionId`、`occupiedByThreadId` 和 `reason`。已有冻结发起会话的工单若已为交付会话预留或绑定其他主会话，`occupiedByThreadId` 指向目标工单。非 `eligible` 时 CLI 在 stderr 提示原因。
 
-普通工单的待办由 `deliveryCoreV2` 跃迁生成。操作端登记父单计划，`issueCoordination` 复用 `issueContinuation` 办理认领、回传和结项。父单沿指定子单原 Run 回读终态。仅对 `verify-merge` 步骤，主会话可调用 `continuation-verify`，以原 Run 的目标分支、PR 和两个 SHA 核对 GitHub，沿认领键写摘要并回传。观察循环不查 GitHub。
+普通工单的待办由 `deliveryCoreV2` 跃迁生成，健康检查可按仓库、任务、配置摘要和原 Run 归档已结束的普通 V2 接单。操作端登记父单计划，`issueCoordination` 复用 `issueContinuation` 办理认领、回传和结项。父单在子单归档前后均可沿指定原 Run 回读终态；归档后的父子单仅保留原 Run 只读回看。仅对 `verify-merge` 步骤，主会话可调用 `continuation-verify`，以原 Run 的目标分支、PR 和两个 SHA 核对 GitHub，沿认领键写摘要并回传。观察循环不查 GitHub。
 
 控制端只读回读存量的 V1 交付终态、已保存的续办结果和委托。V2 终态与跃迁游标按原 Run 核对。[原 Run 裁决](#52-版本隔离与原-run-裁决)
 

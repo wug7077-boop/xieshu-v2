@@ -203,11 +203,23 @@ export async function projectHealth(project, {request = api, address,
   return {checkedAt: new Date().toISOString(), checks};
 }
 
-function matchesOperationType(operation, workflowType, binding) {
-  if (workflowType === operation.type) return true;
-  if (operation.type !== 'issueTaskIntake' || !binding) return false;
+const terminalWorkflowStatuses = new Set(['COMPLETED', 'FAILED', 'CANCELED', 'TERMINATED', 'TIMED_OUT']);
+
+function matchesOperationType(operation, workflowType, binding, taskQueue) {
+  if (operation.type !== 'issueTaskIntake') return workflowType === operation.type;
+  if (!binding) return false;
   const acceptance = operation.intakeRequest?.acceptance ?? operation.acceptance;
   const coordinationOnly = operation.intakeRequest?.coordinationOnly ?? operation.coordinationOnly;
+  if (operation.engineVersion === 'v2') {
+    return workflowType === 'deliveryCoreV2' && !acceptance && !coordinationOnly &&
+      (!operation.intakeRequest || operation.intakeRequest.engineVersion === 'v2') &&
+      binding.engineVersion === 'v2' && !binding.acceptance && !binding.coordinationOnly &&
+      binding.workflowId + '-intake' === operation.workflowId &&
+      (operation.intakeRequest?.workflowId === undefined || binding.workflowId === operation.intakeRequest.workflowId) &&
+      (operation.intakeRequest?.issue === undefined || binding.issue === operation.intakeRequest.issue) &&
+      (taskQueue === undefined || taskQueue === 'xieshu-v2-' + operation.workflowId);
+  }
+  if (workflowType === 'issueTaskIntake') return true;
   if (workflowType === 'readOnlyAcceptance') {
     return acceptance === 'read-only' && !coordinationOnly &&
       binding.acceptance === 'read-only' && !binding.coordinationOnly;
@@ -217,7 +229,7 @@ function matchesOperationType(operation, workflowType, binding) {
 }
 
 export async function inspectOperations(operations) {
-  const live = operations.filter(operation => operation.state === 'reserved' && operation.type !== 'writer');
+  const live = operations.filter(operation => operation.state === 'reserved' && !operation.discarded && operation.type !== 'writer');
   const observations = [];
   for (const [address, group] of Map.groupBy(live, operation => operation.address)) {
     let connection;
@@ -226,18 +238,29 @@ export async function inspectOperations(operations) {
       const client = new Client({connection});
       for (const operation of group) {
         try {
-          const handle = client.workflow.getHandle(operation.workflowId);
+          if (operation.runId !== undefined && (typeof operation.runId !== 'string' || !operation.runId)) continue;
+          const handle = operation.runId
+            ? client.workflow.getHandle(operation.workflowId, operation.runId)
+            : client.workflow.getHandle(operation.workflowId);
           const info = await handle.describe();
+          if (operation.runId && info.runId !== operation.runId) continue;
+          const statusName = info.status?.name;
+          if (statusName !== 'RUNNING' && !terminalWorkflowStatuses.has(statusName)) continue;
           const {events} = await client.workflow.getHandle(operation.workflowId, info.runId).fetchHistory();
           const start = events[0]?.workflowExecutionStartedEventAttributes;
+          if (start?.originalExecutionRunId && start.originalExecutionRunId !== info.runId) continue;
+          if (info.type && start?.workflowType?.name && info.type !== start.workflowType.name) continue;
           const data = start?.input?.payloads?.[0]?.data;
-          const binding = data && JSON.parse(Buffer.from(data).toString());
+          let binding;
+          try { binding = data && JSON.parse(Buffer.from(data).toString()); }
+          catch { continue; }
           const digest = binding?.profileDigest ?? binding?.deliveries?.[0]?.input?.profileDigest;
-          if (!matchesOperationType(operation, start?.workflowType?.name, binding) || binding?.repository !== operation.repository ||
-              digest !== operation.profileDigest) continue;
-          let state = info.status.name === 'RUNNING' ? 'reserved' : 'done';
+          if (!matchesOperationType(operation, start?.workflowType?.name, binding, start?.taskQueue?.name ?? info.taskQueue) ||
+              typeof operation.repository !== 'string' || !operation.repository || binding?.repository !== operation.repository ||
+              typeof operation.profileDigest !== 'string' || !operation.profileDigest || digest !== operation.profileDigest) continue;
+          let state = statusName === 'RUNNING' ? 'reserved' : 'done';
           let publicationMerged;
-          if (info.status.name === 'COMPLETED' &&
+          if (statusName === 'COMPLETED' &&
               ['parallelSliceCollection', 'slicePrDelivery'].includes(operation.type)) {
             const result = await client.workflow.getHandle(operation.workflowId, info.runId).result();
             if (operation.type === 'slicePrDelivery') publicationMerged = result.phase === 'merged';

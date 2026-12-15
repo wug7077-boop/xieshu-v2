@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -1855,4 +1855,42 @@ test('an unreferenced reply consumes a lone notified message and leaves ambiguou
   assert.deepEqual([status(first), status(second)], ['settled', 'delivered']);
   f.service.message(f.threadId, {operationKey: 'reply-last', text: '第二项已处理'}, agent);
   assert.equal(status(second), 'settled');
+});
+
+test('non-reply verify-merge continuation wake omits redundant read, embeds direct continuation-verify, and triggers onWakeQueued', async t => {
+  const f = await timedWakes(t);
+  const intakeRunId = 'parent-run-fast';
+  const workflowId = f.threadId + '-intake';
+  f.store.putOperation(repository, {id: workflowId, workflowId, type: 'issueTaskIntake', state: 'reserved',
+    address: 'temporal-fixture', runId: intakeRunId});
+  f.store.putCommunicationThread({...f.store.communicationThread(f.threadId),
+    continuation: {intakeRunId, sessionId: session, workspaceIdentity}});
+  f.store.putThreadDriveSnapshot(f.threadId, {intakeRunId, observedAt: Date.now(),
+    tracking: {mode: 'active', items: []}, ready: [{id: 'child:verify', verifyMerge: true, next: '核对合入'}]});
+
+  let queued = 0;
+  const server = await listenCommunication(f.service, {wakeGateway: f.gateway, onWakeQueued: () => { queued++; }, port: 0});
+  t.after(() => server.close());
+  const env = {XIESHU_COMMUNICATION_HOME: path.dirname(f.file)};
+  const grant = grantAccess(f.store, {role: 'controller', repository, threadId: f.threadId, issue: 12, api: server.url, env});
+  const {token} = JSON.parse(await readFile(grant.file, 'utf8'));
+  const res = await fetch(`${server.url}/v1/threads/${f.threadId}/wakes`, {
+    method: 'POST',
+    headers: {authorization: `Bearer ${token}`, 'content-type': 'application/json'},
+    body: JSON.stringify({intakeRunId, operationKey: 'wake-verify-1', itemIds: ['child:verify']}),
+  });
+  assert.equal(res.status, 200);
+  assert.equal(queued, 1);
+
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 1);
+  assert.doesNotMatch(f.mails[0].body, /communication read /);
+  assert.match(f.mails[0].body, /communication continuation /);
+  assert.match(f.mails[0].body, /communication continuation-verify .*--item 'child:verify'/);
+
+  // A reply continuation wake still includes communication read.
+  f.gateway.submit(f.threadId, {intakeRunId, operationKey: 'wake-reply-1', itemIds: ['reply:req-1']});
+  await f.gateway.poll();
+  assert.equal(f.mails.length, 2);
+  assert.match(f.mails[1].body, /communication read /);
 });
