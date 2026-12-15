@@ -20,6 +20,7 @@ import {
   parseGovernanceBinding,
   parseGovernanceWaiver,
   resolveGovernanceTemplate,
+  summarizeCandidateCodeGovernance,
   summarizeTakeoverHealth,
   validateManifestUpdate,
   verifyGovernanceCompliance,
@@ -1269,5 +1270,79 @@ describe('summarizeTakeoverHealth 4-dimension aggregation (AC3)', () => {
       hasVerifiedCiReport: true,
     });
     assert.equal(rDocsMissing.status, 'needs-attention');
+  });
+});
+
+describe('summarizeCandidateCodeGovernance read-only merge approval summary (issue #475)', () => {
+  test('aggregates matching 40-char SHA gate-report.json and ignores mismatched SHA reports', () => {
+    const f = buildXieshuV2Fixture();
+    const matched = summarizeCandidateCodeGovernance({
+      candidateSha: SHA_A,
+      repository: f.binding.repository,
+      report: f.report,
+      binding: f.binding,
+      manifest: f.manifest,
+      now: NOW,
+    });
+    assert.ok(matched);
+    assert.equal(matched.candidateSha, SHA_A);
+    assert.equal(matched.governanceUrl, '/xieshu/repo-governance/?repository=wug7077-boop%2Fxieshu-v2');
+    assert.equal(matched.conflicts.length, 0);
+    assert.ok(matched.report);
+    assert.equal(matched.report.commitSha, SHA_A);
+    assert.equal(matched.report.total, f.report.gates.length);
+    assert.equal(matched.report.passed, f.report.gates.length);
+    assert.equal(matched.report.skipped, 0);
+    assert.equal(matched.report.failed, 0);
+    assert.ok(matched.report.durationMs > 0);
+
+    // SHA mismatch with clean manifest => returns null (never exposes stale green light)
+    const mismatched = summarizeCandidateCodeGovernance({
+      candidateSha: SHA_B,
+      repository: f.binding.repository,
+      report: f.report,
+      binding: f.binding,
+      manifest: f.manifest,
+      now: NOW,
+    });
+    assert.equal(mismatched, null);
+
+    // Missing report + unbound repository => returns null
+    const absent = summarizeCandidateCodeGovernance({
+      candidateSha: SHA_A,
+      repository: 'acme/legacy',
+      report: null,
+      binding: null,
+      manifest: null,
+      now: NOW,
+    });
+    assert.equal(absent, null);
+  });
+
+  test('detects tier downgrade (binding-mismatch) and unapproved waiver even when gate-report SHA mismatches or is absent', () => {
+    const f = buildXieshuV2Fixture();
+    f.binding.tier = 'strict';
+    f.manifest.tier = 'observe';
+    f.manifest.waivers = [{
+      id: 'waiver-sneaky-1',
+      repository: f.binding.repository,
+      gateId: 'architecture',
+      reason: 'bypassed local hook',
+      expiresAt: FUTURE_EXPIRY,
+    }];
+
+    const result = summarizeCandidateCodeGovernance({
+      candidateSha: SHA_B,
+      repository: f.binding.repository,
+      report: f.report, // report commitSha is SHA_A !== SHA_B
+      binding: f.binding,
+      approvedWaivers: [],
+      manifest: f.manifest,
+      now: NOW,
+    });
+    assert.ok(result);
+    assert.equal(result.report, null, 'stale SHA report must never be exposed alongside conflicts');
+    assert.ok(result.conflicts.some((c) => c.code === VIOLATION_CODES.BINDING_MISMATCH && c.field === 'tier'));
+    assert.ok(result.conflicts.some((c) => c.code === VIOLATION_CODES.UNAPPROVED_WAIVER && c.waiverId === 'waiver-sneaky-1'));
   });
 });

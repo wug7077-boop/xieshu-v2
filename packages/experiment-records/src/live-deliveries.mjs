@@ -2,6 +2,8 @@ import { Client, Connection } from '@temporalio/client';
 import { historyToJSON } from '@temporalio/common/proto-utils';
 import { createHash } from 'node:crypto';
 import { deliveryGateEvidence } from './delivery-gates.mjs';
+import { readDeliveryCodeGovernanceSummary } from './code-governance-evidence.mjs';
+import path from 'node:path';
 import { BRANCH, REPOSITORY } from './project-fields.mjs';
 import { projectHistoryStep } from '@xieshu-v2/experiment-trace/layers';
 import {
@@ -263,8 +265,28 @@ function stateFromHistory(history) {
   return decode(completed?.workflowExecutionCompletedEventAttributes?.result);
 }
 
+function boundWorktreePath(history) {
+  const events = history?.events ?? [];
+  const byId = new Map(events.map(event => [Number(event.eventId), event]));
+  for (let i = events.length - 1; i >= 0; i--) {
+    const completed = events[i]?.activityTaskCompletedEventAttributes;
+    if (!completed) continue;
+    const scheduled = byId.get(Number(completed.scheduledEventId))?.activityTaskScheduledEventAttributes;
+    if (!workspaceBindActivities.has(scheduled?.activityType?.name)) continue;
+    const result = decode(completed.result);
+    const wtPath = result?.binding?.receipt?.result?.worktree?.path;
+    if (result?.status === 'bound' && typeof wtPath === 'string' && path.isAbsolute(wtPath)) {
+      return wtPath;
+    }
+  }
+  return null;
+}
+
 export function createLiveDeliverySource({
   address,
+  repository: repoDir,
+  signoffRoot,
+  statePath,
   connectionFactory = (options) => Connection.lazy(options),
   clientFactory = (options) => new Client(options),
 }) {
@@ -507,6 +529,14 @@ export function createLiveDeliverySource({
       const candidateSha = isSha(candidate) ? candidate : null;
       const reason = core ? publicReason(state?.reason, phase) : undefined;
       const reviewCircuitBreaker = core ? publicReviewCircuitBreaker(state?.reviewCircuitBreaker) : undefined;
+      const codeGovernanceSummary = readDeliveryCodeGovernanceSummary({
+        repository: input.repository,
+        candidateSha,
+        repoDir,
+        signoffDir: signoffRoot ? path.join(signoffRoot, id) : undefined,
+        worktreePath: boundWorktreePath(history),
+        statePath,
+      });
       return {
         workflowId: id,
         ...(ordinaryCore && { temporalWorkflowId: selected.workflowId, workflowType: selected.type }),
@@ -539,6 +569,7 @@ export function createLiveDeliverySource({
         },
         pr, candidateSha,
         gateEvidence: deliveryGateEvidence(history, {repository: input.repository, pr, candidateSha, mergeSha}),
+        ...(codeGovernanceSummary && { codeGovernanceSummary }),
         ci: check?.checkUrl ?? null,
         ciStatus: check ? (check.head === candidate ? check.status : 'stale') : null,
         mergeSha,

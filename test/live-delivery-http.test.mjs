@@ -520,3 +520,116 @@ test('真实交付页对 evaluating-gates/closed/cancelled/failed 显示清晰�
   const conflictSummary = conflictPage.byId('delivery-list').querySelector('a[aria-current] [data-summary]');
   assert.equal(conflictSummary.textContent, `${pilot} · Issue #191 · 运行已结束 · 状态待核对`);
 });
+
+test('真实交付页同步只读展示匹配候选 SHA 的代码治理门禁明细与冲突警示，缺失或 SHA 不符时保持原样（AC1, AC2, AC3）', async () => {
+  const sha = 'e'.repeat(40);
+  const staleSha = '1'.repeat(40);
+  const baseSource = deliveryData();
+  const baseRead = baseSource.read;
+
+  // AC3: 无 codeGovernanceSummary 时保持原样，不渲染额外门禁项
+  baseSource.read = async (id) => ({ ...await baseRead(id), candidateSha: sha });
+  const legacyFacts = (await openPage(baseSource, registered(pilot))).document.getElementById('candidate-facts');
+  assert.doesNotMatch(legacyFacts.textContent, /代码治理门禁|代码治理冲突/);
+
+  // AC1: 匹配完整 40 位 candidateSha 时展示通过数、跳过数、耗时、可展开 gateId 明细与治理中心直链
+  baseSource.read = async (id) => ({
+    ...await baseRead(id),
+    candidateSha: sha,
+    codeGovernanceSummary: {
+      candidateSha: sha,
+      repository: pilot,
+      governanceUrl: '/xieshu/repo-governance/?repository=' + encodeURIComponent(pilot),
+      binding: { repository: pilot, template: 'node-js-ts@1', traits: [], tier: 'strict', manifestPath: 'docs/code-governance.json' },
+      report: {
+        commitSha: sha,
+        mode: 'ci',
+        total: 10,
+        passed: 10,
+        failed: 0,
+        warned: 0,
+        skipped: 0,
+        durationMs: 9400,
+        gates: [
+          { id: 'typecheck', status: 'pass', durationMs: 2400, skipped: false, violationCount: 0 },
+          { id: 'test', status: 'pass', durationMs: 7000, skipped: false, violationCount: 0 },
+        ],
+      },
+      conflicts: [],
+    },
+  });
+  const matchedFacts = (await openPage(baseSource, registered(pilot))).document.getElementById('candidate-facts');
+  assert.match(matchedFacts.textContent, /代码治理门禁/);
+  assert.match(matchedFacts.textContent, /10\/10 门禁通过 · 0 跳过 · 耗时 9\.4s · 匹配 SHA/);
+  const matchedBadge = matchedFacts.querySelector('.code-governance-badge');
+  assert.ok(matchedBadge);
+  assert.equal(matchedBadge.className, 'code-governance-badge is-passed');
+  assert.match(matchedFacts.textContent, /typecheck 通过 · 2\.4s/);
+  assert.match(matchedFacts.textContent, /test 通过 · 7\.0s/);
+  const link = matchedFacts.querySelector('a[data-governance-link]');
+  assert.ok(link);
+  assert.equal(link.href, '/xieshu/repo-governance/?repository=' + encodeURIComponent(pilot));
+
+  // 审查 advisory 回归：存在 warn 或 skipped 时使用 is-warn 非绿灯并展示告警计数
+  baseSource.read = async (id) => ({
+    ...await baseRead(id),
+    candidateSha: sha,
+    codeGovernanceSummary: {
+      candidateSha: sha,
+      repository: pilot,
+      governanceUrl: '/xieshu/repo-governance/?repository=' + encodeURIComponent(pilot),
+      report: {
+        commitSha: sha,
+        mode: 'local',
+        total: 3,
+        passed: 1,
+        failed: 0,
+        warned: 1,
+        skipped: 1,
+        durationMs: 1800,
+        gates: [
+          { id: 'typecheck', status: 'pass', durationMs: 1200, skipped: false, violationCount: 0 },
+          { id: 'lint', status: 'warn', durationMs: 600, skipped: false, violationCount: 1 },
+          { id: 'test', status: 'skipped', durationMs: 0, skipped: true, skipReason: 'observe', violationCount: 0 },
+        ],
+      },
+      conflicts: [],
+    },
+  });
+  const warnFacts = (await openPage(baseSource, registered(pilot))).document.getElementById('candidate-facts');
+  assert.match(warnFacts.textContent, /1\/3 门禁通过 · 1 跳过 · 1 告警 · 耗时 1\.8s · 匹配 SHA/);
+  const warnBadge = warnFacts.querySelector('.code-governance-badge');
+  assert.ok(warnBadge);
+  assert.equal(warnBadge.className, 'code-governance-badge is-warn');
+
+  // AC2: SHA 不一致的旧回执绝不渲染绿灯；存在绑定冲突或未批豁免时渲染红框警示
+  baseSource.read = async (id) => ({
+    ...await baseRead(id),
+    candidateSha: sha,
+    codeGovernanceSummary: {
+      candidateSha: sha,
+      repository: pilot,
+      governanceUrl: '/xieshu/repo-governance/?repository=' + encodeURIComponent(pilot),
+      report: {
+        commitSha: staleSha,
+        mode: 'ci',
+        total: 10,
+        passed: 10,
+        failed: 0,
+        warned: 0,
+        skipped: 0,
+        durationMs: 9400,
+        gates: [{ id: 'test', status: 'pass', durationMs: 9400, skipped: false, violationCount: 0 }],
+      },
+      conflicts: [
+        { code: 'binding-mismatch', message: '禁止降级管控档位' },
+        { code: 'unapproved-waiver', message: '豁免未在控制端批准列表登记' },
+      ],
+    },
+  });
+  const conflictFacts = (await openPage(baseSource, registered(pilot))).document.getElementById('candidate-facts');
+  assert.doesNotMatch(conflictFacts.textContent, /代码治理门禁/);
+  assert.match(conflictFacts.textContent, /代码治理冲突/);
+  assert.match(conflictFacts.textContent, /binding-mismatch/);
+  assert.match(conflictFacts.textContent, /unapproved-waiver/);
+});

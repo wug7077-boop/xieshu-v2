@@ -129,7 +129,7 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 | 列出事项对话 | `GET /threads?repository=<owner/repo>` 或 `GET /threads?session=<会话 ID>` |
 | 绑定 | `POST /threads`，正文 `{repository, issue 或 task, session}` |
 | 提交工单草稿并沿授权绑定 | `POST /issue-drafts`，正文 `{repository, issue, operationKey, expectedVersion, draft, replyTo?}` |
-| 线程全貌 | `GET /threads/{thread}`。`channel` 与 `entry` 均为 `parallel`；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号；`capabilityLabels` 给出线程能力的展示名称，`availableActions` 按能力目录、当前 `driveState.waiting.kind` 与调用方授权投影当前可办用户操作 |
+| 线程全貌 | `GET /threads/{thread}`。`channel` 与 `entry` 均为 `parallel`；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号；`capabilityLabels` 给出线程能力的展示名称，`availableActions` 按能力目录、当前 `driveState.waiting.kind` 与调用方授权投影当前可办用户操作；待合并批准且存在匹配当前完整 40 位候选 SHA 的门禁回执或绑定冲突时，附带可选只读 `codeGovernanceSummary` |
 | 按游标补读 | `GET /threads/{thread}/events?after=<游标>`，同时返回当前入口、`driveState`、`availableActions` 与 `capabilityLabels` |
 | 读取 Stop 所需事实 | 原主会话用 `GET /active-thread` 取当前绑定线程、待办及 `driveState` |
 | 申报与汇报停止 | 原主会话在仍活跃的事项用 `POST /threads/{thread}/pause` 传 `{operationKey, reason}`。Hook 用 `POST /threads/{thread}/agent-stops` 传 `{operationKey, fingerprint, reason}`。已释放事项的新停止报告返回 `409 thread-released`，原报告可沿同键回读 |

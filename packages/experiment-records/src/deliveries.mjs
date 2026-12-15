@@ -2,6 +2,7 @@ import { constants } from 'node:fs';
 import { lstat, open, readdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { deliveryGateEvidence } from './delivery-gates.mjs';
+import { readDeliveryCodeGovernanceSummary } from './code-governance-evidence.mjs';
 import path from 'node:path';
 import { projectHistoryStep } from '@xieshu-v2/experiment-trace/layers';
 import {
@@ -319,7 +320,7 @@ export function orderedTimeline(rows) {
   });
 }
 
-export function createDeliveryCatalog({ repository, signoffRoot }) {
+export function createDeliveryCatalog({ repository, signoffRoot, statePath }) {
   const docs = path.join(repository, 'docs');
   const indexes = path.join(docs, 'history');
   async function entries() {
@@ -373,14 +374,23 @@ export function createDeliveryCatalog({ repository, signoffRoot }) {
     },
     async read(id) {
       const loaded = await load(id);
-      const { index, history } = loaded;
+      const { index, history, dir, hashes } = loaded;
       const { readback, sources } = await loadSources(loaded);
       const rows = temporalTimeline(history, index);
       for (const { key, displayId, layer, source, time, title, highlighted, presentation } of sources)
         rows.push({ key, displayId, layer, source, time, title, highlighted, presentation });
+      const codeGovernanceSummary = readDeliveryCodeGovernanceSummary({
+        repository: index.repository,
+        candidateSha: index.candidateSha,
+        repoDir: repository,
+        signoffDir: dir,
+        hashes,
+        statePath,
+      });
       return {
         ...index,
         gateEvidence: deliveryGateEvidence(history, index),
+        ...(codeGovernanceSummary && { codeGovernanceSummary }),
         evidenceSource: history ? 'history' : 'index',
         githubReadback: readback,
         timeline: orderedTimeline(rows),
