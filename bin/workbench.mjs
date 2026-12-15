@@ -115,6 +115,9 @@ try {
             roots,
             repository: root,
             ...(temporalAddress ? { temporalAddress } : {}),
+            ...(process.env.XIESHU_PROJECT_STATE?.trim()
+              ? { statePath: process.env.XIESHU_PROJECT_STATE.trim() }
+              : {}),
             signoffRoot: path.join(path.dirname(common), '.xieshu', 'signoff'),
           },
         },

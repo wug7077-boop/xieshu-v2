@@ -1145,8 +1145,13 @@ function renderGovernanceReportSummary(report, governanceUrl, binding, keepOpen)
   const box = element('div', 'code-governance-summary');
   box.setAttribute('data-governance-report', 'true');
   const head = element('div', 'code-governance-summary-head');
-  const tone = report.failed > 0 ? 'is-stopped' : report.total > 0 ? 'is-enabled' : 'is-wait';
-  const summaryText = `${report.passed}/${report.total} 门禁通过 · ${report.skipped} 跳过 · 耗时 ${formatGovDuration(report.durationMs)} · 匹配 SHA` +
+  const warned = Number.isFinite(report.warned) ? report.warned : 0;
+  const skipped = Number.isFinite(report.skipped) ? report.skipped : 0;
+  const allPassed = report.total > 0 && report.passed === report.total && warned === 0 && skipped === 0;
+  const tone = report.failed > 0 ? 'is-stopped' : allPassed ? 'is-enabled' : 'is-wait';
+  const summaryText = `${report.passed}/${report.total} 门禁通过 · ${skipped} 跳过` +
+    (warned > 0 ? ` · ${warned} 告警` : '') +
+    ` · 耗时 ${formatGovDuration(report.durationMs)} · 匹配 SHA` +
     (report.failed > 0 ? ` · ${report.failed} 失败` : '');
   head.append(element('span', 'pill ' + tone, summaryText));
   if (binding?.tier) head.append(element('span', 'hint', '绑定档位 ' + binding.tier));

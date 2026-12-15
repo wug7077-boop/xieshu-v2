@@ -561,11 +561,46 @@ test('真实交付页同步只读展示匹配候选 SHA 的代码治理门禁明
   const matchedFacts = (await openPage(baseSource, registered(pilot))).document.getElementById('candidate-facts');
   assert.match(matchedFacts.textContent, /代码治理门禁/);
   assert.match(matchedFacts.textContent, /10\/10 门禁通过 · 0 跳过 · 耗时 9\.4s · 匹配 SHA/);
+  const matchedBadge = matchedFacts.querySelector('.code-governance-badge');
+  assert.ok(matchedBadge);
+  assert.equal(matchedBadge.className, 'code-governance-badge is-passed');
   assert.match(matchedFacts.textContent, /typecheck 通过 · 2\.4s/);
   assert.match(matchedFacts.textContent, /test 通过 · 7\.0s/);
   const link = matchedFacts.querySelector('a[data-governance-link]');
   assert.ok(link);
   assert.equal(link.href, '/xieshu/repo-governance/?repository=' + encodeURIComponent(pilot));
+
+  // 审查 advisory 回归：存在 warn 或 skipped 时使用 is-warn 非绿灯并展示告警计数
+  baseSource.read = async (id) => ({
+    ...await baseRead(id),
+    candidateSha: sha,
+    codeGovernanceSummary: {
+      candidateSha: sha,
+      repository: pilot,
+      governanceUrl: '/xieshu/repo-governance/?repository=' + encodeURIComponent(pilot),
+      report: {
+        commitSha: sha,
+        mode: 'local',
+        total: 3,
+        passed: 1,
+        failed: 0,
+        warned: 1,
+        skipped: 1,
+        durationMs: 1800,
+        gates: [
+          { id: 'typecheck', status: 'pass', durationMs: 1200, skipped: false, violationCount: 0 },
+          { id: 'lint', status: 'warn', durationMs: 600, skipped: false, violationCount: 1 },
+          { id: 'test', status: 'skipped', durationMs: 0, skipped: true, skipReason: 'observe', violationCount: 0 },
+        ],
+      },
+      conflicts: [],
+    },
+  });
+  const warnFacts = (await openPage(baseSource, registered(pilot))).document.getElementById('candidate-facts');
+  assert.match(warnFacts.textContent, /1\/3 门禁通过 · 1 跳过 · 1 告警 · 耗时 1\.8s · 匹配 SHA/);
+  const warnBadge = warnFacts.querySelector('.code-governance-badge');
+  assert.ok(warnBadge);
+  assert.equal(warnBadge.className, 'code-governance-badge is-warn');
 
   // AC2: SHA 不一致的旧回执绝不渲染绿灯；存在绑定冲突或未批豁免时渲染红框警示
   baseSource.read = async (id) => ({

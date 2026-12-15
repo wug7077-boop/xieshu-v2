@@ -2446,6 +2446,9 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
   const reportEl = slot().querySelector('[data-governance-report]');
   assert.ok(reportEl);
   assert.match(reportEl.textContent, /10\/10 门禁通过 · 0 跳过 · 耗时 9\.4s · 匹配 SHA/);
+  const passPill = reportEl.querySelector('.pill');
+  assert.ok(passPill);
+  assert.equal(passPill.className, 'pill is-enabled');
   const details = reportEl.querySelector('details');
   assert.ok(details);
   assert.match(details.textContent, /architecture.*通过.*1\.2s/s);
@@ -2454,6 +2457,32 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
   assert.ok(govLink);
   assert.equal(govLink.href, '/xieshu/repo-governance/?repository=acme%2Fdemo');
   assert.equal(slot().querySelector('[data-governance-conflicts]'), null);
+
+  // 审查 advisory 回归：存在 warn 或 skipped（passed < total）时绝不渲染绿灯，且展示告警计数
+  govSummary = {
+    ...govSummary,
+    report: {
+      ...govSummary.report,
+      total: 3,
+      passed: 1,
+      warned: 1,
+      skipped: 1,
+      failed: 0,
+      durationMs: 1800,
+      gates: [
+        { id: 'architecture', status: 'pass', durationMs: 1200, skipped: false, violationCount: 0 },
+        { id: 'lint', status: 'warn', durationMs: 600, skipped: false, violationCount: 1 },
+        { id: 'test', status: 'skipped', durationMs: 0, skipped: true, skipReason: 'observe-mode', violationCount: 0 },
+      ],
+    },
+  };
+  await page.tick();
+  const warnReportEl = slot().querySelector('[data-governance-report]');
+  assert.ok(warnReportEl);
+  assert.match(warnReportEl.textContent, /1\/3 门禁通过 · 1 跳过 · 1 告警 · 耗时 1\.8s · 匹配 SHA/);
+  const warnPill = warnReportEl.querySelector('.pill');
+  assert.ok(warnPill);
+  assert.equal(warnPill.className, 'pill is-wait');
 
   // AC2: 私降档位（binding-mismatch）+ 未批豁免（unapproved-waiver）在审批卡顶部红框警示，且 SHA 不一致的旧回执绝不展示绿灯
   govSummary = {

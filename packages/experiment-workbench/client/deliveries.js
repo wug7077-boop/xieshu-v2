@@ -332,10 +332,15 @@ function addCodeGovernanceSummary(list, rawSummary, candidateSha, repository) {
     wrap.dataset.governanceReport = "true";
     const head = element("div");
     head.className = "code-governance-summary-head";
-    const text = `${report.passed}/${report.total} 门禁通过 · ${report.skipped} 跳过 · 耗时 ${formatGovDuration(report.durationMs)} · 匹配 SHA` +
+    const warned = Number.isFinite(report.warned) ? report.warned : 0;
+    const skipped = Number.isFinite(report.skipped) ? report.skipped : 0;
+    const allPassed = report.total > 0 && report.passed === report.total && warned === 0 && skipped === 0;
+    const text = `${report.passed}/${report.total} 门禁通过 · ${skipped} 跳过` +
+      (warned > 0 ? ` · ${warned} 告警` : "") +
+      ` · 耗时 ${formatGovDuration(report.durationMs)} · 匹配 SHA` +
       (report.failed > 0 ? ` · ${report.failed} 失败` : "");
     const badge = element("span", text);
-    badge.className = "code-governance-badge" + (report.failed > 0 ? " is-failed" : report.total > 0 ? " is-passed" : "");
+    badge.className = "code-governance-badge " + (report.failed > 0 ? "is-failed" : allPassed ? "is-passed" : "is-warn");
     const link = element("a", "代码治理中心");
     link.href = governanceHref;
     link.className = "code-governance-link";
