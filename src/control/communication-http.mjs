@@ -174,7 +174,7 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
 export function createCommunicationServer(service, {
-  delegations, continuation, mergeApprovals, reviewRiskAcceptances, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, codeGovernance, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
+  delegations, continuation, mergeApprovals, reviewRiskAcceptances, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, codeGovernance, orchestratorRoute, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
 } = {}) {
   const subscriptions = new Set();
   const server = createServer(async (req, res) => {
@@ -205,6 +205,14 @@ export function createCommunicationServer(service, {
       if (parts.length > 6) throw notFound();
       const [version, resource, threadId, sub, requestId, tail] = parts;
       const read = method === 'GET';
+      if (orchestratorRoute && url.pathname.startsWith('/api/')) {
+        if (!['operator', 'workbench', 'agent'].includes(grant.role)) denied();
+        const handled = await orchestratorRoute({
+          req, res, pathname: url.pathname, query, readJson, grant,
+          actor: `${grant.role}:${grant.id ?? grant.session ?? 'local'}`,
+        });
+        if (handled) return;
+      }
       if (version !== 'v1') throw notFound();
 
       if (resource === 'service' && threadId === undefined) {

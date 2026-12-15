@@ -29,6 +29,7 @@ import { changeStore, commandStore } from './store/change-stream.mjs';
 import { configStore } from './store/config.mjs';
 import { clarificationStore } from './store/clarifications.mjs';
 import { communicationThreadsHaveReleaseColumn, threadStore } from './store/threads.mjs';
+import { ORCHESTRATOR_SCHEMA_DDL, orchestratorStoreForConnection } from './store/orchestrator-store.mjs';
 
 export {
   containerConfigMigrationKey,
@@ -41,7 +42,7 @@ export {
 function registryNeedsSchema(db) {
   const existing = new Set(db.prepare('SELECT type, name FROM sqlite_schema').all()
     .map(row => row.type + ':' + row.name));
-  return requiredSchema.some(key => !existing.has(key));
+  return requiredSchema.some(key => !existing.has(key)) || !existing.has('table:runs');
 }
 
 function staleStreamTriggers(db, table, marker) {
@@ -84,6 +85,7 @@ function migrateRegistry(db) {
       migrateCommunicationThreads(db);
       const newRegistry = !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='projects'").get();
       db.exec(registryDDL);
+      db.exec(ORCHESTRATOR_SCHEMA_DDL);
       if (newRegistry) {
         db.prepare(`INSERT INTO config_migrations(migration_key, phase, updated_at)
           VALUES(?, 'retired', ?)`).run(containerConfigMigrationKey, new Date().toISOString());
@@ -262,8 +264,10 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
   }
 
   const commands = commandStore(db, atomic);
+  const orchestrator = orchestratorStoreForConnection(db, { readOnly });
   return {
     close: () => db.close(),
+    orchestrator,
     transaction: atomic,
     readSnapshot: read => readSnapshot(db, read),
     foreignKeysEnabled: () => db.prepare('PRAGMA foreign_keys').get().foreign_keys === 1,
