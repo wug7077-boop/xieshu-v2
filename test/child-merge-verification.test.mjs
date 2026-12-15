@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {issueTaskId} from '../src/domain/issue-task.mjs';
 import {normalizeContinuationPlan} from '../src/domain/issue-continuation-plan.mjs';
 import {childMergeSummary, verifyChildMerge} from '../src/control/child-merge-verification.mjs';
+import {issueContinuationClient} from '../src/control/issue-continuation-client.mjs';
 
 const repository = 'example/parent';
 const actor = {role: 'agent', session: 'parent-session'};
@@ -17,6 +18,27 @@ const item = {id, kind: 'child', ready: true, step, evidence};
 const pull = {number: 79, state: 'closed', merged: true, merge_commit_sha: evidence.mergeSha,
   body: `<!-- xieshu-v2-pilot ${child} -->`, base: {repo: {full_name: repository}, ref: 'release/1'},
   head: {repo: {full_name: repository}, ref: 'xieshu/' + child, sha: evidence.sha}};
+
+test('健康检查归档后只允许回读同一父单原 Run，失效或不匹配的登记不可用', async () => {
+  const binding = {repository, threadId, issue: 77, sessionId: actor.session, continuation: {intakeRunId: 'parent-run'}};
+  const archived = {type: 'issueTaskIntake', state: 'done', workflowId: threadId + '-intake',
+    onboardPlan: 'plan', address: 'local', runId: 'parent-run', intakeRequest: {coordinationOnly: true}};
+  let operation = archived;
+  let reads = 0;
+  const invoke = issueContinuationClient({get: () => ({onboardPlan: 'plan'}), operation: () => operation},
+    {open: async () => { reads++; return {mode: 'closed'}; }});
+  assert.equal((await invoke(binding, 'read', {}, actor)).mode, 'closed');
+  const denied = {code: 'continuation-not-registered'};
+  await assert.rejects(invoke(binding, 'claim', {id}, actor), denied);
+  await assert.rejects(invoke(binding, 'result', {id, operationKey: 'key', sequence: 1, outcome: 'completed'}, actor), denied);
+  await assert.rejects(invoke({...binding, continuation: undefined}, 'read', {}, actor), denied);
+  for (const change of [{discarded: true}, {runId: undefined}, {runId: 'another'}, {onboardPlan: 'other'},
+    {intakeRequest: {}}, {state: 'unknown'}, {engineVersion: 'v2'}]) {
+    operation = {...archived, ...change};
+    await assert.rejects(invoke(binding, 'read', {}, actor), denied);
+  }
+  assert.equal(reads, 1);
+});
 
 test('子单摘要使用登记目标分支，每个完整 SHA 只出现一次，不采纳 PR 正文里的其他文本', () => {
   const text = childMergeSummary(repository, evidence, {...pull, body: pull.body + '\n错误 SHA ' + 'a'.repeat(37)});
