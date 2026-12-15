@@ -13,6 +13,7 @@ import { Client, Connection } from '@temporalio/client';
 import { NativeConnection, Worker } from '@temporalio/worker';
 import { createLiveDeliverySource } from '../../packages/experiment-records/src/live-deliveries.mjs';
 import { planIssueWorktree, prepareIssueWorktree } from '../../src/agents/issue-worktree.mjs';
+import { inspectOrcaWorkerLifecycle } from '../../src/agents/worker-dispatch.mjs';
 import { watchForChange } from '../../src/control/activity-watch.mjs';
 import { digest, grantAccess, machineCredential } from '../../src/control/communication-access.mjs';
 import { communicationClient, listenCommunication } from '../../src/control/communication-http.mjs';
@@ -20,6 +21,8 @@ import { communicationService } from '../../src/control/communication.mjs';
 import { deliveryCoreActivities } from '../../src/control/delivery-core-activities.mjs';
 import { consumeDeliveryTransitions } from '../../src/control/delivery-transition-consumer.mjs';
 import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../../src/control/issue-delivery-core.mjs';
+import { classifyDeliveryReviewFailure } from '../../src/control/issue-review.mjs';
+import { collectIssueWorkerMail } from '../../src/control/issue-worker-mail.mjs';
 import { recoverMergeApprovalCommands } from '../../src/control/merge-approval-client.mjs';
 import { pendingIssueWorkspace } from '../../src/control/run-issue-task.mjs';
 import {
@@ -32,6 +35,7 @@ import {
   parseGateManifest,
   validateReviewRiskAcceptance,
 } from '../../src/domain/delivery-core.mjs';
+import { reviewerBrief, REVIEW_REPORT_SUBJECT } from '../../src/domain/issue-review.mjs';
 import { issueTaskId, taskApprovalFile } from '../../src/domain/issue-task.mjs';
 import { matchesMergeApprovalRecord } from '../../src/domain/merge-approval.mjs';
 
@@ -2932,6 +2936,284 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
     }
   };
 
+  // #478 AC3: Real counterexamples (malformed side: "advisory" worker_done & silent worker exit without worker_done)
+  // break awaiting-review via bounded 1x deterministic retry and escalate to block-for-human + continuation wake on repeat.
+  const runReviewResilienceIntegration = async () => {
+    function makeReviewResilienceHarness(issue, {attempt0Mode, attempt1Mode}) {
+      const threadId = issueTaskId(repository, issue);
+      const dispatches = [];
+      const mailboxes = new Map();
+      const lifecycles = new Map();
+      const mergeReviewOps = [];
+      const reviewerSession = index => `33333333-3333-4333-8333-${String(issue * 10 + index).padStart(12, '0')}`;
+
+      const buildConclusion = (record, findings = []) => ({
+        delegationId: record.operationId,
+        sessionId: record.assignee.sessionId,
+        sha: target.sha,
+        checks: [{criterion: 'AC3', result: 'checked', evidence: 'fixed commit'}],
+        findings,
+        dismissed: [],
+      });
+
+      const makeBadSideFinding = () => ({
+        path: 'src/domain/issue-review.mjs',
+        line: 112,
+        side: 'advisory',
+        severity: 'advisory',
+        trigger: 'Reviewer confused severity and side',
+        impact: 'Malformed worker_done previously stalled awaiting-review',
+        evidence: 'src/domain/issue-review.mjs:112',
+        counterevidence: 'Verified schema',
+      });
+
+      const runFakeOrcaForDelegation = record => async (_program, args) => {
+        if (args[0] === 'orchestration' && args[1] === 'inbox') {
+          const messages = mailboxes.get(record.operationId) ?? [];
+          return JSON.stringify({ok: true, result: {messages, count: messages.length}});
+        }
+        if (args[0] === 'orchestration' && args[1] === 'worker-show') {
+          const state = lifecycles.get(record.assignee.dispatchId);
+          return JSON.stringify({ok: true, result: state});
+        }
+        throw new Error('Unexpected fake Orca call: ' + args.join(' '));
+      };
+
+      const evaluateReviewOp = async (context, operationId) => {
+        const record = store.issueDelegations(threadId).find(item => item.operationId === operationId);
+        assert.ok(record, 'delegation must be persisted before candidate-review/merge-review');
+        const thread = store.communicationThread(threadId);
+        let conclusion;
+        const alerts = [];
+        const fakeRun = runFakeOrcaForDelegation(record);
+        const receipt = await collectIssueWorkerMail(store, thread, {}, (_delegation, observed) => {
+          conclusion ??= observed;
+          return {duplicate: false};
+        }, {
+          run: fakeRun,
+          operationId,
+          recordAlert: (_delegation, alert) => {
+            alerts.push(alert);
+            return {duplicate: false};
+          },
+        });
+        if (conclusion) {
+          return {...evidence(context, 'pass'), receipt: {kind: 'review', delegationId: operationId, sha: target.sha}};
+        }
+        const lifecycle = await inspectOrcaWorkerLifecycle(record.assignee.dispatchId, undefined, fakeRun);
+        const anomaly = classifyDeliveryReviewFailure({
+          delegationId: operationId,
+          sha: target.sha,
+          rejected: receipt.rejected,
+          alerts,
+          lifecycle,
+        });
+        if (anomaly) {
+          return {...evidence(context, 'block-for-human'), reason: anomaly.reason, receipt: anomaly.receipt};
+        }
+        return {...evidence(context, 'wait'), reason: 'review-pending'};
+      };
+
+      return {
+        dispatches,
+        mergeReviewOps,
+        effects: {
+          'review-dispatch': {
+            async dispatch(key, context) {
+              const attempt = context.reviewRecovery?.attempt ?? 0;
+              const mode = attempt === 0 ? attempt0Mode : attempt1Mode;
+              const operationId = `del-478-${issue}-attempt-${attempt}`;
+              const sessionId = reviewerSession(attempt);
+              const runNative = `run_review_${issue}_${attempt}`;
+              const taskNative = `task_review_${issue}_${attempt}`;
+              const dispatchNative = `ctx_review_${issue}_${attempt}`;
+              const sender = {
+                handle: `orca_session_id:${sessionId}`,
+                paneKey: `structured-agent-session-${sessionId}:pane-${attempt}`,
+              };
+              const thread = store.communicationThread(threadId);
+              const record = {
+                threadId,
+                repository,
+                issue,
+                operationId,
+                deliveryReview: true,
+                reviewRequired: true,
+                deliveryGateKey: key,
+                status: 'assigned',
+                owner: {mainSessionId: thread.sessionId, runId: context.instanceId},
+                target: {id: `repo::review-${issue}-${attempt}`},
+                scope: {
+                  kind: 'review',
+                  baseSha: target.sha,
+                  review: {
+                    mode: 'full',
+                    diffBaseSha: target.baseSha,
+                    ...(context.reviewRecovery?.priorFailureSummary && {
+                      retrySummary: context.reviewRecovery.priorFailureSummary,
+                    }),
+                  },
+                },
+                assignee: {runId: runNative, taskId: taskNative, dispatchId: dispatchNative, sessionId, worktreeId: `repo::review-${issue}-${attempt}`, sender},
+              };
+              record.brief = reviewerBrief(record, {retryNotice: context.reviewRecovery?.priorFailureSummary}).join('\n');
+              store.putIssueDelegation(record);
+              dispatches.push({attempt, key, operationId, brief: record.brief, recovery: context.reviewRecovery});
+
+              if (mode === 'malformed-side') {
+                mailboxes.set(operationId, [{
+                  id: `msg-${issue}-malformed-${attempt}`,
+                  sequence: 1,
+                  run_id: runNative,
+                  to_handle: 'run:' + runNative,
+                  from_handle: sender.handle,
+                  sender_pane_key: sender.paneKey,
+                  type: 'worker_done',
+                  subject: REVIEW_REPORT_SUBJECT,
+                  created_at: '2026-12-15T16:10:00Z',
+                  payload: JSON.stringify({taskId: taskNative, dispatchId: dispatchNative, outcome: 'succeeded'}),
+                  body: JSON.stringify(buildConclusion(record, [makeBadSideFinding()])),
+                }]);
+                lifecycles.set(dispatchNative, {
+                  dispatchId: dispatchNative, state: 'completed', stage: 'settled', liveness: 'exited', terminalState: 'released',
+                });
+              } else if (mode === 'silent-exit') {
+                mailboxes.set(operationId, []);
+                lifecycles.set(dispatchNative, {
+                  dispatchId: dispatchNative, state: 'failed', stage: 'turn_failed', liveness: 'exited', terminalState: 'released',
+                });
+              } else if (mode === 'valid-pass') {
+                mailboxes.set(operationId, [{
+                  id: `msg-${issue}-valid-${attempt}`,
+                  sequence: 1,
+                  run_id: runNative,
+                  to_handle: 'run:' + runNative,
+                  from_handle: sender.handle,
+                  sender_pane_key: sender.paneKey,
+                  type: 'worker_done',
+                  subject: REVIEW_REPORT_SUBJECT,
+                  created_at: '2026-12-15T16:12:00Z',
+                  payload: JSON.stringify({taskId: taskNative, dispatchId: dispatchNative, outcome: 'succeeded'}),
+                  body: JSON.stringify(buildConclusion(record, [])),
+                }]);
+                lifecycles.set(dispatchNative, {
+                  dispatchId: dispatchNative, state: 'completed', stage: 'settled', liveness: 'exited', terminalState: 'released',
+                });
+              }
+              return applied({operationId});
+            },
+            reconcile: assert.fail,
+          },
+        },
+        reads: {
+          'candidate-review': context => evaluateReviewOp(context, context.stageOutcomes['review-dispatch']?.receipt?.operationId),
+          'merge-review': context => {
+            mergeReviewOps.push(context.review?.operationId);
+            return evaluateReviewOp(context, context.review?.operationId);
+          },
+        },
+      };
+    }
+
+    await Promise.all([
+      // ①a: Malformed side: "advisory" worker_done -> auto retry 1x -> valid conclusion -> publishes and merges.
+      (async () => {
+        const harness = makeReviewResilienceHarness(91, {attempt0Mode: 'malformed-side', attempt1Mode: 'valid-pass'});
+        const history = await runIssue(91, async ({handle, runId, threadId}) => {
+          await phase(handle, 'awaiting-approval');
+          await handle.executeUpdate('approve', {args: [approval]});
+          const end = await handle.result();
+          assert.equal(end.phase, 'merged');
+          assert.equal(end.mergeSha, mergeSha);
+          assert.equal(harness.dispatches.length, 2);
+          assert.notEqual(harness.dispatches[0].key, harness.dispatches[1].key);
+          assert.equal(harness.dispatches[1].attempt, 1);
+          assert.match(harness.dispatches[1].brief, /自动补派重审提醒.*invalid-review-side.*findings\[0\]\.side/);
+          assert.deepEqual(harness.mergeReviewOps, [harness.dispatches[1].operationId]);
+          const intents = store.gateIntents({instanceId: runId, stage: 'pre-publish', targetSha: target.sha})
+            .filter(intent => intent.gateId === 'review-dispatch');
+          assert.deepEqual(intents.map(intent => intent.provider).sort(), ['review-dispatch', 'review-dispatch:retry-1']);
+          assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'review.retrying').length, 1);
+        }, {effects: harness.effects, reads: harness.reads});
+        await Worker.runReplayHistory({workflowBundle}, history, history.events[0].workflowExecutionStartedEventAttributes.workflowId);
+      })(),
+
+      // ①b: Malformed worker_done twice -> stops at 1 retry and transitions to block-for-human with continuation wake.
+      (async () => {
+        const harness = makeReviewResilienceHarness(92, {attempt0Mode: 'malformed-side', attempt1Mode: 'malformed-side'});
+        const history = await runIssue(92, async ({handle, runId, threadId}) => {
+          const blocked = await until('issue 92 escalates repeated malformed review to block-for-human', async () => {
+            const current = await handle.query('state');
+            return current.phase === 'awaiting-review' && current.verdict === 'block-for-human' && current;
+          });
+          assert.match(blocked.reason, /invalid-review-side/);
+          assert.match(blocked.reason, /findings\[0\]\.side/);
+          assert.match(blocked.reason, /msg-92-malformed-1/);
+          assert.equal(harness.dispatches.length, 2);
+          const {items} = await handle.query('continuationState');
+          assert.equal(items.length, 1);
+          assert.equal(items[0].ready, true);
+          assert.match(items[0].next, /invalid-review-side/);
+          consumeDeliveryTransitions(store);
+          const wakes = store.pendingWakeOutbox(threadId);
+          assert.equal(wakes.length, 1);
+          assert.deepEqual(wakes[0].pendingItemIds, [items[0].id]);
+          assert.equal(store.threadDriveSnapshot(threadId).delivery.verdict, 'block-for-human');
+          assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'review.retrying').length, 1);
+          await handle.cancel();
+          await assert.rejects(handle.result());
+        }, {effects: harness.effects, reads: harness.reads, terminal: 'CANCELED'});
+        await Worker.runReplayHistory({workflowBundle}, history, history.events[0].workflowExecutionStartedEventAttributes.workflowId);
+      })(),
+
+      // ②a: Silent exit (liveness: exited, terminalState: released) -> auto retry 1x -> valid conclusion -> merges.
+      (async () => {
+        const harness = makeReviewResilienceHarness(93, {attempt0Mode: 'silent-exit', attempt1Mode: 'valid-pass'});
+        const history = await runIssue(93, async ({handle, runId, threadId}) => {
+          await phase(handle, 'awaiting-approval');
+          await handle.executeUpdate('approve', {args: [approval]});
+          const end = await handle.result();
+          assert.equal(end.phase, 'merged');
+          assert.equal(end.mergeSha, mergeSha);
+          assert.equal(harness.dispatches.length, 2);
+          assert.notEqual(harness.dispatches[0].key, harness.dispatches[1].key);
+          assert.match(harness.dispatches[1].brief, /自动补派重审提醒.*review-worker-exited.*liveness=exited/);
+          assert.deepEqual(harness.mergeReviewOps, [harness.dispatches[1].operationId]);
+          assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'review.retrying').length, 1);
+        }, {effects: harness.effects, reads: harness.reads});
+        await Worker.runReplayHistory({workflowBundle}, history, history.events[0].workflowExecutionStartedEventAttributes.workflowId);
+      })(),
+
+      // ②b: Silent exit twice -> stops at 1 retry and transitions to block-for-human with workerState + continuation wake.
+      (async () => {
+        const harness = makeReviewResilienceHarness(94, {attempt0Mode: 'silent-exit', attempt1Mode: 'silent-exit'});
+        const history = await runIssue(94, async ({handle, runId, threadId}) => {
+          const blocked = await until('issue 94 escalates repeated exited reviewer to block-for-human', async () => {
+            const current = await handle.query('state');
+            return current.phase === 'awaiting-review' && current.verdict === 'block-for-human' && current;
+          });
+          assert.match(blocked.reason, /review-worker-exited/);
+          assert.match(blocked.reason, /liveness=exited/);
+          assert.match(blocked.reason, /terminalState=released/);
+          assert.equal(harness.dispatches.length, 2);
+          const {items} = await handle.query('continuationState');
+          assert.equal(items.length, 1);
+          assert.equal(items[0].ready, true);
+          assert.match(items[0].next, /review-worker-exited/);
+          consumeDeliveryTransitions(store);
+          const wakes = store.pendingWakeOutbox(threadId);
+          assert.equal(wakes.length, 1);
+          assert.deepEqual(wakes[0].pendingItemIds, [items[0].id]);
+          assert.equal(store.threadDriveSnapshot(threadId).delivery.verdict, 'block-for-human');
+          assert.equal(store.transitionEvents(threadId, runId).filter(row => row.kind === 'review.retrying').length, 1);
+          await handle.cancel();
+          await assert.rejects(handle.result());
+        }, {effects: harness.effects, reads: harness.reads, terminal: 'CANCELED'});
+        await Worker.runReplayHistory({workflowBundle}, history, history.events[0].workflowExecutionStartedEventAttributes.workflowId);
+      })(),
+    ]);
+  };
+
   const approvalResults = await Promise.allSettled([
     runMergeApprovalIntegration(),
     runReviewRiskIntegration(),
@@ -2940,5 +3222,7 @@ export async function runDeliveryCoreRecoveryScenarios({run, target, until, stor
   const approvalFailed = approvalResults.find(result => result.status === 'rejected');
   if (approvalFailed) throw approvalFailed.reason;
 
-  console.log('deliveryCoreV2 #328+: 44 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence, #420 4330 merge-approval, #421 4330 review-risk-acceptance & #447 pre-create workspace recovery/restart/refusal/replay, unsent create & conflicting receipt)');
+  await runReviewResilienceIntegration();
+
+  console.log('deliveryCoreV2 #328+: 48 scenarios passed (report recovery, publication binding, ordered gates, merge receipts, reconciliation timers, feedback drift escape, review circuit breaker, risk acceptance, legacy v3 cold-start, TD-02 compaction/backoff/history-budget/slice-repair/T1+T2 timing convergence, #420 4330 merge-approval, #421 4330 review-risk-acceptance, #447 pre-create workspace recovery/restart/refusal/replay & #478 review malformed/exited auto-retry + block-for-human wake)');
 }

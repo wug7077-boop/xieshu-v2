@@ -55,12 +55,19 @@ const legacyRerunV2Manifest = parseGateManifest(
 );
 const legacyReviewV2Manifest = parseGateManifest(
   issueDeliveryManifest.entries.map(entry =>
-    ['candidate-review', 'merge-review', 'author-feedback'].includes(entry.id) ? pinAt(entry, 'v2') : entry),
+    entry.id === 'review-dispatch' ? pinAt(entry, 'v1')
+      : ['candidate-review', 'merge-review', 'author-feedback'].includes(entry.id) ? pinAt(entry, 'v2') : entry),
 );
 const legacyReviewV3Manifest = parseGateManifest(
   issueDeliveryManifest.entries.map(entry =>
-    ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v3')
-      : entry.id === 'author-feedback' ? pinAt(entry, 'v2') : entry),
+    entry.id === 'review-dispatch' ? pinAt(entry, 'v1')
+      : ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v3')
+        : entry.id === 'author-feedback' ? pinAt(entry, 'v2') : entry),
+);
+const legacyReviewV4Manifest = parseGateManifest(
+  issueDeliveryManifest.entries.map(entry =>
+    entry.id === 'review-dispatch' ? pinAt(entry, 'v1')
+      : ['candidate-review', 'merge-review'].includes(entry.id) ? pinAt(entry, 'v4') : entry),
 );
 
 function git(args, cwd) {
@@ -638,7 +645,7 @@ test('AC3: push-initial-candidate@v2 and publish-candidate@v2 persist and forwar
 
 test('AC4: historical v1, verified-rerun@v2, and review@v2 pins load cleanly, stay byte-for-byte unchanged, and reconcile legacy intents', async t => {
   // 1. Validate all 4 stages across all 5 manifest generations (all-v1, v1+rerun@v2, review@v2, review@v3, latest review@v4+feedback@v3).
-  for (const manifest of [legacyV1Manifest, legacyRerunV2Manifest, legacyReviewV2Manifest, legacyReviewV3Manifest, issueDeliveryManifest]) {
+  for (const manifest of [legacyV1Manifest, legacyRerunV2Manifest, legacyReviewV2Manifest, legacyReviewV3Manifest, legacyReviewV4Manifest, issueDeliveryManifest]) {
     const fixture = await createFixture(t, {manifest});
     for (const stage of ['pre-publish', 'candidate', 'pre-merge', 'feedback']) {
       fixture.activities.validateGateStage({

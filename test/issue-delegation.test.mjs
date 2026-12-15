@@ -1385,7 +1385,7 @@ test('#145 AC1–AC2: 简报写明字段上限，超限可按字段修正并由�
     {code: 'invalid-review-text', field: '核对证据', limit: 1000, actual: 1618,
       message: /核对证据.*不超过 1000 字符.*当前 1618 字符/u});
   const bulk = await f.main.collectWorkerReports(f.id);
-  assert.deepEqual(bulk.rejected, [{messageId: oversized, code: 'invalid-review-text',
+  assert.deepEqual(bulk.rejected, [{messageId: oversized, type: 'worker_done', code: 'invalid-review-text',
     error: '核对证据须为不超过 1000 字符的非空文本（当前 1618 字符）', field: '核对证据', limit: 1000, actual: 1618}]);
   assert.equal((await f.main.delegations(f.id)).review.status, 'awaiting-review');
 

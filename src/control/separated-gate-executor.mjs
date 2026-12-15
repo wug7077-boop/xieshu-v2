@@ -13,7 +13,12 @@ export function ensureIntent(store, binding, options) {
 
 export function effectBinding(context, provider) {
   const {repository, pr, branch, sha: targetSha, baseSha, policyDigest} = context.target;
-  return {instanceId: context.instanceId, gateId: context.gate.id, stage: context.stage, provider: provider.provider,
+  const retryAttempt = context.gate?.id === 'review-dispatch' &&
+    Number.isSafeInteger(context.reviewRecovery?.attempt) && context.reviewRecovery.attempt > 0
+    ? context.reviewRecovery.attempt
+    : 0;
+  const boundProvider = retryAttempt > 0 ? `${provider.provider}:retry-${retryAttempt}` : provider.provider;
+  return {instanceId: context.instanceId, gateId: context.gate.id, stage: context.stage, provider: boundProvider,
     repository, pr, branch, targetSha, baseSha, policyDigest, round: context.round};
 }
 
