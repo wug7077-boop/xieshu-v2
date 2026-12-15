@@ -147,22 +147,3 @@ test('xieshu task submits single-pr-delivery directly to xieshu-daemon without T
   assert.equal(list.runs.length, 1);
   assert.equal(list.runs[0].runId, receipt.run.runId);
 });
-
-test('issue continuation starter resolves from INIT_CWD or an explicitly supplied checkout', t => {
-  const {home, tree, source, env, fixture} = externalWorktree(t);
-  const activity = new URL('../src/control/issue-continuation-activities.mjs', import.meta.url).href;
-  const script = `
-    import {resolveIssueContinuationStarter} from ${JSON.stringify(activity)};
-    const orca = {locate: async (repository, session) => ({state: 'busy', workspaceIdentity: repository + ':' + session})};
-    console.log(JSON.stringify([
-      await resolveIssueContinuationStarter(${JSON.stringify(repository)}, orca),
-      await resolveIssueContinuationStarter(${JSON.stringify(repository)}, orca, {cwd: process.argv[1]}),
-    ]));
-  `;
-  const result = execFileSync(process.execPath, ['--input-type=module', '-e', script, source],
-    {cwd: home, env: {...env, INIT_CWD: tree}, encoding: 'utf8', timeout: 10_000});
-  assert.deepEqual(JSON.parse(result), [session, other].map(sessionId => ({
-    sessionId, workspaceIdentity: repository + ':' + sessionId,
-  })));
-  assert.deepEqual(fixture.lookups(), [tree, source]);
-});

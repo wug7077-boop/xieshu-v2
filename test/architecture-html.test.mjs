@@ -16,9 +16,12 @@ const model = JSON.parse(readFileSync(path.join(rootDir, 'docs/explanation/desig
 test('collectArchitectureFacts extracts exact real counts from current codebase', async () => {
   const facts = await collectArchitectureFacts(rootDir);
 
-  assert.equal(facts.storage.registry.count, 46);
+  assert.equal(facts.storage.registry.count, 44);
+  assert.equal(facts.storage.registry.kernelCount, 7);
   assert.ok(facts.storage.registry.tables.includes('code_governance_bindings'));
   assert.ok(facts.storage.registry.tables.includes('code_governance_waivers'));
+  assert.ok(facts.storage.registry.tables.includes('runs'));
+  assert.ok(facts.storage.registry.tables.includes('resource_locks'));
   assert.equal(facts.storage.writerClaims.count, 4);
   assert.ok(facts.storage.writerClaims.tables.includes('readonly_workspaces'));
   assert.equal(facts.storage.scopeExtensions.count, 1);
@@ -32,14 +35,14 @@ test('collectArchitectureFacts extracts exact real counts from current codebase'
   assert.ok(!facts.agents.acceptanceCapabilities.includes('writer-claim'));
   assert.ok(!facts.agents.acceptanceCapabilities.includes('pr-merge'));
 
-  assert.equal(facts.packages.total, 18);
-  assert.equal(facts.packages.dshBundles.length, 14);
+  assert.equal(facts.packages.total, 19);
+  assert.equal(facts.packages.dshBundles.length, 15);
   assert.equal(facts.packages.sharedLibraries.length, 4);
-  assert.equal(facts.routes.length, 13);
+  assert.equal(facts.routes.length, 14);
   assert.equal(facts.workbenchCommands.length, 6);
 
-  assert.equal(facts.workflows.topLevel.length, 6);
-  assert.equal(facts.workflows.helpers.length, 1);
+  assert.equal(facts.workflows.topLevel.length, 4);
+  assert.equal(facts.workflows.helpers.length, 0);
 
   assert.deepEqual(
     facts.agents.managed.map(item => [item.id, item.supportsPreToolGuard, item.supportsObserverCli]),
@@ -82,10 +85,10 @@ test('verifyArchitectureModel catches dead paths, false edge claims, and unmappe
   assert.match(badEdgeResult.errors[0], /证据模式未在/);
 
   const driftedFacts = structuredClone(facts);
-  driftedFacts.workflows.files.push('src/engine/unregistered-workflow.ts');
+  driftedFacts.workflows.files.push('src/control/orchestrator/flows/unregistered-flow.mjs');
   const unmappedResult = verifyArchitectureModel(model, driftedFacts, rootDir);
   assert.equal(unmappedResult.ok, false);
-  assert.match(unmappedResult.errors[0], /unregistered-workflow\.ts/);
+  assert.match(unmappedResult.errors[0], /unregistered-flow\.mjs/);
 });
 
 test('verifyArchitectureModel enforces control authority invariants, read-only acceptance, and mandatory critical evidence', async () => {

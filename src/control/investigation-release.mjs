@@ -8,7 +8,6 @@ import { communicationError } from '../domain/communication.mjs';
 import { draftPath, freezeDraft, pinnedDraft, readTopicFile, sha, textVersion, topicGit } from './clarification-files.mjs';
 import { currentTopic, registeredProject, requireFields, resolveTopic, reviewedDraft, transaction } from './clarification-session.mjs';
 import { threadBusinessContext } from './communication-access.mjs';
-import { acceptanceDefinition } from '../business/acceptance/index.mjs';
 import { operatorInteractionChannel } from './config-read.mjs';
 import {
   investigationState,
@@ -209,7 +208,7 @@ function approvalThread(ctx, decision, channel) {
 }
 
 export function requireInvestigationCapability(store, thread) {
-  if (threadBusinessContext(store, thread).businessType === acceptanceDefinition.businessType) {
+  if (threadBusinessContext(store, thread).businessType === 'acceptance') {
     throw communicationError(403, 'capability-required', '只读验收不受理调查派发');
   }
 }

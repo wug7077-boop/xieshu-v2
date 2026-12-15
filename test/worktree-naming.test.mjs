@@ -14,7 +14,6 @@ import { clarificationDisplayName, governanceDisplayName, initialDisplayName, is
   parseWorktreeMarker, workerCategoryDisplayName, workerDisplayName, workerRole } from '../src/domain/worktree-naming.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { setSetting } from './fixtures/config-settings.mjs';
-import { governanceActivities } from '../src/control/governance-activities.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { delegationTreeNaming, namingReasonText, namingView, noteWorktreeBindings, recordNamingResult, recordTreeNaming,
   saveIssueTreeNaming, saveWorktreeName } from '../src/control/worktree-naming.mjs';
@@ -490,68 +489,6 @@ test('既有树用于切片或整合时只记绑定，登记库不可用时只�
   await noteWorktreeBindings([{ repository: REPOSITORY, identity: 'wt2:codex', kind: 'slice', operationKey: 'slice-1' }], { warn: message => warnings.push(message) });
   assert.deepEqual(await (await import('node:fs/promises')).stat(path.join(path.dirname(filename), 'missing')).then(() => true, () => false), false);
   assert.deepEqual(warnings, []);
-});
-
-test('文档治理树：新建时按任务用途命名并落库，开关停用时跳过；续办既有树只按现值记录', async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-worktree-governance-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const source = path.join(root, 'repo');
-  const git = (args, cwd) => command('git', args, cwd);
-  await git(['init', '--quiet', '-b', 'main', source]);
-  for (const [key, value] of [['user.name', 'Governance Tree'], ['user.email', 'governance@example.invalid']]) {
-    await git(['config', key, value], source);
-  }
-  await git(['commit', '--allow-empty', '--quiet', '-m', 'base'], source);
-  const baseSha = (await git(['rev-parse', 'HEAD'], source)).trim();
-  await git(['update-ref', 'refs/remotes/origin/main', baseSha], source);
-  await git(['remote', 'add', 'origin', 'https://github.com/acme/demo.git'], source);
-  const { store, filename } = await registry(t);
-  const trees = [];
-  const run = async (program, args, cwd) => {
-    if (program === 'git') return git(args, cwd);
-    const [group, action] = args;
-    const option = flag => args[args.indexOf(flag) + 1];
-    const reply = result => JSON.stringify({ ok: true, result });
-    if (group === 'repo' && action === 'list') return reply({ repos: [{ ...repo, path: source }] });
-    if (group === 'worktree' && action === 'create') {
-      const target = path.join(root, 'tree-' + trees.length);
-      await git(['worktree', 'add', '-b', option('--branch'), target, option('--base-branch')], source);
-      const tree = { id: repo.id + '::' + target, repoId: repo.id, projectId: 'github:' + REPOSITORY,
-        identity: { key: 'wt2:governance-' + trees.length }, path: target, branch: 'refs/heads/' + option('--branch'),
-        baseRef: option('--base-branch'), comment: option('--comment'), displayName: option('--name') };
-      trees.push(tree);
-      return reply({ worktree: tree });
-    }
-    if (group === 'worktree' && action === 'list') return reply({ worktrees: trees, truncated: false });
-    if (group === 'worktree' && ['show', 'set'].includes(action)) {
-      const tree = trees.find(tree => 'identity:' + tree.identity.key === option('--worktree'));
-      if (action === 'set') tree.displayName = option('--display-name');
-      return reply({ worktree: tree });
-    }
-    throw new Error('unexpected Orca command ' + args.join(' '));
-  };
-  const activities = governanceActivities({ run, store, repoInfo: async () => ({ id: 'R_gov', full_name: REPOSITORY }),
-    tip: async () => baseSha });
-  const task = digit => ({ id: 'governance-' + digit.repeat(56), repository: REPOSITORY, repositoryId: 'R_gov',
-    baseBranch: 'main', baseSha, branch: 'xieshu/governance-' + digit.repeat(56), planId: digit.repeat(64) });
-  const first = task('1');
-  assert.deepEqual(await activities.createGovernanceWorkspace(first), { status: 'ok',
-    workspace: { identity: 'wt2:governance-0', id: trees[0].id, path: trees[0].path, branch: first.branch } });
-  assert.deepEqual([trees[0].displayName, store.worktreeNames().map(({ state, reason, plannedName, operationKey }) => [state, reason, plannedName, operationKey])],
-    ['文档治理 · main · 11111111', [['confirmed', 'orca-readback', '文档治理 · main · 11111111', first.id]]]);
-  // 续办既有治理树：沿原校验，只按现值记录，不改名。
-  trees[0].displayName = '人工命名';
-  assert.equal((await activities.recoverGovernanceWorkspace(first)).status, 'ok');
-  assert.deepEqual([trees[0].displayName, store.worktreeName(REPOSITORY, 'wt2:governance-0').reason], ['人工命名', 'manual-name']);
-  // AC2：开关停用时新建的治理树保留初始名称，记为跳过。
-  await setSetting('orca.worktreeDisplayName', false, { filename });
-  const second = task('2');
-  assert.equal((await activities.createGovernanceWorkspace(second)).status, 'ok');
-  assert.deepEqual([trees[1].displayName, store.worktreeName(REPOSITORY, 'wt2:governance-1').state, store.worktreeName(REPOSITORY, 'wt2:governance-1').reason],
-    ['治理-' + second.id.slice(-12), 'skipped', 'plugin-disabled']);
-  await setSetting('orca.worktreeDisplayName', true, { filename });
-  assert.equal((await activities.createGovernanceWorkspace(task('3'))).status, 'ok');
-  assert.equal(trees[2].displayName, '文档治理 · main · 33333333');
 });
 
 // 真实的项目 CLI 进程、可执行的 Orca 替身与临时登记库：盘点、补名与续办都在隔离环境里办理。

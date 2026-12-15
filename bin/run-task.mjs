@@ -1,13 +1,8 @@
 #!/usr/bin/env node
-import { pilotFile, runIssueTask } from '../src/control/run-issue-task.mjs';
-import { validateDeliveryEngine } from '../src/control/delivery-engine.mjs';
+import { readFile } from 'node:fs/promises';
+import { submitIssueTaskToDaemon } from '../src/control/orchestrator/cli.mjs';
 
 const args = process.argv.slice(2);
-
-if (args[0] && args[0] !== 'writer' && !args[0].startsWith('-')) {
-  throw new Error('V1 位置参数开工已退场，请使用 --issue、--slices、--publish-slices 或 --coordinate');
-}
-if (['--issue', '--coordinate'].includes(args[0])) validateDeliveryEngine(process.env.XIESHU_DELIVERY_ENGINE);
 
 function issueNumber(value) {
   if (!/^[1-9]\d*$/.test(value ?? '') || !Number.isSafeInteger(Number(value))) {
@@ -15,38 +10,26 @@ function issueNumber(value) {
   }
   return Number(value);
 }
-if (args[0] === 'writer' && ['start','status','release'].includes(args[1])) {
+
+if (args[0] === 'writer' && ['start', 'status', 'release'].includes(args[1])) {
   const { runWriter } = await import('../src/control/run-writer.mjs');
   const result = await runWriter(args.slice(1));
   console.log(JSON.stringify(result));
   if (!['confirmed', 'released', 'already-released', 'held', 'free'].includes(result.status)) process.exitCode = 1;
-} else if (!process.env.TEMPORAL_ADDRESS) {
-  throw new Error('需要指定 TEMPORAL_ADDRESS');
-} else if (args[0] === '--publish-slices') {
-  const {runSlicePrDelivery} = await import('../src/control/run-slice-pr-delivery.mjs');
-  await runSlicePrDelivery(args.slice(1));
-} else if (args[0] === '--slices') {
-  const {runSlices} = await import('../src/control/run-slices.mjs');
-  await runSlices(args.slice(1));
-} else if (args[0] === '--coordinate') {
-  if (args.length > 3) throw new Error('用法：npm run task -- --coordinate <编号> [项目清单]');
-  await runIssueTask(issueNumber(args[1]), args[2] ?? pilotFile, {coordinationOnly: true});
 } else if (args[0] === '--issue') {
   const issue = issueNumber(args[1]);
-  if (args[2] === '--slices') {
-    const { runSlices } = await import('../src/control/run-slices.mjs');
-    await runSlices(args.slice(3), {issue});
-  } else {
-    const rest = args.slice(2);
-    const acceptAt = rest.indexOf('--accept');
-    let acceptance;
-    if (acceptAt >= 0) {
-      acceptance = rest.splice(acceptAt, 2)[1];
-      if (acceptance !== 'read-only') throw new Error('只支持 --accept read-only（只读验收）');
-    }
-    if (rest.length > 1) throw new Error('用法：npm run task -- --issue <编号> [项目清单] [--accept read-only]');
-    await runIssueTask(issue, rest[0] ?? pilotFile, acceptance ? { acceptance } : {});
+  let repository = process.env.XIESHU_REPOSITORY;
+  if (args[2] && !args[2].startsWith('-')) {
+    const profile = JSON.parse(await readFile(args[2], 'utf8'));
+    repository = profile.repository;
   }
+  if (!repository) throw new Error('请指定项目清单文件或运行 xieshu task <工单号>');
+  const receipt = await submitIssueTaskToDaemon({ repository, issue, cwd: process.cwd() });
+  console.log(JSON.stringify(receipt, null, 2));
+} else if (['--slices', '--publish-slices'].includes(args[0])) {
+  throw new Error('并行双切片流程已按 ADR-0004 退场，请使用 xieshu run start parent-multi-agent');
+} else if (args[0] === '--coordinate') {
+  throw new Error('旧协调模式已合并至 parent-multi-agent，请使用 xieshu run start parent-multi-agent');
 } else {
-  throw new Error('用法：npm run task -- writer|--issue|--slices|--publish-slices|--coordinate');
+  throw new Error('用法：npm run task -- writer <start|status|release> | --issue <工单号> <项目清单>（推荐使用 xieshu task <工单号>）');
 }

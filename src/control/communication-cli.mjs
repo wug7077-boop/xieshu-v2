@@ -12,19 +12,13 @@ import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationCli
 import { deliverPending, manageCommunicationHooks } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
 import { issueDelegationClient } from './issue-delegation-client.mjs';
-import { consumeDeliveryTransitions } from './delivery-transition-consumer.mjs';
-import { recoverDeliveryContinuationCommands } from './delivery-continuation-client.mjs';
-import { mergeApprovalClient, recoverMergeApprovalCommands } from './merge-approval-client.mjs';
-import { recoverReviewRiskAcceptanceCommands, reviewRiskAcceptanceClient } from './review-risk-acceptance-client.mjs';
-import { issueContinuationClient } from './issue-continuation-client.mjs';
-import { canVerifyChildMerge } from '../domain/issue-continuation.mjs';
-import { verifyChildMerge } from './child-merge-verification.mjs';
 import { readIssueMerge } from './issue-merge-readback.mjs';
 import { issueObserver } from './issue-observer.mjs';
 import { agentCatalog, listAgentProfiles, listRoleAgentModels } from './agent-profiles.mjs';
 import { codeGovernanceControl } from './code-governance.mjs';
 import { workbenchCommands } from './workbench-commands.mjs';
 import { wakeGateway } from './wake-gateway.mjs';
+import { createDefaultOrchestrator, createOrchestratorRoute } from './orchestrator/index.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
@@ -118,15 +112,13 @@ async function serve(values) {
     integer(process.env.XIESHU_WAKE_CLAIM_TIMEOUT_MS, '唤醒认领时限（毫秒）');
   const store = openProjectStore(storePath);
   const observer = issueObserver(store);
-  const service = communicationService(store, {storePath, observer, readMerge: readIssueMerge,
-    mergeApprovals: mergeApprovalClient(store),
-    reviewRiskAcceptances: reviewRiskAcceptanceClient(store)});
+  const orchestrator = createDefaultOrchestrator({ store: store.orchestrator });
+  const service = communicationService(store, {storePath, observer, readMerge: readIssueMerge});
   let listening;
   const gateway = wakeGateway(store, storePath, {api: () => listening.url, claimTimeoutMs,
-    senderProbeIntervalMs: 15_000, senderHealthTtlMs: 25_000, blockedLookupTtlMs: 8_000,
     refreshMergedDelivery: service.refreshMergedDelivery, collectWakeReports: service.collectWakeReports,
     recordWakeOverdue: service.recordWakeOverdue});
-  let waking, recovering, recoveringApprovals, recoveringRiskAcceptances;
+  let waking;
   let wakeQueued = false;
   let closed = false;
   const triggerWakePoll = () => {
@@ -145,8 +137,9 @@ async function serve(values) {
     listening = await listenCommunication(service,
       {
         port, workbenchCommands: workbenchCommands(store), wakeGateway: gateway, onWakeQueued: triggerWakePoll,
-        delegations: issueDelegationClient(store), continuation: issueContinuationClient(store),
+        delegations: issueDelegationClient(store),
         codeGovernance: codeGovernanceControl(store),
+        orchestratorRoute: createOrchestratorRoute({ orchestrator, store: store.orchestrator }),
         agentProfiles: {
           catalog: query => agentCatalog({...query, store}),
           models: query => listRoleAgentModels({...query, store}),
@@ -154,6 +147,7 @@ async function serve(values) {
         },
       });
   } catch (error) {
+    await orchestrator.stop();
     await observer.close();
     store.close();
     // 端口已占用：同一登记库已有控制端在运行时直接沿用，否则交由操作员处理。
@@ -167,24 +161,10 @@ async function serve(values) {
     } catch { /* 下方按占用报告 */ }
     throw new Error(`端口 ${port} 已被其他进程占用，请用 --port 指定其他本机回环端口`);
   }
+  orchestrator.start();
   process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
     url: listening.url, store: storePath, pid: process.pid }) + '\n');
-  let startupApprovalRecovery = true;
-  const pollWakes = () => {
-    try { consumeDeliveryTransitions(store); }
-    catch (error) { console.error('交付跃迁投影失败', error.message); }
-    recovering ??= recoverDeliveryContinuationCommands(store)
-      .catch(error => console.error('续办命令恢复失败', error.message)).finally(() => { recovering = undefined; });
-    if (!recoveringApprovals) {
-      const startup = startupApprovalRecovery;
-      startupApprovalRecovery = false;
-      recoveringApprovals = recoverMergeApprovalCommands(store, {startup})
-        .catch(error => console.error('合并批准恢复失败', error.message)).finally(() => { recoveringApprovals = undefined; });
-    }
-    recoveringRiskAcceptances ??= recoverReviewRiskAcceptanceCommands(store)
-      .catch(error => console.error('审查停损风险放行恢复失败', error.message)).finally(() => { recoveringRiskAcceptances = undefined; });
-    triggerWakePoll();
-  };
+  const pollWakes = () => { triggerWakePoll(); };
   pollWakes();
   const timer = setInterval(pollWakes, 3500);
   const stop = () => { closed = true; wakeQueued = false; void listening.close(); };
@@ -192,7 +172,8 @@ async function serve(values) {
   process.once('SIGTERM', stop);
   await once(listening.server, 'close');
   clearInterval(timer);
-  await Promise.all([waking, recovering, recoveringApprovals, recoveringRiskAcceptances]);
+  await orchestrator.stop();
+  await waking;
   await observer.close();
   store.close();
   process.off('SIGINT', stop);
@@ -281,45 +262,13 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
     case 're-nudge':
       return client.renudge(threadId, {wakeKey: required(values['wake-key'], '原唤醒键'),
         operationKey: required(values['operation-key'], '重发操作键')});
-    case 'continuation': {
-      const status = await client.continuation(threadId);
-      if (role !== 'agent') return status;
-      const quote = value => `'${String(value).replaceAll("'", "'\\''")}'`;
-      const projectCli = fileURLToPath(new URL('../../bin/project.mjs', import.meta.url));
-      const statePrefix = env.XIESHU_PROJECT_STATE ? `XIESHU_PROJECT_STATE=${quote(env.XIESHU_PROJECT_STATE)} ` : '';
-      const prefix = `${statePrefix}${[process.execPath, projectCli].map(quote).join(' ')} communication`;
-      const target = `${quote(subject.repository)} ${communicationTargetArgs(subject)}${credential.api ? ` --api ${quote(credential.api)}` : ''}`;
-      const items = status.items ?? [];
-      const checks = status.mode === 'active' ? items.filter(canVerifyChildMerge) : [];
-      const hasOtherOpen = status.mode !== 'active' ||
-        items.some(item => (item.ready || item.claim) && !item.result && !item.invalid && !canVerifyChildMerge(item));
-      const verifyInstructions = checks.map(item =>
-        `本项只需核对 PR 合入，运行以下命令即可认领、核对并回传，无需另发消息。\n${prefix} continuation-verify ${target} --item ${quote(item.id)}`);
-      return { ...status, instructions: [
-        ...verifyInstructions,
-        ...(!checks.length || hasOtherOpen ? [
-          '其他任务按计划逐项办理。手动回传使用认领响应中的 claim.operationKey，唤醒键仅用于投递。',
-          `${prefix} continuation-claim ${target} --item <待办 ID>`,
-          '已认领项沿原操作键和业务回执核对，勿重复办理。用户答复先 read、ack，回传时以 --reply-to 关联答复事件。',
-          `${prefix} message ${target} --operation-key <原认领键> --text <实际结果或具体阻塞>`,
-          `${prefix} continuation-result ${target} --item <待办 ID> --operation-key <原认领键> --sequence <结果事件序号> --outcome completed|blocked`,
-        ] : []),
-      ] };
-    }
+    case 'continuation':
     case 'continuation-verify':
-      if (!subject.issue || role !== 'agent') throw new Error('须由父单原主会话核对子单合入。');
-      return verifyChildMerge({client, actor: agent(), threadId, repository: subject.repository,
-        id: required(values.item, '待办 ID')});
     case 'continuation-register':
-      return client.changeContinuation(threadId, 'register', JSON.parse(await readStdin()));
     case 'continuation-mode':
-      return client.changeContinuation(threadId, 'mode', { mode: required(values.mode, '续办状态') });
     case 'continuation-claim':
-      return client.changeContinuation(threadId, 'claim', { id: required(values.item, '待办 ID'), ...(values['command-key'] && {commandKey: values['command-key']}) });
     case 'continuation-result':
-      return client.changeContinuation(threadId, 'result', { id: required(values.item, '待办 ID'),
-        operationKey: required(values['operation-key'], '原认领键'), sequence: integer(values.sequence, '结果事件序号'),
-        outcome: required(values.outcome, '办理结果'), ...(values['command-key'] && {commandKey: values['command-key']}) });
+      throw new Error('旧自动续办子命令已由微编排内核（xieshu run / parent-multi-agent）替代');
     case 'delegate':
     case 'delegations':
       if (!subject.issue || role !== 'agent') throw new Error('委托须由获授该工单的原主会话用 --issue 办理');

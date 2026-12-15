@@ -61,13 +61,16 @@ function consumed(store, row) {
 /** Keep a lightweight read-only projection for historical overdue alert events. */
 export function wakeAlertProjections(store, threadId, events) {
   const projections = new Map();
+  const pending = store.pendingWakeOutbox(threadId);
   for (const event of events) {
     if (event.type !== 'claim-overdue') continue;
     const wakeKey = event.alert?.wakeKey;
     const row = wakeKey && store.wakeOutbox(threadId, wakeKey);
-    const active = row && row.status === 'claim-overdue' && !consumed(store, row);
-    projections.set(wakeKey, active
-      ? { wakeStatus: 'claim-overdue', pendingItemIds: unique(row.pendingItemIds ?? row.itemIds ?? []) }
+    const activeBatch = wakeKey
+      ? pending.filter(r => wakeBatchKey(r) === wakeKey && r.status === 'claim-overdue' && !consumed(store, r))
+      : [];
+    projections.set(wakeKey, activeBatch.length
+      ? { wakeStatus: 'claim-overdue', pendingItemIds: unique(activeBatch.flatMap(r => r.pendingItemIds ?? r.itemIds ?? [])) }
       : { wakeStatus: row?.renudgedBy || row?.status === 'superseded' ? 'superseded' : 'settled' });
   }
   return projections;
@@ -169,17 +172,22 @@ export function wakeGateway(store, filename, {
       const thread = store.communicationThread(threadId);
       if (thread?.releasedAt) throw communicationError(409, 'thread-released', '本事项已释放主会话，手动补发已关闭');
       const row = store.wakeOutbox(threadId, wakeKey);
-      if (!row || !['uncertain', 'claim-overdue', 'failed'].includes(row.status) || consumed(store, row)) {
+      const batchMembers = row ? store.pendingWakeOutbox(threadId).filter(r => wakeBatchKey(r) === wakeBatchKey(row)) : [];
+      const activeMembers = unique([row, ...batchMembers].filter(Boolean))
+        .filter(r => ['uncertain', 'claim-overdue', 'failed'].includes(r.status) && !consumed(store, r));
+      if (!row || !activeMembers.length) {
         throw conflict('仅可补发回执未明、超时或失败且未消费的唤醒');
       }
-      const sources = wakeSources(store, [row]).filter(source => !consumed(store, source));
+      const sources = wakeSources(store, activeMembers).filter(source => !consumed(store, source));
       const itemIds = unique(sources.flatMap(source => source.pendingItemIds ?? source.itemIds));
       const retry = enqueueWake(store, thread, {
         operationKey, kind: 're-nudge', originalKey: wakeKey, itemIds,
         sources: sources.map(source => source.operationKey),
         workspaceIdentity: row.workspaceIdentity,
       });
-      save({ ...row, status: 'superseded', reason: operationKey, renudgedBy: operationKey });
+      for (const old of unique([row, ...batchMembers, ...sources])) {
+        save({ ...old, status: 'superseded', reason: operationKey, renudgedBy: operationKey });
+      }
       backoff.delete(threadId);
       return response(retry);
     });
@@ -274,11 +282,12 @@ export function wakeGateway(store, filename, {
       const thread = store.communicationThread(threadId);
       const terminal = Boolean(thread && threadDeliveryTerminal(store, thread));
       const rows = activeRows(threadId, terminal);
-      for (const row of rows) {
-        if (row.status === 'delivered' && now() - Date.parse(row.deliveredAt) >= (row.claimTimeoutMs ?? claimTimeoutMs)) {
-          recordWakeOverdue?.(threadId, { operationKey: row.operationKey, deliveredAt: row.deliveredAt, itemIds: row.itemIds });
-          save({ ...row, status: 'claim-overdue', reason: '等待主会话认领超时' });
-        }
+      for (const [batchKey, group] of Map.groupBy(rows.filter(r => r.status === 'delivered'), wakeBatchKey)) {
+        const overdue = group.filter(row => now() - Date.parse(row.deliveredAt) >= (row.claimTimeoutMs ?? claimTimeoutMs));
+        if (!overdue.length) continue;
+        const itemIds = unique(overdue.flatMap(r => r.pendingItemIds ?? r.itemIds ?? []));
+        recordWakeOverdue?.(threadId, { operationKey: batchKey, deliveredAt: overdue[0].deliveredAt, itemIds });
+        for (const row of overdue) save({ ...row, status: 'claim-overdue', reason: '等待主会话认领超时' });
       }
       return { thread, terminal, rows: activeRows(threadId, terminal) };
     });

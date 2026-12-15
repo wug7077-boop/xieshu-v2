@@ -397,31 +397,20 @@ test('unloading closes project routes while an accepted command finishes in the 
   }
 });
 
-test('治理进度查询只回读，旧派发入口按原仓库、计划和基线转交一次', async (t) => {
+test('旧治理 Temporal 派发入口已按 ADR-0004 退场，进度查询保持只读返回 null', async (t) => {
   const { ctx, origin, temp } = await host(t);
-  await mkdir(path.join(temp, 'bin'));
-  await writeFile(path.join(temp, 'bin/project.mjs'), `
-    import { appendFileSync } from 'node:fs';
-    const args = process.argv.slice(2);
-    appendFileSync('calls', JSON.stringify(args) + '\\n');
-    console.log(JSON.stringify({running:true, args}));
-  `);
   await ctx.plugin(projectAdmin, { repository: temp });
   await ctx.plugin(governancePlugin, { repository: temp });
   const repo = 'example/project';
   const progress = origin + mount + 'api/governance-dispatch?repository=' + repo;
-  assert.deepEqual((await (await fetch(progress)).json()).args, ['governance-progress', repo]);
+  assert.equal(await (await fetch(progress)).json(), null);
   const baseSha = 'b'.repeat(40);
   const response = await fetch(origin + mount + 'api/projects', {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
     body: JSON.stringify({ action:'governance-dispatch', repository:repo, planId, baseSha, confirmed:true }),
   });
-  assert.equal(response.status, 200);
-  const expected = ['governance-dispatch', repo, planId, baseSha];
-  assert.deepEqual((await response.json()).args, expected);
-  const calls = await readFile(path.join(temp, 'calls'), 'utf8');
-  assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line)), [['governance-progress', repo], expected]);
+  assert.equal(response.status, 410);
 });
 
 test('项目暂停通过工作台 HTTP 写入项目登记，重试返回原回执', async t => {

@@ -21,10 +21,6 @@ import {
 } from './store/identity.mjs';
 import { identityBackfill } from './store/identity-backfill.mjs';
 import { codeGovernanceStore } from './store/code-governance.mjs';
-import {
-  deliveryTransitionStore, gateIntentStore, mergeApprovalStore,
-  reviewRiskAcceptanceStore, terminalTransition,
-} from './store/legacy-temporal-bridge.mjs';
 import { changeStore, commandStore } from './store/change-stream.mjs';
 import { configStore } from './store/config.mjs';
 import { clarificationStore } from './store/clarifications.mjs';
@@ -164,23 +160,12 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
   function hasOpenRequests(store, threadId) {
     return projectCommunication(store.communicationEvents(threadId)).requests.some(request => request.state === 'open');
   }
-  function originalV2Transition(store, thread, intake = thread.issue && store.operation(thread.repository, thread.threadId + '-intake')) {
-    const {threadId, repository, continuation, sessionId} = thread;
-    if (intake?.type !== 'issueTaskIntake' || intake.engineVersion !== 'v2' || intake.workflowId !== threadId + '-intake' ||
-        !intake.runId || (continuation && continuation.intakeRunId !== intake.runId)) return null;
-    const event = store.latestTransitionEvent(threadId, intake.runId);
-    if (!event || event.threadId !== threadId || event.workflowId !== intake.workflowId || event.runId !== intake.runId ||
-        event.engineVersion !== 'v2' || repositoryKey(event.repository) !== repositoryKey(repository) ||
-        (event.payload.continuation?.sessionId && event.payload.continuation.sessionId !== sessionId)) return null;
-    return event;
-  }
   function terminalThread(store, thread) {
     if (thread.mergedDelivery) return true;
     const {threadId, repository, instanceId, containerId, continuation} = thread;
     const intake = thread.issue && store.operation(repository, threadId + '-intake');
     if (store.latestTerminalDeliveryObservation(threadId, continuation?.intakeRunId ?? intake?.runId) ||
         store.operation(repository, threadId)?.state === 'done' || intake?.state === 'done') return true;
-    if (terminalTransition(originalV2Transition(store, thread, intake))) return true;
     if (readOnly && !hasTable('instances')) return false;
     const projectId = thread.projectId ?? store.projectIdentity(repository)?.projectId;
     return Boolean(projectId && (instanceId ? store.instance(projectId, containerId, instanceId)
@@ -280,10 +265,6 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
     ...commands,
     ...codeGovernanceStore(db, atomic, name => !readOnly || hasTable(name), commands, getProject),
     ...changeStore(db, atomic, name => !readOnly || hasTable(name)),
-    ...deliveryTransitionStore(db, atomic, name => !readOnly || hasTable(name), releaseThread),
-    ...mergeApprovalStore(db, atomic, name => !readOnly || hasTable(name)),
-    ...reviewRiskAcceptanceStore(db, atomic, name => !readOnly || hasTable(name)),
-    ...gateIntentStore(db, atomic, () => !readOnly || hasTable('gate_intents')),
     projectById: id => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
       JOIN project_identities i USING(repository) WHERE i.project_id=?`).get(id)),
     projectByRepository: repo => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
@@ -421,7 +402,7 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
     ...clarificationStore(db, readOnly, hasTable, decode),
     ...threadStore(db, {
       atomic, readOnly, hasTable, decode, latestCommunicationSequence,
-      hasOpenRequests, originalV2Transition, releasableThread, releaseThread, otherAgentScope, worktreeRows,
+      hasOpenRequests, releasableThread, releaseThread, otherAgentScope, worktreeRows,
     }),
   };
 }

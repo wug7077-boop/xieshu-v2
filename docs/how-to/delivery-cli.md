@@ -30,7 +30,7 @@ Orca 1.4.290 起，后台派工和派审默认使用 4330 的专属 Orca 发件�
 
 普通单 PR 工单要求项目已接入本地登记库，由 `deliveryCoreV2` 办理。已登记的 V2 工单沿原 Run 恢复。旧交付引擎已退场，原登记和试验归档供回读。后续交付由操作员另开工单。[交付引擎退场决定](../adr/0002-retire-v1-delivery-engine.md)
 
-v2 开工回执的 `registration` 是 `npm run delivery -- get`、`npm run delivery -- approve` 与 `npm run delivery -- accept-review-risk` 使用的登记 Workflow ID，形如 `<任务 ID>-intake`。`xieshu approval-path` 返回批准文件路径，文件内的 `workflowId` 填任务 ID 本身（无 `-intake` 后缀）。`approve` 回执确认接单，最终合并提交从该 Run 的状态读取。[原 Run 裁决](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
+v2 开工回执的 `registration` 是 `npm run delivery -- get`、`npm run delivery -- approve` 与 `npm run delivery -- accept-review-risk` 使用的登记 Workflow ID，形如 `<任务 ID>-intake`。`xieshu approval-path` 返回批准文件路径，文件内的 `workflowId` 填任务 ID 本身（无 `-intake` 后缀）。`approve` 回执确认接单，最终合并提交从该 Run 的状态读取。[分离式门禁与原 Run 裁决](../reference/architecture-delivery-flow.md#分离式门禁-spi)
 
 新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。Worker 委托树、澄清主题树和文档治理树同样命名，分别用本次委托已确认的角色、主题标题和治理任务。设置失败时 CLI 记录告警并继续开工，待补状态及原因记入登记库；存量树的归属回读与补名见[工作树盘点与补名](workbenches.md#工作树盘点与补名)。
 
@@ -91,7 +91,7 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 CLI 依次使用命令末尾的 `--approval-file <路径>`、环境变量 `PILOT_APPROVAL_FILE` 或原登记的受管单 PR 状态目录定位批准文件。定位到文件路径后，CLI 先只读核对上述七项绑定，PR 编号须为 JSON 数字。文件缺失、不可读、JSON 无效或字段失配时，命令在连接 Temporal 前以非零状态退出，并提示预期文件路径和 JSON 结构。操作员核对并保存原件后可重试命令。
 
-收到 `accepted` 后，原 Run 继续重测、复核及合并。运行端在重测前再次核对批准原件，即使 CLI 无法解析本地路径也需要此项证据。原件暂不可用时，门禁保留原操作键等待重试，恢复原件后可继续。原件与批准绑定冲突时门禁阻断。用 `get` 查最终 `phase: "merged"` 与 `mergeSha`。[分离式门禁与原 Run](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
+收到 `accepted` 后，原 Run 继续重测、复核及合并。运行端在重测前再次核对批准原件，即使 CLI 无法解析本地路径也需要此项证据。原件暂不可用时，门禁保留原操作键等待重试，恢复原件后可继续。原件与批准绑定冲突时门禁阻断。用 `get` 查最终 `phase: "merged"` 与 `mergeSha`。[分离式门禁与原 Run](../reference/architecture-delivery-flow.md#分离式门禁-spi)
 
 在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。全量入口通过 `scripts/run-integration.mjs` 并行执行四套回归：独立只读验收、父单协调与唤醒网关、V2 交付核（含恢复场景）、工单及切片发布入口（可用 `XIESHU_INTEGRATION_CONCURRENCY`、`XIESHU_ENTRYPOINTS_CONCURRENCY` 调整并发度，CI 矩阵也支持通过 `<套件>:1/2` 对工单入口分片并通过 `scripts/run-unit-shard.mjs` 对全量单测分片）。测试启动隔离 Temporal，使用临时 SQLite、Git 工作树和 Orca、GitHub 响应夹具。正式迭代试验另按 16 个固定场景对照基线与候选。[迭代试验](#每次迭代的流程试验)
 

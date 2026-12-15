@@ -5,8 +5,6 @@ import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { Context } from '@temporalio/activity';
-import { issueContinuationActivities } from '../src/control/issue-continuation-activities.mjs';
 import {
   buildCommunicationContext,
   communicationThreadId,
@@ -22,9 +20,6 @@ import { claimContinuation, finishContinuation } from '../src/domain/delivery-co
 import { digest, grantAccess, machineCredential, permits } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { recordDriveTerminal } from '../src/control/communication-drive.mjs';
-import { deliveryCoreActivities } from '../src/control/delivery-core-activities.mjs';
-import { observeDeliveryTermination } from '../src/control/delivery-terminal.mjs';
-import { consumeDeliveryTransitions } from '../src/control/delivery-transition-consumer.mjs';
 import { setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 
@@ -367,45 +362,6 @@ test('terminal observations keep a session occupied until its last open request 
   assert.equal(service.bind({repository: REPO, issue: 9, session: SESSION_A}).sessionId, SESSION_A);
 });
 
-test('a confirmed V2 terminal Run frees its original main session for the next issue', async t => {
-  const {service, store, filename} = await fixture(t);
-  const old = service.bind({repository: REPO, issue: 7, session: SESSION_A});
-  const {threadId} = old;
-  const runId = 'original-v2-run';
-  const workflowId = threadId + '-intake';
-  const reservation = {id: workflowId, workflowId, runId, engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved'};
-  store.putOperation(REPO, reservation);
-  store.putCommunicationThread({...old, continuation: {intakeRunId: runId, sessionId: SESSION_A}});
-  const previous = service.message(threadId, {operationKey: 'history', text: '原记录'}, agent(SESSION_A));
-
-  const owner = {repository: REPO, workflowId, threadId, runId};
-  observeDeliveryTermination(filename, {...owner, runId: 'another-run'}, 'TIMED_OUT');
-  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, threadId);
-  observeDeliveryTermination(filename, owner, 'TIMED_OUT');
-  const {releasedAt} = store.communicationThread(threadId);
-  assert.ok(releasedAt);
-  assert.equal(consumeDeliveryTransitions(store), 1);
-  assert.equal(store.threadDriveSnapshot(threadId).terminal, 'failed');
-  assert.deepEqual(store.operation(REPO, workflowId), reservation);
-  assert.deepEqual(store.latestTerminalDeliveryObservation(threadId).delivery, {state: 'ended', phase: 'failed'});
-  observeDeliveryTermination(filename, owner, 'TIMED_OUT');
-  assert.equal(store.communicationThread(threadId).releasedAt, releasedAt);
-
-  // An older controller could have persisted the transition without releasing the slot.
-  const legacy = new DatabaseSync(filename);
-  legacy.prepare("UPDATE communication_threads SET data=json_remove(data,'$.releasedAt') WHERE thread_id=?").run(threadId);
-  legacy.close();
-  const next = issueTaskId(REPO, 8);
-  assert.equal(service.reserveLaunchOwner({repository: REPO, issue: 8, workflowId: next}, SESSION_A), SESSION_A);
-  assert.ok(store.communicationThread(threadId).releasedAt);
-  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
-  const projection = service.view(threadId, agent(SESSION_A)).events;
-  assert.deepEqual(projection.map(event => [event.type, event.message?.text ?? event.delivery]), [
-    ['message.recorded', '原记录'], ['delivery.changed', {state: 'ended', phase: 'failed'}]]);
-  assert.equal(projection.at(-1).timelineOnly, true);
-  assert.deepEqual(store.pendingWakeOutbox(threadId), []);
-});
-
 test('the task conversation thread list is ordered by latest activity', async t => {
   const {service, store} = await fixture(t);
   const issueThread = service.bind({repository: REPO, issue: 7, session: SESSION_A}).threadId;
@@ -425,127 +381,6 @@ test('the task conversation thread list is ordered by latest activity', async t 
   assert.deepEqual(summaries.map(thread => thread.threadId), [issueThread, taskThread]);
   assert.deepEqual(summaries.map(thread => [thread.lastSequence, thread.updatedAt]),
     [[3, '2026-11-28T01:00:00.000Z'], [2, '2026-11-28T01:00:00.000Z']]);
-});
-
-test('a confirmed V2 cancellation keeps the slot occupied while a request is open', async t => {
-  const {service, store, filename, finalized} = await fixture(t);
-  const {threadId} = service.bind({repository: REPO, issue: 7, session: SESSION_A});
-  finalized(threadId);
-  const runId = 'original-v2-run';
-  const workflowId = threadId + '-intake';
-  store.putOperation(REPO, {id: workflowId, workflowId, runId, engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved'});
-  const {request: {requestId}} = service.request(threadId, {operationKey: 'pending', kind: 'clarification', question: '确认取消？'}, agent(SESSION_A));
-  observeDeliveryTermination(filename, {repository: REPO, workflowId, threadId, runId}, 'CANCELLED');
-  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, threadId);
-  assert.throws(() => service.bind({repository: REPO, issue: 8, session: SESSION_A}), {code: 'session-bound'});
-
-  service.answer(threadId, requestId, {operationKey: 'confirm', answer: {text: '已确认'}}, workbench());
-  assert.ok(store.communicationThread(threadId).releasedAt);
-  assert.equal(store.communicationThreadBySession(SESSION_A), null);
-});
-
-test('a V2 merge receipt frees the main session before the communication projection runs', async t => {
-  const {service, store, filename} = await fixture(t);
-  const {threadId} = service.bind({repository: REPO, issue: 7, session: SESSION_A});
-  const runId = 'original-v2-run';
-  const workflowId = threadId + '-intake';
-  store.putOperation(REPO, {id: workflowId, workflowId, runId, engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved'});
-  store.putCommunicationThread({...store.communicationThread(threadId), continuation: {intakeRunId: runId, sessionId: SESSION_A}});
-  const terminal = {stream: threadId, epoch: runId, workflowId, runId, threadId, repository: REPO,
-    engineVersion: 'v2', kind: 'delivery.merged'};
-  const transition = mergeSha => ({state: {phase: 'merged', target: {pr: 3, sha: 'a'.repeat(40)}, mergeSha},
-    continuation: {mode: 'closed', sessionId: SESSION_A, items: []}});
-  store.appendTransitionEvent({...terminal, sequence: 1, payload: transition(undefined)});
-  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, threadId);
-  store.appendTransitionEvent({...terminal, sequence: 2, payload: transition('b'.repeat(40))});
-  assert.equal(store.threadDriveSnapshot(threadId), null);
-  assert.equal(store.communicationThread(threadId).mergedDelivery, undefined);
-  assert.equal(store.communicationThreadBySession(SESSION_A), null);
-
-  // Exercise the same persisted receipt in a registry written by the older controller.
-  const legacy = new DatabaseSync(filename);
-  legacy.prepare("UPDATE communication_threads SET data=json_remove(data,'$.releasedAt') WHERE thread_id=?").run(threadId);
-  legacy.close();
-  const next = issueTaskId(REPO, 8);
-  assert.equal(service.reserveLaunchOwner({repository: REPO, issue: 8, workflowId: next}, SESSION_A), SESSION_A);
-  assert.equal(store.hasDeliveryReservation(next), false);
-  assert.ok(store.communicationThread(threadId).releasedAt);
-  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
-  const merge = {receipts: [{kind: 'merge', url: `https://github.com/${REPO}/commit/${'b'.repeat(40)}`}]};
-  const result = {operationKey: 'merge-result', text: '补录合并', delivery: merge};
-  const recorded = service.message(threadId, result, agent(SESSION_A));
-  assert.deepEqual(recorded.message.delivery, merge);
-  assert.equal(consumeDeliveryTransitions(store), 2);
-  assert.deepEqual(store.communicationThread(threadId).mergedDelivery, {pr: 3, sha: 'a'.repeat(40), mergeSha: 'b'.repeat(40)});
-  assert.deepEqual(service.message(threadId, result, agent(SESSION_A)), {...recorded, duplicate: true});
-  assert.deepEqual(service.message(threadId, {...result, operationKey: 'after-projection'}, agent(SESSION_A)).message.delivery, merge);
-  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
-});
-
-test('a released V2 thread still accepts original claim results during Run closure', async t => {
-  const {service, store, filename, finalized} = await fixture(t);
-  const owner = agent(SESSION_A);
-  const subject = {repository: REPO, issue: 7};
-  const {threadId} = service.bind({...subject, session: SESSION_A});
-  finalized(threadId);
-  const {request: {requestId}} = service.request(threadId, {operationKey: 'ask', kind: 'clarification', question: '确认？'}, owner);
-  const answer = service.answer(threadId, requestId, {operationKey: 'answer', answer: {text: '已确认'}}, workbench());
-  const runId = 'original-v2-run';
-  const workflowId = threadId + '-intake';
-  store.putOperation(REPO, {id: workflowId, workflowId, runId, engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved'});
-  store.putCommunicationThread({...store.communicationThread(threadId), continuation: {intakeRunId: runId, sessionId: SESSION_A}});
-
-  const active = {runId, sessionId: SESSION_A, mode: 'active', items: [
-    {id: 'delivery:review', ready: true}, {id: 'reply:' + requestId, ready: true, answerSequence: answer.sequence},
-    {id: 'delivery:unfinished', ready: true},
-  ]};
-  const items = active.items.map(({id}) => ({
-    ...claimContinuation(active, {id, sessionId: SESSION_A, commandKey: id}, answer.at).item, ready: false,
-  }));
-  const continuation = {...active, mode: 'closed', items};
-  const state = {phase: 'merged', target: {pr: 3, sha: 'a'.repeat(40)}, mergeSha: 'b'.repeat(40)};
-  const terminal = {stream: threadId, epoch: runId, workflowId, runId, threadId, repository: REPO, engineVersion: 'v2'};
-  store.appendTransitionEvent({...terminal, sequence: 1, kind: 'delivery.merged', payload: {state, continuation}});
-  const {releasedAt} = store.communicationThread(threadId);
-  assert.ok(releasedAt);
-  const next = issueTaskId(REPO, 8);
-  assert.equal(service.reserveLaunchOwner({repository: REPO, issue: 8, workflowId: next}, SESSION_A), SESSION_A);
-
-  const [review, reply, unfinished] = items;
-  const message = {operationKey: review.claim.operationKey, text: '已核对实际结果'};
-  const draft = {...subject, operationKey: reply.claim.operationKey, expectedVersion: null,
-    draft: {title: '按答复补录', goal: '说明变更'}};
-  const released = {status: 409, code: 'thread-released'};
-  assert.throws(() => service.message(threadId, {...message, operationKey: 'ordinary'}, owner), released);
-  assert.throws(() => service.message(threadId, message, workbench()), released);
-  assert.throws(() => service.request(threadId, {operationKey: review.claim.operationKey, kind: 'clarification', question: '继续吗？'}, owner), released);
-  assert.throws(() => service.message(threadId, {...message, delivery: {receipts: [
-    {kind: 'deployment', url: 'https://example.invalid/'},
-  ]}}, owner), released);
-  const recorded = service.message(threadId, message, owner);
-  assert.throws(() => service.submitDraft({...draft, replyTo: answer.sequence}, owner), released);
-  service.confirmRead(threadId, answer.sequence, owner);
-  assert.throws(() => service.submitDraft(draft, owner), released);
-  const submitted = service.submitDraft({...draft, replyTo: answer.sequence}, owner);
-
-  t.mock.method(Context, 'current', () => ({info: {workflowExecution: {workflowId, runId}}}));
-  const activities = deliveryCoreActivities({filename, workflowId, threadId, repository: REPO, runId, providers: []});
-  const settled = [recorded, submitted].map((receipt, index) => {
-    const {id, claim} = items[index];
-    const {sequence, eventId} = receipt;
-    const observed = activities.readContinuationResult(SESSION_A, claim, sequence);
-    const result = finishContinuation(continuation, {id, sessionId: SESSION_A, operationKey: claim.operationKey,
-      sequence, outcome: 'completed'}, observed);
-    assert.equal(result.status, 'settled');
-    assert.equal(result.result.eventId, eventId);
-    return {...items[index], result: result.result};
-  });
-  store.appendTransitionEvent({...terminal, sequence: 2, kind: 'continuation.closed', payload: {state,
-    continuation: {...continuation, items: [...settled, {...unfinished, disposition: 'continuation-abandoned'}]}}});
-  assert.throws(() => service.message(threadId, {...message, operationKey: unfinished.claim.operationKey}, owner), released);
-  assert.deepEqual(service.message(threadId, message, owner), {...recorded, duplicate: true});
-  assert.equal(store.communicationThread(threadId).releasedAt, releasedAt);
-  assert.equal(store.communicationThreadBySession(SESSION_A).threadId, next);
 });
 
 test('binds an issue and its delivery task to one thread and keeps one subject per main session', async t => {
@@ -681,30 +516,6 @@ test('a pre-authorized issue keeps its session before a draft creates the thread
   assert.equal(service.reserveLaunchOwner(request(7), SESSION_A), SESSION_A);
   assert.equal(service.bindLaunchedIssue({...launch, issue: 7, runId: 'original'}, options).sessionId, SESSION_A);
   assert.equal(service.bindLaunchedIssue({...launch, issue: 8, session: SESSION_B}, options).sessionId, SESSION_B);
-});
-
-test('legacy launch uses the same pre-authorized session across repository case variants', async t => {
-  const {store, filename} = await fixture(t);
-  const repository = 'Acme/Demo';
-  const issue = 7;
-  const workflowId = issueTaskId(repository, issue);
-  const intakeId = workflowId + '-intake';
-  const runId = 'legacy-run';
-  const env = {XIESHU_COMMUNICATION_HOME: path.dirname(filename)};
-  const starter = {sessionId: SESSION_A, workspaceIdentity: 'starter-workspace'};
-  const request = {repository, issue, workflowId, bindTaskConversation: true, startupContinuation: {starter}};
-  store.putOperation(repository, {id: intakeId, workflowId: intakeId, type: 'issueTaskIntake', state: 'reserved'});
-  grantAccess(store, {role: 'agent', session: SESSION_A, issue, repository: REPO, threadId: workflowId,
-    api: 'http://127.0.0.1:4330', env});
-  assert.equal(store.hasOtherAgentScope(SESSION_A, {repository, threadId: workflowId}), false);
-  assert.equal(store.hasDeliveryReservation(workflowId), false);
-  t.mock.method(Context, 'current', () => ({info: {workflowExecution: {workflowId: intakeId, runId}}}));
-  const orca = {locate: async () => ({state: 'busy', workspaceIdentity: starter.workspaceIdentity})};
-  const activities = issueContinuationActivities({request, runId, filename, env, orca});
-  const result = await activities.attachIssueConversation({workflowId, sessionId: SESSION_B});
-  assert.equal(result.registration.sessionId, SESSION_A);
-  assert.equal(store.communicationThread(workflowId).sessionId, SESSION_A);
-  assert.equal(machineCredential('agent', SESSION_B, env), null);
 });
 
 test('a delivery reservation denies early bindings, drafts and credentials and pins the launched worker', async t => {

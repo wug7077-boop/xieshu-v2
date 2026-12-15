@@ -328,11 +328,11 @@ export const flowDefinition = {
 
 | 编号 | 清除项与源码落点 | 现行体量 | 清除理由 |
 | --- | --- | --- | --- |
-| C1 | Temporal 15 处 `patched()` + 门禁 `v1`–`v4` 多版 pin + 历史体积暂停保护（[delivery-core-v2.ts](../../src/engine/delivery-core-v2.ts)、[issue-delivery-core.mjs](../../src/control/issue-delivery-core.mjs)） | ~1,660 行 | 纯 Temporal 重放历史税；新核持久化显式 `step_id`，彻底归零 |
-| C2 | 每工单动态 systemd 单元签名/cgroup/`NeedDaemonReload`/自毁（[issue-controller.mjs](../../src/control/issue-controller.mjs)、[issue-task-controller.mjs](../../bin/issue-task-controller.mjs)） | 499 行 | 单静态常驻 `xieshu-daemon` 直接消除动态 unit 生命周期 |
-| C3 | Temporal↔4330 8 张桥接表与 30s 退场封口期（[delivery-transition-consumer.mjs](../../src/control/delivery-transition-consumer.mjs)、`project-store.mjs`） | ~900+ 行 + 8 表 | 单进程同库同事务，无需异步投影、缺号暂停与跨进程命令回传 |
-| C4 | 第二套续办引擎（[issue-continuation.ts](../../src/engine/issue-continuation.ts)、[issue-continuation-activities.mjs](../../src/control/issue-continuation-activities.mjs)） | 659 行 | 父单协调并入统一微编排内核与 `outbox` |
-| C5 | 电信级 Wake Gateway 冗余状态机（[wake-gateway.mjs](../../src/control/wake-gateway.mjs)） | 752 行 → ≤250 行 | 删除双时钟 TTL、8s 阻塞撤回、3 个独立退避 Map、24h uncertain 与 300s 告警卡聚合 |
+| C1 | Temporal 15 处 `patched()` + 门禁 `v1`–`v4` 多版 pin + 历史体积暂停保护（原 `src/engine/delivery-core-v2.ts`、`src/control/issue-delivery-core.mjs`） | ~1,660 行 | 纯 Temporal 重放历史税；新核持久化显式 `step_id`，彻底归零 |
+| C2 | 每工单动态 systemd 单元签名/cgroup/`NeedDaemonReload`/自毁（原 `src/control/issue-controller.mjs`、`bin/issue-task-controller.mjs`） | 499 行 | 单静态常驻 `xieshu-daemon` 直接消除动态 unit 生命周期 |
+| C3 | Temporal↔4330 8 张桥接表与 30s 退场封口期（原 `src/control/delivery-transition-consumer.mjs`、`project-store.mjs`） | ~900+ 行 + 8 表 | 单进程同库同事务，无需异步投影、缺号暂停与跨进程命令回传 |
+| C4 | 第二套续办引擎（原 `src/engine/issue-continuation.ts`、`src/control/issue-continuation-activities.mjs`） | 659 行 | 父单协调并入统一微编排内核与 `outbox` |
+| C5 | 电信级 Wake Gateway 冗余状态机（[wake-gateway.mjs](../../../src/control/wake-gateway.mjs)） | 752 行 → ≤390 行 | 删除双时钟 TTL、8s 阻塞撤回、3 个独立退避 Map、24h uncertain 与 300s 告警卡聚合 |
 | C6 | 同 UID 重复摘要全链路重算 + 墓碑卸载状态机 + `approval.json`（`run-issue-task.mjs`、`project-lifecycle.mjs`、`project-store.mjs`） | ~800+ 行 + 6 表 | 同 UID 本无对抗边界；改为开工冻结 `config_snapshot`，删除 `tombstone`/`draining`/`injection_leases` 复杂状态机 |
 | C7 | 3 条未入选支线编排（双切片、只读验收 Workflow、文档治理 Workflow 与后台 Worker） | ~2,600+ 行 | 退出主编排核，避免污染主路径与试验矩阵 |
 | C8 | `deliveryCoreV2` 中 `preparedOnly` 试验特判旁路 | ~100 行 | 改由 C0 纯内核单测直接注入观察与故障 |

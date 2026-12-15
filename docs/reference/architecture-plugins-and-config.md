@@ -4,9 +4,9 @@
 
 ## DSH 插件装配
 
-DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插件在卸载时释放自己注册的路由和资源。Orca 提供执行会话，领域模块判断业务动作，Temporal 持有任务的等待与恢复状态。插件落点、服务注入、资源释放和配置验证见[DSH 开发架构](dsh-plugins.md)。
+DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插件在卸载时释放自己注册的路由和资源。Orca 提供执行会话，领域模块判断业务动作，`xieshu-daemon` 微编排内核持有 Run、Step、Wait、Artifact 与资源锁状态。插件落点、服务注入、资源释放和配置验证见[DSH 开发架构](dsh-plugins.md)。
 
-交付 CLI（`npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 Temporal 并注册交付 Activity，试验 CLI 启动本地 Temporal 并运行固定场景。工作台通过 `experimentRecords` 回读固定试验的捕获和归档。试验配置额外注入可选的启动服务，复用试验 CLI 运行固定场景。[交付入口](../../bin/run-task.mjs) · [试验入口](../../bin/experiment.mjs) · [工作台启动试验](../../packages/experiment-runner/package.json)
+交付 CLI（`xieshu run` / `npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 `xieshu-daemon`（4330），试验 CLI 在纯 Node.js 24 下运行微编排内核固定场景，无需 Temporal。工作台通过 `experimentRecords` 回读试验归档，通过 `@xieshu-v2/orchestration-board` 订阅 4330 `/api/runs` 与 SSE 实时呈现编排与验收证据。[编排守护进程](../../src/control/orchestrator/daemon.mjs) · [试验入口](../../bin/experiment.mjs) · [工作台启动试验](../../packages/experiment-runner/package.json)
 
 16 个固定场景以 `deliveryCoreV2` 为交付核。S01–S10 直接装配 `deliveryCoreActivities`、分离式门禁执行器及临时项目登记库。S11 通过受管工单的默认入口，在一个 Run 中找回原工作树和会话、接入任务对话并核对 PR。S12 执行写入权争用，S13 执行切片候选归集，切片发布父 Workflow 委托 `deliveryCoreV2` 子 Run。试验保存真实 Temporal 事件、分离式门禁意图及本地替身的反馈和传输账本。回执不明时，轨迹关联首次派发与沿原键进行的只读核对。工作台按清单中的交付核显示本轮证据，也可只读打开 `autoSinglePr` 历史归档。
 
@@ -30,7 +30,7 @@ L0 的角色目录声明可选 Agent、作用域和可用强度。每层配置�
 
 控制端从 SQLite 的 `agent_profiles` 按作用域和角色查询。在同一角色下依次取观察者事项覆盖、仓库覆盖和全局覆盖，其后取仓库和全局的 `default`，最后检查 `XIESHU_ORCA_AGENT` 并回退内置 Claude。Claude、Codex 与 Antigravity 在全部受管角色（含只读验收与观察者核对）上对称开放，观察者仍按各端 CLI 能力过滤思维强度并拒绝会话专属档位。`agent_profiles` 是 Agent、模型与强度的唯一权威源。审查停损轮次由项目默认和单 PR 容器覆盖中的 `review.maxReviewRounds` 管理，可通过「容器配置」的编排区或配置 CLI/API 写入。`change_stream` 的快照与增量仅向有对应范围授权的 `workbench` 或 `operator` 发布 `agent-profile` 数据。[控制端用例](../../src/control/agent-profiles.mjs) · [登记库](../../src/control/project-store.mjs)
 
-单工单实施与只读验收在建树计划中固定配置，委托、审查和调查使用各自的原委托或批准快照。派审复用预派记录时同时核对 Agent、模型、强度和候选绑定。受管切片和治理在登记预留中固定配置，观察者在本次核对认领时保存所选配置。回执待核对时使用原快照和原操作键。既有工作流和 Activity 名称沿用原历史。[单工单开工](../../src/control/run-issue-task.mjs) · [委托](../../src/control/issue-delegation.mjs) · [登记准入](../../src/control/project-admission.mjs)
+单工单实施与多 Agent 协作在开工 `config_snapshot` 中固定配置，委托、审查和调查使用各自的原委托或批准快照。派审复用预派记录时同时核对 Agent、模型、强度和候选绑定。回执待核对时沿原 `pending_op_key` 回读。[编排守护进程](../../src/control/orchestrator/daemon.mjs) · [委托](../../src/control/issue-delegation.mjs) · [登记准入](../../src/control/project-admission.mjs)
 
 ### 配置退役预检
 

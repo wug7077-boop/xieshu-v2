@@ -2,7 +2,7 @@
 
 > 本页回答：协枢为什么决定告别“Temporal + SQLite 双真相源”与“每工单动态 systemd 进程”，转而采用单一常驻守护进程 `xieshu-daemon` + 6 原语通用微编排内核，以及旧架构与支线流程如何分阶段安全退场。
 
-**状态** Proposed
+**状态** Accepted（已在 Phase 1–4 落地并完成去 Temporal 收缩）
 
 **日期** 2026-12-16
 
@@ -17,8 +17,8 @@
 在 `origin/main @ a66b5e5f` 上对编排核心路径做源码实盘统计，**21 个核心编排文件累计 10,548 行**，已形成四重结构性复杂度：
 
 1. **双真相源制造巨量同步胶水**：Temporal 持有 Workflow 历史，但 4330、4328 看板与 ≤200ms 预算的本地 Hook 无法直查 Temporal，且外部写操作（GitHub / Orca）仍须在本地库做幂等对账。结果形成 `Temporal ↔ 每工单 systemd 进程 ↔ registry.sqlite ↔ 4330 ↔ Orca / 4328` 的长链路闭环，[project-store.mjs](../../src/control/project-store.mjs) 膨胀至 **2,827 行 / 48 张表**，其中 8 张表专用于双引擎之间的异步跃迁投递、游标补读与命令回传。
-2. **确定性重放约束反噬成永久维护税**：本机交付逻辑本身线性清晰，但放进长周期 Temporal Workflow 后，[delivery-core-v2.ts](../../src/engine/delivery-core-v2.ts) 膨胀至 **1,133 行**，身兼 4 种运行模式并叠加 **15 处 `patched(...)` 历史分支**与 [issue-delivery-core.mjs](../../src/control/issue-delivery-core.mjs) 的 `v1`–`v4` 多版门禁 pin；断网等长周期退避还撞上 Temporal 50 MB 历史体积上限（如 `#348`、`#435`、`#443`）。
-3. **动态 per-issue systemd 单元与两套续办机制**：为避免 Orca 回收发起会话导致按工单队列轮询的 Worker 中断，引入了 **499 行**动态签名 systemd 单元自举/cgroup 反查/自毁代码（[issue-controller.mjs](../../src/control/issue-controller.mjs) + [issue-task-controller.mjs](../../bin/issue-task-controller.mjs)）；同时父单协调仍运行独立于 V2 跃迁消费的第二套续办引擎（[issue-continuation.ts](../../src/engine/issue-continuation.ts) + [issue-continuation-activities.mjs](../../src/control/issue-continuation-activities.mjs)，共 659 行）。
+2. **确定性重放约束反噬成永久维护税**：本机交付逻辑本身线性清晰，但放进长周期 Temporal Workflow 后，原 `src/engine/delivery-core-v2.ts` 膨胀至 **1,133 行**，身兼 4 种运行模式并叠加 **15 处 `patched(...)` 历史分支**与原 `src/control/issue-delivery-core.mjs` 的 `v1`–`v4` 多版门禁 pin；断网等长周期退避还撞上 Temporal 50 MB 历史体积上限（如 `#348`、`#435`、`#443`）。
+3. **动态 per-issue systemd 单元与两套续办机制**：为避免 Orca 回收发起会话导致按工单队列轮询的 Worker 中断，引入了 **499 行**动态签名 systemd 单元自举/cgroup 反查/自毁代码（原 `src/control/issue-controller.mjs` + `bin/issue-task-controller.mjs`）；同时父单协调仍运行独立于 V2 跃迁消费的第二套续办引擎（原 `src/engine/issue-continuation.ts` + `src/control/issue-continuation-activities.mjs`，共 659 行）。
 4. **低频支线与过度防御淹没主干**：并行双切片（`parallelSliceCollection` / `slicePrDelivery`）、只读验收（`readOnlyAcceptance`）与文档治理（`documentGovernance`）各维护独立编排与启动器（约 2,600+ 行）；[wake-gateway.mjs](../../src/control/wake-gateway.mjs)（752 行）及多处同 UID 重复摘要核验、墓碑卸载状态机占用了大量篇幅，却难以支撑后续**多编排并发、多 Agent 并行协作、自动部署验证与统一验收可视化看板**的敏捷扩展。
 
 ---

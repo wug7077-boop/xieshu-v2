@@ -8,7 +8,6 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { startGovernanceWorker } from './governance-worker-process.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -248,12 +247,6 @@ try {
     env: { ...process.env, DSH_HOME: home },
     stdio: 'inherit',
   });
-  let stopWorker;
-  if (enableGovernance && !values['dump-config']) {
-    host.once('spawn', () => {
-      stopWorker = startGovernanceWorker(root, temporalAddress);
-    });
-  }
   const stop = () => host.kill('SIGTERM');
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);
@@ -271,7 +264,6 @@ try {
     );
     process.exitCode = 1;
   } finally {
-    await stopWorker?.();
     process.removeListener('SIGINT', stop);
     process.removeListener('SIGTERM', stop);
   }

@@ -56,7 +56,7 @@ export function createHandler(origin, controller, navigation) {
         .replace('<!-- governance-shared-rules -->', () => escapeHtml(rules));
       return res.end(withNavigation(page, navigation()));
     } catch (error) {
-      const status = [400, 403, 413, 415, 422, 503].includes(error.status) ? error.status : 500;
+      const status = [400, 403, 410, 413, 415, 422, 503].includes(error.status) ? error.status : 500;
       json(status, { error: status === 500 ? '读取文档治理失败' : error.message });
     }
   };

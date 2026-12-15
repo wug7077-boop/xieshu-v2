@@ -10,11 +10,9 @@ import { isValidBranch, isValidRepository, parseProject } from '../src/domain/pr
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
 import { hookDatabaseMissing } from '../src/control/hook-registry-read.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
-import { projectTemporalAddress } from '../src/control/issue-task-entry.mjs';
 import { communicationSession } from '../src/agents/communication-session.mjs';
 import { approveIssue, diagnoseIssueApproval, readIssueApproval } from '../src/control/issue-approval.mjs';
 import { applyDocumentGovernance, readDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
-import { readGovernanceDispatch, runGovernanceWorker, startGovernanceDispatch } from '../src/control/governance-dispatch.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
@@ -48,14 +46,9 @@ const usage = `项目管理
   npm run project -- governance <owner/repo>
   npm run project -- governance-apply <owner/repo> <绝对工作树路径> <完整计划 ID>
   npm run project -- governance-local <工作树根目录>
-  npm run project -- governance-dispatch <owner/repo> <完整计划 ID> <完整基线 SHA>
-  npm run project -- governance-progress <owner/repo> [完整计划 ID]
-  npm run project -- governance-worker
   npm run project -- code-governance bind|show|matrix|waiver|inspect|plan-adapt|init|apply-manifest|gate|run-gates|verify|docs [参数见 code-governance --help]
-  npm run project -- discard-slices <owner/repo> <Workflow ID> <Run ID>
   npm run project -- plan offboard <owner/repo>
   npm run project -- profile <owner/repo>
-  npm run project -- temporal-address <owner/repo> [<主机:端口>|off]
   npm run project -- path-policy <owner/repo> [<policy.json>|off]
   npm run project -- gate-context <owner/repo>
   npm run project -- git-hooks status|install|uninstall <owner/repo>
@@ -94,8 +87,8 @@ const registryCommands = new Set([
 const projectCommands = new Set([
   ...registryCommands, 'communication', 'config', 'agents', 'gate-diagnose', 'clarification', 'clarification-review',
   'clarification-hooks', 'stop-guard-hooks', 'pretool-guard-hooks', 'injection', 'worktree-inventory', 'worktree-name',
-  'repositories', 'gate-context', 'git-hooks', 'temporal-address', 'issue-preview', 'issue-approve', 'issue-readback',
-  'issue-diff', 'governance-local', 'governance-worker', 'governance-dispatch', 'governance-progress', 'governance',
+  'repositories', 'gate-context', 'git-hooks', 'issue-preview', 'issue-approve', 'issue-readback',
+  'issue-diff', 'governance-local', 'governance',
   'governance-apply', 'code-governance',
 ]);
 const firstArgument = process.argv[2];
@@ -547,14 +540,6 @@ try {
     try { print(await projectGitHooks(target, store.get(third))); }
     finally { store.close(); }
   }
-  else if (action === 'temporal-address') {
-    if (!isValidRepository(target) || positionals.length > 3) throw new Error(usage);
-    const filename = await projectStorePath();
-    if (!existsSync(filename)) throw new Error('项目尚未登记');
-    const store = openProjectStore(filename, {readOnly: third === undefined});
-    try { print({repository: target, temporalAddress: projectTemporalAddress(store, target, third)}); }
-    finally { store.close(); }
-  }
   else if (action === 'issue-preview') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);
     print(await previewIssue(target, Number(third)));
@@ -576,15 +561,6 @@ try {
   else if (action === 'governance-local') {
     if (positionals.length !== 2) throw new Error(usage);
     print((await readLocalDocumentGovernance(target)).report);
-  }
-  else if (action === 'governance-worker' && positionals.length === 1) {
-    await runGovernanceWorker();
-  }
-  else if (action === 'governance-dispatch' || action === 'governance-progress') {
-    const dispatch = action === 'governance-dispatch';
-    if (!isValidRepository(target) || (third !== undefined && !/^[a-f0-9]{64}$/.test(third)) ||
-        (dispatch ? positionals.length !== 4 || !/^[a-f0-9]{40}$/.test(fourth) : positionals.length > 3)) throw new Error(usage);
-    print(dispatch ? await startGovernanceDispatch(target,third,fourth) : await readGovernanceDispatch(target,third));
   }
   else if (action === 'governance' || action === 'governance-apply') {
     const apply = action === 'governance-apply';

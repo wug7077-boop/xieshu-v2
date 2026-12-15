@@ -7,8 +7,6 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { runInNewContext } from 'node:vm';
 import { readDocumentGovernance, applyDocumentGovernance, readLocalDocumentGovernance } from '../src/control/document-governance.mjs';
-import { governanceTask } from '../src/control/governance-dispatch.mjs';
-import { governanceActivities } from '../src/control/governance-activities.mjs';
 import { issueCard } from '../src/domain/issue-card.mjs';
 
 const repository = 'example/delivery';
@@ -215,31 +213,29 @@ test('upgrading a CRLF unmarked 22a83bd governance document retires legacy boile
   assert.equal(after.blocked,false);
 });
 
-test('dispatch and candidate inspection use the shared rules from the confirmed plan', async t=>{
+test('local governance inspection uses the shared rules from the confirmed plan', async t=>{
   const {repo,file,commit,options}=await fixture(t);
   await file('README.md','# 接入项目\n');
   commit();
   const planning=await readDocumentGovernance(project,options);
-  const task=governanceTask(project,planning,'governance-alignment');
+  const sharedRules=planning.report.sharedRules;
   const source=await readFile(new URL('../docs/document-governance.md',import.meta.url),'utf8');
-  assert.ok(source.includes(task.sharedRules));
+  assert.ok(source.includes(sharedRules));
   for (const topic of ['主落点','### 文档用途','### 证据引用','### 防膨胀与机械约束','## 固定目录','Wayfinder']) {
-    assert.ok(task.sharedRules.includes(topic),topic);
+    assert.ok(sharedRules.includes(topic),topic);
   }
   const rules='docs/document-governance.md';
   const preview=planning.report.changes.find(change=>change.path===rules).preview;
-  assert.ok(preview.includes(task.sharedRules));
-  assert.ok(task.prompt.includes(task.sharedRules));
-  assert.ok(!task.sharedRules.includes('/to-spec') && !task.sharedRules.includes('implement-spec'));
-  assert.ok(!task.prompt.includes('/to-spec') && !task.prompt.includes('implement-spec'));
+  assert.ok(preview.includes(sharedRules));
+  assert.ok(!sharedRules.includes('/to-spec') && !sharedRules.includes('implement-spec'));
   await file(rules,preview.replace('### 证据引用','### 本地补充'));
   commit();
-  const drift=await readLocalDocumentGovernance(repo,task.sharedRules);
+  const drift=await readLocalDocumentGovernance(repo,sharedRules);
   assert.ok(drift.report.checks.some(check=>check.status==='conflict' && check.path===rules));
   assert.ok(!drift.scriptPaths.includes(rules));
   await file(rules,preview+'\n## 本项目细则\n\n里程碑随版本标签归档。\n');
   commit();
-  const aligned=await readLocalDocumentGovernance(repo,task.sharedRules);
+  const aligned=await readLocalDocumentGovernance(repo,sharedRules);
   assert.ok(aligned.report.checks.every(check=>check.path!==rules));
   assert.ok(aligned.report.changes.every(change=>change.path!==rules));
 });
@@ -508,9 +504,6 @@ test('governance inspection, defaults, dispatch and client prompts do not requir
     const freshGuide=planning.report.changes.find(change=>change.path==='docs/agents/issue-tracker.md').preview;
     assert.ok(!freshGuide.includes('/to-spec') && !freshGuide.includes('$mattpocock-skills:implement-spec') && !freshGuide.includes('implement-spec'));
 
-    const task=governanceTask(project,planning,'governance-no-matt');
-    assert.ok(!task.prompt.includes('/to-spec') && !task.prompt.includes('$mattpocock-skills:implement-spec') && !task.prompt.includes('implement-spec'));
-
     const rulesAsset=await readFile(new URL('../packages/document-governance/client/governance-rules.txt',import.meta.url),'utf8');
     assert.ok(!rulesAsset.includes('/to-spec') && !rulesAsset.includes('$mattpocock-skills:implement-spec') && !rulesAsset.includes('implement-spec'));
 
@@ -532,50 +525,4 @@ test('governance inspection, defaults, dispatch and client prompts do not requir
     assert.ok(clientPrompt.includes(planning.report.sharedRules));
     assert.ok(!clientPrompt.includes('/to-spec') && !clientPrompt.includes('$mattpocock-skills:implement-spec') && !clientPrompt.includes('implement-spec'));
   });
-});
-
-test('a governance candidate records changes outside the plan and still rejects unsupported file types', async t=>{
-  const {repo,file,commit}=await fixture(t);
-  await file('README.md','# 项目\n');
-  commit();
-  const baseSha = git(repo,'rev-parse','HEAD');
-  git(repo,'switch','-c','governance');
-  const allowed = 'docs/document-governance.md';
-  await file(allowed,'# 治理规则\n');
-  commit();
-  const task = {id:'governance-test',repository,baseSha,allowedPaths:[allowed]};
-  const workspace = {path:repo,identity:'fixture',branch:'governance'};
-  let reportFor = task.id;
-  const head = () => git(repo,'rev-parse','HEAD');
-  const read = () => activities.readGovernanceCandidate(task,workspace,'session');
-  const activities = governanceActivities({
-    observe: async()=>({done:true,head:head(),report:{reportFor,sha:head()}}),
-    readLocal:async()=>({report:{baseSha:head(),blocked:false,changes:[]}}),
-  });
-  assert.deepEqual(await read(), {status:'ok',candidate:{sha:head(),paths:[allowed],unplanned:[]}});
-  reportFor = 'unrelated-task';
-  assert.equal((await read()).status,'pending');
-  reportFor = task.id;
-  // 计划外的文档不再使候选被拒：路径和差异随候选 SHA 记录，留给维护者审阅。
-  const outside = 'docs/other/links.md';
-  await file(outside,'[治理规则](../document-governance.md)\n');
-  commit();
-  const reviewed = await read();
-  assert.equal(reviewed.status,'ok');
-  assert.equal(reviewed.candidate.sha,head());
-  assert.deepEqual(reviewed.candidate.paths,[allowed,outside]);
-  assert.deepEqual(reviewed.candidate.unplanned.map(row=>row.path),[outside]);
-  assert.match(reviewed.candidate.unplanned[0].diff,new RegExp('^diff --git a/'+outside+' b/'+outside+'$','m'));
-  assert.match(reviewed.candidate.unplanned[0].diff,/^\+\[治理规则\]\(\.\.\/document-governance\.md\)$/m);
-  // 进入 Workflow 历史的差异总量有界：超出预算的计划外文件只记路径。
-  for (let i=0;i<17;i++) await file('docs/other/extra-'+String(i).padStart(2,'0')+'.md','extra\n');
-  commit();
-  const rows = (await read()).candidate.unplanned;
-  assert.equal(rows.length,18);
-  assert.ok(rows.slice(0,16).every(row=>row.diff.startsWith('diff --git')));
-  assert.deepEqual(rows.slice(16).map(row=>row.path),['docs/other/extra-16.md',outside]);
-  assert.ok(rows.slice(16).every(row=>row.diff.includes('此文件的差异未记录')));
-  await symlink('links.md',path.join(repo,'docs/other/link.md'));
-  commit();
-  assert.match((await read()).reason,/不支持文件类型/);
 });

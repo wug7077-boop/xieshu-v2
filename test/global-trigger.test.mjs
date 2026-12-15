@@ -232,7 +232,7 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
 
   const task = run('task', '97');
   assert.equal(task.status, 1);
-  assert.match(task.stderr, /TEMPORAL_ADDRESS/);
+  assert.match(task.stderr, /operator 机器凭据|xieshu-daemon/);
 
   store.put({profile, state: 'removed'});
   const removed = run('status');

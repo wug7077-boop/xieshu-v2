@@ -3,7 +3,6 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { acceptanceDefinition } from '../src/business/acceptance/definition.mjs';
 import {
   CAPABILITY_CATALOG,
   capabilityActionsFor,
@@ -43,9 +42,10 @@ test('AC5: container contracts, acceptance definition and businessCapabilities s
     for (const id of contract.capabilities) assert.ok(catalogIds.has(id), `${businessType}:${id}`);
     assert.deepEqual(businessCapabilities(businessType), contract.capabilities, businessType);
   }
-  for (const id of acceptanceDefinition.capabilities) assert.ok(catalogIds.has(id), id);
-  assert.deepEqual(CONTAINER_CONFIG_REGISTRY[acceptanceDefinition.businessType].capabilities, acceptanceDefinition.capabilities);
-  assert.deepEqual(businessCapabilities(acceptanceDefinition.businessType), acceptanceDefinition.capabilities);
+  const acceptanceCapabilities = ['read-only-workspace', 'communication-thread', 'acceptance-report'];
+  for (const id of acceptanceCapabilities) assert.ok(catalogIds.has(id), id);
+  assert.deepEqual(CONTAINER_CONFIG_REGISTRY.acceptance.capabilities, acceptanceCapabilities);
+  assert.deepEqual(businessCapabilities('acceptance'), acceptanceCapabilities);
   assert.deepEqual(businessCapabilities('standalone-task'), ['communication-thread', 'code-write', 'writer-claim']);
   assert.deepEqual(businessCapabilities('standalone-task'), CONTAINER_CONFIG_REGISTRY['standalone-task'].capabilities);
   assert.deepEqual(capabilityLabelsFor(['pr-merge', 'read-only-workspace']), {

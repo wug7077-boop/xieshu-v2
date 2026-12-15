@@ -18,13 +18,13 @@
 
 - 父单只需核对子单 PR 合入时，登记 `verify-merge`，原主会话可用 [`communication continuation-verify`](docs/how-to/operator-communication-delegation.md#工单主会话自动续办) 对照原 Run 与 GitHub，生成摘要并回传。部署和业务验收另行取证。
 - 新会话从[仓库协作约定](AGENTS.md)开始。设计插件时参照[DSH 开发架构](docs/reference/dsh-plugins.md)。
-- [ADR-0001](docs/adr/0001-thin-kernel-event-bus-spi.md)记录薄内核、事件总线与分离式门禁 SPI 的架构决策；[ADR-0002](docs/adr/0002-retire-v1-delivery-engine.md)记录 V1 交付引擎退场边界。
+- [ADR-0004](docs/adr/0004-micro-orchestrator-kernel.md)记录单守护进程 `xieshu-daemon`、6 原语微编排内核、4 类可插拔 Flow 与零 Temporal 架构重构；[ADR-0001](docs/adr/0001-thin-kernel-event-bus-spi.md)与[ADR-0002](docs/adr/0002-retire-v1-delivery-engine.md)记录早期事件总线与 V1 退场边界。
 - [技术栈与架构约束](docs/reference/architecture.md#技术栈与架构约束)规定运行环境、三层职责、模块依赖门禁与专题索引。
 - [三层重设计原提案](docs/history/redesign-proposal.md)、[首个单 PR 试点](docs/history/single-pr-pilot.md)、[流程调试模块评估](docs/history/flow-debug-assessment.md)与[V1 业务规则对照](docs/history/v1-reusable-rules.md)归档早期选型与迁移证据。
 
 ## 开发与验证
 
-Node.js 24。运行 `npm ci --ignore-scripts`、`npm run check:architecture`、`npm run check:arch-docs` 和 `npm test`。领域规则位于 `src/domain`，Temporal workflow 位于 `src/engine`，GitHub 副作用由 `src/github` 实现。工作流历史使用原类型和 Activity 名称，以便重放既有实例。组件拓扑与实时代码事实见自动生成并经漂移门禁校验的[协枢组件架构](docs/explanation/design/协枢组件架构.html)。
+Node.js 24（零 Temporal 外部依赖）。运行 `npm ci --ignore-scripts`、`npm run check:architecture`、`npm run check:arch-docs`、`npm test`、`npm run test:integration` 与 `npm run experiment`。纯领域规则与微编排内核位于 `src/domain`，`xieshu-daemon` 调度器与 4 类可插拔流程（`single-pr-delivery`、`parent-multi-agent`、`clarification`、`deploy-verify`）位于 `src/control/orchestrator`，GitHub 副作用由 `src/github` 实现，统一 CLI 入口为 `bin/xieshu.mjs`（`xieshu daemon` / `xieshu run` / `xieshu task`）。组件拓扑与实时代码事实见自动生成并经漂移门禁校验的[协枢组件架构](docs/explanation/design/协枢组件架构.html)。
 
 真实试点的原始运行、工作区绑定和人工决定保存在操作员本机。首版基线源自[旧仓固定提交](https://github.com/wug7077-boop/dsh-xieshu/commit/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595)，试点候选审批后由 GitHub 按完整 SHA 合并（[试点 PR](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/1)）。
 

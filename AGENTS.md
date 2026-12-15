@@ -9,12 +9,12 @@
 | 单个测试文件 | `node --test test/<名称>.test.mjs` |
 | 模块依赖检查 | `npm run check:architecture` |
 | 集成回归 | `npm run test:integration` |
-| 安装固定版本 Temporal CLI（Linux x64） | `npm run experiment:setup` |
 | 迭代试验 | `npm run experiment` |
 | 工作台 | `npm run workbench` |
-| 真实交付 | `npm run task`、`npm run delivery`、`npm run project` |
+| 常驻守护进程与编排 CLI | `node bin/xieshu.mjs daemon`、`xieshu run`、`xieshu task` |
+| 项目管理与交付 CLI | `npm run task`、`npm run delivery`、`npm run project` |
 
-`npm run test:integration` 和 `npm run experiment` 需要 Temporal CLI，可用 `TEMPORAL_CLI` 指定。
+`npm run test:integration` 和 `npm run experiment` 运行在纯 Node 微编排内核上，无需 Temporal CLI。
 PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选择集成回归。批准后重测与合并队列均执行完整集成回归。[触发与证据](README.md#交付验证)
 
 ## 外部参考
@@ -35,20 +35,18 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 ## 关键约定
 
 ### 架构约束
-- 同一任务由一个 Workflow 推进，每个任务只有一个控制写入的 Workflow。
-- 外部写入的回执不明时，沿原操作键核对，不重发。
-- 合并授权必须匹配仓库、PR 和完整候选 SHA；候选变化后重新核对检查与批准。
-- 存活 Workflow 沿用原类型和 Activity 名称，保证既有实例可重放。V1 交付引擎及旧入口已退场，历史归档和登记兼容边界见 [ADR-0002](docs/adr/0002-retire-v1-delivery-engine.md)。
-- `npm run task` 和 `npm run experiment` 须能在 DSH 宿主未启动时独立运行。
-- 工作台只呈现三层的步骤、差异和取证范围；真实交付是否合入以托管端的 PR 与 SHA 为准。
+- 编排由单一常驻守护进程 `xieshu-daemon` + 6 原语微编排内核推进，状态以 SQLite 7 张内核表为单一事实源，禁止重新引入 `@temporalio/*` 依赖，详见 [ADR-0004](docs/adr/0004-micro-orchestrator-kernel.md)。
+- 外部写入前持久化 `pending_op_key`，回执不明时沿原操作键回读核对，不重发。
+- 合并授权必须匹配仓库、PR 和完整候选 SHA；候选变化后自动作废旧审批并重测。
+- `xieshu`、`npm run task` 和 `npm run experiment` 须能在 DSH 宿主未启动时独立运行。
+- 工作台只呈现步骤、产物、差异和取证范围，浏览器零凭据；真实交付是否合入以托管端 PR 与 SHA 为准。
 - 模块依赖与跨包引用的规则见[模块依赖约束](docs/reference/architecture.md#模块依赖约束)，依赖方向由 `npm run check:architecture` 强制。
-- 涉及 V1 已有的规则时，先核对原规则的输入、拒绝条件和证据，再把原实例与反例带入 V2 试验。
 - 当前复用 Orca；首个真实任务确需脱离 Orca 时再评估 ACP。
 
 ### 真实交付
 
 - Orca 主 Agent 派发 Worker 或独立审查后，若回信会投递到原主会话且当前只剩等待，在最终回复中写明工单和等待对象，结束本轮。避免用 `schedule` 或循环查状态占住回合。回信启动下一轮后，先核对所属工单、委托和候选，再接续办理。
-- `npm run task`、`npm run delivery`、`npm run project` 会产生真实的 Orca、Temporal 和 GitHub 写入，只在用户明确要求时运行。
+- `xieshu task`、`npm run task`、`npm run delivery`、`npm run project` 会产生真实的 Orca 和 GitHub 写入，只在用户明确要求时运行。
 - 真实 GitHub 副作用的验收只使用明确选定的目标仓库。
 - 被派发任务时，每轮本地提交后在最终回复末行写 `XIESHU_CANDIDATE <任务 ID> <完整 SHA>`。
 - 推送和创建 PR 由平台办理，被派发的会话不自行推送。

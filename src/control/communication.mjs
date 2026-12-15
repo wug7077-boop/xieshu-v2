@@ -24,15 +24,12 @@ import {
 import { normalizeWorkerNotice, normalizeWorkerReceipt } from '../domain/issue-worker-report.mjs';
 import { operatorInteractionChannel } from './config-read.mjs';
 import { approveInvestigationInThread } from './investigation-approval.mjs';
-import { mergeApprovalClient } from './merge-approval-client.mjs';
-import { reviewRiskAcceptanceClient } from './review-risk-acceptance-client.mjs';
 import { investigationCards, investigationReferable } from './investigation-events.mjs';
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { recordIssueReview } from './issue-review.mjs';
 import { grantAccess, permitsAction, threadBusinessContext } from './communication-access.mjs';
 import { wakeAlertProjections } from './wake-gateway.mjs';
 import { communicationDrive, threadDeliveryTerminal } from './communication-drive.mjs';
-import { acceptanceDefinition } from '../business/acceptance/index.mjs';
 import {
   capabilityActionsFor,
   capabilityLabelsFor,
@@ -158,8 +155,8 @@ export function continuationCommunicationFacts(store, thread, registration, plan
 // 可信控制端持有事项线程与事件序列。每次写入在一个事务内核对绑定、幂等与当前入口。
 export function communicationService(store, {
   now = () => new Date().toISOString(), monotonicNow = () => performance.now(), storePath, run, observer, readMerge,
-  mergeApprovals = mergeApprovalClient(store),
-  reviewRiskAcceptances = reviewRiskAcceptanceClient(store),
+  mergeApprovals = null,
+  reviewRiskAcceptances = null,
 } = {}) {
   const channel = () => operatorInteractionChannel(store);
   const reportBackoff = new Map();
@@ -231,7 +228,7 @@ export function communicationService(store, {
     if (!deliveryLaunch && store.hasDeliveryReservation(subject.threadId)) {
       throw communicationError(409, 'thread-bound', '该工单已为交付会话预留');
     }
-    if (!deliveryLaunch && subject.instanceId && threadBusiness(store, subject).businessType === acceptanceDefinition.businessType) {
+    if (!deliveryLaunch && subject.instanceId && threadBusiness(store, subject).businessType === 'acceptance') {
       throw communicationError(409, 'thread-bound', '只读验收线程由原登记的 Orca 会话接入');
     }
     const blocker = store.communicationSessionBlocker(sessionId, subject);
@@ -543,7 +540,7 @@ export function communicationService(store, {
           const operation = store.operation(repository, subject.threadId + '-intake');
           const boundWorkspace = store.resourceBindings(projectId, containerId, instanceId).some(binding =>
             binding.resourceKind === 'readonly-workspace' && binding.state === 'active' && binding.data.sessionId === worker);
-          if (operation?.businessType !== acceptanceDefinition.businessType || operation.state !== 'reserved' ||
+          if (operation?.businessType !== 'acceptance' || operation.state !== 'reserved' ||
               coordinator || !boundWorkspace) {
             throw communicationError(409, 'thread-bound', '原只读验收实例或会话尚未确认');
           }

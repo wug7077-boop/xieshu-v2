@@ -83,47 +83,6 @@ export const registrySchema = `
     CREATE INDEX IF NOT EXISTS wake_outbox_pending ON wake_outbox(status,thread_id);
     CREATE TABLE IF NOT EXISTS communication_message_wakes(event_id TEXT PRIMARY KEY, done INTEGER NOT NULL, data TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS communication_message_wakes_pending ON communication_message_wakes(done);
-    CREATE TABLE IF NOT EXISTS workflow_transition_events(
-      stream TEXT NOT NULL, epoch TEXT NOT NULL, sequence INTEGER NOT NULL CHECK(sequence > 0),
-      workflow_id TEXT NOT NULL, run_id TEXT NOT NULL, thread_id TEXT NOT NULL, repository TEXT NOT NULL,
-      engine_version TEXT NOT NULL CHECK(engine_version = 'v2'), event_type TEXT NOT NULL,
-      payload_json TEXT NOT NULL, payload_digest TEXT NOT NULL, recorded_at TEXT NOT NULL,
-      PRIMARY KEY(stream,epoch,sequence));
-    CREATE TABLE IF NOT EXISTS workflow_transition_cursors(
-      consumer_id TEXT NOT NULL, stream TEXT NOT NULL, epoch TEXT NOT NULL,
-      last_sequence INTEGER NOT NULL CHECK(last_sequence >= 0), blocked_reason TEXT, updated_at TEXT NOT NULL,
-      PRIMARY KEY(consumer_id,stream,epoch));
-    CREATE TABLE IF NOT EXISTS continuation_commands(
-      thread_id TEXT NOT NULL, run_id TEXT NOT NULL, action TEXT NOT NULL CHECK(action IN ('claim','finish')),
-      operation_key TEXT NOT NULL, update_id TEXT NOT NULL UNIQUE, payload_digest TEXT NOT NULL,
-      status TEXT NOT NULL CHECK(status IN ('pending','applied','rejected')), result_json TEXT, updated_at TEXT NOT NULL,
-      PRIMARY KEY(thread_id,run_id,action,operation_key));
-    CREATE TABLE IF NOT EXISTS continuation_command_payloads(
-      update_id TEXT PRIMARY KEY REFERENCES continuation_commands(update_id) ON DELETE CASCADE,
-      payload_json TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS continuation_finish_cutoffs(
-      thread_id TEXT NOT NULL, run_id TEXT NOT NULL, snapshot_json TEXT NOT NULL, PRIMARY KEY(thread_id,run_id));
-    CREATE INDEX IF NOT EXISTS continuation_commands_pending ON continuation_commands(status,updated_at);
-    CREATE TABLE IF NOT EXISTS merge_approval_commands(
-      thread_id TEXT NOT NULL, run_id TEXT NOT NULL, operation_key TEXT NOT NULL,
-      decision_id TEXT NOT NULL, pr INTEGER NOT NULL CHECK(pr > 0), sha TEXT NOT NULL,
-      update_id TEXT NOT NULL UNIQUE, payload_digest TEXT NOT NULL, payload_json TEXT NOT NULL,
-      file_written INTEGER NOT NULL DEFAULT 0 CHECK(file_written IN (0, 1)),
-      status TEXT NOT NULL CHECK(status IN ('pending','applied','rejected')), result_json TEXT, updated_at TEXT NOT NULL,
-      PRIMARY KEY(thread_id,run_id,operation_key));
-    CREATE INDEX IF NOT EXISTS merge_approval_commands_pending ON merge_approval_commands(status,updated_at);
-    CREATE INDEX IF NOT EXISTS merge_approval_commands_decision ON merge_approval_commands(thread_id,run_id,decision_id);
-    CREATE INDEX IF NOT EXISTS merge_approval_commands_candidate ON merge_approval_commands(thread_id,run_id,pr,sha);
-    CREATE TABLE IF NOT EXISTS review_risk_acceptance_commands(
-      thread_id TEXT NOT NULL, run_id TEXT NOT NULL, operation_key TEXT NOT NULL,
-      decision_id TEXT NOT NULL, sha TEXT NOT NULL,
-      update_id TEXT NOT NULL UNIQUE, payload_digest TEXT NOT NULL, payload_json TEXT NOT NULL,
-      status TEXT NOT NULL CHECK(status IN ('pending','applied','rejected')), result_json TEXT, updated_at TEXT NOT NULL,
-      PRIMARY KEY(thread_id,run_id,operation_key));
-    CREATE INDEX IF NOT EXISTS review_risk_acceptance_commands_pending ON review_risk_acceptance_commands(status,updated_at);
-    CREATE INDEX IF NOT EXISTS review_risk_acceptance_commands_decision ON review_risk_acceptance_commands(thread_id,run_id,decision_id);
-    CREATE INDEX IF NOT EXISTS review_risk_acceptance_commands_candidate ON review_risk_acceptance_commands(thread_id,run_id,sha);
-    CREATE TABLE IF NOT EXISTS issue_continuation_attempts(operation_id TEXT PRIMARY KEY, data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS issue_delegations(thread_id TEXT NOT NULL, operation_id TEXT NOT NULL, data TEXT NOT NULL,
       PRIMARY KEY(thread_id,operation_id));
     CREATE TABLE IF NOT EXISTS issue_candidate_rounds(thread_id TEXT NOT NULL, round TEXT NOT NULL, data TEXT NOT NULL,
@@ -135,13 +94,6 @@ export const registrySchema = `
       PRIMARY KEY(repository,identity));
     CREATE TABLE IF NOT EXISTS worktree_bindings(repository TEXT NOT NULL, identity TEXT NOT NULL, kind TEXT NOT NULL,
       operation_key TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(repository,identity,kind,operation_key));
-    CREATE TABLE IF NOT EXISTS gate_intents(
-      operation_key TEXT PRIMARY KEY, instance_id TEXT NOT NULL, gate_id TEXT NOT NULL, stage TEXT NOT NULL,
-      provider TEXT NOT NULL, target_sha TEXT NOT NULL, base_sha TEXT NOT NULL, round INTEGER NOT NULL,
-      state TEXT NOT NULL CHECK(state IN ('intent-recorded','dispatched','confirmed','reconcile-required','failed')),
-      receipt_json TEXT, error_json TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS gate_intents_target_idx ON gate_intents(instance_id, stage, target_sha);
     CREATE TABLE IF NOT EXISTS code_governance_bindings(
       repository TEXT PRIMARY KEY REFERENCES projects(repository) ON DELETE CASCADE,
       repository_display TEXT NOT NULL,

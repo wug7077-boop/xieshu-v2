@@ -12,7 +12,7 @@
 
 每个项目可拥有多个命名配置（`containers`），每个容器可拥有多个业务实例（`instances`），实例的外部资源登记在 `resource_bindings`。三层父子引用使用 `ON DELETE RESTRICT`，实例和资源绑定以包含父级身份的复合键确定归属。删除父项前须先处理子项。`lifecycle_tombstones` 记录待清理与已完成的墓碑。工作流与沟通线程的旧键在各项目内唯一，反查时须同时提供项目身份。默认单 PR 工单沿用原工单线程键。显式指定项目、容器与实例时，三者共同确定线程；独立任务的默认线程键包含仓库作用域。已登记的裸任务键仍可按原仓库读回。
 
-第二业务 `src/business/acceptance/` 声明 `read-only-workspace`、`communication-thread`、`acceptance-report`。配置 `containers.acceptance` 可在项目接入时创建容器，基础清单也可在首次验收准入时创建。验收实例以项目、验收容器和 Issue 实例键生成独立线程与 Workflow ID，同一 Issue 的单 PR 交付继续使用原键。新验收由 `readOnlyAcceptance` 调用原建树、任务对话接入和报告回读 Activity。验收由绑定会话的报告事件结案，工作树登记只读保护，控制端在核实会话分离后释放保护。通信读模型和工作台按实例与容器的能力选择页面内容。[业务定义](../../src/business/acceptance/definition.mjs)
+容器声明支持按 `businessType` 与能力集合区分单 PR 交付、多 Agent 协作与只读调查等场景（旧 `src/business/acceptance/` Temporal 只读验收 Workflow 已按 [ADR-0004](../adr/0004-micro-orchestrator-kernel.md) 退场，由微编排内核的只读子 Run 统一承接）。通信读模型和工作台按实例与容器的能力选择页面内容。[容器配置契约](../../src/platform/contracts/container-config.mjs)
 
 控制端调用 `drainContainer` 或 `drainInstance` 时，登记库在短写事务内将目标置为 `draining` 并提升代际，此后新准入、实例、资源和线程绑定受该作用域约束。引擎在事务外调用只读 Temporal 探针并核对源仓写权库；探针须返回在途 Run 数组，缺少探针、查询失败或源仓写权库不可读均留下 blocker。登记库同时核对未办结操作、子实例、待发唤醒与未释放的绑定。结清后，第二个短写事务复核代际和本地记录，原子保存目标状态及 `pending` 墓碑。受管元数据收尾钩子在事务外按墓碑 ID 幂等执行，完成后记为 `completed`。中断后上层可用同一 ID 调用 `resumeLifecycleTombstone` 接续；共享仓库、队列、会话和数据库均保留。[删前栅栏](../../src/control/lifecycle-drain.mjs)
 

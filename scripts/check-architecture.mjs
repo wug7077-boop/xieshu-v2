@@ -52,9 +52,6 @@ async function followPackages(rule, { trusted = [], additional = [] } = {}) {
 }
 
 await followPackages({ ...getRule('domain-explicit-input'), from: { path: '^src/platform/contracts/' } });
-await followPackages(getRule('workflow-activity-boundary'), {
-  trusted: ['(^|/)node_modules/@temporalio/workflow/'],
-});
 await followPackages(getRule('backend-no-workbench'), {
   additional: config.forbidden.filter(rule => rule.name.startsWith('business-isolation-')),
 });

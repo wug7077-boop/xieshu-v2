@@ -6,7 +6,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
-import { Connection } from '@temporalio/client';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import ExperimentRunner from '@xieshu-v2/experiment-runner';
 import * as workbench from '@xieshu-v2/experiment-workbench';
@@ -52,7 +51,7 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   assert.deepEqual(await (await fetch(deliveries)).json(), []);
   assert.deepEqual(await (await fetch(deliveries + '?withStatus=1')).json(), {
     deliveries: [],
-    liveStatus: { status: 'disabled' },
+    liveStatus: { status: 'available' },
   });
   const historyDir = path.join(dir, 'docs', 'history');
   await mkdir(historyDir, { recursive: true });
@@ -181,38 +180,23 @@ test('Cordis owns the records service and releases the HTTP routes on unload', a
   assert.equal(ctx.get('deliveryRecords'), undefined);
 });
 
-test('the records bundle owns the optional delivery connection across unload and reload', async (t) => {
+test('the records bundle owns the live SQLite delivery source across unload and reload', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'xieshu-delivery-connection-'));
   const ctx = new Context();
   t.after(async () => {
     await ctx.fiber.dispose();
     await rm(root, { recursive: true, force: true });
   });
-  const lazy = t.mock.method(Connection, 'lazy');
-  const close = t.mock.method(Connection.prototype, 'close');
   const config = { repository: root, roots: [] };
-  const archiveOnly = await ctx.plugin(ExperimentRecords, config);
-  assert.equal(lazy.mock.callCount(), 0);
-  await archiveOnly.dispose();
-
-  const temporalAddress = '127.0.0.1:7233';
-  const live = await ctx.plugin(ExperimentRecords, { ...config, temporalAddress });
+  const live = await ctx.plugin(ExperimentRecords, config);
   const deliveries = ctx.deliveryRecords;
-  assert.equal(lazy.mock.callCount(), 1);
-  assert.equal(lazy.mock.calls[0].arguments[0].address, temporalAddress);
   assert.deepEqual((await ctx.experimentRecords.list()).runs, []);
   await live.dispose();
   assert.equal(ctx.get('deliveryRecords'), undefined);
-  assert.equal(close.mock.callCount(), 1);
-  assert.equal(close.mock.calls[0].this, lazy.mock.calls[0].result);
-  await assert.rejects(deliveries.read('task-1'), { status: 503 });
 
-  const reloaded = await ctx.plugin(ExperimentRecords, { ...config, temporalAddress });
+  const reloaded = await ctx.plugin(ExperimentRecords, config);
   assert.notEqual(ctx.deliveryRecords, deliveries);
-  assert.equal(lazy.mock.callCount(), 2);
   await reloaded.dispose();
-  assert.equal(close.mock.callCount(), 2);
-  assert.equal(close.mock.calls[1].this, lazy.mock.calls[1].result);
 });
 
 test('layers API preserves capture, archived projection and older summary granularity', async (t) => {

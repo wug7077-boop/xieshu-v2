@@ -434,24 +434,18 @@ test('failed publication stays outstanding until successful delivery or explicit
   assert.equal(store.operation(repository, source.id).publication, publication.workflowId);
 });
 
-test('paused projects resume original writers and admit only publication of their bound slices despite CI drift', async t => {
-  const {service, store, filename} = await fixture(t);
+test('paused projects resume original writers and reject new tasks despite CI drift', async t => {
+  const {service, filename} = await fixture(t);
   await service.apply((await service.planOnboard(profile)).id);
-  const active = await service.verify(profile.repository, 4, candidate);
-  const repository = profile.repository;
+  await service.verify(profile.repository, 4, candidate);
   const ready = async () => health;
   const writer = {id:'original-writer', type:'writer', workflowId:'slices'};
   const pin = await admitProjectTask(profile, writer, {filename, health:ready});
-  store.putOperation(repository, {id:'slices', workflowId:'slices', runId:'source-run', type:'parallelSliceCollection',
-    state:'awaiting-publication', onboardPlan:active.onboardPlan, address:process.env.TEMPORAL_ADDRESS});
-  await service.pause(repository);
+  await service.pause(profile.repository);
   const drift = async () => ({...health, checks:[{name:'项目接入',status:'blocked',detail:'CI 漂移'}]});
   const args = {filename, health:drift};
   assert.deepEqual(await admitProjectTask(profile, writer, args), pin);
   await assert.rejects(admitProjectTask(profile, {...writer, id:'new-writer'}, args), /暂停接单/);
-  const publish = {id:'publish', workflowId:'publish', type:'slicePrDelivery', sourceWorkflowId:'slices', sourceRunId:'source-run'};
-  await assert.rejects(admitProjectTask(profile, {...publish, sourceRunId:'other-run'}, args), /暂停接单/);
-  assert.deepEqual(await admitProjectTask(profile, publish, args), pin);
 });
 
 test('offboarding retains a file edited after the cleanup plan was generated', async t => {

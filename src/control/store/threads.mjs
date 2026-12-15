@@ -4,8 +4,9 @@ import {
   assertScopeOpen, defaultContainerId, lifecycleConflict, taskContainerId,
 } from './identity.mjs';
 import { backfillLegacyInstances, legacyAssignments } from './identity-backfill.mjs';
-import { terminalTransition, transitionSha } from './legacy-temporal-bridge.mjs';
 import { terminalDeliveryEvent, threadReleaseTime } from './schema.mjs';
+
+const SHA_PATTERN = /^[0-9a-f]{40}$/u;
 
 export function communicationThreadsHaveReleaseColumn(db) {
   return Boolean(db.prepare("SELECT 1 FROM pragma_table_xinfo('communication_threads') WHERE name='released_at'").get());
@@ -13,7 +14,7 @@ export function communicationThreadsHaveReleaseColumn(db) {
 
 export function threadStore(db, {
   atomic, readOnly, hasTable, decode, latestCommunicationSequence,
-  hasOpenRequests, originalV2Transition, releasableThread, releaseThread, otherAgentScope, worktreeRows,
+  hasOpenRequests, releasableThread, releaseThread, otherAgentScope, worktreeRows,
 }) {
   return {
     communicationThread(id) {
@@ -37,22 +38,24 @@ export function threadStore(db, {
       return atomic(() => releaseThread(this, this.communicationThreadBySession(sessionId), releasedAt));
     },
     communicationMergeSha(thread) {
-      if (transitionSha.test(thread.mergedDelivery?.mergeSha)) return thread.mergedDelivery.mergeSha;
+      if (SHA_PATTERN.test(thread.mergedDelivery?.mergeSha)) return thread.mergedDelivery.mergeSha;
       const {threadId, repository, continuation} = thread;
+      if (!readOnly || hasTable('runs')) {
+        const mergedRun = db.prepare(`SELECT context_json FROM runs
+          WHERE (thread_id=? OR (repository=? AND external_ref=?)) AND status='completed'
+          ORDER BY updated_at DESC LIMIT 1`)
+          .get(threadId, repositoryKey(repository), thread.issue ? `issue:${thread.issue}` : '');
+        const ctx = mergedRun ? JSON.parse(mergedRun.context_json) : null;
+        if (SHA_PATTERN.test(ctx?.mergeSha ?? '')) return ctx.mergeSha;
+      }
       const intake = thread.issue && this.operation(repository, threadId + '-intake');
-      const event = originalV2Transition(this, thread, intake);
-      if (event?.payload.state?.phase === 'merged' && terminalTransition(event)) return event.payload.state.mergeSha;
       const observation = this.latestTerminalDeliveryObservation(threadId, continuation?.intakeRunId ?? intake?.runId);
       if (observation?.actor?.role === 'control' && observation.delivery.phase === 'merged' &&
-          transitionSha.test(observation.delivery.mergeSha)) return observation.delivery.mergeSha;
+          SHA_PATTERN.test(observation.delivery.mergeSha)) return observation.delivery.mergeSha;
       return null;
     },
-    hasPendingContinuationResult(thread, operationKey, replyTo) {
-      const continuation = thread.continuation && originalV2Transition(this, thread)?.payload.continuation;
-      if (!continuation || continuation.sessionId !== thread.sessionId) return false;
-      return continuation.items.some(({claim, result, disposition}) =>
-        claim && claim.operationKey === operationKey && !result && !disposition &&
-        (!claim.answerSequence || (replyTo === claim.answerSequence && thread.readSequence >= claim.answerSequence)));
+    hasPendingContinuationResult() {
+      return false;
     },
     communicationThreads(repo) {
       if (readOnly && !hasTable('communication_threads')) return [];
@@ -219,13 +222,6 @@ export function threadStore(db, {
       return db.prepare(`SELECT w.data FROM communication_message_wakes w WHERE w.done=0 AND NOT EXISTS (
         SELECT 1 FROM wake_outbox o WHERE o.thread_id=json_extract(w.data,'$.threadId') AND o.operation_key='event-'||w.event_id
       ) ORDER BY w.rowid`).all().map(decode);
-    },
-    issueContinuationAttempt(id) {
-      return decode(db.prepare('SELECT data FROM issue_continuation_attempts WHERE operation_id=?').get(id));
-    },
-    putIssueContinuationAttempt(id, attempt) {
-      db.prepare('INSERT INTO issue_continuation_attempts VALUES(?,?) ON CONFLICT(operation_id) DO UPDATE SET data=excluded.data')
-        .run(id, JSON.stringify(attempt));
     },
     issueDelegations(threadId) {
       if (readOnly && !hasTable('issue_delegations')) return [];

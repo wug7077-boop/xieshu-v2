@@ -25,22 +25,14 @@ test('验证选集按变更匹配，合并队列与重跑总是执行适用的�
     'src/control/stop-guard-runtime.mjs', 'src/control/session-hook-runtime.mjs',
     'src/control/clarification-hook-runtime.mjs', 'src/control/container-config.mjs', 'src/adapters/channels/client.mjs',
     '.github/workflows/experiment.yml', 'scripts/check-architecture.mjs']).mode, 'unit-only');
-  assert.deepEqual(select(['docs/other/work.md', 'src/control/issue-continuation-client.mjs']).suites,
-    ['test/integration/delivery-core-v2.mjs', 'test/integration/issue-continuation.mjs', 'test/integration/read-only-acceptance.mjs']);
-  assert.deepEqual(select(['bin/communication-hook.mjs', 'src/control/communication-hook-runtime.mjs']).suites,
-    ['test/integration/issue-continuation.mjs']);
-  assert.deepEqual(select(['test/fixtures/config-settings.mjs']).suites,
-    ['test/integration/issue-continuation.mjs']);
-  assert.deepEqual(select(['src/business/acceptance/definition.mjs']).suites,
-    ['test/integration/delivery-core-v2.mjs', 'test/integration/issue-continuation.mjs', 'test/integration/read-only-acceptance.mjs']);
-  assert.deepEqual(select(['src/engine/issue-non-delivery.ts']).suites,
-    ['test/integration/issue-continuation.mjs', 'test/integration/read-only-acceptance.mjs']);
-  assert.deepEqual(select(['src/engine/slice-pr-delivery.ts']).suites,
-    ['test/integration/delivery-core-v2.mjs', 'test/integration/delivery-entrypoints.mjs']);
-  assert.deepEqual(select(['test/integration/delivery-core-v2-recovery.mjs', 'test/integration/delivery-core-v2.mjs']).suites,
-    ['test/integration/delivery-core-v2.mjs']);
-  assert.deepEqual(select(['test/integration/issue-intake.mjs', 'test/integration/issue-intake-transport.mjs']).suites,
-    ['test/integration/delivery-entrypoints.mjs', 'test/integration/read-only-acceptance.mjs']);
+  assert.deepEqual(select(['docs/other/work.md', 'src/control/orchestrator/scheduler.mjs']).suites,
+    ['test/integration/orchestrator-daemon.mjs']);
+  assert.deepEqual(select(['src/domain/orchestrator-kernel.mjs']).suites,
+    ['test/integration/orchestrator-daemon.mjs']);
+  assert.deepEqual(select(['src/control/communication-http.mjs', 'bin/xieshu.mjs']).suites,
+    ['test/integration/orchestrator-daemon.mjs']);
+  assert.deepEqual(select(['test/integration/orchestrator-daemon.mjs']).suites,
+    ['test/integration/orchestrator-daemon.mjs']);
   assert.equal(select(['README.md', 'src/control/unknown.mjs']).mode, 'full');
   assert.equal(select(['packages/new-unclassified-pkg/src/index.mjs']).mode, 'full');
   assert.equal(select(['packages/experiment-records/src/live-deliveries.mjs']).mode, 'full');
@@ -314,26 +306,20 @@ test('expandMatrixSuites、suiteCommand 与 partitionUnitTests 保持完整覆�
   assert.deepEqual(expandMatrixSuites({ mode: 'docs', suites: [] }), []);
   assert.deepEqual(expandMatrixSuites({ mode: 'unit-only', suites: [] }), []);
   assert.deepEqual(expandMatrixSuites({ mode: 'full', suites: ['npm run test:integration'] }), [
-    'test/integration/read-only-acceptance.mjs',
-    'test/integration/issue-continuation.mjs',
-    'test/integration/delivery-core-v2.mjs',
-    'test/integration/delivery-entrypoints.mjs:1/2',
-    'test/integration/delivery-entrypoints.mjs:2/2',
+    'test/integration/orchestrator-daemon.mjs',
   ]);
   assert.deepEqual(expandMatrixSuites({
     mode: 'selected',
-    suites: ['test/integration/delivery-entrypoints.mjs', 'test/integration/read-only-acceptance.mjs'],
+    suites: ['test/integration/orchestrator-daemon.mjs'],
   }), [
-    'test/integration/delivery-entrypoints.mjs:1/2',
-    'test/integration/delivery-entrypoints.mjs:2/2',
-    'test/integration/read-only-acceptance.mjs',
+    'test/integration/orchestrator-daemon.mjs',
   ]);
-  assert.deepEqual(suiteCommand('test/integration/delivery-core-v2.mjs'), ['test/integration/delivery-core-v2.mjs']);
-  assert.deepEqual(suiteCommand('test/integration/delivery-entrypoints.mjs:2/2'),
-    ['test/integration/delivery-entrypoints.mjs', '--shard', '2/2']);
+  assert.deepEqual(suiteCommand('test/integration/orchestrator-daemon.mjs'), ['test/integration/orchestrator-daemon.mjs']);
+  assert.deepEqual(suiteCommand('test/integration/orchestrator-daemon.mjs:2/2'),
+    ['test/integration/orchestrator-daemon.mjs', '--shard', '2/2']);
 
   const allFiles = discoverUnitTests('test');
-  assert.ok(allFiles.length >= 50);
+  assert.ok(allFiles.length >= 40);
   const shards = partitionUnitTests(allFiles, 4);
   assert.equal(shards.length, 4);
   const flattened = shards.flatMap(shard => shard.files);
@@ -490,7 +476,7 @@ test('plan 与 finalize 子命令在多 runner 分片与跨 runner 重测合并�
   );
   assert.equal(outputs2.mode, 'full');
   assert.equal(outputs2.has_integration, 'true');
-  assert.equal(JSON.parse(outputs2.suites_json).length, 5);
+  assert.equal(JSON.parse(outputs2.suites_json).length, 1);
   assert.throws(() => finalizeVerification({
     ...baseEnv, PREPARE_RESULT: 'success', UNIT_RESULT: 'success', INTEGRATION_RESULT: 'skipped',
     HAS_INTEGRATION: 'true', RECEIPT_JSON: outputs2.receipt_json,
