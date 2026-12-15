@@ -19,6 +19,7 @@ import { runCommunicationHook } from '../../src/control/communication-hook.mjs';
 import { approveIssue } from '../../src/control/issue-approval.mjs';
 import { previewIssue } from '../../src/control/issue-admission.mjs';
 import { issueContinuationActivities } from '../../src/control/issue-continuation-activities.mjs';
+import { verifyChildMerge } from '../../src/control/child-merge-verification.mjs';
 import { wakeGateway } from '../../src/control/wake-gateway.mjs';
 import { issueContinuationClient } from '../../src/control/issue-continuation-client.mjs';
 import { issueDelegationClient } from '../../src/control/issue-delegation-client.mjs';
@@ -164,7 +165,7 @@ try {
     const threadId = issueTaskId(repository, issue);
     const workflowId = threadId + '-intake';
     const taskQueue = 'xieshu-v2-' + workflowId;
-    const target = {repository, pr: null, branch: 'fake-' + issue, sha: candidate, baseSha,
+    const target = {repository, pr: null, branch: 'xieshu/' + threadId, sha: candidate, baseSha,
       reportId: 'fixture-' + issue, policyDigest: 'fixture'};
     const gates = [
       {timing: 'pre-publish', id: 'publish-candidate', kind: 'side-effect', implementationVersion: 'v1', paramsDigest: 'fixture'},
@@ -259,9 +260,12 @@ try {
     {id: 'next', when: 'child-terminal', childIssue: 81, childRunId, phase: 'merged',
       action: 'start-issue', targetIssue: 107, next: '等待开工决定'},
   ]};
+  const mergePlan = {steps: [
+    {...plan.steps[0], action: 'verify-merge', next: '核对子单的托管端合并回执'}, plan.steps[1],
+  ]};
   firstParent.session.state = 'idle';
   for (const task of parents) {
-    const registered = await enroll(task, {...plan, replies: task === firstParent});
+    const registered = await enroll(task, {...(task === firstParent ? plan : mergePlan), replies: task === firstParent});
     assert.equal(registered.status, 'registered');
     assert.equal(registered.registration.intakeRunId, task.registration.runId);
   }
@@ -331,6 +335,8 @@ try {
   const resumed = await waitFor(firstParent, '恢复原协调 Run 和投递请求', current => current.wakes[0]?.id === wake.id);
   assert.equal(resumed.registration.intakeRunId, firstParent.registration.runId);
   firstParent.session.state = 'busy';
+  await assert.rejects(verifyChildMerge({client: firstParent.agent, actor: firstParent.actor,
+    threadId: firstParent.id, repository, id: verification.id}), /只可核对/);
   const firstOutcome = await settlement(firstParent, verification);
   assert.equal((await state(firstParent)).wakes[0].status, 'uncertain');
   await settlement(firstParent, reply);
@@ -352,9 +358,52 @@ try {
 
   busyParent.session.state = 'idle';
   const activated = await waitFor(busyParent, '忙碌父单空闲后接续', current => current.wakes.at(-1)?.status === 'delivered');
-  assert.equal(activated.items.find(item => item.id === 'child:verify').evidence.mergeSha, mergeSha);
+  const verifyId = 'child:verify';
+  const {evidence} = activated.items.find(item => item.id === verifyId);
+  assert.equal(evidence.mergeSha, mergeSha);
+  assert.equal(evidence.baseBranch, profile.baseBranch);
   busyParent.session.state = 'busy';
-  const busyOutcome = await settlement(busyParent, activated.items.find(item => item.id === 'child:verify'));
+  const instructions = (await stop(busyParent)).output.reason;
+  assert.match(instructions, /communication continuation-verify .*--item 'child:verify'/);
+  assert.doesNotMatch(instructions, /continuation-verify .*child:next/);
+  assert.doesNotMatch(instructions, /continuation-claim .*child:verify/);
+  const childWorkflow = issueTaskId(repository, 81);
+  const verify = hostedMergeSha => verifyChildMerge({
+    client: busyParent.agent, actor: busyParent.actor, threadId: busyParent.id, repository, id: verifyId,
+    request: async (repo, endpoint, ...args) => {
+      assert.deepEqual([repo, endpoint, ...args], [repository, 'pulls/' + pr]);
+      return {number: pr, html_url: `https://github.com/${repository}/pull/${pr}`,
+        state: 'closed', merged: true, merged_at: '2026-11-21T06:00:00Z', merge_commit_sha: hostedMergeSha,
+        head: {repo: {full_name: repository}, ref: 'xieshu/' + childWorkflow, sha: candidate},
+        base: {repo: {full_name: repository}, ref: profile.baseBranch, sha: baseSha},
+        body: `<!-- xieshu-v2-pilot ${childWorkflow} -->\n\nCloses #81`};
+    },
+  });
+  const messages = async () => (await busyParent.agent.events(busyParent.id)).events
+    .filter(event => event.type === 'message.recorded' && event.actor.role === 'agent');
+  await assert.rejects(verify('5'.repeat(40)), /合并回执/);
+  const claimed = (await state(busyParent)).items.find(item => item.id === verifyId);
+  assert.equal(claimed.result, undefined);
+  assert.deepEqual(await messages(), []);
+  const claimKey = claimed.claim.operationKey;
+  assert.notEqual(claimKey, activated.wakes.at(-1).id);
+  assert.equal((await drive(busyParent)).pending.find(item => item.itemId === verifyId)?.claim?.operationKey, claimKey);
+
+  const verified = await verify(mergeSha);
+  assert.equal(verified.status, 'settled');
+  const busyOutcome = verified.result;
+  assert.equal(busyOutcome.outcome, 'completed');
+  assert.equal(busyOutcome.operationKey, claimKey);
+  for (const value of [childRunId, candidate, mergeSha]) assert.ok(verified.summary.includes(value));
+  assert.equal((await drive(busyParent)).pending.some(item => item.itemId === verifyId), false);
+  const repeated = await verify(mergeSha);
+  assert.equal(repeated.status, 'settled');
+  assert.deepEqual(repeated.result, busyOutcome);
+  const receipts = await messages();
+  assert.equal(receipts.length, 1);
+  assert.equal(receipts[0].operationKey, claimKey);
+  assert.equal(receipts[0].sequence, busyOutcome.sequence);
+  assert.equal(receipts[0].message.text, verified.summary);
   summary.parents = [];
   for (const [task, outcome] of [[firstParent, firstOutcome], [busyParent, busyOutcome]]) {
     const current = await state(task);

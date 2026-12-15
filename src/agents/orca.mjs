@@ -14,6 +14,9 @@ import { readWorktreeWriter } from './writer-claims.mjs';
 const execFileAsync = promisify(execFile);
 const SHA = /^[a-f0-9]{40}$/;
 const SESSION = /^[0-9a-f-]{36}$/i;
+const HEAD_RETRY_MS = [400, 800];
+// Only the heartbeating target watch can wait through a delayed Orca refresh.
+const WATCH_HEAD_RETRY_MS = [...HEAD_RETRY_MS, 1_600, 3_200, ...Array(9).fill(5_000)];
 
 // 在创建发送意图、发起外部投递前就已确定原绑定会话/面板不可达或失去写权（零消息发出）。
 export class FeedbackTargetUnavailable extends Error {}
@@ -144,8 +147,8 @@ function validateInput(input, worktreePath = process.env.PILOT_WORKTREE) {
   return { workflowId, workspaceIdentity, sessionId, branch, repository, worktreePath };
 }
 
-async function readTargetCheckout(input, { workspaceIdentity, branch, worktreePath }, cli, identity, requestedRepository) {
-  const worktreeText = await run(input, cli, ['worktree', 'show', '--worktree', identity, '--json']);
+async function readTargetCheckout(read, { workspaceIdentity, branch, worktreePath }, cli, identity, requestedRepository) {
+  const worktreeText = await read(cli, ['worktree', 'show', '--worktree', identity, '--json']);
   const worktree = parseJson(worktreeText, 'orca worktree show').worktree;
   if (worktree?.identity?.key !== workspaceIdentity || !worktree.id) {
     throw new Error('Orca identity mismatch: requested identity is not the returned worktree identity');
@@ -158,10 +161,10 @@ async function readTargetCheckout(input, { workspaceIdentity, branch, worktreePa
 
   const gitOptions = { cwd: worktreePath };
   const [root, actualBranch, head, remote] = await Promise.all([
-    run(input, 'git', ['rev-parse', '--show-toplevel'], gitOptions),
-    run(input, 'git', ['branch', '--show-current'], gitOptions),
-    run(input, 'git', ['rev-parse', 'HEAD'], gitOptions),
-    run(input, 'git', ['remote', 'get-url', 'origin'], gitOptions),
+    read('git', ['rev-parse', '--show-toplevel'], gitOptions),
+    read('git', ['branch', '--show-current'], gitOptions),
+    read('git', ['rev-parse', 'HEAD'], gitOptions),
+    read('git', ['remote', 'get-url', 'origin'], gitOptions),
   ]);
   if (path.resolve(root.trim()) !== path.resolve(worktree.path ?? '') ||
       path.resolve(worktreePath) !== path.resolve(worktree.path ?? '')) {
@@ -180,26 +183,28 @@ async function readTargetCheckout(input, { workspaceIdentity, branch, worktreePa
 }
 
 /** Recheck native workspace, Git checkout, remote repository, branch, and unique session binding. */
-async function verifyTarget(input, localPath, { allowClosedCandidate = false } = {}) {
+async function verifyTarget(input, localPath, { allowClosedCandidate = false, headWatch } = {}) {
   const validated = validateInput(input, localPath);
   const { workflowId, workspaceIdentity, sessionId, repository, worktreePath } = validated;
   const cli = cliPath();
   const identity = `identity:${workspaceIdentity}`;
   const requestedRepository = normalizedRepository(repository);
-  const readCheckout = () => readTargetCheckout(input, validated, cli, identity, requestedRepository);
+  const read = (exe, args, options) => run(input, exe, args, headWatch ? {...options, signal: headWatch.signal} : options);
+  const readCheckout = () => readTargetCheckout(read, validated, cli, identity, requestedRepository);
   const waitForHead = typeof input.waitForHead === 'function' ? input.waitForHead : delay;
   let {worktree, actualHead} = await readCheckout();
-  for (const wait of [400, 800]) {
+  for (const wait of headWatch ? WATCH_HEAD_RETRY_MS : HEAD_RETRY_MS) {
     if (actualHead === worktree.head || !SHA.test(actualHead) ||
         typeof worktree.head !== 'string' || !SHA.test(worktree.head)) break;
-    await waitForHead(wait);
+    headWatch?.heartbeat();
+    await waitForHead(wait, undefined, {signal: headWatch?.signal});
     ({worktree, actualHead} = await readCheckout());
   }
   if (!SHA.test(actualHead) || worktree.head !== actualHead) {
     throw new Error('Git HEAD and Orca worktree HEAD do not match');
   }
 
-  const listText = await run(input, cli,
+  const listText = await read(cli,
     ['agent', 'list', '--worktree', identity, '--json']);
   const {agents: listed = [], truncated} = parseJson(listText, 'orca agent list');
   if (truncated || !Array.isArray(listed) || listed.length > 1 || (!allowClosedCandidate && listed.length !== 1) ||
@@ -209,8 +214,8 @@ async function verifyTarget(input, localPath, { allowClosedCandidate = false } =
 
   const session = `orca_session_id:${sessionId}`;
   const [showText, readText] = await Promise.all([
-    run(input, cli, ['agent', 'show', session, '--json']),
-    run(input, cli, ['agent', 'read', session, '--json', '--limit', '100']),
+    read(cli, ['agent', 'show', session, '--json']),
+    read(cli, ['agent', 'read', session, '--json', '--limit', '100']),
   ]);
   const shown = parseJson(showText, 'orca agent show');
   const history = parseJson(readText, 'orca agent read');
@@ -265,8 +270,8 @@ function candidateForCurrentHead(target, workflowId) {
 }
 
 /** Keep stopped turns separate from verified reports. A changed checkout alone is never a report. */
-export async function observeDeliveryCandidate(input, previousSha, worktreePath) {
-  const target = await verifyTarget(input, worktreePath, {allowClosedCandidate: true});
+export async function observeDeliveryCandidate(input, previousSha, worktreePath, headWatch) {
+  const target = await verifyTarget(input, worktreePath, {allowClosedCandidate: true, headWatch});
   const {history, places, actualHead: head, listedState} = target;
   const last = Array.isArray(history.entries) && history.entries.at(-1);
   if (last?.kind === 'error' && places.length === 1 && places[0].state === 'done' &&

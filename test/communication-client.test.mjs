@@ -158,7 +158,7 @@ test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
   const mergeSha = 'b'.repeat(40);
   const phases = [
     ['evaluating-gates', '已发现候选，进入门禁评估', {sha}],
-    ['checking-ci', 'PR 已就绪，正在检查 CI', {pr: 21, sha}],
+    ['checking-ci', 'PR 已就绪，正在检查 CI', {pr: 21, sha, reviewGatePassedAt: AT}],
     ['awaiting-repair-candidate', '候选已打回，等待返修', {sha}],
     ['awaiting-base-sync', '需同步最新主线', {sha}],
     ['awaiting-review-risk-decision', '审查停损，等待人工裁决', {pr: 21, sha}],
@@ -182,6 +182,8 @@ test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
     if (phases[index][2].sha) assert.match(card.textContent, new RegExp(sha));
   }
   const approval = page.node('event-6');
+  assert.match(page.node('event-2').textContent, /发布前审查门禁已放行.*审查报告另行收件/);
+  assert.doesNotMatch(approval.textContent, /审查门禁已放行/);
   {
     const links = approval.querySelectorAll('a');
     assert.equal(links[0].textContent, 'PR #21');

@@ -271,6 +271,54 @@ test('rechecks the full checkout only for a mismatch between valid HEADs', async
   }
 });
 
+test('candidate watch bounds valid HEAD lag and stops immediately on a changed binding or invalid SHA', async t => {
+  for (const [label, change, error] of [
+    ['persistent lag', null, /HEAD do not match/],
+    ['identity changed', {identity: {key: 'other'}}, /identity mismatch/],
+    ['invalid head', {head: head.slice(0, 8)}, /HEAD do not match/],
+  ]) {
+    await t.test(label, async () => {
+      const fixture = cliFixture();
+      const waits = [];
+      const runner = async (exe, args, options) => {
+        assert.notEqual(args[0], 'agent');
+        const reply = await fixture(exe, args, options);
+        if (args[0] !== 'worktree') return reply;
+        const response = JSON.parse(reply);
+        response.result.worktree.head = 'f'.repeat(40);
+        if (change && waits.length === 3) Object.assign(response.result.worktree, change);
+        return response;
+      };
+      const watch = {heartbeat() {}, signal: new AbortController().signal};
+      await assert.rejects(observeDeliveryCandidate(input(runner, {waitForHead: ms => waits.push(ms)}),
+        undefined, tree, watch), error);
+      if (change) assert.equal(waits.length, 3);
+      else {
+        const elapsed = waits.reduce((total, ms) => total + ms, 0);
+        assert.ok(elapsed >= 43_000 && elapsed < 60_000);
+      }
+    });
+  }
+});
+
+test('cancelling a candidate watch stops the HEAD wait before another checkout read', async () => {
+  const controller = new AbortController();
+  const fixture = cliFixture();
+  let shows = 0;
+  const runner = async (exe, args, options) => {
+    assert.equal(options.signal, controller.signal);
+    const reply = await fixture(exe, args, options);
+    if (args[0] !== 'worktree') return reply;
+    shows++;
+    const response = JSON.parse(reply);
+    response.result.worktree.head = 'f'.repeat(40);
+    return response;
+  };
+  const watch = {heartbeat: () => controller.abort(), signal: controller.signal};
+  await assert.rejects(observeDeliveryCandidate(input(runner), undefined, tree, watch), {name: 'AbortError'});
+  assert.equal(shows, 1);
+});
+
 test('reads a completed candidate when its single panel remains working', async () => {
   const target = input(cliFixture({ placeStates: ['working'] }));
   const report = { reportFor: workflowId, sha: head, reportId: `${sessionId}#entry:0:${head}` };

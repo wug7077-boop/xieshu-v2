@@ -42,6 +42,7 @@ function continuationPending(snapshot, fresh, replies, readSequence) {
     item.answerSequence > readSequence || !replies.has(item.answerSequence)).map(item => ({
     id: `continuation:${item.id}:${item.claim ? 'claimed' : 'ready'}`, kind: 'continuation', itemId: item.id,
     reason: item.claim ? `核对已认领的续办 ${item.id} 并登记结果` : `认领续办 ${item.id}`,
+    ...(item.verifyMerge && tracking.mode === 'active' && {verifyMerge: true}),
     next: item.next, claim: item.claim, answerSequence: item.answerSequence,
   }));
 }

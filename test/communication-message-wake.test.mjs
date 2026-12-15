@@ -548,6 +548,106 @@ function reportAssignment(store, threadId, operationId, {status = 'assigned', re
   return record;
 }
 
+async function deliveryReviewFixture(t) {
+  const {store, threadId} = await fixture(t);
+  const runId = 'review-intake';
+  const workflowId = threadId + '-intake';
+  store.putOperation(repository, {id: workflowId, workflowId, runId, type: 'issueTaskIntake', state: 'reserved', engineVersion: 'v2'});
+  store.putCommunicationThread({...store.communicationThread(threadId),
+    continuation: {intakeRunId: runId, sessionId: session, workspaceIdentity}});
+  const target = {repository, sha: 'a'.repeat(40), baseSha: 'b'.repeat(40), reportId: randomUUID() + '#entry:5'};
+  const review = reportAssignment(store, threadId, 'delivery-review', {review: true});
+  review.owner.runId = runId;
+  review.deliveryReview = true;
+  review.scope.review = {mode: 'full', diffBaseSha: target.baseSha};
+  store.putIssueDelegation(review);
+  reportAssignment(store, threadId, 'other-worker');
+  const {assignee, operationId} = review;
+  const mailbox = 'run:' + assignee.runId;
+  const reads = [];
+  const messages = [];
+  let clock = 0;
+  const service = communicationService(store, {monotonicNow: () => clock, async run(_program, args) {
+    reads.push(args[3]);
+    return JSON.stringify({ok: true, result: {messages: args[3] === mailbox ? messages : []}});
+  }});
+  const poll = async ms => {
+    clock += ms;
+    await service.collectWakeReports();
+    return reads.splice(0).sort();
+  };
+  const deliver = () => messages.push({id: 'review-mail', sequence: 1, run_id: assignee.runId, to_handle: mailbox,
+    from_handle: assignee.sender.handle, type: 'worker_done', subject: REVIEW_REPORT_SUBJECT,
+    payload: JSON.stringify({taskId: assignee.taskId, dispatchId: assignee.dispatchId, outcome: 'succeeded'}),
+    body: JSON.stringify({delegationId: operationId, sessionId: assignee.sessionId, sha: target.sha, findings: [],
+      checks: [{criterion: 'AC1', result: '通过', evidence: '报告'}]})});
+  let sequence = 0;
+  const transition = (kind, state) => store.appendTransitionEvent({
+    stream: threadId, epoch: runId, workflowId, threadId, runId, repository, engineVersion: 'v2', sequence: ++sequence,
+    kind, payload: {state: {target, ...state}, continuation: {mode: 'active', items: [], sessionId: session}},
+  });
+  const gate = extra => transition('gate.evaluated', {phase: 'awaiting-review', stage: 'pre-publish',
+    gateId: 'candidate-review', verdict: 'pass', ...extra});
+  const publish = (candidate = target) => {
+    const published = {...candidate, pr: 17};
+    transition('candidate.published', {target: published, phase: 'checking-ci', verdict: 'wait'});
+    transition('delivery.awaiting-approval', {target: published, phase: 'awaiting-approval', verdict: 'wait'});
+  };
+  for (const delay of [0, 15_000, 30_000, 60_000, 120_000, 240_000]) {
+    assert.deepEqual(await poll(delay), [mailbox, 'run:run-other-worker']);
+  }
+  return {store, threadId, runId, target, mailbox, deliver, gate, publish, poll,
+    events: () => service.view(threadId).events, wakes: () => store.pendingWakeOutbox(threadId).map(row => row.kind)};
+}
+
+test('an observed review pass resets only the matching inbox backoff before CI and approval', async t => {
+  const f = await deliveryReviewFixture(t);
+  f.deliver();
+  f.gate({verdict: 'wait'});
+  f.gate({target: {...f.target, baseSha: 'e'.repeat(40)}});
+  f.gate({target: {...f.target, sha: 'c'.repeat(40)}});
+  f.gate({stage: 'pre-merge', gateId: 'merge-review'});
+  assert.equal(consumeDeliveryTransitions(f.store), 4);
+  assert.deepEqual(await f.poll(3_500), []);
+  f.gate();
+  assert.equal(consumeDeliveryTransitions(f.store), 1);
+  assert.deepEqual(await f.poll(3_500), [f.mailbox]);
+  f.publish();
+  assert.equal(consumeDeliveryTransitions(f.store), 2);
+  assert.deepEqual(await f.poll(3_500), []);
+  assert.deepEqual(f.events().map(e => e.delivery?.phase ?? e.type), ['review.reported', 'checking-ci', 'awaiting-approval']);
+  assert.equal(f.events()[0].review.delegationId, 'delivery-review');
+  assert.ok(f.events().every(e => !e.delivery?.reviewGatePassedAt));
+  assert.deepEqual(f.wakes(), ['review.reported', 'delivery.changed']);
+});
+
+test('backlogged CI and approval retain the verified gate time while review mail is unavailable', async t => {
+  const f = await deliveryReviewFixture(t);
+  f.gate();
+  f.publish();
+  const passedAt = f.store.transitionEvents(f.threadId, f.runId)[0].recordedAt;
+  assert.equal(consumeDeliveryTransitions(f.store), 3);
+  assert.deepEqual(f.events().map(e => [e.delivery.phase, e.delivery.reviewGatePassedAt]),
+    [['checking-ci', passedAt], ['awaiting-approval', passedAt]]);
+  assert.deepEqual(f.wakes(), ['delivery.changed']);
+  assert.deepEqual(await f.poll(3_500), [f.mailbox]);
+  f.deliver();
+  assert.deepEqual(await f.poll(14_999), []);
+  assert.deepEqual(await f.poll(1), [f.mailbox]);
+  assert.equal(consumeDeliveryTransitions(f.store), 0);
+  assert.deepEqual(f.events().map(e => e.delivery?.phase ?? e.type), ['checking-ci', 'awaiting-approval', 'review.reported']);
+  assert.deepEqual(f.wakes(), ['delivery.changed', 'review.reported']);
+});
+
+test('a review pass never follows a changed candidate report into CI or approval', async t => {
+  const f = await deliveryReviewFixture(t);
+  f.gate();
+  f.publish({...f.target, reportId: randomUUID() + '#entry:6'});
+  assert.equal(consumeDeliveryTransitions(f.store), 3);
+  assert.ok(f.events().every(e => !e.delivery.reviewGatePassedAt));
+  assert.deepEqual(await f.poll(3_500), []);
+});
+
 test('automatic report collection skips ended candidates but archives late test and review mail', async t => {
   const f = await fixture(t);
   const {store} = f;
