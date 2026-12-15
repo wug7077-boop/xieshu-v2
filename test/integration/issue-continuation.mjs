@@ -25,6 +25,7 @@ import { issueContinuationClient } from '../../src/control/issue-continuation-cl
 import { issueDelegationClient } from '../../src/control/issue-delegation-client.mjs';
 import { registerIssueTask } from '../../src/control/run-issue-task.mjs';
 import { openProjectStore } from '../../src/control/project-store.mjs';
+import { inspectOperations } from '../../src/control/project-health.mjs';
 import { deliveryCoreActivities } from '../../src/control/delivery-core-activities.mjs';
 import { issueTaskId } from '../../src/domain/issue-task.mjs';
 import { parseGateManifest } from '../../src/domain/delivery-core.mjs';
@@ -423,6 +424,16 @@ try {
     const ended = await records.read(task.id, task.registration.runId);
     assert.equal(ended.status, 'COMPLETED');
     assert.equal(ended.queryStatus, 'terminal');
+    if (task === busyParent) {
+      const [archived] = await inspectOperations([store.operation(repository, task.id + '-intake')]);
+      assert.equal(archived.state, 'done');
+      store.putOperation(repository, archived);
+      assert.deepEqual((await state(task)).items, result.continuation.items);
+      assert.deepEqual((await verify(mergeSha)).result, outcome);
+      await assert.rejects(task.agent.changeContinuation(task.id, 'claim', {id: verifyId}), {status: 409});
+      await assert.rejects(mode(task, 'active'), {status: 409});
+      assert.equal((await messages()).length, 1);
+    }
     summary.parents.push(reduceStatus(result.continuation));
   }
 
