@@ -7,6 +7,11 @@
   },
   "scripts": {
     "check:architecture": "node scripts/check-architecture.mjs",
+    "check:no-test-only": "node scripts/check-no-test-only.mjs",
+    "check:lockfile": "node scripts/check-lockfile-integrity.mjs",
+    "check:types": "node scripts/check-static-js-ts.mjs",
+    "check:governance": "node scripts/check-code-governance.mjs",
+    "check:gates": "node scripts/check-gates.mjs",
     "docs:arch": "node scripts/generate-architecture-html.mjs",
     "check:arch-docs": "node scripts/generate-architecture-html.mjs --check",
     "test": "node --test test/*.test.mjs",
