@@ -1,3 +1,4 @@
+import { SHA_PATTERN, validateWaitResolution } from '../../../platform/contracts/orchestration.mjs';
 import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   evaluateCandidateDrift,
@@ -81,19 +82,6 @@ export const singlePrDeliveryFlow = {
   async executeStep(step, run, { store, orca, github, withPool }, signal) {
     const ctx = run.context;
     if (github?.forRun) github = github.forRun(run, step);
-    const writeGitHub = (opKey, send) => withPool('github', async () => {
-      // A failed read has no external effect. Persist its result with the key just before sending.
-      let meta = step.pendingOpMeta;
-      if (!step.pendingOpKey) {
-        meta = await github.prepareWrite?.(run.repository, ctx.baseBranch);
-        signal?.throwIfAborted();
-        store.upsertStep({ ...step, pendingOpKey: opKey, pendingOpMeta: meta ?? null });
-      }
-      return send({
-        repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseBranch: ctx.baseBranch,
-        baseSha: meta?.baseSha, pendingOpKey: step.pendingOpKey ?? null,
-      });
-    });
     const requireAdapter = (adapter, name) => {
       if (!adapter) {
         throw Object.assign(new Error(`缺少必填编排适配器：${name}`), {
@@ -352,7 +340,7 @@ export const singlePrDeliveryFlow = {
         }
       }
       const checks = await withPool('github', () => github.readChecks({
-        repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseSha: ctx.baseSha, attempt: 1,
+        repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseBranch: ctx.baseBranch, baseSha: ctx.baseSha, attempt: 1,
       }));
       const stop = checkCiResponse(checks);
       if (stop) return stop;
@@ -396,12 +384,48 @@ export const singlePrDeliveryFlow = {
           }
         }
       }
-      const expectedAttempt = (ctx.ciAttempt ?? 1) + 1;
-      const opKey = step.pendingOpKey ?? `rerun:${run.runId}:${ctx.pr}:${ctx.sha}:${expectedAttempt}`;
-      if (!step.pendingOpMeta?.triggered) {
-        const rerun = await writeGitHub(opKey, target => github.triggerRerun({
-          ...target, ciRunId: ctx.ciRunId, expectedAttempt,
-        }));
+      // Revalidate the persisted decision with exactly the same binding as
+      // awaiting_approval. Recovery must not authorize a changed candidate.
+      const binding = { repository: run.repository, pr: ctx.pr, sha: ctx.sha };
+      if (!Number.isSafeInteger(ctx.pr) || ctx.pr < 1 || !SHA_PATTERN.test(ctx.sha) ||
+          ctx.approval?.action !== 'approve' ||
+          !validateWaitResolution({ kind: 'approval', status: 'open', binding }, ctx.approval).valid) {
+        return { status: 'failed', error: { code: 'invalid-rerun-approval',
+          message: '重测缺少与仓库、PR、完整候选 SHA 匹配的批准决定' } };
+      }
+      const expectedAttempt = ctx.ciAttempt + 1;
+      const opKey = `rerun:${run.runId}:${ctx.pr}:${ctx.sha}:${expectedAttempt}`;
+      const saved = step.pendingOpMeta;
+      // Never reinterpret an incomplete persisted operation as a new write.
+      if (!Number.isSafeInteger(expectedAttempt) || expectedAttempt < 2 ||
+          !Number.isSafeInteger(ctx.ciRunId) || ctx.ciRunId < 1 ||
+          ((step.pendingOpKey != null) !== (saved != null)) ||
+          (saved != null && (step.pendingOpKey !== opKey || typeof saved.triggered !== 'boolean' ||
+            saved.runId !== ctx.ciRunId || saved.attempt !== expectedAttempt || !SHA_PATTERN.test(saved.baseSha)))) {
+        return { status: 'failed', error: { code: 'invalid-rerun-binding',
+          message: '重测缺少有效的原 CI 运行号、尝试或操作绑定，拒绝派发，请核对原回执' } };
+      }
+      if (!saved?.triggered) {
+        const rerun = await withPool('github', async () => {
+          // A failed read before the first write can safely retry. Persist the
+          // exact base and intent only once the first POST is ready to dispatch.
+          const baseSha = saved?.baseSha ?? await github.readBaseSha(run.repository, ctx.baseBranch);
+          signal?.throwIfAborted();
+          if (!step.pendingOpKey) {
+            store.upsertStep({ ...step, pendingOpKey: opKey,
+              pendingOpMeta: { triggered: false, runId: ctx.ciRunId, attempt: expectedAttempt, baseSha } });
+          }
+          try {
+            return await github.triggerRerun({
+              repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseBranch: ctx.baseBranch, baseSha,
+              ciRunId: ctx.ciRunId, expectedAttempt, operationKey: opKey, pendingOpKey: step.pendingOpKey,
+            });
+          } catch (error) {
+            if (error.code === 'receipt-pending') return { pending: true };
+            throw error;
+          }
+        });
+        if (rerun.pending) return { status: 'wait', keepAttempt: true, retryAfterMs: 5_000 };
         return {
           status: 'wait',
           keepAttempt: true,
@@ -411,23 +435,40 @@ export const singlePrDeliveryFlow = {
           setContext: { ciRunId: rerun.runId, baseSha: rerun.baseSha },
         };
       }
-      const meta = step.pendingOpMeta;
       const checks = await withPool('github', () => github.readChecks({
-        repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseSha: meta.baseSha, attempt: meta.attempt, runId: meta.runId,
+        repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseBranch: ctx.baseBranch, baseSha: saved.baseSha,
+        attempt: saved.attempt, runId: saved.runId, operationKey: opKey,
       }));
       const stop = checkCiResponse(checks);
       if (stop) return stop;
       if (checks.status === 'failed') {
         return { status: 'completed', output: { verdict: 'reject-to-author', reason: 'rerun-failed', checks } };
       }
-      return { status: 'completed', output: { verdict: 'passed', checks, baseSha: meta.baseSha } };
+      return { status: 'completed', output: { verdict: 'passed', checks, baseSha: saved.baseSha } };
     }
 
     // 8. merging: persist pendingOpKey BEFORE calling GitHub Merge API so timeout/crash always reconciles!
     if (step.stepId === 'merging') {
       requireAdapter(github, 'github');
-      const opKey = step.pendingOpKey ?? `merge:${run.runId}:${ctx.pr}:${ctx.sha}`;
-      const res = await writeGitHub(opKey, target => github.mergePullRequest({ ...target, approval: ctx.approval }));
+      const opKey = `merge:${run.runId}:${ctx.pr}:${ctx.sha}`;
+      if (step.pendingOpKey != null && step.pendingOpKey !== opKey) {
+        return { status: 'failed', error: { message: '原合并操作键与当前候选不符，拒绝重新提交' } };
+      }
+      if (typeof github.prepareMerge !== 'function') {
+        return { status:'failed', error:{message:'交付适配器不支持只读合并预检，拒绝发出请求'} };
+      }
+      const res = await withPool('github', async () => {
+        const prepared = await github.prepareMerge({
+          repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseBranch: ctx.baseBranch,
+          baseSha: ctx.baseSha, approval: ctx.approval, pendingOpKey: step.pendingOpKey, operationKey: opKey, signal,
+        });
+        if (prepared.pending || prepared.blocked || prepared.reconciled) return prepared;
+        if (step.pendingOpKey || typeof prepared.commit !== 'function') return {pending:true};
+        signal?.throwIfAborted();
+        if (!prepared.persistsOnSend) store.upsertStep({ ...step, pendingOpKey: opKey });
+        return prepared.commit();
+      });
+      if (res.pending) return { status: 'wait', keepAttempt: true, retryAfterMs: 5_000 };
       if (res.blocked) return { status: 'failed', error: { message: res.reason } };
       return { status: 'completed', output: { mergeSha: res.mergeSha, opKey } };
     }
@@ -437,6 +478,12 @@ export const singlePrDeliveryFlow = {
 
   onTransition(run, _steps, _artifacts, trigger) {
     const ctx = run.context;
+
+    // A terminal safety refusal has no runnable successor. Release the run's
+    // slot and locks while retaining the original step key for investigation.
+    if (trigger.type === 'step.failed' && ['rechecking', 'merging'].includes(trigger.stepId)) {
+      return { failRun: trigger.error ?? { message: '交付核验失败' } };
+    }
 
     if (trigger.type === 'wait.resolved') {
       const { stepId, wait } = trigger;

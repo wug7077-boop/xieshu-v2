@@ -65,6 +65,8 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 首轮 CI 和重测均只接受 `passed`。`pending` 等待后重查，`failed` 反馈给作者，缺失或未知的状态以 `invalid-ci-status` 停止流程。步骤返回值缺失或状态未知时记为 `invalid-step-result`。未声明恢复动作的失败步骤会结束 Run 并释放内核锁，可从 `run.failed` 事件查看原因。
 
+遇到“原重测操作”或基点变化的拒绝，先核对原仓库、PR、候选、基点、CI 运行号和尝试次数。外部写入回执不明时沿原操作键只读核对，不手动重发。对已变化的候选重新取得授权，重测须针对实际目标基点。详见[重测恢复](../reference/architecture-delivery-flow.md#合并前重测)。
+
 运行 `npm run test:integration` 验证临时 SQLite、4330 路由、DSH 看板、冷重启恢复和多流程调度。Orca 与 GitHub 使用隔离响应。
 
 ### 调查审批、子任务与取消
