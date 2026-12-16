@@ -22,6 +22,7 @@ jobs:
       has_integration: ${{ steps.plan.outputs.has_integration }}
       suites_json: ${{ steps.plan.outputs.suites_json }}
       receipt_json: ${{ steps.plan.outputs.receipt_json }}
+      static_gates_json: ${{ steps.gates.outputs.static_gates_json }}
     steps:
       - id: checkout
         uses: actions/checkout@v7
@@ -40,13 +41,18 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/delivery-verification.mjs prepare
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
-      - run: npm run check:architecture
       - id: plan
         name: Plan verification matrix
         env:
           CHECKED_OUT_SHA: ${{ steps.prepare.outputs.commit || steps.checkout.outputs.commit }}
           MERGED_BASE_SHA: ${{ steps.prepare.outputs.base }}
         run: node scripts/delivery-verification.mjs plan
+      - id: gates
+        name: Run static code governance gates
+        env:
+          XIESHU_COMMIT_SHA: ${{ steps.plan.outputs.head_sha }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: npm run check:gates -- --mode ci --commit-sha "$XIESHU_COMMIT_SHA" --repository "$GITHUB_REPOSITORY" --output "${{ runner.temp }}/static-gate-report.json" --github-output
 
   unit-tests:
     needs: [prepare]
@@ -151,11 +157,19 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.sha }}
-          fetch-depth: 1
+          fetch-depth: ${{ (github.event_name == 'pull_request' && github.run_attempt > 1) && '0' || '1' }}
           persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
+      - if: github.event_name == 'pull_request' && github.run_attempt > 1 && needs.prepare.result == 'success'
+        name: Reproduce rerun merge snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RERUN_BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+          RERUN_MERGE_DATE: ${{ needs.prepare.outputs.merge_date }}
+          EXPECTED_TESTED_SHA: ${{ needs.prepare.outputs.tested_sha }}
+        run: node scripts/delivery-verification.mjs prepare
       - id: finalize
         name: Finalize delivery verification receipt
         env:
@@ -165,9 +179,25 @@ jobs:
           HAS_INTEGRATION: ${{ needs.prepare.outputs.has_integration }}
           RECEIPT_JSON: ${{ needs.prepare.outputs.receipt_json }}
         run: node scripts/delivery-verification.mjs finalize
+      - id: governance
+        name: Verify code governance and finalize gate-report.json
+        env:
+          PREPARE_RESULT: ${{ needs.prepare.result }}
+          UNIT_RESULT: ${{ needs.unit-tests.result }}
+          INTEGRATION_RESULT: ${{ needs.integration.result }}
+          HAS_INTEGRATION: ${{ needs.prepare.outputs.has_integration }}
+          HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          STATIC_GATES_JSON: ${{ needs.prepare.outputs.static_gates_json }}
+        run: node scripts/check-code-governance.mjs finalize-ci --repository wug7077-boop/xieshu-v2 --template node-js-ts@1 --tier strict --output "${{ runner.temp }}/gate-report.json"
       - name: Save verification receipt
         uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.finalize.outputs.artifact }}
           path: ${{ runner.temp }}/delivery-verification.json
+          if-no-files-found: error
+      - name: Save code governance gate report
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.governance.outputs.artifact }}
+          path: ${{ runner.temp }}/gate-report.json
           if-no-files-found: error
