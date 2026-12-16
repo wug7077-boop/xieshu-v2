@@ -86,6 +86,7 @@ export async function startXieshuDaemon({
   wakeIntervalMs = 3_500,
   claimTimeoutMs,
   startScheduler = true,
+  qualityPollMs,
   startWakeLoop = false,
   initializeSender = startWakeLoop,
   transport,
@@ -138,7 +139,11 @@ export async function startXieshuDaemon({
       workbenchCommands: workbenchCommands(store),
       delegations: issueDelegationClient(store),
       codeGovernance: codeGovernanceControl(store, { storePath }),
-      orchestratorRoute: createOrchestratorRoute({ orchestrator, store: store.orchestrator }),
+      orchestratorRoute: createOrchestratorRoute({ orchestrator, store: store.orchestrator,
+        verifyQuality: async runId => {
+          const { verifyDispatch } = await import('../quality-worker.mjs');
+          return verifyDispatch(storePath,runId);
+        } }),
       agentProfiles: {
         catalog: query => agentCatalog({ ...query, store }),
         models: query => listRoleAgentModels({ ...query, store }),
@@ -152,6 +157,16 @@ export async function startXieshuDaemon({
     throw error;
   }
 
+  // Keep the control CLI independent of the optional quality worker at boot.
+  let patrol;
+  if (startScheduler) {
+    try {
+      const { daemonPatrol } = await import('../quality-patrol.mjs');
+      patrol = await daemonPatrol(storePath, qualityPollMs);
+    } catch {
+      console.error('常驻巡检未加载，请检查本机协枢安装和登记库');
+    }
+  }
   if (startScheduler) orchestrator.start();
   let wakeTimer = null;
   if (startWakeLoop) {
@@ -169,7 +184,7 @@ export async function startXieshuDaemon({
       closed = true;
       wakeQueued = false;
       if (wakeTimer) { clearInterval(wakeTimer); wakeTimer = null; }
-      await orchestrator.stop();
+      await Promise.all([orchestrator.stop(), patrol?.close()]);
       await server.close();
       await waking;
       await observer.close();

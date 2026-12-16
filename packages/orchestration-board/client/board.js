@@ -1,6 +1,9 @@
 const $ = sel => document.querySelector(sel);
 
-let selectedRunId = null;
+// A link selects a run for inspection only. Keep the identifier out of API
+// query parameters and leave all decisions to the existing action buttons.
+const linkedRun = /^#run=([\w-]{1,128})$/.exec(globalThis.location?.hash ?? '')?.[1];
+let selectedRunId = linkedRun ?? null;
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -15,6 +18,13 @@ function el(tag, attrs = {}, children = []) {
   }
   return node;
 }
+
+const statusLabels = {
+  queued:'排队中', running:'运行中', waiting:'等待中', pending:'未开始', ready:'就绪',
+  completed:'已完成', failed:'失败', cancelling:'取消中', cancelled:'已取消', skipped:'已跳过',
+  approval:'待批准', review_risk:'审查风险', user_input:'待答复',
+};
+const statusLabel = name => Object.hasOwn(statusLabels,name) ? statusLabels[name] : name;
 
 function statusPillClass(status) {
   if (['completed', 'pass', 'deployed'].includes(status)) return 'pill pill-ok';
@@ -131,7 +141,7 @@ function renderWaitCard(wait) {
   return el('div', { className: 'wait-card' }, [
     el('div', { className: 'run-card-top' }, [
       el('strong', { text: card.title }),
-      el('span', { className: 'pill pill-warn', text: wait.kind }),
+      el('span', { className: 'pill pill-warn', text: statusLabel(wait.kind) }),
     ]),
     card.summary ? el('div', { className: 'board-subtitle', text: card.summary }) : null,
     el('div', { className: 'action-row' }, buttons),
@@ -141,12 +151,13 @@ function renderWaitCard(wait) {
 async function loadDetail(runId) {
   selectedRunId = runId;
   const view = await apiFetch(`runs/${encodeURIComponent(runId)}`);
+  if (selectedRunId !== runId) return;
   $('#detail-empty').hidden = true;
   $('#detail-view').hidden = false;
 
   const root = view.runs.find(r => r.runId === view.rootRunId) ?? view.target;
   $('#detail-title').textContent = `${root.context?.title ?? root.flowType} (${root.repository})`;
-  $('#detail-meta').textContent = `Run ${root.runId} · ${root.flowType} · 状态 ${root.status}`;
+  $('#detail-meta').textContent = `运行号 ${root.runId} · ${root.flowType} · ${statusLabel(root.status)}`;
 
   const cancelBtn = $('#cancel-run-btn');
   const active = !['completed', 'failed', 'cancelled'].includes(root.status);
@@ -163,9 +174,9 @@ async function loadDetail(runId) {
     return el('div', { className: `tree-node${run.parentRunId ? ' is-child' : ''}` }, [
       el('div', { className: 'run-card-top' }, [
         el('strong', { text: `${run.parentRunId ? '↳ ' : ''}${run.context?.title ?? run.flowType} (${run.runId.slice(0, 8)})` }),
-        el('span', { className: statusPillClass(run.status), text: run.status }),
+        el('span', { className: statusPillClass(run.status), text: statusLabel(run.status) }),
       ]),
-      el('div', { className: 'step-pills' }, steps.map(s => el('span', { className: statusPillClass(s.status), text: `${s.label}: ${s.status}` }))),
+      el('div', { className: 'step-pills' }, steps.map(s => el('span', { className: statusPillClass(s.status), text: `${s.label} · ${statusLabel(s.status)}` }))),
     ]);
   }));
 
@@ -208,14 +219,22 @@ async function refreshAll() {
     }, [
       el('div', { className: 'run-card-top' }, [
         el('strong', { text: run.context?.title ?? run.externalRef ?? run.flowType }),
-        el('span', { className: statusPillClass(run.status), text: run.status }),
+        el('span', { className: statusPillClass(run.status), text: statusLabel(run.status) }),
       ]),
       el('div', { className: 'board-subtitle', text: `${run.repository} · ${run.flowType} · ${run.currentStep ?? '-'}` }),
     ])));
   }
 
-  if (selectedRunId && runs.some(r => r.runId === selectedRunId)) {
-    await loadDetail(selectedRunId);
+  if (selectedRunId && (selectedRunId === linkedRun || runs.some(r => r.runId === selectedRunId))) {
+    const target = selectedRunId;
+    try { await loadDetail(target); }
+    catch (error) {
+      if (target !== linkedRun || selectedRunId !== target) throw error;
+      selectedRunId = null;
+      $('#detail-view').hidden = true;
+      $('#detail-empty').hidden = false;
+      $('#detail-empty').textContent = '无法读取指定任务，请核对运行号、工作台授权和守护进程。';
+    }
   }
 }
 

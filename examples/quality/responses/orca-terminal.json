@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "repository": "wug7077-boop/xieshu-v2",
+  "interfaceId": "orca terminal show",
+  "version": "1",
+  "required": {
+    "ok": "boolean",
+    "result.terminal.handle": "string",
+    "result.terminal.worktreeId": "string",
+    "result.terminal.tabId": "string",
+    "result.terminal.leafId": "string",
+    "result.terminal.connected": "boolean",
+    "result.terminal.writable": "boolean",
+    "result.terminal.orphaned": "boolean"
+  }
+}

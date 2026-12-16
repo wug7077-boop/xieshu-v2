@@ -47,6 +47,7 @@ export function createOrchestrator({
   poolLimits = { github: 8, orca: 5, deploy: 2 },
   onError = error => console.error('[xieshu-orchestrator]', error?.message ?? error),
   onNotify = null,
+  checkAdmission = null,
 } = {}) {
   const registry = new Map();
   for (const flow of flows) registerFlow(flow);
@@ -130,6 +131,9 @@ export function createOrchestrator({
     }
     const plan = flow.initialPlan(input, configSnapshot, parentRunId ? store.getRun(parentRunId) : null);
     const run = store.transaction(() => {
+      // Admission and creation share one snapshot. Policies must be synchronous.
+      const check = checkAdmission?.(store, { runId, repository, flowType, externalRef, parentRunId, configSnapshot, input });
+      if (check?.then) throw new TypeError('运行准入检查不能异步执行');
       const created = store.createRun({
         runId,
         parentRunId,

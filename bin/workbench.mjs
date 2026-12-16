@@ -23,6 +23,7 @@ const { values } = parseArgs({
     'project-admin': { type: 'boolean' },
     precommit: { type: 'boolean' },
     'gate-diagnostics': { type: 'boolean' },
+    quality: { type: 'boolean' },
     'agent-profiles': { type: 'boolean' },
     'container-config': { type: 'boolean' },
     communication: { type: 'boolean' },
@@ -35,20 +36,21 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment|orchestration|project-admin|document-governance|repo-governance|precommit|gate-diagnostics|communication|observer|agent-profiles|container-config] [--port 4328] [--reports <试验父目录>] [--orchestration] [--project-admin] [--document-governance] [--repo-governance] [--precommit] [--gate-diagnostics] [--communication] [--agent-profiles] [--container-config] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment|orchestration|project-admin|document-governance|repo-governance|precommit|gate-diagnostics|quality|communication|observer|agent-profiles|container-config] [--port 4328] [--reports <试验父目录>] [--orchestration] [--project-admin] [--document-governance] [--repo-governance] [--precommit] [--gate-diagnostics] [--quality] [--communication] [--agent-profiles] [--container-config] [--dump-config]',
   );
   process.exit(0);
 }
 const profileName = values.profile;
 const temporalAddress =
   values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
-if (!['observe', 'experiment', 'orchestration', 'project-admin', 'document-governance', 'repo-governance', 'precommit', 'gate-diagnostics', 'communication', 'observer', 'agent-profiles', 'container-config'].includes(profileName))
-  throw new Error('工作台 profile 应为 observe、experiment、orchestration、project-admin、document-governance、repo-governance、precommit、gate-diagnostics、communication、observer、agent-profiles 或 container-config');
+if (!['observe', 'experiment', 'orchestration', 'project-admin', 'document-governance', 'repo-governance', 'precommit', 'gate-diagnostics', 'quality', 'communication', 'observer', 'agent-profiles', 'container-config'].includes(profileName))
+  throw new Error('工作台 profile 应为 observe、experiment、orchestration、project-admin、document-governance、repo-governance、precommit、gate-diagnostics、quality、communication、observer、agent-profiles 或 container-config');
 const standaloneAdmin = profileName === 'project-admin';
 const enableProjectAdmin = standaloneAdmin || values['project-admin'];
 const enableGovernance = profileName === 'document-governance' || values['document-governance'];
 const enablePrecommit = profileName === 'precommit' || values.precommit;
 const enableGateDiagnostics = profileName === 'gate-diagnostics' || values['gate-diagnostics'];
+const enableQuality = profileName === 'quality' || values.quality;
 const standalone = !['observe', 'experiment'].includes(profileName);
 const enableOrchestration = !standalone || profileName === 'orchestration' || values.orchestration;
 const enableCommunication =
@@ -88,6 +90,7 @@ try {
     [enablePrecommit, '@xieshu-v2/precommit-workbench'],
     [enableGovernance, '@xieshu-v2/document-governance'],
     [enableGateDiagnostics, '@xieshu-v2/gate-diagnostics'],
+    [enableQuality, '@xieshu-v2/quality-center'],
     [enableAgentProfiles, '@xieshu-v2/agent-profiles'],
     [enableContainerConfig, '@xieshu-v2/container-config'],
     [enableCommunication, '@xieshu-v2/communication'],
@@ -148,6 +151,12 @@ try {
     patch.push({
       id: 'xieshu-v2-gate-diagnostics',
       config: { repository: root, ...(temporalAddress && { temporalAddress }) },
+    });
+  }
+  if (enableQuality) {
+    patch.push({
+      id: 'xieshu-v2-quality-center',
+      config: { directory: path.join(root, '.xieshu', 'reports', 'engineering-quality', 'center') },
     });
   }
   if (!standalone) {

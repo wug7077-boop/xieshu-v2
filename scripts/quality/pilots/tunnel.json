@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "repository": "wug7077-boop/dsh-tunnel-view",
+  "sourceSha": "fac7ad459803293836efb859b9d10aae13e57f3e",
+  "components": [
+    {"id": "environment", "title": "环境预设"}
+  ],
+  "behaviors": [
+    {
+      "id": "preset.concurrent", "version": 1, "feature": "FLOW-ENV-01", "variant": "error",
+      "expect": "两个请求并发更新同一修订，首个成功升版，另一个返回 409。",
+      "componentIds": ["environment"], "interfaces": ["saveOriginal"]
+    },
+    {
+      "id": "preset.persist", "version": 1, "feature": "FLOW-ENV-01", "variant": "recovery",
+      "expect": "重启服务仍读到成功的修改，源快照保持不变。",
+      "componentIds": ["environment"], "interfaces": ["readOriginal"]
+    },
+    {
+      "id": "preset.offline-reference", "version": 1, "feature": "FLOW-ENV-01", "variant": "boundary",
+      "expect": "关闭验证插件时，离线容器引用仍阻止删除并返回 409，解除引用后允许删除。",
+      "componentIds": ["environment"], "interfaces": ["/twin/api/environment-presets/save"]
+    },
+    {
+      "id": "preset.late-update", "version": 1, "feature": "FLOW-ENV-01", "variant": "error",
+      "expect": "首次保存完成后再单独提交旧修订，服务层应返回 409 并保留新版本。",
+      "componentIds": ["environment"], "interfaces": ["saveOriginal"]
+    }
+  ],
+  "cases": [
+    {
+      "id": "preset.concurrent-save", "behaviorIds": ["preset.concurrent", "preset.persist"], "level": "L1",
+      "file": "test/environment-editor.test.js",
+      "name": "预设编辑保持源快照，连续保存和复制按修订约束"
+    },
+    {
+      "id": "preset.offline-delete", "behaviorIds": ["preset.offline-reference"], "level": "L1",
+      "file": "test/environment-editor.test.js",
+      "name": "停用验证插件后，离线容器引用仍阻止删除预设"
+    }
+  ]
+}

@@ -19,6 +19,7 @@
     "task": "node bin/run-task.mjs",
     "test:integration": "node scripts/run-integration.mjs",
     "experiment": "node bin/experiment.mjs",
+    "quality": "node scripts/quality/cli.mjs",
     "workbench": "node bin/workbench.mjs",
     "workbench:sync": "git fetch --no-tags origin refs/heads/experiment-history:refs/remotes/origin/experiment-history",
     "project": "node bin/project.mjs"
@@ -26,6 +27,7 @@
   "dependencies": {
     "@noble/hashes": "2.0.1",
     "@xieshu-v2/experiment-trace": "0.1.0",
+    "@xieshu-v2/quality-runtime": "0.1.0",
     "marked": "17.0.6",
     "smol-toml": "1.9.1",
     "yaml": "2.9.1"

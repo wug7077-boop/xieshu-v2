@@ -107,6 +107,10 @@
         "packages/project-console/commands.mjs",
         "packages/experiment-records/src/delivery-records.mjs",
         "packages/communication/client/communication.js",
+        "packages/quality-center/src/records.mjs",
+        "packages/quality-center/client/projection.js",
+        "packages/quality-center/client/tree.js",
+        "packages/quality-center/client/impact.js",
         "packages/container-config/client/container-config.js",
         "packages/orchestration-board/src/index.mjs"
       ],
@@ -125,9 +129,11 @@
       "sub1": "xieshu daemon / run / task",
       "sub2": "project · delivery · experiment",
       "runtime": "原生 Node.js ESM 短命命令（bin/{xieshu,project,delivery,run-task,experiment}.mjs）；统一通过 xieshu daemon / xieshu run / xieshu task 与本机常驻 xieshu-daemon 交互，彻底告别每工单动态 systemd 单元。",
-      "desc": "受 C2 边界保护、可完全脱离 4328 独立运行。承载项目接入/核验/退出、任务扩窗授权（scope-extensions.sqlite）、高权 Hook/Git 钩子装卸、单常驻守护进程启停（xieshu daemon / daemon-unit）、多编排任务提交与裁决（xieshu run / xieshu task）以及纯 Node 离线内核试验。",
+      "desc": "受 C2 边界保护、可完全脱离 4328 独立运行。承载独立质量接入与本地诊断、项目接入/核验/退出、任务扩窗授权（scope-extensions.sqlite）、高权 Hook/Git 钩子装卸、单常驻守护进程启停（xieshu daemon / daemon-unit）、多编排任务提交与裁决（xieshu run / xieshu task）以及纯 Node 离线内核试验。",
       "codePaths": [
         "bin/xieshu.mjs",
+        "scripts/quality/cli.mjs",
+        "scripts/quality/adapters/index.mjs",
         "bin/project.mjs",
         "bin/delivery.mjs",
         "bin/run-task.mjs",
@@ -279,10 +285,12 @@
       "title": "xieshu-daemon 单常驻进程",
       "sub1": "静态 xieshu-daemon.service",
       "sub2": "同进程总线 + 调度器 + 唤醒网关",
-      "runtime": "本机唯一常驻守护进程（src/control/orchestrator/daemon.mjs，静态 systemd unit 由 xieshu daemon-unit 输出），统一托管 SQLite 连接、微编排调度器、4330 HTTP/SSE API 与精简 Wake Gateway。",
+      "runtime": "本机唯一常驻守护进程（src/control/orchestrator/daemon.mjs，静态 systemd unit 由 xieshu daemon-unit 输出），统一托管 SQLite 连接、微编排调度器、4330 HTTP/SSE API 与精简 Wake Gateway。启用常驻质量巡检后，按登记库旁的私有策略调度短时子进程。",
       "desc": "彻底替代旧版每工单动态 systemd 单元签名/cgroup 校验/自毁机制与后台治理 Worker 进程；异常重启后自动执行 recoverInterruptedRuns 恢复全部在途编排。",
       "codePaths": [
         "src/control/orchestrator/daemon.mjs",
+        "src/control/quality-patrol.mjs",
+        "src/control/quality-policy.mjs",
         "src/control/orchestrator/index.mjs",
         "src/control/orchestrator/http.mjs"
       ]

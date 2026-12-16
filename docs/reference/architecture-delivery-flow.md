@@ -78,6 +78,8 @@
 
 现行运行时仅维护**唯一静态常驻守护进程 `xieshu-daemon`**（监听 `127.0.0.1:4330`，可通过 `xieshu daemon` 启动或 `xieshu daemon-unit` 生成单一静态 systemd user unit 托管）：
 
+- 可选的[常驻质量巡检](../how-to/quality-sync.md#配置常驻巡检)默认关闭。启用后按登记库旁的本机策略调度单轮子进程，只读活跃名册。巡检不生成交付 Run，不向项目和远端写入，不依赖工作台。
+- [巡检整改](quality-remediation-spec.md)由本机操作员单独确认。CLI 核对定稿要求，在登记库旁预留操作键，通过 `POST /api/quality-remediation/v1/runs` 按确定的运行号提交给原有澄清或单 PR 流程。旧版守护进程没有此入口，不能代为受理。受理事务按仓库、工单和在途问题排重。回执不明时只读核对。受管实施和审查共用固定工单卡，工作台不展示该私有副本。合并回读提供验收依据，测试中心再核对发起轮次及合入后的主线复测。
 - 合并原 4330 沟通 HTTP/SSE 服务、微编排调度循环与轻量唤醒网关，是 `registry.sqlite` 的唯一常驻写库进程（单事务 <2ms，慢 I/O 全部异步限流池化）。
 - 启动时，[编排仓储](../../src/control/store/orchestrator-store.mjs)查出所有含 `running` 步骤的排队、运行或等待任务，逐个在同一事务内重置中断步骤、唤醒任务并记录 `run.recovered`，保留原操作键和元数据用于对账。处于 `cancelling` 的任务仅唤醒回收。恢复和级联取消均独立于看板分页，恢复后的执行仍受调度并发上限约束。[规模边界回归](../../test/orchestrator-progress.test.mjs)
 - 所有 `xieshu run`、`xieshu task` 与 4328 DSH 看板页面通过本机回环 HTTP + SSE 与守护进程交互；L1 本地 Hook 继续只读直连 `registry.sqlite`（`journal_mode=DELETE`），不依赖守护进程在线。
@@ -101,3 +103,7 @@
 #### 主 Agent 的合法交接点
 
 领域函数 [mainAgentDrive](../../src/domain/main-agent-drive.mjs) 按本地事实判定合法交接点：未读留言/答复、待核收报告、就绪待办触发 `RUNNABLE`；终态进入 `TERMINAL`；待答请求、调查审批、PR 合并批准与审查停损裁决进入 `WAITING_HUMAN`；活跃 Worker/审查/CI 证据触发 `WAITING_EXTERNAL`；其余空闲停靠。[操作与恢复](../how-to/operator-communication-delegation.md#工单主会话自动续办)
+
+## 整改准入边界
+
+本机 CLI 先核对工单与主线，向登记库旁的私有文件写入有时限的操作预留。守护进程按运行号读取预留，由独立子进程重新核对来源、主线、工单和请求摘要。默认编排器装配整改准入策略，通用调度器在创建运行的同一事务内调用同步检查。调度器无需加载工作台或解析质量清单。核对失败、预留过期和重复请求都不能产生第二次派工。

@@ -3,6 +3,7 @@
  * Exposes:
  *   GET  /api/runs                  -> list runs + locks + stats
  *   POST /api/runs                  -> start a run of any registered Flow (operator/workbench only)
+ *   POST /api/quality-remediation/v1/runs -> start a scoped remediation run (operator only)
  *   GET  /api/runs/:runId           -> full run tree (runs, steps, waits, artifacts, sessions, locks, events)
  *   POST /api/runs/:runId/cancel    -> cascade cancel entire run tree + release locks (operator/workbench only)
  *   POST /api/waits/:waitId/resolve -> unified human decision endpoint (operator/workbench only)
@@ -11,7 +12,10 @@
  */
 import { createHash } from 'node:crypto';
 import path from 'node:path';
+import { remediationRunPath, taskDigest } from '@xieshu-v2/quality-runtime/tasks';
 import { communicationError } from '../../domain/communication.mjs';
+
+const methodNotAllowed = allow => communicationError(405, 'method-not-allowed', '接口不支持该请求方法', { allow });
 
 function sendJson(req, res, status, body) {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
@@ -76,11 +80,21 @@ function redactPathToken(filePath) {
 function redactRunForWorkbench(run) {
   if (!run) return run;
   const { cwd: _cwd, worktreePath: _wt, ...safeContext } = run.context ?? {};
+  if (run.configSnapshot?.qualityTask && safeContext.investigationScope) {
+    safeContext.investigationScope={objective:safeContext.investigationScope.objective};
+  }
+  if (safeContext.delivery?.reviewCard) {
+    const { reviewCard, ...delivery } = safeContext.delivery;
+    safeContext.delivery = delivery;
+  }
   return { ...run, context: safeContext };
 }
 
-function redactStepForWorkbench(step) {
+function redactStepForWorkbench(step, rootRunId) {
   const { pendingOpMeta, output, ...rest } = step;
+  if (step.stepId==='run_investigation' && /^qc-[a-f0-9]{64}$/.test(rootRunId)) {
+    return {...rest,output:output ? {findings:output.findings} : null};
+  }
   if (step.stepId !== 'opening') return pendingOpMeta?.sessionLaunch ? rest : step;
   // The native worktree plan includes the source checkout and the full private brief.
   const { worktreePath, ...safeOutput } = output ?? {};
@@ -113,6 +127,9 @@ function redactArtifactForWorkbench(artifact) {
 function redactEventForWorkbench(event) {
   if (!event || !event.data) return event;
   const data = { ...event.data };
+  if (data.stepId==='run_investigation' && /^qc-[a-f0-9]{64}$/.test(event.rootRunId ?? event.runId) && data.output) {
+    data.output={findings:data.output.findings};
+  }
   if (data.output?.worktreePath) {
     const { worktreePath, ...safeOutput } = data.output;
     data.output = safeOutput;
@@ -224,14 +241,14 @@ function streamRunEvents(
  * Returns `true` if the request matched an `/api/...` orchestration route, otherwise `false`.
  */
 export async function handleOrchestratorHttp({
-  req, res, pathname, query, readJson, orchestrator, store, grant = null, actor = 'operator',
+  req, res, pathname, query, readJson, orchestrator, store, verifyQuality, grant = null, actor = 'operator',
   subscriptions = null, reauthenticate = null,
 }) {
   if (!pathname.startsWith('/api/')) return false;
   const isWorkbench = grant?.role === 'workbench';
 
   if (pathname === '/api/locks') {
-    if (req.method !== 'GET' && req.method !== 'HEAD') throw communicationError(405, 'method-not-allowed', '仅支持 GET');
+    if (req.method !== 'GET' && req.method !== 'HEAD') throw methodNotAllowed('GET, HEAD');
     const allLocks = store.listLocks(query.prefix || null);
     const locks = (hasGlobalScope(grant)
       ? allLocks
@@ -245,12 +262,14 @@ export async function handleOrchestratorHttp({
   }
 
   if (pathname === '/api/events') {
-    if (req.method !== 'GET' && req.method !== 'HEAD') throw communicationError(405, 'method-not-allowed', '仅支持 GET');
+    if (req.method !== 'GET' && req.method !== 'HEAD') throw methodNotAllowed('GET, HEAD');
     streamRunEvents(req, res, store, query, grant, { subscriptions, reauthenticate });
     return true;
   }
 
-  if (pathname === '/api/runs') {
+  const remediation = pathname === remediationRunPath;
+  if (remediation && req.method !== 'POST') throw methodNotAllowed('POST');
+  if (remediation || pathname === '/api/runs') {
     if (req.method === 'GET' || req.method === 'HEAD') {
       if (query.repository && !permitsRepository(grant, query.repository)) {
         const repoLower = query.repository.toLowerCase();
@@ -291,8 +310,24 @@ export async function handleOrchestratorHttp({
       if (!body?.flowType || !body?.repository) {
         throw communicationError(400, 'invalid-run-request', '启动编排需要 flowType 和 repository');
       }
+      const qualityTask = Boolean(body.configSnapshot?.qualityTask);
+      if ((remediation || qualityTask) && grant?.role!=='operator') {
+        throw communicationError(403,'scope-denied','整改委派仅由操作员确认');
+      }
+      if (remediation !== qualityTask) {
+        throw communicationError(400,'quality-route-mismatch','整改任务必须携带确认范围并通过专用入口提交');
+      }
       if (!permitsRepository(grant, body.repository)) {
         throw communicationError(403, 'scope-denied', '接入身份未获该仓库启动编排授权');
+      }
+      if (remediation) {
+        let digest;
+        if (typeof body.runId === 'string' && /^qc-[a-f0-9]{64}$/.test(body.runId)) {
+          try { digest = await verifyQuality?.(body.runId); } catch { /* fail closed */ }
+        }
+        if (!digest || taskDigest(body) !== digest) {
+          throw communicationError(403,'quality-confirmation-required','整改预留缺失、范围不符或已失效，请重新核验');
+        }
       }
       if (body.parentRunId) {
         const parent = store.getRun(body.parentRunId);
@@ -315,12 +350,12 @@ export async function handleOrchestratorHttp({
       sendJson(req, res, 201, { run: isWorkbench ? redactRunForWorkbench(run) : run });
       return true;
     }
-    throw communicationError(405, 'method-not-allowed', '支持 GET / POST');
+    throw methodNotAllowed('GET, HEAD, POST');
   }
 
   const runMatch = /^\/api\/runs\/([^/]+)$/.exec(pathname);
   if (runMatch) {
-    if (req.method !== 'GET' && req.method !== 'HEAD') throw communicationError(405, 'method-not-allowed', '仅支持 GET');
+    if (req.method !== 'GET' && req.method !== 'HEAD') throw methodNotAllowed('GET, HEAD');
     const view = store.runTreeView(safeDecodeSegment(runMatch[1]));
     if (!view) throw communicationError(404, 'run-not-found', '找不到对应编排 Run');
     if (!permitsRun(grant, view.target)) {
@@ -334,7 +369,7 @@ export async function handleOrchestratorHttp({
       runs: isWorkbench ? allowedRuns.map(redactRunForWorkbench) : allowedRuns,
       stepsByRun: Object.fromEntries(
         Object.entries(view.stepsByRun).filter(([id]) => allowedIds.has(id))
-          .map(([id, steps]) => [id, isWorkbench ? steps.map(redactStepForWorkbench) : steps]),
+          .map(([id, steps]) => [id, isWorkbench ? steps.map(step=>redactStepForWorkbench(step,view.rootRunId)) : steps]),
       ),
       waitsByRun: Object.fromEntries(
         Object.entries(view.waitsByRun).filter(([id]) => allowedIds.has(id)),
@@ -358,7 +393,7 @@ export async function handleOrchestratorHttp({
 
   const cancelMatch = /^\/api\/runs\/([^/]+)\/cancel$/.exec(pathname);
   if (cancelMatch) {
-    if (req.method !== 'POST') throw communicationError(405, 'method-not-allowed', '仅支持 POST');
+    if (req.method !== 'POST') throw methodNotAllowed('POST');
     requireOperatorOrWorkbench(grant);
     const runId = safeDecodeSegment(cancelMatch[1]);
     const existing = store.getRun(runId);
@@ -377,7 +412,7 @@ export async function handleOrchestratorHttp({
 
   const waitMatch = /^\/api\/waits\/([^/]+)\/resolve$/.exec(pathname);
   if (waitMatch) {
-    if (req.method !== 'POST') throw communicationError(405, 'method-not-allowed', '仅支持 POST');
+    if (req.method !== 'POST') throw methodNotAllowed('POST');
     requireOperatorOrWorkbench(grant);
     const waitId = safeDecodeSegment(waitMatch[1]);
     const wait = store.getWait(waitId);

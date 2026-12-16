@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "repository": "wug7077-boop/xieshu-v2",
+  "headSha": "f84a556e896d56a04f4eeed99dbc841b05de08df",
+  "interfaceId": "orca terminal show",
+  "source": "fixture",
+  "observedAt": "2026-12-06T00:00:00.000Z",
+  "providerVersion": "fixture-1",
+  "response": {
+    "ok": true,
+    "result": {
+      "terminal": {
+        "handle": "term_service",
+        "worktreeId": "worktree",
+        "tabId": "tab",
+        "leafId": "leaf",
+        "connected": true,
+        "writable": true,
+        "orphaned": false
+      }
+    }
+  }
+}

@@ -1,11 +1,21 @@
 import { createHash } from 'node:crypto';
+import { researchAdvice } from '@xieshu-v2/quality-runtime/tasks';
 import { validateArtifactPayload, validateWaitResolution } from '../../../platform/contracts/orchestration.mjs';
+
+function validInvestigation(output,scope) {
+  if (typeof output?.summary!=='string' || Object.keys(output).some(k=>!['summary','findings'].includes(k)) || !output.summary.trim() || output.summary.length>8000 ||
+      !Array.isArray(output.findings) || output.findings.length!==scope.findingIds.length) return false;
+  const outstanding=new Set(scope.findingIds);
+  return output.findings.every(item=>item?.status==='pending' && researchAdvice.includes(item.title) &&
+    outstanding.delete(item.id) && Object.keys(item).every(key=>['id','title','status'].includes(key)));
+}
 
 function investigation(run) {
   const { topic, draftVersion, specSummary, investigationScope: scope } = run.context;
   const brief = scope.brief ?? scope.objective ?? topic;
   const scopeDigest = createHash('sha256').update(JSON.stringify([specSummary, scope])).digest('hex');
   const binding = { repository: run.repository, topic, draftVersion, scopeDigest };
+  if (run.configSnapshot?.qualityTask) binding.sha = run.configSnapshot.qualityTask.headSha;
   return { brief, binding };
 }
 
@@ -29,7 +39,7 @@ export const clarificationFlow = {
   type: 'clarification',
   version: 1,
 
-  initialPlan(input, _config, parent) {
+  initialPlan(input, configSnapshot = {}, parent) {
     if (parent?.flowType === 'clarification') {
       return {
         context: { topic: parent.context.topic, draftVersion: parent.context.draftVersion },
@@ -39,6 +49,7 @@ export const clarificationFlow = {
     const needsInvestigation = Boolean(input.investigationScope);
     return {
       context: {
+        ...(configSnapshot.qualityTask && {title:input.title}),
         topic: input.topic ?? 'untitled',
         draftVersion: input.draftVersion ?? 1,
         specSummary: input.specSummary ?? '',
@@ -77,8 +88,8 @@ export const clarificationFlow = {
           kind: 'approval',
           binding,
           card: {
-            title: `批准需求调查：${ctx.topic}（第 ${ctx.draftVersion} 版）`,
-            summary: [ctx.specSummary, ctx.investigationScope.objective, '只读调查简报：' + brief].filter(Boolean).join('\n'),
+            title: run.configSnapshot?.qualityTask ? '批准巡检只读调查 · '+ctx.topic : `批准需求调查：${ctx.topic}（第 ${ctx.draftVersion} 版）`,
+            summary: run.configSnapshot?.qualityTask ? ctx.investigationScope.objective : [ctx.specSummary, ctx.investigationScope.objective, '只读调查简报：' + brief].filter(Boolean).join('\n'),
             binding,
             actions: [
               { id: 'approve', label: '批准派发调查', style: 'primary' },
@@ -114,6 +125,8 @@ export const clarificationFlow = {
       if (obs.state === 'done') {
         await orca.release({ store, session: researcher });
         try {
+          const scope = store.getRun(run.parentRunId).configSnapshot?.qualityTask;
+          if (scope && !validInvestigation(obs.output, scope)) throw new TypeError('调查未逐项给出有效的整改建议');
           const rows = obs.output?.findings;
           if (!Array.isArray(rows)) throw new TypeError('调查结果缺少 findings 数组');
           const findings = rows.map((item, i) => ({
@@ -157,7 +170,11 @@ export const clarificationFlow = {
       return {
         addSteps: [{ stepId: 'join_investigation', label: '等待只读调查', stageGroup: 'clarification',
           kind: 'join', status: 'waiting', dependsOn: ['approve_investigation'] }],
-        forkChildren: { stepId: 'join_investigation', children: [{ flowType: 'clarification' }] },
+        forkChildren: { stepId: 'join_investigation', children: [{
+          flowType: 'clarification',
+          // Only the root owns the dispatch identity. The child reads its approved scope from that root.
+          ...(run.configSnapshot?.qualityTask && { configSnapshot: {} }),
+        }] },
       };
     }
 

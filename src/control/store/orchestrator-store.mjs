@@ -327,7 +327,7 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     return decodeRun(db.prepare('SELECT * FROM runs WHERE run_id=?').get(runId));
   }
 
-  function listRuns({ repository, status, rootOnly = false, parentRunId, rootRunId, limit = 100 } = {}) {
+  function listRuns({ repository, status, rootOnly = false, parentRunId, rootRunId, limit = 100, qualityOnly = false, issueNumber } = {}) {
     if (readOnly && !hasTable('runs')) return [];
     const where = [];
     const args = [];
@@ -338,10 +338,15 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
       args.push(...list);
     }
     if (rootOnly) where.push('parent_run_id IS NULL');
+    if (qualityOnly) where.push("run_id GLOB 'qc-*' AND json_type(config_snapshot,'$.qualityTask')='object'");
+    if (issueNumber !== undefined) {
+      where.push("(external_ref=? OR (flow_type='single-pr-delivery' AND json_extract(context_json,'$.issue')=?))");
+      args.push('issue:'+issueNumber,issueNumber);
+    }
     if (parentRunId !== undefined) { where.push('parent_run_id=?'); args.push(parentRunId); }
     if (rootRunId !== undefined) { where.push('root_run_id=?'); args.push(rootRunId); }
     const sql = `SELECT * FROM runs ${where.length ? 'WHERE ' + where.join(' AND ') : ''}
-      ORDER BY priority DESC, created_at DESC LIMIT ?`;
+      ORDER BY ${qualityOnly ? 'updated_at DESC, run_id' : 'priority DESC, created_at DESC'} LIMIT ?`;
     return db.prepare(sql).all(...args, limit).map(decodeRun);
   }
 

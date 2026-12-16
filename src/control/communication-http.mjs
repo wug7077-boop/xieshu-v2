@@ -624,7 +624,7 @@ export function createCommunicationServer(service, {
       }
       const details = { ...error };
       delete details.status;
-      if (status === 405) res.setHeader('Allow', error.allow);
+      if (status === 405 && error.allow) res.setHeader('Allow', error.allow);
       return send(status, { error: error.message, ...details });
     }
   });
