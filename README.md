@@ -16,6 +16,8 @@
 
 [多任务协作](docs/how-to/delivery-cli.md#调查审批子任务与取消)限定在父任务仓库。调查审批绑定草稿版本和实际简报，子任务由内核汇聚。派发和返修共用并发名额，阻塞原因可在父任务中查看。取消时要等原会话结束并确认写锁已释放，才能让下一位写者进入同一工作树。
 
+同一封唤醒邮件里的待办可分时告警。[手动补发](docs/how-to/operator-communication-operations.md)只处理所选告警中尚未认领的待办。
+
 ## 方案与进度
 
 - 父单只需核对子单 PR 合入时，登记 `verify-merge`，原主会话可用 [`communication continuation-verify`](docs/how-to/operator-communication-delegation.md#工单主会话自动续办) 对照原 Run 与 GitHub，生成摘要并回传。部署和业务验收另行取证。

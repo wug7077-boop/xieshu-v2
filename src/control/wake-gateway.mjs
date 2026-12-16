@@ -5,13 +5,14 @@ import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
 import { communicationError, communicationTargetArgs, normalizeSessionId, validateOperationKey } from '../domain/communication.mjs';
 import { threadDeliveryTerminal } from './communication-drive.mjs';
 import { investigationWakeHold, investigationWakeMail, reconcileInvestigation } from './investigation-wake.mjs';
-import { enqueueWake, wakeSources } from './wake-outbox.mjs';
+import {
+  enqueueWake, overdueOperationKey, overdueWakeGroups, wakeAlertKey, wakeBatchKey, wakeSources,
+} from './wake-outbox.mjs';
 
 const projectCli = fileURLToPath(new URL('../../bin/project.mjs', import.meta.url));
 const quote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
 const conflict = message => communicationError(409, 'wake-conflict', message);
 const unique = values => [...new Set(values)];
-const wakeBatchKey = row => row.batchKey ?? row.operationKey;
 
 function publicStatus(row, defaultTimeoutMs) {
   if (!row) return null;
@@ -61,17 +62,17 @@ function consumed(store, row) {
 /** Keep a lightweight read-only projection for historical overdue alert events. */
 export function wakeAlertProjections(store, threadId, events) {
   const projections = new Map();
-  const pending = store.pendingWakeOutbox(threadId);
-  for (const event of events) {
-    if (event.type !== 'claim-overdue') continue;
+  const alerts = events.filter(event => event.type === 'claim-overdue');
+  if (!alerts.length) return projections;
+  const pending = store.pendingWakeOutbox(threadId).filter(row => row.status === 'claim-overdue' && !consumed(store, row));
+  const active = Map.groupBy(pending, wakeAlertKey);
+  const retried = new Set(store.renudgedWakeRefs(threadId).map(wakeAlertKey));
+  for (const event of alerts) {
     const wakeKey = event.alert?.wakeKey;
-    const row = wakeKey && store.wakeOutbox(threadId, wakeKey);
-    const activeBatch = wakeKey
-      ? pending.filter(r => wakeBatchKey(r) === wakeKey && r.status === 'claim-overdue' && !consumed(store, r))
-      : [];
-    projections.set(wakeKey, activeBatch.length
-      ? { wakeStatus: 'claim-overdue', pendingItemIds: unique(activeBatch.flatMap(r => r.pendingItemIds ?? r.itemIds ?? [])) }
-      : { wakeStatus: row?.renudgedBy || row?.status === 'superseded' ? 'superseded' : 'settled' });
+    const group = active.get(wakeKey);
+    projections.set(wakeKey, group
+      ? { wakeStatus: 'claim-overdue', pendingItemIds: unique(group.flatMap(r => r.pendingItemIds ?? r.itemIds ?? [])) }
+      : { wakeStatus: retried.has(wakeKey) ? 'superseded' : 'settled' });
   }
   return projections;
 }
@@ -210,17 +211,23 @@ export function wakeGateway(store, filename, {
 
   function renudge(threadId, { operationKey, wakeKey }) {
     validateOperationKey(operationKey);
+    validateOperationKey(wakeKey);
     return store.transaction(() => {
       const prior = store.wakeOutbox(threadId, operationKey);
       if (prior && prior.originalKey !== wakeKey) throw conflict('操作键已用于其他唤醒');
       if (prior) return response(prior);
       const thread = store.communicationThread(threadId);
       if (thread?.releasedAt) throw communicationError(409, 'thread-released', '本事项已释放主会话，手动补发已关闭');
+      const alert = store.communicationOperation(threadId, overdueOperationKey(wakeKey))?.alert;
       const row = store.wakeOutbox(threadId, wakeKey);
-      const batchMembers = row ? store.pendingWakeOutbox(threadId).filter(r => wakeBatchKey(r) === wakeBatchKey(row)) : [];
-      const activeMembers = unique([row, ...batchMembers].filter(Boolean))
-        .filter(r => ['uncertain', 'claim-overdue', 'failed'].includes(r.status) && !consumed(store, r));
-      if (!row || !activeMembers.length) {
+      if (!alert && (!row || row.status === 'delivered')) throw conflict('唤醒不存在或尚未超过认领时限');
+      const members = store.pendingWakeOutbox(threadId);
+      if (row?.status === 'failed') members.push(row);
+      const selected = alert ? wakeKey : wakeAlertKey(row);
+      const activeMembers = members.filter(member =>
+        ['uncertain', 'claim-overdue', 'failed'].includes(member.status) &&
+        wakeAlertKey(member) === selected && !consumed(store, member));
+      if (!activeMembers.length) {
         throw conflict('仅可补发回执未明、超时或失败且未消费的唤醒');
       }
       const sources = wakeSources(store, activeMembers).filter(source => !consumed(store, source));
@@ -228,9 +235,9 @@ export function wakeGateway(store, filename, {
       const retry = enqueueWake(store, thread, {
         operationKey, kind: 're-nudge', originalKey: wakeKey, itemIds,
         sources: sources.map(source => source.operationKey),
-        workspaceIdentity: row.workspaceIdentity,
+        workspaceIdentity: activeMembers[0].workspaceIdentity,
       });
-      for (const old of unique([row, ...batchMembers, ...sources])) {
+      for (const old of unique([...activeMembers, ...sources])) {
         save({ ...old, status: 'superseded', reason: operationKey, renudgedBy: operationKey });
       }
       backoff.delete(threadId);
@@ -322,6 +329,20 @@ export function wakeGateway(store, filename, {
     return active;
   }
 
+  // External reads can overlap replies, claims and manual retries. Apply their
+  // results to the current rows of the same attempt, never to the old snapshot.
+  function updateCurrent(rows, update) {
+    store.transaction(() => {
+      for (const prior of rows) {
+        const row = store.wakeOutbox(prior.threadId, prior.operationKey);
+        if (row?.status !== prior.status || row.batchKey !== prior.batchKey ||
+            !isDeepStrictEqual(row.attempt, prior.attempt) || consumed(store, row)) continue;
+        const next = update(row);
+        if (next !== row) save(next);
+      }
+    });
+  }
+
   function recipientBatch(thread, rows) {
     // Only the thread can disambiguate conflicting persisted workspaces.
     // Keep unrelated rows deferred, including arrivals while locating Orca.
@@ -344,12 +365,11 @@ export function wakeGateway(store, filename, {
       const thread = store.communicationThread(threadId);
       const terminal = Boolean(thread && threadDeliveryTerminal(store, thread));
       const rows = activeRows(threadId, terminal);
-      for (const [batchKey, group] of Map.groupBy(rows.filter(r => r.status === 'delivered'), wakeBatchKey)) {
-        const overdue = group.filter(row => now() - Date.parse(row.deliveredAt) >= (row.claimTimeoutMs ?? claimTimeoutMs));
-        if (!overdue.length) continue;
-        const itemIds = unique(overdue.flatMap(r => r.pendingItemIds ?? r.itemIds ?? []));
-        recordWakeOverdue?.(threadId, { operationKey: batchKey, deliveredAt: overdue[0].deliveredAt, itemIds });
-        for (const row of overdue) save({ ...row, status: 'claim-overdue', reason: '等待主会话认领超时' });
+      for (const { group, alert } of overdueWakeGroups(store, threadId, rows, now(), claimTimeoutMs)) {
+        recordWakeOverdue?.(threadId, alert);
+        for (const row of group) {
+          save({ ...row, alertKey: alert.operationKey, status: 'claim-overdue', reason: '等待主会话认领超时' });
+        }
       }
       return { thread, rows: activeRows(threadId, terminal) };
     });
@@ -358,24 +378,21 @@ export function wakeGateway(store, filename, {
 
     // 1. Reconcile any uncertain batch by its original key.
     let hasUnresolvedUncertain = false;
-    for (const [batchKey, group] of Map.groupBy(state.rows.filter(r => r.status === 'uncertain'), wakeBatchKey)) {
+    for (const group of Map.groupBy(state.rows.filter(r => r.status === 'uncertain'), wakeBatchKey).values()) {
       const row = group[0];
       const attemptedAt = Date.parse(row.attempt?.at);
       if (Number.isFinite(attemptedAt) && now() - attemptedAt >= uncertainMaxAgeMs) {
-        store.transaction(() => {
-          for (const item of group) save({ ...item, status: 'failed', reason: '唤醒通知回执超时未明，可手动补发' });
-        });
+        updateCurrent(group, item => ({ ...item, status: 'failed', reason: '唤醒通知回执超时未明，可手动补发' }));
         continue;
       }
       try {
         const target = await transport.locate(row.repository, row.sessionId, row.workspaceIdentity, { history: true });
         const receipt = await transport.receipt(row.sessionId, row.attempt?.mail, row.attempt, target?.transcript);
         if (receipt?.messageId) {
-          store.transaction(() => {
-            for (const item of group) {
-              save({ ...item, attempt: { ...item.attempt, ...receipt }, status: 'delivered', deliveredAt: stamp(), reason: null });
-            }
-          });
+          const deliveredAt = stamp();
+          updateCurrent(group, item => ({
+            ...item, attempt: { ...item.attempt, ...receipt }, status: 'delivered', deliveredAt, reason: null,
+          }));
           backoff.delete(threadId);
         } else {
           hasUnresolvedUncertain = true;
@@ -403,9 +420,7 @@ export function wakeGateway(store, filename, {
       expireSender(monotonicNow());
       if (verifiedAt !== null) snapshot = { ...snapshot, state: targetState, checkedAt: stamp() };
       const reason = targetState + (target?.reason ? '：' + target.reason : '');
-      store.transaction(() => {
-        for (const row of deferred) if (row.reason !== reason) save({ ...row, reason });
-      });
+      updateCurrent(deferred, row => row.reason === reason ? row : { ...row, reason });
       backoff.set(threadId, nextBackoff(wait, now()));
       return;
     }
@@ -454,13 +469,14 @@ export function wakeGateway(store, filename, {
       }
       receipt = { requestId: error?.receipt?.requestId, messageId: error?.receipt?.messageId, nativeCode: error?.nativeCode };
     }
+    const deliveredAt = stamp();
     store.transaction(() => {
       for (const row of store.pendingWakeOutbox(threadId).filter(r => wakeBatchKey(r) === reserved.batchKey && r.status === 'uncertain')) {
         const attempt = { ...row.attempt, ...receipt };
         save({
           ...row, attempt,
           ...(attempt.messageId
-            ? { status: 'delivered', deliveredAt: stamp(), reason: null }
+            ? { status: 'delivered', deliveredAt, reason: null }
             : { reason: '唤醒通知回执待核对，保留原投递记录' }),
         });
       }
