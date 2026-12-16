@@ -58,7 +58,8 @@ export const parentMultiAgentFlow = {
       const obs = await withPool('orca', () => orca.observe({ store, session: lead }));
       if (obs.state === 'working') return { status: 'wait', keepAttempt: true, retryAfterMs: 2_000 };
       if (obs.state === 'stuck' || obs.state === 'stopped') {
-        return { status: 'failed', error: { message: obs.reason ?? 'lead-stopped' } };
+        const reason = obs.reason ?? 'lead-stopped';
+        return { status: 'failed', error: { message: reason }, escalateToParent: { role: 'lead', reason } };
       }
       if (obs.state === 'done') {
         await orca.release({ store, session: lead });

@@ -55,7 +55,7 @@ export function createOrchestrator({
   const inFlight = new Map(); // runId -> { controller, promise }
   let timer = null;
   let running = false;
-  let ticking = false;
+  const reservations = new Set();
   let pendingNudge = false;
 
   function registerFlow(flow) {
@@ -500,13 +500,16 @@ export function createOrchestrator({
         }
 
         const step = runnable[0];
-        // Enforce global maxConcurrentAgents slot for `agent` steps without blocking non-agent steps.
-        if (step.kind === 'agent' && store.countActiveAgentSessions() >= maxConcurrentAgents) {
-          const existingSession = store.listAgentSessions(runId).some(s => ['spawning', 'active'].includes(s.status));
-          if (!existingSession) {
+        // Reserve synchronously before the first pool or host await. Existing owners
+        // must remain runnable to reconcile their launch or finish their observation.
+        if (step.kind === 'agent') {
+          const owners = store.agentSlotOwners();
+          for (const id of reservations) if (!owners.includes(id)) owners.push(id);
+          if (!owners.includes(runId) && owners.length >= maxConcurrentAgents) {
             store.updateRun(runId, { status: 'queued', nextTickAt: now() + 2_000 });
             return;
           }
+          reservations.add(runId);
         }
 
         const startedAt = new Date(now()).toISOString();
@@ -571,6 +574,7 @@ export function createOrchestrator({
               applyDirectives(freshRun, {
                 ...(result.setContext && { setContext: result.setContext }),
                 ...(result.recordArtifacts && { recordArtifacts: result.recordArtifacts }),
+                escalateToParent: result.escalateToParent,
                 openWait: { ...result.wait, stepId: step.stepId },
               });
             } else {
@@ -622,7 +626,9 @@ export function createOrchestrator({
               store.listArtifacts(freshRun.rootRunId),
               { type: 'step.failed', stepId: step.stepId, error, result },
             );
-            applyDirectives(store.getRun(runId), onFailure(directives, error));
+            applyDirectives(store.getRun(runId), {
+              escalateToParent: result.escalateToParent, ...onFailure(directives, error),
+            });
           });
           return;
         }
@@ -657,6 +663,19 @@ export function createOrchestrator({
           nudge();
         }
       } catch (error) {
+        // The failed transition has rolled back. Close it in a fresh transaction without
+        // invoking the same failing flow again or losing a previously persisted operation key.
+        const run = store.getRun(runId);
+        if (!controller.signal.aborted && run && run.status !== 'cancelling' && !TERMINAL_RUN_STATUSES.has(run.status)) {
+          store.transaction(() => {
+            const failure = { code: error?.code ?? 'transition-failed', message: error?.message ?? String(error) };
+            const step = run.currentStep && store.getStep(runId, run.currentStep);
+            if (step && ['running', 'waiting'].includes(step.status)) {
+              store.upsertStep({ ...step, status: 'failed', error: failure, finishedAt: new Date(now()).toISOString() });
+            }
+            finalizeRun(run, 'failed', { error: failure });
+          });
+        }
         onError(error);
       } finally {
         try {
@@ -664,6 +683,7 @@ export function createOrchestrator({
         } catch (error) {
           onError(error);
         } finally {
+          reservations.delete(runId);
           inFlight.delete(runId);
         }
       }
@@ -673,35 +693,23 @@ export function createOrchestrator({
     return promise;
   }
 
-  /** Run one full scheduling pass (dispatches runnable runs concurrently up to maxConcurrentRuns). */
+  // Selection and registration are synchronous. Each caller waits only for its
+  // own batch, so slow I/O in an older batch cannot block the remaining slots.
   async function tick() {
-    if (ticking) {
-      pendingNudge = true;
-      return;
-    }
-    ticking = true;
-    try {
-      const capacity = Math.max(0, maxConcurrentRuns - inFlight.size);
-      if (capacity === 0) return;
-      const candidates = store.claimRunnableRuns(now(), capacity)
-        .filter(run => !inFlight.has(run.runId));
-      await Promise.all(candidates.map(run => processRun(run.runId)));
-    } finally {
-      ticking = false;
-      if (pendingNudge && running) {
-        pendingNudge = false;
-        queueMicrotask(() => { tick().catch(onError); });
-      }
-    }
+    const capacity = maxConcurrentRuns - inFlight.size;
+    if (capacity <= 0) return;
+    const candidates = store.claimRunnableRuns(now(), maxConcurrentRuns)
+      .filter(run => !inFlight.has(run.runId)).slice(0, capacity);
+    await Promise.all(candidates.map(run => processRun(run.runId)));
   }
 
   function nudge() {
-    if (!running) return;
-    if (ticking) {
-      pendingNudge = true;
-      return;
-    }
-    queueMicrotask(() => { tick().catch(onError); });
+    if (!running || pendingNudge) return;
+    pendingNudge = true;
+    queueMicrotask(() => {
+      pendingNudge = false;
+      if (running) tick().catch(onError);
+    });
   }
 
   function start() {

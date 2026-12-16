@@ -152,11 +152,6 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
   const {validateChildren, ...configPersistence} = configStore(db, atomic, hasTable, migration);
 
-  function latestCommunicationSequence(threadId) {
-    if (readOnly && !hasTable('communication_events')) return 0;
-    return db.prepare('SELECT COALESCE(MAX(sequence), 0) AS sequence FROM communication_events WHERE thread_id=?')
-      .get(threadId).sequence;
-  }
   function hasOpenRequests(store, threadId) {
     return projectCommunication(store.communicationEvents(threadId)).requests.some(request => request.state === 'open');
   }
@@ -401,7 +396,7 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
     },
     ...clarificationStore(db, readOnly, hasTable, decode),
     ...threadStore(db, {
-      atomic, readOnly, hasTable, decode, latestCommunicationSequence,
+      atomic, readOnly, hasTable, decode,
       hasOpenRequests, releasableThread, releaseThread, otherAgentScope, worktreeRows,
     }),
   };

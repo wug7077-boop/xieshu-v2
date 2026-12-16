@@ -71,6 +71,8 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 在编排看板核对主题、草稿版本和只读调查简报。通过 `xieshu run resolve` 批准或拒绝时，从当前等待项的 `binding` 原样复制 `repository`、`topic`、`draftVersion`、`scopeDigest`，并提供 `action` 和唯一的 `decisionId`。绑定不符会返回 409。旧版调查卡缺少绑定时，取消原任务并重新发起调查。项目必须在派发时开启 `clarification.enabled`。
 
+调查回复中须提供 `findings` 数组。无发现时填写 `[]`，有发现时每项填写 `title` 和 `status`。缺少状态或格式无效会导致调查失败。在 `xieshu run show <runId>` 中查看 `child.escalated` 定位阻塞的子任务，再查看其步骤与错误。人工审批的开启和裁决会通知已绑定的原主会话。
+
 并行计划的所有子任务都应使用父任务的仓库，可以省略子任务的 `repository`。内核根据子任务状态处理 `children_join`，根据锁的实际归属处理 `resource_lock`。两者不接受人工裁决。
 
 执行 `xieshu run cancel <runId>` 后，`cancelledRunIds` 列出已取消的任务，`cancellingRunIds` 列出仍在回收的任务。存在待回收任务时接口返回 202。使用 `xieshu run show <runId>` 核对原会话和锁。普通 Orca 聊天仍在工作时，守护进程会等待该轮结束。需要提前中止时，在 Orca 核对原会话并停止该轮，等待守护进程确认。出现 `session-release-unconfirmed` 时保留工作树与原始回执，避免另起写者。

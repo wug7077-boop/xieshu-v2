@@ -38,7 +38,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 ### 各可插拔流程的完成条件
 
 - **`single-pr-delivery`**（[源码](../../src/control/orchestrator/flows/single-pr-delivery.mjs)）：从绑定工作树、交卷、发布前独立审查（`blocking`/`advisory` 分级 + `maxReviewRounds` 熔断）、推送建 PR、CI、强绑定人工批准、最新 `baseSha` 重测走到合并回读。候选漂移自动重置到审查并作废旧等待。
-- **`parent-multi-agent`**（[源码](../../src/control/orchestrator/flows/parent-multi-agent.mjs)）：Lead 规划后按 `Fork`/`Join` 并行拉起 N 个子 Run（可写子 Agent 申请独占 `worktree:*` 锁，只读调研/审查免锁），所有后代沿用父仓库，汇聚结果由内核核对。子 Agent 遇到 `stuck` 时应通过 `Escalate` 上报。父 Run 取消时级联取消子 Run，[确认会话结束后释放写锁](architecture-delivery-flow.md#取消与会话回收)。
+- **`parent-multi-agent`**（[源码](../../src/control/orchestrator/flows/parent-multi-agent.mjs)）：Lead 规划后按 `Fork`/`Join` 并行拉起 N 个子 Run（可写子 Agent 申请独占 `worktree:*` 锁，只读调研/审查免锁），所有后代沿用父仓库，汇聚结果由内核核对。子 Agent 阻塞时上报父任务，派发与返修共用[并发名额](architecture-delivery-flow.md#调度与异常收口)。父 Run 取消时级联取消子 Run，[确认会话结束后释放写锁](architecture-delivery-flow.md#取消与会话回收)。
 - **`clarification`**（[源码](../../src/control/orchestrator/flows/clarification.mjs)）：调查卡绑定仓库、主题、版本与范围。批准后在项目开关允许时派发独立只读调查子 Run，回写结构化调查产物结项。
 - **`deploy-verify`**（[源码](../../src/control/orchestrator/flows/deploy-verify.mjs)）：预发验收后释放环境锁。生产发布必须获批且匹配仓库、候选和目标环境。进入回滚时停用未执行的正向步骤，重新取得环境锁后须核对[当前发布的归属](architecture-delivery-flow.md#部署回滚的版本归属)。部署与回滚共用[一次写入和回读规则](architecture-delivery-flow.md#部署与验收回执)。两个环境都要核实实际版本，回滚成功还须有恢复版本的健康检查记录。
 

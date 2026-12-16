@@ -12,6 +12,8 @@ import {
   validateWaitResolution,
 } from '../../platform/contracts/orchestration.mjs';
 import { evaluateJoin, planCascadeCancel } from '../../domain/orchestrator-kernel.mjs';
+import { COMMUNICATION_SCHEMA_VERSION } from '../../domain/communication.mjs';
+import { threadJournal } from './threads.mjs';
 import { atomicWrite, readSnapshot, repositoryKey } from './db.mjs';
 
 export const ORCHESTRATOR_SCHEMA_DDL = `
@@ -278,14 +280,46 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
   const hasTable = name => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(name));
   const iso = () => new Date(now()).toISOString();
 
+  const journal = hasTable('communication_threads') && threadJournal(db, {
+    readOnly, hasTable, decode: row => row ? JSON.parse(row.data) : null,
+  });
+
+  function notifyThread({ eventSeq, eventType, runId, stepId, data, createdAt }) {
+    if (!journal) return;
+    let phase;
+    if (eventType === 'run.escalated') phase = 'agent-escalated';
+    else if (['approval', 'review_risk', 'user_input'].includes(data.kind)) {
+      if (eventType === 'wait.opened') phase = data.kind + '-opened';
+      if (eventType === 'wait.resolved') {
+        const action = data.resolution.action;
+        const result = action === 'approve' ? 'approved' : action === 'reject' ? 'rejected' : 'resolved';
+        phase = data.kind + '-' + result;
+      }
+    }
+    if (!phase) return;
+    const run = getRun(runId);
+    const thread = run.threadId && journal.communicationThread(run.threadId);
+    if (!thread?.sessionId || thread.releasedAt || thread.mergedDelivery || thread.repository !== run.repository) return;
+    const delivery = { runId, phase, state: 'active' };
+    journal.appendCommunicationEvent({
+      schemaVersion: COMMUNICATION_SCHEMA_VERSION, eventId: randomUUID(), type: 'delivery.changed',
+      threadId: run.threadId, sequence: journal.communicationLastSequence(run.threadId) + 1,
+      operationKey: 'orchestration-' + eventSeq, at: createdAt, actor: { role: 'control' },
+      content: { eventSeq, stepId, waitId: data.waitId, delivery }, delivery,
+    });
+  }
+
   function appendEvent({ runId, rootRunId, stepId = null, eventType, summary, data = {} }) {
+    if (!db.isTransaction) return atomic(() => appendEvent({ runId, rootRunId, stepId, eventType, summary, data }));
     const createdAt = iso();
     const root = rootRunId ?? getRun(runId)?.rootRunId ?? runId;
     const { lastInsertRowid } = db.prepare(`
       INSERT INTO run_events (run_id, root_run_id, step_id, event_type, summary, data_json, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
     `).run(runId, root, stepId, eventType, summary, JSON.stringify(data), createdAt);
-    return { eventSeq: Number(lastInsertRowid), runId, rootRunId: root, stepId, eventType, summary, data, createdAt };
+    const event = { eventSeq: Number(lastInsertRowid), runId, rootRunId: root, stepId, eventType, summary, data, createdAt };
+    notifyThread(event);
+    return event;
   }
 
   function getRun(runId) {
@@ -634,6 +668,18 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     return (runId ? db.prepare(sql).all(runId) : db.prepare(sql).all()).map(decodeSession);
   }
 
+  // An unacknowledged launch occupies its slot across restarts. Persisting the
+  // session clears its launch marker in the same transaction.
+  function agentSlotOwners() {
+    return db.prepare(`
+      SELECT run_id FROM agent_sessions WHERE status IN ('spawning','active')
+      UNION ALL
+      SELECT r.run_id FROM runs r JOIN run_steps s ON s.run_id=r.run_id AND s.step_id=r.current_step
+      WHERE r.status IN ('running','queued','waiting','cancelling') AND s.pending_op_key IS NOT NULL
+        AND json_type(s.pending_op_meta, '$.sessionLaunch')='object'
+    `).all().map(row => row.run_id);
+  }
+
   function countActiveAgentSessions(repository = null) {
     if (readOnly && !hasTable('agent_sessions')) return 0;
     if (!repository) {
@@ -802,7 +848,7 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     upsertStep, getStep, getSteps,
     openWait, getWait, listOpenWaits, latestResolvedWait, expireWait, resolveWait, cancelOpenWaits, readJoin, reconcileKernelWait,
     appendArtifact, listArtifacts, latestArtifact,
-    upsertAgentSession, listAgentSessions, countActiveAgentSessions,
+    upsertAgentSession, listAgentSessions, countActiveAgentSessions, agentSlotOwners,
     acquireLock, getLock, releaseLock, releaseLocksByRun, listLocks,
     cancelRunTree, finishCancellation, liveSessions, pendingSessionLaunch,
     appendEvent, readEventsAfter, latestEventSeq,

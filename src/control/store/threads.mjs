@@ -12,15 +12,50 @@ export function communicationThreadsHaveReleaseColumn(db) {
   return Boolean(db.prepare("SELECT 1 FROM pragma_table_xinfo('communication_threads') WHERE name='released_at'").get());
 }
 
-export function threadStore(db, {
-  atomic, readOnly, hasTable, decode, latestCommunicationSequence,
-  hasOpenRequests, releasableThread, releaseThread, otherAgentScope, worktreeRows,
-}) {
+// The kernel and communication API share the same sequence, event insert and wake writer.
+export function threadJournal(db, { readOnly, hasTable, decode, releaseThread }) {
+  function latestCommunicationSequence(threadId) {
+    if (readOnly && !hasTable('communication_events')) return 0;
+    return db.prepare('SELECT COALESCE(MAX(sequence), 0) AS sequence FROM communication_events WHERE thread_id=?')
+      .get(threadId).sequence;
+  }
   return {
     communicationThread(id) {
       if (readOnly && !hasTable('communication_threads')) return null;
       return decode(db.prepare('SELECT data FROM communication_threads WHERE thread_id=?').get(id));
     },
+    communicationLastSequence: latestCommunicationSequence,
+    latestCommunicationSequence,
+    appendCommunicationEvent(event) {
+      const write = () => {
+        db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
+          .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
+        const thread = this.communicationThread(event.threadId);
+        wakeForEvent(this, thread, event);
+        if (releaseThread && ['delivery.changed', 'input.resolved', 'input.closed'].includes(event.type)) {
+          releaseThread(this, thread, new Date().toISOString());
+        }
+      };
+      if (db.isTransaction) write();
+      else this.transaction(write);
+    },
+    wakeOutbox(threadId, operationKey) {
+      if (readOnly && !hasTable('wake_outbox')) return null;
+      return decode(db.prepare('SELECT data FROM wake_outbox WHERE thread_id=? AND operation_key=?').get(threadId, operationKey));
+    },
+    putWakeOutbox(row) {
+      db.prepare(`INSERT INTO wake_outbox VALUES(?,?,?,?) ON CONFLICT(thread_id,operation_key)
+        DO UPDATE SET status=excluded.status,data=excluded.data`).run(row.threadId, row.operationKey, row.status, JSON.stringify(row));
+    },
+  };
+}
+
+export function threadStore(db, {
+  atomic, readOnly, hasTable, decode,
+  hasOpenRequests, releasableThread, releaseThread, otherAgentScope, worktreeRows,
+}) {
+  return {
+    ...threadJournal(db, { readOnly, hasTable, decode, releaseThread }),
     communicationThreadBySession(sessionId) {
       if (readOnly && !hasTable('communication_threads')) return null;
       const releasedAt = !readOnly || communicationThreadsHaveReleaseColumn(db)
@@ -141,8 +176,6 @@ export function threadStore(db, {
         WHERE thread_id=? AND json_extract(data, '$.type') = 'worker.reported'
         AND json_extract(data, '$.report.source.runId')=?`).get(threadId, runId).sequence;
     },
-    communicationLastSequence: latestCommunicationSequence,
-    latestCommunicationSequence,
     hasDeliveryReservation(threadId) {
       if (readOnly && !hasTable('communication_delivery_reservations')) return false;
       return Boolean(db.prepare('SELECT 1 FROM communication_delivery_reservations WHERE thread_id=?').get(threadId));
@@ -164,23 +197,6 @@ export function threadStore(db, {
       if (readOnly && !hasTable('communication_events')) return null;
       return decode(db.prepare('SELECT data FROM communication_events WHERE thread_id=? AND operation_key=?')
         .get(threadId, principal ? principal + "/" + operationKey : operationKey));
-    },
-    appendCommunicationEvent(event) {
-      const write = () => {
-        db.prepare('INSERT INTO communication_events VALUES(?,?,?,?)')
-          .run(event.threadId, event.sequence, event.actor.principal ? event.actor.principal + "/" + event.operationKey : event.operationKey, JSON.stringify(event));
-        const thread = this.communicationThread(event.threadId);
-        wakeForEvent(this, thread, event);
-        if (['delivery.changed', 'input.resolved', 'input.closed'].includes(event.type)) {
-          releaseThread(this, thread, new Date().toISOString());
-        }
-      };
-      if (db.isTransaction) write();
-      else this.transaction(write);
-    },
-    wakeOutbox(threadId, operationKey) {
-      if (readOnly && !hasTable('wake_outbox')) return null;
-      return decode(db.prepare('SELECT data FROM wake_outbox WHERE thread_id=? AND operation_key=?').get(threadId, operationKey));
     },
     pendingWakeOutbox(threadId) {
       if (readOnly && !hasTable('wake_outbox')) return [];
@@ -204,10 +220,6 @@ export function threadStore(db, {
         AND json_extract(data,'$.attempt.messageId') IS NOT NULL
         AND EXISTS (SELECT 1 FROM json_each(data,'$.itemIds') WHERE value IN (SELECT value FROM json_each(?)))`)
         .all(threadId, thread.sessionId, thread.readSequence, JSON.stringify(replyIds)).map(decode);
-    },
-    putWakeOutbox(row) {
-      db.prepare(`INSERT INTO wake_outbox VALUES(?,?,?,?) ON CONFLICT(thread_id,operation_key)
-        DO UPDATE SET status=excluded.status,data=excluded.data`).run(row.threadId, row.operationKey, row.status, JSON.stringify(row));
     },
     communicationMessageWake(id) {
       return decode(db.prepare('SELECT data FROM communication_message_wakes WHERE event_id=?').get(id));

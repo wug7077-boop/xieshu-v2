@@ -90,7 +90,7 @@ function readOnlyPrompt(role, brief, opKey, sha) {
     reviewer: '审查完整候选，回复只包含 JSON，sha 必须是 ' + sha +
       '。checks 至少一项，每项含 criterion、result、evidence。findings 无发现时为 []，每项含 path、line、severity（blocking 或 advisory）、trigger、impact、evidence、counterevidence。',
     lead: '仅返回包含 summary 和 children 数组的 JSON。每个子任务提供 flowType、input。',
-    researcher: '仅返回包含 summary 和 findings 数组的 JSON。',
+    researcher: '仅返回含 summary 和 findings 数组的 JSON。无发现时明确写 []，每项提供 title 和 status（pass、fail、pending 或 waived）。',
   };
   return ['只读任务，禁止改动工作树、提交或发布。', brief, format[role], '操作键 ' + opKey].join('\n');
 }

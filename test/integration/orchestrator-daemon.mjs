@@ -77,7 +77,7 @@ async function runSuite() {
             return { state: 'review-done', reportId: 'rev-1', findings: [{ severity: 'advisory', msg: 'nit' }], summary: 'LGTM' };
           }
           if (role === 'researcher') {
-            return { state: 'done', output: { findings: ['Impact verified'], summary: 'Investigated kernel-v2' } };
+            return { state: 'done', output: { findings: [{ title: 'Impact verified', status: 'pass' }], summary: 'Investigated kernel-v2' } };
           }
           return { state: 'candidate', sha: SHA_1 };
         },
