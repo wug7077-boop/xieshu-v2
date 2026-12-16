@@ -84,11 +84,15 @@ export async function startXieshuDaemon({
   extraFlows = [],
   pollIntervalMs = 2_000,
   wakeIntervalMs = 3_500,
+  claimTimeoutMs,
   startScheduler = true,
   startWakeLoop = false,
   initializeSender = startWakeLoop,
   transport,
 } = {}) {
+  if (claimTimeoutMs !== undefined && (!/^\d{1,15}$/.test(claimTimeoutMs) || Number(claimTimeoutMs) === 0)) {
+    throw new Error('唤醒认领时限（毫秒）须为正整数');
+  }
   const storePath = filename ?? await projectStorePath();
   const store = openProjectStore(storePath);
   const observer = issueObserver(store, { statePath: storePath });
@@ -102,6 +106,7 @@ export async function startXieshuDaemon({
   let server = null;
   const gateway = wakeGateway(store, storePath, {
     api: () => server?.url,
+    claimTimeoutMs: claimTimeoutMs === undefined ? undefined : Number(claimTimeoutMs),
     refreshMergedDelivery: service.refreshMergedDelivery,
     collectWakeReports: service.collectWakeReports,
     recordWakeOverdue: service.recordWakeOverdue,
@@ -116,7 +121,7 @@ export async function startXieshuDaemon({
     if (waking) { wakeQueued = true; return; }
     wakeQueued = false;
     waking = gateway.poll()
-      .catch(() => {})
+      .catch(error => console.error('任务唤醒核对失败', error.message))
       .finally(() => {
         waking = null;
         if (wakeQueued && !closed) triggerWakePoll();
@@ -171,4 +176,17 @@ export async function startXieshuDaemon({
       store.close();
     },
   };
+}
+
+export async function waitForDaemonShutdown(daemon) {
+  await new Promise(resolve => {
+    const shutdown = () => {
+      process.off('SIGINT', shutdown);
+      process.off('SIGTERM', shutdown);
+      resolve();
+    };
+    process.once('SIGINT', shutdown);
+    process.once('SIGTERM', shutdown);
+  });
+  await daemon.close();
 }

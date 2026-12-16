@@ -81,6 +81,19 @@ export const singlePrDeliveryFlow = {
   async executeStep(step, run, { store, orca, github, withPool }, signal) {
     const ctx = run.context;
     if (github?.forRun) github = github.forRun(run, step);
+    const writeGitHub = (opKey, send) => withPool('github', async () => {
+      // A failed read has no external effect. Persist its result with the key just before sending.
+      let meta = step.pendingOpMeta;
+      if (!step.pendingOpKey) {
+        meta = await github.prepareWrite?.(run.repository, ctx.baseBranch);
+        signal?.throwIfAborted();
+        store.upsertStep({ ...step, pendingOpKey: opKey, pendingOpMeta: meta ?? null });
+      }
+      return send({
+        repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseBranch: ctx.baseBranch,
+        baseSha: meta?.baseSha, pendingOpKey: step.pendingOpKey ?? null,
+      });
+    });
     const requireAdapter = (adapter, name) => {
       if (!adapter) {
         throw Object.assign(new Error(`缺少必填编排适配器：${name}`), {
@@ -398,11 +411,8 @@ export const singlePrDeliveryFlow = {
       const expectedAttempt = (ctx.ciAttempt ?? 1) + 1;
       const opKey = step.pendingOpKey ?? `rerun:${run.runId}:${ctx.pr}:${ctx.sha}:${expectedAttempt}`;
       if (!step.pendingOpMeta?.triggered) {
-        const hadPending = Boolean(step.pendingOpKey);
-        if (!hadPending) store.upsertStep({ ...step, pendingOpKey: opKey });
-        const rerun = await withPool('github', () => github.triggerRerun({
-          repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseBranch: ctx.baseBranch,
-          ciRunId: ctx.ciRunId, expectedAttempt, pendingOpKey: hadPending ? opKey : null,
+        const rerun = await writeGitHub(opKey, target => github.triggerRerun({
+          ...target, ciRunId: ctx.ciRunId, expectedAttempt,
         }));
         return {
           status: 'wait',
@@ -415,7 +425,7 @@ export const singlePrDeliveryFlow = {
       }
       const meta = step.pendingOpMeta;
       const checks = await withPool('github', () => github.readChecks({
-        repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseSha: meta.baseSha, attempt: meta.attempt,
+        repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseSha: meta.baseSha, attempt: meta.attempt, runId: meta.runId,
       }));
       const stop = checkCiResponse(checks);
       if (stop) return stop;
@@ -436,12 +446,7 @@ export const singlePrDeliveryFlow = {
     if (step.stepId === 'merging') {
       requireAdapter(github, 'github');
       const opKey = step.pendingOpKey ?? `merge:${run.runId}:${ctx.pr}:${ctx.sha}`;
-      const hadPending = Boolean(step.pendingOpKey);
-      if (!hadPending) store.upsertStep({ ...step, pendingOpKey: opKey });
-      const res = await withPool('github', () => github.mergePullRequest({
-        repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseBranch: ctx.baseBranch,
-        approval: ctx.approval, pendingOpKey: hadPending ? opKey : null,
-      }));
+      const res = await writeGitHub(opKey, target => github.mergePullRequest({ ...target, approval: ctx.approval }));
       if (res.blocked) return { status: 'failed', error: { message: res.reason } };
       return { status: 'completed', output: { mergeSha: res.mergeSha, opKey } };
     }

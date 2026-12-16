@@ -101,7 +101,8 @@ function difference(change) {
 }
 
 export function renderReport(manifest) {
-  const revisions = ['base','candidate'].map(key => {
+  const kernel = manifest.workflow === 'micro-orchestrator-kernel';
+  const revisions = (kernel ? ['candidate'] : ['base','candidate']).map(key => {
     const side = manifest.sides[key];
     const sha = manifest.revisions[key];
     const revision = manifest.repositoryUrl ? '<a href="' + text(manifest.repositoryUrl + '/commit/' + sha) + '">' + text(sha) + '</a>' : text(sha);
@@ -116,7 +117,13 @@ export function renderReport(manifest) {
     }
     return id === 'publish-repair-readback' ? '返修推送回执丢失' : names[id] ?? id;
   };
-  const scenarios = manifest.scenarioSet.map(id =>
+  const scenarios = kernel ? manifest.scenarioSet.map(id => {
+    const row = manifest.sides.candidate.scenarios[id];
+    const tests = (row?.tests ?? []).map(test => '<li>' + display(test.status) + ' · ' +
+      text(test.name) + (test.error ? ' · ' + text(test.error) : '') + '</li>').join('');
+    return '<section><h3>' + text(id) + '</h3><p>' + display(row?.verdict ?? 'unavailable') +
+      '</p><ol>' + tests + '</ol></section>';
+  }).join('') : manifest.scenarioSet.map(id =>
     '<section><h3>' + text(scenarioName(id)) + '</h3><p>' + difference(manifest.comparisons[id]) + '</p>' +
     '<details><summary>查看两版的业务步骤和历史事件编号</summary><div class="pair">' +
     ['base','candidate'].map(key => '<div><h4>' + labels[key] + '</h4>' + timeline(manifest.sides[key]?.scenarios[id]) + '</div>').join('') +
@@ -127,7 +134,8 @@ export function renderReport(manifest) {
 *{box-sizing:border-box}body{margin:0;background:#f4f6f5;color:#182d2b;font:16px/1.6 "Source Sans 3","Noto Sans CJK SC",sans-serif}main{max-width:1050px;margin:4vh auto;padding:20px}h1{font-size:clamp(26px,5vw,44px);line-height:1.2}h2{margin:28px 0 12px}h3,h4{margin:0}a{color:#05605b}p{margin:8px 0 14px}section{background:white;padding:16px 20px;border:1px solid #d3ddda;margin:10px 0}table{border-collapse:collapse;max-width:100%}td,th{padding:6px 14px 6px 0;text-align:left;border-bottom:1px solid #ccd8d4}summary{cursor:pointer;color:#125c51}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;margin-top:12px}code,small{overflow-wrap:anywhere}small{color:#475d58}ol{padding-left:1.5em}.meta{color:#435e58}footer{margin-top:20px} @media(max-width:650px){.pair{grid-template-columns:1fr}main{padding:14px}section{padding:12px}td,th{padding-right:5px}th{min-width:3em}}
 </style><main><h1>协枢 V2 迭代试验</h1>
 <p><strong>${display(manifest.status)}</strong> · ${text(manifest.startedAt)}${manifest.workflow ? ' · <code>' + text(manifest.workflow) + '</code>' : ''} · <a href="manifest.json">机器可读记录</a>${runLink}</p>
-<p>两版分别运行相同场景。Temporal 执行真实工作流；外部 Orca、GitHub 及批准输入使用本地试验数据。三层步骤记录在 manifest 中。</p>
+<p>${kernel ? '只执行候选版的 Node.js 微编排测试。SQLite 使用临时库，Orca、GitHub 和部署响应使用本地替身。基线提交仅供追溯。'
+  : '两版分别运行相同场景。Temporal 执行真实工作流，外部 Orca、GitHub 及批准输入使用本地试验数据。三层步骤记录在 manifest 中。'}</p>
 
 ${manifest.baseSelection ? '<p>对照来源 · ' + display(manifest.baseSelection) + '</p>' : ''}<table><thead><tr><th>版本</th><th>产品提交</th><th>试验</th><th>流程文件摘要 / 说明</th></tr></thead><tbody>${revisions}</tbody></table>
 ${manifest.reason ? '<p>' + text(manifest.reason) + '</p>' : ''}<h2>场景轨迹</h2>${scenarios}

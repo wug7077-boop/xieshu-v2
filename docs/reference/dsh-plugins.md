@@ -10,7 +10,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 | 路由 / 链路 | 职责与主入口 |
 |---|---|
-| 浏览器 → `experiment-workbench` → `ctx.experimentRecords` / `ctx.deliveryRecords` / `experimentRunner` | `/xieshu/experiments/` 回读固定试验（经共享包 `experiment-trace` 投影三层轨迹）与真实交付时间线；可选 `experimentRunner` 复用 `bin/experiment.mjs` 运行固定场景，同宿主重复点击复用运行中轮次。[路由](../../packages/experiment-workbench/src/index.mjs) · [记录服务](../../packages/experiment-records/src/index.mjs) · [真实交付](../../packages/experiment-records/src/delivery-records.mjs) · [投影库](../../packages/experiment-trace/layers.mjs) |
+| 浏览器 → `experiment-workbench` → `ctx.experimentRecords` / `ctx.deliveryRecords` / `experimentRunner` | `/xieshu/experiments/` 回读固定试验（微编排轮次记录逐场景测试，旧轮次保留原有轨迹）与真实交付时间线；可选 `experimentRunner` 复用 `bin/experiment.mjs` 运行固定场景，进程成功退出且清单标记为 `passed` 才显示通过。同宿主重复点击复用运行中轮次。[路由](../../packages/experiment-workbench/src/index.mjs) · [记录服务](../../packages/experiment-records/src/index.mjs) · [真实交付](../../packages/experiment-records/src/delivery-records.mjs) · [投影库](../../packages/experiment-trace/layers.mjs) |
 | 「真实交付」项目筛选 → `project-admin` | 同源 `GET /xieshu/projects/api/repositories` 合并已登记仓库与历史交付记录，`repo` 查询参数贯穿列表、直链与前进后退。[HTTP 入口](../../packages/project-admin/src/http.mjs) |
 | 「CI 全景」→ `ci-panorama` → `gh` CLI | `/xieshu/ci/` 只读聚合多仓库 Actions 状态与重跑链，拒绝跨站刷新，项目清单存 `.xieshu/ci-projects.json`。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
 | 「门禁诊断」→ `gate-diagnostics` → `project-console` → `gate-diagnose` | `/xieshu/gate-diagnostics/` 由 provider 目录生成路由，经共享 `@xieshu-v2/project-console` 最小环境子进程（120s / 8 MiB，不透传 GitHub 或操作员凭据）只读查健康或在临时夹具跑隔离冒烟。[路由](../../packages/gate-diagnostics/src/index.mjs) · [控制端](../../bin/project.mjs) |

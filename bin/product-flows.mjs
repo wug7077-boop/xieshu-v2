@@ -2,6 +2,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { deliveryScenarioBehavior } from '@xieshu-v2/experiment-trace/scenario-behavior';
+import { kernelScenarios, passedKernelScenario } from '../src/lab/kernel-scenarios.mjs';
 
 const source = new URL('../docs/reference/product-flows.json', import.meta.url);
 const document = new URL('../docs/reference/product-flows.md', import.meta.url);
@@ -35,13 +36,15 @@ function render(manifest, metadata, archive) {
       !Array.isArray(keys) || keys.length === 0 || new Set(keys).size !== keys.length) {
     throw new Error(archive ? '需要与指定 GitHub 轮次匹配的成功试验清单' : '需要成功试验清单');
   }
+  const kernel = manifest.workflow === 'micro-orchestrator-kernel';
+  if (kernel && Object.keys(kernelScenarios).some(key => !keys.includes(key))) throw new Error('微编排试验缺少必需场景');
   const scenarios = keys.map(key => {
     if (typeof key !== 'string' || !Object.hasOwn(metadata.scenarios, key)) {
       throw new Error('场景缺少流程元数据：' + key);
     }
     const entry = metadata.scenarios[key];
     if (!idPattern.test(entry.id) || result.scenarios?.[key]?.scenario !== key ||
-        result.scenarios[key].verdict !== 'passed') throw new Error('场景缺少通过证据：' + key);
+        result.scenarios[key].verdict !== 'passed' || (kernel && !passedKernelScenario(key, result.scenarios[key]))) throw new Error('场景缺少通过证据：' + key);
     if (manifest.workflow !== 'deliveryCoreV2') return entry;
     const behavior = deliveryScenarioBehavior(key, result.scenarios[key]);
     if (behavior === 'unverified') throw new Error('场景缺少可识别的行为证据：' + key);
@@ -62,6 +65,7 @@ function render(manifest, metadata, archive) {
     `依据${archive ? '主线' : '本地'}提交 \`${candidate}\` 的试验记录，${count} 个主编号、${scenarios.length} 个可执行场景均通过。` +
       (archive ? '[本轮归档][archive] · [自动更新的最新版][latest]' : ''),
     '',
+    ...(kernel ? ['本轮在 Node.js 和临时 SQLite 上执行候选测试，Orca、GitHub 和部署响应使用本地替身。', ''] : []),
     '## 已完成的产品流程',
     '',
     '| 场景 | 流程 | 已验收行为 | 证据 |',

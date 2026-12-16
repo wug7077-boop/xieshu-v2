@@ -151,7 +151,7 @@ function parseStorageFacts(rootDir) {
 }
 
 function parseRefreshCadences(rootDir) {
-  const commCli = readText(rootDir, 'src/control/communication-cli.mjs');
+  const daemon = readText(rootDir, 'src/control/orchestrator/daemon.mjs');
   const commClient = readText(rootDir, 'packages/communication/client/communication.js');
   const configClient = readText(rootDir, 'packages/container-config/client/container-config.js');
   return [
@@ -159,8 +159,9 @@ function parseRefreshCadences(rootDir) {
       target: '4330 事件总线 / Wake Gateway',
       mode: '定时巡检（3.5 秒）',
       detail: '每 3.5 秒检查待收委托与唤醒出箱',
-      source: 'src/control/communication-cli.mjs',
-      verified: /setInterval\([^,]+,\s*3500\)/.test(commCli),
+      source: 'src/control/orchestrator/daemon.mjs',
+      verified: /wakeIntervalMs\s*=\s*3_?500\b/.test(daemon) &&
+        /setInterval\(triggerWakePoll,\s*wakeIntervalMs\)/.test(daemon),
     },
     {
       target: '4328 任务对话页',

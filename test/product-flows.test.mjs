@@ -103,3 +103,40 @@ test('仓库内的 product-flows.md 带防手改标记且与元数据登记一�
     assert.ok(markdown.includes(`| ${title} |`), `product-flows.md 缺少待开发项 ${title}`);
   }
 });
+
+test('微编排试验能直接生成绑定本轮 GitHub 候选和真实用例的主线流程表', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-kernel-archive-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  const {NODE_TEST_CONTEXT, ...env} = process.env;
+  const {stdout} = await exec('git', ['rev-parse', 'HEAD'], {cwd: root});
+  const candidate = stdout.trim();
+  await exec(process.execPath, ['bin/experiment.mjs', '--base', candidate, '--out', dir], {
+    cwd: root, env: {...env, GITHUB_REPOSITORY: repository, GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2'},
+  });
+  const file = path.join(dir, 'manifest.json');
+  const manifest = JSON.parse(await readFile(file, 'utf8'));
+  assert.equal(manifest.status, 'passed');
+  assert.equal(manifest.sides.candidate.commit, candidate);
+  assert.equal(manifest.actionsUrl, 'https://github.com/example/flow-tests/actions/runs/123/attempts/2');
+  assert.ok(manifest.scenarioSet.includes('single-pr-delivery-lifecycle-and-merge-crash-recovery'));
+  for (const key of manifest.scenarioSet) {
+    const evidence = manifest.sides.candidate.scenarios[key];
+    assert.ok(evidence.tests.length, key);
+    assert.ok(evidence.tests.every(row => row.name && row.status === 'passed'));
+  }
+  const html = await readFile(path.join(dir, 'report.html'), 'utf8');
+  assert.doesNotMatch(html, /Temporal|等待两侧记录/);
+  assert.match(html, /lost merge receipt/);
+  const out = path.join(dir, 'product-flows.md');
+  const render = attempt => exec(process.execPath, [generator, '--manifest', file, '--repository', repository,
+    '--run', attempt, '--out', out]);
+  await render(run);
+  const markdown = await readFile(out, 'utf8');
+  assert.ok(markdown.includes('/runs/' + candidate + '/123-2/manifest.json'));
+  assert.equal([...markdown.matchAll(/^\| S\d+/gm)].length, manifest.scenarioSet.length);
+  await assert.rejects(render('123-1'), /匹配的成功试验清单/);
+  manifest.sides.candidate.scenarios[manifest.scenarioSet[0]].tests = [];
+  await writeFile(file, JSON.stringify(manifest));
+  await assert.rejects(render(run), /缺少通过证据/);
+});

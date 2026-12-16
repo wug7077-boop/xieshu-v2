@@ -7,23 +7,15 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest, grantAccess, machineCredential } from './communication-access.mjs';
-import { once } from 'node:events';
 import { parseArgs } from 'node:util';
 import {
   COMMUNICATION_SCHEMA_VERSION, communicationError, communicationTargetArgs, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
 } from '../domain/communication.mjs';
 import { normalizeReviewConclusion, REVIEW_REPORT_SUBJECT } from '../domain/issue-review.mjs';
-import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationClient, listenCommunication } from './communication-http.mjs';
+import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationClient } from './communication-http.mjs';
 import { deliverPending, manageCommunicationHooks } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
-import { issueDelegationClient } from './issue-delegation-client.mjs';
-import { readIssueMerge } from './issue-merge-readback.mjs';
-import { issueObserver } from './issue-observer.mjs';
-import { agentCatalog, listAgentProfiles, listRoleAgentModels } from './agent-profiles.mjs';
-import { codeGovernanceControl } from './code-governance.mjs';
-import { workbenchCommands } from './workbench-commands.mjs';
-import { wakeGateway } from './wake-gateway.mjs';
-import { createDefaultOrchestrator, createOrchestratorRoute } from './orchestrator/index.mjs';
+import { startXieshuDaemon, waitForDaemonShutdown } from './orchestrator/daemon.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
@@ -206,48 +198,12 @@ async function submitReview(values, { env, cwd, run, readStdinText }) {
 async function serve(values) {
   const storePath = await projectStorePath();
   const port = values.port === undefined ? DEFAULT_COMMUNICATION_PORT : integer(values.port, '端口', { zero: true });
-  const claimTimeoutMs = process.env.XIESHU_WAKE_CLAIM_TIMEOUT_MS === undefined ? undefined :
-    integer(process.env.XIESHU_WAKE_CLAIM_TIMEOUT_MS, '唤醒认领时限（毫秒）');
-  const store = openProjectStore(storePath);
-  const observer = issueObserver(store, { statePath: storePath });
-  const orchestrator = createDefaultOrchestrator({ store: store.orchestrator });
-  const service = communicationService(store, {storePath, observer, readMerge: readIssueMerge});
-  let listening;
-  const gateway = wakeGateway(store, storePath, {api: () => listening.url, claimTimeoutMs,
-    refreshMergedDelivery: service.refreshMergedDelivery, collectWakeReports: service.collectWakeReports,
-    recordWakeOverdue: service.recordWakeOverdue});
-  let waking;
-  let wakeQueued = false;
-  let closed = false;
-  const triggerWakePoll = () => {
-    if (closed) return;
-    if (waking) { wakeQueued = true; return; }
-    wakeQueued = false;
-    waking = gateway.poll()
-      .catch(error => console.error('任务唤醒核对失败', error.message))
-      .finally(() => {
-        waking = undefined;
-        if (wakeQueued && !closed) triggerWakePoll();
-      });
-  };
+  let daemon;
   try {
-    await gateway.initializeSender();
-    listening = await listenCommunication(service,
-      {
-        port, workbenchCommands: workbenchCommands(store), wakeGateway: gateway, onWakeQueued: triggerWakePoll,
-        delegations: issueDelegationClient(store),
-        codeGovernance: codeGovernanceControl(store, { storePath }),
-        orchestratorRoute: createOrchestratorRoute({ orchestrator, store: store.orchestrator }),
-        agentProfiles: {
-          catalog: query => agentCatalog({...query, store}),
-          models: query => listRoleAgentModels({...query, store}),
-          profiles: query => listAgentProfiles({...query, store}),
-        },
-      });
+    daemon = await startXieshuDaemon({
+      filename: storePath, port, startWakeLoop: true, claimTimeoutMs: process.env.XIESHU_WAKE_CLAIM_TIMEOUT_MS,
+    });
   } catch (error) {
-    await orchestrator.stop();
-    await observer.close();
-    store.close();
     // 端口已占用：同一登记库已有控制端在运行时直接沿用，否则交由操作员处理。
     if (error.code !== 'EADDRINUSE') throw error;
     const url = `http://127.0.0.1:${port}`;
@@ -259,23 +215,9 @@ async function serve(values) {
     } catch { /* 下方按占用报告 */ }
     throw new Error(`端口 ${port} 已被其他进程占用，请用 --port 指定其他本机回环端口`);
   }
-  orchestrator.start();
   process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
-    url: listening.url, store: storePath, pid: process.pid }) + '\n');
-  const pollWakes = () => { triggerWakePoll(); };
-  pollWakes();
-  const timer = setInterval(pollWakes, 3500);
-  const stop = () => { closed = true; wakeQueued = false; void listening.close(); };
-  process.once('SIGINT', stop);
-  process.once('SIGTERM', stop);
-  await once(listening.server, 'close');
-  clearInterval(timer);
-  await orchestrator.stop();
-  await waking;
-  await observer.close();
-  store.close();
-  process.off('SIGINT', stop);
-  process.off('SIGTERM', stop);
+    url: daemon.url, store: storePath, pid: process.pid }) + '\n');
+  await waitForDaemonShutdown(daemon);
   return undefined;
 }
 

@@ -148,6 +148,51 @@
           "url": "https://github.com/wug7077-boop/xieshu-v2-pilot/pull/13"
         }
       ]
+    },
+    "kernel-rules": {
+      "id": "S16",
+      "name": "微编排内核规则",
+      "result": "校验等待项的绑定、步骤依赖、子任务汇合、补偿顺序与候选变化。"
+    },
+    "single-pr-delivery-lifecycle-and-merge-crash-recovery": {
+      "id": "S17",
+      "name": "单 PR 交付与重启恢复",
+      "result": "审查返修后按完整 SHA 批准，模拟合并回执丢失并重启，从原 PR 回读合并结果。"
+    },
+    "review-3-round-circuit-breaker-and-risk-acceptance": {
+      "id": "S18",
+      "name": "审查停损",
+      "result": "连续三轮打回进入人工等待，接受风险后继续同一候选。"
+    },
+    "invalid-ci-malformed-review-failed-run-and-default-daemon-recovery": {
+      "id": "S19",
+      "name": "单 PR 异常处理",
+      "result": "阻断无效 CI、审查和审批证据，收口失败步骤并验证默认守护进程的写入恢复。"
+    },
+    "parent-multi-agent-parallel-and-cascade-cancel": {
+      "id": "S20",
+      "name": "并行子任务",
+      "result": "父任务派发三个子任务，核对汇合与级联取消。"
+    },
+    "deploy-verify-env-lock-and-saga-rollback": {
+      "id": "S21",
+      "name": "部署互斥与补偿",
+      "result": "同一环境排队，模拟部署验证失败后执行回滚。"
+    },
+    "orchestrator-http": {
+      "id": "S22",
+      "name": "编排 HTTP 接口",
+      "result": "核对任务、裁决、资源锁和事件流。"
+    },
+    "orchestration-board-custom-flow-and-isolation": {
+      "id": "S23",
+      "name": "编排看板与隔离",
+      "result": "通过看板代理展示自定义流程，验证来源与角色限制。"
+    },
+    "orchestrator-receipts": {
+      "id": "S24",
+      "name": "交付回执与入口一致性",
+      "result": "步骤返回异常时阻断下游，两个入口加载同一适配器。重测和合并回执丢失时只回读原操作，并拒绝错绑回执。"
     }
   },
   "debt": [

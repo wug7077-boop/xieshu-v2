@@ -1,5 +1,28 @@
 import { SHA_PATTERN } from '../../../platform/contracts/orchestration.mjs';
 
+function pendingReceipt() {
+  throw Object.assign(new Error('原操作回执尚未确认，仅继续回读'), { retryable: true, code: 'receipt-pending' });
+}
+
+function conflict(message) {
+  throw Object.assign(new Error(message), { retryable: false, code: 'delivery-binding-conflict' });
+}
+
+function checkTarget(receipt, repository, pr, sha) {
+  if ((receipt?.repository != null && receipt.repository !== repository) ||
+      (receipt?.pr != null && receipt.pr !== pr) ||
+      [receipt?.head, receipt?.headSha, receipt?.sha].some(head => head != null && head !== sha)) {
+    conflict('回执与仓库、PR 或候选 SHA 不符');
+  }
+}
+
+function checkRerun(receipt, runId, expectedAttempt) {
+  if ((receipt?.runId != null && receipt.runId !== runId) || receipt?.attempt > expectedAttempt) {
+    conflict('重测回执与原运行或预期轮次不符');
+  }
+  if (receipt?.runId !== runId || receipt?.attempt !== expectedAttempt) pendingReceipt();
+}
+
 /**
  * Thin naturally-idempotent GitHub/Git delivery adapter (K2 + K3).
  * Replaces the 228-line separated-gate-executor + gate_intents table with simple
@@ -68,8 +91,10 @@ export function createGitHubDeliveryAdapter({ client }) {
     };
   }
 
-  async function readChecks({ repository, pr, sha, baseSha, attempt = 1 }) {
-    const res = await client.readChecks({ repository, pr, sha, baseSha, attempt });
+  async function readChecks({ repository, pr, sha, baseSha, attempt = 1, runId }) {
+    const res = await client.readChecks({ repository, pr, sha, baseSha, attempt, runId });
+    checkTarget(res, repository, pr, sha);
+    if (runId != null && ['passed', 'failed'].includes(res?.status)) checkRerun(res, runId, attempt);
     if (res == null) return { status: 'unknown' };
     return {
       status: res.status, // 'pending' | 'passed' | 'failed'
@@ -81,51 +106,46 @@ export function createGitHubDeliveryAdapter({ client }) {
     };
   }
 
-  async function triggerRerun({ repository, pr, sha, baseBranch, ciRunId, expectedAttempt, pendingOpKey }) {
-    const liveBase = await readBaseSha(repository, baseBranch);
-    // Reconcile before posting if we already attempted rerun under pendingOpKey.
-    if (pendingOpKey && typeof client.readChecks === 'function') {
-      const current = await client.readChecks({ repository, pr, sha, baseSha: liveBase, runId: ciRunId });
-      if (current && Number(current.attempt) >= expectedAttempt) {
-        return { ok: true, runId: current.runId ?? ciRunId, attempt: current.attempt, baseSha: liveBase, reconciled: true };
-      }
+  async function triggerRerun({ repository, pr, sha, baseBranch, baseSha, ciRunId, expectedAttempt, pendingOpKey }) {
+    if (!Number.isSafeInteger(ciRunId) || ciRunId <= 0 || !Number.isSafeInteger(expectedAttempt) || expectedAttempt < 2) {
+      conflict('重测缺少原运行编号或下一轮次');
     }
-    const res = await client.triggerRerun({ repository, pr, sha, baseSha: liveBase, runId: ciRunId, expectedAttempt });
-    return {
-      ok: true,
-      runId: res?.runId ?? ciRunId,
-      attempt: res?.attempt ?? expectedAttempt,
-      baseSha: liveBase,
-      reconciled: false,
-    };
+    baseSha ??= await readBaseSha(repository, baseBranch);
+    const target = { repository, pr, sha, baseSha, runId: ciRunId };
+    const receipt = pendingOpKey
+      ? await client.readChecks?.(target)
+      : await client.triggerRerun({ ...target, expectedAttempt });
+    checkTarget(receipt, repository, pr, sha);
+    checkRerun(receipt, ciRunId, expectedAttempt);
+    return { ok: true, runId: ciRunId, attempt: expectedAttempt, baseSha, reconciled: Boolean(pendingOpKey) };
   }
 
-  async function mergePullRequest({ repository, pr, sha, baseBranch, approval, pendingOpKey }) {
-    if (!approval || String(approval.sha ?? '').toLowerCase() !== sha.toLowerCase() || approval.pr !== pr ||
-        String(approval.repository ?? '').toLowerCase() !== repository.toLowerCase()) {
-      throw Object.assign(new Error('合并授权与仓库、PR 或完整候选 SHA 不匹配'), { retryable: false });
+  async function mergePullRequest({ repository, pr, sha, baseBranch, baseSha, approval, pendingOpKey }) {
+    if (!SHA_PATTERN.test(sha) || typeof approval?.sha !== 'string' || approval.sha.toLowerCase() !== sha ||
+        approval.pr !== pr || typeof approval.repository !== 'string' || approval.repository.toLowerCase() !== repository.toLowerCase()) {
+      conflict('合并授权与仓库、PR 或完整候选 SHA 不匹配');
     }
-    // Reconcile first if prior attempt timed out after sending the merge request.
-    if (pendingOpKey && typeof client.getPullRequest === 'function') {
-      const current = await client.getPullRequest({ repository, pr });
-      if (current?.merged && SHA_PATTERN.test(String(current.mergeSha ?? '').toLowerCase())) {
-        return { ok: true, mergeSha: current.mergeSha.toLowerCase(), reconciled: true };
-      }
-      if (current?.state === 'closed' && !current.merged) {
+    if (pendingOpKey) {
+      const current = await client.getPullRequest?.({ repository, pr });
+      checkTarget(current, repository, pr, sha);
+      if (current?.state === 'closed' && current.merged === false) {
         return { ok: false, blocked: true, reason: 'pr-closed-unmerged' };
       }
+      if (current?.pr !== pr || current.head !== sha || current.merged !== true ||
+          !SHA_PATTERN.test(current.mergeSha)) pendingReceipt();
+      return { ok: true, mergeSha: current.mergeSha, reconciled: true };
     }
-    const liveBase = await readBaseSha(repository, baseBranch);
-    const merged = await client.mergePullRequest({ repository, pr, sha, baseSha: liveBase, approval });
-    const mergeSha = String(merged?.mergeSha ?? '').toLowerCase();
-    if (!SHA_PATTERN.test(mergeSha)) {
-      throw Object.assign(new Error('合并回执缺少完整 mergeSha，等待核对'), { retryable: true });
-    }
-    return { ok: true, mergeSha, reconciled: false };
+    baseSha ??= await readBaseSha(repository, baseBranch);
+    const merged = await client.mergePullRequest({ repository, pr, sha, baseSha, approval });
+    checkTarget(merged, repository, pr, sha);
+    if (merged?.merged === false) conflict('托管端拒绝合并候选');
+    if (!SHA_PATTERN.test(merged?.mergeSha)) pendingReceipt();
+    return { ok: true, mergeSha: merged.mergeSha, reconciled: false };
   }
 
   return {
     readBaseSha,
+    prepareWrite: async (repository, branch) => ({ baseSha: await readBaseSha(repository, branch) }),
     pushCandidate,
     ensurePullRequest,
     readChecks,
