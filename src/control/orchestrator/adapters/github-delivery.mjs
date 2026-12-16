@@ -70,6 +70,7 @@ export function createGitHubDeliveryAdapter({ client }) {
 
   async function readChecks({ repository, pr, sha, baseSha, attempt = 1 }) {
     const res = await client.readChecks({ repository, pr, sha, baseSha, attempt });
+    if (res == null) return { status: 'unknown' };
     return {
       status: res.status, // 'pending' | 'passed' | 'failed'
       runId: res.runId ?? null,

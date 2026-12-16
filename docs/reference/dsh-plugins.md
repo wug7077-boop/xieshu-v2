@@ -1,8 +1,8 @@
 # DSH 插件开发架构
 
-V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cordis 服务连接插件。CLI、纯领域规则和 Temporal Workflow 保持各自的执行入口。宿主与交付流程的职责归属见[技术栈与架构约束](architecture.md#技术栈与架构约束)。新增能力优先沿用下面已经验证的接口；各业务插件的详细路由、配置项与边界见[DSH 插件目录](dsh-plugins-catalog.md)。
+V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cordis 服务连接插件。CLI、纯领域规则和微编排内核可脱离宿主运行。宿主与交付流程的职责归属见[技术栈与架构约束](architecture.md#技术栈与架构约束)。新增能力优先沿用下面已经验证的接口；各业务插件的详细路由、配置项与边界见[DSH 插件目录](dsh-plugins-catalog.md)。
 
-真实交付记录服务从交付启动历史或签收索引投影 Issue 编号；Linux 受管单工单由独立用户服务在 DSH 宿主关闭期间运行（见[工单控制进程](architecture-delivery-flow.md#工单控制进程)）。4330 沟通服务以纯 ESM 运行，外部 IM 可用独立低权连接器经回环 4330 接入（见 [ADR-0001](../adr/0001-thin-kernel-event-bus-spi.md) · [连接器边界](architecture-delivery-flow.md#独立外部-im-连接器)）。
+真实交付记录服务从交付启动历史或签收索引投影 Issue 编号；单 PR 工单由常驻守护进程在 DSH 宿主关闭期间推进，编排看板回读步骤状态和失败事件，建树计划与本地工作树路径留在控制端（见[工单控制进程](architecture-delivery-flow.md#工单控制进程)）。4330 沟通服务以纯 ESM 运行，外部 IM 可用独立低权连接器经回环 4330 接入（见 [ADR-0001](../adr/0001-thin-kernel-event-bus-spi.md) · [连接器边界](architecture-delivery-flow.md#独立外部-im-连接器)）。
 
 ## 一个请求怎样走过工作台
 

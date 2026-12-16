@@ -79,6 +79,14 @@ function redactRunForWorkbench(run) {
   return { ...run, context: safeContext };
 }
 
+function redactStepForWorkbench(step) {
+  const { pendingOpMeta, output, ...rest } = step;
+  if (step.stepId !== 'opening') return step;
+  // The native worktree plan includes the source checkout and the full private brief.
+  const { worktreePath, ...safeOutput } = output ?? {};
+  return { ...rest, output: output == null ? null : safeOutput };
+}
+
 function redactLockForWorkbench(lock) {
   if (!lock) return lock;
   const { worktreePath: _wt, cwd: _cwd, ...safeMeta } = lock.meta ?? {};
@@ -105,6 +113,10 @@ function redactArtifactForWorkbench(artifact) {
 function redactEventForWorkbench(event) {
   if (!event || !event.data) return event;
   const data = { ...event.data };
+  if (data.output?.worktreePath) {
+    const { worktreePath, ...safeOutput } = data.output;
+    data.output = safeOutput;
+  }
   if (typeof data.resourceKey === 'string') data.resourceKey = redactWorktreeKey(data.resourceKey);
   if (typeof data.worktreePath === 'string') delete data.worktreePath;
   if (typeof data.cwd === 'string') delete data.cwd;
@@ -321,7 +333,8 @@ export async function handleOrchestratorHttp({
       target: isWorkbench ? redactRunForWorkbench(view.target) : view.target,
       runs: isWorkbench ? allowedRuns.map(redactRunForWorkbench) : allowedRuns,
       stepsByRun: Object.fromEntries(
-        Object.entries(view.stepsByRun).filter(([id]) => allowedIds.has(id)),
+        Object.entries(view.stepsByRun).filter(([id]) => allowedIds.has(id))
+          .map(([id, steps]) => [id, isWorkbench ? steps.map(redactStepForWorkbench) : steps]),
       ),
       waitsByRun: Object.fromEntries(
         Object.entries(view.waitsByRun).filter(([id]) => allowedIds.has(id)),

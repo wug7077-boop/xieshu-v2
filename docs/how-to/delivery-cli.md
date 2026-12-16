@@ -6,31 +6,11 @@
 
 ### 从已有 GitHub Issue 开工
 
-操作员可在控制仓为已登记项目保存本机控制端使用的 Temporal 地址。
+在可信控制树运行 `xieshu daemon`，或使用已安装的同一守护进程。默认监听回环地址 4330。守护进程需要访问登记库、本机 Orca、Git 和已登录的 GitHub CLI。先确认项目状态为 active、已登记 CI 工作流和必需 job，并且对应源仓能通过 Orca 唯一定位。
 
-```sh
-npm run project -- temporal-address owner/repo 127.0.0.1:7233
-```
+操作员确认开工后，在目标仓运行 `xieshu task 17`。此操作会创建真实 Run。保留回执中的 `runId`，后续用 `xieshu run show <runId>` 查看进度。重复提交开工命令会创建另一个 Run。
 
-省略地址即可回读配置，使用 `off` 可清除配置。在目标仓库运行 `xieshu task 17` 开始指定开放工单。首次开工可用环境变量 `TEMPORAL_ADDRESS` 为本次运行指定地址，已登记工单沿用原地址。
-
-Linux 上，`xieshu task` 为每个工单启用一个 systemd 用户服务，回执包含单元名、任务 ID、状态目录、Temporal 地址、批准文件路径和 `starterContinuation`。`starterContinuation` 报告冻结发起会话的续办状态，状态为 `occupied` 或 `missing` 时 CLI 也会向 stderr 输出非 `eligible` 的原因。发起会话须位于目标仓库的 Orca 工作树内，跨仓库开工时 `starterContinuation` 为 `missing`，里程碑只写入任务对话时间线，不唤醒任何会话。启动器在安装单元前校验 `TEMPORAL_ADDRESS`，例如 `localhost:7233` 或 `[::1]:7233`。地址格式错误可在修正后直接重试开工。可在首次开工时用 `XIESHU_STATE_DIR` 指定状态目录。退出发起会话后服务继续轮询，用户管理器再次启动时接回未结工单。无人登录时启动用户管理器取决于主机的 linger 设置。
-
-首次创建工单服务时，启动器会保留当前终端的 `HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY` 和 `NO_PROXY`，也识别对应的小写变量。代理地址支持 HTTP、HTTPS、SOCKS5 和 SOCKS5H，仅保存无认证、无路径参数的端点。需要认证时请通过本机代理转发，避免将密码写入持久化服务配置。再次开工沿用已有单元的设置。
-
-在 systemd 255 上，瞬态故障按 10 秒起步、最长 120 秒退避重启，10 分钟内最多启动 6 次。不可恢复的配置或登记错误以退出码 `78` 停止自动重启并取消自动启用。控制进程连接 Temporal 前，会校验地址格式，并核对生效的登记库、Temporal 地址和状态目录是否符合安装单元的签名。按原登记修正故障后重跑 `xieshu task <编号>` 可立即清除失败计数并接回原登记。重入保留既有启动配置，只有已退场的 `XIESHU_DELIVERY_ENGINE=v1` 会被剔除，只有显式指定不同的 `XIESHU_COMMUNICATION_HOME` 才会更新凭据目录。旧版首次开工若已留下签入非法地址的失败单元，维护者可核对并留存 `FragmentPath` 对应文件，移出该文件后重新加载用户管理器，再用正确地址开工。
-
-工单结束后，控制进程取消自动启用并删除归属核验通过的 unit 文件。仍可用 `journalctl --user -u <单元名>` 查看此前日志，并在工作台回读登记。再次开工若发现原 Run 已终结，将同步终态后退出。前台 CLI 重入因取消、终止、失败或超时而结束的只读验收或父单协调 Run 时，仍以 `1` 退出。删除 unit 后重新启用时，启动配置依据调用方当前环境和原登记生成。已有原登记时，发起会话以登记中冻结的值为准。凭据文件仍保留在原目录。[控制进程恢复](../reference/architecture-delivery-flow.md#工单控制进程)
-
-服务核对 GitHub 返回的仓库、工单类型和状态。Temporal 按仓库与工单号登记任务，然后 Orca 在独立分支创建关联该 Issue 的工作树，以建树计划固定的 Agent、模型和思维强度启动结构化聊天会话。[Agent 配置](workbenches.md#agent-配置)用于设置交付和验收角色。登记记录本机 `refs/remotes/origin/<目标分支>` 的 SHA。Orca 在创建时刷新该分支后，控制端核对 Git 分支创建记录，使用实际创建时的基准。若分支发生非快进移动则保留待核对。
-
-已有进程管理器或需要前台执行时，可在可信控制树设置 `TEMPORAL_ADDRESS` 和 `XIESHU_STATE_DIR`，运行 `npm run task -- --issue 17 profiles/pilot.json`。该入口输出登记和交付任务 ID，并在命令运行期间服务本单的 Worker。其他平台的 `xieshu task` 沿用前台入口。
-
-Orca 1.4.290 起，后台派工和派审默认使用 4330 的专属 Orca 发件终端。可在首次启动控制服务前设置 `XIESHU_ORCA_COORDINATOR_HANDLE` 指定在线终端。[后台派工的 Orca 协调终端](operator-communication-delegation.md#后台派工的-orca-协调终端)
-
-普通单 PR 工单要求项目已接入本地登记库，由 `deliveryCoreV2` 办理。已登记的 V2 工单沿原 Run 恢复。旧交付引擎已退场，原登记和试验归档供回读。后续交付由操作员另开工单。[交付引擎退场决定](../adr/0002-retire-v1-delivery-engine.md)
-
-v2 开工回执的 `registration` 是 `npm run delivery -- get`、`npm run delivery -- approve` 与 `npm run delivery -- accept-review-risk` 使用的登记 Workflow ID，形如 `<任务 ID>-intake`。`xieshu approval-path` 返回批准文件路径，文件内的 `workflowId` 填任务 ID 本身（无 `-intake` 后缀）。`approve` 回执确认接单，最终合并提交从该 Run 的状态读取。[分离式门禁与原 Run 裁决](../reference/architecture-delivery-flow.md#分离式门禁-spi)
+默认单 PR 流程从登记库读取仓库和路径策略，按工单号核对开放的 GitHub Issue，创建独立工作树并启动执行会话。交卷需要回报任务标记和与工作树 HEAD 一致的完整 SHA。发布和合并由守护进程办理。
 
 新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。Worker 委托树、澄清主题树和文档治理树同样命名，分别用本次委托已确认的角色、主题标题和治理任务。设置失败时 CLI 记录告警并继续开工，待补状态及原因记入登记库；存量树的归属回读与补名见[工作树盘点与补名](workbenches.md#工作树盘点与补名)。
 
@@ -51,7 +31,7 @@ npm run project -- issue-readback owner/repo 18
 
 `reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。双切片仍按通用工单策略登记，已开工任务沿原 Run 续办。[修订与定稿](../agents/issue-tracker.md#修订定稿与首次开工核对)
 
-在同一 Temporal 服务、操作主机和状态目录，用同一清单重复运行命令会接回该登记。CLI 中断后也用原命令接手。普通 V2 工单在计划冻结后、尚未发起 `worktree create` 前若遇 `orca repo list` 或建树前 Git 查询暂态失败，会保持 `launching`（`verdict: "read-unavailable"`）并自动退避复用原计划恢复；若看到 `awaiting-worktree-reconciliation`，表示已跨过创建边界、身份/分支冲突或缺少写前证据，重入只用原操作键核对，不重复建树。工作台「任务对话」从登记库投影绑定与交付跃迁。开工回执中的 `registration` 用于下文的状态和批准命令。
+守护进程重启后按原 Run 继续。遇到待核对的外部操作时，先按步骤的 `pendingOpKey` 回读原工作树、会话或 GitHub 回执。不要为补回执再次派工。
 
 ### 只读验收
 
@@ -79,23 +59,13 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 ### 查看与批准单 PR 交付
 
-若原 Run 显示 `worker-session-stopped`，检查绑定工作树与会话的最后一轮错误，在原会话继续完成交卷。若显示 `reconcile-required`，保留原键等待回读。若显示 `block-for-human`，先核对具体拒绝或冲突原因。[恢复条件与回执](../reference/architecture.md#外部操作的裁决与恢复)
+用 `xieshu run show <runId>` 查看任务、步骤和等待项。独立审查回执格式错误或会话异常退出时，系统最多补派一次，再次异常进入 `review_risk` 等待。维护者可以在编排看板裁决，或使用 `xieshu run resolve <waitId> <裁决.json>`。接受风险须提供原因和对应候选 SHA。
 
-交付管理命令保留 `get`、`approve` 与 `accept-review-risk`。原 V1 手动信号 `event candidate|ci` 和 `stop-base-sync`、`reconcile-feedback`、`reconcile-publication`、`reconcile-merge` 已退场。V2 自动发现候选、观察 CI 并沿原操作键对账。[退场决定](../adr/0002-retire-v1-delivery-engine.md)
+在 `approval` 等待项核对仓库、PR 和完整候选 SHA。获得明确合并授权后，使用上述裁决命令提交含 `action`（值为 `approve`）、`repository`、`pr`、`sha` 和唯一 `decisionId` 的 JSON。控制端从 SQLite 回读已裁决的等待项，重测原 Actions 运行并在合并前核对最新目标分支。候选变化后原批准失效。
 
-用 `npm run delivery -- get <任务 ID>-intake` 查看原 Run。首次推送、创建 PR、返修反馈、重测和合并均先保存门禁意图。外部回执不明时，原 Run 沿原门禁操作键核对并继续等待。用状态的 `stage`、`gateId`、`verdict`、`reason` 和 `target` 定位实际等待原因和受影响的仓库、PR、分支及候选。
+首轮 CI 和重测均只接受 `passed`。`pending` 等待后重查，`failed` 反馈给作者，缺失或未知的状态以 `invalid-ci-status` 停止流程。未声明恢复动作的失败步骤会结束 Run 并释放内核锁，可从 `run.failed` 事件查看原因。
 
-普通单 PR 工单默认启用 3 轮发布前审查停损熔断。在「容器配置」的项目和单 PR 容器编排区设置 `review.maxReviewRounds`，也可用 `project config set` 写入整数或用 `project config unset` 恢复继承。每个新登记的 Run 固定本次有效轮次。前 `maxReviewRounds - 1` 次发布前审查打回通过 `author-feedback@v3` 附带紧凑历史失败记忆与重复失败软停损引导返回原会话；达到第 `maxReviewRounds` 轮时原 Run 停止自动返修并进入 `phase: "awaiting-review-risk-decision"`（`reason: "review-round-limit-reached"`）。若维护者核对未清阻塞发现后确认按风险接受放行，受管单 PR 可直接在工作台「任务对话」页填写风险接受理由并点击「按风险放行」（4330 经 `POST /v1/threads/{thread}/review-risk-acceptances` 回读原 Run 实况确认处于 `awaiting-review-risk-decision` 且完整候选 SHA 匹配后，以确定性 `updateId` 发送 `acceptReviewRisk` Update 并落本地回执；只读验收与切片子交付不走该入口，主会话不得代录），或在命令行提交 `npm run delivery -- accept-review-risk <任务 ID>-intake '{"repository":"owner/repo","sha":"<完整40位SHA>","decisionId":"<单行决定ID>","reason":"<风险接受理由>"}'`（同 `decisionId` 幂等，换 SHA 自动失效）。放行后原 Run 在同一候选上重新执行 `pre-publish`（`candidate-base`、`push-initial-candidate`、`publish-candidate` 照常执行，`candidate-review@v4` 核验放行决定）并在后续 `pre-merge` 的 `merge-review@v4` 与合并前复核中一致认可。
-
-收到对仓库、PR、完整 SHA 的明确决定后，受管单 PR 可直接在工作台「任务对话」页点击「批准合并」（4330 经 `POST /v1/threads/{thread}/merge-approvals` 回读原 Run 实况、原子写入同格式 `approval.json` 并向原 Run 发送确定性 `approve` Update，无需回命令行；只读验收与切片子交付不走该入口，主会话不得代录），或由操作员在命令行运行 `xieshu approval-path <工单号>` 回读原登记的批准文件位置并保存原件。文件包含 `action=merge`、`workflowId`、`repository`、`pr`、`sha`、`decisionId` 和 `source`，其中 `workflowId` 填任务 ID。用 `npm run delivery -- approve <任务 ID>-intake '<决定 JSON>'` 提交 `repository`、`pr`、`sha`、`decisionId` 和 `source`，沿用开工回执中的 `TEMPORAL_ADDRESS`。
-
-CLI 依次使用命令末尾的 `--approval-file <路径>`、环境变量 `PILOT_APPROVAL_FILE` 或原登记的受管单 PR 状态目录定位批准文件。定位到文件路径后，CLI 先只读核对上述七项绑定，PR 编号须为 JSON 数字。文件缺失、不可读、JSON 无效或字段失配时，命令在连接 Temporal 前以非零状态退出，并提示预期文件路径和 JSON 结构。操作员核对并保存原件后可重试命令。
-
-收到 `accepted` 后，原 Run 继续重测、复核及合并。运行端在重测前再次核对批准原件，即使 CLI 无法解析本地路径也需要此项证据。原件暂不可用时，门禁保留原操作键等待重试，恢复原件后可继续。原件与批准绑定冲突时门禁阻断。用 `get` 查最终 `phase: "merged"` 与 `mergeSha`。[分离式门禁与原 Run](../reference/architecture-delivery-flow.md#分离式门禁-spi)
-
-在 PATH 中提供 Temporal CLI 后运行 `npm run test:integration`，也可用 `TEMPORAL_CLI` 指定可执行文件。全量入口通过 `scripts/run-integration.mjs` 并行执行四套回归：独立只读验收、父单协调与唤醒网关、V2 交付核（含恢复场景）、工单及切片发布入口（可用 `XIESHU_INTEGRATION_CONCURRENCY`、`XIESHU_ENTRYPOINTS_CONCURRENCY` 调整并发度，CI 矩阵也支持通过 `<套件>:1/2` 对工单入口分片并通过 `scripts/run-unit-shard.mjs` 对全量单测分片）。测试启动隔离 Temporal，使用临时 SQLite、Git 工作树和 Orca、GitHub 响应夹具。正式迭代试验另按 16 个固定场景对照基线与候选。[迭代试验](#每次迭代的流程试验)
-
-工单入口回归在回环端口 4328 和 4330 均无监听时验证受管工单默认开工、发布和原 Run 续办。若本机正在运行这两个服务，可在私有回环网络运行集成回归。
+运行 `npm run test:integration` 验证临时 SQLite、4330 路由、DSH 看板、冷重启恢复和多流程调度。Orca 与 GitHub 使用隔离响应。
 
 ## 何时用 strict、何时用 open
 
@@ -154,27 +124,7 @@ npm run task -- --publish-slices <父任务ID> <收集RunID> combined <项目清
 
 ## 每次迭代的流程试验
 
-在 Linux x64 上运行 `npm run experiment:setup` 安装固定版本的 Temporal CLI。执行 `npm run experiment` 后打开输出目录里的 `report.html`，或让 agent 读取同目录的 `manifest.json`。默认用当前提交和它的第一父提交作对照。也可以指定两个已提交的版本。
-
-```bash
-npm run experiment -- --base <基线提交> --candidate <候选提交>
-```
-
-16 个场景组成以 `deliveryCoreV2` 为交付核的试验矩阵。S01–S10 直接运行一条单 PR 交付，S11 从受管工单默认入口运行一条交付，切片发布用该交付核运行子任务。清单的 `workflow` 记录为 `deliveryCoreV2`，工作台仍可回读以 `autoSinglePr` 归档的旧轮次。
-
-S11 在临时项目登记库上，从已有 Issue 并发启动两个 CLI 进程。模拟 Orca 建树并启动会话后丢失回执。原 Run 进入待核对，两个进程停止。相同命令重启后沿原操作找回工作树与会话、接入任务对话、读取候选并核对关联工单的 PR。取证时原 Run 等待 CI。
-
-S12 在真实临时 Git 工作树上启动独立的交付 CLI 进程。试验在模拟 Orca 收到启动请求后终止持有者进程，核对竞争、只读恢复、明确释放与旧操作重放。可从工作台回读申请者、持有者、拒绝原因、CLI 回执与模拟传输次数。
-
-S13 用本地 Temporal 和真实 Git 工作树运行父 Workflow。A 的候选先通过，B 的会话送回错归属的回报。重启 Worker 后用原 Run 等待 B，回读重复和越界拒绝，确认 B 的合法候选后进入待整合。工作台关联两棵树、两份候选与 Temporal 原始事件。
-
-S14a 和 S14b 分别以 `split` 和 `combined` 发布一组已验收的切片。两轮都在等待批准时重启发布 Worker，并使用临时 Git 远端与模拟 GitHub 核对 PR 数量、串错批准被拒及合并结果。
-
-每次试验从 Git 导出两版源码，为每一版安装锁定的依赖，再用同一份试验驱动启动独立的本地 Temporal。S01–S10 使用真实的分离式门禁执行器、独立临时 SQLite、临时 Git 远端及 GitHub Activity。覆盖首绿、CI 失败返修、同一失败 SHA 重复回报、作者反馈回执丢失、返修推送回执丢失、合并回执丢失、首次建 PR 回执丢失、首次推送回执丢失、已知 PR 详情暂不可读，以及获批候选的重测暂时待定。回执丢失场景重启 Worker 后沿原 SQLite 意图键回读，核对反馈外发、Git 推送或模拟 GitHub 请求次数。返修推送已生效而 PR 详情仍返回旧 SHA 时，原 Run 等待 PR HEAD 确认后才检查修复候选。合并证据关联原仓库、PR、完整候选 SHA、人工批准和重测轮次。两侧分别保存 Temporal 历史、最终采样状态、意图及传输记录。Orca、GitHub 和人工决定使用本地夹具，合并仅更新临时远端。
-
-报告列出产品提交、工作流及依赖锁摘要、试验驱动版本、Worker 构建、业务步骤与对应历史事件。归档清单保留业务步骤和关联事件摘要，完整历史随取证包保留。先看各场景的首处分叉，再用事件编号核对原始记录。缺少可比较历史时会显示原因。一侧已有工作流但场景失败，命令返回非零并保留已取得的证据。基线还没有该工作流时可以为候选建立首份记录。
-
-本地可用 `node bin/product-flows.mjs --manifest <试验目录>/manifest.json` 预览通过的流程表。传入 `--out <文件>` 可另存预览。
+先提交本地候选，再运行 `npm run experiment`。默认记录 HEAD 与其父提交，结果写入 `manifest.json` 和 `report.html`。试验执行当前控制树的微编排内核、交付和看板测试，包括 CI 非法回执、审查补派、失败收尾以及默认守护进程的外部回执恢复。外部操作使用替身。基线提交仅作为版本记录，试验不会另行检出基线运行。
 
 本地记录默认位于 `$(git rev-parse --path-format=absolute --git-common-dir)/experiments/`，同仓库的工作树共享，重跑产生独立目录。需要指定位置时传 `--out <新目录>`。其他平台可用 `TEMPORAL_CLI` 指向现有的兼容 CLI。运行未提交的流程改动前，请先提交一个本地候选，报告会精确绑定该提交。
 

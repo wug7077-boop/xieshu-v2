@@ -1,0 +1,199 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { evaluateReviewOutcome } from '../src/domain/orchestrator-kernel.mjs';
+import { openOrchestratorStore } from '../src/control/store/orchestrator-store.mjs';
+import { startXieshuDaemon } from '../src/control/orchestrator/daemon.mjs';
+import { createDefaultOrchestrator, createOrcaSessionAdapter, singlePrDeliveryFlow } from '../src/control/orchestrator/index.mjs';
+
+const repository = 'demo/fixture';
+const sha = 'a'.repeat(40);
+const baseSha = 'b'.repeat(40);
+const run = { runId: 'fixture', repository, context: { sha, baseSha, pr: 1, requireReview: true } };
+const withPool = (_, fn) => fn();
+
+for (const stepId of ['checking_ci', 'rechecking']) {
+  test(stepId + ' only accepts explicit CI success', async () => {
+    const step = { stepId, pendingOpMeta: { triggered: true, baseSha, attempt: 2 } };
+    for (const status of ['unknown', undefined, 'stale', 'cancelled', 'passed', 'pending', 'failed', null]) {
+      const result = await singlePrDeliveryFlow.executeStep(step, run, {
+        store: { listAgentSessions: () => [] }, withPool, orca: { send: async () => {} },
+        github: { readChecks: async () => status === null ? null : { status } },
+      });
+      if (status === 'pending') assert.equal(result.status, 'wait');
+      else if (status === 'passed') assert.equal(result.output.verdict, 'passed');
+      else if (status === 'failed') assert.equal(result.output.verdict, 'reject-to-author');
+      else assert.equal(result.error?.code, 'invalid-ci-status', String(status));
+    }
+  });
+}
+
+test('malformed review evidence uses the bounded redispatch and risk wait', async () => {
+  const session = { sessionId: 'review', role: 'reviewer', status: 'active' };
+  const store = { listAgentSessions: () => [session], upsertAgentSession() {} };
+  for (const findings of [{ severity: 'blocking' }, 'bad', undefined, null, [null], [42], [{ severity: 'bogus' }]]) {
+    const orca = createOrcaSessionAdapter({ transport: {
+      observeSession: async () => ({ state: 'review-done', findings }),
+    } });
+    const execute = reviewRedispaches => singlePrDeliveryFlow.executeStep({ stepId: 'reviewing' },
+      { ...run, context: { ...run.context, reviewRedispaches } }, { store, orca, withPool });
+    assert.equal((await execute(0)).setContext?.reviewRedispaches, 1);
+    assert.equal((await execute(1)).wait?.kind, 'review_risk');
+    assert.throws(() => evaluateReviewOutcome({ round: 1, findings }), /findings/);
+  }
+});
+
+test('unhandled step failure terminates once and frees locks', async t => {
+  const store = openOrchestratorStore(':memory:');
+  t.after(() => store.close());
+  const orca = { spawn: async ({ run }) => {
+    store.acquireLock('worktree:/fixture', run.runId);
+    throw Object.assign(new Error('permanent'), { retryable: false, code: 'fixture-error' });
+  } };
+  const scheduler = createDefaultOrchestrator({ store, adapters: { orca } });
+  const { runId } = scheduler.startRun({ flowType: singlePrDeliveryFlow.type, repository });
+  for (let i = 0; i < 3; i++) await scheduler.tick();
+  assert.equal(store.getRun(runId).status, 'failed');
+  assert.equal(store.getRun(runId).error.code, 'fixture-error');
+  assert.equal(store.listLocks().length, 0);
+  assert.equal(store.runTreeView(runId).events.filter(e => e.eventType === 'run.failed').length, 1);
+});
+
+test('restart closes a previously stranded failed step without leaking scheduling capacity', async t => {
+  const store = openOrchestratorStore(':memory:');
+  t.after(() => store.close());
+  const scheduler = createDefaultOrchestrator({ store });
+  const { runId } = scheduler.startRun({ flowType: singlePrDeliveryFlow.type, repository });
+  store.upsertStep({ ...store.getStep(runId, 'opening'), status: 'failed', error: { message: 'persisted failure' } });
+  store.updateRun(runId, { status: 'running', nextTickAt: 0 });
+  await scheduler.tick();
+  assert.equal(store.getRun(runId).status, 'failed');
+  assert.equal(store.getRun(runId).error.message, 'persisted failure');
+  assert.equal(scheduler.stats().inFlightRuns, 0);
+});
+
+test('approval for an earlier candidate cannot be assigned to a new SHA', () => {
+  const binding = { repository, pr: 1, sha: baseSha };
+  const wait = { kind: 'approval', binding, resolution: { ...binding, action: 'approve', decisionId: 'old' } };
+  const result = singlePrDeliveryFlow.onTransition(run, [], [], { type: 'wait.resolved', wait });
+  assert.equal(result.failRun?.reason, 'approval-binding-changed');
+});
+
+test('daemon default single PR path checks registration before any host writes', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'xieshu-daemon-default-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const daemon = await startXieshuDaemon({ filename: path.join(dir, 'db'), port: 0, startScheduler: false });
+  t.after(() => daemon.close());
+  const { runId } = daemon.orchestrator.startRun({ flowType: singlePrDeliveryFlow.type, repository, input: { issue: 7 } });
+  await daemon.orchestrator.tick();
+  assert.equal(daemon.store.orchestrator.getStep(runId, 'opening').error?.code, 'project-not-active');
+  assert.equal(daemon.store.orchestrator.getRun(runId).status, 'failed');
+});
+
+test('default daemon drives a registered issue via host boundaries and reconciles lost receipts', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'xieshu-daemon-boundaries-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const coder = '11111111-1111-4111-8111-111111111111';
+  const reviewer = '22222222-2222-4222-8222-222222222222';
+  const profile = { repository, baseBranch: 'main', workflow: 'check.yml', job: 'delivery-checks', allowedPaths: ['src/'] };
+  const tree = { id: 'fixture', path: dir, identity: { key: 'wt2:fixture' }, projectId: 'github:' + repository, head: sha };
+  const writes = [];
+  const proof = { repository, headSha: sha, pr: 7, runId: 91, attempt: 1, baseSha };
+  let plan, daemon, runId;
+  const current = () => daemon.store.orchestrator.getRun(runId);
+  const step = () => daemon.store.orchestrator.getStep(runId, current().currentStep);
+  const hostServices = {
+    readIssue: async () => ({ observed: { title: 'Fixture' }, card: { revision: 'fixture' } }),
+    readRef: async () => baseSha,
+    async command(program, args) {
+      const reply = result => JSON.stringify({ ok: true, result });
+      if (program === 'git') return args[0] === 'remote' ? 'https://github.com/' + repository + '.git'
+        : args.includes('HEAD') ? sha : baseSha;
+      switch (args.slice(0, 2).join(' ')) {
+        case 'repo list': return reply({ repos: [{ id: 'repo', path: dir, kind: 'git',
+          gitRemoteIdentity: { remoteName: 'origin', canonicalKey: 'github.com/' + repository } }] });
+        case 'worktree show': return reply({ worktree: tree });
+        case 'agent launch':
+          assert.match(step().pendingOpKey, /^review:/);
+          writes.push('review');
+          return reply({ worktreeId: tree.id, outcome: { kind: 'structured', sessionId: reviewer }, prompt: { outcome: 'journaled' } });
+        case 'agent read': {
+          const id = args[2].split(':')[1];
+          const text = id === coder ? 'XIESHU_CANDIDATE ' + plan.workflowId + ' ' + sha :
+            JSON.stringify({ sha, checks: [{ criterion: 'AC1', result: 'pass', evidence: 'fixture' }], findings: [] });
+          return reply({ orcaSessionId: id, state: 'done', entries: [{ kind: 'message', role: 'assistant', text }] });
+        }
+        default: assert.fail('unexpected command ' + args.slice(0, 2));
+      }
+    },
+    async prepareTree(input, { recover, binding }) {
+      plan = input;
+      assert.match(step().pendingOpKey, /^open:/);
+      assert.equal(binding(baseSha).pathPolicy.digest, current().context.pathPolicy.digest);
+      tree.branch = 'refs/heads/' + input.branch;
+      if (!recover) {
+        writes.push('opening');
+        throw new Error('lost opening receipt');
+      }
+      return { result: { worktree: tree, launch: { outcome: { sessionId: coder } } } };
+    },
+    activitiesFor(resolve) {
+      const local = resolve();
+      function lose(action) {
+        local.markWrite(action);
+        assert.ok(step().pendingOpKey);
+        writes.push(action);
+        throw new Error('lost ' + action);
+      }
+      return {
+        pushInitialCandidate: () => lose('push'),
+        reconcileInitialPush: () => ({ status: 'confirmed' }),
+        publishCandidate: () => lose('create-pr'),
+        reconcileInitialPublication: () => ({ status: 'confirmed', head: sha, pr: 7 }),
+        inspectCandidate: () => ({ status: 'passed', verification: proof }),
+        requestVerificationRerun(input, decision, pr, candidate, verification) {
+          assert.equal(local.approvalEvidence(decision), 'confirmed');
+          assert.equal(local.approvalEvidence({ ...decision, sha: baseSha }), 'conflict');
+          assert.deepEqual(verification, proof);
+          lose('rerun');
+        },
+        reconcileVerificationRequest: () => ({ status: 'confirmed', runId: 91, expectedAttempt: 2 }),
+        inspectVerificationRerun: () => ({ status: 'passed', verification: { ...proof, attempt: 2 } }),
+        mergeCandidate: () => lose('merge'),
+        reconcileMerge: () => ({ status: 'confirmed', mergeSha: 'f'.repeat(40) }),
+      };
+    },
+  };
+  const options = { filename: path.join(dir, 'db'), port: 0, startScheduler: false, hostServices };
+  daemon = await startXieshuDaemon(options);
+  t.after(() => daemon.close());
+  daemon.store.save({ profile, state: 'active', repositoryId: 19, workflowBlob: 'f'.repeat(40) });
+  ({ runId } = daemon.orchestrator.startRun({ flowType: singlePrDeliveryFlow.type, repository,
+    input: { issue: 7 }, externalRef: 'issue:7' }));
+  let restarted = false;
+  for (let i = 0; i < 22; i++) {
+    await daemon.orchestrator.tick();
+    const store = daemon.store.orchestrator;
+    if (current().status === 'completed') break;
+    assert.notEqual(current().status, 'failed', JSON.stringify(current().error));
+    const wait = store.listOpenWaits({ runId })[0];
+    if (wait) {
+      assert.equal(wait.kind, 'approval');
+      daemon.orchestrator.resolveWait(wait.waitId, { ...wait.binding, decisionId: 'operator-1', action: 'approve' });
+    } else if (current().status === 'waiting') {
+      assert.match(step().error?.message ?? 'lost delay', /^lost /);
+      store.upsertStep({ ...step(), nextRetryAt: 0 });
+      store.updateRun(runId, { nextTickAt: 0 });
+      if (!restarted && step().pendingOpMeta?.sent === 'create-pr') {
+        await daemon.close();
+        daemon = await startXieshuDaemon(options);
+        restarted = true;
+      }
+    }
+  }
+  assert.equal(current().status, 'completed', JSON.stringify(step()?.error));
+  assert.equal(restarted, true);
+  assert.deepEqual(writes, ['opening', 'review', 'push', 'create-pr', 'rerun', 'merge']);
+});

@@ -381,9 +381,19 @@ export function createOrchestrator({
     stopLiveSessionsBestEffort(liveSessions);
   }
 
+  // A flow may replace failure with an explicit recovery (e.g. a deployment rollback).
+  // Returning {} or recording diagnostics alone must not leave a failed DAG running.
+  function onFailure(directives, error) {
+    if (directives?.triggerCompensate || directives?.openWait || directives?.addSteps?.length ||
+        directives?.forkChildren || directives?.completeRun || directives?.failRun || directives?.scheduleTickAt != null) {
+      return directives;
+    }
+    return { ...directives, failRun: error ?? { message: 'step-failed' } };
+  }
+
   function processRun(runId) {
     const controller = new AbortController();
-    const promise = (async () => {
+    const promise = Promise.resolve().then(async () => {
       try {
         let run = store.getRun(runId);
         if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return;
@@ -467,7 +477,8 @@ export function createOrchestrator({
             store.listArtifacts(run.rootRunId),
             { type: 'idle' },
           );
-          if (directives) applyDirectives(store.getRun(runId), directives);
+          const failed = steps.find(s => s.status === 'failed');
+          if (failed || directives) applyDirectives(store.getRun(runId), failed ? onFailure(directives, failed.error) : directives);
           return;
         }
 
@@ -596,7 +607,7 @@ export function createOrchestrator({
               store.listArtifacts(freshRun.rootRunId),
               { type: 'step.failed', stepId: step.stepId, error: result.error, result },
             );
-            applyDirectives(store.getRun(runId), directives ?? { failRun: result.error ?? { message: 'step-failed' } });
+            applyDirectives(store.getRun(runId), onFailure(directives, result.error ?? { message: result.reason ?? 'step-failed' }));
           });
           return;
         }
@@ -635,7 +646,7 @@ export function createOrchestrator({
       } finally {
         inFlight.delete(runId);
       }
-    })();
+    });
 
     inFlight.set(runId, { controller, promise });
     return promise;

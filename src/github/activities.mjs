@@ -436,6 +436,7 @@ export async function pushInitialCandidate(input, sha) {
   const ref = 'refs/heads/' + branch;
   if (remote !== sha) {
     check(remote === null && observedPr === null, '远端分支与首次候选不符');
+    input[localDelivery]?.markWrite?.('push');
     try {
       await push('push', url, '--force-with-lease=' + ref + ':', sha + ':' + ref);
     } catch (error) {
@@ -465,6 +466,7 @@ export async function reconcileInitialPush(input, sha) {
 async function createInitialPull(context, input, sha, recordCreatedPr = false) {
   const { repository, branch, base, title, issue } = context;
   let created;
+  input[localDelivery]?.markWrite?.('create-pr');
   try {
     created = await api(repository, 'pulls', '--method', 'POST', '-f', 'head=' + branch, '-f', 'base=' + base,
       '-f', 'title=' + title, '-f', 'body=' + pullBody(input, sha, context, issue));
@@ -526,6 +528,7 @@ export async function publishCandidate(input, sha, repair, prepared) {
   if (repair && remote === sha && pr.head.sha === sha) return { pr: pr.number, head: sha };
   if (remote !== sha) {
     check(pr ? remote === previousHead && pr.head.sha === remote : remote === null, '远端分支与原 PR 候选不符');
+    input[localDelivery]?.markWrite?.('push');
     try {
       await push('push', url, sha + ':' + ref);
     } catch (error) {
@@ -752,6 +755,7 @@ export async function requestVerificationRerun(input, approval, pr, sha, verific
     throw ApplicationFailure.create({message: 'GitHub 重测前置读取暂不可用，尚未发送重测请求',
       type: 'VerificationRerunReadUnavailable', nonRetryable: true, cause: error});
   }
+  input[localDelivery]?.markWrite?.('rerun');
   try {
     await run('gh', ['api', '--hostname', 'github.com',
       `repos/${context.repository}/actions/runs/${verification.runId}/rerun`, '--method', 'POST']);
@@ -846,6 +850,7 @@ export async function mergeCandidate(input, pr, sha, {beforeWrite} = {}) {
   }
   if (!pull.merged) {
     let merged;
+    input[localDelivery]?.markWrite?.('merge');
     try {
       merged = await api(context.repository, 'pulls/' + pr + '/merge', '--method', 'PUT', '-f', 'sha=' + sha, '-f', 'merge_method=merge');
     } catch (error) {
@@ -887,6 +892,7 @@ function validMergeApproval(input, approval) {
 }
 
 async function persistedMergeApproval(input, approval) {
+  if (input[localDelivery]?.approvalEvidence) return input[localDelivery].approvalEvidence(approval);
   const file = input[localDelivery]?.approvalFile ?? process.env.PILOT_APPROVAL_FILE;
   if (!file) return 'pending';
   let record;
