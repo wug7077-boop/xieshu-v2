@@ -229,3 +229,62 @@ test('已交卷的作者收到返修前也须等待名额，排队期间不重�
   assert.equal(pushes, 1);
   assert.deepEqual(sent, [`feedback:${id}:${'a'.repeat(40)}:path`]);
 });
+
+for (const size of [500, 501]) {
+  test(`启动恢复不受优先级分页影响，活跃任务 ${size} 个`, async t => {
+    const f = fixture(t);
+    const id = f.start({ flowType: 'clarification', input: { topic: 'interrupted' } });
+    const step = f.store.getStep(id, 'close_topic');
+    f.store.upsertStep({ ...step, status: 'running', attempt: 1, pendingOpKey: 'original', pendingOpMeta: { ref: id } });
+    f.store.updateRun(id, { status: 'running', currentStep: step.stepId, nextTickAt: null });
+    for (let i = 1; i < size; i++) {
+      f.store.createRun({ repository, flowType: 'clarification', priority: 1, status: 'waiting', nextTickAt: null });
+    }
+    assert.equal(f.store.listRuns({ limit: 500 }).length, 500);
+    f.restart();
+    f.restart();
+    const recovered = f.store.getStep(id, step.stepId);
+    assert.equal(recovered.status, 'pending');
+    assert.equal(recovered.pendingOpKey, 'original');
+    assert.deepEqual(recovered.pendingOpMeta, { ref: id });
+    const events = f.store.readEventsAfter(0, { runId: id });
+    assert.equal(events.filter(event => event.eventType === 'run.recovered').length, 1);
+    await f.tick();
+    assert.equal(f.store.getRun(id).status, 'completed');
+    assert.equal(f.store.listRuns({ status: 'waiting', limit: size }).length, size - 1);
+  });
+}
+
+test('启动恢复覆盖 501 个中断任务及排在其后的取消任务', t => {
+  const f = fixture(t);
+  const id = f.start({ flowType: 'clarification', priority: -1 });
+  f.store.cancelRunTree(id, { inFlight: new Set([id]) });
+  f.store.updateRun(id, { nextTickAt: Number.MAX_SAFE_INTEGER });
+  for (let i = 0; i < 501; i++) {
+    f.store.createRun({ repository, flowType: 'clarification', status: ['queued', 'running', 'waiting'][i % 3],
+      steps: [{ stepId: 'close_topic', label: '结项', status: 'running' }] });
+  }
+  const before = f.store.latestEventSeq();
+  f.restart();
+  const events = f.store.readEventsAfter(before, {}, 502);
+  assert.equal(new Set(events.filter(event => event.eventType === 'run.recovered').map(event => event.runId)).size, 501);
+  assert.equal(f.store.getRun(id).nextTickAt, 0);
+  assert.equal(f.store.getRun(id).status, 'cancelling');
+});
+
+for (const size of [1000, 1001]) {
+  test(`级联取消覆盖低优先级父任务及全部子任务，共 ${size} 个`, async t => {
+    const f = fixture(t);
+    const children = Array.from({ length: size - 1 }, () => ({ flowType: 'clarification', priority: 1 }));
+    const id = f.start({ flowType: 'parent-multi-agent', input: { children } });
+    await f.tick();
+    const [join] = f.store.listOpenWaits({ runId: id, kind: 'children_join' });
+    assert.equal(join.binding.childRunIds.length, size - 1);
+    const other = f.start({ flowType: 'clarification' });
+    const result = f.scheduler.cancelRun(id);
+    assert.deepEqual(new Set(result.cancelledRunIds), new Set([id, ...join.binding.childRunIds]));
+    assert.equal(f.store.getRun(id).status, 'cancelled');
+    assert.equal(f.store.getWait(join.waitId).status, 'cancelled');
+    assert.equal(f.store.getRun(other).status, 'queued');
+  });
+}

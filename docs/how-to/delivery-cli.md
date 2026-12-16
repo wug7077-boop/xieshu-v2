@@ -31,7 +31,7 @@ npm run project -- issue-readback owner/repo 18
 
 `reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。双切片仍按通用工单策略登记，已开工任务沿原 Run 续办。[修订与定稿](../agents/issue-tracker.md#修订定稿与首次开工核对)
 
-守护进程重启后按原 Run 继续。重测和合并请求回执不明时只回读，不重复提交。按步骤的 `pendingOpKey` 回读原工作树、会话或 GitHub 回执。不要为补回执再次派工。
+守护进程重启后按原 Run 继续。即使列表第一页看不到任务，也可以用 `xieshu run show <runId>` 核对中断步骤的 `run.recovered` 事件。重测和合并请求回执不明时只回读，不重复提交。按步骤的 `pendingOpKey` 回读原工作树、会话或 GitHub 回执。不要为补回执再次派工。
 
 ### 只读验收
 

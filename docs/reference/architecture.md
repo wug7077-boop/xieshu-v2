@@ -21,7 +21,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 
 `xieshu daemon` 和兼容入口 `communication serve` 共用同一个守护进程启动函数，将[本机 Orca 适配器](../../src/control/orchestrator/adapters/managed-orca.mjs)和[受管 GitHub 适配器](../../src/control/orchestrator/adapters/managed-github.mjs)接入单 PR 流程，复用工作树写入权、路径检查、CI 实证和合并回读。嵌入调用方显式传入 `adapters` 时使用提供的整套依赖，隔离试验不会静默转向真实服务。部署执行器由部署环境提供。
 
-排查一次交付或编排任务时，通过 `xieshu run show <runId>`、4330 `/api/runs/:runId` 或 4328「编排与验收看板」查看 Run 树、步骤进度、活跃 Wait、`run_artifacts`、`resource_locks` 与 `run_events` 时间线。等待外部写入时，按 `run_steps.pending_op_key` 核对原操作回执。
+排查一次交付或编排任务时，通过 `xieshu run show <runId>`、4330 `/api/runs/:runId` 或 4328「编排与验收看板」查看 Run 树、步骤进度、活跃 Wait、`run_artifacts`、`resource_locks` 与 `run_events` 时间线。[编排仓储](../../src/control/store/orchestrator-store.mjs)按中断状态执行启动恢复，按完整任务树规划级联取消。列表分页只限制展示范围。等待外部写入时，按 `run_steps.pending_op_key` 核对原操作回执。
 
 | 要解决的问题 | 谁负责 | 交给下一步的事实 |
 |---|---|---|
