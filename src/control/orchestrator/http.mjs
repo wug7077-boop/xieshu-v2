@@ -81,7 +81,7 @@ function redactRunForWorkbench(run) {
 
 function redactStepForWorkbench(step) {
   const { pendingOpMeta, output, ...rest } = step;
-  if (step.stepId !== 'opening') return step;
+  if (step.stepId !== 'opening') return pendingOpMeta?.sessionLaunch ? rest : step;
   // The native worktree plan includes the source checkout and the full private brief.
   const { worktreePath, ...safeOutput } = output ?? {};
   return { ...rest, output: output == null ? null : safeOutput };
@@ -371,7 +371,7 @@ export async function handleOrchestratorHttp({
       actor,
       reason: body?.reason ?? 'cancelled-by-operator',
     });
-    sendJson(req, res, 200, result);
+    sendJson(req, res, result.cancellingRunIds.length ? 202 : 200, result);
     return true;
   }
 

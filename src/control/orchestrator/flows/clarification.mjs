@@ -1,3 +1,26 @@
+import { createHash } from 'node:crypto';
+import { validateWaitResolution } from '../../../platform/contracts/orchestration.mjs';
+
+function investigation(run) {
+  const { topic, draftVersion, specSummary, investigationScope: scope } = run.context;
+  const brief = scope.brief ?? scope.objective ?? topic;
+  const scopeDigest = createHash('sha256').update(JSON.stringify([specSummary, scope])).digest('hex');
+  const binding = { repository: run.repository, topic, draftVersion, scopeDigest };
+  return { brief, binding };
+}
+
+function approvedBrief(store, child) {
+  const parent = child.parentRunId && store.getRun(child.parentRunId);
+  if (parent?.flowType !== 'clarification' || parent.status !== 'waiting' || !parent.context.investigationScope) return;
+  const [join] = store.listOpenWaits({ runId: parent.runId, kind: 'children_join' });
+  if (join?.stepId !== 'join_investigation' || join.binding.childRunIds[0] !== child.runId) return;
+  const approval = store.latestResolvedWait(parent.runId, 'approve_investigation');
+  if (approval?.kind !== 'approval' || approval.resolution?.action !== 'approve') return;
+  const { brief, binding } = investigation(parent);
+  if (!validateWaitResolution({ kind: 'approval', status: 'open', binding }, approval.resolution).valid) return;
+  if (Object.entries(binding).every(([key, value]) => approval.binding[key] === value)) return brief;
+}
+
 /**
  * Core Flow #3: Requirement Clarification (A Draft -> Human Approval -> Fork Read-Only B Investigation -> Closure).
  * Shares the exact same `decision_card` approval wait and `run_artifacts` board with dashboard & main session.
@@ -6,7 +29,13 @@ export const clarificationFlow = {
   type: 'clarification',
   version: 1,
 
-  initialPlan(input) {
+  initialPlan(input, _config, parent) {
+    if (parent?.flowType === 'clarification') {
+      return {
+        context: { topic: parent.context.topic, draftVersion: parent.context.draftVersion },
+        steps: [{ stepId: 'run_investigation', label: '独立只读调查 (B)', stageGroup: 'clarification', kind: 'agent' }],
+      };
+    }
     const needsInvestigation = Boolean(input.investigationScope);
     return {
       context: {
@@ -14,7 +43,6 @@ export const clarificationFlow = {
         draftVersion: input.draftVersion ?? 1,
         specSummary: input.specSummary ?? '',
         investigationScope: input.investigationScope ?? null,
-        approved: false,
         findings: [],
       },
       artifacts: [
@@ -26,8 +54,7 @@ export const clarificationFlow = {
       steps: needsInvestigation
         ? [
             { stepId: 'approve_investigation', label: '审批受权调查方案', stageGroup: 'clarification', kind: 'wait', dependsOn: [] },
-            { stepId: 'run_investigation', label: '独立只读调查 (B)', stageGroup: 'clarification', kind: 'agent', dependsOn: ['approve_investigation'] },
-            { stepId: 'close_topic', label: '记录调查事实并结项', stageGroup: 'clarification', kind: 'action', dependsOn: ['run_investigation'] },
+            { stepId: 'close_topic', label: '记录调查事实并结项', stageGroup: 'clarification', kind: 'action', dependsOn: ['join_investigation'] },
           ]
         : [
             { stepId: 'close_topic', label: '需求澄清定稿结项', stageGroup: 'clarification', kind: 'action', dependsOn: [] },
@@ -39,15 +66,20 @@ export const clarificationFlow = {
     const ctx = run.context;
 
     if (step.stepId === 'approve_investigation') {
+      const { brief, binding } = investigation(run);
+      if (typeof ctx.topic !== 'string' || !ctx.topic.trim() || !Number.isSafeInteger(ctx.draftVersion) ||
+          ctx.draftVersion < 1 || typeof brief !== 'string' || !brief.trim()) {
+        return { status: 'failed', error: { code: 'invalid-investigation', message: '调查需要主题、正整数版本和简报' } };
+      }
       return {
         status: 'wait',
         wait: {
           kind: 'approval',
-          binding: { repository: run.repository, topic: ctx.topic },
+          binding,
           card: {
-            title: `批准需求调查：${ctx.topic}`,
-            summary: ctx.investigationScope?.objective ?? ctx.specSummary,
-            binding: { repository: run.repository, topic: ctx.topic },
+            title: `批准需求调查：${ctx.topic}（第 ${ctx.draftVersion} 版）`,
+            summary: [ctx.specSummary, ctx.investigationScope.objective, '只读调查简报：' + brief].filter(Boolean).join('\n'),
+            binding,
             actions: [
               { id: 'approve', label: '批准派发调查', style: 'primary' },
               { id: 'reject', label: '退回修改草稿', style: 'danger' },
@@ -58,13 +90,15 @@ export const clarificationFlow = {
     }
 
     if (step.stepId === 'run_investigation') {
+      const brief = approvedBrief(store, run);
+      if (!brief) return { status: 'failed', error: { code: 'unconfirmed-investigation', message: '调查与原审批不符，请重新提请审批' } };
       if (!orca) throw Object.assign(new Error('缺少必填编排适配器：orca'), { retryable: false, code: 'adapter-not-configured' });
       let researcher = store.listAgentSessions(run.runId).find(s => s.role === 'researcher' && !['released', 'stopped'].includes(s.status));
       if (!researcher) {
         // Read-only investigation runs lock-free!
         const spawned = await withPool('orca', () => orca.spawn({
           store, run, role: 'researcher', writable: false,
-          brief: ctx.investigationScope?.brief ?? ctx.investigationScope?.objective ?? ctx.topic,
+          brief,
           pendingOpKey: step.pendingOpKey ?? `investigate:${run.runId}`,
           signal,
         }));
@@ -85,7 +119,17 @@ export const clarificationFlow = {
     }
 
     if (step.stepId === 'close_topic') {
-      return { status: 'completed', output: { closed: true, topic: ctx.topic } };
+      const output = { closed: true, topic: ctx.topic };
+      if (ctx.investigationScope) {
+        const wait = store.latestResolvedWait(run.runId, 'join_investigation');
+        const join = store.readJoin(wait);
+        if (wait?.resolvedBy !== 'kernel' || !join?.outcome.ok || join.children.length !== 1) {
+          return { status: 'failed', error: { code: 'investigation-failed', message: '只读调查未完成' } };
+        }
+        output.findings = store.getStep(join.children[0].runId, 'run_investigation')?.output?.findings;
+        if (!Array.isArray(output.findings)) return { status: 'failed', error: { code: 'invalid-investigation-result' } };
+      }
+      return { status: 'completed', output };
     }
 
     return { status: 'failed', error: { message: `未知步骤：${step.stepId}` } };
@@ -95,14 +139,25 @@ export const clarificationFlow = {
     const ctx = run.context;
 
     if (trigger.type === 'wait.resolved' && trigger.stepId === 'approve_investigation') {
-      if (trigger.wait.resolution?.action === 'reject') {
+      if (trigger.wait.resolution?.action !== 'approve') {
         return { failRun: { reason: 'investigation-rejected' } };
       }
-      return { setContext: { approved: true } };
+      return {
+        addSteps: [{ stepId: 'join_investigation', label: '等待只读调查', stageGroup: 'clarification',
+          kind: 'join', status: 'waiting', dependsOn: ['approve_investigation'] }],
+        forkChildren: { stepId: 'join_investigation', children: [{ flowType: 'clarification' }] },
+      };
     }
 
     if (trigger.type === 'step.completed' && trigger.stepId === 'run_investigation') {
+      return { completeRun: { summary: '只读调查完成' } };
+    }
+
+    if (trigger.type === 'step.completed' && trigger.stepId === 'close_topic') {
+      const completeRun = { summary: `主题 ${ctx.topic} 澄清结项` };
+      if (!ctx.investigationScope) return { completeRun };
       return {
+        completeRun,
         setContext: { findings: trigger.output.findings },
         recordArtifacts: [{
           name: 'investigation_findings', kind: 'checklist',
@@ -117,10 +172,6 @@ export const clarificationFlow = {
           },
         }],
       };
-    }
-
-    if (trigger.type === 'step.completed' && trigger.stepId === 'close_topic') {
-      return { completeRun: { summary: `主题 ${ctx.topic} 澄清结项` } };
     }
 
     return {};

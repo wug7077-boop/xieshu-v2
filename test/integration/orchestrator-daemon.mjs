@@ -220,7 +220,7 @@ async function runSuite() {
     const clarResolve = await fetch(`${boardOrigin}/xieshu/orchestration/api/orchestrator/waits/${clarWait.waitId}/resolve`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', origin: boardOrigin },
-      body: JSON.stringify({ action: 'approve', decisionId: 'clar-ok-1', repository: 'acme/demo' }),
+      body: JSON.stringify({ action: 'approve', decisionId: 'clar-ok-1', ...clarWait.binding }),
     });
     assert.equal(clarResolve.status, 200);
     await driveUntil(daemon1, () => daemon1.store.orchestrator.getRun(clar.runId).status === 'completed');

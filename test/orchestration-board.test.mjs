@@ -18,7 +18,10 @@ const execFileAsync = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(root, 'bin/xieshu.mjs');
 
-test('production approval button submits the environment bound to the selected wait', async () => {
+for (const [flowType, fields] of [
+  ['deploy-verify', { sha: 'a'.repeat(40), environment: 'production-eu' }],
+  ['clarification', { topic: 'index', draftVersion: 3, scopeDigest: 'b'.repeat(64) }],
+]) test(flowType + ' approval button submits the fields bound to the selected wait', async () => {
   const nodes = new Map();
   const element = () => ({
     children: [], append(child) { this.children.push(child); }, replaceChildren(...children) { this.children = children; },
@@ -28,8 +31,8 @@ test('production approval button submits the environment bound to the selected w
     if (!nodes.has(id)) nodes.set(id, element());
     return nodes.get(id);
   }
-  const run = { runId: 'r1', flowType: 'deploy-verify', repository: 'org/app', status: 'waiting' };
-  const binding = { repository: run.repository, sha: 'a'.repeat(40), environment: 'production-eu' };
+  const run = { runId: 'r1', flowType, repository: 'org/app', status: 'waiting' };
+  const binding = { repository: run.repository, ...fields };
   const wait = { waitId: 'w1', kind: 'approval', status: 'open', binding };
   const view = { runs: [run], rootRunId: run.runId, stepsByRun: {}, waitsByRun: { r1: [wait] } };
   const writes = [];

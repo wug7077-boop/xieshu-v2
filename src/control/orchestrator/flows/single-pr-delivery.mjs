@@ -136,7 +136,7 @@ export const singlePrDeliveryFlow = {
       if (!coderSession) return { status: 'failed', error: { message: '缺少执行会话句柄' } };
       if (ctx.pendingFeedback) {
         await withPool('orca', () => orca.send({
-          session: coderSession,
+          store, session: coderSession,
           subject: ctx.pendingFeedback.subject,
           body: ctx.pendingFeedback.body,
           opKey: ctx.pendingFeedback.opKey,
@@ -311,7 +311,7 @@ export const singlePrDeliveryFlow = {
       if (pushed.rejected) {
         requireAdapter(orca, 'orca');
         await withPool('orca', () => orca.send({
-          session: coderSession,
+          store, session: coderSession,
           subject: '路径门禁拦截',
           body: JSON.stringify({ sha: ctx.sha, reason: pushed.reason, violations: pushed.violations }),
           opKey: `feedback:${run.runId}:${ctx.sha}:path`,
@@ -364,7 +364,7 @@ export const singlePrDeliveryFlow = {
       if (checks.status === 'failed') {
         requireAdapter(orca, 'orca');
         await withPool('orca', () => orca.send({
-          session: coderSession,
+          store, session: coderSession,
           subject: `CI 失败 (PR #${ctx.pr})`,
           body: JSON.stringify({ pr: ctx.pr, sha: ctx.sha, failureSummary: checks.failureSummary, checks: checks.checks }),
           opKey: `feedback:${run.runId}:${ctx.sha}:ci`,
@@ -432,7 +432,7 @@ export const singlePrDeliveryFlow = {
       if (checks.status === 'failed') {
         requireAdapter(orca, 'orca');
         await withPool('orca', () => orca.send({
-          session: coderSession,
+          store, session: coderSession,
           subject: `合并前重测失败 (PR #${ctx.pr})`,
           body: JSON.stringify({ pr: ctx.pr, sha: ctx.sha, failureSummary: checks.failureSummary }),
           opKey: `feedback:${run.runId}:${ctx.sha}:rerun`,

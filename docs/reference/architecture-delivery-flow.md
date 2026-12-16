@@ -4,23 +4,29 @@
 
 ## 三层怎样协作
 
-单 PR 流程只接受明确的 CI 成功状态。缺少结论或状态未知时，调度器记录失败并释放锁和等待项。只有 `completed` 结果可推进下游，未知执行状态按步骤失败处理。流程需要恢复时须显式声明补偿、重排步骤或等待等动作。重测与合并从原 Run 的已裁决 `approval` 等待项核对授权，已发起的动作只按原操作键回读。重测核对原运行及准确的下一轮次，合并核对 PR 编号、候选与合并 SHA。[异常与恢复回归](../../test/orchestrator-p0.test.mjs)
+单 PR 流程只接受明确的 CI 成功状态。缺少结论或状态未知时，调度器记录失败并关闭等待项，确认会话结束后释放锁。只有 `completed` 结果可推进下游，未知执行状态按步骤失败处理。流程需要恢复时须显式声明补偿、重排步骤或等待等动作。重测与合并从原 Run 的已裁决 `approval` 等待项核对授权，已发起的动作只按原操作键回读。重测核对原运行及准确的下一轮次，合并核对 PR 编号、候选与合并 SHA。[异常与恢复回归](../../test/orchestrator-p0.test.mjs)
 
 | 接缝 | 交付约定 |
 |---|---|
 | 任务上下文进入会话 | 简报提供任务 ID 和候选回报格式。控制端从项目清单和 Orca 回执固定仓库、工作树与会话；适配器回读原生身份、分支和 HEAD。 |
 | 以已有 GitHub Issue 开工 | `xieshu task` / `xieshu run start` 向 `xieshu-daemon`（4330）提交创建 Run 请求。守护进程在单库短事务中核对项目登记、工单准入与冻结 `config_snapshot`，申请 `worktree:<path>` 独占锁并推进 `single-pr-delivery` 流程。 |
-| 多 Agent 并行协作 | `parent-multi-agent` 流程由 Lead 生成计划产物后，经 `Fork`/`Join` 原语并行派发 N 个子 Run（可写子 Agent 独占各自 `worktree:*` 锁，只读调研/审查免写锁）。所有跨 Agent 交接通过 `run_artifacts` 与内核事件星型路由，禁止兄弟直聊；子 Agent 上报 `stuck` 自动触发 `Escalate`；父 Run 取消时级联取消子 Run 并回收全部锁与会话。 |
+| 多 Agent 并行协作 | `parent-multi-agent` 流程由 Lead 生成计划产物后，经 `Fork`/`Join` 原语并行派发 N 个子 Run（可写子 Agent 独占各自 `worktree:*` 锁，只读调研/审查免写锁）。静态和动态计划在创建首个子任务前校验所有后代的仓库。只有内核可按绑定的子 Run 实际状态结算汇聚。跨 Agent 交接须通过 `run_artifacts` 与内核事件星型路由，禁止兄弟直聊。子 Agent 上报 `stuck` 时应触发 `Escalate`。父 Run 取消时级联回收会话与锁。 |
 | 普通工单候选独立审查 | `single-pr-delivery` 读到有效交卷后，固定完整 40 位 SHA 派发独立审查。默认审查会话回报带完整 SHA、逐项 checks 和 findings 数组的 JSON，控制端以原会话和候选调用 `normalizeReviewConclusion` 核对；结论按 `blocking` / `advisory` 严重度分级（缺省按 `blocking` 兜底）。出现畸形报告或审查会话异常退出时自动补派至多 1 次，超限或连续打回达 `maxReviewRounds`（默认 3）触发熔断并开启 `review_risk` 等待，由维护者经 4328 看板或 `xieshu run resolve` 显式决定放行、打回或取消。 |
 | 工作树与部署环境互斥锁 | `resource_locks` 表统一管理 `worktree:<realpath>` 物理写锁与 `env:<repo>:<stage>` 部署环境锁；同时结合源仓 `writer-claims.sqlite` 保障跨进程与 Git Hook 的只读互斥。锁释放时调度器立即唤醒排队等待同一资源的 Run。 |
 | 自动部署与验收验证 | `deploy-verify` 获取环境锁后部署并记录验收证据。生产审批绑定仓库、候选与环境。拒绝后禁止生产发布，调度器在安排补偿的同一事务中把待执行的正向步骤标为 `skipped`。 |
-| 需求澄清 A 与 A→B | `clarification` 流程与项目开关 `clarification.enabled` 配合：A 产出规格草稿并开 `approval` Wait（看板审批卡与原主会话共用同一 `wait_id`），批准后 `Fork` 只读调查子 Run B 并回写调查产物结项。[需求澄清操作指南](../how-to/requirement-clarification.md) |
+| 需求澄清 A 与 A→B | `clarification` 流程与项目开关 `clarification.enabled` 配合：A 产出规格草稿并开 `approval` Wait（看板审批卡与原主会话共用同一 `wait_id`），审批绑定仓库、主题、草稿版本与范围摘要。卡片展示实际简报。批准后 `Fork` 只读调查子 Run B，派发前再核对原审批与项目开关，完成后将调查产物回写 A。[需求澄清操作指南](../how-to/requirement-clarification.md) |
 | 主 Agent 与用户的沟通事件 | 沟通与编排合并在同一个 `xieshu-daemon`（4330）进程内运行，共用 `registry.sqlite`（`journal_mode=DELETE`）。工作台与原主会话各持独立凭据并发收发；4330 按角色强制隔离权限，执行 Agent 凭证调用人工 Wait 裁决或取消 Run 一律返回 `403`。[任务对话指南](../how-to/operator-communication.md) |
 | 敏感路径与可选路径白名单 | 登记开工时冻结敏感路径策略与可选白名单模式至 `config_snapshot`。L1 本地 Hook（提交前与交卷 Stop）只读数据库拦阻越界；推送前 Git 适配器再次校验净 diff 与提交历史，命中违规阻断发布并向原会话回传结构化明细。 |
 | 候选漂移与失败反馈 | 作者提交新 `HEAD`（`head !== context.sha`）时，`single-pr-delivery` 自动重置回审查阶段，并取消与旧 SHA 绑定的 `approval` / `review_risk` Wait，杜绝审批错配。 |
 | 合并前重测与精确 SHA 合并 | 人工批准强绑定 `{ repository, pr, sha }`。批准后触发最新 `baseSha` 的合并前重测，通过后向 GitHub Merge API 传入精确 40 位 `sha` 并回读 `merge_commit_sha`。 |
 
 相关源码：[纯微编排内核](../../src/domain/orchestrator-kernel.mjs) · [调度器](../../src/control/orchestrator/scheduler.mjs) · [单 PR 交付流](../../src/control/orchestrator/flows/single-pr-delivery.mjs) · [多 Agent 协作流](../../src/control/orchestrator/flows/parent-multi-agent.mjs) · [Orca 会话适配器](../../src/control/orchestrator/adapters/orca-session.mjs)
+
+### 取消与会话回收
+
+取消时，内核关闭等待项，跳过未完成步骤。没有在途操作和活跃会话的任务可以立即取消。其余任务以 `cancelling` 保留会话和锁，父任务等待子任务回收。正常结项或失败也经同一回收流程保存预期终态。宿主调用始终在事务外执行。
+
+启动回执不明时按原操作键找回会话。提供 `releaseSession` 的传输须返回 `{ ok: true }`，若带会话 ID 则必须与目标一致。停止前持久化 `pending_op_key`，未确认时仅回读。默认 Orca 聊天沿原会话 ID 查询本轮结束或退出状态。回执不明时记录 `session.release-pending` 并退避重查，重启后继续回收。确认后才释放工作树写锁并唤醒等待者。[协作与回收回归](../../test/orchestrator-coordination.test.mjs)
 
 ### 部署与验收回执
 

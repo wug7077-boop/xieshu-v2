@@ -137,11 +137,19 @@ export function validateWaitResolution(wait, resolution) {
   if (wait.status !== 'open') {
     return { valid: false, reason: `等待项当前状态为 ${wait.status}，无法重复裁决` };
   }
+  if (wait.kind === 'children_join' || wait.kind === 'resource_lock') {
+    return { valid: false, reason: '子任务汇聚与资源锁只能由内核按实际状态结算' };
+  }
   const binding = wait.binding ?? {};
 
   if (wait.kind === 'approval') {
     if (typeof resolution.action !== 'string' || !['approve', 'reject'].includes(resolution.action)) {
       return { valid: false, reason: '批准决定须指定 action: approve 或 reject' };
+    }
+    if (binding.topic != null && (!binding.scopeDigest || !Number.isSafeInteger(binding.draftVersion) ||
+        resolution.repository !== binding.repository || resolution.topic !== binding.topic ||
+        resolution.draftVersion !== binding.draftVersion || resolution.scopeDigest !== binding.scopeDigest)) {
+      return { valid: false, reason: '调查仓库、主题、草稿版本或范围与当前绑定不符' };
     }
     if (binding.environment != null && resolution.environment !== binding.environment) {
       return { valid: false, reason: '裁决环境与当前绑定不符' };
@@ -185,6 +193,19 @@ export function validateWaitResolution(wait, resolution) {
   }
 
   return { valid: true };
+}
+
+export function childrenWithinRepository(repository, children) {
+  const pending = [...children];
+  while (pending.length) {
+    const child = pending.pop();
+    if (child?.repository != null &&
+        (typeof child.repository !== 'string' || child.repository.toLowerCase() !== repository.toLowerCase())) return false;
+    if (child?.flowType === 'parent-multi-agent' && Array.isArray(child.input?.children)) {
+      for (const descendant of child.input.children) pending.push(descendant);
+    }
+  }
+  return true;
 }
 
 export function validateFlowDefinition(flow) {

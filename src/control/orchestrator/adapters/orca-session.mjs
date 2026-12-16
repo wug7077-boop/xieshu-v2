@@ -41,12 +41,15 @@ export function parseAgentTailMarker(text, expectedId = null) {
 export function createOrcaSessionAdapter({ transport }) {
   if (!transport) throw new TypeError('createOrcaSessionAdapter 需要 transport');
 
-  async function stopSession(session) {
-    if (!session?.sessionId || typeof transport.releaseSession !== 'function') return;
-    await transport.releaseSession({
-      sessionId: session.sessionId,
-      worktreePath: session.worktreePath ?? null,
-    }).catch(() => {});
+  async function confirmStopped(session, opKey) {
+    if (session.status === 'stopped') return;
+    const request = { ...session, opKey };
+    const receipt = transport.confirmSessionStopped
+      ? await transport.confirmSessionStopped(request) : await transport.observeSession?.(request);
+    if (receipt?.sessionId != null && receipt.sessionId !== session.sessionId) throw new Error('会话停止回执与原会话不符');
+    if (!['done', 'stopped', 'failed', 'exited', 'candidate', 'review-done'].includes(receipt?.state)) {
+      throw new Error('原会话仍在运行或无法确认停止');
+    }
   }
 
   async function spawn({
@@ -55,74 +58,59 @@ export function createOrcaSessionAdapter({ transport }) {
   }) {
     const opKey = pendingOpKey ?? `spawn:${run.runId}:${role}`;
 
-    // 1. Check if this run already has a live session for the role (idempotent recovery).
+    // Reuse an existing session before consulting the host.
     const existing = store.listAgentSessions(run.runId)
       .find(s => s.role === role && !['released', 'stopped'].includes(s.status));
     if (existing) {
       return { status: 'ready', session: existing };
     }
 
-    // 2. If transport supports lookup by opKey, reconcile before spawning a duplicate.
-    if (pendingOpKey && typeof transport.findSessionByOpKey === 'function') {
-      const recovered = await transport.findSessionByOpKey(opKey);
-      if (recovered?.sessionId) {
-        if (signal?.aborted || TERMINAL_RUN_STATUSES.has(store.getRun(run.runId)?.status)) {
-          await stopSession(recovered);
-          return { status: 'cancelled' };
-        }
-        const outcome = store.transaction(() => {
-          const fresh = store.getRun(run.runId);
-          if (!fresh || TERMINAL_RUN_STATUSES.has(fresh.status)) return { status: 'cancelled' };
-          if (writable && recovered.worktreePath) {
-            const lock = store.acquireLock(worktreeLockKey(recovered.worktreePath), run.runId, {
-              ownerSessionId: recovered.sessionId, meta: { role, branch: recovered.branch },
-            });
-            if (!lock.acquired) return { status: 'lock-wait', resourceKey: worktreeLockKey(recovered.worktreePath), holder: lock.holder };
-          }
-          const session = store.upsertAgentSession({
-            handleId: randomUUID(), runId: run.runId, role,
-            sessionId: recovered.sessionId, worktreePath: recovered.worktreePath ?? worktreePath,
-            workspaceKey: recovered.workspaceKey ?? null, branch: recovered.branch ?? null, status: 'active',
-          });
-          return { status: 'ready', session, recovered: true };
-        });
-        if (outcome.status === 'cancelled') await stopSession(recovered);
-        return outcome;
-      }
-    }
+    signal?.throwIfAborted();
+    const pending = store.pendingSessionLaunch(run);
+    const recovered = pendingOpKey && await transport.findSessionByOpKey?.(opKey);
+    if (pending && !transport.recoverLaunch && !recovered?.sessionId) throw new Error('原会话启动回执尚未确认');
+    signal?.throwIfAborted();
+    const path = recovered?.worktreePath ?? worktreePath;
 
-    // 3. Acquire exclusive worktree lock before spawning writable session (K1).
+    // Acquire exclusive worktree lock before spawning writable session (K1).
     let preLockKey = null;
     let preLockWasNew = false;
-    if (writable && worktreePath) {
-      preLockKey = worktreeLockKey(worktreePath);
+    if (writable && path) {
+      preLockKey = worktreeLockKey(path);
       const existedBefore = store.getLock(preLockKey);
       const lock = store.acquireLock(preLockKey, run.runId, { meta: { role } });
       if (!lock.acquired) return { status: 'lock-wait', resourceKey: preLockKey, holder: lock.holder };
       preLockWasNew = !existedBefore;
     }
 
+    // Managed launches persist their native plan at the host boundary.
+    if (!transport.recoverLaunch && !recovered?.sessionId && run.currentStep) {
+      store.upsertStep({ ...store.getStep(run.runId, run.currentStep), pendingOpKey: opKey,
+        pendingOpMeta: { sessionLaunch: { role, writable, worktreePath } } });
+    }
     let launched;
     try {
-      launched = await transport.spawnSession({
+      launched = recovered?.sessionId ? recovered : await transport.spawnSession({
         opKey, repository: run.repository, runId: run.runId, role, writable, worktreePath, brief, model, signal,
       });
     } catch (error) {
-      if (preLockKey && preLockWasNew) {
+      if (error.createUnsent || error.preCreateReadUnavailable) {
+        const step = store.pendingSessionLaunch(run);
+        if (step) store.upsertStep({ ...step, pendingOpKey: null, pendingOpMeta: null });
+      }
+      if (preLockKey && preLockWasNew && !store.pendingSessionLaunch(run)) {
         store.releaseLock(preLockKey, run.runId);
       }
       throw error;
     }
 
-    // 4. Atomically verify the run wasn't cancelled mid-spawn before persisting lock + session.
+    // Persist even a late launch. Cancellation needs the exact handle and lock to reconcile it.
     const finalWorktreePath = launched.worktreePath ?? worktreePath;
     const outcome = store.transaction(() => {
       const fresh = store.getRun(run.runId);
-      if (signal?.aborted || !fresh || TERMINAL_RUN_STATUSES.has(fresh.status)) {
-        if (preLockKey && preLockWasNew) store.releaseLock(preLockKey, run.runId);
-        return { status: 'cancelled' };
-      }
-
+      const step = store.pendingSessionLaunch(fresh);
+      if (step) store.upsertStep({ ...step, pendingOpKey: null, pendingOpMeta: null });
+      const cancelled = signal?.aborted || fresh.status === 'cancelling' || TERMINAL_RUN_STATUSES.has(fresh.status);
       if (writable && finalWorktreePath) {
         const finalLockKey = worktreeLockKey(finalWorktreePath);
         const lock = store.acquireLock(finalLockKey, run.runId, {
@@ -132,7 +120,8 @@ export function createOrcaSessionAdapter({ transport }) {
           if (preLockKey && preLockWasNew && preLockKey !== finalLockKey) {
             store.releaseLock(preLockKey, run.runId);
           }
-          return { status: 'lock-wait', resourceKey: finalLockKey, holder: lock.holder };
+          const session = store.upsertAgentSession({ ...launched, runId: run.runId, role, worktreePath: finalWorktreePath });
+          return { status: 'lock-wait', resourceKey: finalLockKey, holder: lock.holder, session };
         }
         if (preLockKey && preLockWasNew && preLockKey !== finalLockKey) {
           store.releaseLock(preLockKey, run.runId);
@@ -149,17 +138,36 @@ export function createOrcaSessionAdapter({ transport }) {
         branch: launched.branch ?? null,
         status: 'active',
       });
-      return { status: 'ready', session, opKey };
+      return { status: cancelled ? 'cancelled' : 'ready', session, opKey, recovered: Boolean(recovered?.sessionId) };
     });
 
-    if (outcome.status === 'cancelled' || outcome.status === 'lock-wait') {
-      await stopSession(launched);
+    if (outcome.status === 'lock-wait') {
+      try { await release({ store, session: outcome.session }); }
+      catch (error) { throw Object.assign(error, { retryable: false }); }
     }
     return outcome;
   }
 
-  async function send({ session, subject, body, opKey }) {
+  async function reconcileLaunch({ store, step }) {
+    const { role, writable, worktreePath } = step.pendingOpMeta.sessionLaunch;
+    const found = transport.recoverLaunch
+      ? await transport.recoverLaunch(step.pendingOpMeta)
+      : await transport.findSessionByOpKey?.(step.pendingOpKey);
+    if (!found?.sessionId) throw new Error('原会话启动回执尚未确认');
+    const path = found.worktreePath ?? worktreePath;
+    store.transaction(() => {
+      if (writable && path) {
+        const lock = store.acquireLock(worktreeLockKey(path), step.runId, { ownerSessionId: found.sessionId, meta: { role } });
+        if (!lock.acquired) throw new Error('原写会话工作树已被其他任务持有');
+      }
+      store.upsertAgentSession({ ...found, runId: step.runId, role, worktreePath: path, status: 'active' });
+      store.upsertStep({ ...step, pendingOpKey: null, pendingOpMeta: null });
+    });
+  }
+
+  async function send({ store, session, subject, body, opKey }) {
     if (!session?.sessionId) throw new TypeError('缺少目标会话');
+    if (session.status !== 'active') store.upsertAgentSession({ ...session, status: 'active' });
     return transport.sendMessage({
       runId: session.runId,
       opKey: opKey ?? `send:${session.runId}:${session.sessionId}:${Date.now()}`,
@@ -183,7 +191,10 @@ export function createOrcaSessionAdapter({ transport }) {
       role: session.role,
       lastReportId: session.lastReportId,
     });
-    if (!obs) return { state: 'working' };
+    if (!obs || obs.state === 'working') {
+      if (session.status !== 'active') store.upsertAgentSession({ ...session, status: 'active' });
+      return { state: 'working' };
+    }
 
     if (obs.state === 'stopped' || obs.state === 'exited' || obs.state === 'failed') {
       store.upsertAgentSession({ ...session, status: 'stopped' });
@@ -240,17 +251,36 @@ export function createOrcaSessionAdapter({ transport }) {
     return { state: 'working' };
   }
 
-  async function release({ store, session }) {
+  async function release({ store, session, releaseLock = true }) {
     if (!session) return;
-    await stopSession(session);
-    store.upsertAgentSession({ ...session, status: 'released' });
-    // Only release worktree lock if this exact session owns it (never release coder lock for read-only reviewer).
-    if (session.worktreePath && session.sessionId) {
-      store.releaseLock(worktreeLockKey(session.worktreePath), session.runId, {
-        ownerSessionId: session.sessionId,
-      });
+    const current = store.listAgentSessions(session.runId).find(s => s.handleId === session.handleId) ?? session;
+    if (current.status === 'released') return;
+    const { runId, sessionId, worktreePath } = current;
+    const stepId = 'release:' + current.handleId;
+    const opKey = 'stop:' + current.handleId;
+    let pending;
+    if (transport.releaseSession && current.status !== 'stopped') {
+      pending = store.getStep(runId, stepId);
+      if (pending?.pendingOpKey) {
+        await confirmStopped(current, opKey);
+      } else {
+        pending = store.upsertStep({ runId, stepId, label: '回收会话', status: 'waiting', pendingOpKey: opKey });
+        const receipt = await transport.releaseSession({ sessionId, worktreePath, opKey });
+        if (receipt?.ok !== true || (receipt.sessionId != null && receipt.sessionId !== sessionId)) {
+          throw new Error('宿主未确认原会话已停止');
+        }
+      }
+    } else if (current.status !== 'idle' || transport.confirmSessionStopped) {
+      await confirmStopped(current, opKey);
     }
+    store.transaction(() => {
+      if (pending) store.upsertStep({ ...pending, status: 'completed', pendingOpKey: null });
+      store.upsertAgentSession({ ...current, status: 'released' });
+      if (releaseLock && worktreePath && sessionId) {
+        store.releaseLock(worktreeLockKey(worktreePath), runId, { ownerSessionId: sessionId });
+      }
+    });
   }
 
-  return { spawn, send, observe, release, stopSession };
+  return { spawn, send, observe, release, reconcileLaunch };
 }

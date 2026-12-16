@@ -1,11 +1,11 @@
 import { command, orca, orcaModelArgs, sessionIdFormat, sourceRepo } from '../../../agents/native-orca.mjs';
-import { planIssueWorktree, prepareIssueWorktree } from '../../../agents/issue-worktree.mjs';
+import { planIssueWorktree, prepareIssueWorktree, recoverFromWorkspace } from '../../../agents/issue-worktree.mjs';
 import { issueTaskId } from '../../../domain/issue-task.mjs';
 import { normalizeReviewConclusion } from '../../../domain/issue-review.mjs';
 import { bindPathPolicy } from '../../../domain/path-policy.mjs';
 import { projectDigest, requireSinglePrProfile } from '../../../domain/project.mjs';
 import { resolveRoleAgentProfile } from '../../agent-profiles.mjs';
-import { isProjectGitHooksEnabled, isIssueRevisionAdmissionEnabled, issueReviewMaxRounds, isIssueReviewEnabled } from '../../config-read.mjs';
+import { isRequirementClarificationEnabled, isProjectGitHooksEnabled, isIssueRevisionAdmissionEnabled, issueReviewMaxRounds, isIssueReviewEnabled } from '../../config-read.mjs';
 import { readIssueForIntake } from '../../issue-admission.mjs';
 import { assertApprovedIssueCard } from '../../issue-approval.mjs';
 import { requireCurrentPathScopeHooks } from '../../project-git-hooks.mjs';
@@ -72,7 +72,7 @@ async function planDelivery(registry, run, host) {
     };
     const step = readStep(registry.orchestrator, run.runId);
     registry.orchestrator.updateRun(run.runId, { context });
-    registry.orchestrator.upsertStep({ ...step, pendingOpKey: 'open:' + run.runId, pendingOpMeta: { plan } });
+    registry.orchestrator.upsertStep({ ...step, pendingOpKey: 'open:' + run.runId, pendingOpMeta: { plan, sessionLaunch: { role: 'coder', writable: true } } });
     return plan;
   });
 }
@@ -106,8 +106,8 @@ function parseReply(role, entry, run, sessionId) {
   try {
     const output = JSON.parse(entry.text);
     if (role === 'lead' && (!Array.isArray(output?.children) ||
-        output.children.some(child => !child?.flowType || child.repository && child.repository !== run.repository))) {
-      return { state: 'stuck', reason: '子任务计划缺少流程类型或超出原仓库范围' };
+        output.children.some(child => !child?.flowType))) {
+      return { state: 'stuck', reason: '子任务计划缺少流程类型' };
     }
     if (role !== 'reviewer') return { state: 'done', output };
     const delegationId = run.runId;
@@ -145,6 +145,12 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
 
     const project = activeProject(registry, run.repository);
     const { repository } = project.profile;
+    const checkInvestigation = () => {
+      if (role === 'researcher' && !isRequirementClarificationEnabled(registry, repository)) {
+        stop('clarification-disabled', '项目未开启需求澄清，不能派发调查');
+      }
+    };
+    if (step.pendingOpKey !== opKey) checkInvestigation();
     const profile = resolveRoleAgentProfile(registry, role === 'reviewer' ? 'review' : 'investigation', { repository });
     const cwd = worktreePath ?? (await sourceRepo(repository, exec)).path;
     const { result: { worktree } } = await orca(exec, ['worktree', 'show', '--worktree', 'path:' + cwd], cwd);
@@ -154,18 +160,12 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
     const prompt = readOnlyPrompt(role, brief, opKey, run.context.sha);
     let sessionId;
     if (step.pendingOpKey === opKey) {
-      const { result } = await orca(exec, ['agent', 'list', '--worktree', identity], cwd);
-      const matches = [];
-      for (const agent of result.agents) {
-        if (agent.kind !== 'chat' || agent.worktreeId !== worktree.id) continue;
-        const history = await readHistory(exec, agent.orcaSessionId, cwd);
-        if (history.entries.some(e => e.role === 'user' && e.text === prompt)) matches.push(agent.orcaSessionId);
-      }
-      if (matches.length !== 1 || result.truncated) throw new Error('只读任务启动回执尚未确认');
-      [sessionId] = matches;
+      sessionId = await findChat({ identity, cwd, worktreeId: worktree.id, prompt });
     } else {
       signal?.throwIfAborted();
-      store.upsertStep({ ...readStep(store, runId), pendingOpKey: opKey });
+      checkInvestigation();
+      const sessionLaunch = { role, writable: false, identity, cwd, worktreeId: worktree.id, prompt };
+      store.upsertStep({ ...readStep(store, runId), pendingOpKey: opKey, pendingOpMeta: { sessionLaunch } });
       const { result } = await orca(exec, ['agent', 'launch', '--worktree', identity, '--agent', profile.agent,
         ...orcaModelArgs(profile), '--surface', 'chat', '--prompt', prompt], cwd);
       if (result.worktreeId !== worktree.id || result.outcome?.kind !== 'structured' ||
@@ -178,6 +178,27 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
     return { sessionId, worktreePath: cwd, workspaceKey: worktree.identity.key };
   }
 
+  async function findChat({ identity, cwd, worktreeId, prompt }) {
+    const { result } = await orca(exec, ['agent', 'list', '--worktree', identity], cwd);
+    const matches = [];
+    for (const agent of result.agents) {
+      if (agent.kind !== 'chat' || agent.worktreeId !== worktreeId) continue;
+      const history = await readHistory(exec, agent.orcaSessionId, cwd);
+      if (history.entries.some(e => e.role === 'user' && e.text === prompt)) matches.push(agent.orcaSessionId);
+    }
+    if (matches.length !== 1 || result.truncated) throw new Error('只读任务启动回执尚未确认');
+    return matches[0];
+  }
+
+  async function recoverLaunch({ plan, sessionLaunch }) {
+    if (sessionLaunch.writable) {
+      const { result } = await recoverFromWorkspace(plan, exec);
+      return { sessionId: result.launch.outcome.sessionId, worktreePath: result.worktree.path,
+        workspaceKey: result.worktree.identity.key, branch: plan.branch };
+    }
+    return { sessionId: await findChat(sessionLaunch), worktreePath: sessionLaunch.cwd };
+  }
+
   async function observeSession({ runId, role, sessionId, worktreePath, workspaceKey }) {
     const run = store.getRun(runId);
     let history;
@@ -187,10 +208,11 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
       throw error;
     }
     const entry = history.entries.at(-1);
-    if (entry?.kind === 'error' || ['failed', 'stopped', 'exited'].includes(history.state)) return { state: 'stopped' };
+    if (['failed', 'stopped', 'exited'].includes(history.state)) return { state: 'stopped' };
     if (history.state !== 'done') {
       const { result } = await orca(exec, ['agent', 'show', 'orca_session_id:' + sessionId], worktreePath);
-      return result.places?.length === 0 ? { state: 'stopped' } : { state: 'working' };
+      return result.places?.length === 0 || entry?.kind === 'error'
+        ? { state: 'stuck', reason: '会话状态待核对' } : { state: 'working' };
     }
     if (entry?.kind !== 'message' || entry.role !== 'assistant') return { state: 'stopped' };
     const reply = parseReply(role, entry, run, sessionId);
@@ -217,5 +239,16 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
     return { reconciled: true };
   }
 
-  return createOrcaSessionAdapter({ transport: { spawnSession, observeSession, sendMessage } });
+  // Chat sessions have no worker dispatch to stop. Only a matching history can confirm quiescence.
+  async function confirmSessionStopped({ sessionId, worktreePath }) {
+    try {
+      const { state } = await readHistory(exec, sessionId, worktreePath);
+      return { sessionId, state };
+    } catch (error) {
+      if (error.nativeCode === 'not_found') return { sessionId, state: 'stopped' };
+      throw error;
+    }
+  }
+
+  return createOrcaSessionAdapter({ transport: { spawnSession, recoverLaunch, observeSession, sendMessage, confirmSessionStopped } });
 }

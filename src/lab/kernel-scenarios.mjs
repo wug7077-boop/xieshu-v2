@@ -11,6 +11,7 @@ export const kernelScenarios = {
   'orchestration-board-custom-flow-and-isolation': { file: 'test/orchestration-board.test.mjs' },
   'orchestrator-receipts': { file: 'test/orchestrator-receipts.test.mjs' },
   'deployment-receipts': { file: 'test/orchestrator-deployment.test.mjs' },
+  'orchestration-coordination': { file: 'test/orchestrator-coordination.test.mjs' },
 };
 
 export function passedKernelScenario(key, row) {

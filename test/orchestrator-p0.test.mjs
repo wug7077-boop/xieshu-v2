@@ -32,7 +32,7 @@ for (const stepId of ['checking_ci', 'rechecking']) {
 
 test('malformed review evidence uses the bounded redispatch and risk wait', async () => {
   const session = { sessionId: 'review', role: 'reviewer', status: 'active' };
-  const store = { listAgentSessions: () => [session], upsertAgentSession() {} };
+  const store = { listAgentSessions: () => [session], upsertAgentSession() {}, transaction: fn => fn() };
   for (const findings of [{ severity: 'blocking' }, 'bad', undefined, null, [null], [42], [{ severity: 'bogus' }]]) {
     const orca = createOrcaSessionAdapter({ transport: {
       observeSession: async () => ({ state: 'review-done', findings }),

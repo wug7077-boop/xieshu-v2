@@ -6,11 +6,12 @@ import {
   ARTIFACT_KINDS,
   RUN_STATUSES,
   STEP_KINDS,
+  TERMINAL_RUN_STATUSES,
   WAIT_KINDS,
   validateArtifactPayload,
   validateWaitResolution,
 } from '../../platform/contracts/orchestration.mjs';
-import { planCascadeCancel } from '../../domain/orchestrator-kernel.mjs';
+import { evaluateJoin, planCascadeCancel } from '../../domain/orchestrator-kernel.mjs';
 import { atomicWrite, readSnapshot, repositoryKey } from './db.mjs';
 
 export const ORCHESTRATOR_SCHEMA_DDL = `
@@ -330,6 +331,9 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     return atomic(() => {
       const parent = parentRunId ? getRun(parentRunId) : null;
       if (parentRunId && !parent) throw new Error(`父 Run 不存在：${parentRunId}`);
+      if (parent && parent.repository !== repositoryKey(repository)) {
+        throw Object.assign(new Error('子任务必须属于父任务仓库'), { status: 403, code: 'scope-denied' });
+      }
       const rootRunId = parent ? parent.rootRunId : runId;
       const createdAt = iso();
       db.prepare(`
@@ -503,23 +507,56 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
       if (!wait) throw Object.assign(new Error(`等待项不存在：${waitId}`), { status: 404, code: 'wait-not-found' });
       const check = validateWaitResolution(wait, resolution);
       if (!check.valid) throw Object.assign(new Error(check.reason), { status: 409, code: 'invalid-wait-resolution' });
-      const resolvedAt = iso();
-      db.prepare(`
-        UPDATE run_waits SET status='resolved', resolution_json=?, resolved_by=?, resolved_at=?
-        WHERE wait_id=? AND status='open'
-      `).run(JSON.stringify(resolution), resolvedBy, resolvedAt, waitId);
-      const run = getRun(wait.runId);
-      if (run && ['waiting', 'queued', 'running'].includes(run.status)) {
-        updateRun(run.runId, { status: 'running', nextTickAt: 0 });
-      }
-      appendEvent({
-        runId: wait.runId, rootRunId: run.rootRunId, stepId: wait.stepId,
-        eventType: 'wait.resolved',
-        summary: `已处理 ${wait.kind} (${resolution.action ?? 'resolved'})`,
-        data: { waitId, kind: wait.kind, resolvedBy, resolution },
-      });
-      return { wait: getWait(waitId), run: getRun(wait.runId) };
+      return recordResolution(wait, resolution, resolvedBy);
     });
+  }
+
+  function readJoin(wait) {
+    if (wait?.kind !== 'children_join' || !Array.isArray(wait.binding?.childRunIds)) return null;
+    const { childRunIds, policy, failFast } = wait.binding;
+    const children = childRunIds.map(getRun);
+    if (children.some(child => child?.parentRunId !== wait.runId)) return null;
+    return { children, outcome: evaluateJoin(policy, children, { failFast }) };
+  }
+
+  // There is no caller-provided verdict or actor on this path.
+  function reconcileKernelWait(waitId) {
+    return atomic(() => {
+      const wait = getWait(waitId);
+      if (wait?.status !== 'open') return [];
+      if (wait.kind === 'resource_lock') {
+        const resourceKey = wait.binding?.resourceKey;
+        const holder = resourceKey && getLock(resourceKey);
+        if (resourceKey && (!holder || holder.ownerRunId === wait.runId)) {
+          recordResolution(wait, { resourceKey, released: true, recovered: true }, 'kernel');
+        }
+        return [];
+      }
+      const join = readJoin(wait);
+      if (!join?.outcome.settled) return [];
+      recordResolution(wait, join.outcome, 'kernel');
+      return join.children.filter(child => !TERMINAL_RUN_STATUSES.has(child.status)).map(child => child.runId);
+    });
+  }
+
+  function recordResolution(wait, resolution, resolvedBy) {
+    const { waitId } = wait;
+    const resolvedAt = iso();
+    db.prepare(`
+      UPDATE run_waits SET status='resolved', resolution_json=?, resolved_by=?, resolved_at=?
+      WHERE wait_id=? AND status='open'
+    `).run(JSON.stringify(resolution), resolvedBy, resolvedAt, waitId);
+    const run = getRun(wait.runId);
+    if (run && ['waiting', 'queued', 'running'].includes(run.status)) {
+      updateRun(run.runId, { status: 'running', nextTickAt: 0 });
+    }
+    appendEvent({
+      runId: wait.runId, rootRunId: run.rootRunId, stepId: wait.stepId,
+      eventType: 'wait.resolved',
+      summary: `已处理 ${wait.kind} (${resolution.action ?? 'resolved'})`,
+      data: { waitId, kind: wait.kind, resolvedBy, resolution },
+    });
+    return { wait: getWait(waitId), run: getRun(wait.runId) };
   }
 
   function cancelOpenWaits(runId, kinds = null) {
@@ -679,29 +716,50 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
       .all(prefix + '%').map(decodeLock);
   }
 
-  function cancelRunTree(targetRunId, { actor = 'human', reason = 'cancelled-by-operator' } = {}) {
+  function pendingSessionLaunch(run) {
+    const step = run.currentStep && getStep(run.runId, run.currentStep);
+    return step?.pendingOpKey && step.pendingOpMeta?.sessionLaunch ? step : null;
+  }
+
+  function liveSessions(runId) {
+    return listAgentSessions(runId).filter(session => !['released', 'stopped'].includes(session.status));
+  }
+
+  function finishCancellation(runId) {
+    return atomic(() => {
+      const run = getRun(runId);
+      if (run.status !== 'cancelling' || pendingSessionLaunch(run) || liveSessions(runId).length ||
+          listRuns({ parentRunId: runId, status: 'cancelling', limit: 1 }).length) return null;
+      const { actor, reason, cascadeFrom } = run.error;
+      const { wokenRunIds } = releaseLocksByRun(runId);
+      updateRun(runId, { status: 'cancelled', error: { reason, actor }, nextTickAt: null });
+      appendEvent({
+        runId, rootRunId: run.rootRunId, eventType: 'run.cancelled',
+        summary: `流程已取消（${reason}）`, data: { actor, reason, cascadeFrom },
+      });
+      return wokenRunIds;
+    });
+  }
+
+  function cancelRunTree(targetRunId, { actor = 'human', reason = 'cancelled-by-operator', inFlight = new Set() } = {}) {
     return atomic(() => {
       const target = getRun(targetRunId);
       if (!target) throw Object.assign(new Error(`Run 不存在：${targetRunId}`), { status: 404, code: 'run-not-found' });
-      const family = listRuns({ rootRunId: target.rootRunId, limit: 1000 });
+      const family = listRuns({ rootRunId: target.rootRunId, limit: -1 });
       const toCancel = planCascadeCancel(family, targetRunId);
-      const wokenRunIds = [];
+      const wokenRunIds = [], cancelledRunIds = [], cancellingRunIds = [];
       const timestamp = iso();
-      for (const runId of toCancel) {
+      // Finish leaves first. A parent cannot report cancellation before its live children.
+      for (const runId of toCancel.reverse()) {
         cancelOpenWaits(runId);
         db.prepare("UPDATE run_steps SET status='skipped', finished_at=? WHERE run_id=? AND status IN ('pending','running','waiting')")
           .run(timestamp, runId);
-        db.prepare("UPDATE agent_sessions SET status='released', updated_at=? WHERE run_id=? AND status NOT IN ('released','stopped')")
-          .run(timestamp, runId);
-        const { wokenRunIds: woken } = releaseLocksByRun(runId);
-        wokenRunIds.push(...woken);
-        updateRun(runId, { status: 'cancelled', error: { reason, actor }, nextTickAt: null, finishedAt: timestamp });
-        appendEvent({
-          runId, rootRunId: target.rootRunId, eventType: 'run.cancelled',
-          summary: `流程已取消（${reason}）`, data: { actor, reason, cascadeFrom: targetRunId },
-        });
+        updateRun(runId, { status: 'cancelling', error: { reason, actor, cascadeFrom: targetRunId }, nextTickAt: 0 });
+        const woken = inFlight.has(runId) ? null : finishCancellation(runId);
+        if (woken === null) cancellingRunIds.push(runId);
+        else { cancelledRunIds.push(runId); wokenRunIds.push(...woken); }
       }
-      return { cancelledRunIds: toCancel, wokenRunIds };
+      return { cancelledRunIds, cancellingRunIds, wokenRunIds };
     });
   }
 
@@ -742,11 +800,11 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     readSnapshot: fn => readSnapshot(db, fn),
     createRun, getRun, listRuns, updateRun, claimRunnableRuns,
     upsertStep, getStep, getSteps,
-    openWait, getWait, listOpenWaits, latestResolvedWait, expireWait, resolveWait, cancelOpenWaits,
+    openWait, getWait, listOpenWaits, latestResolvedWait, expireWait, resolveWait, cancelOpenWaits, readJoin, reconcileKernelWait,
     appendArtifact, listArtifacts, latestArtifact,
     upsertAgentSession, listAgentSessions, countActiveAgentSessions,
     acquireLock, getLock, releaseLock, releaseLocksByRun, listLocks,
-    cancelRunTree,
+    cancelRunTree, finishCancellation, liveSessions, pendingSessionLaunch,
     appendEvent, readEventsAfter, latestEventSeq,
     runTreeView,
   };
