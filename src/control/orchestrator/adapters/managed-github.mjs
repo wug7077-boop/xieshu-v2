@@ -20,7 +20,13 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
 
   function forRun(run, step) {
     const ctx = run.context;
-    const { sha, pr, approval, verification, delivery } = ctx;
+    const { sha, pr, verification, delivery } = ctx;
+    // SQLite uses the case-folded key. Preserve the registered spelling for
+    // GitHub's workflow evidence after checking the original repository.
+    const registered = delivery?.profile?.repository;
+    const matchesRun = name => typeof name === 'string' && name.toLowerCase() === run.repository.toLowerCase();
+    const approval = matchesRun(ctx.approval?.repository) && matchesRun(registered)
+      ? { ...ctx.approval, repository: registered } : ctx.approval;
     const { runId } = run;
 
     function approvalEvidence(decision) {
@@ -30,7 +36,7 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
         res.decisionId === decision.decisionId && res.pr === pr && typeof res.sha === 'string' &&
         res.sha.toLowerCase() === sha && typeof res.repository === 'string' &&
         res.repository.toLowerCase() === run.repository.toLowerCase() && decision.sha === sha && decision.pr === pr &&
-        decision.repository === run.repository ? 'confirmed' : 'conflict';
+        matchesRun(decision.repository) ? 'confirmed' : 'conflict';
     }
 
     function markWrite(action, mergeIntent) {
@@ -52,7 +58,7 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
     function bound(mergeIntent) {
       const session = store.listAgentSessions(runId).find(s => s.handleId === ctx.coderHandleId);
       if (!delivery || !session?.workspaceKey || session.worktreePath !== ctx.worktreePath ||
-          session.branch !== ctx.branch || delivery.profile.repository !== run.repository) conflict('交付工作树或项目绑定不符');
+          session.branch !== ctx.branch || !matchesRun(registered)) conflict('交付工作树或项目绑定不符');
       const { profile, workflowId, managed } = delivery;
       const project = registry.get(run.repository);
       if (project?.state !== 'active' || project.repositoryId !== managed.repositoryId ||
@@ -60,7 +66,7 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
         conflict('项目登记或 CI 绑定已变化');
       }
       const input = {
-        workflowId, repository: run.repository, issue: ctx.issue, branch: ctx.branch, baseBranch: ctx.baseBranch,
+        workflowId, repository: registered, issue: ctx.issue, branch: ctx.branch, baseBranch: ctx.baseBranch,
         profileDigest: projectDigest(profile), workspaceIdentity: session.workspaceKey, sessionId: session.sessionId,
         pathPolicyDigest: ctx.pathPolicy.digest, pathMode: ctx.pathPolicy.mode, verifyForMerge: true,
         approval, verification,
@@ -121,7 +127,7 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
       if (checks == null) return { status: 'unknown' };
       const proof = checks.verification;
       if (checks.status === 'passed' && (!proof || proof.headSha !== sha || proof.pr !== pr ||
-          proof.repository !== run.repository || !Number.isSafeInteger(proof.runId) || proof.runId < 1 ||
+          proof.repository !== registered || !Number.isSafeInteger(proof.runId) || proof.runId < 1 ||
           !Number.isSafeInteger(proof.attempt) || proof.attempt < 1 ||
           (expectedRun != null && (proof.runId !== expectedRun || proof.attempt !== attempt || proof.baseSha !== baseSha)))) {
         conflict('CI 缺少与候选一致的验证回执');
@@ -153,7 +159,7 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
         if (receipt?.status === 'pending') return { pending: true };
         confirmed(receipt);
         if (!SHA_PATTERN.test(receipt.mergeSha) ||
-            (receipt.repository !== undefined && receipt.repository !== run.repository) ||
+            (receipt.repository !== undefined && !matchesRun(receipt.repository)) ||
             (receipt.pr !== undefined && receipt.pr !== pr) ||
             (receipt.head !== undefined && receipt.head !== sha) ||
             (receipt.baseBranch !== undefined && receipt.baseBranch !== ctx.baseBranch)) {

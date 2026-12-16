@@ -31,6 +31,10 @@ const usage = [
   'xieshu quality plan --report FILE [--previous FILE | --directory DIR] [--output FILE]',
   'xieshu quality patrol --report FILE [--previous FILE | --directory DIR] [--output FILE]',
   'xieshu quality onboard --registry FILE [--workspace DIR] [--config FILE] --output FILE',
+  'xieshu quality remediate list --repository OWNER/REPO [--directory DIR]',
+  'xieshu quality remediate preview --repository OWNER/REPO --group ID --action analyze|deliver [--issue N] [--directory DIR]',
+  'xieshu quality remediate dispatch --repository OWNER/REPO --group ID --action analyze|deliver [--issue N] --config FILE --confirm SHA256 [--registry FILE] [--directory DIR]（真实委派）',
+  'xieshu quality remediate refresh [--registry FILE] [--config FILE] [--directory DIR] [--offline]',
   'xieshu quality service configure [--registry FILE] [--config FILE] [--directory DIR] [--mode refresh|collect] [--interval MINUTES] [--timeout MINUTES] [--retest-after MINUTES] [--offline]',
   'xieshu quality service start|stop|status|run-now|remove [--registry FILE]（由同名册的 xieshu daemon 托管）',
   'xieshu quality sync [--registry FILE] [--config FILE] [--mode refresh|collect|retest] [--interval MINUTES] [--retest-after MINUTES] [--directory DIR] [--offline]',
@@ -181,6 +185,10 @@ async function main([action, ...args]) {
   if (action === '--version' && !args.length) {
     const {version} = read(new URL(import.meta.resolve('@xieshu-v2/quality-center/package.json')));
     return show({tool: 'xieshu quality', version, schemaVersion: 1});
+  }
+  if (action==='remediate') {
+    const {runRemediation}=await import('./remediate.mjs');
+    return show(await runRemediation(args,center));
   }
   if (action==='service') {
     const {runServiceCommand}=await import('./service.mjs');

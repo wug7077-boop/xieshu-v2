@@ -6,9 +6,12 @@ import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
+import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
 import {importRecords} from '../scripts/quality/center.mjs';
 import {readQualityRecords} from '@xieshu-v2/quality-center/records';
+import {taskId,taskRef} from '@xieshu-v2/quality-runtime/tasks';
+import {refreshTasks} from '../scripts/quality/task-progress.mjs';
 
 const cli=fileURLToPath(new URL('../scripts/quality/cli.mjs',import.meta.url));
 const repo='acme/monitored';
@@ -177,7 +180,46 @@ test('轮询重读名册，停管即停测，新增漏配与历史变化在无�
   assert.match(overviewPanel({projects:[],shared:[],kind:'mainline',monitor}),/acme\/fresh/);
   assert.match(run([main],['--registry',registry+'.absent','--mode','retest'],2),/名册/);
   assert.equal((await readQualityRecords(directory)).snapshots.length,1);
+  await verifyTaskIsolation(directory,registry);
 });
+
+async function verifyTaskIsolation(directory,registry) {
+  const [source]=(await readQualityRecords(directory)).snapshots;
+  const peer='Acme/Other';
+  const duplicate={...source,catalog:{...source.catalog,repository:peer},architecture:null};
+  writeFileSync(join(directory,'other.json'),JSON.stringify(duplicate));
+  const db=openProjectStore(registry);
+  try {
+    for (const repository of [repo,peer]) {
+      const scope={repository,branch:'trunk',sourceRunId:source.runId,headSha:source.headSha,catalogDigest:source.catalogDigest,
+        groupId:'test.add',findingIds:['test.add'],action:'analyze',issue:null,revision:null,scopeDigest:'a'.repeat(64)};
+      db.orchestrator.createRun({repository,runId:taskId(scope),flowType:'clarification',externalRef:taskRef(scope),
+        configSnapshot:{qualityTask:scope}});
+    }
+    db.orchestrator.createRun({repository:repo,runId:'qc-'+'b'.repeat(64),flowType:'clarification',
+      configSnapshot:{qualityTask:{bad:'never-public'}}});
+  } finally {db.close();}
+  await refreshTasks({directory,registry});
+  const {remediation}=await readQualityRecords(directory);
+  assert.equal(remediation.invalid,true);
+  assert.deepEqual(new Set(remediation.tasks.map(t=>t.repository)),new Set([repo,peer]));
+  assert.doesNotMatch(JSON.stringify(remediation),/never-public/);
+  const path=join(directory,'.quality-tasks');
+  const copy=JSON.parse(readFileSync(path));
+  delete copy.invalid;
+  copy.tasks.find(t=>t.repository===repo).headSha='invalid';
+  writeFileSync(path,JSON.stringify(copy));
+  const isolated=(await readQualityRecords(directory)).remediation;
+  assert.equal(isolated.invalid,true);
+  assert.deepEqual(isolated.tasks.map(t=>t.repository),[peer]);
+  const damaged=new DatabaseSync(registry);
+  try {damaged.prepare('UPDATE runs SET context_json=? WHERE repository=?').run('{',repo);}
+  finally {damaged.close();}
+  await refreshTasks({directory,registry});
+  const rebuilt=(await readQualityRecords(directory)).remediation;
+  assert.equal(rebuilt.invalid,true);
+  assert.deepEqual(rebuilt.tasks.map(t=>t.repository),[peer]);
+}
 
 test('只读巡检识别清单漂移和清单缺失，不借用已通过回执，也不隐式复跑',async t=>{
   const {main,run,directory,root}=setup(t);
