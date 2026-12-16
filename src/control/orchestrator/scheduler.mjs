@@ -97,27 +97,7 @@ export function createOrchestrator({
 
   /** On daemon boot, recover interrupted steps and reconcile orphaned lock/join waits. */
   function recoverInterruptedRuns() {
-    const active = store.listRuns({ status: ['running', 'queued', 'waiting', 'cancelling'], limit: 500 });
-    for (const run of active) {
-      if (run.status === 'cancelling') {
-        store.updateRun(run.runId, { nextTickAt: 0 });
-        continue;
-      }
-      const steps = store.getSteps(run.runId);
-      let recovered = false;
-      for (const step of steps) {
-        if (step.status !== 'running') continue;
-        store.upsertStep({ ...step, status: 'pending', nextRetryAt: 0 });
-        recovered = true;
-      }
-      if (recovered) {
-        store.updateRun(run.runId, { status: 'running', nextTickAt: 0 });
-        store.appendEvent({
-          runId: run.runId, rootRunId: run.rootRunId, eventType: 'run.recovered',
-          summary: '守护进程重启后恢复中断步骤（保留原幂等键对账）',
-        });
-      }
-    }
+    store.recoverInterruptedSteps();
 
     // Reconcile orphaned `resource_lock` waits whose lock is already free or owned by this run.
     for (const wait of store.listOpenWaits({ kind: 'resource_lock' })) {

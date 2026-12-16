@@ -414,6 +414,33 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     });
   }
 
+  function recoverInterruptedSteps() {
+    // Boot recovery is independent of display pagination and scheduler capacity.
+    const candidates = db.prepare(`
+      SELECT run_id, root_run_id, status FROM runs
+      WHERE status IN ('queued','running','waiting','cancelling')
+        AND (status='cancelling' OR EXISTS (
+          SELECT 1 FROM run_steps WHERE run_steps.run_id=runs.run_id AND run_steps.status='running'
+        ))
+    `).all();
+    const reset = db.prepare("UPDATE run_steps SET status='pending', next_retry_at=0 WHERE run_id=? AND status='running'");
+    const wake = db.prepare('UPDATE runs SET status=?, next_tick_at=0, updated_at=? WHERE run_id=?');
+    for (const run of candidates) {
+      atomic(() => {
+        if (run.status === 'cancelling') {
+          wake.run('cancelling', iso(), run.run_id);
+          return;
+        }
+        reset.run(run.run_id);
+        wake.run('running', iso(), run.run_id);
+        appendEvent({
+          runId: run.run_id, rootRunId: run.root_run_id, eventType: 'run.recovered',
+          summary: '守护进程重启后恢复中断步骤（保留原幂等键对账）',
+        });
+      });
+    }
+  }
+
   function claimRunnableRuns(nowMs = now(), limit = 20) {
     if (readOnly && !hasTable('runs')) return [];
     return db.prepare(`
@@ -791,7 +818,10 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     return atomic(() => {
       const target = getRun(targetRunId);
       if (!target) throw Object.assign(new Error(`Run 不存在：${targetRunId}`), { status: 404, code: 'run-not-found' });
-      const family = listRuns({ rootRunId: target.rootRunId, limit: -1 });
+      const family = db.prepare(`
+        SELECT run_id AS runId, parent_run_id AS parentRunId, status FROM runs
+        WHERE root_run_id=? ORDER BY priority DESC, created_at DESC
+      `).all(target.rootRunId);
       const toCancel = planCascadeCancel(family, targetRunId);
       const wokenRunIds = [], cancelledRunIds = [], cancellingRunIds = [];
       const timestamp = iso();
@@ -844,7 +874,7 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
   return {
     transaction: atomic,
     readSnapshot: fn => readSnapshot(db, fn),
-    createRun, getRun, listRuns, updateRun, claimRunnableRuns,
+    createRun, getRun, listRuns, updateRun, recoverInterruptedSteps, claimRunnableRuns,
     upsertStep, getStep, getSteps,
     openWait, getWait, listOpenWaits, latestResolvedWait, expireWait, resolveWait, cancelOpenWaits, readJoin, reconcileKernelWait,
     appendArtifact, listArtifacts, latestArtifact,

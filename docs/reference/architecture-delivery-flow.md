@@ -75,7 +75,7 @@
 现行运行时仅维护**唯一静态常驻守护进程 `xieshu-daemon`**（监听 `127.0.0.1:4330`，可通过 `xieshu daemon` 启动或 `xieshu daemon-unit` 生成单一静态 systemd user unit 托管）：
 
 - 合并原 4330 沟通 HTTP/SSE 服务、微编排调度循环与轻量唤醒网关，是 `registry.sqlite` 的唯一常驻写库进程（单事务 <2ms，慢 I/O 全部异步限流池化）。
-- 启动时自动将意外中断遗留的 `running` 步骤恢复为可调度态，按 `pending_op_key` 完成冷重启幂等对账，无需手动重入或每工单 unit 清理。
+- 启动时，[编排仓储](../../src/control/store/orchestrator-store.mjs)查出所有含 `running` 步骤的排队、运行或等待任务，逐个在同一事务内重置中断步骤、唤醒任务并记录 `run.recovered`，保留原操作键和元数据用于对账。处于 `cancelling` 的任务仅唤醒回收。恢复和级联取消均独立于看板分页，恢复后的执行仍受调度并发上限约束。[规模边界回归](../../test/orchestrator-progress.test.mjs)
 - 所有 `xieshu run`、`xieshu task` 与 4328 DSH 看板页面通过本机回环 HTTP + SSE 与守护进程交互；L1 本地 Hook 继续只读直连 `registry.sqlite`（`journal_mode=DELETE`），不依赖守护进程在线。
 
 [守护进程入口](../../src/control/orchestrator/daemon.mjs) · [统一编排 CLI](../../src/control/orchestrator/cli.mjs) · [历史调研归档](../explanation/research/issue-controller-supervision.md)
