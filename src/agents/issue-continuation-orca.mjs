@@ -4,6 +4,11 @@ import { findOrcaMessage } from './orca-mail.mjs';
 const address = sessionId => 'orca_session_id:' + sessionId;
 const lost = { state: 'unavailable', reason: '原 Orca 结构化会话不可达或身份无法确认' };
 
+function matchesMail(message, sessionId, mail) {
+  return message?.to_handle === address(sessionId) && message.subject === mail.subject &&
+    message.body === mail.body && typeof message.id === 'string' && /^msg_[A-Za-z0-9_-]+$/.test(message.id);
+}
+
 export function issueContinuationOrca(run = command, { fromTerminal = false } = {}) {
   function invoke(program, args, cwd, options) {
     // A Worker must not inherit its launcher's identity. The communication
@@ -28,7 +33,8 @@ export function issueContinuationOrca(run = command, { fromTerminal = false } = 
           transcript.orcaSessionId !== sessionId || transcript.kind !== 'chat') return lost;
       const { result: { worktree } } = await read(['worktree', 'show', '--worktree', 'id:' + place.worktreeId]);
       const workspaceIdentity = worktree?.identity?.key;
-      if (!workspaceIdentity || worktree.id !== place.worktreeId || worktree.isArchived !== false ||
+      if (typeof workspaceIdentity !== 'string' || !workspaceIdentity.trim() ||
+          worktree.id !== place.worktreeId || worktree.isArchived !== false ||
           worktree.projectId?.toLowerCase() !== 'github:' + repository.toLowerCase() ||
           worktree.identity.executionHostId !== place.hostId || (expectedIdentity && workspaceIdentity !== expectedIdentity)) return lost;
       const context = { workspaceIdentity, ...(history && { transcript }) };
@@ -51,8 +57,11 @@ export function issueContinuationOrca(run = command, { fromTerminal = false } = 
   async function send(sessionId, mail) {
     const { result } = await orca(invoke, ['orchestration', 'send', '--to', address(sessionId), '--type', 'handoff',
       '--subject', mail.subject, '--body', mail.body, '--full']);
-    return { messageId: result.message?.id ?? result.messageId ?? result.outcome?.message?.id,
-      requestId: result.mutation?.requestId ?? result.requestId };
+    const messages = [result.message, result.outcome?.message, result.receipt?.message].filter(m => m != null);
+    const id = messages[0]?.id;
+    const confirmed = messages.length && messages.every(m => matchesMail(m, sessionId, mail) && m.id === id) &&
+      (result.messageId === undefined || result.messageId === id);
+    return { requestId: result.mutation?.requestId ?? result.requestId, ...(confirmed && { messageId: id }) };
   }
 
   async function receipt(sessionId, mail, attempt, transcript) {
@@ -62,8 +71,7 @@ export function issueContinuationOrca(run = command, { fromTerminal = false } = 
         const { result } = await read(['orchestration', 'request-show', '--request', attempt.requestId, '--full']);
         const message = result.receipt?.message;
         if (result.state === 'completed' && result.requestId === attempt.requestId && result.method === 'orchestration.send' &&
-            message?.to_handle === address(sessionId) && message.subject === mail.subject && message.body === mail.body &&
-            typeof message.id === 'string' && message.id.startsWith('msg_')) {
+            matchesMail(message, sessionId, mail)) {
           return { messageId: message.id, ...(observed === message.id && {observed: true}) };
         }
       } catch { /* Keep the original attempt pending. */ }

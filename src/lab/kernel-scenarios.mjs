@@ -14,6 +14,7 @@ export const kernelScenarios = {
   'orchestration-coordination': { file: 'test/orchestrator-coordination.test.mjs' },
   'orchestration-progress': { file: 'test/orchestrator-progress.test.mjs' },
   'wake-batch-recovery': { file: 'test/wake-batch.test.mjs' },
+  'wake-delivery-recovery': { file: 'test/wake-delivery.test.mjs' },
 };
 
 export function passedKernelScenario(key, row) {
