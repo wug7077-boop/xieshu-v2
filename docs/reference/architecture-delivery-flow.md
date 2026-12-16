@@ -13,7 +13,7 @@
 | 多 Agent 并行协作 | `parent-multi-agent` 流程由 Lead 生成计划产物后，经 `Fork`/`Join` 原语并行派发 N 个子 Run（可写子 Agent 独占各自 `worktree:*` 锁，只读调研/审查免写锁）。所有跨 Agent 交接通过 `run_artifacts` 与内核事件星型路由，禁止兄弟直聊；子 Agent 上报 `stuck` 自动触发 `Escalate`；父 Run 取消时级联取消子 Run 并回收全部锁与会话。 |
 | 普通工单候选独立审查 | `single-pr-delivery` 读到有效交卷后，固定完整 40 位 SHA 派发独立审查。默认审查会话回报带完整 SHA、逐项 checks 和 findings 数组的 JSON，控制端以原会话和候选调用 `normalizeReviewConclusion` 核对；结论按 `blocking` / `advisory` 严重度分级（缺省按 `blocking` 兜底）。出现畸形报告或审查会话异常退出时自动补派至多 1 次，超限或连续打回达 `maxReviewRounds`（默认 3）触发熔断并开启 `review_risk` 等待，由维护者经 4328 看板或 `xieshu run resolve` 显式决定放行、打回或取消。 |
 | 工作树与部署环境互斥锁 | `resource_locks` 表统一管理 `worktree:<realpath>` 物理写锁与 `env:<repo>:<stage>` 部署环境锁；同时结合源仓 `writer-claims.sqlite` 保障跨进程与 Git Hook 的只读互斥。锁释放时调度器立即唤醒排队等待同一资源的 Run。 |
-| 自动部署与验收验证 | `deploy-verify` 流程在合并后竞争 `env:<repo>:staging` 锁，部署并写入 `deploy` 产物，执行自动冒烟与验收 Agent 产出 `checklist` + `media` 证据，经统一 `decision_card` 放行后部署生产并进入 `Timer` 健康观察窗；任意环节失败执行 `compensate` 步骤回滚至 `previousSha` 并验绿收口。 |
+| 自动部署与验收验证 | `deploy-verify` 获取环境锁后部署并记录验收证据。生产审批绑定仓库、候选与环境。拒绝后禁止生产发布，调度器在安排补偿的同一事务中把待执行的正向步骤标为 `skipped`。 |
 | 需求澄清 A 与 A→B | `clarification` 流程与项目开关 `clarification.enabled` 配合：A 产出规格草稿并开 `approval` Wait（看板审批卡与原主会话共用同一 `wait_id`），批准后 `Fork` 只读调查子 Run B 并回写调查产物结项。[需求澄清操作指南](../how-to/requirement-clarification.md) |
 | 主 Agent 与用户的沟通事件 | 沟通与编排合并在同一个 `xieshu-daemon`（4330）进程内运行，共用 `registry.sqlite`（`journal_mode=DELETE`）。工作台与原主会话各持独立凭据并发收发；4330 按角色强制隔离权限，执行 Agent 凭证调用人工 Wait 裁决或取消 Run 一律返回 `403`。[任务对话指南](../how-to/operator-communication.md) |
 | 敏感路径与可选路径白名单 | 登记开工时冻结敏感路径策略与可选白名单模式至 `config_snapshot`。L1 本地 Hook（提交前与交卷 Stop）只读数据库拦阻越界；推送前 Git 适配器再次校验净 diff 与提交历史，命中违规阻断发布并向原会话回传结构化明细。 |
@@ -21,6 +21,12 @@
 | 合并前重测与精确 SHA 合并 | 人工批准强绑定 `{ repository, pr, sha }`。批准后触发最新 `baseSha` 的合并前重测，通过后向 GitHub Merge API 传入精确 40 位 `sha` 并回读 `merge_commit_sha`。 |
 
 相关源码：[纯微编排内核](../../src/domain/orchestrator-kernel.mjs) · [调度器](../../src/control/orchestrator/scheduler.mjs) · [单 PR 交付流](../../src/control/orchestrator/flows/single-pr-delivery.mjs) · [多 Agent 协作流](../../src/control/orchestrator/flows/parent-multi-agent.mjs) · [Orca 会话适配器](../../src/control/orchestrator/adapters/orca-session.mjs)
+
+### 部署回滚的版本归属
+
+部署器在 `deploy` 时记录传入的 `runId` 和实际部署的完整 SHA。预发验收后释放锁，其他任务可在等待生产裁决时发布。回滚重新取得锁后，流程通过 `readDeployment({ repository, environment })` 读取当前 `{ runId, deployedSha }`。归属或 SHA 不匹配、缺少读取能力或返回空结果时，流程以 `rollback-ownership-conflict` 结束，保留冲突信息且不写回滚成功产物。
+
+持续持有原部署锁时可直接补偿。所有 `rollback` 调用均携带 `expectedRunId`、`failedSha` 和要恢复的 `targetSha`。部署器须在写入时原子核对前两项，若环境已变化则拒绝写入，以覆盖外部发布发生在回读与回滚之间的情况。[部署回归](../../test/orchestrator-e2e.test.mjs)
 
 ### 合并前重测
 

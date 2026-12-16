@@ -311,6 +311,13 @@ export function createOrchestrator({
       if (directives.triggerCompensate) {
         const steps = store.getSteps(current.runId);
         const plan = planCompensation(steps, directives.triggerCompensate.failedStepId ?? null);
+        // Resolving a Wait can unlock forward steps in this same transaction.
+        // Once compensation starts, only the rollback chain may run.
+        for (const step of steps) {
+          if (step.kind !== 'compensate' && step.status === 'pending') {
+            store.upsertStep({ ...step, status: 'skipped', nextRetryAt: null, finishedAt: new Date(now()).toISOString() });
+          }
+        }
         let prevId = null;
         for (const entry of plan) {
           const existing = store.getStep(current.runId, entry.compensateStepId);

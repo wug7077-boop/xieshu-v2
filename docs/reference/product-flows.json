@@ -177,7 +177,7 @@
     "deploy-verify-env-lock-and-saga-rollback": {
       "id": "S21",
       "name": "部署互斥与补偿",
-      "result": "同一环境排队，模拟部署验证失败后执行回滚。"
+      "result": "验证环境互斥、生产裁决绑定与拒绝后的预发回滚，阻止旧任务覆盖后续发布。"
     },
     "orchestrator-http": {
       "id": "S22",

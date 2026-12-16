@@ -37,8 +37,13 @@ test('[B1][B8] multi-step Saga rollback runs rollback_prod -> rollback_staging A
   let clock = Date.parse('2026-12-16T05:00:00Z');
   const rollbacks = [];
   const lockSnapshotsAtRollback = [];
+  const deployments = new Map();
   const deployer = {
-    async deploy({ environment, targetSha }) { return { ok: true, deployedSha: targetSha, url: `https://${environment}.example` }; },
+    async deploy({ environment, targetSha, runId }) {
+      deployments.set(environment, { runId, deployedSha: targetSha });
+      return { ok: true, deployedSha: targetSha, url: `https://${environment}.example` };
+    },
+    async readDeployment({ environment }) { return deployments.get(environment); },
     async verify({ environment }) {
       if (environment === 'prod') return { ok: false, reason: 'prod-smoke-failed', items: [{ id: 'P1', title: 'prod health', status: 'fail', source: 'auto' }] };
       return { ok: true, items: [{ id: 'S1', title: 'staging ok', status: 'pass', source: 'auto' }] };
@@ -61,7 +66,7 @@ test('[B1][B8] multi-step Saga rollback runs rollback_prod -> rollback_staging A
   assert.equal(store.getLock(envLockKey('org/app', 'staging')), null, 'staging lock released after verify_staging');
 
   const [approval] = store.listOpenWaits({ runId: run.runId, kind: 'approval' });
-  orch.resolveWait(approval.waitId, { action: 'approve', repository: 'org/app', sha: SHA_NEW, decisionId: 'prod-ok' }, 'operator');
+  orch.resolveWait(approval.waitId, { action: 'approve', repository: 'org/app', sha: SHA_NEW, environment: 'prod', decisionId: 'prod-ok' }, 'operator');
 
   const finalRun = await driveUntil(orch, run.runId, r => ['completed', 'failed'].includes(r.status), ms => { clock += ms; });
   assert.equal(finalRun.status, 'failed');

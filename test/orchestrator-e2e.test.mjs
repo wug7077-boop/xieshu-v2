@@ -327,6 +327,135 @@ test('E2E: deploy-verify exclusive env:* lock queuing and Saga rollback compensa
   ]);
 });
 
+async function productionApproval(t, { failProduction = false } = {}) {
+  const store = openOrchestratorStore(':memory:');
+  t.after(() => store.close());
+  const calls = [];
+  const live = new Map();
+  const deployer = {
+    async deploy({ environment, targetSha, runId }) {
+      calls.push('deploy ' + environment);
+      live.set(environment, { deployedSha: targetSha, runId });
+      return { ok: true, deployedSha: targetSha };
+    },
+    async verify({ environment }) {
+      calls.push('verify ' + environment);
+      return { ok: !(failProduction && environment === 'prod') };
+    },
+    async readDeployment({ environment }) { return live.get(environment); },
+    async rollback({ environment, targetSha, expectedRunId, failedSha }) {
+      calls.push('rollback ' + environment);
+      const current = live.get(environment);
+      if (current.runId !== expectedRunId || current.deployedSha !== failedSha) {
+        return { ok: false, reason: 'deployment changed' };
+      }
+      live.set(environment, { deployedSha: targetSha });
+      return { ok: true };
+    },
+  };
+  let clock = Date.now();
+  const orch = createDefaultOrchestrator({ store, now: () => clock, adapters: { deployer } });
+  const drive = id => driveUntilSettled({ tick: orch.tick, _store: store }, id, ms => { clock += ms; });
+  const start = input => orch.startRun({ flowType: 'deploy-verify', repository: 'org/app', input }).runId;
+  const runId = start({ targetSha: SHA_1, previousSha: SHA_BASE, prodEnv: 'prod' });
+  assert.equal((await drive(runId)).status, 'waiting');
+  const [wait] = store.listOpenWaits({ runId, kind: 'approval' });
+  const decide = fields => orch.resolveWait(wait.waitId, { ...wait.binding, decisionId: 'operator-1', ...fields });
+  return { store, runId, calls, decide, drive, start, deployer, live };
+}
+
+test('E2E: deploy-verify production rejection stops forward steps before compensating staging', async t => {
+  const { store, runId, calls, decide, drive } = await productionApproval(t);
+  decide({ action: 'reject' });
+  const run = await drive(runId);
+  assert.deepEqual(calls, ['deploy staging', 'verify staging', 'rollback staging']);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error.reason, 'prod-approval-rejected');
+  assert.equal(run.error.rolledBack, true);
+  assert.equal(store.listLocks().length, 0);
+});
+
+test('E2E: deploy-verify only the bound environment can resolve production approval', async t => {
+  const { store, runId, calls, decide, drive } = await productionApproval(t);
+  for (const environment of ['qa', undefined, 'PROD']) {
+    assert.throws(() => decide({ action: 'approve', environment }), { status: 409, code: 'invalid-wait-resolution' });
+  }
+  assert.throws(() => decide({ action: 'reject', environment: 'qa' }), { status: 409 });
+  assert.equal(store.listOpenWaits({ runId, kind: 'approval' }).length, 1);
+  assert.deepEqual(calls, ['deploy staging', 'verify staging']);
+  decide({ action: 'approve', environment: 'prod' });
+  assert.equal((await drive(runId)).status, 'completed');
+  assert.deepEqual(calls, ['deploy staging', 'verify staging', 'deploy prod', 'verify prod']);
+});
+
+test('E2E: deploy-verify refuses legacy production decisions without a matching environment after restart', async t => {
+  const { store, runId, calls, deployer } = await productionApproval(t);
+  // Recreate a pre-upgrade approval, which did not require an environment.
+  store.cancelOpenWaits(runId);
+  const wait = store.openWait({ runId, stepId: 'approve_prod', kind: 'approval',
+    binding: { repository: 'org/app', sha: SHA_1 } });
+  store.resolveWait(wait.waitId, { action: 'approve', ...wait.binding, decisionId: 'old' });
+  const restarted = createDefaultOrchestrator({ store, adapters: { deployer } });
+  for (let i = 0; i < 5; i++) await restarted.tick();
+  assert.deepEqual(calls, ['deploy staging', 'verify staging']);
+  assert.equal(store.getRun(runId).error?.code, 'invalid-production-approval');
+  assert.equal(store.listLocks().length, 0);
+});
+
+test('E2E: deploy-verify a failed production release cannot overwrite a newer staging deployment', async t => {
+  const { store, runId, calls, decide, drive, start, live } = await productionApproval(t, { failProduction: true });
+  const newer = start({ targetSha: SHA_2, previousSha: SHA_1 });
+  assert.equal((await drive(newer)).status, 'completed');
+  decide({ action: 'approve' });
+  const run = await drive(runId);
+  assert.deepEqual(calls.filter(c => c.startsWith('rollback')), ['rollback prod']);
+  assert.equal(live.get('staging').deployedSha, SHA_2);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error.code, 'rollback-ownership-conflict');
+  assert.equal(store.latestArtifact(runId, 'rollback_staging'), null);
+  assert.equal(store.listLocks().length, 0);
+});
+
+test('E2E: deploy-verify rejection preserves a later release of the same SHA by another run', async t => {
+  const { runId, calls, decide, drive, start, live } = await productionApproval(t);
+  const newer = start({ targetSha: SHA_1 });
+  assert.equal((await drive(newer)).status, 'completed');
+  decide({ action: 'reject' });
+  const run = await drive(runId);
+  assert.equal(run.error.code, 'rollback-ownership-conflict');
+  assert.equal(run.error.observedRunId, newer);
+  assert.equal(live.get('staging').runId, newer);
+  assert.deepEqual(calls, ['deploy staging', 'verify staging', 'deploy staging', 'verify staging']);
+});
+
+test('E2E: deploy-verify rollback stops when the staging owner or version cannot be confirmed', async t => {
+  for (const scenario of ['missing-reader', 'different-sha']) {
+    const { runId, calls, decide, drive, deployer, live } = await productionApproval(t);
+    if (scenario === 'missing-reader') delete deployer.readDeployment;
+    else live.set('staging', { runId, deployedSha: SHA_2 });
+    decide({ action: 'reject' });
+    const run = await drive(runId);
+    assert.equal(run.error.code, 'rollback-ownership-conflict');
+    assert.equal(run.error.observedSha, scenario === 'missing-reader' ? null : SHA_2);
+    assert.deepEqual(calls, ['deploy staging', 'verify staging']);
+  }
+});
+
+test('E2E: deploy-verify a conditional rollback preserves a release changed after readback', async t => {
+  const { store, runId, decide, drive, deployer, live } = await productionApproval(t);
+  deployer.readDeployment = async ({ environment }) => {
+    const observed = live.get(environment);
+    live.set(environment, { runId: 'external-release', deployedSha: SHA_2 });
+    return observed;
+  };
+  decide({ action: 'reject' });
+  const run = await drive(runId);
+  assert.equal(run.status, 'failed');
+  assert.equal(run.error.message, 'deployment changed');
+  assert.equal(live.get('staging').deployedSha, SHA_2);
+  assert.equal(store.latestArtifact(runId, 'rollback_staging'), null);
+});
+
 test('E2E: 4330 HTTP /api/runs, /api/waits/:id/resolve, /api/locks, and SSE /api/events', async t => {
   const dir = await mkdtemp(path.join(tmpdir(), 'xieshu-orch-http-'));
   const file = path.join(dir, 'registry.sqlite');
