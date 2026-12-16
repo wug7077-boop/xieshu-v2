@@ -188,12 +188,14 @@ export function repoGovernanceController(config = {}) {
     }
     if (body.confirmed !== true) badRequest('请确认唤起本仓原生 Orca 会话');
     const repo = validateRepository(body.repository);
+    if (typeof body.commitSha !== 'string' || !SHA40_RE.test(body.commitSha)) badRequest('请重新核验并确认完整提交号');
     if (!Array.isArray(body.itemIds) || body.itemIds.length === 0) {
       badRequest('请至少勾选一条待治理欠账项');
     }
     const result = await commands.run(
       ['code-governance', 'launch-orca', repo],
       {
+        commitSha: body.commitSha,
         itemIds: body.itemIds,
         items: Array.isArray(body.items) ? body.items : [],
         ...(typeof body.agent === 'string' && body.agent.trim() ? { agent: body.agent.trim() } : {}),

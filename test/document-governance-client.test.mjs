@@ -210,6 +210,11 @@ test('AC2: 治理中心 Tab 2 渲染文档类注入状态条、最近治理提�
   const sandbox = {
     URL,
     URLSearchParams,
+    confirm(message) {
+      assert.match(message, /acme\/docs-demo.*文档待治项 3 项/);
+      for (const item of detailPayload.documentGovernance.actionableItems) assert.ok(message.includes(item.id));
+      return true;
+    },
     location: { href: 'http://127.0.0.1:4328/xieshu/repo-governance/?repository=acme%2Fdocs-demo&tab=docs', search: '?repository=acme%2Fdocs-demo&tab=docs' },
     history: { replaceState() {} },
     document: {
@@ -299,6 +304,7 @@ test('AC2: 治理中心 Tab 2 渲染文档类注入状态条、最近治理提�
   await new Promise(resolve => setTimeout(resolve, 10));
   const orcaCall = calls.find(c => c.url === './api/orca-launch');
   assert.equal(orcaCall.body.itemIds.length, 3);
+  assert.equal(orcaCall.body.commitSha, sampleSha);
   assert.equal(orcaCall.body.confirmed, true);
 });
 

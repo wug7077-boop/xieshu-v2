@@ -14,29 +14,50 @@
   <header class="rg-header">
     <div>
       <h1>多仓治理中心</h1>
-      <p class="rg-subtitle">仅面向控制端 <code>registry.sqlite</code> 已接入受管仓 · 4 维接管健康总览、Tab 1 机械治理清单、Tab 2 文档治理台账与 3+1 分类处理入口</p>
+      <p class="rg-subtitle">按仓核验交付通道、规则注入、文档和代码治理，定位缺口并选择处理方式。</p>
     </div>
     <div class="rg-header-actions">
       <span id="daemon-badge" class="rg-pill rg-pill-neutral">4330 检测中…</span>
-      <button type="button" class="btn" id="btn-sync-user-injection">同步本机共享底座</button>
+      <button type="button" class="btn" id="btn-sync-user-injection" disabled>同步本机共享底座</button>
       <button type="button" class="btn btn-primary" id="btn-reload">刷新核验</button>
     </div>
   </header>
 
   <p id="status-banner" class="feedback" role="status">正在读取多仓接管总览…</p>
   <p id="notice-banner" class="feedback" role="status" hidden></p>
+  <div id="detail-recovery" hidden>
+    <button type="button" class="btn" id="btn-return-overview">← 返回总览</button>
+    <button type="button" class="btn btn-primary" id="btn-retry-detail">重试本仓核验</button>
+  </div>
 
   <!-- 首屏：多仓 4 维接管健康总览 -->
   <section id="overview-section" class="card rg-section" aria-label="多仓 4 维接管健康总览">
     <div class="rg-section-head">
       <div>
         <h2>多仓 4 维接管健康总览</h2>
-        <p class="rg-muted">维度：① 交付通道 · ② 规则与护栏注入（L1 按开关核验）· ③ 文档治理 · ④ 代码治理。无首轮提交 SHA 对齐 CI 回执标 <code>pending-verification</code>，不可达标 <code>unknown</code>。</p>
+        <p class="rg-muted">仅统计已接入仓。CI 回执须与提交 SHA 对齐，L1 按开关核验。</p>
       </div>
       <span id="overview-meta" class="rg-muted mono"></span>
     </div>
     <div id="overview-summary" class="rg-summary-strip"></div>
+    <div class="rg-overview-filters" role="search" aria-label="筛选受管仓">
+      <label>仓库 <input type="search" id="repo-search" placeholder="搜索组织或仓库名"></label>
+      <label>接管状态
+        <select id="repo-status">
+          <option value="all">全部状态</option>
+          <option value="needs-attention">需关注</option>
+          <option value="drifted">已漂移</option>
+          <option value="pending-verification">待首轮实证</option>
+          <option value="unknown">不可达</option>
+          <option value="observing">观察档</option>
+          <option value="healthy">健康</option>
+        </select>
+      </label>
+      <button type="button" class="btn btn-sm" id="btn-reset-filters">重置筛选</button>
+      <span id="repo-result-count" class="rg-muted" role="status"></span>
+    </div>
     <div id="overview-table-wrap" class="rg-table-wrap"></div>
+    <aside id="quality-projects" class="rg-quality" aria-label="测试报告与受管仓核对" hidden></aside>
   </section>
 
   <!-- 单仓深度视图 -->
@@ -55,6 +76,15 @@
         </div>
       </div>
       <div id="detail-four-dims" class="rg-dim-grid"></div>
+      <section id="pending-control" class="rg-prereq-list" aria-label="待核对的控制端回执" hidden></section>
+      <aside id="quality-reference" class="rg-quality" aria-label="测试中心只读参考" hidden>
+        <div class="rg-section-head">
+          <strong>主线业务保护 · 测试中心只读参考</strong>
+          <a id="quality-link">查看本仓测试证据 →</a>
+        </div>
+        <div id="quality-summary" role="status"></div>
+        <p class="rg-muted">独立于治理核验和 CI 回执，不参与接管状态、门禁或豁免判定。</p>
+      </aside>
       <nav class="rg-tabs" role="tablist" aria-label="单仓治理视图">
         <button type="button" role="tab" class="rg-tab is-active" id="tab-btn-mechanical" data-tab="mechanical" aria-selected="true">Tab 1 · 7 大机械治理清单</button>
         <button type="button" role="tab" class="rg-tab" id="tab-btn-docs" data-tab="docs" aria-selected="false">Tab 2 · 文档治理台账</button>
@@ -81,6 +111,7 @@
             <button type="button" class="rg-chip" data-source-filter="template-required">模板要求</button>
             <button type="button" class="rg-chip" data-source-filter="project-extra">项目追加</button>
             <button type="button" class="rg-chip" data-source-filter="gap">缺口</button>
+            <button type="button" class="rg-chip" data-source-filter="selected">查看已选</button>
           </div>
           <div class="rg-layout-switch" role="group" aria-label="排布视角切换">
             <button type="button" class="rg-chip is-active" data-layout-mode="pillars">按 7 大落点</button>
@@ -90,12 +121,13 @@
 
         <div class="rg-action-bar" aria-label="3+1 分类处理操作条">
           <div class="rg-selection-info">
-            <strong id="selected-count">已勾选 0 项欠账</strong>
-            <button type="button" class="btn btn-sm" id="btn-select-all-gaps">全选可发单/唤起欠账</button>
+            <strong id="selected-count" role="status">已勾选 0 项欠账</strong>
+            <button type="button" class="btn btn-sm" id="btn-remove-hidden" hidden>移除隐藏项</button>
+            <button type="button" class="btn btn-sm" id="btn-select-all-gaps">全选当前可处理项</button>
             <button type="button" class="btn btn-sm" id="btn-clear-selection">清空勾选</button>
           </div>
           <div class="rg-entry-buttons">
-            <button type="button" class="btn btn-sm" id="btn-entry-local-sync" title="入口 ①：对本仓执行确定性本机注入预览与同步">① 同步本机确定性注入</button>
+            <button type="button" class="btn btn-sm" id="btn-entry-local-sync" title="入口 ①：对本仓执行确定性本机注入预览与同步">① 预览本仓注入计划</button>
             <button type="button" class="btn btn-sm btn-primary" id="btn-entry-issue" disabled title="入口 ②：预览标准工单并生成 GitHub /issues/new 预填链接（零后端写凭据）">② 预览并生成 GitHub 工单</button>
             <button type="button" class="btn btn-sm" id="btn-entry-orca" disabled title="入口 ③：按 (repository, selectionDigest) 防重唤起本仓原生 Orca 会话">③ 唤起本仓 Orca 会话</button>
           </div>
@@ -207,6 +239,18 @@
       </section>
     </div>
   </section>
+
+  <dialog id="confirm-action" class="rg-modal" aria-labelledby="confirm-title">
+    <form method="dialog" class="rg-modal-box">
+      <h3 id="confirm-title"></h3>
+      <div id="confirm-context"></div>
+      <ol id="confirm-items" class="rg-confirm-items"></ol>
+      <footer class="rg-modal-foot">
+        <button class="btn" value="cancel" autofocus>取消</button>
+        <button class="btn btn-primary" value="confirm" id="confirm-submit">确认执行</button>
+      </footer>
+    </form>
+  </dialog>
 
   <!-- 入口 ② 标准工单预览弹窗 -->
   <dialog id="issue-modal" class="rg-modal" aria-labelledby="issue-modal-title">

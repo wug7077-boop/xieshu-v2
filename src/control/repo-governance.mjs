@@ -12,7 +12,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { command, configuredAgent, orca, sourceRepo } from '../agents/native-orca.mjs';
+import { command, configuredAgent, nativeWriteUnsent, orca, sessionIdFormat, sourceRepo } from '../agents/native-orca.mjs';
 import {
   getGovernanceTemplate,
   listGovernanceTemplates,
@@ -1145,13 +1145,36 @@ function readLaunchLedger(filename) {
   if (!existsSync(filename)) return { schemaVersion: 1, entries: {} };
   try {
     const parsed = JSON.parse(readFileSync(filename, 'utf8'));
-    if (parsed && typeof parsed === 'object' && parsed.entries && typeof parsed.entries === 'object') {
+    if (parsed?.schemaVersion === 1 && parsed.entries && typeof parsed.entries === 'object' && !Array.isArray(parsed.entries)) {
       return parsed;
     }
   } catch {
-    // Fallback to clean ledger on corruption
+    // Never forget an in-flight request on a malformed read.
   }
-  return { schemaVersion: 1, entries: {} };
+  throw Object.assign(new Error('治理派工记录损坏，请先核对原会话'), {status:503});
+}
+
+// Compare and swap one selection while retaining other concurrent launches.
+// Never hold the file lock across an Orca call.
+function updateLaunch(filename, key, expected, next) {
+  mkdirSync(path.dirname(filename), {recursive:true,mode:0o700});
+  const lock = filename + '.lock';
+  try { mkdirSync(lock,{mode:0o700}); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    throw Object.assign(new Error('治理派工记录正在更新，请核对原请求'),{status:409});
+  }
+  try {
+    const ledger = readLaunchLedger(filename);
+    if (JSON.stringify(ledger.entries[key]) !== JSON.stringify(expected)) {
+      throw Object.assign(new Error('该勾选范围已有新请求，请核对原请求'),{status:409});
+    }
+    if (next) ledger.entries[key] = next;
+    else delete ledger.entries[key];
+    writeLaunchLedger(filename,ledger);
+  } finally {
+    rmSync(lock,{recursive:true});
+  }
 }
 
 function writeLaunchLedger(filename, ledger) {
@@ -1165,7 +1188,7 @@ function writeLaunchLedger(filename, ledger) {
   }
 }
 
-export function buildGovernanceOrcaPrompt({ repository, itemIds, items = [], selectionDigest }) {
+export function buildGovernanceOrcaPrompt({ repository, commitSha, itemIds, items = [], selectionDigest }) {
   const isDocsOnly = itemIds.length > 0 && itemIds.every(id => {
     const found = items.find(entry => entry.id === id);
     return found ? found.pillar === 'docs' : id.startsWith('docs:');
@@ -1186,6 +1209,7 @@ export function buildGovernanceOrcaPrompt({ repository, itemIds, items = [], sel
       ];
   const lines = [
     intro,
+    `核验提交 ${commitSha}。办理前核对仓库与提交，已变化时停止并重新核验。`,
     '',
     '选中欠账清单：',
     ...itemIds.map(id => {
@@ -1199,11 +1223,55 @@ export function buildGovernanceOrcaPrompt({ repository, itemIds, items = [], sel
   return lines.join('\n');
 }
 
+// Recovery only observes Orca. A known session pins the lookup. If the entire
+// reply was lost, require one unique journal on the original workspace.
+async function readLaunchSession(intent, run) {
+  const { worktreeId, worktreeIdentity, repository, agent, prompt, operationKey, sessionId } = intent;
+  if (!worktreeId || !agent || !operationKey || !prompt?.endsWith('派工操作键 ' + operationKey)) return;
+  const selector = worktreeIdentity ? 'identity:' + worktreeIdentity : 'id:' + worktreeId;
+  const { result: { worktree } } = await orca(run, ['worktree', 'show', '--worktree', selector]);
+  if (worktree?.id !== worktreeId || worktree.projectId !== 'github:' + repository ||
+      (worktreeIdentity && worktree.identity?.key !== worktreeIdentity)) return;
+  let candidates = [sessionId];
+  if (!sessionId) {
+    const { result } = await orca(run, ['agent', 'list', '--worktree', selector], worktree.path);
+    if (result.truncated || !Array.isArray(result.agents)) return;
+    candidates = result.agents.filter(row => row.kind === 'chat' && row.agent === agent &&
+      row.worktreeId === worktreeId).map(row => row.orcaSessionId);
+  }
+  let matched;
+  for (const id of candidates) {
+    if (!sessionIdFormat.test(id)) return;
+    const address = 'orca_session_id:' + id;
+    const { result: location } = await orca(run, ['agent', 'show', address], worktree.path);
+    if (location.orcaSessionId !== id || location.places?.length !== 1 ||
+        location.places[0].worktreeId !== worktreeId) return;
+    const { result: history } = await orca(run, ['agent', 'read', address, '--limit', '100'], worktree.path);
+    if (history.orcaSessionId !== id || history.kind !== 'chat' || history.agent !== agent ||
+        !Array.isArray(history.entries)) return;
+    const first = history.entries.find(entry => entry.kind === 'message' && entry.role === 'user');
+    if (first?.text !== prompt) continue;
+    if (matched || history.limited || history.truncated) return;
+    matched = id;
+  }
+  return matched;
+}
+
+function reusedLaunch(entry) {
+  const { repository, commitSha, selectionDigest, itemIds, sessionId, worktreeId, worktreeIdentity, launchedAt, prompt } = entry;
+  return {
+    launched: false, deduplicated: true, repository, commitSha, selectionDigest, itemIds, sessionId,
+    worktreeId: worktreeId ?? null, worktreeIdentity: worktreeIdentity ?? null, launchedAt, prompt,
+    message: '已存在相同欠账勾选的 Orca 会话，按 (repository, selectionDigest) 复用原回执防重',
+  };
+}
+
 /**
  * 入口 ③：勾选欠账按 (repository, selectionDigest) 防重唤起本仓原生 Orca 会话。
  */
 export async function launchGovernanceOrcaSession(store, {
   repository,
+  commitSha,
   itemIds,
   items = [],
   statePath,
@@ -1213,6 +1281,9 @@ export async function launchGovernanceOrcaSession(store, {
   env = process.env,
 } = {}) {
   const { itemIds: normalizedIds, selectionDigest } = computeSelectionDigest(repository, itemIds);
+  if (typeof commitSha !== 'string' || !/^[a-f0-9]{40}$/.test(commitSha)) {
+    throw Object.assign(new Error('请重新核验并确认完整提交号'), { status: 400 });
+  }
   const project = store.get(repository);
   if (!project || project.state === 'removed') {
     throw Object.assign(new Error(`仓库 ${repository} 尚未接入控制端登记库`), { status: 404 });
@@ -1223,30 +1294,34 @@ export async function launchGovernanceOrcaSession(store, {
   const dedupKey = `${repositoryKey(canonicalRepo)}::${selectionDigest}`;
   const existing = ledger.entries[dedupKey];
 
+  if (existing && (existing.pending || !existing.sessionId)) {
+    if (existing.repository === canonicalRepo && existing.commitSha === commitSha &&
+        existing.selectionDigest === selectionDigest && JSON.stringify(existing.itemIds) === JSON.stringify(normalizedIds)) {
+      const sessionId = await readLaunchSession(existing, run).catch(() => undefined);
+      if (sessionId) {
+        const receipt = { ...existing, sessionId, pending: false, launchedAt: existing.startedAt };
+        updateLaunch(ledgerPath, dedupKey, existing, receipt);
+        return reusedLaunch(receipt);
+      }
+    }
+    throw Object.assign(new Error('原治理派工回执未确认，请核对原操作键 ' + existing.operationKey),
+      {status:409,code:'orca-launch-pending'});
+  }
   if (existing && existing.sessionId) {
     // Check whether existing session is still known/active; if Orca says gone, allow relaunch.
     let stillAlive = true;
     try {
       await orca(run, ['agent', 'show', 'orca_session_id:' + existing.sessionId]);
     } catch (error) {
-      if (error?.nativeCode === 'not_found' || /not found/i.test(error?.message ?? '')) {
+      if (error?.nativeCode === 'not_found') {
         stillAlive = false;
       }
     }
     if (stillAlive) {
-      return {
-        launched: false,
-        deduplicated: true,
-        repository: canonicalRepo,
-        selectionDigest,
-        itemIds: normalizedIds,
-        sessionId: existing.sessionId,
-        worktreeId: existing.worktreeId ?? null,
-        worktreeIdentity: existing.worktreeIdentity ?? null,
-        launchedAt: existing.launchedAt,
-        prompt: existing.prompt,
-        message: '已存在相同欠账勾选的 Orca 会话，按 (repository, selectionDigest) 复用原回执防重',
-      };
+      if (existing.commitSha !== commitSha) {
+        throw Object.assign(new Error('已有相同勾选的会话，核验提交不同或缺失，请先核对原会话'), { status: 409 });
+      }
+      return reusedLaunch(existing);
     }
   }
 
@@ -1264,7 +1339,8 @@ export async function launchGovernanceOrcaSession(store, {
   try {
     const { result } = await orca(run, ['worktree', 'list', '--repo', 'id:' + repo.id, '--limit', '100'], repo.path);
     const trees = result.worktrees ?? [];
-    worktree = trees.find(t => t.isMain || t.path === repo.path) ?? trees[0];
+    const matches = trees.filter(t => t.path === repo.path);
+    if (!result.truncated && matches.length === 1) worktree = matches[0];
   } catch (error) {
     throw Object.assign(
       new Error(`无法读取 Orca 工作树列表：${error.message}`),
@@ -1280,14 +1356,29 @@ export async function launchGovernanceOrcaSession(store, {
   }
 
   const selector = worktree.identity?.key ? 'identity:' + worktree.identity.key : 'id:' + worktree.id;
+  const operationKey = randomUUID();
   const prompt = buildGovernanceOrcaPrompt({
     repository: canonicalRepo,
+    commitSha,
     itemIds: normalizedIds,
     items,
     selectionDigest,
-  });
+  }) + '\n派工操作键 ' + operationKey;
   const selectedAgent = agent || configuredAgent();
 
+  // Re-read the exact source checkout just before dispatch. A missing or
+  // different revision invalidates the operator's selection.
+  const actual = await run('git', ['rev-parse', '--verify', 'HEAD^{commit}'], repo.path);
+  if (actual.trim() !== commitSha) {
+    throw Object.assign(new Error('源仓提交已变化，请刷新治理清单后重新确认'), {status:409});
+  }
+
+  const intent = {
+    repository: canonicalRepo, commitSha, selectionDigest, itemIds: normalizedIds,
+    operationKey, pending: true, startedAt: new Date().toISOString(), prompt, agent: selectedAgent,
+    worktreeId: worktree.id ?? null, worktreeIdentity: worktree.identity?.key ?? null,
+  };
+  updateLaunch(ledgerPath,dedupKey,existing,intent);
   let launchReply;
   try {
     launchReply = await orca(run, [
@@ -1298,6 +1389,13 @@ export async function launchGovernanceOrcaSession(store, {
       '--prompt', prompt,
     ], repo.path);
   } catch (error) {
+    if (nativeWriteUnsent(error)) updateLaunch(ledgerPath,dedupKey,intent,existing);
+    else {
+      const {requestId,sessionId} = error.receipt ?? {};
+      updateLaunch(ledgerPath,dedupKey,intent,{...intent,requestId,sessionId,operationId:error.operationId});
+      throw Object.assign(new Error('治理派工结果不明，请核对原操作键 ' + intent.operationKey),
+        {status:503,code:'orca-launch-pending'});
+    }
     throw Object.assign(
       new Error(`唤起 Orca 原生会话失败：${error.message}`),
       { status: 503, code: 'orca-unavailable' },
@@ -1313,29 +1411,19 @@ export async function launchGovernanceOrcaSession(store, {
     ?? null;
   if (!sessionId) {
     throw Object.assign(
-      new Error('唤起 Orca 原生会话后未收到结构化会话 ID 回执，请核对 Orca 会话列表后重试'),
+      new Error('缺少会话 ID，请核对原操作键 ' + intent.operationKey),
       { status: 503, code: 'orca-receipt-missing' },
     );
   }
   const launchedAt = new Date().toISOString();
 
-  ledger.entries[dedupKey] = {
-    repository: canonicalRepo,
-    selectionDigest,
-    itemIds: normalizedIds,
-    sessionId,
-    worktreeId: worktree.id ?? null,
-    worktreeIdentity: worktree.identity?.key ?? null,
-    agent: selectedAgent,
-    launchedAt,
-    prompt,
-  };
-  writeLaunchLedger(ledgerPath, ledger);
+  updateLaunch(ledgerPath, dedupKey, intent, { ...intent, pending: false, sessionId, launchedAt });
 
   return {
     launched: true,
     deduplicated: false,
     repository: canonicalRepo,
+    commitSha,
     selectionDigest,
     itemIds: normalizedIds,
     sessionId,

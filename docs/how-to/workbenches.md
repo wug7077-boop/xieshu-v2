@@ -156,13 +156,17 @@ npm run project -- agents reset review --repository owner/repo
 
 ## 多仓治理中心
 
-「治理中心」位于 `/xieshu/repo-governance/`（旧 `/xieshu/governance/` 自动 308 跳转至此），100% 仅面向 `registry.sqlite` 已接入受管仓，提供多仓 4 维接管健康总览、单仓 Tab 1「7 大机械治理清单」、Tab 2「文档治理台账」、经 4330 的策略绑定与豁免审批以及 3+1 分类处理入口。它随 `observe` 与 `experiment` 默认装配（侧边栏仅保留单一「治理中心」导航），也支持独立启动或按 `--repo-governance` 与其他页面组合：
+「治理中心」位于 `/xieshu/repo-governance/`（旧 `/xieshu/governance/` 自动 308 跳转至此），治理统计与办理仅面向 `registry.sqlite` 已接入受管仓，提供多仓 4 维接管健康总览、单仓 Tab 1「7 大机械治理清单」、Tab 2「文档治理台账」、经 4330 的策略绑定与豁免审批以及 3+1 分类处理入口。它随 `observe` 与 `experiment` 默认装配（侧边栏仅保留单一「治理中心」导航），也支持独立启动或按 `--repo-governance` 与其他页面组合：
 
 ```sh
 npm run workbench -- --profile repo-governance
 npm run workbench -- --profile observe
 npm run workbench -- --profile project-admin --repo-governance
 ```
+
+可按仓名和状态缩小范围。切仓或核验失败时先等当前仓详情返回，再核对提交和待处理项。筛选后若有已隐藏选择，用「查看已选」找回或用「移除隐藏项」排除。确认窗口逐项列出实际操作范围。变更仓库、提交或项目内容后重新核验。缓存已取得但未通过验真时，先检查错误依据。
+
+派工时控制端会再核对源仓工作树和完整提交，提交变化后请刷新重选。派工回执不明时，再次提交原勾选只会核对原工作树、会话和带操作键的首条简报。无法唯一匹配时保留待核对状态，不会重发。策略或豁免回执超时，可在当前页面切回原仓，点「核对原请求」使用原操作键核对。该页面仅在内存中保留未决请求。关闭或重新加载整个页面后，请先在控制端查证原结果。
 
 - **首屏 4 维接管健康总览**：按 ① 交付通道 / ② 规则与护栏注入（L1 按项目开关核验）/ ③ 文档治理 / ④ 代码治理展示 5 档总态、核验时间与提交 SHA。云端 CI `gate-report.json` Artifact 按不可变 `(repository, commitSha)` 在本机持久化只读缓存（命中零重复拉取，未命中异步补拉不阻塞首屏）；尚未完成与当前 SHA 匹配的首轮实证标 `pending-verification`，本机或控制端不可达标 `unknown`。
 - **单仓 Tab 1「7 大机械治理清单」**：顶部 7 格速览卡下按 7 大落点分组（三端 Hook / L1 `pre-push` / 高危黑名单 / `xieshu` CLI 归入 ⑤ Hook 与护栏，`xieshu-delivery.yml` 归入 ⑦ CI 与合并门禁），支持来源筛选芯片（全部 / 协枢注入 / 模板要求 / 项目追加 / 缺口）与「按 7 大落点 ⇄ 按 6 执行时机泳道」视角切换。
