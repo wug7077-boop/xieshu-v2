@@ -319,7 +319,11 @@ function compareAudit(snapshot, previous, prior) {
         verifiedSelectors.add(keyOf('unconfirmed',id));
       }
     }
+    const verified = new Set(current.scope.verifiedFiles);
+    const pendingDynamic = [...(before?.testSelectors?.files ?? []).filter(f=>f.dynamicDigest).map(f=>f.file),
+      ...prior.scope.extraFiles].some(file=>!verified.has(file));
     for (const item of prior.findings.values()) {
+      if (item.id === 'inventory.dynamic' && pendingDynamic) continue;
       if (item.category === 'tests' && (snapshot.dirty || snapshot.checkoutChanged)) continue;
       if (!snapshot.files && item.id.startsWith('test.')) continue;
       if (/^(ambiguous|unconfirmed)\./.test(item.id) && !verifiedSelectors.has(item.id)) continue;

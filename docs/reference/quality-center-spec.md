@@ -204,11 +204,11 @@ CLI 负责发现、核对、采集和显式导入。[接入 Skill](../../.agents
 | 20.3 | 改清单、移除清单、让同版回执过期 | 只读巡检提示清单问题。按需采集在时限内复用，过期且准入满足才重采。普通项目没有清单时只观察 |
 | 20.4 | 同目录并发采集、巡检中断、损坏摘要、连续运行超过 20 轮 | 并发不重复执行。摘要独立限量、原子发布。整轮错误不刷新完成时间，后续可重试。摘要损坏不污染测试原件。不得泄漏检出路径、原始报错或登记库私有字段 |
 | 20.5 | 查询 CLI、MCP、在线和离线总览，筛选待处理和变化项 | 主线回执、最近巡检范围与历史分开统计。保留完成时间、预计下轮、逐仓原因和处理入口。到期缺更新明确提示，没有回执时仍能核对接入缺口 |
-| 20.6 | 为协枢显式选择 `xieshu-release`，再尝试换仓、附加路径或命令、改变远程主线 | 只采集当前工具所在的可信干净发行检出。主线须前后核对，版本落后提示更新。普通接入和只读刷新不能开启专项。到期复测重新生成清单和装配、接口证据 |
-| 20.7 | 对动态定义执行筛选、整文件运行、增删同名事件和跳过 | 只有同一干净轮次中完整扫描、文件成功、实际数量与登记相同且每条唯一通过才能消除动态发现。保留静态数量，不外发未知名称 |
-| 20.8 | 为辅助文件登记类型和组件，随后新增或移除文件 | 精确归属，辅助文件单列且不增加用例数，不得占用可执行选择器路径。新增、失效仍报告。五条协枢专项保持 L3，按实际事件判定 |
+| 20.6 | 选用 `xieshu-release` | 限协枢工具自身干净检出，拒绝外部路径和命令。前后核对主线，到期重采清单、装配、接口及五条 L3。只读刷新不执行 |
+| 20.7 | 核对动态测试 | 仅完整扫描、稳定检出、整文件数量一致且逐例唯一通过才销账。保留静态计数及未知名称隐私 |
+| 20.8 | 增删辅助文件 | 逐项登记角色和组件，不计入用例，不遮盖新文件、失效路径或选择器 |
 
-核对[协枢发行采集](../../scripts/quality/self.mjs)、[整文件与辅助文件回归](../../test/quality-completeness.test.mjs)、[接入匹配](../../scripts/quality/onboard.mjs)、[同步执行](../../scripts/quality/sync.mjs)、[运行摘要](../../packages/quality-center/src/monitor.mjs)、[总览](../../packages/quality-center/client/portfolio.js)、[接入与巡检回归](../../test/quality-sync.test.mjs)和[工作台交互](../../test/quality-center-ux.test.mjs)。
+核对[自身采集](../../scripts/quality/self.mjs)、[完整性](../../test/quality-completeness.test.mjs)、[接入](../../scripts/quality/onboard.mjs)、[同步](../../scripts/quality/sync.mjs)、[摘要](../../packages/quality-center/src/monitor.mjs)、[总览](../../packages/quality-center/client/portfolio.js)、[巡检回归](../../test/quality-sync.test.mjs)和[工作台交互](../../test/quality-center-ux.test.mjs)。
 
 ### QC-21 常驻巡检的启停与恢复
 

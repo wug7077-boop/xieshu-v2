@@ -331,10 +331,18 @@ test('动态测试只有整文件逐例一致才消除发现，新增、跳过�
     ") test(name,async t=>{await t.test('child',()=>{})});";
   const {run,write,commit} = project(t,'node',file,body(['read','write']),['read','write']);
   const pending = data=>auditProject(normalizeSnapshot(data)).findings.some(f=>f.id==='inventory.dynamic');
-  assert.ok(pending(run('collect')));
+  const prior = run('collect');
+  assert.ok(pending(prior));
+  const partial = structuredClone(prior);
+  partial.runId='no-runtime';
+  delete partial.governance.scan.testSelectors.files[0].dynamicDigest;
+  const compared = data=>auditProject(normalizeSnapshot(data),normalizeSnapshot(prior)).findings
+    .some(f=>f.id==='inventory.dynamic' && f.state==='resolved');
+  assert.equal(compared(partial),false);
   const complete=run('collect','--whole-files');
   assert.equal(complete.files[0].enumerated,2);
   assert.equal(pending(complete),false);
+  assert.ok(compared(complete));
   for (const change of [
     d=>delete d.files[0].enumerated,d=>d.dirty=true,d=>d.checkoutChanged=true,
     d=>d.files[0].success=false,d=>d.files[0].results[0].status='skip',

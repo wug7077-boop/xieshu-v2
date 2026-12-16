@@ -368,6 +368,8 @@ test('协枢发行采集仅接受显式本仓配置，其他项目、附加命�
   const snapshot={catalog,headSha:catalog.sourceSha,files};
   assert.equal(selfReceipt(snapshot),true);
   assert.equal(selfReceipt({...snapshot,files:files.slice(1)}),false);
+  const partial={...catalog,cases:[...cases,{id:'missing',file:'test/unit.test.mjs',level:'L1'}]};
+  assert.equal(selfReceipt({...snapshot,catalog:partial}),false);
   for (const patch of [{id:'another'},{file:'test/other.test.mjs'},{level:'L1'},{name:'unknown'}]) {
     assert.throws(()=>specialGroups({cases:[{...cases[0],...patch},...cases.slice(1)]}));
   }

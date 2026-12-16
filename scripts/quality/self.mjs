@@ -1,7 +1,7 @@
 // Operator opt-in for this installed release only. No commands, selectors or
 // checkout paths are accepted from a managed project.
 import {execFileSync} from 'node:child_process';
-import {mkdirSync,mkdtempSync,realpathSync,writeFileSync} from 'node:fs';
+import {existsSync,mkdirSync,mkdtempSync,realpathSync,writeFileSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {checkout} from './checkout.mjs';
 import {collect} from './adapters/index.mjs';
@@ -38,7 +38,8 @@ export function selfReceipt(row) {
   if (!row || row.catalog.sourceSha!==row.headSha || row.dirty || row.checkoutChanged) return false;
   const files = new Map(row.files.map(f=>[f.file,f]));
   try {
-    return specialGroups(row.catalog).every(([file,cases])=>{
+    specialGroups(row.catalog);
+    return [...Map.groupBy(row.catalog.cases,c=>c.file)].every(([file,cases])=>{
       const receipt = files.get(file);
       return receipt?.wholeFile && receipt.enumerated!==undefined &&
         cases.every(c=>receipt.results.some(r=>r.id===c.id && ['pass','fail'].includes(r.status)));
@@ -48,6 +49,7 @@ export function selfReceipt(row) {
 
 export function selfInputs({round='development',directory,output}) {
   if (!['development','mainline'].includes(round) || !output) throw new Error('协枢采集需要 --output 和有效轮次');
+  if (existsSync(output)) throw new Error('输出文件已存在，保留原始证据');
   const revision = checkout(selfRoot);
   if (revision.repository!==selfRepository || revision.dirty) throw new Error('需要干净的协枢发行检出');
   const reports = join(selfRoot,'.xieshu','reports');
