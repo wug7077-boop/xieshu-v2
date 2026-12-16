@@ -185,3 +185,38 @@ jobs:
           name: ${{ steps.governance.outputs.artifact }}
           path: ${{ runner.temp }}/gate-report.json
           if-no-files-found: error
+
+  # Optional evidence only. Not a dependency of delivery-checks.
+  quality-observation:
+    if: vars.XIESHU_QUALITY_OBSERVE == 'true'
+    needs: [prepare]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: 'npm'
+      - if: github.event_name == 'pull_request' && github.run_attempt > 1
+        name: Reproduce rerun merge snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RERUN_BASE_SHA: ${{ needs.prepare.outputs.base_sha }}
+          RERUN_MERGE_DATE: ${{ needs.prepare.outputs.merge_date }}
+          EXPECTED_TESTED_SHA: ${{ needs.prepare.outputs.tested_sha }}
+        run: node scripts/delivery-verification.mjs prepare
+      - run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
+      - name: Collect project evidence for this attempt
+        env:
+          RECEIPT_JSON: ${{ needs.prepare.outputs.receipt_json }}
+        run: node scripts/quality/ci-observe.mjs
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quality-observation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-observation/report.json
+          if-no-files-found: error

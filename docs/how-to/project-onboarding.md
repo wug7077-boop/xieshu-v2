@@ -2,9 +2,7 @@
 
 本页回答：如何接入/巡检/暂停/卸载受管项目，如何管理工单准入、三层容器配置、登记库退役、受管项目注入与文档治理检查补齐。项目总览见[README](../../README.md)，存储与注册表架构见[项目接入、存储模型与退出边界](../reference/architecture-onboarding.md)。
 
-## 登记质量证据
-
-在可信检出执行 `node bin/xieshu.mjs quality --help` 查看清单、采集、发布和巡检入口。先运行 `quality discover` 只读盘点，项目负责人核对清单后再用 `quality collect` 执行本地用例。默认只执行选定用例。显式使用 `--whole-files` 会运行选中文件内的全部测试，只能用于确认可本地运行的文件。包含已登记专项用例的混合文件须先拆开。
+如果仅需登记组件与用例、采集结果或生成复测建议，使用[项目质量接入](quality-onboarding.md)。独立的 `xieshu quality` 不创建交付登记、容器或运行时 Hook。
 
 ## 项目接入、巡检与卸载
 
@@ -148,6 +146,8 @@ npm run project -- code-governance cache-fetch owner/repo <commitSha> [--cache-d
 npm run project -- code-governance launch-orca owner/repo < payload.json
 npm run project -- code-governance waiver approve|reject|revoke <waiverId> --operation-key <key>
 ```
+
+治理派工的 `payload.json` 需提供已核验的完整 `commitSha` 和非空 `itemIds`，可附带选中条目的 `items`。从同仓 `code-governance detail` 核对提交和范围。源仓提交已变化、未能唯一定位原工作树或已有不同版本的同范围会话时，先复查原目标和回执。
 
 项目卸载先用 `xieshu injection plan --uninstall` 预览，再运行 `xieshu injection apply --uninstall`。有在途任务或 writer claim 时卸载拒绝。项目卸载关闭澄清、项目级 Git 钩子和 Stop 的项目开关，并清理可安全移除的托管项。工具执行前护栏是只读平台 Floor。共享 Git 公共目录还有其他需求者时，钩子条目返回 `retained` 和剩余清单。最后一个需求者退出后按安装指纹卸载。共享底座和原工单准入策略保留。重新注入会恢复这些项目开关。
 

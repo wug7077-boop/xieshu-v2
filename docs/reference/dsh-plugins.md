@@ -11,7 +11,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 路由 / 链路 | 职责与主入口 |
 |---|---|
 | 浏览器 → `orchestration-board` → 4330 | [编排看板](../../packages/orchestration-board/client/board.js)从等待项读取裁决绑定。生产审批提交仓库、SHA 与环境。调查审批回传仓库、主题、草稿版本和范围摘要。控制端拒绝不匹配的裁决并保留等待项。 |
-| 「测试中心」→ `quality-center` → 本地测试快照 | 总览只读显示接入范围和巡检历史，浏览器不读取登记库和本机配置。整改任务只展示分组、进度和验收，允许导出本地草案。`api/patrol` 只读服务心跳、最近执行与上轮摘要时间。装卸插件不启停后台巡检。技术回归独立标注，工单复核按所选规则的用例范围展示。`/xieshu/quality/` 按远程主线向同宿主治理中心提供只读名册、缺证原因和单仓摘要，核实映射后按规则与原工单追溯，页面展示项目总览、留存评估与当前重评、业务保护与退化、历史缺陷与回归用例、功能树、组件树、依赖树、组件矩阵、巡检整改、登记规划与跨轮变化、接口与装配、跨项目影响、复测建议、用例差异、基线试验和独立的断言与响应验证。[路由与数据边界](dsh-plugins-catalog.md#测试中心) |
+| 「测试中心」→ `quality-center` → 本地测试快照 | 总览只读显示[接入范围和巡检历史](../how-to/quality-center.md#核对项目是否持续接入)，浏览器不读取登记库和本机配置。[整改任务](../how-to/quality-remediation.md)只展示分组、进度和验收，允许导出本地草案。`api/patrol` 只读服务心跳、最近执行与上轮摘要时间。装卸插件不启停后台巡检。技术回归独立标注，工单复核按所选规则的用例范围展示。`/xieshu/quality/` 按[远程主线](../how-to/quality-center.md#远程主线与轮次分类)向同宿主治理中心提供只读名册、缺证原因和单仓摘要，核实映射后按规则与原工单追溯，页面展示项目总览、留存评估与当前重评、业务保护与退化、历史缺陷与回归用例、功能树、组件树、依赖树、组件矩阵、巡检整改、登记规划与跨轮变化、接口与装配、跨项目影响、复测建议、用例差异、基线试验和独立的断言与响应验证。[路由与数据边界](dsh-plugins-catalog.md#测试中心) |
 | 浏览器 → `experiment-workbench` → `ctx.experimentRecords` / `ctx.deliveryRecords` / `experimentRunner` | `/xieshu/experiments/` 回读固定试验（微编排轮次记录逐场景测试，旧轮次保留原有轨迹）与真实交付时间线；可选 `experimentRunner` 复用 `bin/experiment.mjs` 运行固定场景，进程成功退出且清单标记为 `passed` 才显示通过。同宿主重复点击复用运行中轮次。[路由](../../packages/experiment-workbench/src/index.mjs) · [记录服务](../../packages/experiment-records/src/index.mjs) · [真实交付](../../packages/experiment-records/src/delivery-records.mjs) · [投影库](../../packages/experiment-trace/layers.mjs) |
 | 「真实交付」项目筛选 → `project-admin` | 同源 `GET /xieshu/projects/api/repositories` 合并已登记仓库与历史交付记录，`repo` 查询参数贯穿列表、直链与前进后退。[HTTP 入口](../../packages/project-admin/src/http.mjs) |
 | 「CI 全景」→ `ci-panorama` → `gh` CLI | `/xieshu/ci/` 只读聚合多仓库 Actions 状态与重跑链，拒绝跨站刷新，项目清单存 `.xieshu/ci-projects.json`。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
@@ -65,7 +65,7 @@ npm run workbench -- --profile precommit --dump-config
 npm run workbench -- --profile quality --dump-config
 npm run workbench -- --profile observe --quality --dump-config
 npm run workbench -- --profile repo-governance --quality --dump-config
-node --test test/repo-governance-client.test.mjs test/quality-center-host.test.mjs
+node --test test/repo-governance-client.test.mjs test/quality-centers-link.test.mjs
 node --test test/quality-*.test.mjs
 npm run workbench -- --profile container-config --dump-config
 npm run workbench -- --profile observer --container-config --dump-config

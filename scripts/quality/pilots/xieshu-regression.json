@@ -1,0 +1,2784 @@
+{
+  "test/agent-profiles-client.test.mjs": {
+    "component": "agentProfilesPage",
+    "feature": "Agent配置",
+    "title": "配置交互",
+    "selectors": {
+      "reg.cc4d7d7c89e6": "a historical observer effort removed by profile resolution stays out of the catalog choices",
+      "reg.1b99e8725516": "a saved effort can be cleared with its model intact when the directory offers no choices"
+    }
+  },
+  "test/agent-profiles.test.mjs": {
+    "component": "agentProfilesPage",
+    "feature": "Agent配置",
+    "title": "配置读写",
+    "selectors": {
+      "reg.2176c431fee5": "4330 authorizes profile reads and commits idempotent scoped writes with changes and receipts",
+      "reg.0fc411b3feca": "Orca discovery normalizes installed agents and model metadata, caches success and honors forced refresh",
+      "reg.31bb96bf9096": "Orca model discovery returns unavailable on invalid inputs, selector errors, legacy CLI, timeout or malformed payloads",
+      "reg.309bc0885763": "a custom clock neither reads nor writes the shared Orca cache",
+      "reg.77bdaf98de75": "native worker-start sends frozen model and effort and rejects effort without model before invoking Orca",
+      "reg.e11805f552a4": "profile patches validate roles, scopes, IDs and effort and clear dependent fields on change",
+      "reg.d95ecaa9f72c": "project agents CLI and its independent 4330 server use the same registry",
+      "reg.bb30cb69a023": "resolution takes the most specific allowed complete configuration and falls back to the environment",
+      "reg.b972975091e3": "review profiles ignore the frozen archive and reset to inheritance",
+      "reg.75a070c3982a": "workspace writer reconciles a lost receipt using the original Agent after the environment changes"
+    }
+  },
+  "test/approved-ci-presentation.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "批准后验证",
+    "selectors": {
+      "reg.9f18462060ce": "缺少独立传输观测或原批准不匹配时不生成零写入和重启证明",
+      "reg.45351b1a4d10": "获批 CI 等待的业务步骤可定位到两端 pending、原批准和同 Run 重启"
+    }
+  },
+  "test/architecture-html.test.mjs": {
+    "component": "ghActions",
+    "feature": "工程门禁",
+    "title": "架构图校验",
+    "selectors": {
+      "reg.f3d1d08b43d2": "collectArchitectureFacts extracts exact real counts from current codebase",
+      "reg.77b7f0576358": "generated 协枢组件架构.html stays byte-identical to model + live code facts and avoids label/node overlap per flow view",
+      "reg.f7bd61c64f38": "verifyArchitectureModel enforces control authority invariants, read-only acceptance, and mandatory critical evidence"
+    }
+  },
+  "test/architecture.test.mjs": {
+    "component": "ghActions",
+    "feature": "工程门禁",
+    "title": "依赖边界",
+    "selectors": {
+      "reg.bb35e9ed7700": "AC3 C2 运行期验证：禁用 DSH 与 Cordis 加载时，控制端观察者仍可导入、创建并关闭",
+      "reg.8b79d2865797": "AC3 C2: 限制后端、受限控制命令与共享库直接进入 DSH 包，仅放行观察者读取 live-delivery-source 且不误杀内部传递依赖",
+      "reg.353ea5c9e6c9": "AC3 C4: PreTool 复引 config-authority 与沟通 Hook 复引已删许可必须失败，本仓五入口实际可达与上限完全对齐",
+      "reg.1caf438ecefc": "C0 rejects IO, Temporal and runtime adapters from contracts and domain rules",
+      "reg.cda655c7b6d5": "C0–C2 reject Node IO and Cordis hidden inside npm dependencies",
+      "reg.b5073a7ba911": "C0–C3 allow contracts with explicit inputs, pure kernel modules and browser helpers",
+      "reg.907c6cffa228": "C2 rejects DSH, Cordis and UI bundles from backend and control commands",
+      "reg.09f9975dc456": "C2 rejects imports into another business through a shared helper",
+      "reg.b1069267e67b": "C3 catches same-package HTTP imports and server or IO dependencies behind a browser helper",
+      "reg.8c26fe06bfdb": "C3 follows browser npm dependencies to Node IO",
+      "reg.eb04838c49ac": "C4 allows reviewed dependencies to remain or disappear independently for each Hook",
+      "reg.03c3e63bd763": "C4 audits the import that expands a Hook closure and reports the entry reaching it",
+      "reg.4b12f6694dd9": "C4 rejects a new local dependency at every audited Hook, even in a smaller closure",
+      "reg.8b2b358a4ca7": "allows cross-package imports through package.json exports and intra-package private imports",
+      "reg.41a625724713": "allows domain calculation and the workbench fixed-experiment entrypoint",
+      "reg.de664d55c8ea": "isolates container config from control implementations and the CI page",
+      "reg.92976de990e5": "rejects a domain decision that reaches the filesystem through a helper",
+      "reg.170586e60070": "rejects a workbench dynamically importing the delivery write entrypoint",
+      "reg.8eac94f54b74": "rejects coupling the read-only records bundle to the experiment runner",
+      "reg.afb808a39820": "rejects cross-package relative imports to unexported package files across packages, src, and bin",
+      "reg.4555783743b1": "rejects read-only pages importing delivery and CLI code or using server dependencies in the browser",
+      "reg.98384a7c3cd6": "rejects the communication page importing the control-end implementation directly",
+      "reg.dcbcd0ff5221": "rejects unresolvable imports with source line number and rule name"
+    }
+  },
+  "test/baseline-4449faf.test.mjs": {
+    "component": "experimentTrace",
+    "feature": "对照试验",
+    "title": "独立基线",
+    "selectors": {
+      "reg.f0ec1a45b765": "baseline help lists the checkout, sampling and mode options",
+      "reg.e73b76d9d4af": "baseline rejects a dirty checkout by default and records an explicit override",
+      "reg.8c99afba32b6": "baseline rejects conflicting modes and invalid sample counts before running"
+    }
+  },
+  "test/benchmark-hook-cold-start.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "钩子冷启动",
+    "selectors": {
+      "reg.f3af24cb63a6": "buildIsolatedEnv strips inherited Git, XDG, Orca, Xieshu, and credential variables",
+      "reg.469c00ccdc17": "createIsolatedFixture cleans up temporary worktree directory when initialization throws",
+      "reg.cad9304325db": "fixture initialization and setupWriterClaim ignore poisoned global/XDG/env Git hooks and clean up",
+      "reg.07f40610f026": "manual smoke: benchmark CLI runs end-to-end under poisoned env and emits complete report"
+    },
+    "special": [
+      "reg.07f40610f026"
+    ]
+  },
+  "test/capability-catalog.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "能力目录",
+    "selectors": {
+      "reg.0856d8806c6e": "AC4: grantAccess whitelists merge actions for source and actorFor enforces role boundaries",
+      "reg.7b48b7ba2b50": "AC5: container contracts, acceptance definition and businessCapabilities share one capability catalog"
+    }
+  },
+  "test/change-stream-sse.test.mjs": {
+    "component": "bus4330",
+    "feature": "通信服务",
+    "title": "事件订阅",
+    "selectors": {
+      "reg.acc5e5516260": "4330 reads trusted project CLI commits and resumes across threads using Last-Event-ID",
+      "reg.71140a18c058": "a corrupt legacy review profile can be reset through the role API",
+      "reg.2b9e0c8d65d1": "a scope narrowed atomically with a write before the page read also restricts that page",
+      "reg.fd55084e2f8c": "a scoped profile snapshot ignores malformed rows belonging to another repository",
+      "reg.0b0b972eac67": "agent profile snapshots and deltas require workbench or operator scope",
+      "reg.c17d4309ab50": "config subscriptions recover authorized metadata and filter deltas after a container is removed",
+      "reg.f5c32aa9edce": "events validates filters, cursor and credentials before sending SSE headers",
+      "reg.526c7a168025": "expired cursor receives an authorized snapshot then only changes after its watermark",
+      "reg.3ffb09c3c54e": "pruned legacy SSE cursor resumes with an authorized snapshot after archive retirement",
+      "reg.fe16456b0094": "server.close ends active SSE subscriptions without waiting for either client",
+      "reg.cb3906e448ae": "unfiltered delta and snapshot omit all history of a removed project"
+    }
+  },
+  "test/change-stream-store.test.mjs": {
+    "component": "dbMain",
+    "feature": "数据持久化",
+    "title": "变更日志",
+    "selectors": {
+      "reg.2f2a45063711": "an existing two-column project writer publishes only committed changes on its original connection",
+      "reg.b2c9a2a28c45": "config triggers install on an existing registry and preserve captured ownership after deletion"
+    }
+  },
+  "test/check-no-test-only.test.mjs": {
+    "component": "ghActions",
+    "feature": "工程门禁",
+    "title": "独占测试检查",
+    "selectors": {
+      "reg.78e7555ef0ff": "AC2: 合成含 test.only / it.only / { only: true } 的反例夹具准确失败并定位行列号",
+      "reg.bf291ca66668": "scanSourceForTestOnly 准确区分除法运算符与正则字面量及多行 describe.only",
+      "reg.a74cfd890e62": "干净测试集与注释/字符串/正则/readonly:true 均通过禁 .only 检查",
+      "reg.6b8abfe29eca": "本仓真实 test/ 目录无遗留 .only / { only: true } 标记"
+    }
+  },
+  "test/ci-panorama-client.test.mjs": {
+    "component": "ciPanorama",
+    "feature": "持续集成",
+    "title": "全景交互",
+    "selectors": {
+      "reg.b4a2eff2e5a6": "单个项目缺数组字段时只降级该块，不拖垮整页渲染"
+    }
+  },
+  "test/ci-panorama-host.test.mjs": {
+    "component": "ciPanorama",
+    "feature": "持续集成",
+    "title": "全景宿主",
+    "selectors": {
+      "reg.f454a7673426": "a repository the runner cannot read surfaces as an error row, not a failed request"
+    }
+  },
+  "test/ci-panorama.test.mjs": {
+    "component": "ciPanorama",
+    "feature": "持续集成",
+    "title": "流水线全景",
+    "selectors": {
+      "reg.259736b0e137": "buildTimeline orders events newest first and keeps failure state",
+      "reg.1e2104c10d9a": "collectRepository aggregates workflow totals, windows and first run",
+      "reg.f53ea5825ef2": "first run is read from the fetched page unless history exceeds it"
+    }
+  },
+  "test/clarification-control.test.mjs": {
+    "component": "investigations",
+    "feature": "需求澄清",
+    "title": "澄清办理",
+    "selectors": {
+      "reg.7a77977ef59b": "#122 AC1,2 approval wakes the bound session, which dispatches in the original Run and returns receipts to the card",
+      "reg.2fe690f7a5db": "#122 AC4 approval wakes one bound session; wrong callers or Runs cannot dispatch and unclear receipts never resend",
+      "reg.ab59485dffed": "#122 an approval given in the main agent session still has to be dispatched before the draft moves on",
+      "reg.314a840ddb30": "#122 an implicit Run is frozen by the bound session during preview; another session cannot borrow it",
+      "reg.1254d35f5398": "#122 the card follows the owning conversation: an explicit binding, a refusal to rebind, and no card without a bound conversation",
+      "reg.f70842b00986": "#123 AC2/AC5: 命名开关停用时跳过；Orca 拒绝时主题照常保存并记下待补原因，续办只补这一棵树",
+      "reg.575869d638bc": "#180 AC1 save 把草稿单独提交到主题树：不夹带暂存区的其他文件，相同内容重入不产生提交，preview 复用该提交",
+      "reg.05e39f0608b6": "#180 AC2 record 把每条 finding 单独提交到主题树：连续记录互不夹带，回读沿原冻结草稿",
+      "reg.82f6ba194801": "#81 AC2,4,6 PR open blocks close with an archived tree; retry after restart preserves original decision and history",
+      "reg.3357e0584f30": "#81 AC5 late observations cannot authorize a new draft, same-epoch finding or changed destination",
+      "reg.141240f31567": "#81 AC5,6 close rechecks local unique copy; pending dispatch survives publication and blocks closure",
+      "reg.921d3b79c610": "#83 AC5/6 rechecks a legacy closure, preserves its history and protects unique copies after waiver",
+      "reg.3e6d38b4a04f": "AC1 explicit start associates the session with one open topic, resumes along it and refuses takeover",
+      "reg.9ada7100eb45": "AC1/2 three saves switch modes, a second session recovers live edits, identical slugs stay in separate repos",
+      "reg.c2efb5a6c646": "AC2 an unknown first-save response recovers the reserved tree without a second creation",
+      "reg.65a7a94de1f1": "AC3 first send rechecks the target identity, pinned Git objects and on-disk draft",
+      "reg.93d458f53aea": "AC3 workbench approval is independent of chat, bound to all inputs and distinct from F and merge approval",
+      "reg.485472f5b1d5": "AC4 persists all native worker-start receipt shapes across a fresh process",
+      "reg.1f99ca1cc129": "AC4 simultaneous retries and a lost response use a single native send; missing IDs or delivery remain pending",
+      "reg.1a351578ccc1": "AC5 recovery reads same-scope evidence after target removal; a changed boundary invalidates proposals",
+      "reg.37f82ba80986": "AC6 disabling the one repository switch blocks both entries including an approved first send",
+      "reg.10bea64f70a5": "F15 recorded answers clear only the named investigation questions on the frozen draft, through closure",
+      "reg.3f3c662bb434": "F26 a new verification or a local commit during close invalidates the earlier archive proof",
+      "reg.f2b0fc4d7df1": "F26 archive evidence does not authorize removing dirty, ignored or hidden copies",
+      "reg.f3063239ba7f": "F26 close infers an independent archive from a verified target branch or an annotated tag",
+      "reg.909d551f3ef9": "F26 preserves the topic when the squash merge omitted its commit or the verified ref becomes unavailable",
+      "reg.8723910872db": "a released thread stops waking and starting an approved investigation",
+      "reg.1779a9bf97d9": "an existing signed approval still dispatches without its old public key",
+      "reg.8aed66ed6cb1": "main-session approval queues one dispatch and remains visible on the workbench",
+      "reg.6001feb26899": "workbench approval cannot write to a thread released during investigation readback",
+      "reg.b706fc1105f2": "宿主权限实跑绑定整版调查批准，首次派发和回执恢复沿原授权"
+    }
+  },
+  "test/clarification-draft.test.mjs": {
+    "component": "investigations",
+    "feature": "需求澄清",
+    "title": "草案管理",
+    "selectors": {
+      "reg.b82c668824b3": "Q1 允许事实依赖型未决仅在目标、权限、问题、分叉和具体用户决定齐全时通过",
+      "reg.235d887c799c": "Q1 阻断影响边界的纯产品未决",
+      "reg.70699c7385b1": "创建时校验存储形状，但允许目标、边界和例子暂空",
+      "reg.7cc21851928e": "最小草稿仅用标题和一条目即可创建、格式化和回读",
+      "reg.1dd9b8319087": "未决问题提取同时返回澄清条目和 B 待查问题",
+      "reg.2d6d0c980b73": "记录方式可随时切换并反映在 Markdown 草稿中",
+      "reg.a246c13e9937": "调查范围校验要求 B 简报独立字段完整",
+      "reg.21ddfcebce0c": "默认会话指引携带 grilling 的分轮提问、依赖、建议、冲突追问及整版回读规则"
+    }
+  },
+  "test/clarification-evidence.test.mjs": {
+    "component": "investigations",
+    "feature": "需求澄清",
+    "title": "证据核实",
+    "selectors": {
+      "reg.f04b439715a1": "closure retains a sole working copy hidden by Git index flags",
+      "reg.abce02d9bb0d": "inspectClosure checks ignored topic copies and requires retaining the tree",
+      "reg.a23a05a40481": "inspectClosure rejects missing closure identifiers and unsafe archive refs",
+      "reg.44e03960c0ce": "inspectClosure reports a clean HEAD retained until an independent archive ref contains it",
+      "reg.19eff59b803b": "inspectClosure retains a dirty tree even when its HEAD is archived and never removes it",
+      "reg.adf963323092": "recordFinding appends a separate follow-up fact under the same decision and dispatch",
+      "reg.9d6d78f96b12": "recordFinding follows only the safe topic file API and rejects symlinked research parents",
+      "reg.1c6caa107bb7": "recordFinding rejects a conflicting retry for the same decision and dispatch key",
+      "reg.5c65b97a8346": "recordFinding returns to A when boundary impact requires a scope decision and rejects untrusted path inputs",
+      "reg.c37abf17b5b3": "recordFinding writes decision and dispatch bound evidence and retries identical content idempotently"
+    }
+  },
+  "test/clarification-hook.test.mjs": {
+    "component": "investigations",
+    "feature": "需求澄清",
+    "title": "澄清钩子",
+    "selectors": {
+      "reg.27cb474b17aa": "#180 AC3/AC4 Hook 按主题状态提醒未落盘、未提交资料与收口：状态变化更新指纹，同状态去重，全程只读",
+      "reg.9347e68e20e1": "Clarification ignores legacy channel settings while keeping its session topic after legacy table removal",
+      "reg.b095dd3378a6": "hook excludes delivery worker branches, active writer-claim worktrees, smoke/investigation trees, and dispatched workers while allowing topic clarification trees",
+      "reg.6906d8a9374a": "hook injects grilling context across Claude, Codex, and Antigravity, deduplicates via transcript, and emits one-shot deactivation",
+      "reg.83d74b258ce3": "hook plans isolate malformed configs and symlinks and do not rewrite healthy custom settings",
+      "reg.c6b4e82529a2": "hook stays silent without creating SQLite when registry is absent or plugin is disabled",
+      "reg.6016e33edb71": "long transcripts deduplicate only real injections and restore context after client compaction",
+      "reg.edccc487a3db": "manageClarificationHooks and project CLI install, inspect, and cleanly uninstall hooks across all three agents while preserving existing entries",
+      "reg.20f54d925919": "oversized Claude boundaries require a valid complete JSON record",
+      "reg.2ccf413d37d2": "the user Codex launcher yields only to a trusted clarification command using its registry",
+      "reg.98b5ae507ef1": "the user-scoped CLI follows the configured Claude and Codex directories while preserving custom handlers",
+      "reg.e45cd52a09db": "three user hook commands cover external repositories and yield only to runnable repository hooks",
+      "reg.4e6e11e442b3": "unsupported Antigravity events skip the transcript with the plugin disabled or a current topic",
+      "reg.972aa4757bb6": "user clarification hooks resolve the same checkout separately for Antigravity and Claude",
+      "reg.d3b218e29883": "原生终端会话沿 Orca 核对当前会话后恢复显式启动的主题，其他终端面板保持静默"
+    },
+    "runtime": {
+      "reg.0850856ce022": "clarification skips a claimed feature tree when claims is locked or corrupt",
+      "reg.63e32e4f90cb": "clarification skips a claimed feature tree when registry is locked or corrupt"
+    }
+  },
+  "test/clarification-inventory.test.mjs": {
+    "component": "investigations",
+    "feature": "需求澄清",
+    "title": "资料盘点",
+    "selectors": {
+      "reg.397ab324ee3b": "inventory combines topic tracked files, index additions and registered findings before commit; omissions name the path",
+      "reg.578bfe760e20": "pinned source must name the same bytes and path, even for assume-unchanged entries"
+    }
+  },
+  "test/clarification-investigation.test.mjs": {
+    "component": "investigations",
+    "feature": "需求澄清",
+    "title": "调查协作",
+    "selectors": {
+      "reg.661aea63c8af": "只读验收的调查在主会话和工作台均保持只读",
+      "reg.1dbbec41e29a": "外部来源只在逐事项获授权后可答复与批准，保留实际主体",
+      "reg.35cf7eae1d3a": "审批卡回读工作树期间主会话已批准，回读失败仍取回同一版批准回执",
+      "reg.717102299d82": "异会话补绑独立调查后，即使待办尚未生成也只有原会话能在固定 Run 领取",
+      "reg.d8a0fdd6d932": "独立调查在回读工作树期间补绑，冻结意图前须重新核对原会话和 Run",
+      "reg.6360bf4a448d": "独立调查补绑时核对只读权限，已释放的旧卡重试不再唤醒"
+    },
+    "runtime": {
+      "reg.f4fa141ba80a": "定稿前同一调查只批准和派发一次 · workbench",
+      "reg.b68d99a97849": "定稿前同一调查只批准和派发一次 · main-agent",
+      "reg.50ae1a90436b": "定稿前同一调查只批准和派发一次 · concurrent",
+      "reg.85ddb243bb82": "独立调查批准后绑定原会话，仅唤醒和派发一次 · 原输入重新预览",
+      "reg.8015ae2e512d": "独立调查批准后绑定原会话，仅唤醒和派发一次 · 核对旧卡",
+      "reg.d54fc50dad1f": "独立调查派发后补绑，只核对原操作键 · 已送达",
+      "reg.9f0cafe87e9c": "独立调查派发后补绑，只核对原操作键 · 回执不明"
+    }
+  },
+  "test/clarification-remote.test.mjs": {
+    "component": "investigations",
+    "feature": "需求澄清",
+    "title": "远端核验",
+    "selectors": {
+      "reg.660fb05bbca2": "a denied, hidden or offline remote stays unverified until retry on the same binding",
+      "reg.17c4f65f8f00": "a missing link, changed blob and missing file name the affected individual material",
+      "reg.2805baae7b7f": "archive refs peel annotated tags, report deletion and rewrite, and never read PRs",
+      "reg.44fc85f75892": "publishing diagnostics distinguish exact PR, candidate, target and merge history"
+    },
+    "runtime": {
+      "reg.88b78d35f31d": "squash checks the merge receipt and actual files/links at the later tip",
+      "reg.c9e43c2291c9": "rebase checks the merge receipt and actual files/links at the later tip"
+    }
+  },
+  "test/clarification-worker.test.mjs": {
+    "component": "investigations",
+    "feature": "需求澄清",
+    "title": "调查执行",
+    "selectors": {
+      "reg.1d3414e2b176": "accepts ready-like status only with matching TASK journal, and rejects ambiguous or mismatched evidence",
+      "reg.954dd5d8859a": "does not use durable fallback when a present first TASK message contradicts the frozen brief",
+      "reg.c30fb6808cfc": "leaves missing task/dispatch identity pending when recovered Run has non-unique exact specs",
+      "reg.c0c818e36b60": "normalizes native transport, concise failure, and successful full-view receipts from worker-start",
+      "reg.12ec85faf063": "observes only a unique exact task, linked dispatch, same target session and separated frozen brief",
+      "reg.e30bcddfaf52": "recovers a missing Run through the supplied original taskId or dispatchId only",
+      "reg.af5614d11adf": "requires exact request acceptance and durable target projection for fallback delivery evidence",
+      "reg.19b89408be42": "starts exactly once with a private tree-external spec file and omits --run when not yet bound",
+      "reg.480a35123292": "starts in a caller-bound run and preserves native identifiers from a failed response",
+      "reg.582a69318969": "uses a complete workerStart request receipt and durable worker projection when the session journal is unavailable",
+      "reg.2260bddac00a": "uses durable evidence when journal fields are missing instead of treating partial readback as success",
+      "reg.c58b3ad03d9c": "uses the receipt Run when intent is unbound and refuses missing or conflicting Run identity"
+    }
+  },
+  "test/clarification.test.mjs": {
+    "component": "investigations",
+    "feature": "需求澄清",
+    "title": "需求澄清",
+    "selectors": {
+      "reg.df7e6e365949": "主题提交入口在 Git I/O 前拒绝跨主题、目录穿越与非主题路径",
+      "reg.4b91406af224": "草稿提交核验外部钩子实际暂存的文件，保留原分支与用户暂存区"
+    }
+  },
+  "test/code-governance-control.test.mjs": {
+    "component": "repoGovernance",
+    "feature": "仓库治理",
+    "title": "规则执行",
+    "selectors": {
+      "reg.25d11b847c49": "AC1: 独立于 DSH 宿主跑通 plan-adapt -> init -> apply-manifest -> gate -> run-gates -> verify 与 docs check/apply/verify 闭环",
+      "reg.a06ac7c40bdc": "AC2: SQLite DELETE + FK、同键幂等与 409、waiver propose 仅 pending、4330 approve 后 verify 通过、revoke 后报 unapproved-waiver",
+      "reg.8bcb6f3bd57b": "AC3: PreToolUse 三端精准拦截直改 docs/code-governance.json（主树/非受管树放行），且 apply-manifest 可覆写含冲突标记的旧清单",
+      "reg.10971c14e4aa": "审查回归：显式参数优先于 binding、Agent 禁覆盖受控参数、损坏报告返回结构化违规、run-gates 使用规范仓库大小写"
+    }
+  },
+  "test/code-governance-domain.test.mjs": {
+    "component": "repoGovernance",
+    "feature": "仓库治理",
+    "title": "治理约束",
+    "selectors": {
+      "reg.739b3e5fe197": "enums, C0 boundary, and universal template registry (AC1 / AC4) code-governance.mjs has zero I/O or cross-layer static imports (C0 boundary)",
+      "reg.6266930ef850": "enums, C0 boundary, and universal template registry (AC1 / AC4) exports frozen domain enumerations with expected members",
+      "reg.97dcdac67bfc": "enums, C0 boundary, and universal template registry (AC1 / AC4) generic-repo@1 and node-js-ts@1 (with publishable trait) inherit slots cleanly without single-repo hardcoding",
+      "reg.cdee755656ed": "enums, C0 boundary, and universal template registry (AC1 / AC4) generic-repo@1 supports non-JS repositories cleanly",
+      "reg.0eb39c8f3923": "enums, C0 boundary, and universal template registry (AC1 / AC4) xieshu-v2 and dsh-tunnel-view fixtures share node-js-ts@1 with repo-specific checks in extraGates (AC1)",
+      "reg.5f333a84977c": "schema parsers and pure path/glob helpers matchGlob and coversProtectedPath handle globs and directory prefixes accurately",
+      "reg.79a72eaa89bc": "schema parsers and pure path/glob helpers parseGovernanceBinding, parseGovernanceWaiver, parseCodeGovernanceManifest, and parseGateReport reject malformed input",
+      "reg.298ef22e2b2d": "summarizeCandidateCodeGovernance read-only merge approval summary (issue #475) aggregates matching 40-char SHA gate-report.json and ignores mismatched SHA reports",
+      "reg.2a92b1b6dc31": "summarizeCandidateCodeGovernance read-only merge approval summary (issue #475) detects tier downgrade (binding-mismatch) and unapproved waiver even when gate-report SHA mismatches or is absent",
+      "reg.c7b932bf916f": "summarizeTakeoverHealth 4-dimension aggregation (AC3) returns drifted when workflowBlob or Hook drifts",
+      "reg.2f4dbd8e3ffa": "summarizeTakeoverHealth 4-dimension aggregation (AC3) returns healthy only when all 4 dimensions pass in enforcing tier AND hasVerifiedCiReport === true",
+      "reg.ed89c070f5c3": "summarizeTakeoverHealth 4-dimension aggregation (AC3) returns needs-attention when any dimension has missing/failed/non-compliant status",
+      "reg.08390767ad93": "summarizeTakeoverHealth 4-dimension aggregation (AC3) returns observing when code governance is in observe tier even with verified CI report",
+      "reg.27ea2ef0cfd0": "summarizeTakeoverHealth 4-dimension aggregation (AC3) returns pending-verification when all 4 static dimensions pass without first SHA-verified CI report, and never fabricates healthy",
+      "reg.1e159356be85": "summarizeTakeoverHealth 4-dimension aggregation (AC3) returns unknown when any dimension is unreachable, missing, or has unknown blocking check",
+      "reg.1bc5901d4bf2": "validateManifestUpdate write guard (AC2) allows overwriting a corrupted or git-conflicted previous manifest with a valid next manifest",
+      "reg.80c8a47711b6": "validateManifestUpdate write guard (AC2) allows updating objective structural fields, expanding protectedPaths, and atomically replacing a required slot implementation",
+      "reg.a97ce1823809": "validateManifestUpdate write guard (AC2) rejects narrowing protectedPaths relative to previous manifest or binding (protected-path-narrowed)",
+      "reg.2262d7f1226b": "validateManifestUpdate write guard (AC2) rejects template downgrade, closing a bound trait, and tier downgrade with binding-mismatch",
+      "reg.3b97d817122d": "validateManifestUpdate write guard (AC2) rejects unapproved, tampered, or expired waivers (unapproved-waiver) and accepts dual-signed waivers",
+      "reg.3290ad18f502": "verifyGovernanceCompliance full checks & double-insurance sentinel (AC2) --ci mode rejects SHA mismatch, unexpected skipped gates, failing gates, and missing report",
+      "reg.e764a9909b27": "verifyGovernanceCompliance full checks & double-insurance sentinel (AC2) double-insurance sentinel detects unregistered gates from workflows, package.json#scripts, gate-report.json, and watchGlobs without false positives on mixed-dir helpers",
+      "reg.4760be2f20ec": "verifyGovernanceCompliance full checks & double-insurance sentinel (AC2) enforces non-empty and existing testFiles on custom gates in standard/strict tiers, but not observe (missing-gate-tests)",
+      "reg.e41ef569aebf": "verifyGovernanceCompliance full checks & double-insurance sentinel (AC2) rejects missing anchors across files, scripts, workflows, workflow jobs, and orchestrator workflow jobs (missing-anchor)"
+    }
+  },
+  "test/code-governance-repo.test.mjs": {
+    "component": "repoGovernance",
+    "feature": "仓库治理",
+    "title": "仓库规则",
+    "selectors": {
+      "reg.2d19b22cacfe": "AC3: finalizeCiCodeGovernance 在 PR 首轮、重测与 merge_group 均产出匹配 SHA 的合规 gate-report.json，失败时准确拦截",
+      "reg.2c8e57a73191": "checkLockfileIntegrity 在本仓通过，在缺失锁文件、依赖漂移或冲突标记反例上准确失败",
+      "reg.8312814999de": "checkStaticJsTs 在本仓通过，在语法错误或失效 workspace exports 目标上准确失败",
+      "reg.005c0de24ac3": "scripts/check-code-governance.mjs 与 scripts/check-gates.mjs 保持零外部 npm 依赖",
+      "reg.63992c1b19db": "本仓 docs/code-governance.json 通过零依赖静态验真与控制端绑定对账（node-js-ts@1 / strict）"
+    }
+  },
+  "test/codex-hook-file.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "钩子文件",
+    "selectors": {
+      "reg.06798c6826f4": "Codex accepts positional file, event and matcher-group fields with trailing defaults",
+      "reg.54b80138efcc": "Codex checks the supported handler variants, including nested MCP inputs",
+      "reg.c1869ebb0ddd": "Codex decodes Unicode in typed strings and field names but skips unknown event and group values",
+      "reg.4f075021addd": "Codex decodes every key and value while buffering tagged handlers, even when ignored or overwritten",
+      "reg.187cfcad4676": "Codex enforces its JSON container depth for buffered handlers and skips unknown event and group values",
+      "reg.4b59ad9aff9c": "Codex preserves the numeric representation of free-form MCP input",
+      "reg.e562d53a9ad1": "Codex reads the entire hook file as UTF-8 before ignoring fields",
+      "reg.b3eac4bd0442": "Codex rejects duplicate typed fields and permits repeats in ignored fields or free-form input maps",
+      "reg.173e766cb63f": "Codex uses the original JSON token for optional u64 fields",
+      "reg.07b2c9c3fdaa": "Codex validates known sibling events and ignores unknown event or handler fields"
+    }
+  },
+  "test/codex-hook-trust.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "钩子信任",
+    "selectors": {
+      "reg.2176cd3b1f6f": "Codex 0.172 reads the hooks feature from the user and trusted invoking checkout",
+      "reg.2f42bf96c7ff": "Codex merges feature keys before resolving the codex_hooks alias",
+      "reg.e550136d7656": "Codex normalizes negative zero u64 hook fields to zero before fingerprinting",
+      "reg.7c959910ede5": "a bootstrap error outside the Hook settings cannot confirm a trusted runtime",
+      "reg.e3ea35d9d86b": "a command fingerprint preserves exact u64 JSON operands",
+      "reg.0087cb377f67": "a malformed sibling hook state makes the entire approval file unreadable",
+      "reg.04bf1bdf3727": "a registered symlink uses the invoking checkout for features and the main checkout for hooks",
+      "reg.bd0111e01d9b": "a trusted checkout can override the model before Codex loads Hook settings",
+      "reg.cadf068b2bee": "additional settings use the installed client in the requested directory with read-only files",
+      "reg.16dfab479fb4": "feature settings beyond the two Hook switches require an available native diagnostic",
+      "reg.a7056a9bbcbe": "native diagnostics pin the running Node or packaged Codex image and isolate the inspected PATH",
+      "reg.313cac938883": "observed Codex 0.172.0 command fingerprints match exactly one handler and event",
+      "reg.351636d2a49b": "system Codex settings participate even when the user and project only have simple Hook settings",
+      "reg.c2fa81c38f53": "user and trusted checkout TOML must decode and load their project trust and inline hook declarations"
+    }
+  },
+  "test/communication-client.test.mjs": {
+    "component": "communicationPage",
+    "feature": "通信工作台",
+    "title": "消息交互",
+    "selectors": {
+      "reg.daec9c77902c": "AC1 写入：A 落库丢回执（断连与 503），中途答复 B，A 仅一条事件与一次唤醒，缺主体保守阻止，确认后可同文新发",
+      "reg.b317be4a16ee": "AC1 写入：两张卡片并发乱序、切事项隔离迟到回执、明确拒绝清理与改稿防换键",
+      "reg.3a2adfd40e60": "AC1 写入：同主体核实防身份猜测与凭据轮换，未落库丢回执不自动重发，交错答复与催办保键",
+      "reg.5444a7a9e8d3": "AC1 审查回归：409 拒绝后遇详情读取失败仍用标准 remove 移除过期表单，且在途催办重绘后可恢复点击",
+      "reg.d632f27ae710": "AC1 审查回归：坏 JSON、残缺回执、冲突回执键与坏催办回执均保留原键与草稿，不误报成功",
+      "reg.cd65c83dbea0": "AC1 审查回归：旧事项迟到写回调不作废新事项在途回读，原主体经刷新恢复后允许按原键重试",
+      "reg.0bcc21c02199": "AC1 审查回归：调查批准严核回执三元组与状态、待批准换主体禁重投、已获批后可核对派发，催办冲突禁重投",
+      "reg.2c573c068597": "AC1 审查回归：首笔前/写后凭据轮换原子拦截不销键，408 超时与二次 403 失权保键不双写",
+      "reg.71c7f236e9e3": "AC1 读取：切仓切事项旧请求晚到不覆盖新视图、写前快照不覆盖写后结果、主会话先答自动闭合",
+      "reg.909b249d4bd0": "AC1 读取：连续五次慢请求推进读点，连点手动与恢复可见最多补一次，失败后恢复",
+      "reg.7bc4bffb749c": "AC6: 任务对话客户端移除硬编码能力名称，改由服务端提供并按 availableActions 渲染操作区",
+      "reg.e946c9776507": "AC9: 任务对话等待标签取自服务端视图，客户端无 deliveryWaitLabels，未知 kind 不显示标签",
+      "reg.2d62cf5e14fa": "事项列表定时刷新后保持当前键盘焦点",
+      "reg.a7d4b1541024": "交付里程碑展示阶段、PR 和完整提交链接",
+      "reg.4b2895b278f3": "仅有一份待核对调查时定时和重新可见都能回读，送达并记录结果后停止",
+      "reg.64f7f116d2d8": "任务对话高亮异常停止，展示待办与恢复后的消息和当前状态",
+      "reg.82ff7473ec59": "原生运行告警显示角色、原因与原派发，不能核收、审批或重派",
+      "reg.a5ce2ad881b5": "取消关联草稿条目后提示将按普通留言发送",
+      "reg.8eb9f038251a": "只读实例显示能力，隐藏写操作，认领超时命令带上完整实例坐标",
+      "reg.ab96a65a05f6": "合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可展开明细与治理中心直链，并对降档/未批豁免显示顶部红框警示（AC1, AC2, AC3）",
+      "reg.72e6100a7c7c": "合并或释放后，刷新关闭尚在显示的待答表单和审批卡操作",
+      "reg.380d6b60b93f": "合并批准回执不明后授权主体变化，禁止沿原决定重投",
+      "reg.dc0ec5d33900": "合并批准头部提示链接到当前 PR 和真实交付，同一原因下更换 PR 或 SHA 也刷新",
+      "reg.179b38ac5fb8": "合并批准操作区核对 PR 与完整 SHA，回执不明时沿用同一 decisionId，换候选重新生成",
+      "reg.6e471c2f4e09": "回执不明时同一内容沿用原操作键，被拒的答复移除表单",
+      "reg.b127f9f90b32": "定时刷新重建时间线后，Worker 证据的展开状态保持不变",
+      "reg.f88032910654": "审批卡直接批准，派发待核对时沿同一决定重试，后续问题回到原审批卡",
+      "reg.c6146563d88c": "审查停损头部显示候选和裁决原因，恢复外部等待后清除提示",
+      "reg.18d38b4388f1": "审查停损风险放行操作区渲染理由输入框与按钮，原样展示校验错误，回执不明时锁理由沿原 decisionId 重试，换候选重新生成",
+      "reg.ecd07621548c": "宿主权限调查卡显示执行方式和权限说明，批准沿原预览版本提交",
+      "reg.13e54a0724a5": "工单定稿前同时开放留言、答复和调查审批，批准后只闭合对应的卡",
+      "reg.b25054feddcd": "工单显示两个候选的报告、产物和主 Agent 核收，候选交卷不展示用户待答",
+      "reg.818bb3e7a798": "已释放事项的调查卡保留详情并隐藏批准和派发核对操作",
+      "reg.044201dced86": "已释放但未合并的事项在并行和旧配置下均显示只读提示",
+      "reg.d9d3b74dc938": "待核对清单没有选中项时也持续回读，回执和结果齐备后停止",
+      "reg.f6a000812a6a": "批准一次后，审批卡自动回读等待原因和原 Run 派发回执",
+      "reg.5162f6b01db4": "无效时间戳显示为 —，不出现 Invalid Date",
+      "reg.b688547d6eb7": "旧审批卡和批准通知按首次批准来源展示，保留补录人，缺来源时沿用原事件",
+      "reg.8d622a7ce38d": "未绑定对话的调查只提示去主会话批准",
+      "reg.b2fb2a6d3e6f": "独立审查结论兼容渲染新分项严重度计数与历史事件",
+      "reg.fee93b733240": "答复只提交一次，状态依次显示已保存、已读与已回传结果",
+      "reg.228f40112aa1": "线程列表只为待人工合并批准与审查停损裁决显示对应徽标",
+      "reg.de43fe30ab28": "缺字段的历史事件只标记渲染失败，不拖垮整条时间线",
+      "reg.a55272cb93bb": "草稿条目的修改提议保留版本和条目，修订及交付可回到原证据",
+      "reg.7437858bf33e": "被拒绝的批准显示控制端给出的原因，失效的预览不能批准，旧配置不锁定有效审批卡",
+      "reg.e43b1ff2e139": "观察者按 threadId 选择并只保存点击的同工单实例",
+      "reg.da2145d87e92": "认领超时卡展示送达时间、待办和交接命令，手动重发沿原告警幂等",
+      "reg.c9c9ffebc7b3": "调查详情只回读，清单沿同一决定更新原派发回执和调查记录",
+      "reg.0d39cf5ca712": "调查详情自动回读主会话批准来源和派发状态",
+      "reg.bff97ff4e46e": "选择题提交在途时，定时刷新重建仍保留已选选项与在途请求",
+      "reg.55752d6452d9": "非 http(s) 的交付回执链接降级为纯文本",
+      "reg.823cd935bbe4": "页面列出已绑定的事项，留言按工作台用户入口记录并出现在时间线上"
+    }
+  },
+  "test/communication-hook.test.mjs": {
+    "component": "bus4330",
+    "feature": "通信服务",
+    "title": "会话通知",
+    "selectors": {
+      "reg.c7505c477fa9": "Codex 预测不能豁免匿名、未知、重用轮次的 Stop 或整个会话的 SessionEnd",
+      "reg.255d123163df": "Codex 预测与真人答题交错，真人回复只关联原答复，相似原文和 Claude 同文照常归档",
+      "reg.693cafb378b5": "Codex 预测及重放只登记本机轮次，不取走首次投递摘要，也不替内部来信放行 Stop",
+      "reg.c667572105ca": "主会话和工作台回读同一份待裁决提醒，阶段推进后不再提示旧候选",
+      "reg.09f5e8b28ba2": "同轮并发 Hook 只提交一次，不能把同键的 Agent 留言当作用户回执",
+      "reg.637eff3a7931": "回执不明后会话改绑，即使新事项有同键同会话事件也不关联或重发",
+      "reg.f1fa33dcebfa": "定稿前主会话选择题、真人留言和可见回复自动归档，任务对话刷新后闭合",
+      "reg.231a7bfacc06": "工作台在 Hook 读题后抢先答复，Hook 回读首次结果，重试不会把落选答复改记成留言",
+      "reg.b06609aa92f1": "归档预读前首读仍在途时改绑，同轮并发提交也只属于最初查到的线程",
+      "reg.c9e721d62c79": "归档预读失败后原选项已闭合，重投不改作留言也不回答同文新题",
+      "reg.b6bcd052cade": "归档预读失败后改绑，旧轮次不能在新线程写入、答题或关联回复",
+      "reg.077373373af0": "归档预读失败时是留言，重投遇到同文新选项仍为留言，早到的具名 Stop 不代写",
+      "reg.7f8f3f1eb940": "归档预读恢复期间轮次已中断，过期查询不能再取得写入资格",
+      "reg.4308181a9a0b": "归档预读报错前同轮已发出 PUT，沿原键只读核对晚到的答复，不再提示未提交",
+      "reg.a31c7cc27bc5": "普通输入已受理但刷新失败时保留首次回读，Stop 仍能回传",
+      "reg.6be3dc08c03f": "普通输入超时只沿原键回读，晚到后 Stop 关联原输入，重复 Hook 不重发",
+      "reg.b21fa382b197": "普通输入超过 20000 字符明确被拒，同轮保留未读、待答和办理指引，不重发也不归档回复",
+      "reg.bb20b6882ba0": "直答已落账但回执丢失时只读核对原答复，不误作普通留言"
+    },
+    "runtime": {
+      "reg.a746fe51b1bc": "归档预读 503 保留首读与未提交提示，同轮并发重投仅写一次并关联回复 · 留言",
+      "reg.7c7a89d167c8": "归档预读 503 保留首读与未提交提示，同轮并发重投仅写一次并关联回复 · 选项",
+      "reg.c9033c50a599": "主会话直答失效选项时，同轮显示关闭原因、其余未读和待答 · issue-approval",
+      "reg.929b242ac7f2": "主会话直答失效选项时，同轮显示关闭原因、其余未读和待答 · investigation-decision"
+    }
+  },
+  "test/communication-http.test.mjs": {
+    "component": "bus4330",
+    "feature": "通信服务",
+    "title": "通信接口",
+    "selectors": {
+      "reg.2e2af2cbc9a9": "AC1, AC2, AC7: GET /v1/config/* returns scope-appropriate fields while POST receipts and effectiveRevision stay unchanged",
+      "reg.350a0d7ac102": "AC1–AC3: thread view and events project availableActions and capabilityLabels by capability, waiting kind and caller grant",
+      "reg.87b4e24afafc": "Antigravity archives human input after startup and resumes after Stop",
+      "reg.4eb3c60959b7": "Antigravity cross-instance resume keeps observer private hint when archiving a main-agent human turn",
+      "reg.bf2164d16b8c": "Antigravity 真实配置入口按回合核收沟通，内部回信不归档为真人输入",
+      "reg.d83324e85d69": "CLI resolves a legacy task in its repository and selects the requested instance for the same issue",
+      "reg.13025bb2ed7d": "GET /v1/threads/:id attaches read-only codeGovernanceSummary matched by 40-char candidate SHA and checks registry conflicts (AC1, AC2, AC3)",
+      "reg.85aa3876144c": "SessionEnd with an explicit session reports within the host deadline despite slow Git discovery",
+      "reg.c7276513c16d": "Stop gates SQLite work, reports distinct and interrupted stops once, and parks after pause",
+      "reg.21ffb162ed84": "a native Stop keeps its original thread, including an upgraded in-flight turn",
+      "reg.dd7611eedf7e": "command receipts replay normalized HTTP writes and serialize answers from independent servers",
+      "reg.8c1311630216": "configuration HTTP checks scopes and atomically applies optimistic idempotent patches",
+      "reg.9a30f45b0b9c": "configuration HTTP reads shadow state and rejects all writes before authority moves",
+      "reg.73d4d11021b9": "configuration HTTP rolls back Git Hook demand during an uninstall lease",
+      "reg.adf9568d90ea": "first internal mail after SessionStart delivers changed continuation work and skips unchanged context",
+      "reg.153049b32df5": "new client on an older controller resolves bare tasks only from the authenticated owner",
+      "reg.f480efe3e52f": "path allowlist rejects unauthorized and invalid HTTP requests",
+      "reg.ff7112636e2d": "path allowlist uses one SQLite transaction without savepoints",
+      "reg.7a00727b7018": "path allowlist writes atomically with receipts and ordered SSE changes",
+      "reg.ee28cd490306": "project pause enforces repository grants and records idempotent changes",
+      "reg.8989df8139e1": "removed projects deny workbench writes and receipt replay",
+      "reg.28f80f25ed2a": "retired workbench routes reject reads and writes without issuing receipts or events",
+      "reg.e66b1f9f0ac3": "startup compares pending communication and open requests independently of the resume observation",
+      "reg.345314da4f09": "structured UUID or unique native Orca terminal and pane receipts identify the original session",
+      "reg.dacfcd47ad04": "trusted CLI bindings, principal-scoped API, installed native hooks, restart and explicit acknowledgement",
+      "reg.3dc1e39385b4": "user communication hooks re-read working chat identity at SessionStart, PreInvocation and Stop",
+      "reg.f033a40c231f": "workbench native turns finish and keep the Stop guard active"
+    }
+  },
+  "test/communication-issue.test.mjs": {
+    "component": "bus4330",
+    "feature": "通信服务",
+    "title": "工单关联",
+    "selectors": {
+      "reg.e5582b0ca00d": "工单草稿与原主会话经过已授权的两个入口完成修改、答复和交付"
+    }
+  },
+  "test/communication-schedule-guard.test.mjs": {
+    "component": "bus4330",
+    "feature": "通信服务",
+    "title": "定时任务约束",
+    "selectors": {
+      "reg.c0ab9351403c": "Antigravity schedule guard uses authenticated work-item wait facts, including delivery phase and reply routing",
+      "reg.774abb783ac4": "user schedule hook uses the Antigravity session for the Git checkout in workspacePaths"
+    }
+  },
+  "test/communication-workbench.test.mjs": {
+    "component": "communicationPage",
+    "feature": "通信工作台",
+    "title": "页面装配",
+    "selectors": {
+      "reg.72c2ddd9f36e": "rejects mounting the task dialog page on a non-loopback host or control end",
+      "reg.d90d424336a3": "workbench communication proxy transparently relays read-only codeGovernanceSummary without blocking merge approvals"
+    }
+  },
+  "test/communication.test.mjs": {
+    "component": "bus4330",
+    "feature": "通信服务",
+    "title": "会话通信",
+    "selectors": {
+      "reg.2e84fa22260a": "a delivery reservation denies early bindings, drafts and credentials and pins the launched worker",
+      "reg.2b39102123f0": "a grant can release a closed instance before the new issue binds",
+      "reg.9e56aa1b21e7": "a pre-authorized issue keeps its session before a draft creates the thread",
+      "reg.58790bcbad05": "a verified V1 terminal result binds the original intake reservation in the same transaction",
+      "reg.f04b5fc85251": "a writable open upgrades the legacy session index while retaining rows, triggers and cold reads",
+      "reg.c990aeccc408": "an answer is saved first, read by the bound session, then answered with a result",
+      "reg.91a8e42e91cd": "an event written before command receipts replays after upgrading the registry",
+      "reg.6d75414715f3": "binds an issue and its delivery task to one thread and keeps one subject per main session",
+      "reg.b4a4df265b83": "closing records the reason and a settled request cannot be terminated again",
+      "reg.a11b88425f35": "communication fixture closes its SQLite store before removing temp dir and leaves zero leaked directories",
+      "reg.bc726a9768aa": "communication only records facts and references resolve to the original business decisions",
+      "reg.9b4ac1fdb639": "hook outputs from both sources merge under each agent protocol",
+      "reg.7469b9f4ba5c": "latest communication sequence uses the covering primary key and tolerates a missing legacy table",
+      "reg.e7d71df14d02": "launch announcement preserves the existing main session and replays once per intake run",
+      "reg.965698532e38": "one issue has independent threads, sessions and instances in two containers",
+      "reg.3bc924773534": "ordinary launch grants the original coordinator and keeps its one-issue scope",
+      "reg.cb7d229cc65b": "pending report threads use the done index and scan unindexed legacy events only once",
+      "reg.26956fbf92fe": "readonly threads tolerate legacy registries and project confirmed independent merges without Temporal",
+      "reg.f61131d77463": "records a conversation in order and replays the same operation key once",
+      "reg.0e0435fd0ea3": "reserving the next issue releases a completed intake and keeps its original credential and history",
+      "reg.b964cff30a08": "resolves a legacy bare task thread by its bound session when a scoped task thread also exists",
+      "reg.fb786bf7890b": "terminal observations keep a session occupied until its last open request is answered",
+      "reg.4d92628c6452": "the projection keeps the first terminal result and reports the delivery stage",
+      "reg.ade435d401ca": "the same independent task name coexists in two repositories and resolves a legacy bare task only in its owner",
+      "reg.d9481f85b738": "the session context lists what was read back, the open requests and both user entries",
+      "reg.1bff2cfb68d6": "the task conversation thread list is ordered by latest activity",
+      "reg.0b135c335000": "two subjects in one repository consume only their own answers and reject other sessions",
+      "reg.6076df9dbb1f": "verified merge closes new user messages and preserves prior receipts and history",
+      "reg.a2fffde5959d": "定稿前后双端并行留言与答复，旧偏好不改变入口或原回执",
+      "reg.123e57dffa8c": "旧审批通知从首次批准来源生成主会话上下文，补录入口只作缺字段时的后备"
+    }
+  },
+  "test/config-inspect.test.mjs": {
+    "component": "containerConfig",
+    "feature": "配置管理",
+    "title": "配置检查",
+    "selectors": {
+      "reg.64833d34cf72": "Git Hook demand still reads orphaned overrides for stored containers",
+      "reg.6116db0e7712": "Hook registration follows property reads on the stored project payload",
+      "reg.a35be17cd15a": "a cold 0555 legacy directory stays byte-for-byte unchanged through both inspection entry points",
+      "reg.6059659cbbf5": "a configured component without a guard floor declaration has unknown floor provenance",
+      "reg.cc43a7c5ad67": "a container with the expected ID and wrong business type cannot hide its declared floor",
+      "reg.6b194707b8d4": "a non-text SQLite scope is inventoried alongside valid rows",
+      "reg.fdd9694f9de5": "a null container row falls through while a truthy array row follows the facade coercion",
+      "reg.bda0c85d65b1": "a null guard floor declaration is rejected by both registration and inspection",
+      "reg.dbc6c5c97876": "an invalid repository key leaves healthy project and configuration rows readable",
+      "reg.08709d485cd6": "an older change stream without sqlite_sequence reports the retained maximum exactly",
+      "reg.079ee1bdc247": "an unexpected WAL registry is reported without creating sidecars",
+      "reg.ba1836a238ed": "an unreadable container makes Git Hook demand unavailable for the entire repository",
+      "reg.c303b17ba7d7": "an unreadable repository Git Hook switch blocks the entire demand read",
+      "reg.2e30e5c9aea5": "archive inspection rejects a stored Floor weaker than its profile declaration",
+      "reg.22e54404c9df": "archived default container override is classified even before project registration",
+      "reg.7f3c9a218e6a": "candidate review retains the dispatch default when the configuration facade is off",
+      "reg.a3cc68334ac8": "clarification context failures follow the same repository and global scope as the Hook reader",
+      "reg.fe8f0a9c8ca5": "clarification switch and channel report an unavailable Hook read together",
+      "reg.223d201475d4": "cold legacy configuration CLI resolves profile containers in a read-only registry",
+      "reg.88e8a724b473": "configuration inspection reports current Git Hook demand in frozen and retired registries",
+      "reg.ae4bfbcf405a": "declared guard floors are conflicts when their storage containers are absent",
+      "reg.f3467232e520": "full fixture classifies every row and reports raw floors, dual review sources and reader-specific values",
+      "reg.ab9496df5f40": "legacy configuration set and unset leave a writable cold registry unchanged",
+      "reg.695e051a5aab": "local configuration CLI reads and patches the registry without a workbench or controller",
+      "reg.aa2a635ef847": "missing Git Hook demand dependencies stay unavailable in older registries",
+      "reg.e15b458544dd": "missing and empty paths produce JSON without creating a database; --state takes precedence",
+      "reg.b19b9a4ba700": "parseable null and array rows keep each reader’s defaults and coercion",
+      "reg.9f580082be78": "project Git Hook demand reports aggregate demand independently of the repository switch",
+      "reg.cb2f84cd09f4": "slice and governance switches look up the default key even without a stored container",
+      "reg.195d9bacb2f0": "stored floors require an identifiable project profile and component",
+      "reg.b2a77cca21a7": "the change stream watermark survives pruning all retained changes",
+      "reg.1160e4a5c777": "unreachable Git Hook overrides count as unconsumed even for a supported plugin ID"
+    }
+  },
+  "test/config-migration.test.mjs": {
+    "component": "dbMain",
+    "feature": "数据持久化",
+    "title": "配置迁移",
+    "selectors": {
+      "reg.818c7f76d7f3": "CLI dry run and two shadow commits reconcile all ten plugins, archived rows, reviews and Floors",
+      "reg.3356359d4f7c": "CLI reports an invalid legacy single-PR profile as a structured conflict",
+      "reg.3fa0133d3cbc": "CLI retires a frozen archive after legal set and unset operations in every configuration scope",
+      "reg.61263b43f01d": "a Git Hook demand read becoming unavailable after preflight invalidates the snapshot",
+      "reg.0457e8fc9992": "a legacy acceptance Git Hook override is a contract conflict during planning",
+      "reg.fc5957e6786b": "a renamed source after preflight returns snapshot-changed without recreating the path",
+      "reg.9aab6c1f4fbf": "acceptance demand drop is explained alongside an unchanged writable container demand",
+      "reg.948db782273e": "acceptance explanation does not hide a writable-container demand mismatch",
+      "reg.2999c7f842d2": "changed source or target between preflight and apply is rejected",
+      "reg.32c0badca130": "cutover detects edits to its tracked shadow targets",
+      "reg.9ce63e77fe10": "cutover normalizes a stored floor equal to the inherited platform floor",
+      "reg.9c523fa2acf8": "cutover on a registry initially without an archive verifies its recorded absence",
+      "reg.6df93ed10350": "cutover preflight blocks active PreTool branch B and rechecks source and targets under the write lock",
+      "reg.5a205190cb82": "cutover reconciles unchanged rows carried across earlier-format shadow rehearsals",
+      "reg.78312b8bb562": "cutover refreshes earlier shadow values from the final legacy edits and resets",
+      "reg.3e60368c2ccd": "cutover rejects malformed source keys and noncanonical shadow profile scopes without writing",
+      "reg.171de14858e8": "default shadow rehearsal reports an unreadable registry as JSON without modifying it",
+      "reg.c85d03582b93": "earlier-format shadow markers do not authorize removing independent container overrides",
+      "reg.7f9630291b80": "failed write rolls back earlier target rows, review backfill and change events",
+      "reg.16e9f5178a0c": "fresh registries start retired and writable reopens preserve the absent archive and absent Floor",
+      "reg.e89198c7b8ff": "frozen archive rejects SQLite writes and removed HTTP writes leave history intact",
+      "reg.431e9eabc6b3": "known settings still block when their project or default container owner is absent",
+      "reg.1a58e6c671f5": "offline cutover, process restart and read-only verification",
+      "reg.9cc32dcf9aee": "only changed Floor fields are persisted when a tightening inherits deny and nodes",
+      "reg.d21a7cbffe7f": "only tracked shadow fields follow a changed legacy container setting",
+      "reg.93e7d2dee330": "ordinary acceptance demand drop is an explained cutover delta, including the project aggregate",
+      "reg.3d7655afc3e2": "release verification rejects lost target rows even when SQLite and the archive are intact",
+      "reg.f7187be7bb36": "release verification tolerates reserialization of equivalent container declarations on open",
+      "reg.cc96c44e6ca6": "removed CLI command reports an unknown command even with former options",
+      "reg.4f3e32c79001": "removed projects and tombstoned containers retain mappable settings while their owners exist",
+      "reg.efbd5eb7cd3f": "retirement rechecks the snapshot before taking the write lock",
+      "reg.9beb9d62e6d4": "retirement still blocks stray freeze triggers and a missing recorded archive",
+      "reg.cc1e444baa21": "shadow Git Hook demand predicts the runtime effect of a standalone container declaration",
+      "reg.aa5715551e77": "shadow migration never replaces a frozen or retired receipt",
+      "reg.4d2e641f2d7a": "shadow review archive inspection preserves legacy evidence and explicit profile edits take precedence",
+      "reg.2cf93169793d": "unclassified plugin blocks a cold database without backfilling identity or creating destinations",
+      "reg.9566ccc61cc3": "verification and repeated cutover reject a replaced freeze trigger and archive drift"
+    },
+    "runtime": {
+      "reg.b433e49cb8c5": "enabled retired switch blocks without leaving schema or data changes",
+      "reg.d8b454b9dbae": "retired switch with payload blocks without leaving schema or data changes",
+      "reg.09991c5a4dd9": "retired switch with bad JSON blocks without leaving schema or data changes",
+      "reg.0430b8de0124": "diverged review blocks without leaving schema or data changes",
+      "reg.ce43dc3f038e": "active PreTool disabled blocks without leaving schema or data changes",
+      "reg.3ff9dfd64057": "missing stored Floor blocks without leaving schema or data changes",
+      "reg.5779ba50e709": "weaker stored Floor blocks without leaving schema or data changes",
+      "reg.db74bbacf213": "preexisting target differs from legacy default blocks without leaving schema or data changes",
+      "reg.54b9682f92da": "a preexisting container override for dual-candidate must match the legacy effective setting",
+      "reg.6d4dfcb3cbb9": "a preexisting container override for issue-revision-admission must match the legacy effective setting",
+      "reg.1a77c1b7c7ea": "a preexisting container override for issue-review must match the legacy effective setting",
+      "reg.7c6075ef7e33": "unreadable clarification_topics arriving after preflight invalidates the snapshot",
+      "reg.090b9b78c431": "unreadable investigation_decisions arriving after preflight invalidates the snapshot",
+      "reg.3d2b1d9a565c": "retirement conflict preserves the original archive and marker (incorrect-freeze-trigger) missing",
+      "reg.19e2658cea2b": "retirement conflict preserves the original archive and marker (incorrect-freeze-trigger) extra",
+      "reg.b1e0316c1f5c": "retirement conflict preserves the original archive and marker (legacy-stream-triggers-present)",
+      "reg.74069421db7a": "retirement conflict preserves the original archive and marker (flow-plugins-archive-drift)",
+      "reg.b13bd3587b1e": "retirement conflict preserves the original archive and marker (invalid-effective-config)",
+      "reg.c18cb450e056": "retirement conflict preserves the original archive and marker (shadow-profiles-remain)",
+      "reg.100bd3586e3f": "retirement conflict preserves the original archive and marker (foreign-key-check)",
+      "reg.2eca4466f827": "retirement conflict preserves the original archive and marker (retirement-failed)"
+    }
+  },
+  "test/container-config-client.test.mjs": {
+    "component": "containerConfig",
+    "feature": "配置管理",
+    "title": "配置交互",
+    "selectors": {
+      "reg.7d80ba07b757": "AC2: 平台偏好只读展示多端并行，全局表单仅渲染 1 个可编辑字段且不覆盖旧入口记录",
+      "reg.89e68891ff60": "AC5: container-config 客户端脚本不含任何配置路径字面量与 length: 20 硬编码",
+      "reg.90a712187cf3": "AC6: 客户端按虚构字段说明通用渲染 integer/boolean/floor-json 并以说明 path 为保存键"
+    },
+    "runtime": {
+      "reg.b4fb53570331": "配置回执无法核实时保留原操作键和单个表单修改",
+      "reg.fde7b3de27d0": "配置回执无法核实时保留原操作键和多个表单修改"
+    }
+  },
+  "test/container-config-contract.test.mjs": {
+    "component": "containerConfig",
+    "feature": "配置管理",
+    "title": "配置契约",
+    "selectors": {
+      "reg.9dd5447df651": "AC3: review.maxReviewRounds descriptor bounds match platform-settings and delivery-core constants",
+      "reg.1792710bca61": "AC4: every global, project and container registry field has a descriptor and missing descriptors fail",
+      "reg.3cf12ba72ce0": "a bindable stored override preserves raw members across migration and parent edits",
+      "reg.c687b3095291": "a legacy floor can bind through each slice without binding the whole floor",
+      "reg.8047a8098157": "a legacy project list rejected by ordinary binding does not create a container floor",
+      "reg.0859c16536b5": "a narrowed legacy floor can bind without parsing project paths outside that floor",
+      "reg.e3b54d51f883": "a parent edit returns each conflicting child without modifying declarations or overrides",
+      "reg.185c6cea2bc2": "a patch can set and unset independent fields while keeping other explicit fields",
+      "reg.2b8d97010d17": "container values distinguish explicit overrides, explicit project values and business defaults",
+      "reg.a6db5c694b38": "every writer node and the acceptance read-only node remain mandatory for their respective roles",
+      "reg.a807bcee184b": "explicit empty set sections overlap an unset of the same, ancestor or descendant path",
+      "reg.9f90d7e430bd": "floor allow entries accept exact paths and directory prefixes supported by worktree binding",
+      "reg.018da3f94a34": "floor composition rejects weakened restrictions and empty intersections at each layer",
+      "reg.0a7bb5c79c39": "floor overrides canonicalize unordered sets, keep an empty explicit floor and reject malformed shapes",
+      "reg.1c36e447d642": "four layers retain platform and project constraints and preserve floor provenance",
+      "reg.fa8428276c67": "legacy declarations accept redundant padded aliases without granting undeclared paths",
+      "reg.cdc03240e1af": "legacy floor layers compare raw membership before checking the final bound whitelist",
+      "reg.e595398692df": "legacy sensitive paths can cover the strict allowlist until a container declares a floor",
+      "reg.c820faf30cf5": "max review rounds accepts only safe integers within the issue review bounds",
+      "reg.9ad3c5cf1bc7": "raw project allowlist diagnostics still check deny-only platform floors",
+      "reg.ceeb6e0ec146": "raw project allowlist diagnostics still check platform allow intersections",
+      "reg.70754861194c": "settings reject cross-layer fields and misplaced writer, review and delivery options",
+      "reg.2209c848ad75": "shared platform writer nodes apply to writers and do not conflict with acceptance",
+      "reg.0b52d918231c": "single-PR path floors match the legacy contract with either layer present and with no floor",
+      "reg.c7aa9203282f": "stored project allowlists use worktree binding normalization with or without a container floor",
+      "reg.4073440f7890": "v1 global and project settings report each explicit or default value",
+      "reg.37c81a23e966": "v1 validates overrides against the business type and keeps unknown types opaque to read-side lookup"
+    },
+    "runtime": {
+      "reg.320f4f5bb47f": "global preserves explicit false and uses unset to restore inheritance",
+      "reg.617df77a250c": "global rejects malformed documents and patches with structured errors",
+      "reg.9a40c32249e1": "project preserves explicit false and uses unset to restore inheritance",
+      "reg.12ba80261c43": "project rejects malformed documents and patches with structured errors",
+      "reg.dd1e891883f1": "container preserves explicit false and uses unset to restore inheritance",
+      "reg.eaa096a1f6ac": "container rejects malformed documents and patches with structured errors"
+    }
+  },
+  "test/container-config-host.test.mjs": {
+    "component": "containerConfig",
+    "feature": "配置管理",
+    "title": "配置宿主",
+    "selectors": {
+      "reg.fc4a2452c0f0": "container config DSH bundle reads, writes and streams via its same-origin routes",
+      "reg.4f098fdb4fdf": "repository configuration changes refresh a mixed-case repository selection"
+    }
+  },
+  "test/daemon-client.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "守护进程访问",
+    "selectors": {
+      "reg.458476d7d6c8": "daemon requests use the bound origin, machine bearer and the route method and timeout",
+      "reg.8cf225591661": "redirects and timeouts are unavailable, malformed upstream errors preserve status"
+    }
+  },
+  "test/delivery-catalog.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "交付目录",
+    "selectors": {
+      "reg.c8c705ae1631": "历史文件、交付目录和索引的软链接无法绕过目录边界",
+      "reg.be249cae8428": "含待审活动结果的交付仍能完整投影，详情读取不再失败",
+      "reg.5c91064ebbf9": "工单按仓库与启动事件绑定，可回读旧签收索引未列出的工单",
+      "reg.81e29f597322": "拒绝其他 Run、冲突的索引、非本仓 URL 和历史事件错引",
+      "reg.a94bdc5d878f": "时间线合并来源，保留同刻事件、纳秒顺序和可回读的普通节点",
+      "reg.c835464caec4": "独立核对 GitHub 回读和 Temporal 历史原件",
+      "reg.3b2d77adad9d": "签收目录在无本机原件时按索引观察完成单，只返回公开字段"
+    }
+  },
+  "test/delivery-event.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "交付事件",
+    "selectors": {
+      "reg.db13e898c29f": "TD-01b AC4: projects acceptReviewRisk updates, circuit-breaker transitions, and read-only deliveries.js labels without write buttons",
+      "reg.189b83eaba1f": "a completed workflow that needs reconciliation retains its actual terminal phase",
+      "reg.d7a186bb8153": "an awaiting-review activity result projects a 待审 milestone instead of failing the detail",
+      "reg.dba7f7f7b6c3": "an unregistered status keeps its own text and falls back to a neutral appearance",
+      "reg.baadff80a5ba": "engine completion, absent candidates and workflow business outcomes retain distinct states",
+      "reg.f9bbc6c1e625": "every status passed to present() has a registered appearance",
+      "reg.24d9fe0f3660": "first PR readback projects only the original task binding and complete confirmed evidence",
+      "reg.9d8fc74cbf8a": "only a read-only confirmation of the bound PR and approved head is a merge receipt",
+      "reg.91fb6f5bdbc8": "pre-merge rechecks follow approval for the same PR and candidate",
+      "reg.e5871fdc5b69": "pre-publish review reads and watches have labels, layers and readable event details",
+      "reg.7762b9a02485": "pre-review base drift check projects drifted and clean remote base evidence",
+      "reg.6990c2bdd562": "real event projection distinguishes unknown evidence from malformed or unrelated activity data",
+      "reg.fbd0ec75a906": "real event projection links the Orca binding, approval and receipts without emitting the source messages",
+      "reg.a7b49772660e": "timeline lists the full history, preserves nanoseconds and highlights only signed milestones",
+      "reg.ab39b8e24347": "timer, failure, retry and unknown events retain readable metadata without private payloads",
+      "reg.bc7a1cded313": "真实交付把候选、已批准的重测请求和下一轮实际回执绑定到同一 PR 与 SHA"
+    }
+  },
+  "test/delivery-readback.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "交付回读",
+    "selectors": {
+      "reg.42b07993003f": "在线 Run 分开返回 API 状态与实际执行状态，绑定只给分支与指纹",
+      "reg.9e49427bdcad": "签收记录没有执行状态时按最后一条带阶段的事件取阶段"
+    }
+  },
+  "test/delivery-source-timeline.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "交付来源时序",
+    "selectors": {
+      "reg.7468c5f2c2c4": "CI projection preserves the recorded conclusion or a still-running job",
+      "reg.22ca524b1b22": "GitHub job steps keep their original numbers, timestamp precision and safe display names",
+      "reg.daa2777a5b76": "every recorded CI conclusion has status text that reflects its outcome",
+      "reg.e6d0d707c899": "external records keep their source times and project only the bound candidate and required CI",
+      "reg.eff8833e7511": "mismatched workspace, report and check receipts cannot describe this signed delivery",
+      "reg.ce94b695b4f3": "missing sources stay independent and absent timestamps stay unknown"
+    }
+  },
+  "test/delivery-verification.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "验收证据",
+    "selectors": {
+      "reg.ed4a4e2c0ae7": "plan 与 finalize 子命令在多 runner 分片与跨 runner 重测合并下保持回执一致且失败闭环",
+      "reg.2b2b6fcfa306": "runIntegrationSuites 并行执行所选套件、传递入口并发度并在任一套件失败时返回 false",
+      "reg.bc4373aa0321": "重测 prepare 在 runner 内显式拉取最新目标分支与固定候选并本地合并，覆盖通过、基线引入测试失败与合并冲突"
+    }
+  },
+  "test/docs-links.test.mjs": {
+    "component": "documentGovernance",
+    "feature": "文档治理",
+    "title": "文档可达",
+    "selectors": {
+      "reg.366cd29d0fdb": "活文档中的相对链接均指向存在的文件和锚点，且不再链接已停用的 progress.md",
+      "reg.ae2a15961224": "活文档体积与行数均在上下文预算上限内"
+    }
+  },
+  "test/document-audit.test.mjs": {
+    "component": "documentGovernance",
+    "feature": "文档治理",
+    "title": "文档巡检",
+    "selectors": {
+      "reg.80ca2cab4b9b": "auditLiveDocuments 校验相对链接、跨文件锚点、忽略代码块并识别禁用目标",
+      "reg.480a6053b370": "auditLiveDocuments 检测预算超限、行数超限与超过 100KB 读取上限的文档",
+      "reg.cc6b8d8c77bd": "auditLiveDocuments 补齐 docs/explanation/ 体积预算与 docs/other/ 积压统计，并导出默认停用链接清单",
+      "reg.26c97a14fb90": "isLiveDocPath 识别活文档并排除历史快照与草稿目录"
+    }
+  },
+  "test/document-governance.test.mjs": {
+    "component": "documentGovernance",
+    "feature": "文档治理",
+    "title": "文档规则",
+    "selectors": {
+      "reg.a24a3cf6f213": "AC1: docs/history/ 超过 160 份不触发硬上限，接通 forbiddenLinks 并产出 5 分区台账与本机 Orca 对象库复用",
+      "reg.2c330450b319": "a shared topic layout update is proposed even when the older fixed directories already exist",
+      "reg.229981bae56d": "fixed layout migrates existing files and links in a checked separate worktree",
+      "reg.5e7c3d41f58a": "governance bounds retries and does not retry GitHub permission errors",
+      "reg.a671e9686908": "governance fetches only the pinned snapshot when the commit is unavailable locally",
+      "reg.22590ff7467b": "governance inspection, defaults, dispatch and client prompts do not require /to-spec or implement-spec",
+      "reg.e2b7927c8b52": "governance report attaches non-blocking live-doc audit with >100KB and broken-link warnings",
+      "reg.9a98acf5e07b": "governance retries the branch lookup, then reads the pinned Git snapshot",
+      "reg.10ba68c0dd51": "local Markdown tracker keeps task documents in .scratch and skips the GitHub template",
+      "reg.869bfadd0d9e": "local governance inspection uses the shared rules from the confirmed plan",
+      "reg.19cf36f98ee2": "migration blocks collisions and incompatible templates without overwriting files",
+      "reg.f6065326d558": "the rules document maintains the shared governance block and legacy rules asset is removed",
+      "reg.f01ccef7ba0a": "upgrading a CRLF unmarked 22a83bd governance document retires legacy boilerplate and applies cleanly",
+      "reg.14bed18b0880": "upgrading an unmarked 22a83bd governance document retires legacy directory and /to-spec boilerplate without duplication",
+      "reg.ce5bf8e16fce": "upgrading an unmarked bcbd621 or alignTopicRules governance document also retires legacy boilerplate"
+    }
+  },
+  "test/experiment-event-evidence.test.mjs": {
+    "component": "experimentTrace",
+    "feature": "对照试验",
+    "title": "事件归因",
+    "selectors": {
+      "reg.58f14d3b88a9": "event evidence extracts allowlisted business and technical fields from a local history",
+      "reg.1ed958fc572f": "event evidence retains only a check-link fact for unapproved URLs and skips malformed time or duration values",
+      "reg.dd88b10582c6": "layers returns raw-event evidence only for a trusted local capture"
+    }
+  },
+  "test/experiment-human-detail.test.mjs": {
+    "component": "experimentWorkbench",
+    "feature": "试验工作台",
+    "title": "试验详情",
+    "selectors": {
+      "reg.3decf4006aa0": "S03 重复候选详情明确说明回到原反馈并可点回对应事件",
+      "reg.afa3cab0b674": "mode 字典同时翻译发布方式与试验适配器",
+      "reg.6e5904e798d9": "已知 PR 详情用读回轮次和请求目标分别展示次数与编号",
+      "reg.f7bb967da529": "阅读视图能展开嵌套字段并点回原合并批准",
+      "reg.9ff1cf177e48": "首次找到原 PR 仅确认候选身份，CI 和批准仍在后续步骤",
+      "reg.24379b5cb916": "首次推送的阅读视图把恢复当时的零次建 PR 与后续创建分开"
+    }
+  },
+  "test/experiment-presentation.test.mjs": {
+    "component": "experimentWorkbench",
+    "feature": "试验工作台",
+    "title": "结果展示",
+    "selectors": {
+      "reg.73957edbd5f3": "三种来源均通过 layers 返回同序状态，旧摘要缺少结果时仅标记已记录",
+      "reg.f11a07846c8f": "固定试验按行展示执行状态、业务结果和恢复观察，各自保留原证据"
+    }
+  },
+  "test/gate-diagnostics-host.test.mjs": {
+    "component": "gateDiagnostics",
+    "feature": "门禁诊断",
+    "title": "诊断宿主",
+    "selectors": {
+      "reg.ca6e7192039f": "卸载会等待在途冒烟结束，隔离夹具照常清理",
+      "reg.46b7afcf3f8a": "诊断页面、真实健康与隔离冒烟都经插件自己的路由提供"
+    }
+  },
+  "test/gate-health.test.mjs": {
+    "component": "gateDiagnostics",
+    "feature": "门禁诊断",
+    "title": "诊断状态",
+    "selectors": {
+      "reg.f5bc296e709b": "publicationEvidence extracts passed and blocked publishing events from SQLite orchestrator events",
+      "reg.9481d68976ff": "readPublication reads directly from store.orchestrator without Temporal"
+    }
+  },
+  "test/gate-location.test.mjs": {
+    "component": "gateDiagnostics",
+    "feature": "门禁诊断",
+    "title": "门禁定位",
+    "selectors": {
+      "reg.2ed9c2d16ffb": "切换项目时写出的地址只带新项目，旧 Run 不留在链接里",
+      "reg.f8e19641bc67": "地址里的非法值一律视为未选择，不替换成别的对象",
+      "reg.53e8b04e6068": "深链接一次恢复项目、视图与 Run",
+      "reg.85794784f395": "缺省地址回到交付检查，不选任何对象",
+      "reg.129ad832cf03": "默认视图不写进地址，没有选择时地址只保留路径"
+    }
+  },
+  "test/gate-providers.test.mjs": {
+    "component": "gateDiagnostics",
+    "feature": "门禁诊断",
+    "title": "提供方适配",
+    "selectors": {
+      "reg.fe49cd30c992": "内置与追加目录中的 provider 都能被发现，无需改动路由"
+    }
+  },
+  "test/gate-publication-probe.test.mjs": {
+    "component": "gateDiagnostics",
+    "feature": "门禁诊断",
+    "title": "发布探测",
+    "selectors": {
+      "reg.21b4368f53a8": "initial push reports an unreadable scope extension ledger before any write",
+      "reg.476883f9dadc": "the publish preflight rechecks the original pin and accepts the same candidate after an audited grant",
+      "reg.fe7b61a72d24": "严格白名单在推送前拒绝清单外的普通改动，清单内的改动和敏感阻断照旧",
+      "reg.6260193a5e23": "关闭严格白名单时敏感路径仍在第一次外部推送前阻断",
+      "reg.63a355952324": "关闭严格白名单的新工单可以发布清单外的普通改动和新增测试文件",
+      "reg.8132b092f049": "发布探针在任何推送之前阻断敏感候选",
+      "reg.dd47b9253860": "发布探针把干净候选推送到隔离的本地裸仓",
+      "reg.a5df8f1656b7": "回报的路径模式与开工登记不符时在推送前拒绝",
+      "reg.2142792ab9c7": "替身拒绝未声明的 Git、GitHub 与 Orca 调用，不触达真实服务",
+      "reg.4a73a3dfcc75": "模式引入前固定了敏感路径策略的登记沿用原判断，不核对路径清单"
+    }
+  },
+  "test/gate-rules.test.mjs": {
+    "component": "gateDiagnostics",
+    "feature": "门禁诊断",
+    "title": "门禁规则",
+    "selectors": {
+      "reg.c4c47c5800fd": "CI 通过后首屏等待操作员批准",
+      "reg.14d655e8dc17": "Run 读不到或不属于当前项目时如实说明，不猜测结果",
+      "reg.d130089e5f74": "严格白名单的已发布候选在发布后未再被拒时标为通过",
+      "reg.20e6edcadd94": "交付检查定位严格白名单拒绝，原因来自原 Run 的失败事件",
+      "reg.2dc7c3c203e0": "交付检查定位模式引入前登记的清单拒绝",
+      "reg.4d4c7d24e242": "交付检查定位真实 CI 未通过，并把未进入的合并批准排在后面",
+      "reg.ca5174057216": "交付检查按真实历史定位当前等待：候选已发布，检查尚未回读",
+      "reg.1717c52a1d9e": "原工作树只按分支与指纹唯一核对，两个 Run 互不串用",
+      "reg.32a6061c653a": "已合并的 Run 首屏给出通过回执，证据链接指向原 Run 的事件",
+      "reg.5605d92e0544": "并行切片沿用收集时冻结的范围",
+      "reg.515eee39df9e": "签收索引缺少执行事件时不把任何规则标成通过",
+      "reg.23b72711c811": "规则目录覆盖交付和交卷前规则，各视图只取自己的作用域",
+      "reg.88cb2693a3ec": "证据或策略字段缺省时，门禁推导与聚焦均安全降级不崩溃",
+      "reg.416f818cc894": "阶段与执行状态词表沿用真实交付页",
+      "reg.ddb40758fe7e": "项目当前设置与已登记工单的固定范围分开显示",
+      "reg.b968b5065d61": "项目规则逐条平级显示，编辑能力决定入口，夹具规则不需要专用页面",
+      "reg.d2b5702b3cd7": "项目规则里的三条本地规则共用项目级钩子的安装状态"
+    }
+  },
+  "test/github-api-retry.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "接口重试",
+    "selectors": {
+      "reg.138006827f01": "isTransientReadError matches transient network/timeout errors and rejects 4xx or parse errors"
+    }
+  },
+  "test/github-initial-publication.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "首次发布",
+    "selectors": {
+      "reg.f199af0bbddb": "GET 缺少绑定字段时携 PR 编号保持 pending，完整回读后再确认",
+      "reg.d66b413c960b": "Git 读取不可用则保留已见 PR，原工作树移走后仍可只读确认",
+      "reg.3b18e908ad18": "POST 已给出 PR 编号但精确 GET 不可用时保留该编号并转人工",
+      "reg.106f2dbfdf1a": "POST 未返回 JSON 编号但服务端已创建时可按唯一 PR 列表恢复",
+      "reg.5d6c4915a68e": "PR 创建响应丢失后等待列表出现，再用精确 GET 确认同一绑定",
+      "reg.8f649276f622": "PR 详情仍显示原 SHA 时，独立回读远端 ref 能识别分支已移动或删除",
+      "reg.4cad9e91ea3d": "slice repair preflight requires the pinned Floor and rejects private paths even when reverted",
+      "reg.ff634a5266bf": "strict publication uses Git tree paths for directory prefixes and symlink entries",
+      "reg.fd66ff991b91": "两阶段之间远端移动、删除或不可读时禁止补推和建 PR",
+      "reg.a8e331f1732c": "主线前移时若远端已有分支、已有同源 PR、列表读取失败、目标历史改写或非单工单，均不返回 BaseBranchDiverged",
+      "reg.784ab4cd3380": "关闭的 PR、错误标记和候选 SHA 变化均为冲突",
+      "reg.7539e61f7c24": "写入前发现同源 PR 使用其他 base 时不创建第二个",
+      "reg.1a6e3d7ddecc": "写入前读不到同源 PR 或远端分支时标明读取受阻：远端零写入，恢复后只推送一次",
+      "reg.9760e8a00181": "写入前连目标分支都读不到也标明读取受阻：远端零写入，恢复后只推送一次",
+      "reg.c34408cd9f57": "准备建 PR 时重新核对本地 HEAD、允许路径和绑定候选",
+      "reg.0da08dc0a20f": "受管任务树的首次推送凭令牌放行；令牌缺失时推送被拒且远端零写入，重新安装只补令牌",
+      "reg.ae30293c7348": "受管单工单首次推送前主线快进且远端零写入时返回 BaseBranchDiverged，同步后可推送一次",
+      "reg.e1b66174b4b1": "同源 PR 指向其他目标分支时冲突",
+      "reg.f118c530ca41": "同源 PR 读回不完整、矛盾或先前所见编号已消失时拒绝写入",
+      "reg.f36b6ec56ce4": "唯一列表项字段不足时按编号 GET，完整记录可确认",
+      "reg.d348f6d630cc": "回读已有 PR 断连后复用原编号，零写入",
+      "reg.1679c3f3ecca": "多个同源 PR 始终是冲突且不会再次 POST",
+      "reg.243c4d7921b4": "已有唯一绑定 PR 由列表和精确 GET 复用，两阶段都不写入",
+      "reg.80249f0efe13": "建 PR 前保留敏感路径门禁的不可重试拒绝",
+      "reg.22808673acc3": "建 PR 前工单、列表或分支读取断连，沿同一候选重试只创建一次",
+      "reg.b0f60a12fe8d": "建 PR 回执给出不同编号后，只读核对固定到该编号",
+      "reg.aacaae40047d": "建 PR 已返回编号时先持久化编号，不依赖详情 GET 或列表回读",
+      "reg.cdfa329ac03d": "指定 PR 暂时不可读或证据不完整时保留编号，远端缺失、变化或离线按证据判断",
+      "reg.84fa0254989a": "指定 PR 返回另一个号码、旧候选或错误工作流标记时转冲突",
+      "reg.f26ecc8bd143": "推送前发现分支被抢占时保留远端，经普通 Git 错误和只读核对得到冲突",
+      "reg.2cac1d36b479": "正常的 PR 创建仍以一次 POST 和精确 GET 完成",
+      "reg.b602958e25ec": "满一页的普通预检会停下，恢复列表则完整分页",
+      "reg.6b9290383190": "独立建 PR 写入丢回执沿用建 PR 核对，恢复不补推",
+      "reg.6967bffb4f21": "首次推送只建远端 ref，准备建 PR 重验同一 ref 且仅发送一次 POST",
+      "reg.aa072a552634": "首次推送核对独立于工作树，缺失或读取失败保持待核对，绑定不符拒绝"
+    }
+  },
+  "test/github-merge-recovery.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "合并恢复",
+    "selectors": {
+      "reg.f7b9d99f250c": "候选变化或关闭但未合并的 PR 返回冲突，不再写入",
+      "reg.3bffaf9f1843": "写入前 CI 失败、候选变化或批准不符时拒绝，均不进入 pending 重试",
+      "reg.2de872746ac7": "合并 PUT 明确拒绝不算回执丢失，缺少 merged 布尔值则要求回读",
+      "reg.df627f2dfaf9": "合并写入后回执丢失：原批准可读后只读核对，最终确认同一候选",
+      "reg.6d2e5e080702": "合并前的两次读取之间同 SHA 的 CI 回到 pending：返回等待原因，未发送 PUT",
+      "reg.daf528faee61": "回读不依赖 Orca 或当前工作树仍在线",
+      "reg.6d7974ac46e6": "开放 PR 的预合并 SHA 不会被报告成合并 SHA",
+      "reg.c4ab5f47fa29": "批准原件不可读时等待，原件与 Workflow 不符时返回冲突",
+      "reg.f01dcc1517e8": "重测前原件内容冲突时沿原绑定失败路径拒绝，未调用 GitHub"
+    }
+  },
+  "test/github-publish-recovery.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "发布恢复",
+    "selectors": {
+      "reg.ca5e1f581bae": "a SHA already on GitHub cannot bypass local identity, diff or base checks during readback",
+      "reg.ac811985ffdc": "a disappeared branch stops publication instead of recreating the branch",
+      "reg.a9251725b747": "a dropped post-push GET permits a read-only check, a known third head or closed PR does not",
+      "reg.44a452cdab62": "a misbound PR, an unknown head, or a closed PR never authorizes a push",
+      "reg.c818cacfa0b9": "a remote base advanced by another clone cannot hide a closed PR or confirm a diverged H2",
+      "reg.614dfcfae07a": "both H1 heads remain pending; a PR claiming H2 with an H1 branch conflicts",
+      "reg.c89626534462": "lost repair push reply requires read-only reconciliation of the applied ref",
+      "reg.cbc7f6cf30d7": "pushes H2 once, then reads only the original PR until its head catches up",
+      "reg.70d0a73aa1e0": "read-only reconciliation reports conflicts on the bound PR and distinguishes unavailable evidence",
+      "reg.33b00c59ea0e": "readback checks the actual changed paths, even after a write timeout",
+      "reg.3bf56b1a2d06": "repair PR read failure before push permits retrying the original publication",
+      "reg.6fdee2cf5bac": "reuses H2 already visible on both the branch and the bound PR",
+      "reg.69b540855861": "six old post-push heads keep H2 pending until the seventh read confirms it",
+      "reg.9bf0eec33c1e": "waits for the bound PR to catch up with an already-published H2",
+      "reg.247bdc06aff7": "受管工作树的返修候选由平台凭令牌放行，推送命令行保持不变"
+    }
+  },
+  "test/global-trigger.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "全局触发",
+    "selectors": {
+      "reg.9d0d64015092": "AC3 conflicting named files and symlinks are visible and preserved",
+      "reg.56c3a6fbaf58": "AC3 global entries install, refresh managed drift, and remove only owned files",
+      "reg.1dc81cf77cce": "AC3 launcher routes from a nested Git directory to the pinned registration",
+      "reg.65418bce0a8d": "hook launcher execs only its four packaged scripts, preserving PID, stdin, arguments and registry across releases",
+      "reg.a8eb5dee282b": "hook launcher preserves unmanaged files, symlinks and multiply linked managed files"
+    }
+  },
+  "test/guard-floor.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "最低保护",
+    "selectors": {
+      "reg.0df4e30f2e10": "Floor intersections pick the narrower scope and reject fully denied scopes",
+      "reg.f06925af614e": "受管固定策略缺失或损坏拒绝写，未受管与完整旧策略保留语义",
+      "reg.efe4a0db707f": "合并独立下界，容器仅可收紧且严格白名单必须非空"
+    }
+  },
+  "test/hook-runtime-lazy-load.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "延迟加载",
+    "selectors": {
+      "reg.fa53241a4090": "repoHookConfigMaybePresent 仅在磁盘存在对应仓级配置时返回 true 且对异常路径安全返回 false",
+      "reg.c6fb4ddc51e3": "三类运行时 Hook 在无仓级配置的用户态常规路径下不加载 session-hook-config / codex-hook-trust / smol-toml",
+      "reg.062ed3b5fd45": "存在仓级 Hook 配置时运行时按需动态加载 session-hook-config 并正常核验让位"
+    }
+  },
+  "test/im-connector.test.mjs": {
+    "component": "imconn",
+    "feature": "外部通知",
+    "title": "外部消息连接",
+    "selectors": {
+      "reg.7110fed53109": "SSE does not count local snapshot and event handling against receive idle time",
+      "reg.6b1cc4d006fe": "communication client connects directly, bounds requests, rejects redirects and parses split SSE frames",
+      "reg.16686f5d9a79": "dedicated operator credential homes give each connector a different thread scope",
+      "reg.710bb0f2412d": "legacy uncertain inbox rows never adopt a rotated source credential",
+      "reg.75cae15ee65d": "one inbox claim owns the POST across connectors sharing a SQLite file",
+      "reg.fd2458ac673a": "overlapping source grants isolate operation keys and uncertain readback",
+      "reg.097ef1c5f9cd": "read nonce expiry retains the inclusive signed window and prunes old entries",
+      "reg.b12200f77664": "real 4330 source grant denies privileged routes and coordinates concurrent plain comments",
+      "reg.fc317499e93c": "real SSE resumes and backfills snapshots, while platform wake, claim, approval and read state stay independent",
+      "reg.5a4043379f04": "snapshot rendering and staging yield before publishing the watermark",
+      "reg.d7d28d7b99a6": "standalone process uses its own source token, database and provider bridge, then stops independently",
+      "reg.a1c659369bb0": "webhooks verify the raw bytes and keep forbidden actions outside the communication client"
+    }
+  },
+  "test/initial-publication-presentation.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "首发状态",
+    "selectors": {
+      "reg.fe093cf1cbca": "Worker 已重启而尚无回读时，历史能显示当时的等待状态",
+      "reg.0ec207fa0991": "does not project a confirmed PR when its repository response differs from the original binding",
+      "reg.a527396d06da": "projects initial PR creation after a lost reply, same-Run recovery, and CI in event order",
+      "reg.6868550b3137": "工作台在本地与归档轨迹均能依次展开待核对、已确认和对应的调度事件",
+      "reg.c1fe6e1edbe9": "首次推送的恢复投影拒绝另一分支或另一 Run 的证据",
+      "reg.0b3736a06f12": "首次推送的独立事件区分重启时零次建 PR、只读核对后一次建 PR"
+    }
+  },
+  "test/integration/baseline-4449faf-hooks.test.mjs": {
+    "component": "experimentTrace",
+    "feature": "对照试验",
+    "title": "钩子基准",
+    "selectors": {
+      "reg.19d946b8010b": "a contention observer that always starts after release exhausts its overlap retries",
+      "reg.d2df0674990a": "isolated Hook smoke reports every cold, hot and SQLite contention group from a special-character checkout"
+    },
+    "special": [
+      "reg.19d946b8010b",
+      "reg.d2df0674990a"
+    ]
+  },
+  "test/integration/baseline-4449faf-independence.test.mjs": {
+    "component": "experimentTrace",
+    "feature": "对照试验",
+    "title": "基线隔离",
+    "selectors": {
+      "reg.6870f4f218e3": "independence report agrees with the actual S11 task entry evidence"
+    },
+    "special": [
+      "reg.6870f4f218e3"
+    ]
+  },
+  "test/investigation-wake.test.mjs": {
+    "component": "investigations",
+    "feature": "需求澄清",
+    "title": "调查唤醒",
+    "selectors": {
+      "reg.efbbe2294fe1": "a busy bound session is woken once after becoming idle, including concurrent controller polls",
+      "reg.af6a7d40fa91": "a lost wake receipt is read back with its original request and never resent after restart",
+      "reg.6b00adaac2b3": "changed bindings, inactive repositories, and legacy dispatch intents do not wake a session"
+    }
+  },
+  "test/issue-admission.test.mjs": {
+    "component": "issueObserver",
+    "feature": "工单跟踪",
+    "title": "工单准入",
+    "selectors": {
+      "reg.b0b85dfa9470": "#392 AC1: issueCard parses optional excluded headings and keeps legacy card keys unchanged when absent",
+      "reg.a8c965572ecc": "Issue preview and required intake share the task card contract",
+      "reg.7f3e6bafb919": "authoritative Issue admission uses the container override before readback and rechecks it at reservation"
+    }
+  },
+  "test/issue-approval.test.mjs": {
+    "component": "issueObserver",
+    "feature": "工单跟踪",
+    "title": "工单批准",
+    "selectors": {
+      "reg.45646b4d4254": "an unreadable Issue cannot supply a version to the diff or replace an approval",
+      "reg.e242af05ca22": "approval decisions are pinned, isolated, idempotent, and diagnosable (AC2)",
+      "reg.9b20286858f6": "only the bound session confirms the receipt, both entries remain available",
+      "reg.0435be8fa106": "project CLI advertises preview, approval, readback, and diff commands",
+      "reg.42dd2b3bc9b8": "reservation-lock check reports revisions, field-level changes, and recovery commands",
+      "reg.3b83ed6f0cec": "same decision id concurrent retries ignore differing decision timestamps",
+      "reg.87ae59fa7587": "verified but incomplete Issue exposes its actual revision, while approval stays on the last complete card"
+    }
+  },
+  "test/issue-delegation.test.mjs": {
+    "component": "orcaRun",
+    "feature": "会话执行",
+    "title": "委托执行",
+    "selectors": {
+      "reg.8eb5ac1a061a": "#112 AC1–AC4: only the original main session receives the full review of selected A or integrated C",
+      "reg.534597834e0c": "#113: 冻结 A/B、停用续办、归集原回执并交回所选版本",
+      "reg.2755a1a0a59b": "#123 AC2: 停用命名开关后新建的 Worker 树保留初始名称，续办只按现值记录",
+      "reg.e24630c26201": "#124: 候选委托随 writer claim 登记任务绑定，源仓里的项目级钩子只拦候选树",
+      "reg.b2d252ac40bf": "#145 AC1–AC2: 简报写明字段上限，超限可按字段修正并由同一委托补交结论",
+      "reg.52ee62661a67": "#145 AC3: 未完成的审查委托可撤回且重复撤回幂等，重新派发沿原请求去重",
+      "reg.dc255698a4f3": "#180 AC5: 审查简报要求核对活文档是否随代码同步，并把历史过程快照排除在外",
+      "reg.47362458799b": "#195 delivery and manual review use repository settings and reconcile the frozen dispatch",
+      "reg.5cda3aff278c": "#309 a 4330 restart replaces a dead Run pin while the writer is still reserved",
+      "reg.faf427161ecb": "#309 a lost run-create reply is recovered without creating a second Run",
+      "reg.76e6a4929bee": "#309 a readback refusal preserves an attempted writer and its original Run",
+      "reg.cce7b4ac9c49": "#309 a refusal with request and turn identifiers preserves the attempted writer",
+      "reg.3a7c5bcc9397": "#309 an explicit terminal takes precedence and a reserved delegation keeps its pinned Run",
+      "reg.ba8789a44d96": "#309 concurrent background reviews and manual delegation recover lost receipts from their own Runs",
+      "reg.f13d51ccf992": "#309 unavailable 4330, unhealthy terminal and Run creation fail before the writer attempt",
+      "reg.8413fa1f5b76": "#389 A2 a replacement terminal waits for proof of the previous Run before taking over a reserved writer",
+      "reg.279917dd6927": "#389 A2 incomplete or contradictory run-create evidence cannot fall back to a matching Run list",
+      "reg.5b0d4a63cc91": "#389 A2 reopens the original run-create request when the Run list has lost its coordinator",
+      "reg.806222e6c644": "#392 AC2: independent review frozenBrief forwards issueCard scope/excluded and enforces non-expansion red line",
+      "reg.93070829ad18": "#448 AC1: manual chat-coordinator delegation recovers from worker-start requestSent=false without forcing terminal coordinator",
+      "reg.a1e7d867d0b2": "#448 AC2: contradictory evidence on worktree create or worker-start stays read-only pending and never resends",
+      "reg.fadbe69b4f37": "#448 AC2: post-create observation/naming refusal and lost create receipt never reset treeAttempted",
+      "reg.0f2ec0ed418e": "#448 AC3: concurrent reentry during unsent worktree create and worker-start preserves single external write",
+      "reg.d1512c8fba5f": "#448 AC3: post-dispatch readback refusal with requestSent=false preserves attempted claim and reconciles single dispatch",
+      "reg.979dd79f9afe": "#448 AC3: restart after unsent worktree create or worker-start recovers from SQLite without duplicate writes",
+      "reg.b11f32fff795": "#448 AC3: withdrawn delegation blocks reset and stops further external writes",
+      "reg.cafec63d4247": "AC1/AC2: original Issue owns the delegation and lost tree or dispatch receipts never create parallel work",
+      "reg.ef65282f88b4": "AC2/AC3: competing submissions share one operation and scope or target drift stays blocked",
+      "reg.ff96b5d9141c": "AC4/AC5: quoted, historical, hypothetical and listed quantities cannot authorize a current dispatch",
+      "reg.14fda8ec7287": "AC4/AC5: the current entry records the single choice, then a new double decision adds only B",
+      "reg.dff1b6ed8471": "AC4: already confirmed double uses the original user event, with no Worker when the extension is absent",
+      "reg.c68b12196933": "AC6: a terminal Worker is confirmed by the original durable input and target session",
+      "reg.542ba8c5962e": "AC6: ordinary work and a Reviewer use the same ownership, path authorization and reconciliation",
+      "reg.7864e5608788": "TD-01a AC1/AC4: review severity contract, threat-model brief, legacy idempotency, and review.reported breakdown",
+      "reg.1a1b0f472b9c": "TD-01a B2: legacy v1/v2 Runs dispatch strict-findings brief while v3 Runs dispatch blocking/advisory brief",
+      "reg.532a800e48c8": "authoritative B reservation without a native launch rechecks the switch on same-key retry",
+      "reg.d966a80e5f95": "authoritative delegation rechecks the selected container before B and resumes after B without the legacy archive",
+      "reg.77b5342c1c1c": "candidate delegation from an open issue verifies the hook closure for its strict prefix pin",
+      "reg.3a9f06b4efec": "delivery review aligns diffBaseSha to verified synced main (merge/rebase) and rejects unverified bases",
+      "reg.4d4455b05911": "v1 review reads the current profile after Git proof, both to adopt a pre-review and to reserve a new one",
+      "reg.6ac30f522ebb": "审查简报要求核对活文档防膨胀与可机械判定约束下沉",
+      "reg.bacd04bd8737": "调查和测试委托保留自由目标，并引用登记的工单卡供回报偏差"
+    },
+    "runtime": {
+      "reg.1c93496943fd": "#309 no_active_sender_terminal refusal leaves an unsent writer for the next attempt",
+      "reg.c3d648f0db6a": "#309 session_caller_chat_not_declarable refusal leaves an unsent writer for the next attempt",
+      "reg.f25124318bbd": "#309 explicit requestSent false permits retry of an unsent run-create",
+      "reg.7c87aed5925f": "#309 local ENOENT permits retry of an unsent run-create",
+      "reg.a8c54ff6e2ed": "AC4: 完整批准原句经原会话入口沿用单候选，零重复提问",
+      "reg.faa8d4813655": "AC4: 引用前一问后明确答复经原会话入口沿用单候选，零重复提问",
+      "reg.b2a3785fab40": "#448 AC1/AC2: worktree create requestSent=false without receipt resets attempt, reports unsent and recovers",
+      "reg.726c2dbb1251": "#448 AC1/AC2: worktree create effectsApplied=false without receipt resets attempt, reports unsent and recovers",
+      "reg.91680f3e0c28": "#448 AC1/AC2: worktree create spawn ENOENT without receipt resets attempt, reports unsent and recovers",
+      "reg.a2bbafb89896": "#448 AC1/AC2: worker-start requestSent=false without receipt resets writer claim, reports unsent and recovers",
+      "reg.1bb37f7bd89e": "#448 AC1/AC2: worker-start effectsApplied=false without receipt resets writer claim, reports unsent and recovers",
+      "reg.a462061b81e1": "#448 AC1/AC2: worker-start spawn ENOENT without receipt resets writer claim, reports unsent and recovers"
+    }
+  },
+  "test/issue-intake-presentation.test.mjs": {
+    "component": "issueObserver",
+    "feature": "工单跟踪",
+    "title": "受理展示",
+    "selectors": {
+      "reg.d7ac40772176": "旧 CLI 没有启动 Workflow，实际拒绝证据仍能定位两个版本的第一步差异",
+      "reg.9f168c6a9a8e": "缺少实测或账本存在副作用不能报告旧 CLI 预期拒绝"
+    }
+  },
+  "test/issue-observer.test.mjs": {
+    "component": "issueObserver",
+    "feature": "工单跟踪",
+    "title": "状态观察",
+    "selectors": {
+      "reg.a0e1372cdd64": "#392 AC1: observerLedger and issueObserver preserve optional issueCard.excluded without adding keys when absent",
+      "reg.a1818974211f": "AC1–AC4 AC6–AC9 配置独立，关闭页面后原会话恢复与拟交付均核对，无 Worker 工单可停用并继续交付",
+      "reg.85d6ac9ca93b": "AC5 AC8 进度与单候选不会启动核对；列表异常保留选择和历史，继续办理时不替换类型",
+      "reg.bee0c4644e6a": "AC5 Antigravity 只读观察者写入仅放行 finish 的 PreToolUse 拦截器、经 stdin 传输并最佳努力清理会话",
+      "reg.82bff2b8a51d": "AC6 Antigravity 绑定主会话跨启动实例恢复触发一次观察者，新会话、同实例连续轮次与同边界重入不重复触发",
+      "reg.8f0d573d82ce": "AC6 Orca 只沿原会话和正确仓库取类型，兼容已提交草稿的主树，拒绝别单/错仓/多位置",
+      "reg.fc1cbf7159e8": "AC7 只读执行按选定类型调用 CLI，保留原生完成回执",
+      "reg.bea2e379bc67": "P1 非 Orca 同终端二次重启 agy -r（TERM_SESSION_ID 与 ORCA_TERMINAL_HANDLE 相同但进程不同）识别为新恢复实例",
+      "reg.f1539af74183": "observer inherits global and repository defaults, freezes scheduled models and supports thread override and reset",
+      "reg.c1a2dc5ad65d": "原 Worker 通知只在 issue-ready 时经同一观察步骤，准备期间无用户交付事件"
+    }
+  },
+  "test/issue-review-resilience.test.mjs": {
+    "component": "issueObserver",
+    "feature": "工单跟踪",
+    "title": "审查恢复",
+    "selectors": {
+      "reg.bb85d3b9367c": "AC1: communication submit-review blocks malformed/oversized input locally without calling orca send, and forwards valid payloads",
+      "reg.165eab30f21d": "AC1: normalizeReviewConclusion splits side/location/severity error codes with exact field paths and actual values",
+      "reg.0b5d9de5cd52": "AC2: classifyDeliveryReviewFailure classifies malformed submission, dead worker exit, and transient sender-unavailable",
+      "reg.228d12560da3": "AC2: inspectOrcaWorkerLifecycle normalizes live/exited/released/failed states and treats unreachable probes as unavailable",
+      "reg.ad400ba1f08a": "AC2: reviewerBrief points to submit-review with injected command and retry failure summary while keeping legacy brief clean"
+    }
+  },
+  "test/issue-worker-report.test.mjs": {
+    "component": "orcaRun",
+    "feature": "会话执行",
+    "title": "执行回执",
+    "selectors": {
+      "reg.a5d9780977ce": "#389 A3: 告警写入失败不阻塞同批报告，原件可以重试，写入前复核委托",
+      "reg.fdb96e46cee8": "#389 A3: 告警按邮件和派发原因分别去重，重启后可以按原邮件离线核对",
+      "reg.445e1268eaa5": "#389 A3: 旧委托的告警发送者暂不可查时，同批正式报告仍可独立核对",
+      "reg.a0158a08f7cf": "#389 A3: 错归属和冒用的无窗格告警不入库，结构化 escalation 仍按原规则核收",
+      "reg.bf1c5e5df5f2": "AC1/AC2 exact native ID recovers outside the first inbox window and replays from SQLite after Orca exit",
+      "reg.0d78007f6239": "AC1/AC2/AC4 AO reports use original native sender, recipient and delegation and deduplicate by report key",
+      "reg.39e3ff8ba96f": "AC3/AC5/AC6 main receives and notifies only in the three issue cases, with durable per-delegation readback",
+      "reg.8de7ee0f1015": "休眠时后台核对活跃委托，Worker 和独立审查入库后均进入待办",
+      "reg.f173d4c67d17": "后台采集在 stuck 后继续轮询，恢复与交卷报告仍唤醒主会话"
+    }
+  },
+  "test/issue-worktree.test.mjs": {
+    "component": "worktrees",
+    "feature": "工作树管理",
+    "title": "工单检出",
+    "selectors": {
+      "reg.e23ef0f9680e": "#123 AC5: Orca 拒绝、回读超时或写入后回读不明时显示名记为待补，开工照常推进",
+      "reg.9d55072cf626": "#123 AC5: 命名结果在建树后立即交给控制端落库，早于执行会话启动；启动待核对时这次尝试也不丢",
+      "reg.31afa8ab600b": "#447 AC1: pre-create repo list and Git query failures carry preCreateReadUnavailable and recover with the same frozen plan",
+      "reg.02b5d5de1ab0": "#447 AC2: identity changes, branch conflicts, post-create errors and recovery reads never set preCreateReadUnavailable",
+      "reg.9e19960018f0": "XIESHU_ORCA_AGENT=antigravity controls launch and read-only session recovery",
+      "reg.77e21134524e": "a definite writer launch refusal leaves the original claim reserved for another attempt",
+      "reg.aee18d05a0cb": "a writer launch refusal with a native operation key stays pending on that key",
+      "reg.594b42197f58": "candidate launch brief carries the pinned basis, evidence requirements and stop marker",
+      "reg.6d7897e71cc6": "invalid XIESHU_ORCA_AGENT is explicitly rejected before launch or recovery",
+      "reg.74f604c71856": "issue dispatch checks the native source repo and its live Git origin before starting Claude",
+      "reg.8ff7113677bc": "issue launch preserves the initial SHA after a fast candidate and requests the native issue link",
+      "reg.ac5664022eb0": "issue tree plans freeze the registered display title independently of the launch brief",
+      "reg.8c65901d8fc5": "launch brief leaves a thread already bound to its main session to that session and asks for a relay report",
+      "reg.c1044e5d1196": "managed launch brief gives the original agent the scoped task conversation commands",
+      "reg.2963f863c783": "missing receipt uses read-only evidence and never recasts a later HEAD as the baseline",
+      "reg.899c090b0bc9": "native launch error retains the host key and replays precisely that request",
+      "reg.63b2285a4ae4": "native remote refresh binds the fast-forward creation SHA in both launch and read-only recovery",
+      "reg.033b0d203b03": "recovery refuses a foreign issue, a different journaled prompt, and a second agent",
+      "reg.bd619b5d1352": "saved atomic create-and-launch plans require unambiguous evidence before a fresh attempt",
+      "reg.882522bd1536": "workspace writer launch passes configured XIESHU_ORCA_AGENT to Orca",
+      "reg.50731b173385": "任务绑定由控制端注入的回调给出：随 claim 首次登记写入源仓公共目录，工作树私有目录保持原状",
+      "reg.a109339f3838": "只读验收的提示同样按任务对话归属分支：本会话将成主会话时发结论，否则写进收尾报告待转述"
+    }
+  },
+  "test/known-pr-readback-presentation.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "存量PR核对",
+    "selectors": {
+      "reg.5139fcc98d88": "confirms only the saved PR number and exact candidate and links the later CI read",
+      "reg.09cf905d573b": "exposes PR creation and readback evidence in the event detail projection",
+      "reg.04be437dabbb": "omits the restart row when the run or either worker identity differs",
+      "reg.91f5e80478bb": "shows a created PR number as pending until the exact PR and ref are confirmed"
+    }
+  },
+  "test/lab-layers.test.mjs": {
+    "component": "experimentTrace",
+    "feature": "对照试验",
+    "title": "试验分层",
+    "selectors": {
+      "reg.07f9fc0eb10f": "attaches measured adapter observations with safe, checkable values including all three gate counterexamples",
+      "reg.5ff501c9db7e": "connects an observed feedback write and explicit recovery to the same failed Activity",
+      "reg.6229c97fabfb": "distinguishes a pending readback with missing feedback from a later match for the same operation",
+      "reg.4563365a5f57": "keeps failed, timed out, cancelled-pending, missing-result, unknown activity and retry facts distinct",
+      "reg.bf675efae92f": "links an explicitly completed same-SHA null reread to its one acknowledged feedback",
+      "reg.2ea957dc1313": "merge receipt evidence links the approved write, replacement Worker and read-only confirmation",
+      "reg.c446d82fd65c": "pre-publish review reads and watches belong to the appropriate report layers",
+      "reg.c438acdd0f85": "projects every Temporal event in numeric order with linked business facts and technical task rows",
+      "reg.ff3f4aafab7a": "projects read-only feedback checks with the failed candidate and the original send event",
+      "reg.73280bed066d": "publication readback shows the old PR head separately from the pushed SHA, with same-run Worker evidence",
+      "reg.6238297f59da": "returns missing coverage without raw history and derives terminal phase when state is unavailable"
+    }
+  },
+  "test/lab-trace.test.mjs": {
+    "component": "experimentTrace",
+    "feature": "对照试验",
+    "title": "编排追踪",
+    "selectors": {
+      "reg.8a698bc51649": "a verified running observation makes the failed merge task comparable without inventing a final phase",
+      "reg.e4ced7313571": "collapses repeated reads for one candidate while preserving every Temporal event id",
+      "reg.78e9a58299db": "compares semantics across different event ids, SHA, PR, URL, and build id",
+      "reg.ce556dcb437c": "distinguishes CI failure from activity failure and keeps unknown activity stages visible",
+      "reg.3cd64563316e": "projects safe steps, removes empty and pending reads, and orders approval request before merge response",
+      "reg.23442853da96": "reports the first business divergence and refuses cross-scenario comparison",
+      "reg.7f38855ce1b2": "represents missing history or state as incomparable without exposing supplied error text",
+      "reg.797855d0512b": "uses a terminal workflow failure over a passed cleanup verdict without publishing its payload"
+    }
+  },
+  "test/lifecycle-drain.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "实例排空",
+    "selectors": {
+      "reg.b8e9822be3a4": "a late intake still fences writers when draining postpones merging two legacy instances",
+      "reg.e71dff86302d": "draining scope allows read receipts, fences a new session binding and sees wakes from a legacy connection",
+      "reg.3ad26f96e9f7": "in-flight Temporal runs, a failed query and missing probe each keep container draining",
+      "reg.0d7984f623cb": "instance drain fences bindings and thread creation through draining and tombstone",
+      "reg.9bacb0aa9ce8": "late writer reservation resolves the draining instance by workflow after a writable reopen",
+      "reg.23e91669fd0f": "legacy wakes on a late bare workflow thread keep its instance draining",
+      "reg.b5c29a790662": "local operations, both kinds of wake and unreleased bindings each hold the instance in draining",
+      "reg.00ee42f280d9": "pending tombstone survives a cleanup failure and writable reopen, preserving shared resources",
+      "reg.7aaed7f8992d": "same-generation final transaction rechecks local evidence and rejects a changed generation",
+      "reg.84f62c8e172a": "source Git writer claims block in each active phase and an unreadable claims DB fails closed",
+      "reg.e4243ae68a3f": "writer claims use the registered source repo and reject a conflicting explicit path"
+    },
+    "runtime": {
+      "reg.a36562c967e2": "a completed issueTaskIntake identifies a draining issue thread's intake writers",
+      "reg.90e07a4f4904": "a completed parallelSliceCollection identifies a draining issue thread's intake writers"
+    }
+  },
+  "test/live-delivery-catalog.test.mjs": {
+    "component": "ui4328",
+    "feature": "工作台导航",
+    "title": "交付视图",
+    "selectors": {
+      "reg.42d211de4bee": "同一 Workflow 与 Run 的已签收证据优先，并且列表去重",
+      "reg.a38cd65a6dff": "在途执行覆盖旧归档作为任务默认入口，显式 Run ID 保持事件链接稳定",
+      "reg.29cd6367c011": "实时数据源离线时签收记录仍可读并报告状态",
+      "reg.f6e7306d06da": "签收机只有索引时仍可从同一 Run 回看完整轨迹及未列为重点的事件"
+    }
+  },
+  "test/live-delivery-http.test.mjs": {
+    "component": "ui4328",
+    "feature": "工作台导航",
+    "title": "交付只读接口",
+    "selectors": {
+      "reg.7b148001da21": "数据源不可用时保留 503 状态",
+      "reg.86f97b610582": "真实交付页分别链接候选和合并前测试的具体轮次，并区分请求与已执行的 SHA",
+      "reg.14b321230727": "真实交付页同步只读展示匹配候选 SHA 的代码治理门禁明细与冲突警示，缺失或 SHA 不符时保持原样（AC1, AC2, AC3）",
+      "reg.1ab3ae1bd1b9": "真实交付页对 evaluating-gates/closed/cancelled/failed 显示清晰中文，且不将核验失败的完成态回退成已合并",
+      "reg.97fbc1d568ba": "真实交付页恢复带项目的事件链接，老链接照常打开，别的项目的任务随链接清空",
+      "reg.8a52c91067e6": "真实交付页按接入项目筛选任务，链接、刷新和前进后退保留项目",
+      "reg.58a56b7bfc85": "真实交付页按能力切换同工单的只读验收和单 PR 实例",
+      "reg.31964086689e": "真实任务列表提供实时数据源状态，旧 API 保持数组",
+      "reg.a8b675baab29": "详情与事件路由把显式 Run ID 交给只读记录服务",
+      "reg.f22b17fee713": "项目接入入口缺席或读取失败时，真实交付页照常浏览"
+    }
+  },
+  "test/main-agent-drive.test.mjs": {
+    "component": "bus4330",
+    "feature": "通信服务",
+    "title": "主会话驱动",
+    "selectors": {
+      "reg.91f33f1f6b77": "TD-01b AC4: awaiting-review-risk-decision 在无更优先待办时投影为 WAITING_HUMAN",
+      "reg.a17ad0176190": "Worker、独立审查、CI 和子交付均须有外部运行证据",
+      "reg.5239930b3030": "待认领和已认领未结项续办优先；办结、旧快照和操作端模式按各自证据处理",
+      "reg.2a68cfe940bd": "明确待办优先于一般人工和外部等待，核收与已读分别清理待办",
+      "reg.7282306588e3": "显式阻塞覆盖先前待办，继后的真实用户留言或答复解除阻塞",
+      "reg.73b0cc09f2b5": "本事项终态优先，历史告警仅在原工作仍未推进时高亮",
+      "reg.125191c04667": "调查预览、已批准、待核对、派发和调查结果各走自己的交接点"
+    }
+  },
+  "test/orca-model-catalog.test.mjs": {
+    "component": "agentProfilesPage",
+    "feature": "Agent配置",
+    "title": "模型目录",
+    "selectors": {
+      "reg.9694852cd6b9": "reads model catalogs for the selected Orca agent through ORCA_CLI_COMMAND"
+    }
+  },
+  "test/orca.test.mjs": {
+    "component": "orcaRun",
+    "feature": "会话执行",
+    "title": "本机会话",
+    "selectors": {
+      "reg.41d61066f4ff": "#309 creates a Run with a validated coordinator, objective and native receipt",
+      "reg.f1335f89f045": "#309 native errors retain explicit pre-effect refusal from Orca",
+      "reg.2fe939902a52": "#389 A2 an incomplete or inconsistent Run response keeps its mutation key for readback",
+      "reg.904778e18bbf": "#389 A2 malformed pending identities cannot select an unbound Run or change the lookup command",
+      "reg.f76d2321a940": "#448 nativeWriteUnsent accepts clean unsent/no-effects proofs and rejects contradictory evidence",
+      "reg.0e147046ca22": "a bound done panel and a final error identify one stopped turn even without history.state",
+      "reg.187f9e6739c7": "a closed panel with a confirmed writer claim is still unavailable for feedback",
+      "reg.21d8fdf5779f": "a stop report in the bound session supplies no candidate even with an earlier matching HEAD",
+      "reg.4fc0d8a9b1c0": "an explicit feedback check only reads the matching attempted operation",
+      "reg.702229f2f871": "base-drift feedback omits pr, includes drift metadata, and classifies closed panel before intent as FeedbackTargetUnavailable",
+      "reg.869ee4e73e1a": "cancelling a candidate watch stops the HEAD wait before another checkout read",
+      "reg.c99c4ed4dff4": "candidate watch bounds valid HEAD lag and stops immediately on a changed binding or invalid SHA",
+      "reg.11f0a3ea7b9a": "checks history and rejects competing or inconsistent active sessions even with a confirmed claim",
+      "reg.ac3eff03b2ba": "competing senders reserve one attempt and a late send error preserves a recovered receipt",
+      "reg.51f8258330ea": "delivery startup checks the current owner and fences released receipts without creating a legacy store",
+      "reg.ea2b7fed089e": "does not treat a working panel as complete without the exact final candidate evidence",
+      "reg.dd8f33c56393": "feedback checks the active writer at send time after a legacy startup, release, and reassignment",
+      "reg.8e82c6ec6e7b": "feedback keeps its original intent on conflicting native send receipts",
+      "reg.e229b6c1d274": "legacy unattempted intents can still reserve their first transport exactly once",
+      "reg.6f682f03fd4c": "never resends an uncertain ordinary send and rereads the original session",
+      "reg.8b8c3109fb2d": "reads a completed candidate when its single panel remains working",
+      "reg.9b5ff093410c": "reads the completed candidate from a closed panel with a confirmed writer claim",
+      "reg.2c21b1f3a9f3": "reads the last line of the final completed assistant answer and accepts repository slug",
+      "reg.6dc48019149b": "rechecks the full checkout only for a mismatch between valid HEADs",
+      "reg.e1fd2fc14377": "recovers a matching original session message without another send",
+      "reg.3d5ef8e1fbcf": "recovers the original Orca inbox message, rejecting quotes, other subjects and recipients",
+      "reg.43a2784993a4": "rejects a closed panel without a matching confirmed writer claim",
+      "reg.de29bd640fa4": "rejects a non-unique or unbound session and repository or branch mismatch",
+      "reg.47472bf8db50": "renders reviewFeedback block for pre-publish and pre-merge while reconciling legacy v1 intents byte-for-byte",
+      "reg.ee40e1e7ba49": "requires an explicit local feedback receipt directory before sending",
+      "reg.37d5302b62b2": "run-create keeps the same recovery identities on successful and failed envelopes",
+      "reg.c8466fa36120": "sendFeedback resolves coordinator --from with clean env and rolls back only explicit pre-send refusals",
+      "reg.abe90b841c27": "sends once with ordinary send behind an exclusive receipt and stores the local message id",
+      "reg.3435edbfbe71": "throws on a mismatched Orca identity before reading a session",
+      "reg.6c1e17e736e6": "uses only the final answer last line and returns null for missing, repeated, unfinished, or stale candidates"
+    }
+  },
+  "test/orchestration-board.test.mjs": {
+    "component": "orchestrationBoard",
+    "feature": "编排看板",
+    "title": "编排展示",
+    "selectors": {
+      "reg.ded535c17241": "renderDaemonSystemdUnit emits a single static xieshu-daemon.service unit"
+    },
+    "runtime": {
+      "reg.d01f4e27ec2d": "deploy-verify approval button submits the fields bound to the selected wait",
+      "reg.76196e9af32c": "clarification approval button submits the fields bound to the selected wait"
+    }
+  },
+  "test/orchestrator-coordination.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "调查审批、子任务汇聚和会话回收",
+    "selectors": {
+      "reg.e3f221684fb6": "只有内核可按子任务实际状态汇聚，HTTP 和调用方自称 kernel 都不能裁决",
+      "reg.79742077739e": "静态计划、嵌套计划和直接指定父任务都受同一仓库范围约束",
+      "reg.a133bcb65c69": "Lead 的动态计划在创建第一个子任务前校验全部后代，越界时父任务明确失败",
+      "reg.e6926ebbc609": "调查卡绑定主题、版本和完整范围，批准后只向独立只读子任务派发所示简报",
+      "reg.847475c65c35": "启动中取消，迟到的写会话仍由原锁保护，直到宿主确认停止",
+      "reg.12e24a2ab6df": "默认 Orca 取消沿用原会话回读，子会话未结束时父子均待回收",
+      "reg.2c60ab981db7": "写会话启动回执丢失后取消，按原操作键找回写者，确认前不解锁也不重发",
+      "reg.b6a9e44790ad": "原操作键在停止写入前持久化，成功回执返回前不放行原工作树",
+      "reg.31b85de35cf9": "业务失败也须等写者退出，恢复时保留最初的失败原因"
+    },
+    "runtime": {
+      "reg.362775e7a3c0": "拒绝停止时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者",
+      "reg.a3bfe7a7eb6e": "缺少停止能力时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者",
+      "reg.19224e3376ba": "停止回执不明时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者",
+      "reg.b9d91408d91c": "停止回执错绑时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者",
+      "reg.7690f02c9184": "批准后关闭项目开关，恢复调度也不得派发",
+      "reg.106e2f83f59e": "批准后替换简报，恢复调度也不得派发"
+    }
+  },
+  "test/orchestrator-deployment.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "部署与回滚回执",
+    "selectors": {
+      "reg.ef27971af958": "lost deployment and rollback replies survive SQLite reopen and delayed readback without resending",
+      "reg.3bb174eecb3a": "a rollback already applied after rejection needs only its receipt and a healthy restored version",
+      "reg.d02e2c2564e5": "a lost production reply cannot be confirmed by another operation or by replaying the deployment",
+      "reg.a45c2caa5fa3": "a deployment with missing or contradictory evidence cannot start verification or compensation",
+      "reg.3eb96eb713eb": "contradictory or malformed health evidence blocks promotion even when ok is true",
+      "reg.4c164e313cb5": "rollback needs the observed previous SHA and a passing health check before recording success",
+      "reg.d01512cefcce": "resuming a pre-upgrade deployment with a divergent recorded version blocks health checks and approval",
+      "reg.285f3ccb2d6e": "readback must identify the original operation even when the requested version matches",
+      "reg.e8aaf3c3e69b": "a failed production checklist triggers verified rollback in both environments in reverse order",
+      "reg.c42d7a9c2a50": "rollback preflight rejects another environment even if its release owner and SHA match"
+    }
+  },
+  "test/orchestrator-e2e.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "端到端流程",
+    "selectors": {
+      "reg.64fc04f7165f": "E2E: 4330 HTTP /api/runs, /api/waits/:id/resolve, /api/locks, and SSE /api/events",
+      "reg.6a8b105b79ac": "E2E: deploy-verify exclusive env:* lock queuing and Saga rollback compensation on failure",
+      "reg.779edd10c1c9": "E2E: parent-multi-agent parallel collaboration (1 parent + 3 children) & cascade cancellation",
+      "reg.03f7378afc78": "E2E: review 3-round circuit breaker halts for review_risk decision and honors risk acceptance",
+      "reg.d6684e6ffbad": "E2E: deploy-verify production rejection stops forward steps before compensating staging",
+      "reg.52392e1ce97c": "E2E: deploy-verify only the bound environment can resolve production approval",
+      "reg.42b9cf57e0ee": "E2E: deploy-verify refuses legacy production decisions without a matching environment after restart",
+      "reg.a0fb0bd1ec31": "E2E: deploy-verify a failed production release cannot overwrite a newer staging deployment",
+      "reg.88f9d389fd96": "E2E: deploy-verify rejection preserves a later release of the same SHA by another run",
+      "reg.28c683bb8cf9": "E2E: deploy-verify rollback stops when the staging owner or version cannot be confirmed",
+      "reg.ecc7fe051e3a": "E2E: deploy-verify a conditional rollback preserves a release changed after readback"
+    }
+  },
+  "test/orchestrator-hardening.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "异常恢复",
+    "selectors": {
+      "reg.57a3f9e7a888": "[B1][B8] multi-step Saga rollback runs rollback_prod -> rollback_staging AND acquires env lock on staging rollback",
+      "reg.897dc39c6439": "[B2][B8] read-only reviewer release preserves coder worktree lock; dead reviewer redispatch clears opKey; approval rejection wakes coder",
+      "reg.f7f01b9b0689": "[B3][B6] parked waiting runs never starve runnable runs, and approval wait expiration cleanly marks expired without 409 loop",
+      "reg.bc9d39ed19f4": "[B4][B5][B15] lock-wait race recovery, mid-spawn cancel zero-leak, and stop() awaits in-flight processRun",
+      "reg.46996a79b721": "[B7] early join (policy=any) cascade-cancels remaining live siblings",
+      "reg.b4e3feb3b929": "[B9][B10][B11][B12] HTTP auth, cross-repo isolation, actor integrity, path redaction, SSE shutdown, and code-governance wiring on 4330"
+    }
+  },
+  "test/orchestrator-kernel.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "状态推进",
+    "selectors": {
+      "reg.562ad742437f": "C0 contracts validate all 6 standard renderable artifact kinds and reject malformed payloads",
+      "reg.b87c1b1a86e4": "evaluateJoin supports all, any, and settle_all policies"
+    }
+  },
+  "test/orchestrator-p0.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "受管交付与回执恢复",
+    "selectors": {
+      "reg.8c1f44efc3fa": "malformed review evidence uses the bounded redispatch and risk wait",
+      "reg.bbd4c9c8a0d7": "unhandled step failure terminates once and frees locks",
+      "reg.65e7539c8294": "restart closes a previously stranded failed step without leaking scheduling capacity",
+      "reg.43d337ba6acc": "approval for an earlier candidate cannot be assigned to a new SHA",
+      "reg.49b81197fc96": "daemon default single PR path checks registration before any host writes",
+      "reg.6ccdbac891c2": "default daemon drives a registered issue via host boundaries and reconciles lost receipts",
+      "reg.2cc95e0968ac": "managed delivery rejects crossed rerun proofs and reconciles pending writes without resending"
+    },
+    "runtime": {
+      "reg.28d52b44b53f": "checking_ci only accepts explicit CI success",
+      "reg.c9c190158567": "rechecking only accepts explicit CI success"
+    }
+  },
+  "test/orchestrator-progress.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "调查结论、事务回滚、名额与阻塞通知",
+    "selectors": {
+      "reg.937910e67607": "派发事务失败后撤销已建子任务，重启也不重复执行或遗留运行中步骤",
+      "reg.0cd618032bcd": "产物提交异常保留原操作键，撤销半成品并释放无会话锁",
+      "reg.f5d3933c890a": "同轮派发先预留 Agent 名额，重建调度后只观察原会话，完成后释放名额",
+      "reg.d24cf59c3d23": "慢观察只占一个运行名额，其他轮次仍可推进独立任务且不重复观察",
+      "reg.fcf1ef40c1b8": "审批开启、裁决和主会话唤醒同事务提交，回滚与恢复均不重复",
+      "reg.047f95eac417": "跨仓、已释放和缺少绑定的线程不产生唤醒，内部汇聚不通知用户",
+      "reg.cde3e9c179e9": "已交卷的作者收到返修前也须等待名额，排队期间不重复提交发布步骤",
+      "reg.78342e14a987": "启动恢复覆盖 501 个中断任务及排在其后的取消任务"
+    },
+    "runtime": {
+      "reg.5c0de2f88aa8": "调查结论必须明确给出清单和逐项状态 absent",
+      "reg.8885c189fb81": "调查结论必须明确给出清单和逐项状态 object",
+      "reg.c1052659ac2f": "调查结论必须明确给出清单和逐项状态 blank",
+      "reg.3d1bd31c8537": "调查结论必须明确给出清单和逐项状态 primitive",
+      "reg.e5e30bd1cf24": "调查结论必须明确给出清单和逐项状态 missingStatus",
+      "reg.a0a72c9dca7b": "调查结论必须明确给出清单和逐项状态 invalidStatus",
+      "reg.b9461fca18c8": "调查结论必须明确给出清单和逐项状态 empty",
+      "reg.5972bf6fb041": "调查结论必须明确给出清单和逐项状态 valid",
+      "reg.f61f1717dde3": "lead 阻塞时在子任务和父任务各记录一次上报，恢复不重复",
+      "reg.bd47dd71919f": "researcher 阻塞时在子任务和父任务各记录一次上报，恢复不重复",
+      "reg.09f3e4228010": "coder 阻塞时在子任务和父任务各记录一次上报，恢复不重复",
+      "reg.c94451b47ffd": "启动恢复不受优先级分页影响，活跃任务 500 个",
+      "reg.8435df5ca9ab": "启动恢复不受优先级分页影响，活跃任务 501 个",
+      "reg.68f9399d4486": "级联取消覆盖低优先级父任务及全部子任务，共 1000 个",
+      "reg.194380f30958": "级联取消覆盖低优先级父任务及全部子任务，共 1001 个"
+    }
+  },
+  "test/orchestrator-receipts.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "守护进程入口与回执校验",
+    "selectors": {
+      "reg.7c775c2ffdee": "rerun readback and polling require the original Actions run and exact next attempt",
+      "reg.8ea5cfcfcabc": "merge readback requires the approved PR and full head SHA, not just a merge SHA"
+    },
+    "runtime": {
+      "reg.03f8f679d3d6": "invalid step result ends the run without unlocking downstream actions: undefined",
+      "reg.207649ae1f7b": "invalid step result ends the run without unlocking downstream actions: null",
+      "reg.1aecfe606084": "invalid step result ends the run without unlocking downstream actions: {}",
+      "reg.87679ac9cd02": "invalid step result ends the run without unlocking downstream actions: {\"status\":\"unknown\"}",
+      "reg.05446e4aedc3": "bin/project.mjs communication serve loads managed adapters and closes cleanly",
+      "reg.4725f411e285": "bin/xieshu.mjs daemon loads managed adapters and closes cleanly",
+      "reg.1b1112c54107": "rechecking retries a failed preflight, persists the key before sending and only reads back afterwards",
+      "reg.2e762b8f663d": "merging retries a failed preflight, persists the key before sending and only reads back afterwards",
+      "reg.1fd9aa659792": "triggerRerun reconciles a lost response without sending again during readback lag",
+      "reg.bf3570507025": "mergePullRequest reconciles a lost response without sending again during readback lag"
+    }
+  },
+  "test/path-policy.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "路径边界",
+    "selectors": {
+      "reg.761b76b9bed2": "a pinned allowlist mode fixes the exact paths of a task and keeps earlier pins unchanged",
+      "reg.ddf70a2ec819": "exact-only project and strict Floor pins retain the baseline bytes and digests",
+      "reg.05c2176ccbc0": "ordinary issue brief stays the same size as the legacy project list grows to 188 entries",
+      "reg.a304d76dfdb8": "ordinary strict scope extensions are separate from the original SHA-256 pin",
+      "reg.c1c6f8c50f5e": "read-only acceptance brief forbids writes and candidate markers",
+      "reg.0b704c4edb12": "strict prefixes cover their root and descendants, with Git and project checks using the same boundaries",
+      "reg.6d838131d6ca": "the issue brief lists the pinned allowlist only for a task registered in strict mode"
+    }
+  },
+  "test/platform-settings.test.mjs": {
+    "component": "containerConfig",
+    "feature": "配置管理",
+    "title": "平台设置",
+    "selectors": {
+      "reg.b92214215e25": "旧 SQLite 登记库保留原偏好与修订号，CLI、Hook 和控制端统一使用并行策略"
+    }
+  },
+  "test/policy.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "交付决策",
+    "selectors": {
+      "reg.6907b72618b3": "a decision reference must bind the current scoped operation",
+      "reg.1a7181ee23e4": "decline is event-only and a new plan does not inherit the decline",
+      "reg.d5deccb9937f": "handoff binds role, generation and action digest before permitting apply",
+      "reg.6e7edcf1ce95": "merge requires the checked and explicitly approved current head of the same PR"
+    }
+  },
+  "test/precommit-workbench-host.test.mjs": {
+    "component": "precommitWorkbench",
+    "feature": "提交前检查",
+    "title": "检查宿主",
+    "selectors": {
+      "reg.b42e40834868": "disposal waits for an accepted Git hooks command to finish",
+      "reg.c08f752c8a78": "the gate page retires path-allowlist form and api/gate-allowlist while preserving read-only gate-context",
+      "reg.cbe2b9735aab": "门禁管理页经可信控制端在已登记项目的源仓安装项目级 Git 钩子，只拦带任务绑定的受管任务树"
+    }
+  },
+  "test/premerge-verification.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "合并前检查",
+    "selectors": {
+      "reg.2a25cf40e1cc": "attempt 1 still rejects a remote-missing testedSha and attempt > 1 still checks remote parents or missing endpoints",
+      "reg.fd6da7bf4ba5": "baseline recovery can prove its frozen base after the target branch advances",
+      "reg.197e03c00069": "empty run pull request metadata uses the commit association fallback and still verifies the PR",
+      "reg.ec65f04aab4f": "managed candidate inspection binds the receipt to current PR base and merge snapshot",
+      "reg.3da67965300c": "requestVerificationRerun calls the real activity export and sends exactly one gh POST",
+      "reg.6ecfdab70a8c": "rerun accepts a local runner merge commit when hydrated base lags behind live branch tip",
+      "reg.ef9d6baa27f1": "rerun rejects stale receipt when receipt baseSha lags behind live branch even if it matches hydrated pull base",
+      "reg.146739f7ad98": "the compatibility path can inspect existing successful CI without a verification artifact",
+      "reg.cf07594628c8": "the historical inspection path still accepts the old minimal pull_requests shape"
+    }
+  },
+  "test/pretool-guard-hook.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "操作前检查",
+    "selectors": {
+      "reg.ceaee0df179a": "AC1 R1-R4 deny rules cover git, gh, protected paths and out-of-tree writes",
+      "reg.950c9e194f05": "AC1 parse and shell splitting separate quoted strings, assignments and redirections",
+      "reg.ca048d98d986": "AC1 quoted strings, dry runs, read-only queries and local development are never denied",
+      "reg.5562a1ae1c40": "AC2 Antigravity PreToolUse 解析 protojson 载荷并覆盖全部工具的 R1–R4 与严格协议输出",
+      "reg.028e6c8c4fb9": "AC2/AC3 active claims from reserved to confirmed are denied; released, unbound and unmanaged trees pass",
+      "reg.24825b7e5824": "AC2/AC4 Antigravity 状态库不可读 Fail-Closed 与只读验收树写入阻断",
+      "reg.239f213b741d": "AC3 reserved/attempted/confirmed × delivery/slice/governance 九个组合首个调用即覆盖",
+      "reg.0edd19e7d766": "AC3 unbound, role-restricted and mismatched origin trees pass",
+      "reg.d067b7f9b65d": "AC3 xieshu-hook 实际入口两端只输出规范 deny 或 {}；显式要求时把受管、非受管与无 Hook 对照的延迟写到持久路径",
+      "reg.8b9292d58f07": "AC4 standalone user installation is idempotent, matcher-aware and preserves unrelated entries",
+      "reg.24c8ad1ef80d": "Codex 补丁按目标和角色检查，Markdown 命令示例只在 Bash 执行时拒绝",
+      "reg.c1f06b6b7de0": "PreTool R2 protects the scope extension ledger under the Git common directory",
+      "reg.ccdcaef18d94": "PreTool accepts a pin with a narrowed prefix and still applies R1",
+      "reg.01be46168c88": "PreTool opens the project and plugin registry once in read-only mode",
+      "reg.140b74ec14c8": "PreTool preserves the failure reason when claims and registry both fail",
+      "reg.56109e672d4e": "PreTool writer Floor remains active through the CLI across retirement",
+      "reg.29087785f84c": "Read 与 NotebookRead 读取受保护机密按 R2 拒绝，其余路径透传",
+      "reg.60c8e92967fc": "read-only worktrees deny Git file output, including long-option abbreviations",
+      "reg.d61cf728d3a6": "发现 1-5：换行、here-string、粘连取值、裸读与 ${HOME} 的原反例全部回归",
+      "reg.94cc749aebab": "发现 6：外部登记库的控制面路径按实际 registry.sqlite 定位",
+      "reg.315474a54ed8": "发现 7：混合组安装只迁移本 Hook，卸载不留空组",
+      "reg.fd4480e1dfc3": "发现 9：覆盖状态只读回读区分相位、角色、缺绑定与未登记",
+      "reg.11bea4a00db1": "受管写工作树拦截直接修改 docs/code-governance.json 并提示改用 xieshu governance，主树与非受管树放行",
+      "reg.5b12c29ac8b1": "只读验收三端允许核对来源和基线，仍拒绝分支、远端和文件写入",
+      "reg.1b19ecf6a219": "命令替换嵌套超过 32 层时无法完成判定，按拒绝输出而不是抛错放行",
+      "reg.a2f7072c77da": "复审 1：纯受管组与混合组的 matcher 漂移在 install 后回读均为 pass，卸载不留空组",
+      "reg.24ffc828ffd3": "复审 2：重定向目标不进词元，输出重定向计写目标，输入重定向只计读",
+      "reg.3d3309a03f1f": "复审 3：mv 的源路径与目标路径都计写目标",
+      "reg.06a5969ca737": "复审 4：词首的 # 到行尾是注释，注释不吞掉下一行",
+      "reg.81f081fe43c1": "复审 5：here-doc 分隔符去除引号与反斜杠转义，正文到结束行为止",
+      "reg.2f7147ffffba": "复审 6：git push 的取值选项不吞 --no-verify，唯一前缀缩写同样按 R1 拒绝",
+      "reg.3725b4496349": "复审 7：gh api 的粘连与等号写法按有效 HTTP 方法判定，显式 GET 透传",
+      "reg.87b388e1b677": "复审 9b：git config --file 指向受保护文件时按 R2 拒绝，其余键与只读查询透传",
+      "reg.c8e80b1a309c": "复审 9c：高敏读保护只认保护路径本身与子路径，祖先目录的只读命令透传",
+      "reg.2f9371a53188": "嵌套：多层命令替换、转义反引号、多层嵌套 Shell、数组下标与 coproc 逐层判定",
+      "reg.1fc4151500fe": "设计口径：仓内存在配置文件时用户级入口仍执行单次判定",
+      "reg.84b13f62dadc": "词法补充：ANSI-C 转义解码后判定，sed -i 后缀与 git config --comment 的值不遮蔽目标",
+      "reg.93f3b447cc83": "词法补充：保留字与包装器、嵌套 Shell、命令替换、算术命令与 ANSI-C 引号都不遮蔽待判定的命令",
+      "reg.1dcaecf5af4c": "超大命令逐个判定：十五万个操作数、命令替换内的行与补丁行不触发实参展开上限或逐字符回溯"
+    },
+    "runtime": {
+      "reg.30dbc4adace9": "PreTool waits for a 350ms exclusive claims lock and enforces the tool rule",
+      "reg.71e96bad3f32": "PreTool reports claims-unreadable on timeout or corruption, and skips absent files/tables",
+      "reg.310243740a19": "PreTool waits for a 350ms exclusive registry lock and enforces the tool rule",
+      "reg.094b362b9fe2": "PreTool reports registry-unreadable on timeout or corruption, and skips absent files/tables"
+    }
+  },
+  "test/product-flows.test.mjs": {
+    "component": "cli",
+    "feature": "命令行",
+    "title": "产品流程",
+    "selectors": {
+      "reg.b783de31c4bf": "仓库内的 product-flows.md 带防手改标记且与元数据登记一致",
+      "reg.c5c0e90e3645": "本地预览和归档生成按场景证据区分首轮 V2、当前 V2 和历史语义",
+      "reg.27b200a09bdb": "流程表来自本轮通过证据并按场景编号排序，两项债务各自成行",
+      "reg.9fe33cfa666e": "缺少通过证据、场景说明或匹配轮次时拒绝生成完成表",
+      "reg.d49ce102920f": "微编排试验能直接生成绑定本轮 GitHub 候选和真实用例的主线流程表"
+    }
+  },
+  "test/product-profile.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "项目配置",
+    "runtime": {
+      "reg.08a5afcae238": "bundled pilot profile binds the expected repository, base and CI",
+      "reg.827de1333210": "bundled product profile binds the expected repository, base and CI"
+    }
+  },
+  "test/project-admin-host.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "管理宿主",
+    "selectors": {
+      "reg.4e2571365ee0": "AC1-AC3: 工单定稿只读接口支持未接入预览、三态差异和剥离宿主会话回读",
+      "reg.2d88b0c6f3aa": "AC4: 项目列表返回 issuePolicy 与 admission.requireApprovedRevision 生效值和来源，容器配置链接跟随装配状态",
+      "reg.43cb422470cd": "AC5: 工单只读查询在工单号非正整数、仓库格式非法或含额外字段时返回 400 且不调用 CLI",
+      "reg.d6e3fede1252": "Codex 运行时文字与配置异常分别呈现",
+      "reg.43aa5622bbbb": "injection accepts only fixed local commands and preserves blocked or failed CLI receipts",
+      "reg.1c2b353ee7e6": "loads project administration alone and retains both registrations across disposal and reassembly",
+      "reg.eafde44b92ac": "serves only repository names without creating a registry, and accepts only same-origin reads",
+      "reg.e28bb84e46d9": "unloading closes project routes while an accepted command finishes in the controller",
+      "reg.371318a6dd42": "旧文档治理派发与进度查询前端接口已退役，不触发控制端 CLI",
+      "reg.dfa28904a56a": "用户级注入清单和仅含 ID 的回执都能显示启动器、授权和通信事件名称",
+      "reg.dfeacc47521c": "项目暂停在控制端超时或停机时返回 503 和原操作键，零子进程",
+      "reg.c1a6a8836de9": "项目暂停通过工作台 HTTP 写入项目登记，重试返回原回执"
+    }
+  },
+  "test/project-console-env.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "控制台环境",
+    "selectors": {
+      "reg.0533578f85e4": "AC2 三路保持输出上限、stdin、结构化失败回执、卸载排干语义且 4330 写入绝不回退本地 CLI",
+      "reg.d551bcbef255": "project CLI inherits runtime variables and configured overrides only",
+      "reg.fe775f46aec6": "validateRepository 与领域规则 isValidRepository 对合法及非法仓库边界完全一致"
+    }
+  },
+  "test/project-git-hooks.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "仓库钩子",
+    "selectors": {
+      "reg.36bcbc86af67": "Git Hook CLI refusal points to the authoritative installation setting after legacy table removal",
+      "reg.9ec8920cb2fc": "Git Hook CLI reports active acceptance instances as retained before idle disablement",
+      "reg.ee488b316da0": "Git Hook installation in new authority follows writer declarations and preserves busy acceptance",
+      "reg.c22502ac37e3": "installed hook evaluates directory prefixes against Git index entries",
+      "reg.ecce796bd600": "ledger readers see no grants before the first schema transaction commits or in a committed empty table",
+      "reg.4d9347aac116": "operator CLI appends audited grants and the installed hook accepts the same staged changes only after authorization",
+      "reg.8240fb798c0b": "writer claims 库读不到时拒绝并提示重试，短暂占用则等待后放行",
+      "reg.3a834e33cad2": "不同登记仓库解析到同一 Git 公共目录时共用钩子，停用后仍等在途实例结束",
+      "reg.0768c64dac54": "切片任务按切片自己的白名单绑定：清单外的文件提交被阻断",
+      "reg.e98d1c6f4f9f": "删除同仓一个活跃容器后继续保留钩子，最后一个停用后才收回",
+      "reg.a6bb7878d666": "协枢钩子目录被替换成普通文件：状态照常报告，安装拒绝接管，卸载只收回 hooksPath",
+      "reg.8707bd536dee": "卸载前以安装时 manifest 校验实际字节，保留被用户改写的文件",
+      "reg.2a961eff4319": "卸载最近一次需求扫描后到撤销配置之间，仓级和容器级启用均发生租约冲突",
+      "reg.296ea058f643": "受管交付树按范围与空白分级拦截，同仓其他检出保持原状",
+      "reg.610ead0ea534": "受管任务树的直接推送被拒绝且远端零写入，平台凭令牌放行",
+      "reg.49d537346fd1": "只读身份与损坏策略在已安装 Git 钩子和 PreTool 入口失效关闭，旧未绑定树继续放行",
+      "reg.e404970441c7": "开关停用或项目暂停时拒绝安装；停用不移除已安装的钩子",
+      "reg.953bc5a0555f": "控制端 CLI 按仓库查询、安装与卸载项目级 Git 钩子，参数不符时不落到具体操作",
+      "reg.b3456722c159": "敏感路径只输出结构化警告并放行，全历史阻断留给发布前门禁",
+      "reg.03e9b27fcd06": "显式恢复清理锁中遗留的暂存文件，遇到未知内容时保留并报错",
+      "reg.6581f840ffec": "显式恢复遇到活的独立 Git 钩子操作仍然拒绝",
+      "reg.f44e4aeb15a3": "最后一个需求退出时，新 writer 不能抢入已核对的卸载窗口",
+      "reg.7e5df439d055": "检查器闭包清单内各模块的相对导入都落在清单内：装进源仓的检查器不依赖控制树",
+      "reg.3359b994570c": "没有任务绑定的存量 claim 与已释放的 claim 不受管",
+      "reg.82471bfe1ebe": "源仓已有外部 hook 或外部 hooksPath 时拒绝安装并说明原因，原配置继续生效",
+      "reg.ba6267767668": "状态如实报告目录缺失、内容不符、令牌损坏与 hooksPath 漂移，重新安装恢复",
+      "reg.973969a0f9d3": "锁目录已存在时拒绝操作并指出锁目录的完整路径，原有的锁保持不动",
+      "reg.2c9e05bea7d9": "项目级安装把自包含钩子与检查器写入源仓公共目录，hooksPath 为绝对路径"
+    }
+  },
+  "test/project-health.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "接入健康",
+    "selectors": {
+      "reg.3352fab9debc": "accessCheck allows GitHub merge_queue branch rules while still blocking required_linear_history",
+      "reg.18202fc135ff": "inspectOperations reads run completion directly from SQLite orchestrator store",
+      "reg.e18b1ca134fd": "projectHealth checks xieshu-daemon as non-blocking without any Temporal dependency"
+    }
+  },
+  "test/project-identity-store.test.mjs": {
+    "component": "dbMain",
+    "feature": "数据持久化",
+    "title": "项目身份",
+    "selectors": {
+      "reg.065e05246867": "after cutover a removed named container Git Hook declaration stays absent through compatibility refresh",
+      "reg.937a35c8b910": "authoritative change snapshots skip the archive while old cursors retain authorized events",
+      "reg.7fa2f6f3dafe": "authoritative paths use the explicit override, reject conflicting parent paths, and preserve the override on refresh",
+      "reg.7f250d9fe915": "writer 实例的显式三元组线程在重开可写库后保留 legacy_thread_id",
+      "reg.fabe543033ad": "两个纯基础项目仅在独立任务出现时创建任务容器，兼容旧进程的裸任务线程",
+      "reg.d06ac61ddd7e": "从旧库拆开误绑到 release 线程的独立切片，保留两个线程的反查",
+      "reg.6bd0cbbd2db8": "删除所有者前清配置，外键拒绝时回滚配置与 change_stream，冻结阶段保留旧表",
+      "reg.01b7ae5c953c": "同 workflow 所有 writer 共同决定状态，两个项目均可用原 workflow 反查",
+      "reg.165f99ecadf0": "同名的仓库作用域线程和旧进程补写的裸任务线程在重开后各保留归属",
+      "reg.742770064860": "后补工单入口在原事务归并 writer 与线程实例，并迁移资源归属",
+      "reg.c5a40c2254a4": "基础项目回填保持无默认容器，只读配置可以登记实例",
+      "reg.318816c42da2": "按需修复默认容器的业务类型和缺失的旧键索引",
+      "reg.860f0ff6b5ac": "旧进程迟到的 intake 在重开时保留 draining writer 的工单线程并阻断归档",
+      "reg.2420ae8f1cc2": "显式配置跨保存、doctor、回填和重开保留，并按 revision 受控更新",
+      "reg.7977ab6ebc5d": "父层写入发现既有子容器覆盖与当前路径策略冲突时回滚",
+      "reg.2e3a3d93f393": "独立切片 release-intake 保留全名，回填与同名任务线程归入同一实例"
+    },
+    "runtime": {
+      "reg.d169beeae63f": "parallelSliceCollection 工单先建线程，中途回填后仍归入原实例",
+      "reg.7a87a5cf32af": "parallelSliceCollection 工单先建操作，中途回填后仍归入原实例",
+      "reg.4dd57328a3d1": "issueTaskIntake 工单先建线程，中途回填后仍归入原实例",
+      "reg.2690c7cb04e4": "issueTaskIntake 工单先建操作，中途回填后仍归入原实例"
+    }
+  },
+  "test/project-injection-authoritative.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "接入权威源",
+    "selectors": {
+      "reg.d7c2ad47ae87": "a graceful partial Git Hook uninstall failure preserves its evidence for explicit recovery",
+      "reg.730a9530615d": "authoritative acceptance-only recovery releases an interrupted uninstall without installing Git Hooks",
+      "reg.af32ec68fa65": "authoritative injection applies the confirmed plan without overwriting a default container declaration",
+      "reg.77f637240284": "authoritative injection skips Git Hook installation for an acceptance-only project",
+      "reg.dd0ae02186be": "authoritative injection updates only project config and keeps the writer Floor when uninstalling",
+      "reg.17a68660a9cf": "authoritative recovery preserves external Git Hooks when no Git Hook is demanded",
+      "reg.07f06ec52119": "authoritative recovery reinstalls the hooks demanded by a container with the project switch disabled",
+      "reg.19f2d0ce3fb5": "recovery authenticates remaining files from an older Hook installation",
+      "reg.ca27b30abdcb": "recovery cleans Git Hook uninstall remnants after all managed files are gone",
+      "reg.6ea44c0441d5": "recovery finishes a partially removed Git Hook once the container withdraws its last demand",
+      "reg.379bf29ef370": "同一安装面的容器需求独立回读，最后一个需求退出后才卸载"
+    }
+  },
+  "test/project-injection-client.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "注入交互",
+    "selectors": {
+      "reg.3e9713adb900": "项目扫描、切换及共享底座窗口分别呈现该作用域的 Codex Hook 和项目告警"
+    }
+  },
+  "test/project-injection-codex-bindings.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "会话绑定",
+    "selectors": {
+      "reg.31c03125f1e9": "a Codex positional disable remains visible after its command changes",
+      "reg.ee387b6b8367": "a JSON-disabled Codex handler keeps its position while TOML controls its runtime state",
+      "reg.1f7814645d5d": "a missing user-level Codex definition also reports unknown runtime state",
+      "reg.0fd82d0adab5": "a portable Codex symlink uses the registry of the resolved entry point",
+      "reg.6c8f32c879a8": "a standalone release does not report an implicit Codex Stop binding as usable",
+      "reg.639ceeb00777": "an explicitly installed Codex binding accepts a registry path alias for the same file",
+      "reg.76ab1f751842": "an implicit Codex binding is healthy only if the control checkout uses the same default registry",
+      "reg.1c78f8b08567": "injection preserves a disabled Codex position during a matcher migration",
+      "reg.301347a933ea": "portable Codex Stop health follows the registry used by the running linked-worktree hook",
+      "reg.45561ff7fd36": "standalone communication changes preserve approvals from the configured Codex home",
+      "reg.fc067510f6f2": "uninstall keeps the shared launcher when removal would move a third-party approval"
+    }
+  },
+  "test/project-injection-codex-trust.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "配置可信性",
+    "selectors": {
+      "reg.23cf3d0fd978": "Codex feature switch applies to trusted repository and user Hooks without changing the plan",
+      "reg.bee29467bc3a": "Codex health and clarification fallback recognize a trusted legacy relative command in the registered checkout",
+      "reg.1fd9a07d07c1": "Codex health and user Hook fallback agree on the default registry across installation modes",
+      "reg.48ae9016ff2b": "Codex health and user fallback agree when portable clarification commands inherit the registry",
+      "reg.1add080f583e": "Codex health reads legacy feature flags and invalid sibling approvals in both scopes",
+      "reg.9e864f854eb2": "Codex health requires a usable executable and the correct custom registry",
+      "reg.9d444e0a3136": "Codex health uses the main checkout definition when the registered source is a linked worktree",
+      "reg.f65c4b114314": "Codex positional declarations retain their handler indices during inspection and uninstall",
+      "reg.2eaa994d6b49": "Codex rejects an invalid sibling event for the entire repository or user Hook file",
+      "reg.f4ca327e1e8e": "default injection previews, applies and reads back all layers idempotently; project uninstall releases even an active reference",
+      "reg.6381122f640b": "injection reports repository Hook trust independently of the user Hook and the install plan",
+      "reg.2e45aa084c99": "project injection reads a Codex zero limit from the declaration and rechecks each scope independently",
+      "reg.1108fdca26cf": "workspace feature overrides use the real path of an Orca source alias"
+    }
+  },
+  "test/project-injection-uninstall-defaults.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "默认参数卸载",
+    "runtime": {
+      "reg.444efc5383dd": "共享卸载 CLI 区分软链的执行与数据参数 basename :-",
+      "reg.74a4fc732290": "共享卸载 CLI 区分软链的执行与数据参数 dirname :-",
+      "reg.37c8370f5c3f": "共享卸载 CLI 区分系统 basename 的数据与同名包装程序的子命令 :-",
+      "reg.a4eab06a833b": "共享卸载 CLI 保护包装程序调用的 :- 默认程序",
+      "reg.981a777fd654": "共享卸载 CLI 保护临时赋值调用的 :- 默认程序",
+      "reg.5eef0bd99ce5": "共享卸载在条件分支中保留 :- 默认值可调用的启动器",
+      "reg.3bd7b690fa17": "共享卸载在切换工作目录中保留 :- 默认值可调用的启动器",
+      "reg.125af000594e": "共享卸载按 PATH 的首个可执行文件核对 :- 默认命令",
+      "reg.2477ed7665ad": "共享卸载核对 shell 默认值 :- 中异名软链的实际目标",
+      "reg.d167084b6116": "共享卸载保留 shell 默认值 :- 引用的启动器",
+      "reg.e7b9aa6602e1": "共享卸载 CLI 区分软链的执行与数据参数 basename -",
+      "reg.7dd9920f9a53": "共享卸载 CLI 区分软链的执行与数据参数 dirname -",
+      "reg.4ce27fd66750": "共享卸载 CLI 区分系统 basename 的数据与同名包装程序的子命令 -",
+      "reg.d498c800608b": "共享卸载 CLI 保护包装程序调用的 - 默认程序",
+      "reg.65eff6408e61": "共享卸载 CLI 保护临时赋值调用的 - 默认程序",
+      "reg.4e0c97cd573d": "共享卸载在条件分支中保留 - 默认值可调用的启动器",
+      "reg.4bb3533a9ce0": "共享卸载在切换工作目录中保留 - 默认值可调用的启动器",
+      "reg.3aba1b847da1": "共享卸载按 PATH 的首个可执行文件核对 - 默认命令",
+      "reg.2a04861636a2": "共享卸载核对 shell 默认值 - 中异名软链的实际目标",
+      "reg.5547cdc9f928": "共享卸载保留 shell 默认值 - 引用的启动器"
+    }
+  },
+  "test/project-injection-uninstall-parsing.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "卸载语法核对",
+    "selectors": {
+      "reg.3d2a6265384a": "共享卸载 CLI 区分叫作 basename 的 cat 与系统 basename",
+      "reg.af2ea2bb30b4": "共享卸载 CLI 按 /bin/sh 的词边界保留全角空格路径",
+      "reg.e450fff1122c": "共享卸载 CLI 核对 Bash 命令哈希变量的普通赋值",
+      "reg.82d5454ae6ef": "共享卸载 CLI 核对 Bash 续行拼接的变量名和 timeout 目标",
+      "reg.680b92d39370": "共享卸载 CLI 核对 cat 从当前目录读取的文件操作数",
+      "reg.b48286ab7a3e": "共享卸载区分 shell 的空白分隔符、参数拆分和重定向文件名",
+      "reg.799bf61f3c2b": "共享卸载区分文件访问、路径文本与重定向目标",
+      "reg.2f46f10c57c5": "共享卸载按 shell 的引号、注释和成对反斜杠解释续行"
+    },
+    "runtime": {
+      "reg.24bec1aefe8c": "共享卸载 CLI 核对 Bash 展开 $_ 的实际目标",
+      "reg.ff9651dab4f6": "共享卸载 CLI 核对 Bash 展开 {team,other} 的实际目标",
+      "reg.68dcd191d019": "共享卸载 CLI 核对 Bash 展开 {team,\\换行other} 的实际目标",
+      "reg.c4408190ccb6": "共享卸载 CLI 核对 Bash 展开 班组@2/{team,other} 的实际目标",
+      "reg.bfdc58579615": "共享卸载 CLI 保护 head 按工作目录读取的裸文件名 ",
+      "reg.35e07f8dc9e6": "共享卸载 CLI 保护 head 按工作目录读取的裸文件名 -n 1 --",
+      "reg.d79902b8ebf3": "共享卸载 CLI 识别系统 timeout 的时长和执行目标 直接调用",
+      "reg.572f5704a45f": "共享卸载 CLI 识别系统 timeout 的时长和执行目标 :-",
+      "reg.fdde50c8bc9d": "共享卸载 CLI 识别系统 timeout 的时长和执行目标 -"
+    }
+  },
+  "test/project-injection-uninstall-shell.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "共享启动器卸载",
+    "selectors": {
+      "reg.2071e72df7de": "共享卸载 CLI 核对 Bash printf 的变量写入和普通文本",
+      "reg.6108235a9be4": "共享卸载保留含无效第三方处理器的混合配置和引用的启动器",
+      "reg.1a25f8722d27": "共享卸载保留第三方通过异名绝对路径软链引用的启动器",
+      "reg.226b22de00d4": "共享卸载区分 shell 未引号参数的字段拆分与完整引号路径",
+      "reg.5798e5025f28": "共享卸载区分启动器别名、变量目录和已知独立的同名程序",
+      "reg.bf54a8a34189": "共享卸载区分有效的变量初始化、字面文本和未知 shell 展开",
+      "reg.c258494925bd": "共享卸载按 shell 的工作目录与 AND 列表中的可能路径核对启动器",
+      "reg.02c51d0657b4": "共享卸载按内核的逐段路径解析识别软链后的父目录",
+      "reg.23994b1a4ac0": "共享卸载核对 timeout 的物理程序、选项和子命令参数",
+      "reg.f63e9ec96860": "共享卸载遇到重复的 Codex 声明字段时保留原文和启动器"
+    },
+    "runtime": {
+      "reg.a988a5c80a52": "共享卸载保留 Codex TOML 第三方 Hook 所用的启动器",
+      "reg.ec3cca9c79b2": "共享卸载保留 Claude 第三方 Hook 所用的启动器",
+      "reg.4706767a9ae1": "共享卸载保留 Antigravity 第三方 Hook 所用的启动器",
+      "reg.622f7dc429e4": "共享卸载 CLI 核对 shell 分段 PATH 的实际目标",
+      "reg.0f8014743e01": "共享卸载 CLI 核对 shell 参数赋值 的实际目标",
+      "reg.f58173a67895": "共享卸载 CLI 核对 shell 失效解释器 的实际目标",
+      "reg.8ecc3aa6e961": "共享卸载 CLI 核对 shell 冒号前缀赋值 的实际目标",
+      "reg.522220715b35": "共享卸载 CLI 核对 shell 多个独立目标 的实际目标"
+    }
+  },
+  "test/project-injection.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "项目注入",
+    "selectors": {
+      "reg.327dc1866e05": "PATH 上的同名 xieshu 是显式冲突：如实报告，不被覆盖，移出 PATH 后可照常安装",
+      "reg.9d5e6f6cbf62": "SIGKILL during uninstall keeps admission closed until explicit recovery repairs and verifies Git hooks",
+      "reg.54472bb98e78": "a dead install owner can be replaced by an ordinary idempotent apply",
+      "reg.2f1f6301a29d": "a rejected plan rebuild releases the registry injection lock",
+      "reg.fab9fcff692d": "an abandoned user uninstall blocks project admission until the user scope is explicitly recovered",
+      "reg.98a0f44f9746": "an accepted operation blocks uninstall before writes and leaves no lease",
+      "reg.5d11204c325f": "an uninstall excludes admissions already checking health and new admissions until its Git writes finish",
+      "reg.57f98323a221": "apply leaves the registry available to independent SQLite writers while external work is pending",
+      "reg.bcabe3253751": "concurrent applies recheck the same confirmed plan after the first finishes",
+      "reg.75600b575f43": "explicit recovery keeps the uninstall fence when source readback fails after reinstall",
+      "reg.d041be1c07a9": "external Git hook paths stay in place and paused dependencies remain protected",
+      "reg.a263e73d0703": "project doctor and injection status expose the same manifest through the control CLI",
+      "reg.742e960f6d15": "uninstall write failure requires recovery and a live owner cannot be replaced",
+      "reg.caf3ee05df48": "用户级启动器与已有文件冲突时保留三端 Hook 配置",
+      "reg.acba22724a7b": "用户级注入升级旧命令，切换发布与登记库只更新两个启动器"
+    },
+    "runtime": {
+      "reg.d9601d78d232": "用户卸载遇到 conflict 的 Hook 配置时保留共享启动器",
+      "reg.5f1e0ada9286": "用户卸载遇到 unknown 的 Hook 配置时保留共享启动器"
+    }
+  },
+  "test/project-issue-finalization-client.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "工单收尾",
+    "selectors": {
+      "reg.b0440388f646": "工单定稿只读面板渲染准入摘要、预览、逐字段差异、当前决定，并在切仓时隔离状态",
+      "reg.b0b6d756043a": "工单编号与准入策略格式化覆盖全部来源与边界",
+      "reg.4d4eb730a9cc": "已有历史结果时在途查询切仓再切回，工单号、输入框、状态栏与面板统一回退到原工单",
+      "reg.d60d76cc5dd8": "查询在途切仓再切回后恢复可交互状态且不采纳迟到回执"
+    }
+  },
+  "test/project-onboarding.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "接入流程",
+    "selectors": {
+      "reg.e4fb0d1ba0ec": "Node 接入引导模板在重测时显式合并远端最新目标分支且不依赖 refs/pull/<PR>/merge",
+      "reg.a86f7a0b5806": "activation rechecks the registry uninstall lease after external readiness checks",
+      "reg.08581666dccf": "adopts existing CI only after exact PR and job proof and recognizes drift before new work",
+      "reg.8300aab2f42b": "candidate workflow parser detects wrong event, branch, update trigger and job",
+      "reg.255f2570a06b": "each project keeps its own allowlist and every new Issue task pins the setting at registration",
+      "reg.864febfcfe8a": "failed publication stays outstanding until successful delivery or explicit discard",
+      "reg.672b5b3645e0": "install and cleanup collect separate target and control PRs while retaining manually modified CI",
+      "reg.0f583f86264a": "managed admission toggles new Issue work and preserves original reservations through pause and exit",
+      "reg.e5c4a110164c": "offboarding retains a file edited after the cleanup plan was generated",
+      "reg.b191233b8d10": "onboard and offboard preserve previously adopted CI",
+      "reg.d63c72de15a1": "operator confirmation binds an approved plan to its repository before any write",
+      "reg.a2329dc9a1d8": "paused projects resume original writers and reject new tasks despite CI drift",
+      "reg.15bfd01db71b": "pausing during live readiness validation prevents a new reservation",
+      "reg.6e89059a8375": "recent candidate failure is visible while incompatible merge configuration blocks admission",
+      "reg.6077386945cb": "recovers a lost PR response without repeating a managed GitHub mutation",
+      "reg.b48743726d99": "已有项目只在显式核对新 workflow blob 与当前真实 PR 回执后更新登记"
+    }
+  },
+  "test/project.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "项目生命周期",
+    "selectors": {
+      "reg.7cf8fb02b80b": "accepts exact Actions job display names and GitHub repository punctuation",
+      "reg.4c1e514aaf04": "allows only a non-empty set of exact allowlisted file paths",
+      "reg.cb3bdab9d4ba": "basic and read-only projects are canonical without a delivery profile",
+      "reg.6b474b9a4aa3": "container form and policy aliases produce the legacy single-PR view",
+      "reg.157c85e20581": "legacy delivery profile bytes and digest match the registered baseline",
+      "reg.25fb436d2ffa": "parsePathAllowlist keeps exact paths and prefixes, drops blank lines and duplicates, and rejects invalid paths",
+      "reg.7924d969f7d9": "parseProject accepts GitHub repository names with dots and underscores",
+      "reg.c16b0ff0c6da": "parseProject normalizes, sorts, and freezes the trusted profile",
+      "reg.3a4d9284bf78": "parseProject rejects malformed identity, refs, workflow, job, and path lists",
+      "reg.d010d35b0663": "projectDigest hashes canonical content independent of allowlist order",
+      "reg.20b1f054d3dc": "readProject reads only a validated config whose real path is outside the worktree",
+      "reg.9eabcf20033e": "rejects incomplete or invalid delivery configs in both layouts"
+    }
+  },
+  "test/quality-adapters.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "多语言采集",
+    "selectors": {
+      "reg.b8e5c15f2e18": "Python 温度样例无需安装第三方包，能发现并运行依赖组件和告警规则的三条测试",
+      "reg.ee5b19cf5463": "Python 静态读取 class 方法与普通依赖，发现期间不导入项目、执行语句或泄漏私有索引",
+      "reg.60c7482d1193": "受信 Node 文件只采集精确顶层事件，重名、跳过、输出和缺失不计为通过",
+      "reg.408519fe2ab5": "套件按完整名称逐例取证，不能把父测试的同名子例当成套件用例",
+      "reg.1c7c7724cd4b": "拒绝未支持的选择器和适配器，文件缺失和软链接均不能取证",
+      "reg.0df47e00f378": "真实 unittest 运行区分通过、失败、跳过、预期失败、子例不完整、重复与无事件",
+      "reg.2a1535b61348": "静态发现 Node 顶层字面量、包和根依赖，跳过嵌套用例、软链接与本地依赖地址"
+    }
+  },
+  "test/quality-assertion-experiment.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "断言试验",
+    "selectors": {
+      "reg.9750135b5e0d": "未命中的断言和不唯一的故障注入位置均不能证明检出变异"
+    }
+  },
+  "test/quality-baseline.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "独立保护",
+    "selectors": {
+      "reg.17ca80b09d6e": "a candidate cannot shrink its own expected set even when the source branch has advanced",
+      "reg.6051c17cd076": "a changed expectation or level keeps all passing events but schedules only its affected IDs for review",
+      "reg.89bca1345c0e": "a summary can recover execution sets only from the matching full round and complete evidence",
+      "reg.503558a94ed8": "discovery, skipped, incomplete, failing and passing events remain distinct under the same selector",
+      "reg.4ceb347a86ea": "missing events and files stay visible even if the other case passes",
+      "reg.1e175c5a5c7f": "moving a protected test or changing its body needs review even when every result is green",
+      "reg.9200f7ff55c1": "reject mixed rounds, conflicting shards and incomplete evidence before crediting any passing ID",
+      "reg.421e08c01d2a": "reject unpinned sources, same checkout, foreign origin, stale head and dirty inputs before collection",
+      "reg.6ab4235291be": "trusted watch paths bind fixtures to both commits and flag a changed or deleted input for review",
+      "reg.981765609fe4": "whole-file discovery retains an omitted test without crediting the reduced candidate selection"
+    }
+  },
+  "test/quality-business-baseline.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "业务基线",
+    "selectors": {
+      "reg.c5eb5b347112": "业务基线保留缺陷标题和修复前后提交，绑定已有要求，拒绝悬空、重复和同版对照",
+      "reg.b82ebd7f134a": "业务基线按仓库和版本独立导入，重复导入幂等，版本冲突保留原件，项目报告不能代替基线",
+      "reg.3c6e1186425a": "业务要求可保留单个缺陷来源，缺陷变动须重新核对摘要",
+      "reg.bb45e53160ef": "两项目六项业务基线保留真实场景、独立选择器与升级后的 OPC UA 保护",
+      "reg.0962530701db": "历史修复按复现的断言关联回归用例，修复前已通过的相邻场景不能认领缺陷",
+      "reg.9161ec78fff7": "同版冲突或最新业务基线损坏时，旧版本不能静默接替，其他仓库仍可查询",
+      "reg.8113525563e4": "拒绝业务基线错仓标识、重复定义、悬空用例、选择器冲突及不完整要求",
+      "reg.71fef78b2b98": "独立业务基线仅投影声明的字段，规范摘要可重算，空用例与共用例均保留"
+    }
+  },
+  "test/quality-business-experiment.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "故障试验",
+    "selectors": {
+      "reg.1849310f081a": "任务恢复和隧道并发冲突分别核对实际差异，不能互换用例或把未触达当成检出",
+      "reg.c84eb2a837fa": "归档依赖不可用时保留诊断并清理临时目录，诊断不能作为正式测试结果导入",
+      "reg.a0b3c3a2ecd0": "断线恢复的重复投递必须触发原业务断言，放宽断言后才允许变异存活，原样恢复再复跑",
+      "reg.bf3b8c0051bc": "运行器退出 1 只有唯一目标事件给出精确断言差异才是命中，基础设施错误不得算成业务检出"
+    }
+  },
+  "test/quality-business-view.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "业务视图",
+    "selectors": {
+      "reg.e9a134b4609d": "业务保护分母仅为基线内关键功能，提交与独立试验分开，风险和证据状态逐项可查",
+      "reg.b3a9d6ac842e": "业务页按缺陷反查功能、修复版本与去重回归用例，不为失效绑定生成回执链接",
+      "reg.f85a7a4ab49b": "按功能展示影响、不可退化预期、回执和建议复测，缺失的对象不产生错误入口",
+      "reg.2ac159e46304": "按报告汇总去重的历史缺陷，只对未通过的预期提示需复核，按缺陷号可检索",
+      "reg.dba1b8310f7d": "无关键项或无对照时不展示虚假零风险，旧项目无基线时给出接入指引",
+      "reg.9f460270f9c7": "跨项目总览展示各仓关键功能保护比例、风险和精确轮次，未接入仓保留入口"
+    }
+  },
+  "test/quality-business.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "业务评估",
+    "selectors": {
+      "reg.9eb8d3690e3e": "业务命令、同仓目录、总览和只读 MCP 使用同一轮次与基线，拒绝跨仓或倒序对照",
+      "reg.bdab26600c57": "历史缺陷索引关联功能、要求与用例，旧映射丢失和失败都需复核，整改前后各算一次",
+      "reg.19a5c4a640cd": "同一功能同时有失败和保护缺失时保留两项提示，用例变少不能缩小保护分母",
+      "reg.4d75da7fd938": "同一历史缺陷跨业务预期去重计数，新增关联测试失败和删除缺陷引用均需复核",
+      "reg.85721d66a50c": "同一时间的独立轮次沿用全中心的运行号排序，不能反向声明退化",
+      "reg.9fb02596fb1f": "同一预期从通过到失败才判退化，保留业务影响并把复测建议沿依赖传至消费者",
+      "reg.c10a5d0ed458": "检出变化、跳过、同名歧义和文件异常均不能核销关键功能，首轮或无基线不捏造对照",
+      "reg.1e5c8b90db70": "独立复跑只影响匹配版本的复核提示，不更改业务回执，不从其他仓库、提交或不稳定检出借证",
+      "reg.10540675078e": "隔离故障需命中独立基线中同一条预期及选择器，弱断言漏检单列，不能扩大成全部功能退化",
+      "reg.fc09cbdc098b": "项目清单全部绿色仍不能抹掉独立要求或替换选择器，复测只给出仍可定位的用例"
+    }
+  },
+  "test/quality-center-host.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "测试中心装配",
+    "selectors": {
+      "reg.83ec05027f9c": "测试中心限制回环宿主和明确指定的报告目录"
+    }
+  },
+  "test/quality-center.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "原件校验",
+    "selectors": {
+      "reg.e3b84ca0d8e1": "专项导入可以列出 L2 和 L3，用例不参与本地 Node 采集，缺证据保持未知",
+      "reg.d1777dce8bec": "功能用例交叉筛选组件、场景与层级，按接口、模块、用例文件、版本和缺陷来源准确定位",
+      "reg.ba206c40e6d7": "合并的实包证据只属于原仓、原提交的指定用例，双来源不可串轮或覆盖整文件失败",
+      "reg.cbd397ea76aa": "基线发现保留相对文件位置，拒绝非测试目录中的路径",
+      "reg.82331cb8aeda": "报告隔离损坏文件、软链接和未知字段，拒绝错仓、错文件及重复证据",
+      "reg.2387eed8695b": "新基线汇总保留五组 ID，旧汇总不补数据，拒绝声称通过但无运行记录的扩展报告",
+      "reg.cfbfb9de2653": "独立核对按仓库、完整提交和运行号单列，只保留五组证据与受监测路径，拒绝矛盾结论",
+      "reg.625647787770": "矩阵从同一份运行反查组件、功能和证据，跨组件、一例多行为均去重",
+      "reg.f2d6b876fe56": "稳定 ID 改名记迁移，等量增删和重映射分列，比较版本锚点及上游",
+      "reg.56e210fce359": "跨仓依赖使用所选轮次和其他仓最新轮次，保留重复声明来源并区分多版本",
+      "reg.a81fb51b2c5c": "重复导入幂等，冲突不覆盖，离线页面安全嵌入含特殊标记的报告"
+    }
+  },
+  "test/quality-completeness.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "完整性",
+    "selectors": {
+      "reg.0119860877a2": "L2 和 L3 外部回执无需本地选择器，缺少执行事件仍留待核实",
+      "reg.b75e2aec5db8": "Python 发现只静态检查同名方法，语法问题保留缺证，不加载测试模块",
+      "reg.db9d912cab0d": "仅补到本轮运行证据不代表静态问题已解决，待确认与歧义相互切换也不能销账",
+      "reg.470e3e721401": "删除映射缺口对应行为或失败用例不能充当补测或通过回执",
+      "reg.bc9607c6d64b": "动态名称、已登记的同名选择器与解析中断分别保留待确认，范围收缩不能抹去旧候选",
+      "reg.c892a38ed40a": "动态选择器仅由本轮唯一通过事件确认，仍与静态登记数量分开",
+      "reg.c3e9d150fce0": "同一测试文件内另有未登记断言，doctor 和 collect 都按选择器盘点，报告不外发未登记的测试名",
+      "reg.825ecaafc5ad": "同名事件、静态同名和不可靠回执不能为动态用例补证，旧轮的通过不带到新轮",
+      "reg.0f0a56d52400": "对照报告只有统计数时保留范围提示，不能用更小的现有清单推断已覆盖同一组件"
+    }
+  },
+  "test/quality-dependencies.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "依赖识别",
+    "selectors": {
+      "reg.3e12f74fcd7e": "dependency projection uses the pinned declarations, workspace boundaries and nearest npm lock entries",
+      "reg.6adb43db72fd": "standalone package locks stay separate, missing locks do not imply an installed version"
+    }
+  },
+  "test/quality-governance.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "巡检规则",
+    "selectors": {
+      "reg.201bb6481e96": "产品版本与行为缺陷来源可选且仅投影短标签，旧报告不推断版本或缺陷",
+      "reg.4fad54b12b78": "项目报告保留场景与服务短标题，旧记录无需补字段，拒绝非法标签"
+    }
+  },
+  "test/quality-interfaces.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "接口变化",
+    "selectors": {
+      "reg.289e2530ca0a": "Orca adapter only requests version and six help pages, isolates errors and never returns raw streams",
+      "reg.c26e65da3ce3": "component interface lookup deduplicates consumers and traces explicit behaviors to cases",
+      "reg.73edc25a573f": "observation boundaries reject ambiguous or cross-project input and omit unrelated data",
+      "reg.647c4dbfbd50": "version, metadata, missing dependencies, failed and absent observations remain distinct"
+    }
+  },
+  "test/quality-matrix-history.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "矩阵变化",
+    "selectors": {
+      "reg.331d60a2d502": "历史显示独立版本和随包发布版本，不将二者混用",
+      "reg.311f8677b849": "合同目录与装配文件按 Git 内容分别对比，缺少文件快照不是文件删除",
+      "reg.6af5c0c354ef": "接口观测沿用命令对照结果，缺少本轮观测保留未取证，不推断删除或兼容",
+      "reg.71b3d4aaf67a": "版本变化独立核对依赖的来源、版本与使用方，登记清单未变时也可追溯"
+    }
+  },
+  "test/quality-mcp.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "只读查询",
+    "selectors": {
+      "reg.b7a33d63e5b4": "MCP 仅在清洁检出和清单摘要均相符时关联接口证据",
+      "reg.d71564036ccd": "MCP 同时间轮次按运行号升序选取当前，自动和显式查询均不推断先后"
+    }
+  },
+  "test/quality-onboarding.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "接入规划",
+    "selectors": {
+      "reg.d9818c5cfa0f": "Python 实测、发布、回读、变更和复测建议端到端共用一份证据",
+      "reg.d49c266477d3": "混合层级只本地执行 L0 和 L1，L2 与 L3 单独待取证，CI 分片拒绝不完整计划",
+      "reg.d996b85202b7": "组合模板从扫描建议到显式登记，巡检、采集、接口复测和项目总览共用本地回执",
+      "reg.1f72904d8e69": "统一报告隔离非法路径、未知引用和对象属性，允许其他语言通过只读协议报告 L3"
+    }
+  },
+  "test/quality-pilot.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "试点采集",
+    "selectors": {
+      "reg.2a3d341a8fe8": "both pilot catalogs resolve stable IDs and keep the missing sequential check visible",
+      "reg.094c707b1fe9": "changing a locator preserves identity, deleting one case cannot be offset by adding another",
+      "reg.6a3518d8f800": "invalid revisions, duplicate IDs, ambiguous selectors and dangling references fail before execution",
+      "reg.ca657cdda3a6": "real Node events distinguish pass, missing, duplicate, skipped, todo and failing tests",
+      "reg.d04d4d874aab": "试点业务基线固定合入后的五项功能、二十二个行为和七十三条原始测试定位"
+    }
+  },
+  "test/quality-portfolio.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "项目总览",
+    "selectors": {
+      "reg.0f7a402c341a": "接口联动显示提供方、使用方和所选复测建议，配置存在仍不能推断组件已加载",
+      "reg.5069fa9fd61f": "选定分类和追踪状态后只展示相符问题，保留原始证据、负责人和修复建议",
+      "reg.d487fcaaddca": "项目总览将复测入口定位到消费仓的具体轮次，接口版本只作为各自的证据"
+    }
+  },
+  "test/quality-protection-policy.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "保护规则",
+    "selectors": {
+      "reg.1f2cb43a54ab": "两仓使用同一用例和运行号时，独立启用、撤回及恢复均不改变另一仓的保护",
+      "reg.0314a058f4d2": "同一缺口按仓旁路记录、演练阻断、恢复后通过，旧回执和缺少监测文件不能代替新证据",
+      "reg.63da649871cc": "校验期限前先查运行证据，限时等价复核不能替代受保护用例的执行、通过和整文件成功",
+      "reg.03ea182dd6fd": "独立策略按受保护 ID 放量，其他文件里的跳过仍保留在全仓回执",
+      "reg.eabe9ecdca82": "策略升级重新绑定复核，拒绝错仓、缺失期限、错误格式和非法策略，旧策略仍核对显式期限",
+      "reg.f12fe4b19d96": "要求限时复核时，同一复核在到期前有效，抵达截止时刻后重放也不能继续通过"
+    }
+  },
+  "test/quality-replay-fix.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "修复回放",
+    "selectors": {
+      "reg.cb927f6effdf": "历史回放从断言首行核对原始命令名，忽略运行器追加的差异正文",
+      "reg.76afc0e639a7": "历史归档仅借用显式同仓检出的外部依赖，工作区包始终指向被测历史版本",
+      "reg.f5418f234ffb": "反例必须命中预期失败位置和原因，修复后通过，原有相邻保护必须持续通过",
+      "reg.38f670e918e5": "拒绝替换断言、错版本和将一轮结果复制到另一轮",
+      "reg.ff36870143c4": "运行中断、环境更换、缺依赖、缺事件、重名和跳过均不能作为复现证据",
+      "reg.7903453bab0d": "隧道多路反馈故障只认可指定停止命令断言，报错、接收成功或其他命令都不能替代"
+    }
+  },
+  "test/quality-response-contract.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "响应契约",
+    "selectors": {
+      "reg.5d939f0156e3": "拒绝未固定约定、错仓、错提交、错接口和缺失来源，不向外转发原始回执",
+      "reg.2d505872835d": "独立约定核对接口返回字段，输出限定到真实清单使用方且不回显响应"
+    }
+  },
+  "test/quality-scan.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "结构扫描",
+    "selectors": {
+      "reg.f93164af51ad": "协枢 Cordis Service 子类通过 super 声明服务，普通父类和无依赖插件不会伪造服务",
+      "reg.42fab63830ca": "按项目结构组合工具、页面、API、工作流模板，忽略测试目录内的同名线索",
+      "reg.c7227b38bd60": "普通 Python 项目只汇总跟踪的源码和测试，不要求插件模板",
+      "reg.ca44de346e76": "装配只保留有效包名，不披露配置中的路径或私有地址",
+      "reg.97b10ed78ef4": "跳过换成链接的文件和越界的导入，超大源码、损坏装配须标为扫描不完整"
+    }
+  },
+  "test/quality-spec.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "实施规范",
+    "selectors": {
+      "reg.adffdc7e9918": "协枢日常清单仅保留可定位的选择器，动态排空用例留给运行时确认",
+      "reg.56d3560e4fe4": "协枢日常清单把实际插件映射到各自的装配和测试，观察组合没有执行器",
+      "reg.96d2ee014558": "协枢清单可从版本化入口重建，追踪接入和验证用例，独立基准保持分离",
+      "reg.01be0541f649": "受测依赖按真实声明分开登记，微编排合并回读不冒充旧派发恢复及会话回放"
+    }
+  },
+  "test/quality-sync.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "持续同步",
+    "selectors": {
+      "reg.a7723c64801a": "已登记用例全过、巡检无发现时，缺业务基线仍需复核，补齐有效基线后才可就绪"
+    }
+  },
+  "test/quality-tree.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "组件树",
+    "selectors": {
+      "reg.35442d5e7d31": "依赖树区分同名不同生态的依赖，按仓库选最新轮次，跨项目同 ID 用例分别统计",
+      "reg.939c0b7adb37": "功能树按明确观测把接口放到对应依赖下，未观测接口保留在组件，点击能恢复到原路径",
+      "reg.55891dfb83a2": "同一组件展开四组资料，来源、服务两端和各装配的实际回执分别保留",
+      "reg.bc6cf619904e": "已有接口链接可打开合并后的服务，仍可追溯用例，不重复挂载未观测接口",
+      "reg.e8fe0829d06f": "按场景展示共用测试和待补映射，搜索短标题后仍能核对完整场景",
+      "reg.1bca5c3e02ab": "搜索只裁剪导航，保留当前节点的完整用例数及证据，空结果不误选其他节点",
+      "reg.f0c51d20ac5b": "组件历史识别类型、版本、属性、路径、依赖变化，忽略仅有的排序差异",
+      "reg.af70b81f966b": "组件树保留项目自定义字段与双向依赖，不递归展开环，按稳定路径恢复选中节点"
+    }
+  },
+  "test/quality-tunnel-sample.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "隧道试点",
+    "selectors": {
+      "reg.f60873aade4f": "实包回执只合成同一干净检出、独立指定的两轮完整证据，拒绝伪造来源和用例",
+      "reg.37d90466c7f9": "指定隧道检出后按同一提交定位新版源码、包版本和接口文件，错仓和缺失路径拒绝",
+      "reg.f9787f5dbc00": "隧道只按已核对的测试文件补登记兼容、依赖恢复与多路反馈缺陷，不能用同名文件代替",
+      "reg.86d67bb9e2b2": "隧道旧修订冲突仅按已核验的实包断言版本登记，标题相同或工作区未提交均不能代替",
+      "reg.cfd7ba5170a6": "隧道样例的六个采集场景只关联有对应断言的两条用例，装配声明不暗示运行状态"
+    }
+  },
+  "test/quality-verification.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "验证回执",
+    "selectors": {
+      "reg.360f13ee7ee7": "响应结构可重复导入，回读仅保留约定字段、类型、来源与复测定位",
+      "reg.99915cb0d391": "拒绝假匹配、伪造来源、非法键、缺少项或重复项，偏差仍能回读",
+      "reg.d5c0464c89bf": "故障注入回读保留对照和来源，清除未审核字段，变异和断言必须成对一致"
+    }
+  },
+  "test/quality-workbenches.test.mjs": {
+    "component": "qualityCenter",
+    "feature": "测试中心",
+    "title": "宿主观测",
+    "selectors": {
+      "reg.a044d6313eef": "临时回环宿主逐项核对真实页面与服务，区分观察和试验，不调用业务入口",
+      "reg.b5d2a2b04b85": "临时宿主拒绝脏检出、错仓、错提交、组合遗漏、插件冒名和越界证据路径",
+      "reg.53071895e5d0": "本地装配命令要求指定协枢报告目录内的子目录",
+      "reg.90847898ffc3": "本机临时装配来源随回执导入，旧回执不补来源，未知来源拒绝"
+    }
+  },
+  "test/readonly-pages-host.test.mjs": {
+    "component": "ui4328",
+    "feature": "工作台导航",
+    "title": "只读页面",
+    "selectors": {
+      "reg.8f4ca671832e": "AC2 pending investigation preview reads the complete draft without taking a write lock",
+      "reg.ba9f9ce35519": "pending investigation readback detects a changed native tree and a revision changed during lookup",
+      "reg.e77be208fa3b": "standalone investigations reads the channel and list, refuses writes, and preserves state on remount",
+      "reg.00db0e507178": "standalone worktrees detaches routes before an accepted inventory finishes and can remount",
+      "reg.632d63966e69": "工作树页经控制端盘点 Orca 环境，回读归属、绑定与命名待补原因"
+    }
+  },
+  "test/repo-governance-client.test.mjs": {
+    "component": "repoGovernance",
+    "feature": "仓库治理",
+    "title": "治理交互",
+    "selectors": {
+      "reg.1d419dcee3a0": "缺基线、缺采集、只读接口失败及错误仓库回执均不能补成零通过或沿用旧证据"
+    }
+  },
+  "test/repo-governance-host.test.mjs": {
+    "component": "repoGovernance",
+    "feature": "仓库治理",
+    "title": "治理宿主",
+    "selectors": {
+      "reg.af6e83930df6": "AC2: (repository, commitSha) CI gate-report 持久化只读缓存命中零重复拉取且首屏非阻塞补拉",
+      "reg.7287b6ad27f2": "治理派工先登记意图，并发与丢失回执只能核对同一请求",
+      "reg.a6ad171eff4a": "丢失治理派工回执后只凭原工作树、会话与带原操作键的首条简报恢复，证据冲突不重发"
+    }
+  },
+  "test/session-hook-json-preservation.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "会话配置保留",
+    "selectors": {
+      "reg.f06c9a763ada": "仓级 Stop 计划与执行保留位置数组中重复事件的原文",
+      "reg.12b914ecbf6a": "安装、修复及卸载保留其他事件的数值原文及 Codex 已授权指纹"
+    }
+  },
+  "test/slice-collection-presentation.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "切片归集",
+    "selectors": {
+      "reg.5ffd45e021d0": "双切片场景以实际基准 CLI 的拒绝作为首步对照，并能回读该调用"
+    }
+  },
+  "test/slice-pr-presentation.test.mjs": {
+    "component": "wfV2",
+    "feature": "交付验证",
+    "title": "切片合入",
+    "selectors": {
+      "reg.185550ffb356": "同一个事件编号只能回读指定的交付子 Run 或归集 Run",
+      "reg.dac77775bf1d": "早期基准实际拒绝发布入口，参与首处分叉并保留 CLI 证据范围"
+    }
+  },
+  "test/sqlite-journal-matrix.test.mjs": {
+    "component": "dbMain",
+    "feature": "数据持久化",
+    "title": "日志模式",
+    "selectors": {
+      "reg.a159e25d58bf": "authoritative local Hook reads from cold 0500 and 0555 directories without WAL/SHM",
+      "reg.a97c9cbb336e": "cold missing config tables read as empty and a writable reopen creates only schema",
+      "reg.af42683841b3": "deployed registry cold read: DELETE works without sidecars in 0700, 0500 and 0555; clean WAL requires writable directory",
+      "reg.51504a687085": "registry DELETE and WAL both serialize competing short writes; SIGKILL recovery preserves committed state",
+      "reg.9a6a1595fdae": "source writer-claims remains DELETE under concurrent opens, writer transactions and hook reads"
+    }
+  },
+  "test/stop-guard-hook.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "结束检查",
+    "selectors": {
+      "reg.4c69c0efca37": "CLI enforces each violation, optional base SHA, and all three worktree roles",
+      "reg.087249e67cdc": "CLI reads only final assistant transcript content using each runtime protocol",
+      "reg.ea9d0f3343b0": "CLI silently skips unmanaged trees, disabled plugin, malformed input and missing state",
+      "reg.9b2682e8d663": "Stop CLI reads the project guard setting across archive retirement",
+      "reg.68be771c5edf": "Stop hook quietly skips bound worktrees with removed or missing registrations",
+      "reg.9e652f0a6fa6": "Stop installer plans and applies only the selected adapter",
+      "reg.9bfa123b0e48": "Stop 门禁单次调用的 P95 中位数目标 200ms、上限 300ms",
+      "reg.068a8e873d8e": "a confirmed delivery writer keeps candidate Stop checks even with a runnable conversation grant",
+      "reg.17afd80c20a9": "confirmed writer claim is read-only without any worktree config",
+      "reg.faf418121abd": "counter deduplicates the last blocked state, caps distinct attempts, and clears on completion",
+      "reg.5338eb718849": "counter upgrades a count-only state and counts changed HEAD with the same status and last line",
+      "reg.362826a6c42c": "legacy claim without a binding falls back to the role inference and ignores leftover private config",
+      "reg.bd9120f9f593": "project CLI installs idempotently in both scopes and preserves pre-existing Orca and clarification hooks",
+      "reg.7fe6b111e8fd": "pure guard reports every gap, caps path output, and respects precisely formatted final lines",
+      "reg.c5445292c2c8": "unreadable claims respect Stop opt-out and still block when both databases fail",
+      "reg.8ae1cecdbd56": "交卷前健康只读区分任务绑定、有效安装、插件停用，逐端保留两种作用域"
+    },
+    "runtime": {
+      "reg.b56952c2eac9": "Stop waits for a short claims lock and preserves its counter on read failure",
+      "reg.1dea0bd35c9b": "Stop waits for a short registry lock and preserves its counter on read failure",
+      "reg.3d4976f04baa": "user Stop scope checks whether the claude repo hook can guard the worktree",
+      "reg.0440ed268d03": "user Stop scope checks whether the codex repo hook can guard the worktree",
+      "reg.8fcc7500df07": "user Stop scope checks whether the antigravity repo hook can guard the worktree"
+    },
+    "special": [
+      "reg.9bfa123b0e48"
+    ]
+  },
+  "test/stop-guard-smoke.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "结束检查烟测",
+    "selectors": {
+      "reg.2f3775ec533b": "Stop diagnostics run the production entry against registered and unregistered worktrees"
+    }
+  },
+  "test/stop-latency-budget.test.mjs": {
+    "component": "hookUser",
+    "feature": "本机护栏",
+    "title": "延迟预算",
+    "selectors": {
+      "reg.cd115b3830dd": "communication Stop budget: target 200ms, warn on (200, 500], fail strictly > 500ms using max (never average)",
+      "reg.50fd4e2766fb": "invalid or negative latency statistics fail explicitly",
+      "reg.cb4f0f0e72db": "local Stop budget: target 200ms, warn on (200, 300], fail strictly > 300ms without rounding"
+    }
+  },
+  "test/workbench-batch-compare.test.mjs": {
+    "component": "experimentWorkbench",
+    "feature": "试验工作台",
+    "title": "批次对比",
+    "selectors": {
+      "reg.3cd7029da94f": "工作台注册场景目录脚本并提供无场景参数的批量比较路由",
+      "reg.34c9a5d3b8f3": "批量跨轮比较每侧只读一次并只返回导航投影"
+    }
+  },
+  "test/workbench-catalog.test.mjs": {
+    "component": "ui4328",
+    "feature": "工作台导航",
+    "title": "工作台目录",
+    "selectors": {
+      "reg.f9a2ab3eae08": "accepts minimal archive manifests and supplies archive run-attempt id",
+      "reg.199e5deaab5d": "archive-only records remain readable without raw events",
+      "reg.75957ffdffa9": "coalesces archive/local duplicates in favor of captured local data",
+      "reg.c856d5b2ccc9": "first V2 blocked capture is reprojected only with intact history and capture digest",
+      "reg.45707f0c5df9": "ignores manifest symlinks that escape the run directory",
+      "reg.3148c7f02a36": "ignores missing roots and reports an empty archive cleanly",
+      "reg.b13036d4d63c": "labels list rows with commit subjects and falls back to null when unavailable",
+      "reg.56c70e982fab": "lists safe rows and reads local captured events after digest verification",
+      "reg.5cf6cf31c05f": "passes the recorded duplicate read to the local timeline projector",
+      "reg.eb47b735388a": "rejects path-like keys and detects capture digest changes",
+      "reg.a4f6a6df4af9": "rejects side-directory symlinks that escape the run directory",
+      "reg.4f18eade21fe": "uses the established key index until list explicitly refreshes it"
+    }
+  },
+  "test/workbench-host.test.mjs": {
+    "component": "ui4328",
+    "feature": "工作台导航",
+    "title": "宿主生命周期",
+    "selectors": {
+      "reg.217ae18d8d5d": "deliveries API projects read-only codeGovernanceSummary only when gate-report.json matches full candidate SHA (AC1, AC2, AC3)",
+      "reg.c2f3ab92b888": "deliveries API reconciles candidate commit manifest against authoritative registry.sqlite binding (AC2)",
+      "reg.4ccb66765050": "layers API preserves capture, archived projection and older summary granularity",
+      "reg.6d1d7fde0c0a": "the records bundle owns the live SQLite delivery source across unload and reload"
+    }
+  },
+  "test/workbench-launcher.test.mjs": {
+    "component": "ui4328",
+    "feature": "工作台导航",
+    "title": "启动入口",
+    "selectors": {
+      "reg.d35095943fbd": "AC3: workbench launcher unbinds from governance-worker and document-governance profile includes repo-governance",
+      "reg.592817b92338": "allows browsing a trusted temporary repository that has no experiment CLI",
+      "reg.3059fb398dc7": "disposal drains an accepted CLI and a reloaded service shares it until its manifest is ready",
+      "reg.dc9974d4062a": "observe dump-config forwards custom XIESHU_PROJECT_STATE to experiment-records statePath",
+      "reg.3e9b20494ef8": "precommit dump-config passes the control endpoint and credential path to DSH",
+      "reg.7f8ad5460c02": "requires an absolute trusted repository path",
+      "reg.5a4b350476f0": "unloading during preparation prevents a stale launcher from spawning the CLI",
+      "reg.a2406447b582": "uses the configured checkout, serializes one active run, and permits a new run after pass or failure"
+    }
+  },
+  "test/workbench-layer-comparison.test.mjs": {
+    "component": "experimentWorkbench",
+    "feature": "试验工作台",
+    "title": "分层比较",
+    "selectors": {
+      "reg.ed744fd947cb": "compares gate semantics across Runs and keeps original keys for drill-down",
+      "reg.cab9d0d6506b": "compares stable behavior while ignoring run, event, retry, time, URL, and repository noise",
+      "reg.8a80540d25c4": "compares the observed writer outcome even when concurrent slices swap identities",
+      "reg.26e1cbbc37b1": "compares validated slice checkpoints in semantic order while preserving source events",
+      "reg.55c95d9ee80f": "comparison jump buttons open the original events on both sides after reordering",
+      "reg.68fc505e06ed": "does not attribute global phase changes to a non-terminal layer",
+      "reg.5ceffd6f45d8": "includes technical rows when requested and compares row verdicts",
+      "reg.6d67b6f970b3": "keeps the combined source SHAs semantic while accepting a verified per-Run output SHA",
+      "reg.05756095dfcc": "makes cross-generation and adapter/simulation evidence incomparable",
+      "reg.0e623d5c2522": "reports a child gate difference and returns original rows for navigation",
+      "reg.98837d9ed496": "uses filtered row order when technical rows differ and hides them unless requested"
+    }
+  },
+  "test/workbench-navigation.test.mjs": {
+    "component": "ui4328",
+    "feature": "工作台导航",
+    "title": "已装配入口",
+    "selectors": {
+      "reg.e666e4578227": "document-governance and repo-governance share /xieshu/governance/ 308 redirect cleanly across mount/dispose order",
+      "reg.2827816ec5e3": "precommit standalone profile serves /xieshu/precommit/ without adding an independent sidebar menu item"
+    },
+    "runtime": {
+      "reg.dc2e597cc162": "the default observe profile only links to its mounted pages",
+      "reg.f53916e54604": "the default experiment profile only links to its mounted pages",
+      "reg.4a0668736f10": "the xieshu-v2-agent-profiles-profile serves its standalone page",
+      "reg.f7db21d9fb52": "the xieshu-v2-communication-profile serves its standalone page",
+      "reg.3fe6bd6d971b": "the xieshu-v2-document-governance-profile serves its standalone page",
+      "reg.e2abe6b2bc0c": "the xieshu-v2-gate-diagnostics-profile serves its standalone page",
+      "reg.22174ddaa852": "the xieshu-v2-observer-profile serves its standalone page",
+      "reg.1596e95a511d": "the xieshu-v2-orchestration-profile serves its standalone page",
+      "reg.6349df1b6808": "the xieshu-v2-precommit-profile serves its standalone page",
+      "reg.c94db1677b5a": "the xieshu-v2-project-admin-profile serves its standalone page",
+      "reg.645e3e22f2ec": "the xieshu-v2-repo-governance-profile serves its standalone page",
+      "reg.ecf3853ef968": "the xieshu-v2-quality-profile serves its standalone page"
+    }
+  },
+  "test/workbench-scenario-list.test.mjs": {
+    "component": "experimentWorkbench",
+    "feature": "试验工作台",
+    "title": "场景浏览",
+    "selectors": {
+      "reg.93de930d9112": "业务差异按两侧各自的结果事件定位，缺证和终态差异不借用相邻事件",
+      "reg.5729e31950de": "列表只展示输入场景，选择和首处分叉分别触发操作",
+      "reg.6f9314548fad": "同一 V2 场景按本轮证据显示阶段文案",
+      "reg.4ffc3af03d54": "场景目录的固定编号稳定，对未知场景保留原标识",
+      "reg.eb3ac170cb0e": "空轮次有明确提示"
+    }
+  },
+  "test/workbench-shell-navigation.test.mjs": {
+    "component": "ui4328",
+    "feature": "工作台导航",
+    "title": "外壳导航",
+    "selectors": {
+      "reg.09e3f31a307c": "可用入口包含未知键名时自动忽略，其余已知入口正常渲染",
+      "reg.f34ae1bdc0fe": "未知页面标识且无可用入口时，品牌链接安全回退到根路径不崩溃"
+    }
+  },
+  "test/worktree-naming.test.mjs": {
+    "component": "worktrees",
+    "feature": "工作树管理",
+    "title": "命名规则",
+    "selectors": {
+      "reg.ca7c3b528f58": "AC5 续办：拒绝、超时与回读不明都记为待补，按原身份续办先核对现值，多次续办只处理原树",
+      "reg.2b481f4d146b": "Orca 回执替身：命名先核对现值，成功、拒绝、超时与回读不明都不抛出",
+      "reg.70238df3865d": "写入已生效但回读不明的树：盘点按 Orca 现值显示已确认，补名只更正记录，不再写入",
+      "reg.1560c4ae373d": "四个建树入口的命名记录：开工回执、Worker 角色、主题与治理计划",
+      "reg.62fec60c6a59": "存量工单补名需要原生身份与建树操作同时匹配",
+      "reg.18e737adb515": "存量补名：只改来源已核实且仍用初始名称的协枢树，手动命名与待确认的树保留原名",
+      "reg.d5aa61282d33": "既有树用于切片或整合时只记绑定，登记库不可用时只告警",
+      "reg.09ea48a91898": "显示名规则：四入口名称、标记解析与人工命名判定",
+      "reg.b629f904e65b": "盘点：仓库没有 GitHub 远端身份时，带协枢标记的树按来源待确认列出，不让整份盘点失败",
+      "reg.4548cd86bf5e": "盘点：协枢树按标记、登记、写者声明与历史父子关系互证，其余树显示来源待确认",
+      "reg.8ed97ea0007e": "补名前回读遇到人工改名时保留现值",
+      "reg.e269ffcc7982": "项目 CLI：盘点只读，补名被拒绝时记下待补原因，按原身份续办先核对现值且只处理原树"
+    }
+  },
+  "test/writer-claims.test.mjs": {
+    "component": "worktrees",
+    "feature": "工作树管理",
+    "title": "写入权认领",
+    "selectors": {
+      "reg.156c7c2a6f01": "#448 resetRefusedLaunch verifies attempted state, guard callback and absence of native ids",
+      "reg.f41d3d81bcb7": "a binding that does not name its role, base SHA and the path policy of this task is rejected before the claim is registered",
+      "reg.e36a1332aa8a": "a claim registered without a binding stays unmanaged when the same operation is resumed with one",
+      "reg.85f8bbe44cdc": "a task binding is written with the first claim of an operation and is never rewritten",
+      "reg.62634fb29ca9": "an operation fixes its worktree, owner, scope and session; independent trees can proceed",
+      "reg.73a355a405e2": "independent processes share a Git-side claim across checkouts, crash and explicit release",
+      "reg.260eaa6e10c6": "two native identities for one physical worktree contend even through a symlink",
+      "reg.d97644bdf9c8": "writer start 遇到只读验收时拒绝写权并结清同操作已有的控制端预留",
+      "reg.128eccfe50fe": "只读验收角色没有 writer claim 或任务绑定"
+    }
+  },
+  "test/writer-contention-presentation.test.mjs": {
+    "component": "worktrees",
+    "feature": "工作树管理",
+    "title": "写入冲突",
+    "selectors": {
+      "reg.ae417b9921f1": "入口未支持须在两棵树分别观察到拒绝且没有外部传输记录",
+      "reg.9f7d1ea3a389": "同一序号按来源回读，原始字段只公开观测所需的证据",
+      "reg.0a395a380f3e": "旧版本的拒绝链接到实际 CLI 调用次序，资源序号和 Temporal 事件不能混用"
+    }
+  },
+  "test/xieshu-cli.test.mjs": {
+    "component": "cli",
+    "feature": "命令行",
+    "title": "命令路由",
+    "selectors": {
+      "reg.f8075da5989b": "xieshu clarification uses the calling linked worktree even when project.mjs runs in the control checkout",
+      "reg.be06fcf4f2e3": "xieshu issue-readback and issue-approve recognize the bound session from the caller worktree",
+      "reg.bb83f2a0f4f7": "xieshu task submits single-pr-delivery directly to xieshu-daemon without Temporal or systemd"
+    }
+  }
+}

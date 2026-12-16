@@ -4,7 +4,13 @@
 
 ## 测试中心
 
-运行 `npm run workbench -- --profile quality` 单独装配，或在原命令追加 `--quality`。访问 `/xieshu/quality/`，以远程主线为默认范围核对项目、组件和业务保护。页面仅读取本地快照。未接入和缺失回执分别列出。
+总览默认对齐[远程主线](quality-center.md#远程主线与轮次分类)。先核对远端分支、提交和核对时间。开发、PR、试验和未分类报告可以单独查阅。
+
+运行 `npm run workbench -- --profile quality` 单独装配，或在既有启动命令追加 `--quality`。打开 <http://127.0.0.1:4328/xieshu/quality/>，从「项目全景」切换功能树、组件树或依赖树，查看复测建议和本机快照。接口观测归入消费组件，跨项目可从依赖反查使用方。页面不触发外部探测、测试运行和交付写操作。生成数据和离线阅读见[测试中心指南](quality-center.md)。
+
+需要核对[巡检整改任务](quality-remediation.md)时可用 `npm run workbench -- --profile orchestration --quality`。从「巡检整改 → 整改任务 → Agent 进度」进入同一宿主的编排看板，核对仓库、原运行号和审批内容。跳转只读，裁决仍由原看板办理。
+
+需要同时核对治理与业务保护时，运行 `npm run workbench -- --profile repo-governance --quality`。治理总览对照两份名册，单仓详情读取业务摘要。可从测试中心的「查看治理要求」返回对应仓库的测试类别。详见[两个中心互查](quality-center.md#两个中心互查)。
 
 ## 门禁管理工作台
 
