@@ -7,7 +7,7 @@ import {
 
 const STAGES = Object.freeze([
   { stepId: 'opening', label: '建树并启动执行会话', stageGroup: 'coding', kind: 'agent', dependsOn: [] },
-  { stepId: 'coding', label: '等待执行会话交卷', stageGroup: 'coding', kind: 'action', dependsOn: ['opening'] },
+  { stepId: 'coding', label: '等待执行会话交卷', stageGroup: 'coding', kind: 'agent', dependsOn: ['opening'] },
   { stepId: 'reviewing', label: '独立审查', stageGroup: 'review', kind: 'agent', dependsOn: ['coding'] },
   { stepId: 'publishing', label: '路径门禁与发布 PR', stageGroup: 'ci', kind: 'action', dependsOn: ['reviewing'] },
   { stepId: 'checking_ci', label: '首轮 CI 检查', stageGroup: 'ci', kind: 'action', dependsOn: ['publishing'] },
@@ -150,6 +150,7 @@ export const singlePrDeliveryFlow = {
       if (obs.state === 'stopped' || obs.state === 'stuck') {
         return {
           status: 'wait',
+          escalateToParent: { role: 'coder', reason: obs.reason ?? obs.state },
           wait: {
             kind: 'user_input',
             binding: { reason: obs.reason, sessionId: coderSession.sessionId },
@@ -221,6 +222,7 @@ export const singlePrDeliveryFlow = {
         }
         return {
           status: 'wait',
+          escalateToParent: { role: 'reviewer', reason },
           wait: {
             kind: 'review_risk',
             binding: { repository: run.repository, sha: ctx.sha, reason },
@@ -309,13 +311,6 @@ export const singlePrDeliveryFlow = {
         pathPolicy: ctx.pathPolicy,
       }));
       if (pushed.rejected) {
-        requireAdapter(orca, 'orca');
-        await withPool('orca', () => orca.send({
-          store, session: coderSession,
-          subject: '路径门禁拦截',
-          body: JSON.stringify({ sha: ctx.sha, reason: pushed.reason, violations: pushed.violations }),
-          opKey: `feedback:${run.runId}:${ctx.sha}:path`,
-        }));
         return {
           status: 'completed',
           output: {
@@ -362,13 +357,6 @@ export const singlePrDeliveryFlow = {
       const stop = checkCiResponse(checks);
       if (stop) return stop;
       if (checks.status === 'failed') {
-        requireAdapter(orca, 'orca');
-        await withPool('orca', () => orca.send({
-          store, session: coderSession,
-          subject: `CI 失败 (PR #${ctx.pr})`,
-          body: JSON.stringify({ pr: ctx.pr, sha: ctx.sha, failureSummary: checks.failureSummary, checks: checks.checks }),
-          opKey: `feedback:${run.runId}:${ctx.sha}:ci`,
-        }));
         return { status: 'completed', output: { verdict: 'reject-to-author', reason: 'ci-failed', checks } };
       }
       return { status: 'completed', output: { verdict: 'passed', checks } };
@@ -430,13 +418,6 @@ export const singlePrDeliveryFlow = {
       const stop = checkCiResponse(checks);
       if (stop) return stop;
       if (checks.status === 'failed') {
-        requireAdapter(orca, 'orca');
-        await withPool('orca', () => orca.send({
-          store, session: coderSession,
-          subject: `合并前重测失败 (PR #${ctx.pr})`,
-          body: JSON.stringify({ pr: ctx.pr, sha: ctx.sha, failureSummary: checks.failureSummary }),
-          opKey: `feedback:${run.runId}:${ctx.sha}:rerun`,
-        }));
         return { status: 'completed', output: { verdict: 'reject-to-author', reason: 'rerun-failed', checks } };
       }
       return { status: 'completed', output: { verdict: 'passed', checks, baseSha: meta.baseSha } };
@@ -537,13 +518,25 @@ export const singlePrDeliveryFlow = {
         }
         return { recordArtifacts, setContext: { reviewRounds: output.round ?? ctx.reviewRounds } };
       }
+      // Resume the author through the same queued agent step used for review
+      // feedback. Waiting for a slot must never re-run a push or a CI operation.
+      if (output.verdict === 'reject-to-author' && ['publishing', 'checking_ci', 'rechecking'].includes(stepId)) {
+        const path = stepId === 'publishing';
+        const recheck = stepId === 'rechecking';
+        const subject = path ? '路径门禁拦截' : `${recheck ? '合并前重测失败' : 'CI 失败'} (PR #${ctx.pr})`;
+        const body = path ? { sha: ctx.sha, reason: output.reason, violations: output.violations }
+          : { pr: ctx.pr, sha: ctx.sha, failureSummary: output.checks.failureSummary, checks: output.checks.checks };
+        const opKey = `feedback:${run.runId}:${ctx.sha}:${path ? 'path' : recheck ? 'rerun' : 'ci'}`;
+        return {
+          ...(recheck && { cancelWaits: ['approval'] }),
+          setContext: {
+            approval: null, pendingFeedback: { subject, body: JSON.stringify(body), opKey },
+            repairHistory: [...(ctx.repairHistory ?? []).slice(-9), { sha: ctx.sha, reportId: ctx.reportId, reason: output.reason }],
+          },
+          addSteps: resetForStage('coding'),
+        };
+      }
       if (stepId === 'publishing') {
-        if (output.verdict === 'reject-to-author') {
-          return {
-            setContext: { repairHistory: [...(ctx.repairHistory ?? []).slice(-9), { sha: ctx.sha, reportId: ctx.reportId, reason: output.reason }] },
-            addSteps: resetForStage('coding'),
-          };
-        }
         return {
           setContext: { pr: output.pr, publishedSha: output.sha, baseSha: output.baseSha },
           recordArtifacts: [{
@@ -560,12 +553,6 @@ export const singlePrDeliveryFlow = {
             addSteps: resetForStage('reviewing'),
           };
         }
-        if (output.verdict === 'reject-to-author') {
-          return {
-            setContext: { repairHistory: [...(ctx.repairHistory ?? []).slice(-9), { sha: ctx.sha, reportId: ctx.reportId, reason: output.reason }] },
-            addSteps: resetForStage('coding'),
-          };
-        }
         return {
           setContext: { ciRunId: output.checks.runId, ciAttempt: output.checks.attempt, verification: output.checks.verification },
           recordArtifacts: [{
@@ -580,13 +567,6 @@ export const singlePrDeliveryFlow = {
             cancelWaits: ['approval', 'review_risk'],
             setContext: { sha: output.nextSha, baseSha: output.baseSha, reportId: output.reportId, approval: null, riskAcceptance: null, reviewRedispaches: 0 },
             addSteps: resetForStage('reviewing'),
-          };
-        }
-        if (output.verdict === 'reject-to-author') {
-          return {
-            cancelWaits: ['approval'],
-            setContext: { approval: null, repairHistory: [...(ctx.repairHistory ?? []).slice(-9), { sha: ctx.sha, reportId: ctx.reportId, reason: output.reason }] },
-            addSteps: resetForStage('coding'),
           };
         }
         return { setContext: { baseSha: output.baseSha } };

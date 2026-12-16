@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { validateWaitResolution } from '../../../platform/contracts/orchestration.mjs';
+import { validateArtifactPayload, validateWaitResolution } from '../../../platform/contracts/orchestration.mjs';
 
 function investigation(run) {
   const { topic, draftVersion, specSummary, investigationScope: scope } = run.context;
@@ -108,12 +108,24 @@ export const clarificationFlow = {
       const obs = await withPool('orca', () => orca.observe({ store, session: researcher }));
       if (obs.state === 'working') return { status: 'wait', keepAttempt: true, retryAfterMs: 2_000 };
       if (obs.state === 'stopped' || obs.state === 'stuck') {
-        await orca.release({ store, session: researcher });
-        return { status: 'failed', error: { message: obs.reason ?? 'investigation-stopped' } };
+        const reason = obs.reason ?? 'investigation-stopped';
+        return { status: 'failed', error: { message: reason }, escalateToParent: { role: 'researcher', reason } };
       }
       if (obs.state === 'done') {
         await orca.release({ store, session: researcher });
-        return { status: 'completed', output: { findings: obs.output?.findings ?? [], summary: obs.output?.summary ?? '' } };
+        try {
+          const rows = obs.output?.findings;
+          if (!Array.isArray(rows)) throw new TypeError('调查结果缺少 findings 数组');
+          const findings = rows.map((item, i) => ({
+            id: item?.id ?? `F${i + 1}`, title: item?.title ?? item?.summary, status: item?.status,
+            source: 'agent', ...(item?.evidenceRefs && { evidenceRefs: item.evidenceRefs }),
+          }));
+          validateArtifactPayload('checklist', { items: findings });
+          return { status: 'completed', output: { findings, summary: obs.output.summary ?? '' } };
+        } catch (error) {
+          return { status: 'failed', error: { code: 'invalid-investigation-result', message: error.message },
+            escalateToParent: { role: 'researcher', reason: error.message } };
+        }
       }
       return { status: 'wait', keepAttempt: true, retryAfterMs: 2_000 };
     }
@@ -161,15 +173,7 @@ export const clarificationFlow = {
         setContext: { findings: trigger.output.findings },
         recordArtifacts: [{
           name: 'investigation_findings', kind: 'checklist',
-          payload: {
-            items: (trigger.output.findings ?? []).map((f, i) => ({
-              id: f.id ?? `F${i + 1}`,
-              title: f.title ?? f.summary ?? `调查结论 ${i + 1}`,
-              status: f.status ?? 'pass',
-              source: 'agent',
-              ...(f.evidenceRefs && { evidenceRefs: f.evidenceRefs }),
-            })),
-          },
+          payload: { items: trigger.output.findings },
         }],
       };
     }

@@ -22,6 +22,12 @@
 
 相关源码：[纯微编排内核](../../src/domain/orchestrator-kernel.mjs) · [调度器](../../src/control/orchestrator/scheduler.mjs) · [单 PR 交付流](../../src/control/orchestrator/flows/single-pr-delivery.mjs) · [多 Agent 协作流](../../src/control/orchestrator/flows/parent-multi-agent.mjs) · [Orca 会话适配器](../../src/control/orchestrator/adapters/orca-session.mjs)
 
+### 调度与异常收口
+
+调度器同步选取并登记本轮任务，再异步等待本轮结果。其他轮次可使用剩余运行名额，同一任务不会同时执行两次。Agent 步骤在进入异步调用前预留全局名额，已启动会话和启动回执未明的操作占用名额，恢复观察时沿用原名额。返修留言由执行会话在取得名额后发送，排队期间不重做发布或重测。
+
+调查回执必须明确提供 `findings` 数组。无发现返回 `[]`，每项须有标题或摘要，并明确给出 `pass`、`fail`、`pending` 或 `waived`。子任务阻塞会记录 `run.escalated`，并在直接父任务记录关联子任务的 `child.escalated`。提交产物或派发子流程时若发生异常，内核回滚这次事务，再独立记录失败，保留原操作键并按会话回收规则收口。[推进与恢复回归](../../test/orchestrator-progress.test.mjs)
+
 ### 取消与会话回收
 
 取消时，内核关闭等待项，跳过未完成步骤。没有在途操作和活跃会话的任务可以立即取消。其余任务以 `cancelling` 保留会话和锁，父任务等待子任务回收。正常结项或失败也经同一回收流程保存预期终态。宿主调用始终在事务外执行。
@@ -82,7 +88,7 @@
 
 ### 工单主会话自动续办
 
-`xieshu-daemon` 在同一 SQLite 事务内推进 Run 状态、写入 `run_events` 与 `wake_outbox`，并即时向 4328 看板与主会话推送变更：
+人工等待开启、裁决或 Agent 阻塞上报时，`xieshu-daemon` 为同仓库仍有效的绑定线程在同一 SQLite 事务中写入 `run_events`、`communication_events` 和 `wake_outbox`。看板读取编排事件，主会话经发件箱异步接收提醒。内部汇聚和资源锁等待不发提醒。
 
 - 登记库用 `communication_threads_active_session` 部分唯一索引约束 `released_at IS NULL` 的主会话独占绑定；确认终态且无待答请求时在同一事务内释放占位，保留历史事件与只读回看。
 - 精简后的 [wake-gateway.mjs](../../src/control/wake-gateway.mjs) 负责发件终端健康探测、同线程待办合批投递、认领超时按批告警及操作员手动补发，清除了旧版双时钟 TTL、8 秒阻塞撤回与多套内存退避状态机。
