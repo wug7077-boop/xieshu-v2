@@ -13,6 +13,8 @@ import { issueObserver } from '../issue-observer.mjs';
 import { openProjectStore, projectStorePath } from '../project-store.mjs';
 import { wakeGateway } from '../wake-gateway.mjs';
 import { workbenchCommands } from '../workbench-commands.mjs';
+import { managedGitHub } from './adapters/managed-github.mjs';
+import { managedOrca } from './adapters/managed-orca.mjs';
 import { createDefaultOrchestrator, createOrchestratorRoute } from './index.mjs';
 
 const defaultRoot = fileURLToPath(new URL('../../../', import.meta.url));
@@ -77,7 +79,8 @@ export async function startXieshuDaemon({
   filename,
   host = '127.0.0.1',
   port = DEFAULT_COMMUNICATION_PORT,
-  adapters = {},
+  adapters,
+  hostServices,
   extraFlows = [],
   pollIntervalMs = 2_000,
   wakeIntervalMs = 3_500,
@@ -91,7 +94,7 @@ export async function startXieshuDaemon({
   const observer = issueObserver(store, { statePath: storePath });
   const orchestrator = createDefaultOrchestrator({
     store: store.orchestrator,
-    adapters,
+    adapters: adapters ?? { orca: managedOrca(store, hostServices), github: managedGitHub(store, hostServices) },
     extraFlows,
     pollIntervalMs,
   });

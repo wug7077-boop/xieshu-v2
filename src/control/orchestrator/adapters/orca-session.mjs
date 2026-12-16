@@ -161,6 +161,7 @@ export function createOrcaSessionAdapter({ transport }) {
   async function send({ session, subject, body, opKey }) {
     if (!session?.sessionId) throw new TypeError('缺少目标会话');
     return transport.sendMessage({
+      runId: session.runId,
       opKey: opKey ?? `send:${session.runId}:${session.sessionId}:${Date.now()}`,
       sessionId: session.sessionId,
       worktreePath: session.worktreePath,
@@ -176,6 +177,7 @@ export function createOrcaSessionAdapter({ transport }) {
    */
   async function observe({ store, session, expectedId = null }) {
     const obs = await transport.observeSession({
+      runId: session.runId, workspaceKey: session.workspaceKey,
       sessionId: session.sessionId,
       worktreePath: session.worktreePath,
       role: session.role,
@@ -202,7 +204,7 @@ export function createOrcaSessionAdapter({ transport }) {
       return {
         state: 'review-done',
         reportId: obs.reportId,
-        findings: Array.isArray(obs.findings) ? obs.findings : [],
+        findings: obs.findings,
         summary: obs.summary ?? '',
       };
     }

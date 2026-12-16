@@ -135,6 +135,12 @@ export function planCompensation(steps, failedStepId = null) {
   return plan;
 }
 
+export function validReviewFindings(findings) {
+  return Array.isArray(findings) && findings.every(item =>
+    item !== null && typeof item === 'object' && !Array.isArray(item) &&
+    (item.severity === undefined || ['blocking', 'advisory'].includes(item.severity)));
+}
+
 /**
  * Partition review findings by severity (`blocking` vs `advisory`, missing severity defaults to `blocking`)
  * and enforce the review round circuit breaker (K4).
@@ -142,12 +148,13 @@ export function planCompensation(steps, failedStepId = null) {
 export function evaluateReviewOutcome({
   round,
   maxRounds = DEFAULT_MAX_REVIEW_ROUNDS,
-  findings = [],
+  findings,
   riskAccepted = false,
 }) {
   const blocking = [];
   const advisory = [];
-  for (const item of Array.isArray(findings) ? findings : []) {
+  if (!validReviewFindings(findings)) throw new TypeError('独立审查 findings 格式无效');
+  for (const item of findings) {
     if (item && item.severity === 'advisory') advisory.push(item);
     else blocking.push(item);
   }

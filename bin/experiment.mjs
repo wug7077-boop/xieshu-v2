@@ -44,6 +44,7 @@ const startedAt = Date.now();
 const testFiles = [
   'test/orchestrator-kernel.test.mjs',
   'test/orchestrator-e2e.test.mjs',
+  'test/orchestrator-p0.test.mjs',
   'test/orchestration-board.test.mjs',
 ];
 
@@ -73,6 +74,7 @@ const manifest = {
   scenarioSet: [
     'single-pr-delivery-lifecycle-and-merge-crash-recovery',
     'review-3-round-circuit-breaker-and-risk-acceptance',
+    'invalid-ci-malformed-review-failed-run-and-default-daemon-recovery',
     'parent-multi-agent-parallel-and-cascade-cancel',
     'deploy-verify-env-lock-and-saga-rollback',
     'orchestration-board-custom-flow-and-isolation',

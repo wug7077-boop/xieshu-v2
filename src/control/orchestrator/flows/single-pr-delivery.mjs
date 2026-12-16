@@ -2,6 +2,7 @@ import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   evaluateCandidateDrift,
   evaluateReviewOutcome,
+  validReviewFindings,
 } from '../../../domain/orchestrator-kernel.mjs';
 
 const STAGES = Object.freeze([
@@ -14,6 +15,12 @@ const STAGES = Object.freeze([
   { stepId: 'rechecking', label: '合并前最新基线重测', stageGroup: 'ci', kind: 'action', dependsOn: ['awaiting_approval'] },
   { stepId: 'merging', label: '执行合并并回读 mergeSha', stageGroup: 'merge', kind: 'action', dependsOn: ['rechecking'] },
 ]);
+
+function checkCiResponse(checks) {
+  if (checks?.status === 'pending') return { status: 'wait', keepAttempt: true, retryAfterMs: 5_000 };
+  if (checks?.status === 'passed' || checks?.status === 'failed') return null;
+  return { status: 'failed', error: { code: 'invalid-ci-status', message: '未取得有效 CI 结论，已停止交付' } };
+}
 
 function resetForStage(fromStageId, extra = {}) {
   const index = STAGES.findIndex(stage => stage.stepId === fromStageId);
@@ -73,6 +80,7 @@ export const singlePrDeliveryFlow = {
 
   async executeStep(step, run, { store, orca, github, withPool }, signal) {
     const ctx = run.context;
+    if (github?.forRun) github = github.forRun(run, step);
     const requireAdapter = (adapter, name) => {
       if (!adapter) {
         throw Object.assign(new Error(`缺少必填编排适配器：${name}`), {
@@ -183,11 +191,12 @@ export const singlePrDeliveryFlow = {
         reviewer = spawned.session;
       }
       const obs = await withPool('orca', () => orca.observe({ store, session: reviewer }));
-      if (obs.state === 'working') {
+      if (obs?.state === 'working') {
         return { status: 'wait', keepAttempt: true, retryAfterMs: 3_000, pendingOpKey: step.pendingOpKey ?? `review:${run.runId}:${ctx.sha}:${ctx.reviewRedispaches}` };
       }
       // #478 safeguard: malformed conclusion or dead reviewer -> bounded 1 auto-redispatch, then escalate to human!
-      if (obs.state === 'stopped' || obs.state === 'malformed-report') {
+      if (obs?.state !== 'review-done' || !validReviewFindings(obs.findings)) {
+        const reason = obs?.reason ?? '独立审查结论格式无效';
         await orca.release({ store, session: reviewer });
         if ((ctx.reviewRedispaches ?? 0) < 1) {
           return {
@@ -201,10 +210,10 @@ export const singlePrDeliveryFlow = {
           status: 'wait',
           wait: {
             kind: 'review_risk',
-            binding: { repository: run.repository, sha: ctx.sha, reason: obs.reason },
+            binding: { repository: run.repository, sha: ctx.sha, reason },
             card: {
-              title: `独立审查异常中断（${obs.state}）`,
-              summary: `审查员连续异常：${obs.reason}`,
+              title: `独立审查异常中断（${obs?.state === 'stopped' ? 'stopped' : 'malformed-report'}）`,
+              summary: `审查员连续异常：${reason}`,
               binding: { repository: run.repository, sha: ctx.sha },
               actions: [
                 { id: 'accept', label: '风险接受并放行', style: 'primary' },
@@ -215,72 +224,63 @@ export const singlePrDeliveryFlow = {
           },
         };
       }
-      if (obs.state === 'review-done') {
-        await orca.release({ store, session: reviewer });
-        const nextRound = (ctx.reviewRounds ?? 0) + 1;
-        const evalResult = evaluateReviewOutcome({
+      await orca.release({ store, session: reviewer });
+      const nextRound = (ctx.reviewRounds ?? 0) + 1;
+      const evalResult = evaluateReviewOutcome({
+        round: nextRound,
+        maxRounds: ctx.maxReviewRounds,
+        findings: obs.findings,
+        riskAccepted: false,
+      });
+      const reviewArtifact = {
+        name: 'review',
+        kind: 'review',
+        payload: {
           round: nextRound,
           maxRounds: ctx.maxReviewRounds,
-          findings: obs.findings,
-          riskAccepted: false,
-        });
-        const reviewArtifact = {
-          name: 'review',
-          kind: 'review',
-          payload: {
-            round: nextRound,
-            maxRounds: ctx.maxReviewRounds,
-            blocking: evalResult.blocking,
-            advisory: evalResult.advisory,
-            reviewerSessionId: reviewer.sessionId,
-            summary: obs.summary,
-          },
-        };
-        if (evalResult.verdict === 'pass') {
-          return {
-            status: 'completed',
-            output: { verdict: 'pass', round: nextRound, reviewArtifact, advisory: evalResult.advisory.length },
-          };
-        }
-        if (evalResult.verdict === 'circuit-break') {
-          return {
-            status: 'wait',
-            setContext: { reviewRounds: nextRound },
-            recordArtifacts: [reviewArtifact],
-            wait: {
-              kind: 'review_risk',
-              binding: { repository: run.repository, sha: ctx.sha, round: nextRound },
-              card: {
-                title: `审查停损熔断 (${nextRound}/${ctx.maxReviewRounds} 轮)`,
-                summary: `候选 ${ctx.sha.slice(0, 10)} 存在 ${evalResult.blocking.length} 条阻塞项，已达审查轮次上限`,
-                binding: { repository: run.repository, sha: ctx.sha },
-                actions: [
-                  { id: 'accept', label: '风险接受并放行', style: 'primary' },
-                  { id: 'reject', label: '继续打回返修', style: 'secondary' },
-                  { id: 'cancel', label: '取消拆单', style: 'danger' },
-                ],
-              },
-            },
-          };
-        }
-        // Reject to author via original coder session with bounded repair history.
-        await withPool('orca', () => orca.send({
-          session: coderSession,
-          subject: `审查打回 (${nextRound}/${ctx.maxReviewRounds})`,
-          body: JSON.stringify({ sha: ctx.sha, blocking: evalResult.blocking, repairHistory: ctx.repairHistory }),
-          opKey: `feedback:${run.runId}:${ctx.sha}:review:${nextRound}`,
-        }));
+          blocking: evalResult.blocking,
+          advisory: evalResult.advisory,
+          reviewerSessionId: reviewer.sessionId,
+          summary: obs.summary,
+        },
+      };
+      if (evalResult.verdict === 'pass') {
         return {
           status: 'completed',
-          output: {
-            verdict: 'reject-to-author',
-            round: nextRound,
-            reason: 'blocking-review-findings',
-            reviewArtifact,
+          output: { verdict: 'pass', round: nextRound, reviewArtifact, advisory: evalResult.advisory.length },
+        };
+      }
+      if (evalResult.verdict === 'circuit-break') {
+        return {
+          status: 'wait',
+          setContext: { reviewRounds: nextRound },
+          recordArtifacts: [reviewArtifact],
+          wait: {
+            kind: 'review_risk',
+            binding: { repository: run.repository, sha: ctx.sha, round: nextRound },
+            card: {
+              title: `审查停损熔断 (${nextRound}/${ctx.maxReviewRounds} 轮)`,
+              summary: `候选 ${ctx.sha.slice(0, 10)} 存在 ${evalResult.blocking.length} 条阻塞项，已达审查轮次上限`,
+              binding: { repository: run.repository, sha: ctx.sha },
+              actions: [
+                { id: 'accept', label: '风险接受并放行', style: 'primary' },
+                { id: 'reject', label: '继续打回返修', style: 'secondary' },
+                { id: 'cancel', label: '取消拆单', style: 'danger' },
+              ],
+            },
           },
         };
       }
-      return { status: 'wait', keepAttempt: true, retryAfterMs: 3_000 };
+      // Store the feedback with the transition. A retry must not relaunch the reviewer.
+      return {
+        status: 'completed',
+        output: {
+          verdict: 'reject-to-author',
+          round: nextRound,
+          reason: 'blocking-review-findings',
+          reviewArtifact,
+        },
+      };
     }
 
     // 4. publishing: check live base, run path policy + git push + naturally-idempotent ensurePullRequest.
@@ -346,7 +346,8 @@ export const singlePrDeliveryFlow = {
       const checks = await withPool('github', () => github.readChecks({
         repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseSha: ctx.baseSha, attempt: 1,
       }));
-      if (checks.status === 'pending') return { status: 'wait', keepAttempt: true, retryAfterMs: 5_000 };
+      const stop = checkCiResponse(checks);
+      if (stop) return stop;
       if (checks.status === 'failed') {
         requireAdapter(orca, 'orca');
         await withPool('orca', () => orca.send({
@@ -416,7 +417,8 @@ export const singlePrDeliveryFlow = {
       const checks = await withPool('github', () => github.readChecks({
         repository: run.repository, pr: ctx.pr, sha: ctx.sha, baseSha: meta.baseSha, attempt: meta.attempt,
       }));
-      if (checks.status === 'pending') return { status: 'wait', keepAttempt: true, retryAfterMs: 5_000 };
+      const stop = checkCiResponse(checks);
+      if (stop) return stop;
       if (checks.status === 'failed') {
         requireAdapter(orca, 'orca');
         await withPool('orca', () => orca.send({
@@ -492,7 +494,11 @@ export const singlePrDeliveryFlow = {
             addSteps: resetForStage('coding'),
           };
         }
-        return { setContext: { approval: res } };
+        const { repository, pr, sha } = wait.binding;
+        if (repository !== run.repository || pr !== ctx.pr || sha !== ctx.sha) {
+          return { failRun: { reason: 'approval-binding-changed' } };
+        }
+        return { setContext: { approval: { ...res, repository, pr, sha } } };
       }
       return {};
     }
@@ -514,6 +520,11 @@ export const singlePrDeliveryFlow = {
             recordArtifacts,
             setContext: {
               reviewRounds: output.round,
+              pendingFeedback: {
+                subject: `审查打回 (${output.round}/${ctx.maxReviewRounds})`,
+                body: JSON.stringify({ sha: ctx.sha, blocking: output.reviewArtifact.payload.blocking, repairHistory: ctx.repairHistory }),
+                opKey: `feedback:${run.runId}:${ctx.sha}:review:${output.round}`,
+              },
               repairHistory: [...(ctx.repairHistory ?? []).slice(-9), { sha: ctx.sha, reportId: ctx.reportId, reason: output.reason }],
             },
             addSteps: resetForStage('coding'),
@@ -529,7 +540,7 @@ export const singlePrDeliveryFlow = {
           };
         }
         return {
-          setContext: { pr: output.pr, baseSha: output.baseSha },
+          setContext: { pr: output.pr, publishedSha: output.sha, baseSha: output.baseSha },
           recordArtifacts: [{
             name: 'pr', kind: 'pr',
             payload: { repository: run.repository, pr: output.pr, branch: ctx.branch, sha: ctx.sha, baseSha: output.baseSha, url: output.url, checks: [] },
@@ -551,7 +562,7 @@ export const singlePrDeliveryFlow = {
           };
         }
         return {
-          setContext: { ciRunId: output.checks.runId, ciAttempt: output.checks.attempt },
+          setContext: { ciRunId: output.checks.runId, ciAttempt: output.checks.attempt, verification: output.checks.verification },
           recordArtifacts: [{
             name: 'pr', kind: 'pr',
             payload: { repository: run.repository, pr: ctx.pr, branch: ctx.branch, sha: ctx.sha, baseSha: ctx.baseSha, checks: output.checks.checks },
