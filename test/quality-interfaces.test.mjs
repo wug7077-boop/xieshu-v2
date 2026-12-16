@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { auditProject } from '@xieshu-v2/quality-center/governance';
 import { compareInterfaces, normalizeObservation } from '@xieshu-v2/quality-center/interfaces';
 
 const catalog = JSON.parse(readFileSync(new URL('../scripts/quality/pilots/xieshu.json', import.meta.url)));
@@ -83,7 +84,8 @@ else if (args[1] === 'models') { console.error('private failure'); process.exitC
 else {
   const options = ['  --from <handle>', '  --json', '  --environment <id>', '  --objective <text>', '  --full'];
   if (args[1] === 'send') options.push('  --type <type> status, handoff');
-  console.log('Usage: orca ' + args.slice(0, 2).join(' ') + ' [--json] --from <handle> [--item <n> [--file <path>]...]');
+  const executable = args[1] === 'show' ? 'orca-ide' : args[1] === 'send' ? 'orca-dev' : 'orca';
+  console.log('Usage: ' + executable + ' ' + args.slice(0, 2).join(' ') + ' [--json] --from <handle> [--item <n> [--file <path>]...]');
   console.log('Unrelated private example /home/user');
   console.log('Options:');
   console.log(options.join('\\n'));
@@ -101,10 +103,15 @@ else {
   ]);
   assert.doesNotMatch(result.stderr + result.stdout, /private|\/home\/user/);
   const report = JSON.parse(result.stdout);
+  const prior = {catalog,observation:report,runId:'failed'};
+  const gap = findings=>findings.find(f=>f.id==='interface.observation');
+  assert.ok(gap(auditProject(prior).findings));
+  assert.equal(gap(auditProject({catalog,runId:'omitted'},prior).findings),undefined);
   const rows = compareInterfaces(catalog, null, report);
   assert.equal(rows.find(row => row.id === id).status, 'first');
   assert.equal(rows.find(row => row.id === id).dependency, 'Orca CLI');
   assert.ok(rows.find(row => row.id === id).usage.includes('[--item <n> [--file <path>]...]'));
+  assert.ok(rows.find(row => row.id === 'orca terminal show').usage.startsWith('Usage: orca terminal show '));
   assert.equal(rows.find(row => row.id === 'orca agent models').status, 'failed');
   assert.ok(rows.find(row => row.id === 'orca orchestration send').flags.includes('--type=handoff'));
 });

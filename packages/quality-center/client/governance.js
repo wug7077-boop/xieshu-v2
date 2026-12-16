@@ -186,6 +186,10 @@ function inspect(snapshot) {
       if (!quality[field]?.length) add(category,'setting.' + field,catalog.repository,'未登记' + titles[category],'补充 quality.' + field + ' 的来源，保留待确认项。');
     }
   }
+  const gaps = snapshot.observation?.interfaces.filter(item =>
+    !item.available || item.required.some(flag=>!item.flags.includes(flag)));
+  if (gaps?.length) add('contracts','interface.observation',gaps.slice(0,3).map(item=>item.id).join('、'),
+    gaps.length + ' 个接口未取得观测或缺少必需选项','在接口对比核对命令版本和必需选项，再补采证据。');
   if (!snapshot.dependencies?.length && !components.some(c => c.dependsOn?.length) && !contracts.length) unknown('dependencies');
   const unassigned = snapshot.dependencies?.filter(row => !row.componentIds.length) ?? [];
   if (unassigned.length) {
@@ -324,6 +328,8 @@ function compareAudit(snapshot, previous, prior) {
       ...prior.scope.extraFiles].some(file=>!verified.has(file));
     for (const item of prior.findings.values()) {
       if (item.id === 'inventory.dynamic' && pendingDynamic) continue;
+      if (item.id === 'interface.observation' && (snapshot.dirty || snapshot.checkoutChanged ||
+        previous.observation.interfaces.some(old=>!snapshot.observation?.interfaces.some(now=>now.id===old.id)))) continue;
       if (item.category === 'tests' && (snapshot.dirty || snapshot.checkoutChanged)) continue;
       if (!snapshot.files && item.id.startsWith('test.')) continue;
       if (/^(ambiguous|unconfirmed)\./.test(item.id) && !verifiedSelectors.has(item.id)) continue;

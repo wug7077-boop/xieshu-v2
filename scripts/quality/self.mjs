@@ -65,7 +65,15 @@ export function selfInputs({round='development',directory,output}) {
     {cwd:selfRoot,timeout:120000,maxBuffer:8*1024*1024});
   writeFileSync(catalog,run('xieshu-sample.mjs'),{flag:'wx'});
   run('observe-workbenches.mjs','--catalog',catalog,'--directory',host);
-  writeFileSync(interfaces,run('observe-interfaces.mjs'),{flag:'wx'});
+  let observation;
+  try { observation = run('observe-interfaces.mjs'); }
+  catch (error) {
+    // Exit 1 carries normalized unavailable observations. Preserve this gap
+    // without losing unrelated test evidence; malformed input still fails.
+    if (error.status!==1 || !error.stdout?.length) throw error;
+    observation = error.stdout;
+  }
+  writeFileSync(interfaces,observation,{flag:'wx'});
   return ['collect','--root',selfRoot,'--catalog',catalog,'--observations',join(host,'observations.json'),
     '--interfaces',interfaces,'--round',round,'--output',output,...(directory===undefined?[]:['--directory',directory])];
 }

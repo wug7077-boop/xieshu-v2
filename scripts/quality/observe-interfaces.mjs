@@ -29,7 +29,10 @@ const interfaces = commands.map(([command, componentIds, dependencies]) => {
     required: [...dependencies, '--environment', '--json']};
   const lines = version ? read([...command.split(' '), '--help']).split(/\r?\n/) : [];
   const prefix = 'Usage: ' + id;
-  const header = lines.find(line => line === prefix || line.startsWith(prefix + ' '));
+  // Outside an Orca session the installed launcher prints its executable
+  // name. Keep the logical interface ID stable across both environments.
+  const header = lines.map(line=>line.replace(/^Usage: orca-(?:ide|dev) /,'Usage: orca '))
+    .find(line => line === prefix || line.startsWith(prefix + ' '));
   const start = lines.findIndex(line => line.trim() === 'Options:') + 1;
   const end = lines.findIndex((line, i) => i >= start && !line.trim());
   const options = lines.slice(start, end < 0 ? undefined : end).filter(line => /^\s+--[\w-]+\b/.test(line)).map(line =>
