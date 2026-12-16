@@ -1,0 +1,32 @@
+{
+  "formatVersion": 2,
+  "id": "2026-12-16T01-40-05-696Z-3b3caa78",
+  "startedAt": "2026-12-16T01:40:05.696Z",
+  "finishedAt": "2026-12-16T01:40:06.665Z",
+  "durationMs": 967,
+  "status": "completed",
+  "experimentCommit": "860ac8405ad88500019137c37ae6d1996450febd",
+  "workflow": "micro-orchestrator-kernel",
+  "environment": "local-sqlite-micro-orchestrator",
+  "node": "v24.22.3",
+  "revisions": {
+    "base": "2069bf6a3f9937633aa8f4b263631e41c4fea7bc",
+    "candidate": "860ac8405ad88500019137c37ae6d1996450febd"
+  },
+  "scenarioSet": [
+    "single-pr-delivery-lifecycle-and-merge-crash-recovery",
+    "review-3-round-circuit-breaker-and-risk-acceptance",
+    "parent-multi-agent-parallel-and-cascade-cancel",
+    "deploy-verify-env-lock-and-saga-rollback",
+    "orchestration-board-custom-flow-and-isolation"
+  ],
+  "sides": {
+    "candidate": {
+      "revision": "860ac8405ad88500019137c37ae6d1996450febd",
+      "status": "completed",
+      "summary": "✔ renderDaemonSystemdUnit emits a single static xieshu-daemon.service unit (0.647906ms)\n✔ orchestration-board renders arbitrary custom flows via daemon proxy and enforces origin & role isolation (705.568614ms)\n✔ E2E: single-pr-delivery full lifecycle with review rejection, lost merge receipt crash-recovery, and exact-SHA approval (220.547701ms)\n✔ E2E: review 3-round circuit breaker halts for review_risk decision and honors risk acceptance (107.238908ms)\n✔ E2E: parent-multi-agent parallel collaboration (1 parent + 3 children) & cascade cancellation (58.008061ms)\n✔ E2E: deploy-verify exclusive env:* lock queuing and Saga rollback compensation on failure (38.233342ms)\n✔ E2E: 4330 HTTP /api/runs, /api/waits/:id/resolve, /api/locks, and SSE /api/events (77.148522ms)\n✔ C0 contracts validate all 6 standard renderable artifact kinds and reject malformed payloads (2.816216ms)\n✔ validateWaitResolution enforces strong repo + pr + 40-char SHA binding (0.280822ms)\n✔ readySteps resolves DAG dependencies and nextRetryAt backoff timestamps (0.899422ms)\n✔ evaluateJoin supports all, any, and settle_all policies (0.683611ms)\n✔ planCascadeCancel recursively collects active descendants and skips terminal runs (0.261322ms)\n✔ planCompensation orders rollback steps in reverse chronological order (6.687856ms)\n✔ evaluateReviewOutcome enforces blocking/advisory grading, 3-round circuit breaker, and risk acceptance (0.197299ms)\n✔ evaluateCandidateDrift invalidates open approval and review_risk waits on new SHA (0.225693ms)\nℹ tests 15\nℹ suites 0\nℹ pass 15\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 938.50527",
+      "scenarios": {}
+    }
+  },
+  "comparisons": {}
+}
