@@ -351,6 +351,7 @@ export async function codeGovernanceCommand(argv, { mode = 'control', repository
     return withStore(filename, { readOnly: true }, store =>
       launchGovernanceOrcaSession(store, {
         repository: repo,
+        commitSha: body.commitSha,
         itemIds: body.itemIds,
         items: Array.isArray(body.items) ? body.items : [],
         agent: body.agent,

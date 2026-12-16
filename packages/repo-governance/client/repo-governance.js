@@ -32,6 +32,7 @@ const DIM_LABELS = {
 
 const state = {
   overview: null,
+  qualityProjects: null,
   selectedRepo: null,
   detail: null,
   activeTab: 'mechanical',
@@ -41,11 +42,15 @@ const state = {
   selectedDocItemIds: new Set(),
   daemonAvailable: false,
   daemonStatusText: '检测中',
-  pendingPolicyKey: null,
-  pendingWaiverKeys: new Map(),
+  pendingControl: new Map(),
+  readVersion: 0,
+  loading: false,
+  submitting: false,
+  navigationPending: false,
 };
 
 const byId = id => document.getElementById(id);
+const fullSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
 
 function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -88,18 +93,21 @@ function setNotice(text, kind = 'info') {
 }
 
 async function apiJson(path, options = {}) {
-  const response = await fetch(path, options);
-  const body = await response.json().catch(() => ({ error: '服务端返回了无法解析的响应' }));
-  return { ok: response.ok, status: response.status, body };
+  try {
+    const response = await fetch(path, options);
+    const body = await response.json();
+    return { ok: response.ok, status: response.status, body };
+  } catch {
+    return { ok: false, status: 503, body: { code: 'control-end-timeout', error: '服务不可达或回执无法解析，请核对当前状态' } };
+  }
 }
 
 function newOpKey() {
   return (globalThis.crypto?.randomUUID?.() ?? `op-${Date.now()}-${Math.random().toString(16).slice(2)}`);
 }
 
-async function checkDaemonService() {
+function showDaemonStatus(res) {
   const badge = byId('daemon-badge');
-  const res = await apiJson('./api/service');
   if (res.ok) {
     state.daemonAvailable = true;
     state.daemonStatusText = '4330 控制端已连接';
@@ -110,6 +118,97 @@ async function checkDaemonService() {
     state.daemonStatusText = res.body?.error || '4330 控制端未启动或不可达';
     badge.className = 'rg-pill rg-pill-wait';
     badge.textContent = '4330 未连接（只读巡检可用）';
+  }
+}
+
+function verifiedReceipt(receipt, sha) {
+  return receipt?.status === 'hit' && receipt.verified === true && fullSha(sha) && receipt.commitSha === sha;
+}
+
+function ciReceiptLabel(receipt, sha) {
+  if (receipt?.status === 'hit') return verifiedReceipt(receipt, sha) ? '缓存命中 · 已实证' : '缓存命中 · 未验真';
+  if (receipt?.status === 'fetching') return '后台补拉中…';
+  return receipt?.status === 'miss' ? '未命中 · 待实证' : '暂无法确认';
+}
+
+function qualityMount() {
+  const mount = document.querySelector?.('main[data-quality-url]')?.dataset.qualityUrl;
+  return mount === '/xieshu/quality/' ? mount : null;
+}
+
+function qualityHref(repository, run) {
+  const params = new URLSearchParams({ tab: 'business', repo: repository });
+  if (run) params.set('run', run);
+  return `${qualityMount()}#${params}`;
+}
+
+function mainlineProblem(row, issues = row.issues) {
+  if (issues || row.status === 'incomplete') return '测试记录不完整';
+  if (row.status === 'local') return '本地项目，无远程主线';
+  if (row.status === 'unavailable') return '远程主线核对失败';
+  if (row.status === 'stale') return '主线观测已变化，请重新核对';
+  if (row.status === 'unverified') return '远程主线未核对';
+  if (row.status === 'empty' || (row.status === 'missing' && !row.hasReports)) return '主线未采集';
+  if (row.status === 'missing') return '主线当前提交缺报告';
+  if (row.status !== 'ready' || !row.runId || row.mainline?.status !== 'verified'
+      || row.mainline.repository !== row.repository || !fullSha(row.mainline.headSha)) return '主线证据不可用';
+  if (row.dirty || row.checkoutChanged) return '采集时有本地修改或版本变化';
+  if (row.headSha !== row.mainline.headSha) return '受测版本与主线提交不符';
+  return '';
+}
+
+function otherRounds(counts, matched = false) {
+  return [['mainline', matched ? '主线' : '历史主线'], ['development', '开发'], ['pr', 'PR'], ['experiment', '试验'], ['legacy', '未分类']]
+    .filter(([key]) => counts?.[key] > 0)
+    .map(([key, name]) => name + ' ' + counts[key]).join('、');
+}
+
+function reportLabel(repository) {
+  const index = state.qualityProjects;
+  if (!index) return null;
+  if (index.loading) return el('span', { className: 'rg-muted' }, '测试报告读取中…');
+  if (!index.byRepo) return el('span', { className: 'rg-muted' }, '测试报告不可用');
+  const row = index.byRepo.get(repository);
+  if (!row) return el('span', { className: 'rg-muted' }, index.issues ? '测试记录不完整' : '暂无报告');
+  const problem = mainlineProblem(row, index.issues);
+  const label = problem || (row.hasBaseline ? '主线已采集' : '主线已采集，缺业务基线');
+  const others = otherRounds(row.counts, !problem);
+  return el('a', { href: qualityHref(repository, problem ? null : row.runId) },
+    label + (others ? ' · ' + others : '') + ' ↗');
+}
+
+async function loadQualityProjects(version) {
+  const mount = qualityMount();
+  const container = byId('quality-projects');
+  if (!container || !mount) return;
+  state.qualityProjects = { loading: true };
+  const res = await apiJson(`${mount}api/projects`);
+  if (version !== state.readVersion) return;
+  container.hidden = false;
+  const { projects, issues } = res.body ?? {};
+  if (!res.ok || !Array.isArray(projects) || projects.some(row => !row?.repository)) {
+    state.qualityProjects = {};
+    container.replaceChildren('测试报告目录不可用，无法核对项目范围。治理统计独立计算。');
+  } else {
+    const managed = new Set(state.overview.repositories.map(row => row.repository));
+    const unmanaged = projects.filter(row => !managed.has(row.repository));
+    const extraList = (name, rows) => el('details', {},
+      el('summary', {}, name + '（' + rows.length + '）'),
+      el('ul', {}, rows.map(row =>
+        el('li', {}, el('span', { className: 'mono' }, row.repository), ' · ', reportLabel(row.repository)))),
+    );
+    const directoryIssues = res.body.directoryIssues ?? issues;
+    state.qualityProjects = { byRepo: new Map(projects.map(row => [row.repository, row])), issues:directoryIssues };
+    const note = directoryIssues ? `报告目录有 ${directoryIssues} 条无法归属项目的读取提示，暂不汇总测试结果。` :
+      issues ? `已按项目隔离 ${issues} 份异常记录，其他项目仍可核对。` : '';
+    const untested = unmanaged.filter(row => row.hasReports === false);
+    container.replaceChildren(el('p', { className: 'rg-muted' },
+      `测试证据按最近核对的远程主线显示。仅有报告的项目不计入接管统计。${note}`),
+      extraList('仅有测试报告的项目', unmanaged.filter(row => row.hasReports === true)),
+      ...(untested.length ? [extraList('仅有主线核对记录的项目', untested)] : []));
+  }
+  for (const cell of document.querySelectorAll('[data-report-repo]')) {
+    cell.replaceChildren(reportLabel(cell.dataset.reportRepo));
   }
 }
 
@@ -135,10 +234,17 @@ function renderOverview() {
   );
 
   const wrap = byId('overview-table-wrap');
-  const repos = data.repositories ?? [];
+  const search = byId('repo-search')?.value.trim().toLowerCase() ?? '';
+  const status = byId('repo-status')?.value || 'all';
+  const all = data.repositories ?? [];
+  const repos = all.filter(row => row.repository.toLowerCase().includes(search)
+    && (status === 'all' || (row.takeover?.status ?? 'unknown') === status));
+  const count = byId('repo-result-count');
+  if (count) count.textContent = `显示 ${repos.length} / ${all.length} 个受管仓`;
   if (repos.length === 0) {
     wrap.replaceChildren(
-      el('p', { className: 'rg-muted' }, '登记库（registry.sqlite）中暂无已接入受管仓。未接入仓不会进入多仓治理清单。'),
+      el('p', { className: 'rg-muted' }, all.length
+        ? '没有匹配的仓库，请调整关键词或重置筛选。' : '登记库（registry.sqlite）中暂无已接入受管仓。未接入仓不会进入多仓治理清单。'),
     );
     return;
   }
@@ -151,22 +257,23 @@ function renderOverview() {
       el('td', {},
         el('div', { className: 'mono' }, el('strong', {}, row.repository)),
         el('div', { className: 'rg-muted' }, `${row.baseBranch} · ${row.binding ? `${row.binding.template} (${row.binding.tier})` : '未绑定策略'}`),
+        state.qualityProjects ? el('div', { dataset: { reportRepo: row.repository } }, reportLabel(row.repository)) : null,
       ),
-      el('td', {}, pill(row.takeover?.status ?? 'unknown')),
-      el('td', {}, pill(dims.delivery?.status ?? 'unknown'), el('div', { className: 'rg-muted' }, dims.delivery?.reason ?? '')),
-      el('td', {}, pill(dims.injection?.status ?? 'unknown'), el('div', { className: 'rg-muted' }, `${l1Tag} · ${dims.injection?.reason ?? ''}`)),
-      el('td', {}, pill(dims.docs?.status ?? 'unknown'), el('div', { className: 'rg-muted' }, dims.docs?.reason ?? '')),
-      el('td', {}, pill(dims.code?.status ?? 'unknown'), el('div', { className: 'rg-muted' }, dims.code?.reason ?? '')),
-      el('td', { className: 'mono' },
+      el('td', { dataset: { label: '总态' } }, pill(row.takeover?.status ?? 'unknown')),
+      ...Object.entries(DIM_LABELS).map(([key, label]) =>
+        el('td', { dataset: { label } }, pill(dims[key]?.status ?? 'unknown'),
+          el('div', { className: 'rg-muted' }, (key === 'injection' ? `${l1Tag} · ` : '') + (dims[key]?.reason ?? '')))),
+      el('td', { className: 'mono', dataset: { label: '提交 / 核验' } },
         el('div', {}, shaShort),
         el('div', { className: 'rg-muted' }, row.checkedAt ?? '-'),
-        el('div', { className: 'rg-muted' }, `CI回执：${row.ciReceipt?.status ?? 'miss'}`),
+        el('div', { className: 'rg-muted' }, `CI 回执${ciReceiptLabel(row.ciReceipt, row.commitSha)}`),
       ),
       el('td', {},
         el('button', {
           type: 'button',
           className: 'btn btn-sm btn-primary',
-          onClick: () => openRepoDetail(row.repository),
+          'aria-label': `进入单仓 ${row.repository}`,
+          onClick: () => openRepoDetail(row.repository, { fromOverview: true }),
         }, '进入单仓'),
       ),
     );
@@ -190,26 +297,156 @@ function renderOverview() {
 function filteredChecklistItems(items) {
   if (state.sourceFilter === 'all') return items;
   if (state.sourceFilter === 'gap') return items.filter(item => item.isGap);
+  if (state.sourceFilter === 'selected') return items.filter(item => state.selectedItemIds.has(item.id));
   return items.filter(item => item.source === state.sourceFilter);
+}
+
+function selectableGap(item) {
+  return item.isGap && !item.forceOverwriteBlocked && item.actionCategory !== 'external-prerequisite';
+}
+
+function checklistGroups() {
+  const detail = state.detail;
+  const items = filteredChecklistItems(detail?.items ?? []);
+  const byPillar = state.layoutMode === 'pillars';
+  const groups = byPillar ? detail?.pillars : detail?.timings;
+  return (groups ?? []).map(group => ({
+    ...group,
+    rows: items.filter(item => byPillar ? item.pillar === group.id : item.timings?.includes(group.id)),
+  })).filter(group => group.rows.length);
+}
+
+function visibleGapIds() {
+  return new Set(checklistGroups().flatMap(group => group.rows.filter(selectableGap).map(item => item.id)));
+}
+
+function projectWriteBlocker(detail, docs = false) {
+  if (!detail || detail.repoReachable === false) return '源仓不可达';
+  if (!fullSha(detail.commitSha)) return '缺少完整的 40 位提交 SHA';
+  if (docs && (detail.documentGovernance?.reachable === false || !fullSha(detail.documentGovernance?.baseSha))) {
+    return '文档源仓不可达或文档基准 SHA 不完整';
+  }
+  return '';
 }
 
 function updateSelectionBar() {
   const count = state.selectedItemIds.size;
-  byId('selected-count').textContent = `已勾选 ${count} 项欠账`;
-  byId('btn-entry-issue').disabled = count === 0;
-  byId('btn-entry-orca').disabled = count === 0;
+  const visible = visibleGapIds();
+  const hidden = [...state.selectedItemIds].filter(id => !visible.has(id)).length;
+  const blocked = projectWriteBlocker(state.detail);
+  byId('selected-count').textContent = `已勾选 ${count} 项欠账`
+    + (hidden ? ` · 已隐藏 ${hidden} 项，请查看已选或移除隐藏项后再处理` : '')
+    + (blocked ? ` · ${blocked}，已停用派工和项目级本机写入` : '');
+  const remove = byId('btn-remove-hidden');
+  if (remove) remove.hidden = !hidden;
+  byId('btn-select-all-gaps').disabled = !visible.size;
+  byId('btn-clear-selection').disabled = !count;
+  const disabled = state.loading || state.submitting || !count || hidden > 0;
+  byId('btn-entry-issue').disabled = disabled;
+  byId('btn-entry-orca').disabled = disabled || !!blocked;
+}
+
+// A mapping belongs to this particular detail read. Never carry it across
+// refreshes or use a matching filename, title or gate on its own.
+const qualityByDetail = new WeakMap();
+function checkedRuleLinks(detail, data) {
+  const row = data.ruleLinks;
+  if (!row || row.repository !== detail.repository || data.headSha !== detail.commitSha ||
+      row.headSha !== detail.commitSha || row.runId !== data.runId || row.catalogDigest !== data.catalogDigest ||
+      row.baselineDigest !== data.baseline?.digest || !row.binding || !detail.binding ||
+      row.binding.template !== detail.binding.template || row.binding.revision !== detail.binding.revision ||
+      ![row.digest, row.catalogDigest, row.baselineDigest].every(id => /^[a-f0-9]{64}$/.test(id)) ||
+      !Array.isArray(row.rules) || !Array.isArray(row.tickets)) return null;
+  return row;
+}
+
+function ticketEvidence(detail, item, ticket) {
+  const decision = detail.waivers?.find(w => ticket.waiverId && w.id === ticket.waiverId &&
+    w.repository === detail.repository && [`gate:${w.gateId}`, `extra:${w.gateId}`].includes(item.id));
+  const waiver = !ticket.waiverId ? '未关联' : !decision ? '无同仓同门禁原件'
+    : decision.status === 'approved' && !(Date.parse(decision.expiresAt) > Date.now()) ? '已过期或期限缺失'
+    : ({ approved:'原件已批准', rejected:'已驳回', revoked:'已撤回', pending:'待决定' })[decision.status] ?? '待核实';
+  const receipt = ticket.review;
+  const review = !receipt ? '未取证' : receipt.partial ? '仅部分用例有复核记录' :
+    receipt.status === 'reviewed' && !(Date.parse(receipt.expiresAt) > Date.now()) ? '已过期或期限缺失' :
+      ({reviewed:'本地复核通过',review:'待复核','review-expired':'已过期','review-invalid':'复核无效',
+        observed:'无需等价复核',gap:'保护缺失',unavailable:'证据不足'})[receipt.status] ?? '待核实';
+  const retest = ({passed:'验证通过',failed:'验证失败',gap:'保护缺失',changed:'预期变更',unknown:'证据不足'})[ticket.retest] ?? '待复测';
+  return el('details', { className:'rg-muted' },
+    el('summary', {}, `原工单 #${ticket.number} · 整改复测 ${retest}`),
+    el('p', {}, `等价复核 · ${review}${receipt?.evidenceDigest ? ' · ' + receipt.evidenceDigest : ''}`),
+    el('p', {}, `治理豁免 · ${waiver}${ticket.waiverId ? ' · ' + ticket.waiverId : ''}${decision?.rule ? ' · 限 ' + decision.rule : ''}`),
+    el('p', {}, ticket.originalRunId ? `整改复测 · ${ticket.originalRunId} → ${qualityByDetail.get(detail).runId} · ${retest}` : '缺少原轮次，待复测'),
+    el('small', {}, '三项分别核对，不能代替合并批准。'));
+}
+
+function ruleReference(detail, item) {
+  if (!qualityMount()) return null;
+  const row = qualityByDetail.get(detail);
+  const rule = row?.rules.find(r => r.id === item.id);
+  if (!rule) return item.pillar === 'test'
+    ? el('small', {className:'rg-muted'}, '未关联可核验的业务要求') : null;
+  const params = new URLSearchParams({tab:'business',repo:row.repository,run:row.runId,rule:rule.id,mapping:row.digest});
+  return el('div', { className:'rg-item-links' },
+    el('a', { href:qualityMount() + '#' + params, dataset:{ qualityRule:rule.id } },
+      `关联业务要求 ${rule.requirements} 项 · 用例 ${rule.caseCount} 条 ↗`),
+    row.tickets.filter(t => t.ruleIds.includes(item.id)).map(t => ticketEvidence(detail,item,t)));
+}
+
+function showRuleLinks(detail, data, summary) {
+  const row = checkedRuleLinks(detail,data);
+  const params = new URL(location.href).searchParams;
+  const pinned = ['rule','qualityRun','mapping'].some(key=>params.has(key));
+  const target = params.get('rule');
+  if (pinned && (!row || ['repository','rule','qualityRun','mapping'].some(key=>params.getAll(key).length !== 1) ||
+      params.get('repository') !== row.repository || params.get('mapping') !== row.digest ||
+      params.get('qualityRun') !== row.runId || !row.rules.some(r=>r.id === target) ||
+      detail.items.filter(i=>i.id === target).length !== 1)) {
+    summary.append(el('p', {}, '关联规则链接已失效或版本不符，未定位其他规则。'));
+    setStatus('无法核实同一版治理规则与质量回执，请重新核对。', 'error');
+    return;
+  }
+  if (!row) {
+    summary.append(el('p', {}, data.ruleLinks ? '治理提交或策略修订不符，未关联规则。' : '尚无同版治理规则与业务要求关联。'));
+    return;
+  }
+  qualityByDetail.set(detail,row);
+  if (pinned) {
+    state.sourceFilter = 'all';
+    state.layoutMode = 'pillars';
+    setActiveTab('mechanical');
+    syncToggleButtons();
+  }
+  renderChecklist();
+  syncActions();
+  if (pinned) {
+    const item = [...document.querySelectorAll('[data-item-id]')].find(el=>el.dataset.itemId === target);
+    if (item) {
+      item.setAttribute('tabindex','-1');
+      item.focus?.({preventScroll:true});
+      item.scrollIntoView({block:'center'});
+      setStatus(`已定位 ${target} · ${row.binding.template} 修订 ${row.binding.revision} · 轮次 ${row.runId}`);
+    } else setStatus('当前治理清单未展示此规则，未定位其他规则。', 'error');
+  }
 }
 
 function renderChecklistItem(item) {
-  const selectable = item.isGap && !item.forceOverwriteBlocked && item.actionCategory !== 'external-prerequisite';
+  const detail = state.detail;
+  const selectable = selectableGap(item);
   const checkbox = el('input', {
     type: 'checkbox',
+    dataset: { gapId: item.id },
     checked: state.selectedItemIds.has(item.id),
     disabled: !selectable,
     'aria-label': `勾选欠账 ${item.title}`,
     onChange: event => {
+      if (!selectable || !currentTarget(detail) || state.submitting) return;
       if (event.target.checked) state.selectedItemIds.add(item.id);
       else state.selectedItemIds.delete(item.id);
+      if (state.sourceFilter === 'selected') return renderChecklist();
+      for (const box of document.querySelectorAll('[data-gap-id]')) {
+        if (box.dataset.gapId === item.id) box.checked = event.target.checked;
+      }
       updateSelectionBar();
     },
   });
@@ -219,13 +456,15 @@ function renderChecklistItem(item) {
     actionNodes.push(el('button', {
       type: 'button',
       className: 'btn btn-sm',
-      onClick: () => runLocalGitHooksInstall(),
+      dataset: { projectWrite: 'git-hooks-install' },
+      disabled: !!projectWriteBlocker(detail),
+      onClick: () => runAction(detail, runLocalGitHooksInstall),
     }, '① 安装 L1 Git Hook'));
   } else if (item.actionCategory === 'local-fix' && item.localFixAction === 'injection-sync-user') {
     actionNodes.push(el('button', {
       type: 'button',
       className: 'btn btn-sm',
-      onClick: () => runLocalInjectionSync('user'),
+      onClick: () => runAction(detail, () => runLocalInjectionSync('user')),
     }, '① 同步本机注入底座'));
   }
   if (item.forceOverwriteBlocked) {
@@ -250,6 +489,7 @@ function renderChecklistItem(item) {
         item.isGap ? el('span', { className: 'rg-tag' }, '缺口') : null,
       ),
       el('div', { className: 'rg-muted' }, item.detail ?? ''),
+      ruleReference(detail,item),
       el('div', { className: 'rg-item-tags' },
         ...(item.timings ?? []).map(t => el('span', { className: 'rg-tag mono' }, t)),
         item.anchor ? el('span', { className: 'rg-tag mono' }, item.anchor) : null,
@@ -260,44 +500,27 @@ function renderChecklistItem(item) {
 }
 
 function renderChecklist() {
-  const detail = state.detail;
-  if (!detail) return;
+  if (!state.detail) return;
   const container = byId('checklist-container');
-  const visible = filteredChecklistItems(detail.items ?? []);
-
-  if (state.layoutMode === 'pillars') {
-    const groups = (detail.pillars ?? []).map(pillar => {
-      const rows = visible.filter(item => item.pillar === pillar.id);
-      return el('article', { className: 'rg-group', id: `pillar-group-${pillar.id}`, dataset: { pillarGroup: pillar.id } },
-        el('header', { className: 'rg-group-head' },
-          el('div', {}, el('strong', {}, pillar.label), ' ', el('span', { className: 'rg-muted' }, pillar.description)),
-          el('span', { className: 'rg-muted' }, `${rows.length} 项`),
-        ),
-        el('div', { className: 'rg-group-list' },
-          rows.length > 0
-            ? rows.map(renderChecklistItem)
-            : el('div', { className: 'rg-item rg-muted' }, '当前筛选条件下该落点无条目'),
-        ),
-      );
-    });
-    container.replaceChildren(...groups);
-  } else {
-    const lanes = (detail.timings ?? []).map(lane => {
-      const rows = visible.filter(item => Array.isArray(item.timings) && item.timings.includes(lane.id));
-      return el('article', { className: 'rg-group', dataset: { timingLane: lane.id } },
-        el('header', { className: 'rg-group-head' },
-          el('div', {}, el('strong', {}, lane.label), ' ', el('span', { className: 'rg-muted' }, lane.description)),
-          el('span', { className: 'rg-muted' }, `${rows.length} 项`),
-        ),
-        el('div', { className: 'rg-group-list' },
-          rows.length > 0
-            ? rows.map(renderChecklistItem)
-            : el('div', { className: 'rg-item rg-muted' }, '当前筛选条件下该时机泳道无条目'),
-        ),
-      );
-    });
-    container.replaceChildren(...lanes);
-  }
+  const byPillar = state.layoutMode === 'pillars';
+  const groups = checklistGroups().map(({ id, label, description, rows }) =>
+    el('article', {
+      className: 'rg-group',
+      id: byPillar ? `pillar-group-${id}` : undefined,
+      dataset: byPillar ? { pillarGroup: id } : { timingLane: id },
+    },
+      el('header', { className: 'rg-group-head' },
+        el('div', {}, el('strong', {}, label), ' ', el('span', { className: 'rg-muted' }, description)),
+        byPillar && id === 'test' && qualityMount() ? el('button', {
+          type: 'button', className: 'btn btn-sm', 'aria-controls': 'quality-reference',
+          onClick: () => byId('quality-reference').scrollIntoView({ block: 'center' }),
+        }, '查看本仓业务保护（只读）') : null,
+        el('span', { className: 'rg-muted' }, `${rows.length} 项`),
+      ),
+      el('div', { className: 'rg-group-list' }, rows.map(renderChecklistItem)),
+    ));
+  if (!groups.length) groups.push(el('p', { className: 'rg-muted' }, '当前筛选下没有条目，可切换至全部查看。'));
+  container.replaceChildren(...groups);
   updateSelectionBar();
 }
 
@@ -336,7 +559,8 @@ function renderPolicyForm() {
   const protectedPaths = binding?.protectedPaths?.length ? binding.protectedPaths : ['docs/code-governance.json'];
   byId('policy-protected-paths').value = protectedPaths.join('\n');
   byId('binding-revision').textContent = binding ? `当前修订 rev=${binding.revision ?? 1}` : '尚未绑定（rev=0）';
-  byId('policy-feedback').textContent = '';
+  byId('policy-feedback').textContent = pendingRequest(detail)
+    ? '本仓原策略回执待核对，请使用仓库详情顶部的原请求核对入口。' : '';
 }
 
 function renderWaivers() {
@@ -349,14 +573,16 @@ function renderWaivers() {
   }
   wrap.replaceChildren(...waivers.map(w => {
     const actions = [];
-    if (w.status === 'pending') {
+    if (pendingRequest(detail, w.id)) {
+      actions.push(el('span', { className: 'rg-muted' }, '原决定回执待核对，请使用仓库详情顶部的原请求核对入口。'));
+    } else if (w.status === 'pending') {
       actions.push(
-        el('button', { type: 'button', className: 'btn btn-sm btn-primary', onClick: () => decideWaiver(w.id, 'approve') }, '批准'),
-        el('button', { type: 'button', className: 'btn btn-sm', onClick: () => decideWaiver(w.id, 'reject') }, '驳回'),
+        el('button', { type: 'button', className: 'btn btn-sm btn-primary', disabled: !state.daemonAvailable, onClick: () => runAction(detail, () => decideWaiver(w.id, 'approve')) }, '批准'),
+        el('button', { type: 'button', className: 'btn btn-sm', disabled: !state.daemonAvailable, onClick: () => runAction(detail, () => decideWaiver(w.id, 'reject')) }, '驳回'),
       );
     } else if (w.status === 'approved') {
       actions.push(
-        el('button', { type: 'button', className: 'btn btn-sm', onClick: () => decideWaiver(w.id, 'revoke') }, '撤回'),
+        el('button', { type: 'button', className: 'btn btn-sm', disabled: !state.daemonAvailable, onClick: () => runAction(detail, () => decideWaiver(w.id, 'revoke')) }, '撤回'),
       );
     }
     return el('div', { className: 'rg-waiver-card', dataset: { waiverId: w.id } },
@@ -417,13 +643,10 @@ function renderDetail() {
   byId('detail-sha').textContent = `SHA: ${detail.commitSha ?? '不可达'}`;
   byId('detail-checked-at').textContent = `核验：${detail.checkedAt ?? '-'}`;
   const ciBadge = byId('detail-ci-cache');
-  const ciStatus = detail.ciReceipt?.status ?? 'miss';
-  ciBadge.className = `rg-pill ${detail.ciReceipt?.verified ? 'rg-pill-ok' : ciStatus === 'fetching' ? 'rg-pill-info' : 'rg-pill-neutral'}`;
-  ciBadge.textContent = detail.ciReceipt?.verified
-    ? 'CI 回执缓存命中 · 已实证'
-    : ciStatus === 'fetching'
-      ? 'CI 回执后台补拉中…'
-      : 'CI 回执未命中（pending-verification）';
+  const receipt = detail.ciReceipt;
+  ciBadge.className = `rg-pill ${verifiedReceipt(receipt, detail.commitSha) ? 'rg-pill-ok'
+    : receipt?.status === 'hit' ? 'rg-pill-wait' : 'rg-pill-neutral'}`;
+  ciBadge.textContent = `CI 回执${ciReceiptLabel(receipt, detail.commitSha)}`;
 
   const dims = detail.takeover?.dimensions ?? {};
   byId('detail-four-dims').replaceChildren(...Object.entries(DIM_LABELS).map(([k, label]) => {
@@ -439,12 +662,7 @@ function renderDetail() {
       type: 'button',
       className: 'rg-pillar-card',
       dataset: { pillar: card.id },
-      onClick: () => {
-        state.layoutMode = 'pillars';
-        syncToggleButtons();
-        renderChecklist();
-        byId(`pillar-group-${card.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      },
+      onClick: () => focusPillar(card.id),
     },
       el('div', { className: 'rg-pillar-card-head' }, el('strong', {}, card.shortLabel), pill(card.status)),
       el('div', { className: 'rg-muted' }, `通过 ${card.passed}/${card.total} · 缺口 ${card.gaps}`),
@@ -454,6 +672,7 @@ function renderDetail() {
   renderChecklist();
   renderPolicyForm();
   renderWaivers();
+  renderPendingControl(detail);
   renderPrerequisites();
   renderDocumentGovernanceTab();
 }
@@ -524,11 +743,14 @@ function renderBudgetBar(entry) {
 function updateDocsSelectionBar() {
   const count = state.selectedDocItemIds.size;
   const countEl = byId('docs-selected-count');
-  if (countEl) countEl.textContent = `已勾选 ${count} 项文档待治项`;
+  const blocked = projectWriteBlocker(state.detail, true);
+  if (countEl) countEl.textContent = `已勾选 ${count} 项文档待治项`
+    + (blocked ? ` · ${blocked}，已停用文档派工` : '');
   const issueBtn = byId('btn-docs-entry-issue');
   const orcaBtn = byId('btn-docs-entry-orca');
-  if (issueBtn) issueBtn.disabled = count === 0;
-  if (orcaBtn) orcaBtn.disabled = count === 0;
+  const disabled = state.loading || state.submitting || count === 0;
+  if (issueBtn) issueBtn.disabled = disabled;
+  if (orcaBtn) orcaBtn.disabled = disabled || !!blocked;
 }
 
 function renderDocFileEntry(entry) {
@@ -566,12 +788,14 @@ function renderDocFrozenEntry(entry) {
 }
 
 function renderDocActionableItem(item, repo, baseSha) {
+  const detail = state.detail;
   const checkbox = el('input', {
     type: 'checkbox',
     checked: state.selectedDocItemIds.has(item.id),
     disabled: !item.selectable,
     'aria-label': `勾选文档待治项 ${item.title}`,
     onChange: event => {
+      if (!item.selectable || !currentTarget(detail) || state.submitting) return;
       if (event.target.checked) state.selectedDocItemIds.add(item.id);
       else state.selectedDocItemIds.delete(item.id);
       updateDocsSelectionBar();
@@ -622,6 +846,7 @@ function renderDocumentGovernanceTab() {
   if (!injWrap || !sumWrap || !commitsWrap || !zonesWrap) return;
 
   if (!docGov) {
+    if (metaNode) metaNode.textContent = '';
     injWrap.replaceChildren(el('p', { className: 'rg-muted' }, '暂无文档治理台账数据。'));
     sumWrap.replaceChildren();
     commitsWrap.replaceChildren();
@@ -648,7 +873,7 @@ function renderDocumentGovernanceTab() {
             el('button', {
               type: 'button',
               className: 'btn btn-sm',
-              onClick: () => runLocalInjectionSync('user'),
+              onClick: () => runAction(detail, () => runLocalInjectionSync('user')),
             }, '① 同步本机共享底座'),
           )
         : null,
@@ -714,60 +939,282 @@ function renderDocumentGovernanceTab() {
 function syncToggleButtons() {
   for (const btn of document.querySelectorAll('[data-source-filter]')) {
     btn.classList.toggle('is-active', btn.dataset.sourceFilter === state.sourceFilter);
+    btn.setAttribute('aria-pressed', String(btn.dataset.sourceFilter === state.sourceFilter));
   }
   for (const btn of document.querySelectorAll('[data-layout-mode]')) {
     btn.classList.toggle('is-active', btn.dataset.layoutMode === state.layoutMode);
+    btn.setAttribute('aria-pressed', String(btn.dataset.layoutMode === state.layoutMode));
   }
 }
 
-async function loadOverview() {
-  setStatus('正在加载多仓 4 维接管健康总览…');
-  await checkDaemonService();
-  const res = await apiJson('./api/overview');
-  if (!res.ok) {
-    setStatus(`读取多仓总览失败：${res.body?.error ?? res.status}`, 'error');
-    return;
-  }
-  state.overview = res.body;
-  renderOverview();
-  setStatus(`已核验 ${res.body.repositories?.length ?? 0} 个已接入受管仓`);
+function currentTarget(detail) {
+  return !state.loading && !state.navigationPending && detail === state.detail
+    && (detail ? detail.repository === state.selectedRepo : !state.selectedRepo && !!state.overview);
 }
 
-async function openRepoDetail(repository) {
+function syncActions() {
+  const busy = state.loading || state.submitting;
+  const locked = busy || !state.detail || !currentTarget(state.detail);
+  byId('detail-section').inert = locked;
+  byId('overview-section').inert = state.submitting;
+  byId('btn-reload').disabled = busy;
+  byId('btn-sync-user-injection').disabled = busy || !currentTarget(state.detail);
+  const projectLocked = locked || !!projectWriteBlocker(state.detail);
+  byId('btn-entry-local-sync').disabled = projectLocked;
+  const save = byId('btn-save-policy');
+  if (save) save.disabled = locked || !state.daemonAvailable || !!pendingRequest(state.detail);
+  for (const button of document.querySelectorAll('#waiver-list button, .rg-item-actions button')) {
+    button.disabled = locked || (!!button.dataset.projectWrite && projectLocked)
+      || (!state.daemonAvailable && !!button.closest('.rg-waiver-card'));
+  }
+  updateSelectionBar();
+  updateDocsSelectionBar();
+}
+
+// Read requests may overlap. Only the latest read may alter either the visible target or its actions.
+function beginRead(repository) {
+  state.loading = true;
   state.selectedRepo = repository;
+  const recovery = byId('detail-recovery');
+  if (recovery) recovery.hidden = true;
+  const dialog = byId('issue-modal');
+  if (dialog.open) dialog.close();
+  syncActions();
+  return ++state.readVersion;
+}
+
+async function runAction(detail, operation, shared = false) {
+  if (state.submitting || (!detail && !shared) || !currentTarget(detail)) return;
+  state.submitting = true;
+  syncActions();
+  let refresh;
+  try {
+    refresh = await operation(detail);
+  } finally {
+    state.submitting = false;
+    syncActions();
+    if (state.navigationPending) {
+      state.navigationPending = false;
+      void followLocation();
+    } else if (refresh && currentTarget(detail)) {
+      if (detail) void openRepoDetail(detail.repository);
+      else void loadOverview();
+    }
+  }
+}
+
+function replaceParams(changes) {
+  const url = new URL(location.href);
+  for (const [key, value] of Object.entries(changes)) {
+    if (value) url.searchParams.set(key, value);
+    else url.searchParams.delete(key);
+  }
+  history.replaceState(history.state, '', url);
+}
+
+function resetSelection() {
   state.selectedItemIds.clear();
   state.selectedDocItemIds.clear();
-  state.pendingPolicyKey = null;
-  state.pendingWaiverKeys.clear();
-  setStatus(`正在核验 ${repository} 的治理台账与清单…`);
-  await checkDaemonService();
-  const res = await apiJson(`./api/detail?repository=${encodeURIComponent(repository)}`);
-  if (!res.ok) {
-    setStatus(`读取 ${repository} 失败：${res.body?.error ?? res.status}`, 'error');
-    return;
-  }
-  state.detail = res.body;
-  renderDetail();
-  setStatus(`已载入 ${repository} 治理清单`);
-  const url = new URL(location.href);
-  url.searchParams.set('repository', repository);
-  history.replaceState(null, '', url);
 }
 
-async function runLocalGitHooksInstall() {
-  if (!state.selectedRepo) return;
+function reconcileSelection(previous, detail) {
+  const before = state.selectedItemIds.size + state.selectedDocItemIds.size;
+  function reconcile(ids, prev, next, sha, nextSha, eligible) {
+    const previousItems = new Map((prev ?? []).map(item => [item.id, item]));
+    const valid = new Set((next ?? []).filter(item => eligible(item)
+      && JSON.stringify(item) === JSON.stringify(previousItems.get(item.id))).map(item => item.id));
+    for (const id of ids) {
+      if (!sha || sha !== nextSha || !valid.has(id)) ids.delete(id);
+    }
+  }
+  reconcile(state.selectedItemIds, previous.items, detail.items, previous.commitSha, detail.commitSha, selectableGap);
+  const oldDocs = previous.documentGovernance;
+  const docs = detail.documentGovernance;
+  reconcile(state.selectedDocItemIds, oldDocs?.actionableItems, docs?.actionableItems,
+    oldDocs?.baseSha, docs?.baseSha, item => item.selectable);
+  const removed = before - state.selectedItemIds.size - state.selectedDocItemIds.size;
+  return removed ? ` · 版本或条目变化，已移除 ${removed} 项勾选` : '';
+}
+
+async function loadOverview(focusRepo) {
+  if (state.submitting) return;
+  state.detail = null;
+  state.qualityProjects = null;
+  const quality = byId('quality-projects');
+  if (quality) quality.hidden = true;
+  resetSelection();
+  byId('detail-section').hidden = true;
+  byId('overview-section').hidden = false;
+  const version = beginRead(null);
+  setStatus('正在加载多仓 4 维接管健康总览…');
+  const [service, res] = await Promise.all([apiJson('./api/service'), apiJson('./api/overview')]);
+  if (version !== state.readVersion) return;
+  state.loading = false;
+  showDaemonStatus(service);
+  if (!res.ok || !Array.isArray(res.body?.repositories)) {
+    state.overview = null;
+    byId('overview-table-wrap').replaceChildren();
+    byId('overview-summary').replaceChildren();
+    byId('overview-meta').textContent = '';
+    setStatus(`读取多仓总览失败：${res.body?.error ?? res.status}，请刷新核验`, 'error');
+  } else {
+    state.overview = res.body;
+    void loadQualityProjects(version);
+    renderOverview();
+    setStatus(`已核验 ${res.body.repositories.length} 个已接入受管仓`);
+    if (focusRepo) {
+      const row = [...document.querySelectorAll('tr[data-repository]')].find(row => row.dataset.repository === focusRepo);
+      row?.querySelector('button')?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: 'nearest' });
+    }
+  }
+  syncActions();
+}
+
+function focusPillar(id) {
+  if (!state.detail?.pillars?.some(pillar => pillar.id === id)) return;
+  setActiveTab('mechanical');
+  state.layoutMode = 'pillars';
+  state.sourceFilter = 'all';
+  syncToggleButtons();
+  renderChecklist();
+  replaceParams({ pillar: id, tab: null, source: null, layout: null });
+  const group = byId(`pillar-group-${id}`);
+  if (group) group.scrollIntoView({ block: 'start' });
+  else setStatus(`${state.detail.repository} 当前在该落点没有清单条目`);
+}
+
+async function loadQualityReference(detail) {
+  const mount = qualityMount();
+  const card = byId('quality-reference');
+  if (!card || !mount) return;
+  const summary = byId('quality-summary');
+  const link = byId('quality-link');
+  const { repository } = detail;
+  card.hidden = false;
+  link.href = qualityHref(repository);
+  summary.replaceChildren('正在读取本仓主线证据…');
+  const res = await apiJson(`${mount}api/summary?repository=${encodeURIComponent(repository)}`);
+  if (!currentTarget(detail)) return;
+  const data = res.body;
+  if (!res.ok || data?.repository !== repository) {
+    summary.replaceChildren('本仓测试摘要不可用，可前往测试中心核对。');
+    return;
+  }
+  const problem = mainlineProblem(data);
+  const ref = data.mainline;
+  const source = ref?.repository === repository && ref.status === 'verified' && fullSha(ref.headSha)
+    ? el('div', { className:'rg-muted' }, `远程主线 ${ref.branch} · ${ref.headSha.slice(0, 8)} · 核对时间 ${ref.observedAt}`)
+    : null;
+  if (problem) {
+    const others = otherRounds(data.counts);
+    const note = data.issues ? `报告目录有 ${data.issues} 条读取提示` : '';
+    summary.replaceChildren(...(source ? [source] : []), [problem, others, note].filter(Boolean).join(' · '));
+    return;
+  }
+  link.href = qualityHref(repository, data.runId);
+  const s = data.summary;
+  if (!data.available || !s) {
+    summary.replaceChildren(source, `轮次 ${data.runId} 已采集，暂无可用保护基线。`);
+    return;
+  }
+  const alignment = !fullSha(detail.commitSha) ? '缺少治理提交版本，无法比对'
+    : data.headSha === detail.commitSha ? '与治理核验同一提交' : '与治理核验版本不同，仅供参考';
+  const passed = s.critical ? `关键功能已验证 ${s.criticalPassed} / ${s.critical}` : '未指定关键功能';
+  summary.replaceChildren(
+    source,
+    el('div', {}, `${passed} · 失败 ${s.failed} · 缺口 ${s.gap} · 变更待核实 ${s.changed ?? 0} · 未知 ${s.unknown}`),
+    el('div', { className: 'rg-muted' }, `业务基线 ${data.baseline?.version ?? '未知'} · 轮次 ${data.runId} · SHA ${data.headSha ?? '未知'} · ${alignment}`),
+    el('details', {},
+      el('summary', {}, '查看评估依据'),
+      el('p', {}, `来源 ${data.mode ?? '未知'} · 采集时间 ${data.startedAt ?? '未知'} · 对照轮次 ${data.previousRunId ?? '无'}`),
+      el('p', {}, `清单摘要 ${data.catalogDigest ?? '未知'}`),
+      el('p', {}, `基线摘要 ${data.baseline?.digest ?? '未知'} · 基线来源提交 ${data.baseline?.sourceSha ?? '未知'}`),
+    ),
+  );
+  showRuleLinks(detail,data,summary);
+}
+
+async function openRepoDetail(repository, { fromOverview = false } = {}) {
+  if (state.submitting || !repository) return;
+  const previous = state.detail?.repository === repository ? state.detail : null;
+  if (!previous) {
+    state.detail = null;
+    resetSelection();
+    setNotice('');
+    byId('detail-section').hidden = true;
+  }
+  const version = beginRead(repository);
+  setStatus(`正在核验 ${repository} 的治理台账与清单…`);
+  const [service, res] = await Promise.all([
+    apiJson('./api/service'), apiJson(`./api/detail?repository=${encodeURIComponent(repository)}`),
+  ]);
+  if (version !== state.readVersion) return;
+  state.loading = false;
+  showDaemonStatus(service);
+  const url = new URL(location.href);
+  if (fromOverview) {
+    url.searchParams.set('repository', repository);
+    history.pushState({ fromOverview: true }, '', url);
+  }
+  if (!res.ok || res.body?.repository !== repository || !Array.isArray(res.body.items)) {
+    state.detail = null;
+    resetSelection();
+    byId('detail-section').hidden = true;
+    byId('overview-section').hidden = true;
+    const recovery = byId('detail-recovery');
+    if (recovery) recovery.hidden = false;
+    setStatus(`读取 ${repository} 失败：${res.body?.error || '治理清单为空或仓库不符'}，已停止本仓操作`, 'error');
+    syncActions();
+    return;
+  }
+  const params = url.searchParams;
+  const selectionNote = previous ? reconcileSelection(previous, res.body) : '';
+  state.detail = res.body;
+  state.layoutMode = params.get('layout') === 'timings' ? 'timings' : 'pillars';
+  const source = params.get('source');
+  state.sourceFilter = ['gap', ...Object.keys(SOURCE_LABELS)].includes(source) ? source : 'all';
+  if (previous && source === 'selected' && state.selectedItemIds.size) state.sourceFilter = 'selected';
+  if (source === 'selected' && state.sourceFilter !== source) replaceParams({ source: null });
+  setActiveTab(params.get('tab'));
+  syncToggleButtons();
+  renderDetail();
+  syncActions();
+  setStatus(`已载入 ${repository} 治理清单${selectionNote}`);
+  if (params.get('pillar')) focusPillar(params.get('pillar'));
+  else if (!previous) byId('detail-section').scrollIntoView?.({ block: 'start' });
+  void loadQualityReference(state.detail);
+}
+
+async function confirmAction(title, context, lines, submitLabel) {
+  const dialog = byId('confirm-action');
+  if (!dialog?.showModal) return globalThis.confirm?.([title, context, ...lines].join('\n')) === true;
+  byId('confirm-title').textContent = title;
+  byId('confirm-context').textContent = context;
+  byId('confirm-items').replaceChildren(...lines.map(line => el('li', {}, line)));
+  byId('confirm-submit').textContent = submitLabel;
+  dialog.returnValue = '';
+  dialog.showModal();
+  return new Promise(resolve => dialog.addEventListener('close', () => resolve(dialog.returnValue === 'confirm'), { once: true }));
+}
+
+async function runLocalGitHooksInstall(detail) {
+  if (projectWriteBlocker(detail)) return;
+  const confirmed = await confirmAction('安装项目级 L1 Git Hook', `${detail.repository} · SHA ${detail.commitSha}`,
+    ['修改本仓 Git 钩子设置，遇到外部冲突将停止。'], '确认安装');
+  if (!confirmed || !currentTarget(detail) || projectWriteBlocker(detail)) return;
   setNotice('正在执行入口 ①：安装项目级 L1 Git Hook…');
   const res = await apiJson('./api/local-fix', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'git-hooks-install', repository: state.selectedRepo, confirmed: true }),
+    body: JSON.stringify({ action: 'git-hooks-install', repository: detail.repository, confirmed: true }),
   });
   if (!res.ok) {
     setNotice(res.body?.error || '安装 L1 Git Hook 失败', 'error');
     return;
   }
   setNotice('已完成本机 L1 Git Hook 安装，正在刷新状态…');
-  await openRepoDetail(state.selectedRepo);
+  return true;
 }
 
 function formatInjectionBlockers(blockers) {
@@ -808,9 +1255,11 @@ function describeInjectionApplyFailure(result) {
 }
 
 async function runLocalInjectionSync(scope) {
+  const detail = state.detail;
+  if (!currentTarget(detail) || (scope === 'project' && projectWriteBlocker(detail))) return;
   const payload = scope === 'user'
     ? { action: 'injection-plan', scope: 'user' }
-    : { action: 'injection-plan', scope: 'project', repository: state.selectedRepo };
+    : { action: 'injection-plan', scope: 'project', repository: detail.repository };
   setNotice('正在预览入口 ① 本机确定性注入计划…');
   const planRes = await apiJson('./api/local-fix', {
     method: 'POST',
@@ -821,7 +1270,8 @@ async function runLocalInjectionSync(scope) {
     setNotice(planRes.body?.error || '预览本机注入计划失败', 'error');
     return;
   }
-  const plan = planRes.body.plan;
+  if (!currentTarget(detail)) return;
+  const plan = planRes.body?.plan;
   if (plan?.blockers?.length || plan?.positionBlocker) {
     const summary = formatInjectionBlockers(
       plan?.blockers?.length ? plan.blockers : [plan.positionBlocker],
@@ -829,9 +1279,21 @@ async function runLocalInjectionSync(scope) {
     setNotice(`本机注入存在阻断项，已中止自动应用${summary ? `：${summary}` : ''}`, 'error');
     return;
   }
-  const applyPayload = scope === 'user'
-    ? { action: 'injection-apply', scope: 'user', planId: plan.planId, confirmed: true }
-    : { action: 'injection-apply', scope: 'project', repository: state.selectedRepo, planId: plan.planId, confirmed: true };
+  if (!/^[a-f0-9]{64}$/.test(plan?.planId) || plan.scope !== scope || plan.repository !== payload.repository
+    || !Array.isArray(plan.items)) {
+    setNotice('注入计划不完整或目标不符，请重新核验。', 'error');
+    return;
+  }
+  const changes = plan.items.filter(item => item.change && item.change !== 'skip');
+  const target = scope === 'user' ? '本机共享底座（影响共用它的项目）' : detail.repository;
+  const confirmed = await confirmAction('核对本机注入计划', `${target} · 计划 ${plan.planId}`,
+    changes.length ? changes.map(item => `${item.id} · ${item.change} ${item.path ?? ''}`) : ['无计划变更，仅重新核验。'],
+    '确认同步');
+  if (!confirmed || !currentTarget(detail) || (scope === 'project' && projectWriteBlocker(detail))) {
+    setNotice('已取消本机注入同步');
+    return;
+  }
+  const applyPayload = { ...payload, action: 'injection-apply', planId: plan.planId, confirmed: true };
   const applyRes = await apiJson('./api/local-fix', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
@@ -841,11 +1303,7 @@ async function runLocalInjectionSync(scope) {
   const applyFailure = describeInjectionApplyFailure(applyResult);
   if (!applyRes.ok || applyFailure) {
     setNotice(applyFailure || applyRes.body?.error || '执行本机注入同步失败', 'error');
-    if (Array.isArray(applyResult?.results) && applyResult.results.some(item => item?.status !== 'failed')) {
-      if (state.selectedRepo) await openRepoDetail(state.selectedRepo);
-      else await loadOverview();
-    }
-    return;
+    return Array.isArray(applyResult?.results) && applyResult.results.some(item => item?.status !== 'failed');
   }
   const appliedCount = Array.isArray(applyResult?.results) ? applyResult.results.length : 0;
   setNotice(
@@ -853,24 +1311,30 @@ async function runLocalInjectionSync(scope) {
       ? `入口 ① 本机注入同步完成（已执行 ${appliedCount} 项），正在重新核验…`
       : '入口 ① 本机注入核验完成（无需变更），正在重新核验…',
   );
-  if (state.selectedRepo) await openRepoDetail(state.selectedRepo);
-  else await loadOverview();
+  return true;
 }
 
-async function openIssuePreviewModal(customItems) {
-  if (!state.detail) return;
-  const selectedItems = customItems ?? (state.detail.items ?? []).filter(item => state.selectedItemIds.has(item.id));
-  if (selectedItems.length === 0) return;
+function selectedScope(detail, docs) {
+  if (!currentTarget(detail) || state.activeTab !== (docs ? 'docs' : 'mechanical')) return null;
+  const ids = docs ? state.selectedDocItemIds : state.selectedItemIds;
+  if (!ids.size) return null;
+  const rows = docs ? detail.documentGovernance?.actionableItems : detail.items;
+  const eligible = docs ? item => item.selectable : selectableGap;
+  const visible = docs ? null : visibleGapIds();
+  const items = (rows ?? []).filter(item => ids.has(item.id) && eligible(item) && (!visible || visible.has(item.id)));
+  if (items.length !== ids.size || new Set(items.map(item => item.id)).size !== ids.size) return null;
+  return { repository: detail.repository, commitSha: docs ? detail.documentGovernance.baseSha : detail.commitSha, items };
+}
+
+async function openIssuePreviewModal(detail, docs) {
+  const scope = selectedScope(detail, docs);
+  if (!scope) return;
   const res = await apiJson('./api/issue-draft', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      repository: state.detail.repository,
-      items: selectedItems,
-      binding: state.detail.binding,
-      commitSha: state.detail.documentGovernance?.baseSha ?? state.detail.commitSha,
-    }),
+    body: JSON.stringify({ ...scope, binding: detail.binding }),
   });
+  if (!currentTarget(detail)) return;
   if (!res.ok) {
     setNotice(res.body?.error || '生成工单预览失败', 'error');
     return;
@@ -884,18 +1348,29 @@ async function openIssuePreviewModal(customItems) {
   else dialog.setAttribute('open', 'open');
 }
 
-async function launchOrcaForSelected(customItems) {
-  if (!state.detail) return;
-  const selectedItems = customItems ?? (state.detail.items ?? []).filter(item => state.selectedItemIds.has(item.id));
-  if (selectedItems.length === 0) return;
+async function launchOrcaForSelected(detail, docs) {
+  if (projectWriteBlocker(detail, docs)) return;
+  const scope = selectedScope(detail, docs);
+  if (!scope) return;
+  const confirmedScope = JSON.stringify(scope);
+  const { repository, items, commitSha } = scope;
+  const confirmed = await confirmAction('确认唤起本仓 Orca 会话',
+    `${repository} · SHA ${commitSha ?? '不可达'} · ${docs ? '文档待治项' : '机械治理缺口'} ${items.length} 项`,
+    items.map(item => `${item.title}（${item.id}）`), '确认唤起 Orca');
+  if (!confirmed) return;
+  if (projectWriteBlocker(detail, docs) || confirmedScope !== JSON.stringify(selectedScope(detail, docs))) {
+    setNotice('仓库或勾选范围已变化，请重新核验后再确认。', 'error');
+    return;
+  }
   setNotice('正在执行入口 ③：按 (repository, selectionDigest) 防重唤起本仓原生 Orca 会话…');
   const res = await apiJson('./api/orca-launch', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({
-      repository: state.detail.repository,
-      itemIds: selectedItems.map(item => item.id),
-      items: selectedItems,
+      repository,
+      commitSha,
+      itemIds: items.map(item => item.id),
+      items,
       confirmed: true,
     }),
   });
@@ -907,72 +1382,99 @@ async function launchOrcaForSelected(customItems) {
   setNotice(`${r.message}（selectionDigest=${(r.selectionDigest || '').slice(0, 12)}，session=${r.sessionId || '已登记'}）`);
 }
 
-async function submitPolicyBinding(event) {
-  event.preventDefault();
-  if (!state.detail) return;
+function pendingRequest(detail, waiverId = null) {
+  return state.pendingControl.get(JSON.stringify([detail?.repository, waiverId]));
+}
+
+function renderPendingControl(detail) {
+  const container = byId('pending-control');
+  if (!container) return;
+  const pending = [...state.pendingControl.values()].filter(entry => entry.repository === detail.repository);
+  container.hidden = !pending.length;
+  container.replaceChildren(...pending.map(request =>
+    el('article', { className: 'rg-prereq-card' },
+      el('strong', {}, `${request.label}回执未确认，仅可按原操作键核对原请求`),
+      el('div', { className: 'rg-muted' }, `${request.repository} · 操作键 ${request.operationKey}`),
+      el('details', {}, el('summary', {}, '查看原请求'), el('code', {}, request.body)),
+      el('div', {}, el('button', {
+        type: 'button', className: 'btn btn-sm', disabled: !state.daemonAvailable,
+        dataset: { retryControl: request.action },
+        onClick: () => runAction(detail, () => sendControlRequest(detail, request, true)),
+      }, '核对原请求')),
+    )));
+}
+
+// A timeout leaves one immutable request per repository and decision target. Only
+// its explicit recovery control may replay the exact route, body and operation key.
+async function sendControlRequest(detail, request, retry = false) {
+  if (!state.daemonAvailable || !currentTarget(detail) || request.repository !== detail.repository) return;
+  const { repository, waiverId = null, label } = request;
+  const slot = JSON.stringify([repository, waiverId]);
+  const pending = state.pendingControl.get(slot);
+  if (retry ? pending !== request : !!pending) {
+    setNotice('该操作的原回执尚未确认或已失效，请核对仓库详情。', 'error');
+    return;
+  }
+  state.pendingControl.set(slot, request);
+  setNotice(`正在经 4330 ${retry ? '核对' : '提交'}${label}…`);
+  const res = await apiJson(request.path, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: request.body,
+  });
+  // A gateway can lose a reply after the control service commits the write.
+  const unresolved = res.status >= 500 || res.status === 408;
+  if (!unresolved) state.pendingControl.delete(slot);
+  renderPendingControl(detail);
+  if (waiverId) renderWaivers();
   const feedback = byId('policy-feedback');
-  const template = byId('policy-template').value;
-  const tier = byId('policy-tier').value;
+  if (res.ok) {
+    if (!waiverId) feedback.textContent = '';
+    setNotice(waiverId ? `豁免 ${waiverId} 已更新为 ${res.body.waiver?.status}`
+      : `${repository} 策略已保存（rev=${res.body.binding?.revision}）`);
+    return true;
+  }
+  const message = unresolved
+    ? `${label}回执未确认，已保留操作键 ${request.operationKey}，请在仓库详情顶部核对原请求。`
+    : `${label}失败 (${res.status})：${res.body?.error || '请求被拒绝'}`;
+  if (!waiverId) feedback.textContent = message;
+  setNotice(message, 'error');
+}
+
+function submitPolicyBinding(detail) {
+  if (!state.daemonAvailable || pendingRequest(detail)) return;
   const traits = [...document.querySelectorAll('#policy-traits input[type="checkbox"]:checked')].map(el => el.value);
   const protectedPaths = byId('policy-protected-paths').value
     .split(/[\n,]/)
     .map(v => v.trim())
     .filter(Boolean);
-  const expectedRevision = state.detail.binding?.revision ?? 0;
-  const operationKey = state.pendingPolicyKey ?? newOpKey();
-  state.pendingPolicyKey = operationKey;
-  feedback.textContent = '正在经 4330 提交策略绑定…';
-
-  const res = await apiJson('./api/code-governance/bindings', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
+  const { repository } = detail;
+  const operationKey = newOpKey();
+  return sendControlRequest(detail, {
+    repository, operationKey, action: 'binding', label: '策略绑定', path: './api/code-governance/bindings',
     body: JSON.stringify({
-      repository: state.detail.repository,
-      template,
+      repository,
+      template: byId('policy-template').value,
       traits,
-      tier,
+      tier: byId('policy-tier').value,
       protectedPaths,
-      expectedRevision,
+      expectedRevision: detail.binding?.revision ?? 0,
       operationKey,
     }),
   });
-
-  if (res.ok) {
-    state.pendingPolicyKey = null;
-    feedback.textContent = `策略已保存（rev=${res.body.binding?.revision}）`;
-    await openRepoDetail(state.detail.repository);
-  } else if (res.status === 503 && res.body?.code === 'control-end-timeout') {
-    feedback.textContent = `回执超时，已保留原操作键 ${operationKey}，请重试核对`;
-  } else {
-    state.pendingPolicyKey = null;
-    feedback.textContent = `保存失败 (${res.status})：${res.body?.error || '请检查 4330 与修订号'}`;
-  }
 }
 
-async function decideWaiver(waiverId, action) {
-  if (!state.detail) return;
-  const keySlot = `${waiverId}:${action}`;
-  const operationKey = state.pendingWaiverKeys.get(keySlot) ?? newOpKey();
-  state.pendingWaiverKeys.set(keySlot, operationKey);
-  setNotice(`正在经 4330 提交豁免 ${waiverId} 的 ${action} 决定…`);
-  const res = await apiJson(`./api/code-governance/waivers/${encodeURIComponent(waiverId)}/${action}`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({
-      repository: state.detail.repository,
-      operationKey,
-    }),
+function decideWaiver(waiverId, action) {
+  const detail = state.detail;
+  if (!state.daemonAvailable || pendingRequest(detail, waiverId) || !detail?.waivers?.some(row => row.id === waiverId)) return;
+  const { repository } = detail;
+  const operationKey = newOpKey();
+  const decision = { approve: '批准', reject: '驳回', revoke: '撤回' }[action];
+  return sendControlRequest(detail, {
+    repository, operationKey, action, waiverId, label: `${decision}豁免 ${waiverId}`,
+    path: `./api/code-governance/waivers/${encodeURIComponent(waiverId)}/${action}`,
+    body: JSON.stringify({ repository, operationKey }),
   });
-  if (res.ok) {
-    state.pendingWaiverKeys.delete(keySlot);
-    setNotice(`豁免 ${waiverId} 已更新为 ${res.body.waiver?.status}`);
-    await openRepoDetail(state.detail.repository);
-  } else if (res.status === 503 && res.body?.code === 'control-end-timeout') {
-    setNotice(`豁免审批回执超时，已保留操作键 ${operationKey}，请重试核对`, 'error');
-  } else {
-    state.pendingWaiverKeys.delete(keySlot);
-    setNotice(`豁免审批失败 (${res.status})：${res.body?.error || '请求被拒绝'}`, 'error');
-  }
 }
 
 function setActiveTab(target) {
@@ -987,37 +1489,68 @@ function setActiveTab(target) {
   byId('tab-panel-docs').hidden = next !== 'docs';
 }
 
+function applyOverviewFilters() {
+  const q = byId('repo-search')?.value;
+  const status = byId('repo-status')?.value;
+  replaceParams({ q, status: status === 'all' ? null : status });
+  renderOverview();
+}
+
+function followLocation() {
+  if (state.submitting) {
+    state.navigationPending = true;
+    const dialog = byId('confirm-action');
+    if (dialog?.open) dialog.close('cancel');
+    return;
+  }
+  const params = new URL(location.href).searchParams;
+  const repo = params.get('repository') || params.get('repo');
+  if (byId('repo-search')) byId('repo-search').value = params.get('q') || '';
+  if (byId('repo-status')) byId('repo-status').value = params.get('status') || 'all';
+  if (repo) return openRepoDetail(repo);
+  setNotice('');
+  return loadOverview(state.selectedRepo);
+}
+
+function backToOverview() {
+  if (state.submitting) return;
+  if (history.state?.fromOverview) return history.back();
+  replaceParams({ repository: null, repo: null, tab: null, source: null, layout: null, pillar: null, qualityRun:null, mapping:null, rule:null });
+  void followLocation();
+}
+
 function bindEvents() {
+  globalThis.addEventListener?.('popstate', followLocation);
+  byId('repo-search')?.addEventListener('input', applyOverviewFilters);
+  byId('repo-status')?.addEventListener('change', applyOverviewFilters);
+  byId('btn-reset-filters')?.addEventListener('click', () => {
+    byId('repo-search').value = '';
+    byId('repo-status').value = 'all';
+    applyOverviewFilters();
+  });
   byId('btn-reload').addEventListener('click', () => {
     if (state.selectedRepo) void openRepoDetail(state.selectedRepo);
     else void loadOverview();
   });
-  byId('btn-sync-user-injection').addEventListener('click', () => void runLocalInjectionSync('user'));
-  byId('btn-back-overview').addEventListener('click', () => {
-    state.selectedRepo = null;
-    state.detail = null;
-    byId('detail-section').hidden = true;
-    byId('overview-section').hidden = false;
-    const url = new URL(location.href);
-    url.searchParams.delete('repository');
-    url.searchParams.delete('repo');
-    history.replaceState(null, '', url);
-    void loadOverview();
-  });
+  byId('btn-sync-user-injection').addEventListener('click', () =>
+    void runAction(state.detail, () => runLocalInjectionSync('user'), true));
+  byId('btn-back-overview').addEventListener('click', backToOverview);
+  byId('btn-return-overview')?.addEventListener('click', backToOverview);
+  byId('btn-retry-detail')?.addEventListener('click', () => void openRepoDetail(state.selectedRepo));
 
   for (const tabBtn of document.querySelectorAll('[data-tab]')) {
     tabBtn.addEventListener('click', () => {
       setActiveTab(tabBtn.dataset.tab);
-      const url = new URL(location.href);
-      if (state.activeTab === 'docs') url.searchParams.set('tab', 'docs');
-      else url.searchParams.delete('tab');
-      history.replaceState(null, '', url);
+      replaceParams({ tab: state.activeTab === 'docs' ? 'docs' : null, pillar: null });
     });
   }
 
   for (const chip of document.querySelectorAll('[data-source-filter]')) {
     chip.addEventListener('click', () => {
       state.sourceFilter = chip.dataset.sourceFilter;
+      if (state.sourceFilter === 'selected') state.layoutMode = 'pillars';
+      replaceParams({ source: state.sourceFilter === 'all' ? null : state.sourceFilter,
+        layout: state.layoutMode === 'timings' ? 'timings' : null, pillar: null });
       syncToggleButtons();
       renderChecklist();
     });
@@ -1025,18 +1558,19 @@ function bindEvents() {
   for (const chip of document.querySelectorAll('[data-layout-mode]')) {
     chip.addEventListener('click', () => {
       state.layoutMode = chip.dataset.layoutMode;
+      replaceParams({ layout: state.layoutMode === 'timings' ? 'timings' : null, pillar: null });
       syncToggleButtons();
       renderChecklist();
     });
   }
 
   byId('btn-select-all-gaps').addEventListener('click', () => {
-    const items = filteredChecklistItems(state.detail?.items ?? []);
-    for (const item of items) {
-      if (item.isGap && !item.forceOverwriteBlocked && item.actionCategory !== 'external-prerequisite') {
-        state.selectedItemIds.add(item.id);
-      }
-    }
+    for (const id of visibleGapIds()) state.selectedItemIds.add(id);
+    renderChecklist();
+  });
+  byId('btn-remove-hidden')?.addEventListener('click', () => {
+    const visible = visibleGapIds();
+    for (const id of state.selectedItemIds) if (!visible.has(id)) state.selectedItemIds.delete(id);
     renderChecklist();
   });
   byId('btn-clear-selection').addEventListener('click', () => {
@@ -1044,9 +1578,15 @@ function bindEvents() {
     renderChecklist();
   });
 
-  byId('btn-entry-local-sync').addEventListener('click', () => void runLocalInjectionSync('project'));
-  byId('btn-entry-issue').addEventListener('click', () => void openIssuePreviewModal());
-  byId('btn-entry-orca').addEventListener('click', () => void launchOrcaForSelected());
+  byId('btn-entry-local-sync').addEventListener('click', () =>
+    void runAction(state.detail, () => runLocalInjectionSync('project')));
+  for (const docs of [false, true]) {
+    const prefix = docs ? 'btn-docs-entry-' : 'btn-entry-';
+    byId(prefix + 'issue')?.addEventListener('click', () =>
+      void runAction(state.detail, detail => openIssuePreviewModal(detail, docs)));
+    byId(prefix + 'orca')?.addEventListener('click', () =>
+      void runAction(state.detail, detail => launchOrcaForSelected(detail, docs)));
+  }
   byId('btn-docs-select-all')?.addEventListener('click', () => {
     const items = state.detail?.documentGovernance?.actionableItems ?? [];
     for (const item of items) {
@@ -1058,17 +1598,10 @@ function bindEvents() {
     state.selectedDocItemIds.clear();
     renderDocumentGovernanceTab();
   });
-  byId('btn-docs-entry-issue')?.addEventListener('click', () => {
-    const items = (state.detail?.documentGovernance?.actionableItems ?? [])
-      .filter(item => state.selectedDocItemIds.has(item.id));
-    void openIssuePreviewModal(items);
+  byId('policy-form').addEventListener('submit', event => {
+    event.preventDefault();
+    void runAction(state.detail, submitPolicyBinding);
   });
-  byId('btn-docs-entry-orca')?.addEventListener('click', () => {
-    const items = (state.detail?.documentGovernance?.actionableItems ?? [])
-      .filter(item => state.selectedDocItemIds.has(item.id));
-    void launchOrcaForSelected(items);
-  });
-  byId('policy-form').addEventListener('submit', event => void submitPolicyBinding(event));
   byId('btn-refresh-waivers').addEventListener('click', () => {
     if (state.selectedRepo) void openRepoDetail(state.selectedRepo);
   });
@@ -1091,13 +1624,4 @@ function bindEvents() {
 
 bindEvents();
 
-const initialParams = new URLSearchParams(location.search);
-if (initialParams.get('tab') === 'docs') {
-  setActiveTab('docs');
-}
-const initialRepo = initialParams.get('repository') || initialParams.get('repo');
-if (initialRepo) {
-  void openRepoDetail(initialRepo);
-} else {
-  void loadOverview();
-}
+void followLocation();

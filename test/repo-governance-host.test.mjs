@@ -20,7 +20,7 @@ import { listenCommunication } from '../src/control/communication-http.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { smokeGitEnv } from '../src/control/gate-smoke.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { repoGovernanceDetail, repoGovernanceOverview } from '../src/control/repo-governance.mjs';
+import { launchGovernanceOrcaSession, repoGovernanceDetail, repoGovernanceOverview } from '../src/control/repo-governance.mjs';
 import { buildGovernanceIssueDraft } from '../packages/repo-governance/src/issue-draft.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -243,7 +243,7 @@ if (args[0] === 'worktree' && args[1] === 'list') {
   console.log(JSON.stringify({
     ok: true,
     result: {
-      worktrees: repo ? [{ id: 'wt-' + repo.id, isMain: true, path: repo.path, identity: { key: 'wt2:' + repo.id } }] : [],
+      worktrees: repo ? [{ id: 'wt-' + repo.id, isMain: true, path: state.otherTree ? repo.path + '-other' : repo.path, identity: { key: 'wt2:' + repo.id } }] : [],
     },
   }));
   process.exit(0);
@@ -657,11 +657,34 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   assert.match(docDraft.body, /xieshu governance docs check/);
   assert.deepEqual(docDraft.labels, ['governance', 'documentation']);
 
+  // The dialog might have stayed open while the source repository advanced.
+  for (const [commitSha,expected] of [[undefined,400],['deadbeef',400],['0'.repeat(40),422]]) {
+    const rejected = await fetch(page + 'api/orca-launch', {
+      method: 'POST', headers: { 'content-type': 'application/json', Origin: origin },
+      body: JSON.stringify({repository:repoReady,commitSha,itemIds:['slot:architecture'],confirmed:true}),
+    });
+    assert.equal(rejected.status,expected);
+    assert.match((await rejected.json()).error,/提交/);
+  }
+
+  // A returned default worktree is never a substitute for the verified source.
+  writeFileSync(orcaLogFile, JSON.stringify({launches:[],otherTree:true}));
+  const wrongTree = await fetch(page + 'api/orca-launch', {
+    method: 'POST', headers: { 'content-type': 'application/json', Origin: origin },
+    body: JSON.stringify({repository:repoReady,commitSha:readyFixture.commitSha,
+      itemIds:['slot:architecture'],confirmed:true}),
+  });
+  assert.equal(wrongTree.status,422);
+  assert.match((await wrongTree.json()).error,/工作树/);
+  assert.deepEqual(JSON.parse(readFileSync(orcaLogFile, 'utf8')).launches,[]);
+  writeFileSync(orcaLogFile, JSON.stringify({launches:[]}));
+
   const docOrcaRes = await fetch(page + 'api/orca-launch', {
     method: 'POST',
     headers: { 'content-type': 'application/json', Origin: origin },
     body: JSON.stringify({
       repository: repoReady,
+      commitSha: readyFixture.commitSha,
       itemIds: [detailReady.documentGovernance.actionableItems[0].id],
       items: [detailReady.documentGovernance.actionableItems[0]],
       confirmed: true,
@@ -727,6 +750,7 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
     headers: { 'content-type': 'application/json', Origin: origin },
     body: JSON.stringify({
       repository: repoReady,
+      commitSha: readyFixture.commitSha,
       itemIds: ['ci:gate-report-receipt', 'slot:architecture'],
       confirmed: true,
     }),
@@ -734,6 +758,8 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   assert.equal(launch1.status, 200);
   const launch1Json = await launch1.json();
   assert.equal(launch1Json.launched, true);
+  assert.equal(launch1Json.commitSha, readyFixture.commitSha);
+  assert.ok(launch1Json.prompt.includes(readyFixture.commitSha));
   assert.equal(launch1Json.deduplicated, false);
   assert.ok(launch1Json.sessionId);
 
@@ -742,6 +768,7 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
     headers: { 'content-type': 'application/json', Origin: origin },
     body: JSON.stringify({
       repository: repoReady,
+      commitSha: readyFixture.commitSha,
       itemIds: ['slot:architecture', 'ci:gate-report-receipt'],
       confirmed: true,
     }),
@@ -1086,6 +1113,7 @@ test('AC3: 4 维接管总览 5 档语义（pending-verification -> healthy 经 C
       clientScript.slice(0, clientScript.lastIndexOf('bindEvents();')) + '\n({ state, runLocalInjectionSync });',
       {
         document: doc,
+        confirm: () => true,
         URL,
         URLSearchParams,
         location: { href: 'http://127.0.0.1:4328/xieshu/repo-governance/', search: '' },
@@ -1096,7 +1124,7 @@ test('AC3: 4 维接管总览 5 档语义（pending-verification -> healthy 经 C
             return {
               ok: true,
               status: 200,
-              json: async () => ({ plan: { planId: 'a'.repeat(64), blockers: [] } }),
+              json: async () => ({ plan: { planId: 'a'.repeat(64), scope: 'project', repository: repo, items: [], blockers: [] } }),
             };
           }
           return {
@@ -1108,6 +1136,7 @@ test('AC3: 4 维接管总览 5 档语义（pending-verification -> healthy 经 C
       },
     );
     failureHarness.state.selectedRepo = repo;
+    failureHarness.state.detail = { repository: repo, commitSha: 'a'.repeat(40) };
     await failureHarness.runLocalInjectionSync('project');
     const noticeEl = getEl('notice-banner');
     assert.equal(noticeEl.hidden, false, `${failureCase.label} should show notice banner`);
@@ -1209,5 +1238,104 @@ test('AC3: 4 维接管总览 5 档语义（pending-verification -> healthy 经 C
     assert.equal(l1Item.isGap, false, `${r} L1 item must not be a gap`);
     assert.equal(l1Item.actionCategory, 'none', `${r} L1 item must not offer local-fix`);
     assert.equal(l1Item.localFixAction, undefined, `${r} L1 item must not offer git-hooks-install`);
+  }
+});
+
+test('治理派工先登记意图，并发与丢失回执只能核对同一请求', async t => {
+  const root = mkdtempSync(path.join(os.tmpdir(),'governance-intent-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const repository = 'acme/demo', commitSha = 'a'.repeat(40), ledgerFile = path.join(root,'ledger.json');
+  const store = {get:()=>({profile:{repository}})};
+  let writes = 0;
+  const run = async (cmd,args) => {
+    if (cmd==='git') return args[0]==='remote' ? 'https://github.com/acme/demo.git' : commitSha;
+    const ok = result=>JSON.stringify({ok:true,result});
+    if (args[0]==='repo') return ok({repos:[{id:'repo',kind:'git',path:root,
+      gitRemoteIdentity:{remoteName:'origin',canonicalKey:'github.com/acme/demo'}}]});
+    if (args[0]==='worktree') return ok({worktrees:[{id:'tree',path:root}]});
+    assert.equal(args[1],'launch');
+    writes++;
+    const entry=Object.values(JSON.parse(readFileSync(ledgerFile)).entries)[0];
+    assert.ok(entry.operationKey);
+    return JSON.stringify({ok:false,error:{message:'回执不明',data:{effectsApplied:true,receipt:{requestId:'r1',sessionId:'unconfirmed'}}}});
+  };
+  const start=()=>launchGovernanceOrcaSession(store,{repository,commitSha,agent:'codex',run,ledgerFile,itemIds:['gate:test']});
+  const results=await Promise.allSettled([start(),start()]);
+  assert.ok(results.every(r=>r.status==='rejected'));
+  await assert.rejects(start(),/原操作键/);
+  assert.equal(writes,1);
+  const entry=Object.values(JSON.parse(readFileSync(ledgerFile)).entries)[0];
+  assert.equal(entry.requestId,'r1');
+  assert.equal(entry.pending,true);
+  assert.equal(entry.sessionId,'unconfirmed');
+  writeFileSync(ledgerFile,'{');
+  await assert.rejects(start(),/记录损坏/);
+  assert.equal(writes,1);
+});
+
+test('丢失治理派工回执后只凭原工作树、会话与带原操作键的首条简报恢复，证据冲突不重发', async t => {
+  for (const knownSession of [true, false]) {
+    const root = mkdtempSync(path.join(os.tmpdir(), 'governance-readback-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const repository = 'acme/demo', commitSha = 'b'.repeat(40);
+    const ledgerFile = path.join(root, 'ledger.json');
+    const entry = () => Object.values(JSON.parse(readFileSync(ledgerFile)).entries)[0];
+    const store = { get: () => ({ profile: { repository } }) };
+    const tree = { id: 'tree', path: root, identity: { key: 'wt2:demo' }, projectId: 'github:' + repository };
+    const session = '11111111-2222-4333-8444-000000000001';
+    const other = '11111111-2222-4333-8444-000000000002';
+    let prompt, fault, writes = 0;
+    const ok = result => JSON.stringify({ ok: true, result });
+    const run = async (cmd, args) => {
+      if (cmd === 'git') return args[0] === 'remote' ? 'https://github.com/acme/demo.git' : commitSha;
+      if (args[0] === 'repo') return ok({ repos: [{ id: 'repo', kind: 'git', path: root,
+        gitRemoteIdentity: { remoteName: 'origin', canonicalKey: 'github.com/acme/demo' } }] });
+      if (args[0] === 'worktree' && args[1] === 'list') return ok({ worktrees: [tree] });
+      if (args[0] === 'worktree' && args[1] === 'show') {
+        return ok({ worktree: fault === 'identity' ? { ...tree, identity: { key: 'wt2:changed' } } : tree });
+      }
+      assert.equal(args[0], 'agent');
+      if (args[1] === 'launch') {
+        writes++;
+        prompt = args[args.indexOf('--prompt') + 1];
+        return JSON.stringify({ ok: false, error: { message: '超时', data: { effectsApplied: true,
+          receipt: { requestId: 'r1', ...(knownSession && { sessionId: session }) } } } });
+      }
+      if (args[1] === 'list') {
+        const ids = fault === 'ambiguous' ? [session, other] : [session];
+        return ok({ truncated: fault === 'truncated',
+          agents: ids.map(orcaSessionId => ({ orcaSessionId, agent: 'codex', kind: 'chat', worktreeId: tree.id })) });
+      }
+      const orcaSessionId = args[2].slice('orca_session_id:'.length);
+      if (args[1] === 'show') return ok({ orcaSessionId, places: [{ worktreeId: fault === 'tree' ? 'other' : tree.id }] });
+      assert.equal(args[1], 'read');
+      if (fault === 'offline') throw new Error('原会话暂不可读');
+      return ok({ orcaSessionId: fault === 'session' ? other : orcaSessionId, kind: 'chat',
+        agent: fault === 'agent' ? 'claude' : 'codex', limited: fault === 'limited',
+        entries: [{ kind: 'message', role: 'user', text: fault === 'prompt' ? prompt + ' changed' : prompt }] });
+    };
+    const start = (sha = commitSha) => launchGovernanceOrcaSession(store, {
+      repository, commitSha: sha, agent: 'codex', run, ledgerFile, itemIds: ['gate:test'],
+    });
+    await assert.rejects(start(), /原操作键/);
+    const original = entry();
+    assert.ok(prompt.includes(original.operationKey));
+    assert.equal(original.pending, true);
+    await assert.rejects(start('c'.repeat(40)));
+    for (fault of ['offline', 'session', 'identity', 'tree', 'agent', 'limited', 'prompt',
+      ...(knownSession ? [] : ['ambiguous', 'truncated'])]) {
+      await assert.rejects(start(), /原操作键/);
+      assert.deepEqual(entry(), original);
+    }
+    fault = null;
+    const recovered = await start();
+    assert.equal(recovered.launched, false);
+    assert.equal(recovered.deduplicated, true);
+    assert.equal(recovered.sessionId, session);
+    assert.equal(entry().pending, false);
+    assert.equal(entry().operationKey, original.operationKey);
+    assert.equal(entry().requestId, 'r1');
+    assert.equal((await start()).sessionId, session);
+    assert.equal(writes, 1);
   }
 });

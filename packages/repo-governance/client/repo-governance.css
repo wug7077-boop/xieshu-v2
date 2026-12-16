@@ -2,7 +2,26 @@
   display: flex;
   flex-direction: column;
   gap: 16px;
+  overflow-wrap: anywhere;
 }
+
+.rg-page .card { padding: 16px; }
+
+.rg-page .btn:disabled { color: var(--muted); background: var(--soft-2); cursor: not-allowed; }
+.rg-page .btn-primary:enabled { color: white; background: var(--accent); border-color: var(--accent); }
+.rg-page .btn-primary:enabled:hover { background: var(--accent-hover); }
+
+#notice-banner {
+  position: sticky;
+  top: 8px;
+  z-index: 1;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-ctl);
+  background: var(--info-bg);
+}
+
+#notice-banner[data-kind="error"] { color: var(--bad); background: var(--bad-bg); }
 
 .rg-header {
   display: flex;
@@ -64,6 +83,39 @@
   color: var(--ink);
   line-height: 1.2;
 }
+
+.rg-overview-filters,
+.rg-overview-filters label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.rg-overview-filters input,
+.rg-overview-filters select {
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  border-radius: var(--r-ctl);
+  padding: 6px 10px;
+  min-width: 0;
+}
+
+.rg-quality {
+  display: grid;
+  gap: 4px;
+  padding: 10px 12px;
+  border-left: 3px solid var(--info);
+  background: var(--info-bg);
+}
+
+.rg-quality a {
+  text-decoration: underline;
+}
+
+.rg-quality ul { padding-left: 20px; }
+.rg-quality summary { cursor: pointer; font-weight: 600; }
+.rg-quality li + li { margin-top: 4px; }
 
 .rg-table-wrap {
   overflow-x: auto;
@@ -300,7 +352,7 @@
 
 .rg-item {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   gap: 10px;
   align-items: start;
   padding: 10px 12px;
@@ -353,7 +405,7 @@
 
 .rg-two-col {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(340px, 100%), 1fr));
   gap: 14px;
 }
 
@@ -468,6 +520,18 @@
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+
+.rg-confirm-items {
+  max-height: 48vh;
+  overflow: auto;
+  padding: 10px 12px 10px 38px;
+  background: var(--soft);
+  border-radius: var(--r-ctl);
+}
+
+.rg-confirm-items li + li {
+  margin-top: 8px;
 }
 
 .rg-modal-head,
@@ -588,4 +652,63 @@
 
 .rg-commit-subject {
   flex: 1 1 240px;
+}
+
+@media (max-width: 1024px) {
+  .rg-table,
+  .rg-table tbody {
+    display: block;
+  }
+
+  .rg-table thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+
+  .rg-table tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    padding: 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-ctl);
+  }
+
+  .rg-table tr + tr { margin-top: 10px; }
+  .rg-table tr:focus-within { border-color: var(--accent); }
+  .rg-table td { padding: 0; border: 0; }
+  .rg-table td:first-child { grid-column: 1 / -1; font-size: 15px; }
+  .rg-table td:last-child { grid-area: 2 / 2; text-align: right; }
+  .rg-table td:last-child button { min-height: 40px; padding-inline: 16px; }
+  .rg-table td:nth-last-child(2) { grid-column: 1 / -1; }
+  .rg-table td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 3px;
+    font-weight: 600;
+  }
+
+  .rg-table td:nth-child(2)::before { display: inline; margin-right: 6px; }
+}
+
+@media (max-width: 560px) {
+  .rg-page .card { padding: 12px; }
+  .rg-summary-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .rg-stat-card { padding: 8px; }
+  .rg-overview-filters label { flex: 1 1 100%; }
+  .rg-overview-filters input, .rg-overview-filters select { flex: 1; }
+  .rg-overview-filters, .rg-modal-foot { flex-wrap: wrap; }
+  .rg-item { grid-template-columns: auto minmax(0, 1fr); }
+  .rg-item-actions { grid-column: 2; }
+  .rg-entry-buttons, .rg-entry-buttons .btn { width: 100%; }
+  .rg-entry-buttons .btn { min-height: 40px; white-space: normal; }
+  .rg-doc-main, .rg-doc-metrics, .rg-fieldset, .rg-form select { min-width: 0; }
+  .rg-doc-main, .rg-doc-metrics { flex-basis: 100%; }
+  .rg-tabs { flex-wrap: wrap; }
+  .rg-tab { width: 100%; }
+  .rg-chip { min-height: 36px; }
+  .rg-pill { white-space: normal; }
 }

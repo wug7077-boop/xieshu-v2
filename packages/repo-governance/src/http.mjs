@@ -11,7 +11,9 @@ const assets = new Map([
 ]);
 
 function renderHtml(content, available) {
-  return withNavigation(content, available);
+  const link = available.includes('quality') ? entries.quality.href : null;
+  const main = '<main class="wb-main rg-page"';
+  return withNavigation(link ? content.replace(main, main + ' data-quality-url="' + link + '"') : content, available);
 }
 
 export function createHandler(origin, controller, navigation) {
