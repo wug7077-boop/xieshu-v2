@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
 import {readSmallJson,withLease} from '@xieshu-v2/quality-runtime/files';
-import {selfReceipt} from './self.mjs';
+import {releaseManifest,selfReceipt} from './self.mjs';
 import {catalogDigest,targets} from './onboard.mjs';
 import {archiveMessage,governanceOf,readMonitor,saveMonitor,readQualityRecords,writeMainline} from '@xieshu-v2/quality-center/records';
 import {selectQualityRuns} from '@xieshu-v2/quality-center/projection';
@@ -34,8 +34,8 @@ async function collect({repository,root,catalog,collector},head,directory,digest
     const [code]=await once(child,'close');
     if (![0,1].includes(code)) throw new Error('采集失败，请核对检出、远程主线、清单与运行环境');
     const raw = JSON.parse(await readFile(report,'utf8'));
-    if (raw.catalog.repository !== repository || (collector ? raw.catalog.sourceSha!==head.headSha :
-        raw.catalogDigest !== digest) ||
+    if (raw.catalog.repository !== repository || raw.catalogDigest !== digest ||
+      (collector && raw.catalog.sourceSha!==head.headSha) ||
       raw.round?.branch !== head.branch || raw.headSha !== head.headSha) throw new Error('采集期间项目、清单或主线发生变化');
     await importRecords({directory,report},quiet);
     return raw.runId;
@@ -111,17 +111,26 @@ async function syncOne(project,directory,mode,ttl) {
     if (current && digest && current.catalogDigest!==digest) return {...observed,status:'catalog-changed'};
     return current ? resultOf(existing,'checked') : observed;
   }
+  const checkoutRequired = {status:'checkout-required',headSha:head.headSha,message:'需要与远程主线一致的干净检出'};
+  function atHead() {
+    const revision=checkout(root);
+    return revision.repository===repository && !revision.dirty && revision.headSha===head.headSha;
+  }
+  let manifest;
+  if (collector) {
+    if (!atHead()) return checkoutRequired;
+    manifest=releaseManifest();
+    if (manifest.catalog.sourceSha!==head.headSha || !atHead()) return checkoutRequired;
+    digest=manifest.digest;
+  }
   let host;
   try { host=await hostInput(project,head,current?.catalogDigest===digest ? current : null); }
   catch { return {...observed,status:'error',message:'请核对宿主回执的仓库、提交、装配、成员与时间，保留上轮原件'}; }
-  if (!host.changed && mode!=='retest' && (collector ? selfReceipt(current) : current?.catalogDigest===digest)) {
+  if (!host.changed && mode!=='retest' && (collector ? selfReceipt(current,manifest) : current?.catalogDigest===digest)) {
     const age=Date.now()-Date.parse(current.startedAt);
     if (ttl===undefined || (age>=0 && age<ttl*60000)) return resultOf(existing,'reused');
   }
-  const revision=checkout(root);
-  if (revision.repository!==repository || revision.dirty || revision.headSha!==head.headSha) {
-    return {status:'checkout-required',headSha:head.headSha,message:'需要与远程主线一致的干净检出'};
-  }
+  if (!collector && !atHead()) return checkoutRequired;
   const runId = await collect({...project,root},head,directory,digest,host.observations);
   const selected = await scope();
   if (selected.current?.runId!==runId) return {status:'review',runId,message:'入库后默认轮次已变化，请核对'};

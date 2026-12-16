@@ -7,7 +7,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {test} from 'node:test';
 import {normalizeSnapshot} from '@xieshu-v2/quality-center/records';
-import {auditProject} from '@xieshu-v2/quality-center/governance';
+import {auditProject,registrationPlan} from '@xieshu-v2/quality-center/governance';
 import {auditPanel} from '../packages/quality-center/client/portfolio.js';
 import * as adapters from '../scripts/quality/adapters/index.mjs';
 
@@ -343,6 +343,28 @@ test('动态测试只有整文件逐例一致才消除发现，新增、跳过�
   assert.equal(complete.files[0].enumerated,2);
   assert.equal(pending(complete),false);
   assert.ok(compared(complete));
+  const reduced = structuredClone(complete);
+  reduced.catalog.cases.pop();
+  reduced.files[0].results.pop();
+  reduced.files[0].enumerated--;
+  const compare = (data,before=prior)=>registrationPlan(normalizeSnapshot(data),normalizeSnapshot(before));
+  for (const data of [reduced,partial]) {
+    assert.equal(compared(data),false);
+    const plan = compare(data);
+    assert.equal(plan.patrol.status,'incomplete');
+    assert.ok(plan.groups.tests.some(row=>row.file===file && row.dynamic));
+  }
+  const missing = structuredClone(complete);
+  missing.governance.scan.tests.push('tests/second.test.mjs');
+  missing.governance.scan.testCount++;
+  assert.ok(pending(missing));
+  assert.equal(compared(missing),false);
+  const hidden = structuredClone(complete);
+  hidden.runId='runtime-extra';
+  delete hidden.governance.scan.testSelectors.files[0].dynamicDigest;
+  hidden.files[0].enumerated++;
+  assert.equal(compare(partial,hidden).patrol.status,'incomplete');
+  assert.equal(compare(complete,hidden).patrol.status,'incomplete');
   for (const change of [
     d=>delete d.files[0].enumerated,d=>d.dirty=true,d=>d.checkoutChanged=true,
     d=>d.files[0].success=false,d=>d.files[0].results[0].status='skip',

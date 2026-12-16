@@ -345,7 +345,7 @@ test('授权采集按同提交宿主新回执补采，重复不跑，错版、�
 test('协枢发行采集仅接受显式本仓配置，其他项目、附加命令和外部路径不能取得专项权限', async t => {
   const {config,dir}=setup(t);
   const {targets}=await import('../scripts/quality/onboard.mjs');
-  const {selfRoot,selfRepository,specialGroups,selfReceipt}=await import('../scripts/quality/self.mjs');
+  const {selfRoot,selfRepository,specialGroups,selfReceipt,releaseManifest}=await import('../scripts/quality/self.mjs');
   const row={repository:selfRepository,collector:'xieshu-release'};
   const select=project=>{
     writeFileSync(config,JSON.stringify({schemaVersion:1,projects:[project]}));
@@ -359,17 +359,35 @@ test('协枢发行采集仅接受显式本仓配置，其他项目、附加命�
   const r=spawnSync(process.execPath,[cli,'self','--root',dir,'--output',join(dir,'out')]);
   assert.equal(r.status,2);
   assert.equal(existsSync(join(dir,'out')),false);
-  const source=JSON.parse(readFileSync(join(selfRoot,'scripts/quality/pilots/xieshu-regression.json')));
-  const cases=Object.entries(source).flatMap(([file,g])=>(g.special??[]).map(id=>({file,id,name:g.selectors[id],level:'L3'})));
+  const {commands}=await import('../scripts/quality/observe-interfaces.mjs');
+  const manifest=releaseManifest();
+  const {catalog,digest}=manifest;
+  const cases=catalog.cases.filter(c=>c.level==='L3');
   assert.equal(cases.length,5);
-  const catalog={cases,sourceSha:'a'.repeat(40)};
-  const files=specialGroups(catalog).map(([file,items])=>({file,wholeFile:true,enumerated:items.length,
+  const files=[...Map.groupBy(catalog.cases,c=>c.file)].map(([file,items])=>({file,wholeFile:true,enumerated:items.length,
     results:items.map(({id})=>({id,status:'pass'}))}));
-  const snapshot={catalog,headSha:catalog.sourceSha,files};
-  assert.equal(selfReceipt(snapshot),true);
-  assert.equal(selfReceipt({...snapshot,files:files.slice(1)}),false);
-  const partial={...catalog,cases:[...cases,{id:'missing',file:'test/unit.test.mjs',level:'L1'}]};
-  assert.equal(selfReceipt({...snapshot,catalog:partial}),false);
+  const observations=catalog.assemblies.flatMap(a=>a.componentIds.map(componentId=>
+    ({assemblyId:a.id,componentId,source:'local-cordis'})));
+  const interfaces=commands.map(([command,componentIds,flags])=>
+    ({id:'orca '+command,componentIds,required:[...flags,'--environment','--json']}));
+  const scan={sources:manifest.sources,tests:manifest.tests,testSelectors:{files:files.map(({file})=>({file}))}};
+  const snapshot={catalog,headSha:catalog.sourceSha,catalogDigest:digest,files,
+    governance:{observations,scan},observation:{interfaces}};
+  assert.ok(selfReceipt(snapshot,manifest));
+  const failed=structuredClone(snapshot);
+  failed.files[0].results[0].status='fail';
+  assert.ok(selfReceipt(failed,manifest));
+  for (const change of [
+    s=>s.catalog.cases=cases, s=>s.catalogDigest='0'.repeat(64), s=>s.files.pop(),
+    s=>s.governance.observations.pop(), s=>s.observation.interfaces.pop(), s=>delete s.governance,
+    s=>s.governance.scan.sources.pop(), s=>s.governance.scan.tests.pop(),
+    s=>s.governance.scan.testSelectors.files.pop(), s=>s.governance.scan.truncated=true,
+    s=>s.files[0].enumerated++, s=>s.files[0].results[0].status='unobserved',
+  ]) {
+    const partial=structuredClone(snapshot);
+    change(partial);
+    assert.equal(selfReceipt(partial,manifest),false,String(change));
+  }
   for (const patch of [{id:'another'},{file:'test/other.test.mjs'},{level:'L1'},{name:'unknown'}]) {
     assert.throws(()=>specialGroups({cases:[{...cases[0],...patch},...cases.slice(1)]}));
   }

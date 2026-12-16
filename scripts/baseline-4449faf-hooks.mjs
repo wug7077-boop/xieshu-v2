@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -32,7 +33,6 @@ async function prepareFixture(scratch, product) {
 
   const moduleUrl = relative => pathToFileURL(path.join(product, relative)).href;
   const { openProjectStore } = await import(moduleUrl('src/control/project-store.mjs'));
-  const { setSetting } = await import(moduleUrl('test/fixtures/config-settings.mjs'));
   const store = openProjectStore(registry);
   try {
     store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
@@ -42,8 +42,17 @@ async function prepareFixture(scratch, product) {
   } finally {
     store.close();
   }
-  await setSetting('guards.stop.enabled', true, { filename: registry, repository });
-  await setSetting('clarification.enabled', true, { filename: registry, repository });
+  const scope = { filename: registry, repository };
+  if (existsSync(path.join(product,'test/fixtures/config-settings.mjs'))) {
+    const { setSetting } = await import(moduleUrl('test/fixtures/config-settings.mjs'));
+    await setSetting('guards.stop.enabled', true, scope);
+    await setSetting('clarification.enabled', true, scope);
+  } else {
+    // The reference checkout 4449faf predates the settings fixture.
+    const { setFlowPluginEnabled } = await import(moduleUrl('src/control/flow-plugins.mjs'));
+    await setFlowPluginEnabled('agent-stop-guard', true, scope);
+    await setFlowPluginEnabled('requirement-clarification', true, scope);
+  }
 
   const { openWriterClaims } = await import(moduleUrl('src/agents/writer-claims.mjs'));
   const { bindWorktreeScope } = await import(moduleUrl('src/domain/path-policy.mjs'));

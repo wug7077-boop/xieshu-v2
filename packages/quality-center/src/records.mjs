@@ -162,6 +162,18 @@ function packedSource(data,cases,files,seen) {
     packedStartedAt,packedFinishedAt,packageDigest};
 }
 
+export function reportCatalog(input, extensions = validateCatalog(input,{importOnly:true}).extensions) {
+  const {repository, sourceSha} = input;
+  return {
+    schemaVersion: 1, repository, sourceSha, ...extensions,
+    ...(input.adapter ? {adapter: input.adapter} : {}),
+    components: input.components.map(componentRecord),
+    behaviors: input.behaviors.map(({id, title, defect, version, feature, expect, variant, componentIds, interfaces}) =>
+      ({id, ...(title ? {title} : {}), ...(defect ? {defect} : {}), version, feature, expect, variant, componentIds, interfaces})),
+    cases: input.cases.map(({id, name, level, file, behaviorIds}) => ({id, name, level, file, behaviorIds})),
+  };
+}
+
 // Project only fields needed by the reader. Never serve raw runner output or local paths.
 export function normalizeSnapshot(data) {
   const {headSha, runId, startedAt, dirty, checkoutChanged, catalogDigest, node, runtime} = data;
@@ -171,15 +183,8 @@ export function normalizeSnapshot(data) {
     (runtime === undefined || (typeof runtime === 'string' && runtime.length > 0 && runtime.length <= 180)) &&
     typeof catalogDigest === 'string' && /^[\da-f]{64}$/.test(catalogDigest) && Array.isArray(data.files));
   const {cases, extensions} = validateCatalog(data.catalog, {importOnly: data.mode === 'project-report'});
-  const {repository, sourceSha} = data.catalog;
-  const catalog = {
-    schemaVersion: 1, repository, sourceSha, ...extensions,
-    ...(data.catalog.adapter ? {adapter: data.catalog.adapter} : {}),
-    components: data.catalog.components.map(componentRecord),
-    behaviors: data.catalog.behaviors.map(({id, title, defect, version, feature, expect, variant, componentIds, interfaces}) =>
-      ({id, ...(title ? {title} : {}), ...(defect ? {defect} : {}), version, feature, expect, variant, componentIds, interfaces})),
-    cases: data.catalog.cases.map(({id, name, level, file, behaviorIds}) => ({id, name, level, file, behaviorIds})),
-  };
+  const {repository} = data.catalog;
+  const catalog = reportCatalog(data.catalog,extensions);
   const knownFiles = Map.groupBy(catalog.cases, item => item.file);
   const seen = new Set();
   requireRecord(unique(data.files.map(row => row.file)));

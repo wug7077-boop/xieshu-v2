@@ -182,7 +182,7 @@ async function impact(values) {
   show({repository, kind:roundKind(current), runId: current.runId, headSha: current.headSha, previousRunId: previous?.runId ?? null, ...plan});
 }
 
-async function main([action, ...args], self = false) {
+async function main([action, ...args]) {
   if (!action || ['help', '-h', '--help'].includes(action) || args.includes('--help')) return console.log(usage);
   if (action === '--version' && !args.length) {
     const {version} = read(new URL(import.meta.resolve('@xieshu-v2/quality-center/package.json')));
@@ -197,12 +197,16 @@ async function main([action, ...args], self = false) {
     return show(await runServiceCommand(args,center));
   }
   if (!Object.hasOwn(options, action)) throw new Error(usage);
-  const {values,tokens} = parseArgs({args, tokens:true, options: Object.fromEntries(options[action].map(key =>
+  let {values,tokens} = parseArgs({args, tokens:true, options: Object.fromEntries(options[action].map(key =>
     [key, {type: ['offline','whole-files'].includes(key) ? 'boolean' : 'string'}]))});
   if (tokens.filter(t=>t.name==='kind' || t.name==='round').length > 1) throw new Error('请仅指定一次轮次分类');
+  let self;
   if (action === 'self') {
+    if (new Set(tokens.map(t=>t.name)).size!==tokens.length) throw new Error('自身采集选项不能重复');
     const {selfInputs} = await import('./self.mjs');
-    return main(selfInputs(values),true);
+    self = await selfInputs({directory:center,...values});
+    values = self.values;
+    action = 'collect';
   }
   if (action === 'plan' || action === 'patrol') {
     if (values.previous !== undefined && values.directory !== undefined) throw new Error('请选择对照文件或快照目录');
@@ -383,7 +387,7 @@ async function main([action, ...args], self = false) {
   if (values.jobs !== undefined && (adapter !== 'node' || !/^[1-8]$/.test(values.jobs))) {
     throw new Error('仅 Node 采集支持 --jobs，取值为 1 至 8');
   }
-  const round = binding ? undefined : await beginRound(root,revision,values.round,directory);
+  const round = binding ? undefined : self?.reference ?? await beginRound(root,revision,values.round,directory);
   let result;
   try {
     result = self ? await (await import('./self.mjs')).collectSelf(root,catalog) :

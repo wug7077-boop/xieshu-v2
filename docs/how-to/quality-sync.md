@@ -49,7 +49,7 @@ node bin/xieshu.mjs quality sync --config projects.json --directory "$CENTER" --
 
 在已安装依赖、干净且可信的协枢发行检出中运行 `node bin/xieshu.mjs quality self --output "$REPORT"`。默认生成开发轮次。核对远程主线时加 `--round mainline --directory "$CENTER"`。输出须是新文件，直接运行只生成报告，主线模式还会刷新主线指针。
 
-要让常驻巡检随发行版本更新，只将本机配置中协枢自身的一行替换为 `{"repository":"wug7077-boop/xieshu-v2","collector":"xieshu-release"}`。此项授权工具运行自身测试。不能附加路径、命令或清单。新项目接入不会自动获得授权。`refresh` 仍只核对，`collect` 在缺证或到期时采集并入库，`retest` 强制复测。主线前进时先按发布流程更新巡检进程使用的发行检出，再复测。恢复仅观察时换回原有 `repository` 和 `root` 配置。
+要让常驻巡检随发行版本更新，只将本机配置中协枢自身的一行替换为 `{"repository":"wug7077-boop/xieshu-v2","collector":"xieshu-release"}`。此项授权工具运行自身测试。不能附加路径、命令或清单。新项目接入不会自动获得授权。`refresh` 仍只核对，`collect` 在缺证或到期时采集并入库，`retest` 强制复测。主线采集开始前先核对远端，观测及测试结束后再次核对。复用须匹配本版清单摘要、完整用例与扫描范围、装配成员和接口观测。完整的失败回执保留失败状态。主线前进时先按发布流程更新巡检进程使用的发行检出，再复测。恢复仅观察时换回原有 `repository` 和 `root` 配置。
 
 专用采集每轮从版本化登记规则生成清单，在临时 Cordis 宿主检查装配，读取 Orca 版本和帮助，在 `.xieshu/reports/self-*` 保留原件。临时装配不能证明生产宿主已加载。普通测试按整文件并行运行，含五条 L3 专项的文件随后串行执行。需要 Linux、Node.js 24、Git、npm、Python 3、Bubblewrap 和可用的 Orca CLI。独立性试验使用私有回环、临时守护进程和本地替身，不向外派工。部署前为整轮预留足够超时，并监控快照容量。业务基线与独立保护仍须单独核对。
 

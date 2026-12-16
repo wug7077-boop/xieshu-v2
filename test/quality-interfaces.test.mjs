@@ -106,7 +106,7 @@ else {
   const prior = {catalog,observation:report,runId:'failed'};
   const gap = findings=>findings.find(f=>f.id==='interface.observation');
   assert.ok(gap(auditProject(prior).findings));
-  assert.equal(gap(auditProject({catalog,runId:'omitted'},prior).findings),undefined);
+  assert.equal(gap(auditProject({catalog,runId:'omitted'},prior).findings).state,'open');
   const rows = compareInterfaces(catalog, null, report);
   assert.equal(rows.find(row => row.id === id).status, 'first');
   assert.equal(rows.find(row => row.id === id).dependency, 'Orca CLI');

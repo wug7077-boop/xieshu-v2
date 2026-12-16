@@ -47,7 +47,7 @@ const titles = {
 };
 export const keyOf = (...parts) => parts.map(part => part.replaceAll('_','__').replaceAll('.','_d')).join('.');
 
-function inspect(snapshot) {
+function inspect(snapshot,previous,prior) {
   const {catalog, governance, architecture, dirty, checkoutChanged} = snapshot;
   const {components, behaviors, cases, quality, contracts = []} = catalog;
   const selected = quality?.templates ?? [];
@@ -80,18 +80,36 @@ function inspect(snapshot) {
     .flatMap(f => f.results.filter(r => r.status === 'pass').map(r => r.id)));
   const runtimeSelectorIds = selectors && [];
   const verifiedFiles = new Set();
-  const extraFiles = new Set();
   const byFile = Map.groupBy(cases,c => c.file);
-  if (dirty === false && checkoutChanged === false && !scan?.truncated && !scan?.testSelectors?.truncated) {
-    for (const row of snapshot.files ?? []) {
-      if (!row.wholeFile || !row.success || row.enumerated === undefined) continue;
-      const ids = new Set(row.results.filter(r => r.status === 'pass').map(r => r.id));
-      const expected = byFile.get(row.file) ?? [];
-      if (row.enumerated > expected.length) extraFiles.add(row.file);
-      if (row.enumerated === expected.length && row.results.length === expected.length &&
-          expected.every(c => ids.has(c.id))) verifiedFiles.add(row.file);
+  const complete = dirty === false && checkoutChanged === false && scan?.sources && scan.tests &&
+    !scan.truncated && selectors && !scan.testSelectors.truncated && !missingInventory(snapshot).size;
+  const dynamicFiles = new Set(selectors?.filter(r=>r.dynamicDigest).map(r=>r.file));
+  for (const row of snapshot.files ?? []) {
+    if (!row.wholeFile || row.enumerated === undefined) continue;
+    const expected = byFile.get(row.file) ?? [];
+    if (row.enumerated > expected.length) dynamicFiles.add(row.file);
+    if (!complete || !row.success || row.enumerated!==expected.length || row.results.length!==expected.length) continue;
+    const ids = new Set(row.results.filter(r => r.status === 'pass').map(r => r.id));
+    if (expected.every(c=>ids.has(c.id))) verifiedFiles.add(row.file);
+  }
+  for (const file of verifiedFiles) dynamicFiles.delete(file);
+  // A smaller or filtered run cannot close an earlier runtime-only gap.
+  const retained = new Set();
+  if (prior?.scope.dynamicFiles.length) {
+    const old = Map.groupBy(previous.catalog.cases,c=>c.file);
+    const sizes = new Map(previous.files?.map(f=>[f.file,f.enumerated]));
+    for (const file of prior.scope.dynamicFiles) {
+      const current = byFile.get(file) ?? [];
+      if (!verifiedFiles.has(file) || current.length < sizes.get(file) ||
+          old.get(file)?.some(c=>!current.some(item=>item.id===c.id && item.name===c.name))) {
+        dynamicFiles.add(file);
+        retained.add(file);
+      }
     }
   }
+  if (dynamicFiles.size) add('tests','inventory.dynamic',[...dynamicFiles].slice(0,3).join('、'),
+    dynamicFiles.size + ' 个文件的动态或额外测试尚未与整文件运行逐条核对',
+    '核对完整运行的逐例事件及原用例范围。筛选执行仅能确认已登记名称，不能发现新生成的用例。');
   const uncovered = {
     source:scan?.sources?.filter(file => !components.some(c => owns(c,file))),
     tests:scan?.tests?.filter(file => !registeredTests.has(file)),
@@ -110,10 +128,6 @@ function inspect(snapshot) {
   }
   if (!selectors) unknown('tests');
   else {
-    const dynamic = selectors.filter(row => (row.dynamicDigest && !verifiedFiles.has(row.file)) || extraFiles.has(row.file));
-    if (dynamic.length) add('tests','inventory.dynamic',dynamic.slice(0,3).map(row=>row.file).join('、'),
-      dynamic.length + ' 个文件的动态或额外测试尚未与整文件运行逐条核对',
-      '核对完整运行的逐例事件。筛选执行仅能确认已登记名称，不能发现新生成的用例。');
     const scanned = new Set(selectors.map(row => row.file));
     const matched = new Set(selectors.flatMap(row => row.matched));
     const ambiguous = new Set(selectors.flatMap(row => row.ambiguous));
@@ -186,10 +200,14 @@ function inspect(snapshot) {
       if (!quality[field]?.length) add(category,'setting.' + field,catalog.repository,'未登记' + titles[category],'补充 quality.' + field + ' 的来源，保留待确认项。');
     }
   }
+  const missingObservation = previous?.observation?.interfaces.some(old=>
+    !snapshot.observation?.interfaces.some(now=>now.id===old.id));
   const gaps = snapshot.observation?.interfaces.filter(item =>
     !item.available || item.required.some(flag=>!item.flags.includes(flag)));
   if (gaps?.length) add('contracts','interface.observation',gaps.slice(0,3).map(item=>item.id).join('、'),
     gaps.length + ' 个接口未取得观测或缺少必需选项','在接口对比核对命令版本和必需选项，再补采证据。');
+  if (missingObservation && !gaps?.length) add('contracts','interface.observation',catalog.repository,
+    '接口观测范围缩小','核对上轮接口，补采缺少的命令观测。');
   if (!snapshot.dependencies?.length && !components.some(c => c.dependsOn?.length) && !contracts.length) unknown('dependencies');
   const unassigned = snapshot.dependencies?.filter(row => !row.componentIds.length) ?? [];
   if (unassigned.length) {
@@ -262,7 +280,8 @@ function inspect(snapshot) {
   for (const f of findings.values()) status.set(f.category,'review');
   return {templates:selected, assemblies, findings, uncovered,
     scope:{sourceCount:scan?.sourceCount, testCount:scan?.testCount, truncated:scan?.truncated,
-      testAssets:assets, verifiedFiles:[...verifiedFiles], extraFiles:[...extraFiles],
+      testAssets:assets, verifiedFiles:[...verifiedFiles], dynamicFiles:[...dynamicFiles],
+      incompleteEvidence:retained.size>0 || Boolean(missingObservation),
       selectorCount,runtimeSelectorIds,selectorFileCount:selectors?.length,selectorsTruncated:scan?.testSelectors?.truncated,
       framework:quality?.framework, runtime:quality?.runtime, observedRuntime:snapshot.runtime,
       rules:quality?.rules, baseline:quality?.baseline}, categories:Object.entries(titles).map(([id,title]) =>
@@ -275,7 +294,7 @@ export function auditProject(snapshot, previous = null) {
 
 function compareAudit(snapshot, previous, prior) {
   if (previous && previous.catalog.repository !== snapshot.catalog.repository) throw new Error('仅可对比同一仓库');
-  const current = inspect(snapshot);
+  const current = inspect(snapshot,previous,prior);
   // File counts alone cannot establish that we checked the same paths.
   const scan = snapshot.governance?.scan, before = previous?.governance?.scan;
   const warnings = current.scope.warnings = [];
@@ -323,13 +342,8 @@ function compareAudit(snapshot, previous, prior) {
         verifiedSelectors.add(keyOf('unconfirmed',id));
       }
     }
-    const verified = new Set(current.scope.verifiedFiles);
-    const pendingDynamic = [...(before?.testSelectors?.files ?? []).filter(f=>f.dynamicDigest).map(f=>f.file),
-      ...prior.scope.extraFiles].some(file=>!verified.has(file));
     for (const item of prior.findings.values()) {
-      if (item.id === 'inventory.dynamic' && pendingDynamic) continue;
-      if (item.id === 'interface.observation' && (snapshot.dirty || snapshot.checkoutChanged ||
-        previous.observation.interfaces.some(old=>!snapshot.observation?.interfaces.some(now=>now.id===old.id)))) continue;
+      if (item.id === 'interface.observation' && (snapshot.dirty || snapshot.checkoutChanged)) continue;
       if (item.category === 'tests' && (snapshot.dirty || snapshot.checkoutChanged)) continue;
       if (!snapshot.files && item.id.startsWith('test.')) continue;
       if (/^(ambiguous|unconfirmed)\./.test(item.id) && !verifiedSelectors.has(item.id)) continue;
@@ -491,6 +505,7 @@ function patrolOf(snapshot, previous, current, prior, changes, verified) {
   if ([a,b].some(scan => !scan?.sources || !scan.tests || !scan.testSelectors || scan.truncated || scan.testSelectors.truncated)) {
     warnings.push('缺少完整的源码、测试文件或选择器清单，无法确认全部变化。');
   }
+  if (current.scope.incompleteEvidence) warnings.push('上轮动态用例或接口观测范围尚未完整复核。');
   if (missingInventory(previous).size || missingInventory(snapshot).size) warnings.push(incompleteMessage);
   const files = testChanges(a,b,warnings);
   const removedTests = new Set(files.filter(row => row.change === 'removed').map(row => row.file));
@@ -545,8 +560,7 @@ export function registrationPlan(snapshot, previous = null) {
   const pending = new Set(findings.filter(f => f.state !== 'resolved').map(f => f.id));
   const tests = [];
   const assets = new Set(scope.testAssets.map(a => a.file));
-  const verifiedFiles = new Set(scope.verifiedFiles);
-  const extras = new Set(scope.extraFiles);
+  const dynamicFiles = new Set(scope.dynamicFiles);
   for (const file of new Set([...(scan?.tests ?? []), ...registered.keys()])) {
     const row = inventory.get(file);
     const cases = registered.get(file) ?? [];
@@ -557,7 +571,7 @@ export function registrationPlan(snapshot, previous = null) {
     const unconfirmed = caseIds.filter(id => pending.has(keyOf('unconfirmed',id)));
     const unverified = caseIds.filter(id => !verified.has(id));
     if (assets.has(file) && !row) continue;
-    const dynamic = (row?.dynamicDigest && !verifiedFiles.has(file)) || extras.has(file);
+    const dynamic = dynamicFiles.has(file);
     if (caseIds.length && !dynamic && !requiresInventory && !missing && !unverified.length && !ambiguous.length && !unconfirmed.length) continue;
     tests.push({file,caseIds,missing,ambiguous,unverified,unconfirmed,requiresInventory,...(dynamic && {dynamic:true})});
   }
