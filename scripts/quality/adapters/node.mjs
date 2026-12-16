@@ -5,7 +5,7 @@ import { run } from 'node:test';
 export async function observeFile(root, file, cases, {wholeFiles = false} = {}) {
   const absolute = path.join(root, file);
   const results = new Map(cases.map(item => [item.name, []]));
-  let success = false, skipped = false;
+  let success = false, skipped = false, enumerated = 0;
   const target = realpathSync(absolute);
   if (target !== absolute) throw new Error('Symlinked pilot test: ' + file);
   // The runner applies this budget to the entire file, including setup.
@@ -18,6 +18,7 @@ export async function observeFile(root, file, cases, {wholeFiles = false} = {}) 
   // pass even when a child was skipped or marked TODO.
   const incomplete = [], members = [], nested = [];
   function record(data,name,status,children) {
+    enumerated++;
     if (data.file !== absolute || data.details.type !== 'test' || !results.has(name)) return;
     results.get(name).push({
       status: children.length && status === 'pass' ? 'incomplete' : status,
@@ -51,7 +52,7 @@ export async function observeFile(root, file, cases, {wholeFiles = false} = {}) 
   }
   return {
     file, success,
-    ...(wholeFiles && !skipped ? {wholeFile: true} : {}),
+    ...(wholeFiles && !skipped ? {wholeFile: true, enumerated} : {}),
     ...(wholeFiles ? {discovered: cases.filter(item => results.get(item.name).length === 1).map(item => item.id)} : {}),
     results: cases.map(({id, name}) => {
       const matches = results.get(name);

@@ -25,12 +25,12 @@ test('independence report agrees with the actual S11 task entry evidence', async
   assert.equal(independence.listener, 'absent-before-and-after');
   assert.equal(independence.entry, 'npm run task -- --issue 17');
   assert.equal(independence.revision, report.revision);
-  assert.equal(independence.temporal, 'local dev server');
+  assert.equal(independence.kernel, 'xieshu-daemon');
   assert.deepEqual(independence.adapters, ['Orca fixture', 'GitHub fixture', 'local Git remote']);
   const evidence = JSON.parse(await readFile(path.join(independence.evidenceDir, 'report.json'), 'utf8'));
   assert.equal(evidence.controllerCommit, report.revision);
   assert.equal(evidence.phaseAfterPublication, 'checking-ci');
-  for (const key of ['creates', 'sessions', 'createPullRequests']) {
+  for (const key of ['creates', 'sessions', 'reviews', 'createPullRequests', 'checks']) {
     assert.equal(independence[key], 1);
     assert.equal(independence[key], evidence[key]);
   }

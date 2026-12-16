@@ -25,6 +25,7 @@ const usage = [
   'xieshu quality doctor [--root DIR] [--catalog FILE] [--observations FILE]',
   'xieshu quality ci-plan --catalog FILE --repository OWNER/REPO --head SHA --trigger pull_request|approved_retest|merge_group --run ID --runtime LABEL [--delivery FILE [--pr NUMBER]] [--shards N] [--root DIR] --output FILE',
   'xieshu quality ci-merge --plan FILE --catalog FILE --receipts DIR --output FILE',
+  'xieshu quality self --output FILE [--round development|mainline] [--directory DIR]',
   'xieshu quality collect [--whole-files] [--jobs 1..8] [--round mainline|development|pr|experiment | --ci-plan FILE --shard N] [--root DIR] [--catalog FILE] [--interfaces FILE] [--observations FILE] [--output FILE] [--directory DIR]',
   'xieshu quality business --report FILE [--baseline FILE] [--previous FILE] [--directory DIR] [--component ID] [--contract ID] [--dependency NAME] [--output FILE]',
   'xieshu quality impact --report FILE [--previous FILE] [--component ID] [--contract ID] [--dependency npm/NAME] [--directory DIR]',
@@ -51,6 +52,7 @@ const options = {
   enroll: ['root','catalog','review','rules','output'],
   'ci-plan': ['root','catalog','repository','head','trigger','run','runtime','shards','delivery','pr','output'],
   'ci-merge': ['plan','catalog','receipts','output'],
+  self: ['output','round','directory'],
   doctor: ['root', 'catalog', 'observations'], collect: ['whole-files','jobs','round','ci-plan','shard','root', 'catalog', 'interfaces', 'observations', 'output','directory'],
   business: ['report','baseline','previous','component','contract','dependency','directory','output'],
   impact: ['report', 'previous', 'component', 'contract', 'dependency', 'directory'],
@@ -195,9 +197,17 @@ async function main([action, ...args]) {
     return show(await runServiceCommand(args,center));
   }
   if (!Object.hasOwn(options, action)) throw new Error(usage);
-  const {values,tokens} = parseArgs({args, tokens:true, options: Object.fromEntries(options[action].map(key =>
+  let {values,tokens} = parseArgs({args, tokens:true, options: Object.fromEntries(options[action].map(key =>
     [key, {type: ['offline','whole-files'].includes(key) ? 'boolean' : 'string'}]))});
   if (tokens.filter(t=>t.name==='kind' || t.name==='round').length > 1) throw new Error('请仅指定一次轮次分类');
+  let self;
+  if (action === 'self') {
+    if (new Set(tokens.map(t=>t.name)).size!==tokens.length) throw new Error('自身采集选项不能重复');
+    const {selfInputs} = await import('./self.mjs');
+    self = await selfInputs({directory:center,...values});
+    values = self.values;
+    action = 'collect';
+  }
   if (action === 'plan' || action === 'patrol') {
     if (values.previous !== undefined && values.directory !== undefined) throw new Error('请选择对照文件或快照目录');
     const {current,previous,issues} = await comparison(values,{standalone:action === 'plan' && values.directory === undefined});
@@ -377,16 +387,18 @@ async function main([action, ...args]) {
   if (values.jobs !== undefined && (adapter !== 'node' || !/^[1-8]$/.test(values.jobs))) {
     throw new Error('仅 Node 采集支持 --jobs，取值为 1 至 8');
   }
-  const round = binding ? undefined : await beginRound(root,revision,values.round,directory);
+  const round = binding ? undefined : self?.reference ?? await beginRound(root,revision,values.round,directory);
   let result;
   try {
-    result = await collect({root, catalog:selected, adapter, wholeFiles, jobs:Number(values.jobs ?? 1)});
+    result = self ? await (await import('./self.mjs')).collectSelf(root,catalog) :
+      await collect({root, catalog:selected, adapter, wholeFiles, jobs:Number(values.jobs ?? 1)});
   } finally {
     if (round?.kind === 'mainline') await finishRound(root,revision,round,directory);
   }
   const {files, runtime} = result;
   const after = checkout(root);
   const checkoutChanged = Object.keys(revision).some(key => revision[key] !== after[key]) || !bytes.equals(readFileSync(file));
+  if (self && checkoutChanged) throw new Error('协枢采集期间检出或清单发生变化');
   const report = normalizeSnapshot({schemaVersion: 1, mode: 'project-report', headSha,
     runId, round, startedAt, dirty: revision.dirty, checkoutChanged, catalog, files, runtime,
     catalogDigest: createHash('sha256').update(bytes).digest('hex'), node: process.version,

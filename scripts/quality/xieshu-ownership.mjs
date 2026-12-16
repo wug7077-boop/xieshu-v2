@@ -1,5 +1,4 @@
-// Reviewed production paths only. Examples, historical benchmark fixtures,
-// test helpers and new modules stay in the inventory until separately reviewed.
+// Exact file ownership is reviewed independently from scan results.
 export function registerSources(catalog) {
   const components = new Map(catalog.components.map(c=>[c.id,c]));
   function add(id,...files) {
@@ -17,6 +16,8 @@ export function registerSources(catalog) {
   add('cli','bin/product-flows.mjs','.dependency-cruiser.cjs');
   modules('cli','scripts','generate-architecture-html generate-governance-overview check-static-js-ts check-lockfile-integrity check-no-test-only');
   modules('ghActions','scripts','check-gates check-code-governance run-integration run-unit-shard');
+  modules('experimentTrace','scripts','baseline-4449faf baseline-4449faf-hooks baseline-4449faf-intake');
+  add('cli','examples/quality/python/alarms.py','examples/quality/python/decoder.py');
   modules('experimentTrace','src/lab','trace report kernel-scenarios');
   modules('hookUser','scripts','hook-closure benchmark-hook-cold-start');
   modules('wfV2','src/github','activities api candidate-check');
@@ -53,4 +54,27 @@ export function registerSources(catalog) {
   domain('workers','orchestrator-kernel');
   domain('worktrees','worktree-naming');
   domain('projectAdmin','project');
+}
+
+// Only reviewed, non-selectable files. A new helper still needs an owner.
+export function testAssets() {
+  const assets = [];
+  function assign(componentId,role,...files) {
+    for (const file of files) assets.push({componentId,role,file});
+  }
+  const fixtures = (owner,...names)=>assign(owner,'fixture',...names.map(n=>'test/fixtures/'+n+'.mjs'));
+  fixtures('investigations','clarification-control','clarification-recover');
+  fixtures('communicationPage','communication-page','structured-session');
+  fixtures('containerConfig','config-archive','config-settings');
+  fixtures('gateDiagnostics','gate-provider/failing-gate','gate-provider/fixture-gate');
+  fixtures('hookUser','hook-db-lock','stop-latency-budget');
+  fixtures('projectAdmin','project-injection');
+  fixtures('qualityRemediation','quality-remediation');
+  fixtures('wakegw','wake');
+  fixtures('ui4328','workbench-control');
+  assign('ghActions','fixture','test/integration/approved-verification-gh.cjs','test/integration/merge-gh.cjs');
+  assign('wfV2','fixture','test/integration/merge-fixture.mjs','test/integration/publication-fixture.mjs');
+  assign('workers','runner','test/integration/orchestrator-daemon.mjs');
+  assign('cli','example','examples/quality/python/tests/test_temperature.py');
+  return assets;
 }

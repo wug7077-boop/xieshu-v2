@@ -341,3 +341,54 @@ test('授权采集按同提交宿主新回执补采，重复不跑，错版、�
   }
   assert.equal((await readQualityRecords(directory)).snapshots.length,2);
 });
+
+test('协枢发行采集仅接受显式本仓配置，其他项目、附加命令和外部路径不能取得专项权限', async t => {
+  const {config,dir}=setup(t);
+  const {targets}=await import('../scripts/quality/onboard.mjs');
+  const {selfRoot,selfRepository,specialGroups,selfReceipt,releaseManifest}=await import('../scripts/quality/self.mjs');
+  const row={repository:selfRepository,collector:'xieshu-release'};
+  const select=project=>{
+    writeFileSync(config,JSON.stringify({schemaVersion:1,projects:[project]}));
+    return targets({config});
+  };
+  assert.deepEqual(await select(row),[{...row,root:selfRoot}]);
+  assert.equal((await select({repository:selfRepository,root:dir}))[0].collector,undefined);
+  for (const patch of [{repository:repo},{root:dir},{catalog:'file'},{observations:'input'},{command:'run'},{collector:'custom'}]) {
+    await assert.rejects(select({...row,...patch}));
+  }
+  const r=spawnSync(process.execPath,[cli,'self','--root',dir,'--output',join(dir,'out')]);
+  assert.equal(r.status,2);
+  assert.equal(existsSync(join(dir,'out')),false);
+  const {commands}=await import('../scripts/quality/observe-interfaces.mjs');
+  const manifest=releaseManifest();
+  const {catalog,digest}=manifest;
+  const cases=catalog.cases.filter(c=>c.level==='L3');
+  assert.equal(cases.length,5);
+  const files=[...Map.groupBy(catalog.cases,c=>c.file)].map(([file,items])=>({file,wholeFile:true,enumerated:items.length,
+    results:items.map(({id})=>({id,status:'pass'}))}));
+  const observations=catalog.assemblies.flatMap(a=>a.componentIds.map(componentId=>
+    ({assemblyId:a.id,componentId,source:'local-cordis'})));
+  const interfaces=commands.map(([command,componentIds,flags])=>
+    ({id:'orca '+command,componentIds,required:[...flags,'--environment','--json']}));
+  const scan={sources:manifest.sources,tests:manifest.tests,testSelectors:{files:files.map(({file})=>({file}))}};
+  const snapshot={catalog,headSha:catalog.sourceSha,catalogDigest:digest,files,
+    governance:{observations,scan},observation:{interfaces}};
+  assert.ok(selfReceipt(snapshot,manifest));
+  const failed=structuredClone(snapshot);
+  failed.files[0].results[0].status='fail';
+  assert.ok(selfReceipt(failed,manifest));
+  for (const change of [
+    s=>s.catalog.cases=cases, s=>s.catalogDigest='0'.repeat(64), s=>s.files.pop(),
+    s=>s.governance.observations.pop(), s=>s.observation.interfaces.pop(), s=>delete s.governance,
+    s=>s.governance.scan.sources.pop(), s=>s.governance.scan.tests.pop(),
+    s=>s.governance.scan.testSelectors.files.pop(), s=>s.governance.scan.truncated=true,
+    s=>s.files[0].enumerated++, s=>s.files[0].results[0].status='unobserved',
+  ]) {
+    const partial=structuredClone(snapshot);
+    change(partial);
+    assert.equal(selfReceipt(partial,manifest),false,String(change));
+  }
+  for (const patch of [{id:'another'},{file:'test/other.test.mjs'},{level:'L1'},{name:'unknown'}]) {
+    assert.throws(()=>specialGroups({cases:[{...cases[0],...patch},...cases.slice(1)]}));
+  }
+});

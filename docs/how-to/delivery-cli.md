@@ -163,4 +163,4 @@ node --test test/integration/baseline-4449faf-hooks.test.mjs
 
 在默认 `npm test` 中，基线单测只验证 CLI 参数和工作区来源字段。上面的独立 Hook 集成测试执行真实冒烟采样，核对冷热路径、锁竞争统计和错失持锁窗口的处理。
 
-只采样 Hook 可加 `--hooks-only`。独立性探针需要 Linux、Bubblewrap（`bwrap`）和 Temporal CLI，可用 `TEMPORAL_CLI` 选择二进制。探针在私有回环网络中复用 S11，核验 4328 在运行前后均无监听，通过 `npm run task -- --issue 17` 真实启动本地 Temporal 工单和交付 Run，使用 Orca、GitHub 替身及临时 Git 远端。两种探针都使用隔离配置。用 `--product <已安装依赖的检出目录>` 可采样另一个提交，例如 `4449faf`。默认要求产品检出干净，报告记录 `revision` 和 `dirty: false`。如需测量含未提交改动的检出，显式传入 `--allow-dirty`，此时报告以 `dirty: true` 标注工作区来源。
+用 `--hooks-only --product <历史检出>` 可单独对照 `4449faf` 的 Hook。独立性探针需要 Linux 和 Bubblewrap（`bwrap`）。它在私有回环网络中核验 4328 在运行前后均无监听，通过 `npm run task -- --issue 17` 进入临时守护进程和 SQLite 微编排内核，使用 Orca、GitHub 替身及本地 Git 远端，核验发布后进入首轮 CI 等待。两种探针都使用隔离配置。用 `--product <已安装依赖的检出目录>` 可采样具有相同内核接口的其他提交。默认要求产品检出干净，报告记录 `revision` 和 `dirty: false`。如需测量含未提交改动的检出，显式传入 `--allow-dirty`，此时报告以 `dirty: true` 标注工作区来源。

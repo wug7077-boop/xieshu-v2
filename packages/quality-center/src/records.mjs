@@ -162,6 +162,18 @@ function packedSource(data,cases,files,seen) {
     packedStartedAt,packedFinishedAt,packageDigest};
 }
 
+export function reportCatalog(input, extensions = validateCatalog(input,{importOnly:true}).extensions) {
+  const {repository, sourceSha} = input;
+  return {
+    schemaVersion: 1, repository, sourceSha, ...extensions,
+    ...(input.adapter ? {adapter: input.adapter} : {}),
+    components: input.components.map(componentRecord),
+    behaviors: input.behaviors.map(({id, title, defect, version, feature, expect, variant, componentIds, interfaces}) =>
+      ({id, ...(title ? {title} : {}), ...(defect ? {defect} : {}), version, feature, expect, variant, componentIds, interfaces})),
+    cases: input.cases.map(({id, name, level, file, behaviorIds}) => ({id, name, level, file, behaviorIds})),
+  };
+}
+
 // Project only fields needed by the reader. Never serve raw runner output or local paths.
 export function normalizeSnapshot(data) {
   const {headSha, runId, startedAt, dirty, checkoutChanged, catalogDigest, node, runtime} = data;
@@ -171,25 +183,20 @@ export function normalizeSnapshot(data) {
     (runtime === undefined || (typeof runtime === 'string' && runtime.length > 0 && runtime.length <= 180)) &&
     typeof catalogDigest === 'string' && /^[\da-f]{64}$/.test(catalogDigest) && Array.isArray(data.files));
   const {cases, extensions} = validateCatalog(data.catalog, {importOnly: data.mode === 'project-report'});
-  const {repository, sourceSha} = data.catalog;
-  const catalog = {
-    schemaVersion: 1, repository, sourceSha, ...extensions,
-    ...(data.catalog.adapter ? {adapter: data.catalog.adapter} : {}),
-    components: data.catalog.components.map(componentRecord),
-    behaviors: data.catalog.behaviors.map(({id, title, defect, version, feature, expect, variant, componentIds, interfaces}) =>
-      ({id, ...(title ? {title} : {}), ...(defect ? {defect} : {}), version, feature, expect, variant, componentIds, interfaces})),
-    cases: data.catalog.cases.map(({id, name, level, file, behaviorIds}) => ({id, name, level, file, behaviorIds})),
-  };
+  const {repository} = data.catalog;
+  const catalog = reportCatalog(data.catalog,extensions);
   const knownFiles = Map.groupBy(catalog.cases, item => item.file);
   const seen = new Set();
   requireRecord(unique(data.files.map(row => row.file)));
-  const files = data.files.map(({file, success, wholeFile, results}) => {
+  const files = data.files.map(({file, success, wholeFile, enumerated, results}) => {
     requireRecord(knownFiles.has(file) && typeof success === 'boolean' && Array.isArray(results));
     // Legacy and selector-only receipts provide no evidence of a full-file run.
     // Unique, same-file IDs below make this count an exact check of the registered set.
     requireRecord(wholeFile === undefined || (typeof wholeFile === 'boolean' &&
       (!wholeFile || results.length === knownFiles.get(file).length)));
-    return {file, success, ...(wholeFile === undefined ? {} : {wholeFile}), results: results.map(({id, status, line, durationMs, children}) => {
+    requireRecord(enumerated === undefined || (wholeFile && Number.isSafeInteger(enumerated) &&
+      enumerated >= results.filter(r => r.status !== 'unobserved').length));
+    return {file, success, ...(enumerated === undefined ? {} : {enumerated}), ...(wholeFile === undefined ? {} : {wholeFile}), results: results.map(({id, status, line, durationMs, children}) => {
       requireRecord(cases.get(id)?.file === file && !seen.has(id) && states.includes(status));
       seen.add(id);
       const result = {id, status};

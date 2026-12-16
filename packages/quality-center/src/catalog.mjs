@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { templates } from '../client/governance.js';
+import { localSelectorFiles, templates } from '../client/governance.js';
 
 function check(condition, message) {
   if (!condition) throw new Error(message);
@@ -91,7 +91,16 @@ function extensions(catalog, components) {
       check(label(owner) && label(ticket), 'Invalid tracking: ' + id);
       return {id, owner, ticket};
     });
-    result.quality = pick({templates:selected, framework, runtime, rules, baseline, tracking:rows});
+    const {testAssets} = catalog.quality;
+    const used = new Set(catalog.cases.map(c => c.file));
+    check(testAssets === undefined || Array.isArray(testAssets), 'Invalid test assets');
+    const assets = testAssets?.map(({file,role,componentId}) => {
+      check(relativeFile(file) && !used.has(file) && !Object.values(localSelectorFiles).some(re => re.test(file)) &&
+        ['fixture','runner','example'].includes(role) && components.has(componentId), 'Invalid test asset: ' + file);
+      used.add(file);
+      return {file,role,componentId};
+    });
+    result.quality = pick({templates:selected, testAssets:assets, framework, runtime, rules, baseline, tracking:rows});
   }
   if (catalog.contracts !== undefined) {
     const shared = new Set();
