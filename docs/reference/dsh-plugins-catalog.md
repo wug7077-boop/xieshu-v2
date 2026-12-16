@@ -9,6 +9,17 @@
 - **通用接口与零特判渲染**：页面仅消费 `GET /api/runs`、`GET /api/runs/:runId`、`GET /api/events`（SSE）与同源 JSON `POST /api/waits/:waitId/resolve` / `POST /api/runs/:runId/cancel`，按 `run_artifacts.kind` 自动渲染 6 种标准视图（`checklist` 逐项 AC 证据矩阵、`pr`、`review`、`deploy`、`media`/`log`、`decision_card` 统一裁决卡），并实时呈现多 Agent 运行树与 `resource_locks` 占用。新增任意编排 Flow 无需修改看板前端。
 - **鉴权与卸载边界**：通过 `@xieshu-v2/daemon-client` 附加工作台凭据转发，不向浏览器暴露凭据或本地文件系统绝对路径；卸载只关闭路由、SSE 代理与导航，不中断 `xieshu-daemon` 在途运行。验收命令：`npm run workbench -- --profile orchestration --dump-config`、`node --test test/orchestration-board.test.mjs`。
 
+## 测试中心
+
+整改任务在同一 records 接口读取经白名单校验的任务进度，按仓库和原始问题回到发起轮次。分组和验收使用在线与离线共用的只读投影。无委派、批准或工单写接口。
+
+可选 bundle `@xieshu-v2/quality-center` 只注入回环 `webServer`。通过独立 `--profile quality` 或追加 `--quality` 装配。宿主将配置 `directory` 固定为当前协枢检出的 `.xieshu/reports/engineering-quality/center` 绝对路径。
+
+- 治理中心同宿主装配时通过 `GET/HEAD /xieshu/quality/api/projects` 取各仓的分类数量、远程主线核对记录及匹配轮次的提交、采集时间、检出状态与基线可用性。缺证时保留原因，不借用开发或历史结果。单仓使用 `GET/HEAD /xieshu/quality/api/summary?repository=owner%2Frepo`，仅接受一个合法仓库标识。两者不返回用例正文，共用原始记录校验。单仓摘要可附规则版本、关联数量和工单证据引用，禁止发送复核人身份和执行器原文。可归属故障按项目隔离，未定位的故障保留目录提示。项目没有报告时不回退到其他仓库。卸载后不再生成入口，质量结果不参与治理批准。
+- 同源 `GET/HEAD /xieshu/quality/api/patrol` 只查脱敏的服务状态和上轮摘要时间，不加载项目回执，不接受参数。未配置时省略服务字段。启停只经本机 CLI，页面没有服务写入口。
+- 同源 `GET/HEAD /xieshu/quality/api/records` 读取限定目录的快照、独立版本的业务基线、按完整提交匹配的独立核对、基线故障试验、按版本区分的断言与接口验证摘要。无数据返回空集合，单份无效报告隔离并提示，目录读取失败返回 503。接口拒绝查询参数、跨站和写方法。卸载释放路由与导航，原报告保留。
+- 有可用业务基线时优先展示业务功能验证与缺口，按同仓更早回执核对退化。缺陷与回归用例可双向查询，修复前后提交来自业务基线，当前结果取自所选轮次。隔离故障试验不作为项目回执导入。浏览器根据稳定 ID 对比版本，`tree.js` 提供功能、组件和依赖三种浏览路径。功能树和组件树在组件下汇集组件信息、宿主与装配、依赖和测试用例。`impact.js` 和 `governance.js` 与独立 CLI 共用复测、登记规划、分类巡检和跨仓汇总。登记规划 JSON 在浏览器本地导出。持续巡检使用快照中的文件级选择器摘要，未登记的选择器名称与一次性登记草案留在项目内。宿主只读已导入快照，临时装配核对和实包回执校验由独立工具完成。`portfolio.js` 区分配置、成员状态和观测证据。Git 对象读取、Node 与 Python 采集、Orca 帮助观测、CI 回执汇总、只读 MCP 查询和独立保护演练均由工作台之外的本地命令执行。使用与取证 · [插件入口](../../packages/quality-center/src/index.mjs) · [独立配置](../../profiles/dsh/quality.json)
+
 ## 项目接入与注入健康
 
 独立的 `@xieshu-v2/project-admin` bundle 注入本机 `webServer`，在 `/xieshu/projects/` 提供页面和路由（独立 profile：`--profile project-admin`，或 `--project-admin` 组合装配）。宿主为 `xieshu-v2-project-admin` 配置可信协枢控制树的绝对 `repository` 路径；可选 `statePath` 须与 `XIESHU_PROJECT_STATE` 指向同一登记，`temporalAddress` 与交付入口共用。
@@ -69,6 +80,8 @@
 - **后端体检与兼容边界**：`src/domain/document-audit.mjs`、`src/domain/document-governance.mjs` 与 `src/control/document-governance.mjs` 排除冻结 `docs/history/` 出 160 份待核对硬上限，跨仓读取优先复用本机 Orca 源仓对象库，补齐 `docs/explanation/` 45 KB 预算与 `docs/other/` 积压统计，接通 `forbiddenLinks`（引用已停用文档触发 `forbidden-target`），并提供 5 分区只读台账与文档类注入状态投影。纯 Node 微编排试验入口见[试验入口](../../bin/experiment.mjs)。
 
 ## 多仓治理中心
+
+治理页在同宿主可用时读取测试名册与按仓摘要。切仓作废旧详情，筛选隐藏的已选项阻止批量办理。派工接口 `POST /xieshu/repo-governance/api/orca-launch` 需要确认过的完整 `commitSha`，仅在唯一匹配源仓工作树且提交仍一致时发起。已存在同范围会话时先按原会话核对。策略和豁免控制请求按仓库及决策对象保存待核对的原操作键和载荷。
 
 独立的 `@xieshu-v2/repo-governance` bundle 注入本机 `webServer`，在 `/xieshu/repo-governance/` 提供统一「治理中心」工作台（`observe`/`experiment` 默认装配，侧边栏唯一入口「治理中心」，支持 `--profile repo-governance` 或 `--repo-governance`，并自带 `/xieshu/governance/` 308 兼容跳转）。[插件入口](../../packages/repo-governance/src/index.mjs) · [独立 profile](../../profiles/dsh/repo-governance.json) · [缓存模块](../../src/control/code-governance-cache.mjs)
 

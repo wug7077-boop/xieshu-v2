@@ -1,0 +1,14 @@
+{
+  "name": "@xieshu-v2/quality-runtime",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./files": "./files.mjs",
+    "./status": "./status.mjs",
+    "./tasks": "./tasks.mjs",
+    "./package.json": "./package.json"
+  },
+  "files": ["files.mjs", "status.mjs", "tasks.mjs"],
+  "engines": {"node": ">=24"}
+}

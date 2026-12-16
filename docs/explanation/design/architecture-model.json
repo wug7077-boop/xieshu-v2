@@ -107,6 +107,10 @@
         "packages/project-console/commands.mjs",
         "packages/experiment-records/src/delivery-records.mjs",
         "packages/communication/client/communication.js",
+        "packages/quality-center/src/records.mjs",
+        "packages/quality-center/client/projection.js",
+        "packages/quality-center/client/tree.js",
+        "packages/quality-center/client/impact.js",
         "packages/container-config/client/container-config.js",
         "packages/orchestration-board/src/index.mjs"
       ],

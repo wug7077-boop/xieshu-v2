@@ -1,26 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
 import { test } from 'node:test';
-import { Context } from '@deepseek-ai/cordis';
-import WebServer from '@deepseek-ai/dsh-host-webserver';
-import * as agentProfiles from '@xieshu-v2/agent-profiles';
-import * as ci from '@xieshu-v2/ci-panorama';
-import * as communication from '@xieshu-v2/communication';
-import * as containerConfig from '@xieshu-v2/container-config';
-import * as diagnostics from '@xieshu-v2/gate-diagnostics';
-import * as governance from '@xieshu-v2/document-governance';
-import ExperimentRecords from '@xieshu-v2/experiment-records';
-import ExperimentRunner from '@xieshu-v2/experiment-runner';
-import * as workbench from '@xieshu-v2/experiment-workbench';
-import * as investigations from '@xieshu-v2/investigations';
-import * as observer from '@xieshu-v2/issue-observer';
-import * as orchestration from '@xieshu-v2/orchestration-board';
-import * as precommit from '@xieshu-v2/precommit-workbench';
-import * as projectAdmin from '@xieshu-v2/project-admin';
-import * as repoGovernance from '@xieshu-v2/repo-governance';
-import * as worktrees from '@xieshu-v2/worktrees';
+import { startWorkbenchHost } from '../scripts/quality/workbench-host.mjs';
 import agentProfilesProfile from '../profiles/dsh/agent-profiles.json' with { type: 'json' };
 import communicationProfile from '../profiles/dsh/communication.json' with { type: 'json' };
 import containerConfigProfile from '../profiles/dsh/container-config.json' with { type: 'json' };
@@ -33,6 +13,7 @@ import orchestrationProfile from '../profiles/dsh/orchestration.json' with { typ
 import precommitProfile from '../profiles/dsh/precommit.json' with { type: 'json' };
 import projectAdminProfile from '../profiles/dsh/project-admin.json' with { type: 'json' };
 import repoGovernanceProfile from '../profiles/dsh/repo-governance.json' with { type: 'json' };
+import qualityProfile from '../profiles/dsh/quality.json' with { type: 'json' };
 
 const defaultPages = [
   '/xieshu/experiments/',
@@ -50,45 +31,14 @@ const defaultPages = [
 const optionalPages = [
   ['@xieshu-v2/gate-diagnostics', '/xieshu/gate-diagnostics/'],
   ['@xieshu-v2/project-admin', '/xieshu/projects/'],
+  ['@xieshu-v2/quality-center', '/xieshu/quality/'],
 ];
 const allPages = [...defaultPages, ...optionalPages.map(([, page]) => page)];
 
 async function startHost(t, profile) {
-  const repository = await mkdtemp(path.join(os.tmpdir(), 'xieshu-navigation-'));
-  const ctx = new Context();
-  t.after(async () => {
-    try {
-      await ctx.fiber.dispose();
-    } finally {
-      await rm(repository, { recursive: true, force: true });
-    }
-  });
-  const projectConfig = { repository, statePath: path.join(repository, 'projects.sqlite') };
-  const bundles = new Map([
-    ['@xieshu-v2/agent-profiles', [agentProfiles, {}]],
-    ['@xieshu-v2/ci-panorama', [ci, { projects: [] }]],
-    ['@xieshu-v2/communication', [communication, {}]],
-    ['@xieshu-v2/container-config', [containerConfig, {}]],
-    ['@xieshu-v2/document-governance', [governance, projectConfig]],
-    ['@xieshu-v2/gate-diagnostics', [diagnostics, projectConfig]],
-    ['@xieshu-v2/experiment-records', [ExperimentRecords, { repository, roots: [repository] }]],
-    ['@xieshu-v2/experiment-runner', [ExperimentRunner, { repository }]],
-    ['@xieshu-v2/experiment-workbench', [workbench]],
-    ['@xieshu-v2/investigations', [investigations, projectConfig]],
-    ['@xieshu-v2/issue-observer', [observer, {}]],
-    ['@xieshu-v2/orchestration-board', [orchestration, {}]],
-    ['@xieshu-v2/precommit-workbench', [precommit, projectConfig]],
-    ['@xieshu-v2/project-admin', [projectAdmin, projectConfig]],
-    ['@xieshu-v2/repo-governance', [repoGovernance, projectConfig]],
-    ['@xieshu-v2/worktrees', [worktrees, projectConfig]],
-  ]);
-  const fibers = new Map();
-  const mount = async (bundle) => {
-    fibers.set(bundle, await ctx.plugin(...bundles.get(bundle)));
-  };
-  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
-  for (const bundle of profile.dsh.profile.bundles) await mount(bundle);
-  return { origin: ctx.webServer.getOrigin(), mount, fibers };
+  const host = await startWorkbenchHost(profile);
+  t.after(host.dispose);
+  return host;
 }
 
 async function assertNavigation(origin, available) {
@@ -151,6 +101,7 @@ for (const [profile, page] of [
   [precommitProfile, '/xieshu/precommit/'],
   [projectAdminProfile, '/xieshu/projects/'],
   [repoGovernanceProfile, '/xieshu/repo-governance/'],
+  [qualityProfile, '/xieshu/quality/'],
 ]) {
   test(`the ${profile.name} serves its standalone page`, async t => {
     const {origin} = await startHost(t, profile);

@@ -1110,7 +1110,7 @@ function renderFacts() {
     const routeChips = FACTS.routes.map(r => '<span class="chip">' + esc(r.label) + ' ' + esc(r.href) + '</span>').join("");
     const cmdChips = FACTS.workbenchCommands.map(c => '<span class="chip">POST /v1/' + esc(c) + '</span>').join("");
     body.innerHTML = \`
-      <p class="ins-meta" style="margin-bottom:6px"><strong>13 条工作台页面路由（packages/workbench-shell/navigation.mjs）：</strong></p>
+      <p class="ins-meta" style="margin-bottom:6px"><strong>\${FACTS.routes.length} 条工作台页面路由（packages/workbench-shell/navigation.mjs）</strong></p>
       <div class="chip-list" style="margin-bottom:10px">\${routeChips}</div>
       <p class="ins-meta" style="margin-bottom:6px"><strong>4330 受理的 \${FACTS.workbenchCommands.length} 类工作台写控接口（src/control/communication-http.mjs）：</strong></p>
       <div class="chip-list" style="margin-bottom:10px">\${cmdChips}</div>

@@ -1,0 +1,2 @@
+# Optional JSON accelerator. Tests also run with the Python standard library.
+ujson==5.10.0
