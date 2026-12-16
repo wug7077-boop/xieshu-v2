@@ -103,12 +103,6 @@ jobs:
           node-version: 24
           cache: 'npm'
 
-      - name: Cache Temporal CLI
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/xieshu-temporal-cli
-          key: temporal-cli-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bin/setup-experiment.sh') }}
-
       - name: Cache Node compile cache
         uses: actions/cache@v6
         with:
@@ -120,17 +114,6 @@ jobs:
 
       - name: Install dependencies without lifecycle scripts
         run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
-
-      - name: Install pinned Temporal CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-          TEMPORAL_CLI="$HOME/.cache/xieshu-temporal-cli/temporal" npm run experiment:setup
-          mkdir -p "$HOME/.cache/xieshu-temporal-cli"
-          cli="$(git rev-parse --path-format=absolute --git-common-dir)/experiment-tools/temporal"
-          if [[ ! -f "$HOME/.cache/xieshu-temporal-cli/temporal" ]]; then
-            install -m 755 "$cli" "$HOME/.cache/xieshu-temporal-cli/temporal"
-          fi
 
       - name: Run experiment
         shell: bash

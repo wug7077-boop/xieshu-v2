@@ -1,0 +1,15 @@
+{
+  "name": "xieshu-v2-orchestration-profile",
+  "private": true,
+  "dependencies": {
+    "@deepseek-ai/dsh-host-webserver": "0.2.2-rc.5",
+    "@xieshu-v2/orchestration-board": "0.1.0"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@xieshu-v2/orchestration-board"
+      ]
+    }
+  }
+}

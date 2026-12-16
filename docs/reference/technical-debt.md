@@ -32,7 +32,7 @@
   - `#364`（`issue-364-79e460ad11d5e726efa62545`，2026-12-07 夜间）：单单捆绑多项改动并引入新状态值域后，连续陷入 **15 轮**发布前独立 Codex 审查（97 条跃迁、54 条事件、16 个残留工作树，持续约 10 小时），改动滚雪球膨胀至 **49 文件 / +2,851 行 / -361 行**；后半程发现几乎全部来自前几轮新增防御代码引发的次生边角与文档措辞，最终人工取消 Workflow 并拆分为极简单 `#365` / `#367` 止损。
 - **代码落点**（固定提交 `5227bb83842bdc710da7773e2ac7cb86b25163c7`）：
   - [`src/domain/delivery-core.mjs`](../../src/domain/delivery-core.mjs#L130-L140)（`evaluateReviewFeedback`）：只要 `review.findings?.length > 0` 即无条件返回 `verdict: 'reject-to-author'`（`reason: 'review-findings'`），未区分 `blocking`（真实可达的功能/安全/契约缺陷）与 `advisory`（理论边角、非关键文案或不影响主路径的建议）。
-  - [`src/engine/delivery-core-v2.ts`](../../src/engine/delivery-core-v2.ts#L599-L610)（`pre-publish` 循环）：普通单 PR 路径对 `reject-to-author` 无轮次上限与自动熔断，区别于 `slicePublication` 的 `maxRepairs` 预算控制。
+  - `src/engine/delivery-core-v2.ts`（`pre-publish` 循环，现已按 [ADR-0004](../adr/0004-micro-orchestrator-kernel.md) 退场，审查轮次熔断能力由 `single-pr-delivery` 流程内建继承）：普通单 PR 路径对 `reject-to-author` 无轮次上限与自动熔断。
 - **收敛方向与约束**：
   1. 审查契约引入 `blocking` / `advisory` 严重度分级，明确威胁模型，禁止为不影响主路径的理论边角强制要求叠加防御性代码；`advisory` 留存审计记录，不自动打回返修。
   2. 为 `deliveryCoreV2` 发布前审查循环增加可配置轮次上限（如连续打回达阈值后自动转 `block-for-human`，附完整 findings 清单供维护者决定风险接受放行或止损拆分）。

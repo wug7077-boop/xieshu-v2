@@ -1,0 +1,385 @@
+import assert from 'node:assert/strict';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { openOrchestratorStore } from '../src/control/store/orchestrator-store.mjs';
+import {
+  createDefaultOrchestrator,
+  createGitHubDeliveryAdapter,
+  createOrcaSessionAdapter,
+  createOrchestratorRoute,
+} from '../src/control/orchestrator/index.mjs';
+import { openProjectStore } from '../src/control/project-store.mjs';
+import { communicationService } from '../src/control/communication.mjs';
+import { grantAccess } from '../src/control/communication-access.mjs';
+import { listenCommunication } from '../src/control/communication-http.mjs';
+
+const SHA_1 = '1'.repeat(40);
+const SHA_2 = '2'.repeat(40);
+const SHA_BASE = '0'.repeat(40);
+const SHA_MERGE = '9'.repeat(40);
+
+async function driveUntilSettled(orch, runId, advanceClock, maxTicks = 40) {
+  const humanWaits = new Set(['approval', 'review_risk', 'user_input']);
+  for (let i = 0; i < maxTicks; i++) {
+    await orch.tick();
+    const run = orch._store.getRun(runId);
+    if (['completed', 'failed', 'cancelled'].includes(run.status)) return run;
+    if (run.status === 'waiting') {
+      const openHuman = orch._store.listOpenWaits({ runId }).some(w => humanWaits.has(w.kind));
+      if (openHuman) return run;
+    }
+    advanceClock(10_000);
+  }
+  return orch._store.getRun(runId);
+}
+
+test('E2E: single-pr-delivery full lifecycle with review rejection, lost merge receipt crash-recovery, and exact-SHA approval', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'xieshu-orch-pr-'));
+  const file = path.join(dir, 'orchestrator.sqlite');
+  let store = openOrchestratorStore(file);
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+
+  let clock = Date.parse('2026-12-16T01:00:00Z');
+  const feedbackMessages = [];
+  let coderSha = SHA_1;
+  let reviewCalls = 0;
+  let prCreatedCount = 0;
+  let prExists = null;
+  let mergePostCalls = 0;
+  let mergeAlreadyApplied = false;
+
+  const orcaTransport = {
+    async spawnSession({ role, worktreePath }) {
+      return {
+        sessionId: `${role}-session-1`,
+        worktreePath: worktreePath ?? `/tmp/wt-${role}`,
+        branch: 'feat/issue-42',
+      };
+    },
+    async sendMessage(msg) {
+      feedbackMessages.push(msg);
+      coderSha = SHA_2; // Author fixes and commits SHA_2 on the SAME coder session
+      return { messageId: 'fb-' + feedbackMessages.length };
+    },
+    async observeSession({ role }) {
+      if (role === 'coder') {
+        return { state: 'candidate', sha: coderSha, baseSha: SHA_BASE, branch: 'feat/issue-42', reportId: `rep-${coderSha.slice(0, 6)}` };
+      }
+      if (role === 'reviewer') {
+        reviewCalls++;
+        if (reviewCalls === 1) {
+          return { state: 'review-done', reportId: 'rev-1', findings: [{ severity: 'blocking', msg: 'handle null' }], summary: '1 blocking' };
+        }
+        return { state: 'review-done', reportId: 'rev-2', findings: [{ severity: 'advisory', msg: 'nice to have' }], summary: 'clean' };
+      }
+      return { state: 'working' };
+    },
+  };
+
+  const githubClient = {
+    async readBaseSha() { return SHA_BASE; },
+    async pushBranch({ sha }) { return { head: sha }; },
+    async findOpenPullRequest() { return prExists; },
+    async getPullRequest() {
+      return prExists ? { ...prExists, merged: mergeAlreadyApplied, mergeSha: mergeAlreadyApplied ? SHA_MERGE : null } : null;
+    },
+    async createPullRequest({ sha }) {
+      prCreatedCount++;
+      prExists = { pr: 101, head: sha, state: 'open', url: 'https://github.com/org/repo/pull/101' };
+      return prExists;
+    },
+    async readChecks({ attempt }) {
+      return { status: 'passed', runId: 500, attempt, baseSha: SHA_BASE, checks: [{ name: 'test', status: 'pass' }] };
+    },
+    async triggerRerun({ expectedAttempt }) {
+      return { runId: 500, attempt: expectedAttempt };
+    },
+    async mergePullRequest({ sha }) {
+      mergePostCalls++;
+      if (mergePostCalls === 1) {
+        // Simulate server applied the merge, then connection dropped before response arrived!
+        mergeAlreadyApplied = true;
+        throw Object.assign(new Error('ETIMEDOUT'), { retryable: true });
+      }
+      return { mergeSha: SHA_MERGE, sha };
+    },
+  };
+
+  const makeOrch = s => Object.assign(createDefaultOrchestrator({
+    store: s,
+    now: () => clock,
+    adapters: {
+      orca: createOrcaSessionAdapter({ transport: orcaTransport }),
+      github: createGitHubDeliveryAdapter({ client: githubClient }),
+    },
+  }), { _store: s });
+
+  let orch = makeOrch(store);
+  const run = orch.startRun({
+    flowType: 'single-pr-delivery',
+    repository: 'org/repo',
+    externalRef: 'issue:42',
+    input: { issue: 42, title: 'Fix auth', worktreePath: '/tmp/wt-issue-42', branch: 'feat/issue-42' },
+  });
+
+  // Drive to awaiting_approval (passes review round 1 reject -> round 2 advisory pass -> publish -> CI pass)
+  let state = await driveUntilSettled(orch, run.runId, ms => { clock += ms; });
+  assert.equal(state.status, 'waiting');
+  assert.equal(state.context.sha, SHA_2);
+  assert.equal(state.context.pr, 101);
+  assert.equal(feedbackMessages.length, 1);
+  assert.equal(prCreatedCount, 1);
+
+  const [approvalWait] = store.listOpenWaits({ runId: run.runId, kind: 'approval' });
+  assert.ok(approvalWait);
+
+  // Wrong SHA must be rejected with 409!
+  assert.throws(
+    () => orch.resolveWait(approvalWait.waitId, { action: 'approve', repository: 'org/repo', pr: 101, sha: SHA_1, decisionId: 'dec-bad' }),
+    /40 位 SHA 不符/,
+  );
+
+  // Exact SHA succeeds -> enters rechecking -> hits simulated timeout on merge -> simulates daemon restart!
+  orch.resolveWait(approvalWait.waitId, { action: 'approve', repository: 'org/repo', pr: 101, sha: SHA_2, decisionId: 'dec-ok' }, 'operator');
+  for (let i = 0; i < 6; i++) {
+    await orch.tick();
+    clock += 10_000;
+  }
+  // Simulate daemon crash & cold SQLite reopen!
+  store.close();
+  store = openOrchestratorStore(file);
+  orch = makeOrch(store);
+  orch.recoverInterruptedRuns();
+
+  state = await driveUntilSettled(orch, run.runId, ms => { clock += ms; });
+  assert.equal(state.status, 'completed');
+  assert.equal(state.context.mergeSha, SHA_MERGE);
+  // Critical K2 proof: merge API was called ONLY ONCE; recovery reconciled via GET PR!
+  assert.equal(mergePostCalls, 1);
+  // All locks released on completion!
+  assert.equal(store.listLocks().length, 0);
+  // Standard artifacts recorded for dashboard!
+  const artifacts = store.listArtifacts(run.rootRunId);
+  assert.ok(artifacts.some(a => a.kind === 'review'));
+  assert.ok(artifacts.some(a => a.kind === 'pr'));
+  assert.ok(artifacts.some(a => a.kind === 'checklist'));
+});
+
+test('E2E: review 3-round circuit breaker halts for review_risk decision and honors risk acceptance', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'xieshu-orch-cb-'));
+  const store = openOrchestratorStore(path.join(dir, 'orchestrator.sqlite'));
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+
+  let clock = Date.parse('2026-12-16T02:00:00Z');
+  let shaSeq = 1;
+  const currentSha = () => String(shaSeq).repeat(40);
+
+  const orca = createOrcaSessionAdapter({
+    transport: {
+      async spawnSession({ role, worktreePath }) { return { sessionId: `${role}-s`, worktreePath: worktreePath ?? '/tmp/wt-cb', branch: 'feat/cb' }; },
+      async sendMessage() { shaSeq++; return { messageId: 'm-' + shaSeq }; },
+      async observeSession({ role }) {
+        if (role === 'coder') return { state: 'candidate', sha: currentSha(), baseSha: SHA_BASE, branch: 'feat/cb', reportId: 'r-' + shaSeq };
+        return { state: 'review-done', reportId: 'rev-' + shaSeq, findings: [{ severity: 'blocking', msg: 'still nitpicking' }] };
+      },
+    },
+  });
+  const github = createGitHubDeliveryAdapter({
+    client: {
+      async readBaseSha() { return SHA_BASE; },
+      async pushBranch({ sha }) { return { head: sha }; },
+      async findOpenPullRequest() { return null; },
+      async createPullRequest({ sha }) { return { pr: 202, head: sha }; },
+      async readChecks({ attempt }) { return { status: 'passed', runId: 1, attempt, baseSha: SHA_BASE, checks: [] }; },
+    },
+  });
+
+  const orch = Object.assign(createDefaultOrchestrator({ store, now: () => clock, adapters: { orca, github } }), { _store: store });
+  const run = orch.startRun({
+    flowType: 'single-pr-delivery', repository: 'org/repo',
+    input: { title: 'CB test', worktreePath: '/tmp/wt-cb', branch: 'feat/cb', maxReviewRounds: 3 },
+  });
+
+  const halted = await driveUntilSettled(orch, run.runId, ms => { clock += ms; });
+  assert.equal(halted.status, 'waiting');
+  assert.equal(halted.context.reviewRounds, 3);
+  const [riskWait] = store.listOpenWaits({ runId: run.runId, kind: 'review_risk' });
+  assert.ok(riskWait);
+
+  // Accept risk -> proceeds past review to publishing -> awaiting_approval!
+  orch.resolveWait(riskWait.waitId, { action: 'accept', repository: 'org/repo', sha: currentSha(), decisionId: 'risk-1', reason: 'accepted for pilot' }, 'maintainer');
+  const next = await driveUntilSettled(orch, run.runId, ms => { clock += ms; });
+  assert.equal(next.context.pr, 202);
+  assert.equal(store.listOpenWaits({ runId: run.runId, kind: 'approval' }).length, 1);
+});
+
+test('E2E: parent-multi-agent parallel collaboration (1 parent + 3 children) & cascade cancellation', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'xieshu-orch-multi-'));
+  const store = openOrchestratorStore(path.join(dir, 'orchestrator.sqlite'));
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+
+  let clock = Date.parse('2026-12-16T03:00:00Z');
+  const orca = createOrcaSessionAdapter({
+    transport: {
+      async spawnSession({ role, runId }) { return { sessionId: `${role}-${runId}`, worktreePath: role === 'researcher' ? null : `/tmp/wt-${runId}` }; },
+      async observeSession() { return { state: 'done', output: { findings: [{ id: 'F1', title: 'Verified', status: 'pass' }] } }; },
+    },
+  });
+
+  const orch = Object.assign(createDefaultOrchestrator({ store, now: () => clock, maxConcurrentAgents: 2, adapters: { orca } }), { _store: store });
+
+  // 1 parent forks 3 clarification child runs concurrently!
+  const parent = orch.startRun({
+    flowType: 'parent-multi-agent', repository: 'org/repo', externalRef: 'issue:500',
+    input: {
+      title: '3-way parallel analysis',
+      policy: 'all',
+      children: [
+        { flowType: 'clarification', input: { topic: 'backend-api' } },
+        { flowType: 'clarification', input: { topic: 'frontend-ui' } },
+        { flowType: 'clarification', input: { topic: 'perf-audit' } },
+      ],
+    },
+  });
+
+  const done = await driveUntilSettled(orch, parent.runId, ms => { clock += ms; });
+  assert.equal(done.status, 'completed');
+  const tree = store.runTreeView(parent.runId);
+  assert.equal(tree.runs.length, 4);
+  assert.ok(tree.artifacts.some(a => a.name === 'multi_agent_summary' && a.kind === 'checklist'));
+
+  // 2. Cascade cancellation: parent waiting on 2 children that require approval -> cancel parent cancels all 3!
+  const parent2 = orch.startRun({
+    flowType: 'parent-multi-agent', repository: 'org/repo',
+    input: {
+      title: 'Cancellable tree',
+      children: [
+        { flowType: 'clarification', input: { topic: 't1', investigationScope: { objective: 'investigate 1' } } },
+        { flowType: 'clarification', input: { topic: 't2', investigationScope: { objective: 'investigate 2' } } },
+      ],
+    },
+  });
+  await driveUntilSettled(orch, parent2.runId, ms => { clock += ms; });
+  const cancelled = orch.cancelRun(parent2.runId, { actor: 'operator', reason: 'abort-tree' });
+  assert.equal(cancelled.cancelledRunIds.length, 3);
+  for (const r of store.runTreeView(parent2.runId).runs) {
+    assert.equal(r.status, 'cancelled');
+  }
+});
+
+test('E2E: deploy-verify exclusive env:* lock queuing and Saga rollback compensation on failure', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'xieshu-orch-dep-'));
+  const store = openOrchestratorStore(path.join(dir, 'orchestrator.sqlite'));
+  t.after(async () => { store.close(); await rm(dir, { recursive: true, force: true }); });
+
+  let clock = Date.parse('2026-12-16T04:00:00Z');
+  const log = [];
+  const deployer = {
+    async deploy({ environment, targetSha }) {
+      log.push(`deploy:${environment}:${targetSha.slice(0, 4)}`);
+      return { ok: true, deployedSha: targetSha, url: `https://${environment}.example.com` };
+    },
+    async verify({ environment, targetSha }) {
+      log.push(`verify:${environment}:${targetSha.slice(0, 4)}`);
+      if (targetSha === SHA_2) return { ok: false, reason: 'health-check-500' };
+      return { ok: true, items: [{ id: 'V1', title: 'Health 200', status: 'pass', source: 'auto' }] };
+    },
+    async rollback({ environment, targetSha }) {
+      log.push(`rollback:${environment}:${targetSha.slice(0, 4)}`);
+      return { ok: true };
+    },
+  };
+
+  const orch = Object.assign(createDefaultOrchestrator({ store, now: () => clock, adapters: { deployer } }), { _store: store });
+
+  const run1 = orch.startRun({
+    flowType: 'deploy-verify', repository: 'org/app',
+    input: { targetSha: SHA_1, previousSha: SHA_BASE, stagingEnv: 'staging' },
+  });
+  const run2 = orch.startRun({
+    flowType: 'deploy-verify', repository: 'org/app',
+    input: { targetSha: SHA_2, previousSha: SHA_1, stagingEnv: 'staging' },
+  });
+
+  // First tick: run1 acquires env:org/app:staging lock; run2 parks in resource_lock wait!
+  await orch.tick();
+  assert.equal(store.listLocks('env:').length, 1);
+  assert.equal(store.listLocks('env:')[0].ownerRunId, run1.runId);
+  assert.equal(store.listOpenWaits({ runId: run2.runId, kind: 'resource_lock' }).length, 1);
+
+  // Subsequent ticks: run1 completes & releases lock -> run2 auto-wakes, deploys, fails verify, rolls back to SHA_1!
+  for (let i = 0; i < 12; i++) {
+    await orch.tick();
+    clock += 5_000;
+  }
+  assert.equal(store.getRun(run1.runId).status, 'completed');
+  assert.equal(store.getRun(run2.runId).status, 'failed');
+  assert.equal(store.getRun(run2.runId).error.rolledBack, true);
+  assert.equal(store.listLocks().length, 0);
+  assert.deepEqual(log, [
+    'deploy:staging:1111',
+    'verify:staging:1111',
+    'deploy:staging:2222',
+    'verify:staging:2222',
+    'rollback:staging:1111',
+  ]);
+});
+
+test('E2E: 4330 HTTP /api/runs, /api/waits/:id/resolve, /api/locks, and SSE /api/events', async t => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'xieshu-orch-http-'));
+  const file = path.join(dir, 'registry.sqlite');
+  const projectStore = openProjectStore(file);
+  t.after(async () => { projectStore.close(); await rm(dir, { recursive: true, force: true }); });
+
+  projectStore.put({ profile: { repository: 'org/http' }, state: 'active' });
+  const orch = createDefaultOrchestrator({
+    store: projectStore.orchestrator,
+    adapters: {
+      orca: createOrcaSessionAdapter({
+        transport: {
+          async spawnSession({ role }) { return { sessionId: `${role}-http` }; },
+          async observeSession() { return { state: 'done', output: { findings: [{ id: 'F1', title: 'OK', status: 'pass' }] } }; },
+        },
+      }),
+    },
+  });
+
+  const server = await listenCommunication(communicationService(projectStore), {
+    port: 0,
+    orchestratorRoute: createOrchestratorRoute({ orchestrator: orch, store: projectStore.orchestrator }),
+  });
+  t.after(() => server.close());
+
+  const grant = grantAccess(projectStore, {
+    role: 'operator', api: server.url, env: { XIESHU_COMMUNICATION_HOME: dir }, repository: 'org/http',
+  });
+  const { token } = JSON.parse(await readFile(grant.file, 'utf8'));
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+
+  const created = await fetch(`${server.url}/api/runs`, {
+    method: 'POST', headers,
+    body: JSON.stringify({
+      flowType: 'clarification', repository: 'org/http',
+      input: { topic: 'http-topic', investigationScope: { objective: 'check http' } },
+    }),
+  }).then(r => r.json());
+  assert.ok(created.run.runId);
+
+  await orch.tick();
+  const tree = await fetch(`${server.url}/api/runs/${created.run.runId}`, { headers }).then(r => r.json());
+  const wait = tree.waitsByRun[created.run.runId][0];
+  assert.equal(wait.kind, 'approval');
+
+  const resolved = await fetch(`${server.url}/api/waits/${wait.waitId}/resolve`, {
+    method: 'POST', headers,
+    body: JSON.stringify({ action: 'approve', repository: 'org/http', decisionId: 'd-http-1' }),
+  }).then(r => r.json());
+  assert.equal(resolved.wait.status, 'resolved');
+
+  for (let i = 0; i < 6; i++) await orch.tick();
+  const finalTree = await fetch(`${server.url}/api/runs/${created.run.runId}`, { headers }).then(r => r.json());
+  assert.equal(finalTree.target.status, 'completed');
+  assert.ok(finalTree.events.length >= 4);
+});

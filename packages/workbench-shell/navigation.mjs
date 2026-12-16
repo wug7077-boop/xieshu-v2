@@ -13,6 +13,11 @@ export const entries = {
     label: '真实交付',
     path: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/>',
   },
+  orchestration: {
+    href: '/xieshu/orchestration/',
+    label: '编排看板',
+    path: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M10 6.5h4M17.5 10v4"/>',
+  },
   projects: {
     href: '/xieshu/projects/',
     label: '项目接入',

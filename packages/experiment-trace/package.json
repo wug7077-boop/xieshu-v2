@@ -23,8 +23,5 @@
     "feedback-receipt.mjs",
     "publication.mjs",
     "merge-receipt.mjs"
-  ],
-  "dependencies": {
-    "@temporalio/proto": "1.26.0"
-  }
+  ]
 }

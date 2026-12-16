@@ -41,20 +41,18 @@ function parseObserverRunners(observerAgentText) {
 }
 
 function parseEngineWorkflows(rootDir) {
-  const engineDir = path.join(rootDir, 'src/engine');
-  const files = readdirSync(engineDir).filter(name => name.endsWith('.ts')).sort();
+  const flowsDir = path.join(rootDir, 'src/control/orchestrator/flows');
+  const files = readdirSync(flowsDir).filter(name => name.endsWith('.mjs')).sort();
   const topLevel = [];
   const helpers = [];
   for (const file of files) {
-    const relPath = `src/engine/${file}`;
+    const relPath = `src/control/orchestrator/flows/${file}`;
     const text = readText(rootDir, relPath);
-    for (const match of text.matchAll(/^export\s+(async\s+)?function\s+([A-Za-z0-9_]+)/gm)) {
-      const entry = { file: relPath, name: match[2], isAsync: Boolean(match[1]) };
-      if (entry.isAsync) topLevel.push(entry);
-      else helpers.push(entry);
+    for (const match of text.matchAll(/^export\s+const\s+([A-Za-z0-9_]+Flow)\s*=/gm)) {
+      topLevel.push({ file: relPath, name: match[1], isAsync: true });
     }
   }
-  return { files: files.map(file => `src/engine/${file}`), topLevel, helpers };
+  return { files: files.map(file => `src/control/orchestrator/flows/${file}`), topLevel, helpers };
 }
 
 function parsePackages(rootDir) {
@@ -90,7 +88,12 @@ function parsePackages(rootDir) {
 }
 
 function parseStorageFacts(rootDir) {
-  const storeTables = parseCreateTables(readText(rootDir, 'src/control/project-store.mjs'));
+  const storeTables = [
+    ...parseCreateTables(readText(rootDir, 'src/control/store/schema.mjs')),
+    ...parseCreateTables(readText(rootDir, 'src/control/store/identity.mjs')),
+    ...parseCreateTables(readText(rootDir, 'src/control/store/orchestrator-store.mjs')),
+  ];
+  const kernelTables = parseCreateTables(readText(rootDir, 'src/control/store/orchestrator-store.mjs'));
   const mainTables = storeTables.filter(name => !name.startsWith('claims.'));
   const attachedClaimTables = storeTables
     .filter(name => name.startsWith('claims.'))
@@ -108,10 +111,12 @@ function parseStorageFacts(rootDir) {
   return {
     registry: {
       file: 'registry.sqlite',
-      source: 'src/control/project-store.mjs',
+      source: 'src/control/project-store.mjs + src/control/store/orchestrator-store.mjs',
       journalMode: 'DELETE',
       tables: mainTables,
       count: mainTables.length,
+      kernelTables,
+      kernelCount: kernelTables.length,
     },
     writerClaims: {
       file: 'writer-claims.sqlite',
@@ -141,10 +146,7 @@ function parseStorageFacts(rootDir) {
       tables: turnTables,
       count: turnTables.length,
     },
-    auxiliaryFiles: [
-      { file: '<subWorkflowId>/delivery-core.sqlite', source: 'src/control/slice-pr-activities.mjs', purpose: '独立切片子交付门禁意图与跃迁（按实例创建，DELETE 模式）' },
-      { file: '<gitDir>/xieshu-v2-integration.sqlite', source: 'src/agents/integration-candidate.mjs', purpose: '双切片合成工作树操作锁文件（单列，不计入主表数）' },
-    ],
+    auxiliaryFiles: [],
   };
 }
 
@@ -209,7 +211,8 @@ export async function collectArchitectureFacts(rootDir = defaultRoot) {
   const { MANAGED_AGENTS, AGENT_ROLE_CATALOG } = await importLocal('src/platform/contracts/agent-profiles.mjs');
   const { entries: navEntries } = await importLocal('packages/workbench-shell/navigation.mjs');
   const { pretoolHookDefinition } = await importLocal('src/control/pretool-guard-hook.mjs');
-  const { acceptanceDefinition } = await importLocal('src/business/acceptance/definition.mjs');
+  const { CONTAINER_CONFIG_REGISTRY } = await importLocal('src/platform/contracts/container-config.mjs');
+  const acceptanceCapabilities = [...(CONTAINER_CONFIG_REGISTRY.acceptance?.capabilities ?? [])];
 
   const packages = parsePackages(rootDir);
   const workflows = parseEngineWorkflows(rootDir);
@@ -245,7 +248,7 @@ export async function collectArchitectureFacts(rootDir = defaultRoot) {
         allowedAgents: [...role.allowedAgents],
         constraint: role.constraint,
       })),
-      acceptanceCapabilities: [...acceptanceDefinition.capabilities],
+      acceptanceCapabilities,
       observerRunners,
     },
   };
@@ -262,24 +265,25 @@ function findPatternLine(text, pattern) {
 
 const VALID_MECHANISMS = new Set(['direct', 'activity', 'data', 'lifecycle']);
 const CRITICAL_EDGE_CONTRACTS = [
-  { id: 'e1', from: 'cli', to: 'workers', mechanism: 'lifecycle', evidenceFile: 'bin/xieshu.mjs', requiredTerms: ['startIssueController'] },
-  { id: 'e5', from: 'wfV2', to: 'orcaWt', mechanism: 'activity', evidenceFile: 'src/engine/delivery-core-v2.ts', requiredTerms: ['launchIssueWorkspace'] },
-  { id: 'e6', from: 'wfV2', to: 'orcaRun', mechanism: 'activity', evidenceFile: 'src/control/delivery-core-activities.mjs', requiredTerms: ['dispatchGateOnce'] },
-  { id: 'e10', from: 'wfV2', to: 'orcaMail', mechanism: 'activity', evidenceFile: 'src/control/issue-review.mjs', requiredTerms: ['review'] },
+  { id: 'e1', from: 'cli', to: 'workers', mechanism: 'lifecycle', evidenceFile: 'bin/xieshu.mjs', requiredTerms: ['runDaemonCommand'] },
+  { id: 'e5', from: 'wfV2', to: 'orcaWt', mechanism: 'activity', evidenceFile: 'src/control/orchestrator/adapters/orca-session.mjs', requiredTerms: ['spawnSession'] },
+  { id: 'e6', from: 'wfV2', to: 'orcaRun', mechanism: 'activity', evidenceFile: 'src/control/orchestrator/flows/single-pr-delivery.mjs', requiredTerms: ['reviewing'] },
+  { id: 'e10', from: 'wfV2', to: 'orcaMail', mechanism: 'activity', evidenceFile: 'src/control/orchestrator/adapters/orca-session.mjs', requiredTerms: ['observeSession'] },
   { id: 'e11', from: 'agImpl', to: 'gitLocal', mechanism: 'data', evidenceFile: 'src/domain/candidate-marker.mjs', requiredTerms: ['XIESHU_CANDIDATE'] },
-  { id: 'e12', from: 'wfV2', to: 'ghCli', mechanism: 'activity', evidenceFile: 'src/github/activities.mjs', requiredTerms: ['publishCandidate', 'mergeApprovedCandidate'] },
-  { id: 'e18', from: 'workers', to: 'wakegw', mechanism: 'direct', evidenceFile: 'src/control/controller-wake-client.mjs', requiredTerms: ['senderHealth'] },
-  { id: 'e22', from: 'wfV2', to: 'dbMain', mechanism: 'activity', evidenceFile: 'src/control/project-store.mjs', requiredTerms: ['workflow_transition_events'] },
+  { id: 'e12', from: 'wfV2', to: 'ghCli', mechanism: 'activity', evidenceFile: 'src/control/orchestrator/adapters/github-delivery.mjs', requiredTerms: ['ensurePullRequest', 'mergePullRequest'] },
+  { id: 'e18', from: 'workers', to: 'wakegw', mechanism: 'direct', evidenceFile: 'src/control/orchestrator/daemon.mjs', requiredTerms: ['wakeGateway'] },
+  { id: 'e22', from: 'wfV2', to: 'dbMain', mechanism: 'activity', evidenceFile: 'src/control/store/orchestrator-store.mjs', requiredTerms: ['ORCHESTRATOR_SCHEMA_DDL'] },
   { id: 'e28', from: 'bus4330', to: 'agObs', mechanism: 'lifecycle', evidenceFile: 'src/agents/issue-observer.mjs', requiredTerms: ['xieshu-observer-'] },
   { id: 'e35', from: 'hookGit', to: 'dbClaims', mechanism: 'data', evidenceFile: 'src/agents/path-scope-extensions.mjs', requiredTerms: ['scope-extensions'] },
-  { id: 'e39', from: 'bus4330', to: 'temporal', mechanism: 'direct', evidenceFile: 'src/control/delivery-continuation-client.mjs', requiredTerms: ['claimContinuation', 'finishContinuation'] },
+  { id: 'e39', from: 'bus4330', to: 'temporal', mechanism: 'direct', evidenceFile: 'src/control/orchestrator/index.mjs', requiredTerms: ['createOrchestratorRoute'] },
   { id: 'e40', from: 'ui4328', to: 'cli', mechanism: 'lifecycle', evidenceFile: 'packages/project-console/commands.mjs', requiredTerms: ['bin/project'] },
   { id: 'e41', from: 'ui4328', to: 'temporal', mechanism: 'data', evidenceFile: 'packages/experiment-records/src/delivery-records.mjs', requiredTerms: ['createLiveDeliverySource'] },
-  { id: 'e44', from: 'cli', to: 'temporal', mechanism: 'direct', evidenceFile: 'bin/delivery.mjs', requiredTerms: ['approve', 'acceptReviewRisk'] },
+  { id: 'e44', from: 'cli', to: 'temporal', mechanism: 'direct', evidenceFile: 'bin/delivery.mjs', requiredTerms: ['resolve'] },
   { id: 'e45', from: 'bus4330', to: 'orcaWt', mechanism: 'data', evidenceFile: 'src/agents/issue-observer.mjs', requiredTerms: ['observerWorktree'] },
   { id: 'e46', from: 'bus4330', to: 'temporal', mechanism: 'data', evidenceFile: 'src/control/issue-observer.mjs', requiredTerms: ['live-delivery-source'] },
+  { id: 'e47', from: 'ui4328', to: 'workers', mechanism: 'lifecycle', evidenceFile: 'bin/workbench.mjs', requiredTerms: ['orchestration-board'] },
   { id: 'e48', from: 'cli', to: 'dbClaims', mechanism: 'data', evidenceFile: 'src/control/project-scope-extensions.mjs', requiredTerms: ['INSERT INTO scope_extensions'] },
-  { id: 'e49', from: 'cli', to: 'temporal', mechanism: 'lifecycle', evidenceFile: 'src/control/run-issue-task.mjs', requiredTerms: ['Worker'] },
+  { id: 'e49', from: 'cli', to: 'temporal', mechanism: 'lifecycle', evidenceFile: 'src/control/orchestrator/cli.mjs', requiredTerms: ['submitIssueTaskToDaemon'] },
 ];
 
 export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
@@ -410,14 +414,14 @@ export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
   const engineReferenced = new Set(
     model.nodes.filter(n => ['wfV2', 'wfAux'].includes(n.id)).flatMap(n => n.codePaths ?? []),
   );
-  for (const engineFile of facts.workflows.files) {
-    if (!engineReferenced.has(engineFile)) {
-      errors.push(`src/engine/ 新增文件未归属到架构模型 (wfV2 / wfAux): ${engineFile}`);
+  for (const flowFile of facts.workflows.files) {
+    if (!engineReferenced.has(flowFile)) {
+      errors.push(`src/control/orchestrator/flows/ 新增编排流未归属到架构模型 (wfV2 / wfAux): ${flowFile}`);
     }
   }
   checks.push({
-    name: 'Temporal Engine 文件全覆盖',
-    detail: `src/engine/ 下 ${facts.workflows.files.length} 个文件（${facts.workflows.topLevel.length} 顶层 Workflow + ${facts.workflows.helpers.length} 内部模块）均已归属`,
+    name: '微编排内核 Flow 文件全覆盖',
+    detail: `src/control/orchestrator/flows/ 下 ${facts.workflows.files.length} 个可插拔编排流（${facts.workflows.topLevel.length} 个核心 Flow）均已归属`,
   });
 
   const hookReferenced = new Set(

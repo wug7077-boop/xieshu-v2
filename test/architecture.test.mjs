@@ -55,18 +55,16 @@ test('rejects a domain decision that reaches the filesystem through a helper', a
   assert.match(result.output, /领域/);
 });
 
-test('rejects a Temporal Workflow importing the GitHub adapter', async (t) => {
+test('rejects any source module importing @temporalio/* packages (ADR-0004)', async (t) => {
   const root = await createProject(t, {
-    'src/engine/delivery-core-v2.ts': "// workflow entry\nimport { publish } from '../github/activities.mjs';\nexport const workflow = publish;\n",
-    'src/github/activities.mjs': 'export const publish = async () => undefined;\n',
+    ...installedPackages('@temporalio/client'),
+    'src/control/bad-temporal.mjs': "// forbidden\nimport '@temporalio/client';\n",
   });
 
   const result = check(root);
   assert.notEqual(result.status, 0, result.output);
-  assert.match(result.output, /workflow-activity-boundary/);
-  assert.match(result.output, /src\/engine\/delivery-core-v2\.ts:2\b/);
-  assert.match(result.output, /src\/engine\/delivery-core-v2\.ts.*src\/github\/activities\.mjs/s);
-  assert.match(result.output, /Activity/);
+  assert.match(result.output, /no-temporal-dependency/);
+  assert.match(result.output, /src\/control\/bad-temporal\.mjs:2\b/);
 });
 
 test('rejects a workbench dynamically importing the delivery write entrypoint', async (t) => {
@@ -311,39 +309,28 @@ function expectViolation(result, file, line, rule) {
   assert.ok(result.output.includes(`${file}:${line} [${rule}]`), result.output);
 }
 
-test('C0 and C1 reject IO and runtime adapters from contracts and Workflows', async t => {
+test('C0 rejects IO, Temporal and runtime adapters from contracts and domain rules', async t => {
   const root = await createProject(t, {
     ...installedPackages('@temporalio/workflow', '@deepseek-ai/cordis', '@cordisjs/core', 'cordis'),
     'src/platform/contracts/types.mjs': [
       "import './helper.mjs';",
       "import '@temporalio/workflow';",
       "import '../../control/adapter.mjs';",
-      "import '../../engine/delivery-core-v2.ts';",
       "import '@cordisjs/core';",
     ].join('\n'),
     'src/platform/contracts/helper.mjs': "import 'node:fs/promises';",
     'src/control/adapter.mjs': 'export {};',
-    'src/engine/delivery-core-v2.ts': [
-      "import '../../packages/future-bundle/index.mjs';",
-      "import '@deepseek-ai/cordis';",
-      "import 'cordis';",
-    ].join('\n'),
-    'packages/future-bundle/index.mjs': 'export {};',
   });
 
   const result = check(root);
-  for (const line of [1, 2, 3, 4, 5]) {
+  for (const line of [1, 2, 3, 4]) {
     expectViolation(result, 'src/platform/contracts/types.mjs', line, 'domain-explicit-input');
-  }
-  for (const line of [1, 2, 3]) {
-    expectViolation(result, 'src/engine/delivery-core-v2.ts', line, 'workflow-activity-boundary');
   }
 });
 
 test('C0–C2 reject Node IO and Cordis hidden inside npm dependencies', async t => {
   const root = await createProject(t, {
     'src/platform/contracts/types.mjs': "\nimport 'io-helper';",
-    'src/engine/delivery-core-v2.ts': "\nimport 'io-helper';",
     'src/control/adapter.mjs': "\nimport 'adapter-wrapper';",
     'node_modules/io-helper/index.js': "require('node:fs/promises');",
     'node_modules/adapter-wrapper/index.js': "require('cordis');",
@@ -352,13 +339,12 @@ test('C0–C2 reject Node IO and Cordis hidden inside npm dependencies', async t
 
   const result = check(root);
   expectViolation(result, 'src/platform/contracts/types.mjs', 2, 'domain-explicit-input');
-  expectViolation(result, 'src/engine/delivery-core-v2.ts', 2, 'workflow-activity-boundary');
   expectViolation(result, 'src/control/adapter.mjs', 2, 'backend-no-workbench');
   assert.match(result.output, /node_modules\/adapter-wrapper\/index\.js.*node_modules\/adapter-wrapper\/node_modules\/cordis/);
 });
 
 test('C2 rejects DSH, Cordis and UI bundles from backend and control commands', async t => {
-  const commands = ['project', 'delivery', 'run-task', 'issue-task-controller', 'governance-worker-process', 'xieshu', 'future-hook'];
+  const commands = ['project', 'delivery', 'run-task', 'xieshu', 'future-hook'];
   const root = await createProject(t, {
     ...installedPackages('@deepseek-ai/cordis', '@cordisjs/core', 'cordis'),
     ...Object.fromEntries(commands.map(name => [`bin/${name}.mjs`, "\nimport '@deepseek-ai/cordis';"])),
@@ -434,12 +420,11 @@ test('C3 follows browser npm dependencies to Node IO', async t => {
   assert.match(result.output, /node_modules\/renderer\/index\.js.*fs\/promises/);
 });
 
-test('C0–C3 allow contracts with explicit inputs, Workflow SDK, in-domain modules and browser helpers', async t => {
+test('C0–C3 allow contracts with explicit inputs, pure kernel modules and browser helpers', async t => {
   const root = await createProject(t, {
-    ...installedPackages('@temporalio/workflow', 'cordis', 'renderer'),
+    ...installedPackages('cordis', 'renderer'),
     'src/platform/contracts/input.mjs': 'export const valid = x => x != null;',
     'src/domain/decision.mjs': "export { valid } from '../platform/contracts/input.mjs';",
-    'src/engine/delivery-core-v2.ts': "import '../domain/decision.mjs';\nimport '@temporalio/workflow';",
     'src/business/a/service.mjs': "import './private.mjs';\nimport '../../platform/contracts/input.mjs';",
     'src/business/a/private.mjs': 'export {};',
     'src/control/controller.mjs': "import '../business/a/service.mjs';",

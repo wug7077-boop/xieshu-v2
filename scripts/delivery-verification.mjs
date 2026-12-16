@@ -3,11 +3,8 @@ import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const continuation = 'test/integration/issue-continuation.mjs';
-const readOnly = 'test/integration/read-only-acceptance.mjs';
-const deliveryCore = 'test/integration/delivery-core-v2.mjs';
-const entrypoints = 'test/integration/delivery-entrypoints.mjs';
-const suites = new Set([readOnly, continuation, deliveryCore, entrypoints]);
+const orchestratorDaemon = 'test/integration/orchestrator-daemon.mjs';
+const suites = new Set([orchestratorDaemon]);
 
 // Statically isolated UI / DSH / workbench packages (enforced by check:architecture).
 // Kept as an explicit allowlist so any newly added shared package fails closed to full integration.
@@ -23,6 +20,7 @@ const isolatedPackages = new Set([
   'gate-diagnostics',
   'investigations',
   'issue-observer',
+  'orchestration-board',
   'precommit-workbench',
   'project-admin',
   'project-console',
@@ -110,63 +108,18 @@ export function selectIntegration(event, attempt, files) {
     onlyDocs = false;
     if (isNonIntegrationPath(file)) continue;
     if (suites.has(file)) selected.add(file);
-    else if (file === 'test/integration/delivery-core-v2-recovery.mjs') selected.add(deliveryCore);
-    else if (file === 'test/integration/issue-intake-transport.mjs') {
-      selected.add(readOnly);
-      selected.add(entrypoints);
-    } else if (
-      file === 'test/integration/issue-intake.mjs' ||
-      file === 'test/integration/slice-collection.mjs' ||
-      file === 'test/integration/slice-collection-transport.mjs' ||
-      file === 'test/integration/slice-pr-delivery.mjs' ||
-      file === 'test/integration/slice-pr-delivery-fixture.mjs' ||
-      file === 'test/integration/slice-pr-delivery-gh.cjs'
-    ) {
-      selected.add(entrypoints);
-    } else if (/^src\/(control|domain)\/issue-continuation(?:-.*)?\.mjs$/.test(file)) {
-      selected.add(continuation);
-      selected.add(deliveryCore);
-      selected.add(readOnly);
-    } else if (
-      file === 'src/control/communication-hook.mjs' ||
-      file === 'src/control/communication-hook-runtime.mjs' ||
-      file === 'bin/communication-hook.mjs' ||
-      file === 'src/engine/issue-continuation.ts'
-    ) {
-      selected.add(continuation);
-    } else if (
+    else if (
+      file.startsWith('src/control/orchestrator/') ||
+      file === 'src/control/store/orchestrator-store.mjs' ||
+      file === 'src/domain/orchestrator-kernel.mjs' ||
+      file === 'src/platform/contracts/orchestration.mjs' ||
       file === 'src/control/communication-http.mjs' ||
       file === 'src/control/communication-cli.mjs' ||
       file === 'src/control/communication-drive.mjs' ||
-      file === 'src/control/communication-native-turn.mjs' ||
-      file === 'src/control/communication-schedule-guard.mjs' ||
-      file === 'src/control/issue-worker-mail.mjs'
+      file === 'src/control/wake-gateway.mjs' ||
+      file === 'bin/xieshu.mjs'
     ) {
-      selected.add(continuation);
-      selected.add(deliveryCore);
-      selected.add(readOnly);
-    } else if (file === 'test/fixtures/config-settings.mjs') {
-      selected.add(continuation);
-    } else if (file.startsWith('src/business/acceptance/')) {
-      selected.add(readOnly);
-      selected.add(continuation);
-      selected.add(deliveryCore);
-    } else if (file === 'src/engine/issue-non-delivery.ts') {
-      selected.add(readOnly);
-      selected.add(continuation);
-    } else if (
-      file === 'src/engine/parallel-slices.ts' ||
-      file === 'src/engine/slice-pr-delivery.ts' ||
-      file === 'src/domain/slice-delivery.mjs' ||
-      /^src\/control\/(?:run-slices|run-slice-pr-delivery|slice-pr)/.test(file)
-    ) {
-      selected.add(entrypoints);
-      selected.add(deliveryCore);
-    } else if (
-      file === 'packages/experiment-records/src/live-slice-collection.mjs' ||
-      file === 'packages/experiment-records/src/live-slice-pr-delivery.mjs'
-    ) {
-      selected.add(entrypoints);
+      selected.add(orchestratorDaemon);
     } else return full('包含共享代码、配置或未映射的变更');
   }
   if (selected.size) return { mode: 'selected', reason: '变更命中集成用例', suites: [...selected].sort() };
@@ -182,23 +135,9 @@ const hex = value => typeof value === 'string' && /^[0-9a-f]{40}$/.test(value);
 export function expandMatrixSuites(selection) {
   if (!selection || !Array.isArray(selection.suites) || !selection.suites.length) return [];
   if (selection.mode === 'full') {
-    return [
-      readOnly,
-      continuation,
-      deliveryCore,
-      `${entrypoints}:1/2`,
-      `${entrypoints}:2/2`,
-    ];
+    return [orchestratorDaemon];
   }
-  const expanded = [];
-  for (const suite of selection.suites) {
-    if (suite === entrypoints) {
-      expanded.push(`${entrypoints}:1/2`, `${entrypoints}:2/2`);
-    } else {
-      expanded.push(suite);
-    }
-  }
-  return expanded;
+  return [...selection.suites];
 }
 
 function gitAuthArgs(env) {
@@ -399,12 +338,9 @@ function verify(env) {
   appendFileSync(env.GITHUB_STEP_SUMMARY,
     `### 交付验证\n\n候选 \`${versions.headSha}\`，目标 \`${versions.baseSha}\`，实际检出 \`${versions.testedSha}\`。\n\n${selection.reason}。集成用例：${selection.suites.join('、') || '本次不适用'}。\n`);
   if (selection.suites.length) {
-    run('npm', ['run', 'experiment:setup'], env);
-    const cli = path.join(git('rev-parse', '--path-format=absolute', '--git-common-dir'), 'experiment-tools', 'temporal');
-    const testEnv = { ...env, TEMPORAL_CLI: cli };
-    if (selection.mode === 'full') run('npm', ['run', 'test:integration'], testEnv);
-    else if (selection.suites.length > 1) run(process.execPath, ['scripts/run-integration.mjs', ...selection.suites], testEnv);
-    else run(process.execPath, [selection.suites[0]], testEnv);
+    if (selection.mode === 'full') run('npm', ['run', 'test:integration'], env);
+    else if (selection.suites.length > 1) run(process.execPath, ['scripts/run-integration.mjs', ...selection.suites], env);
+    else run(process.execPath, [selection.suites[0]], env);
   }
   writeFileSync(path.join(env.RUNNER_TEMP, 'delivery-verification.json'), JSON.stringify({
     ...receipt, status: 'passed', basicChecks: ['npm run check:architecture', 'npm test'],

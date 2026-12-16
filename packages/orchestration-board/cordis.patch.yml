@@ -1,0 +1,3 @@
+- insert:
+    - id: xieshu-v2-orchestration-board
+      name: '@xieshu-v2/orchestration-board'

@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { machineCredential } from './communication-access.mjs';
 import { communicationClient } from './communication-http.mjs';
-import { Client, Connection, WorkflowNotFoundError } from '@temporalio/client';
 import { listActiveWriters } from '../agents/writer-claims.mjs';
 import { command, sourceRepo } from '../agents/native-orca.mjs';
 import { requiredJob } from '../github/candidate-check.mjs';
@@ -67,12 +66,12 @@ export async function inspectWiring(project, request = api) {
   return {report: item('项目接入', 'pass', '目标分支、清单和 workflow 一致', evidence), observed};
 }
 
-async function temporalCheck(address) {
-  const connection = await Connection.connect({address, connectTimeout: '5s'});
-  try {
-    await connection.workflowService.describeNamespace({namespace: 'default'});
-    return item('Temporal', 'pass', '可连接交付使用的 default 命名空间', {address, namespace: 'default'});
-  } finally { await connection.close(); }
+async function daemonHealthCheck(apiUrl) {
+  const res = await fetch(apiUrl.replace(/\/$/, '') + '/v1/service', { signal: AbortSignal.timeout(3_000) });
+  if (res.status === 401 || res.ok) {
+    return item('xieshu-daemon', 'pass', '本机常驻编排守护进程可达', { api: apiUrl });
+  }
+  return item('xieshu-daemon', 'unknown', 'xieshu-daemon 响应异常', { api: apiUrl, status: res.status });
 }
 
 async function accessCheck(profile, request) {
@@ -173,16 +172,18 @@ export async function inspectWakeSender(repository, env = process.env) {
     state ?? '网关尚未提供发件健康快照');
 }
 
-export async function projectHealth(project, {request = api, address,
-  findOrca = sourceRepo, inspectTemporal = temporalCheck, inspectSender = inspectWakeSender} = {}) {
+export async function projectHealth(project, {request = api,
+  findOrca = sourceRepo,
+  daemonApi = process.env.XIESHU_DAEMON_API ?? process.env.XIESHU_COMMUNICATION_API ?? 'http://127.0.0.1:4330',
+  inspectDaemon = daemonHealthCheck,
+  inspectSender = inspectWakeSender} = {}) {
   const {profile} = project;
-  const temporalAddress = address || process.env.TEMPORAL_ADDRESS || project.temporalAddress;
   const checks = await Promise.all([
     profile.workflow ? check('项目接入', async () => (await inspectWiring(project, request)).report) :
       check('项目接入', async () => {
         const observed = await observeBasicProject(profile, request);
         return observed.repositoryId === project.repositoryId
-          ? item('项目接入', 'pass', '只读验收的仓库与目标分支一致', observed)
+          ? item('项目接入', 'pass', '仓库与目标分支一致', observed)
           : item('项目接入', 'blocked', '登记后的 GitHub 仓库身份已变化', observed);
       }),
     profile.workflow ? check('GitHub 访问', () => accessCheck(profile, request)) :
@@ -195,8 +196,7 @@ export async function projectHealth(project, {request = api, address,
 
     }),
     check('4330 唤醒发件身份', () => inspectSender(profile.repository)).then(report => ({...report, blocking: false})),
-    temporalAddress ? check('Temporal', () => inspectTemporal(temporalAddress)) :
-      item('Temporal', 'unknown', '项目未登记 Temporal 地址，也未设置 TEMPORAL_ADDRESS'),
+    check('xieshu-daemon', () => inspectDaemon(daemonApi)).then(report => ({...report, blocking: false})),
     profile.workflow ? check('项目 CI', () => recentCi(project, request)).then(report => ({...report, blocking: false})) :
       {...item('项目 CI', 'unconfigured', '项目未配置单 PR 容器'), blocking: false},
     check('项目依赖', () => dependencyCheck(project, request)).then(report => ({...report, blocking: false})),
@@ -204,78 +204,15 @@ export async function projectHealth(project, {request = api, address,
   return {checkedAt: new Date().toISOString(), checks};
 }
 
-const terminalWorkflowStatuses = new Set(['COMPLETED', 'FAILED', 'CANCELED', 'TERMINATED', 'TIMED_OUT']);
-
-function matchesOperationType(operation, workflowType, binding, taskQueue) {
-  if (operation.type !== 'issueTaskIntake') return workflowType === operation.type;
-  if (!binding) return false;
-  const acceptance = operation.intakeRequest?.acceptance ?? operation.acceptance;
-  const coordinationOnly = operation.intakeRequest?.coordinationOnly ?? operation.coordinationOnly;
-  if (operation.engineVersion === 'v2') {
-    return workflowType === 'deliveryCoreV2' && !acceptance && !coordinationOnly &&
-      (!operation.intakeRequest || operation.intakeRequest.engineVersion === 'v2') &&
-      binding.engineVersion === 'v2' && !binding.acceptance && !binding.coordinationOnly &&
-      binding.workflowId + '-intake' === operation.workflowId &&
-      (operation.intakeRequest?.workflowId === undefined || binding.workflowId === operation.intakeRequest.workflowId) &&
-      (operation.intakeRequest?.issue === undefined || binding.issue === operation.intakeRequest.issue) &&
-      (taskQueue === undefined || taskQueue === 'xieshu-v2-' + operation.workflowId);
-  }
-  if (workflowType === 'issueTaskIntake') return true;
-  if (workflowType === 'readOnlyAcceptance') {
-    return acceptance === 'read-only' && !coordinationOnly &&
-      binding.acceptance === 'read-only' && !binding.coordinationOnly;
-  }
-  return workflowType === 'issueCoordination' && coordinationOnly === true && !acceptance &&
-    binding.coordinationOnly === true && !binding.acceptance;
-}
-
-export async function inspectOperations(operations) {
+export async function inspectOperations(operations, { store } = {}) {
+  if (!store?.orchestrator) return [];
   const live = operations.filter(operation => operation.state === 'reserved' && !operation.discarded && operation.type !== 'writer');
   const observations = [];
-  for (const [address, group] of Map.groupBy(live, operation => operation.address)) {
-    let connection;
-    try {
-      connection = await Connection.connect({address, connectTimeout: '5s'});
-      const client = new Client({connection});
-      for (const operation of group) {
-        try {
-          if (operation.runId !== undefined && (typeof operation.runId !== 'string' || !operation.runId)) continue;
-          const handle = operation.runId
-            ? client.workflow.getHandle(operation.workflowId, operation.runId)
-            : client.workflow.getHandle(operation.workflowId);
-          const info = await handle.describe();
-          if (operation.runId && info.runId !== operation.runId) continue;
-          const statusName = info.status?.name;
-          if (statusName !== 'RUNNING' && !terminalWorkflowStatuses.has(statusName)) continue;
-          const {events} = await client.workflow.getHandle(operation.workflowId, info.runId).fetchHistory();
-          const start = events[0]?.workflowExecutionStartedEventAttributes;
-          if (start?.originalExecutionRunId && start.originalExecutionRunId !== info.runId) continue;
-          if (info.type && start?.workflowType?.name && info.type !== start.workflowType.name) continue;
-          const data = start?.input?.payloads?.[0]?.data;
-          let binding;
-          try { binding = data && JSON.parse(Buffer.from(data).toString()); }
-          catch { continue; }
-          const digest = binding?.profileDigest ?? binding?.deliveries?.[0]?.input?.profileDigest;
-          if (!matchesOperationType(operation, start?.workflowType?.name, binding, start?.taskQueue?.name ?? info.taskQueue) ||
-              typeof operation.repository !== 'string' || !operation.repository || binding?.repository !== operation.repository ||
-              typeof operation.profileDigest !== 'string' || !operation.profileDigest || digest !== operation.profileDigest) continue;
-          let state = statusName === 'RUNNING' ? 'reserved' : 'done';
-          let publicationMerged;
-          if (statusName === 'COMPLETED' &&
-              ['parallelSliceCollection', 'slicePrDelivery'].includes(operation.type)) {
-            const result = await client.workflow.getHandle(operation.workflowId, info.runId).result();
-            if (operation.type === 'slicePrDelivery') publicationMerged = result.phase === 'merged';
-            else if (result.phase === 'ready-for-integration') state = 'awaiting-publication';
-          }
-          observations.push({...operation, runId: info.runId, state, ...(publicationMerged !== undefined && {publicationMerged})});
-        } catch (error) {
-          if (!(error instanceof WorkflowNotFoundError)) throw error;
-          // A missing receipt is still an admission; an operator can retry the same start.
-        }
-      }
-    } catch {
-      // Preserve outstanding operations when Temporal cannot confirm their outcome.
-    } finally { if (connection) await connection.close(); }
+  for (const operation of live) {
+    const run = store.orchestrator.getRun(operation.runId ?? operation.workflowId);
+    if (!run) continue;
+    const state = ['completed', 'failed', 'cancelled'].includes(run.status) ? 'done' : 'reserved';
+    observations.push({ ...operation, runId: run.runId, state });
   }
   return observations;
 }

@@ -3,7 +3,19 @@ import { promisify } from 'node:util';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { ApplicationFailure } from '@temporalio/activity';
+
+export class ApplicationFailure extends Error {
+  constructor(message, type, nonRetryable = false, details = []) {
+    super(message);
+    this.name = 'ApplicationFailure';
+    this.type = type;
+    this.nonRetryable = nonRetryable;
+    this.details = details;
+  }
+  static create({ message, type, details = [], nonRetryable = false }) {
+    return new ApplicationFailure(message, type, nonRetryable, details);
+  }
+}
 
 const execFile = promisify(execFileCallback);
 const activityModule = new URL('../../src/github/activities.mjs', import.meta.url).href;

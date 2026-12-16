@@ -11,12 +11,11 @@ import { defineGate } from './index.mjs';
 const fixtureRepository = 'wug7077-boop/xieshu-v2-fixture';
 
 async function health(context) {
-  const {registration, tree, readOperation, address, readHistory} = context;
+  const {registration, tree, store, readOperation, readHistory} = context;
   try {
     const policy = worktreePathPolicy(registration, tree, readOperation);
     if (!policy) return {status: 'unavailable', detail: '该工作树不是带路径快照的普通工单工作树', observedAt: new Date().toISOString()};
-    const publication = await readPublication({profile: registration.profile, tree, policy,
-      address: readOperation(policy.taskId + '-intake')?.address ?? address, readHistory});
+    const publication = await readPublication({profile: registration.profile, tree, policy, store, readHistory});
     return {status: publication.status === 'verified' ? 'healthy' : publication.status,
       observedAt: new Date().toISOString(), detail: publication.detail,
       evidence: {policyVersion: policy.version, taskId: policy.taskId, publication}};

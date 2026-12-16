@@ -188,12 +188,13 @@
       "script": "test:integration",
       "anchor": "scripts/run-integration.mjs",
       "anchors": [
-        "bin/setup-experiment.sh"
+        "test/integration/orchestrator-daemon.mjs"
       ],
       "testFiles": [
-        "test/delivery-verification.test.mjs"
+        "test/delivery-verification.test.mjs",
+        "test/orchestrator-e2e.test.mjs"
       ],
-      "description": "真实 Temporal 交付流程集成回归（PR 按路径选集，批准重测与合并队列全量）"
+      "description": "纯 Node 微编排守护进程与四类并发流集成回归（PR 按路径选集，批准重测与合并队列全量）"
     },
     {
       "id": "xieshu.arch-docs",
@@ -241,14 +242,15 @@
       "anchor": "bin/experiment.mjs",
       "anchors": [
         "bin/product-flows.mjs",
-        "bin/setup-experiment.sh"
+        "test/orchestrator-e2e.test.mjs"
       ],
       "workflow": ".github/workflows/experiment.yml",
       "job": "experiment",
       "testFiles": [
-        "test/experiment-event-evidence.test.mjs"
+        "test/experiment-event-evidence.test.mjs",
+        "test/orchestrator-e2e.test.mjs"
       ],
-      "description": "16 场景对照迭代试验与主线产品流程图生成"
+      "description": "纯 Node 微编排内核场景对照试验与主线产品流程图生成"
     },
     {
       "id": "xieshu.hook-closure",
@@ -270,7 +272,7 @@
       "description": "C4 五类 Hook 轻量闭包与已审基线审计"
     },
     {
-      "id": "xieshu.replay-history",
+      "id": "xieshu.orchestrator-hardening",
       "pillar": "test",
       "timings": [
         "local-ci",
@@ -279,12 +281,18 @@
       ],
       "kind": "custom",
       "custom": true,
-      "command": "node --test test/replay-history.test.mjs",
-      "anchor": "test/replay-history.test.mjs",
-      "testFiles": [
-        "test/replay-history.test.mjs"
+      "command": "node --test test/orchestrator-kernel.test.mjs test/orchestrator-e2e.test.mjs test/orchestrator-hardening.test.mjs",
+      "anchor": "test/orchestrator-hardening.test.mjs",
+      "anchors": [
+        "src/domain/orchestrator-kernel.mjs",
+        "src/control/orchestrator/scheduler.mjs"
       ],
-      "description": "Temporal Workflow 脱敏历史重放确定性回归"
+      "testFiles": [
+        "test/orchestrator-kernel.test.mjs",
+        "test/orchestrator-e2e.test.mjs",
+        "test/orchestrator-hardening.test.mjs"
+      ],
+      "description": "微编排 6 原语内核、四类可插拔流与冷重启/并发/鉴权加固回归"
     }
   ],
   "ciBindings": [
@@ -340,7 +348,7 @@
       ],
       "gates": [
         "test",
-        "xieshu.replay-history"
+        "xieshu.orchestrator-hardening"
       ],
       "required": true,
       "reportPath": ".xieshu/reports/gate-report.json"

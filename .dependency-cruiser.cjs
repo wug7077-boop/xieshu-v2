@@ -10,11 +10,11 @@ const npmRoot = '(?:^|(?:^|/)node_modules/)';
 const externalClients = `${npmRoot}(@octokit/|@temporalio/(client|worker|activity)(/|$)|undici(/|$))`;
 const dshPackages = `${npmRoot}(@deepseek-ai/|@cordisjs/|cordis(/|$))`;
 const browserClients = '^packages/[^/]+/client/';
-const workbenchPackages = '^packages/(agent-profiles|container-config|ci-panorama|communication|document-governance|experiment-workbench|gate-diagnostics|investigations|issue-observer|precommit-workbench|project-admin|repo-governance|workbench-shell|worktrees)/';
+const workbenchPackages = '^packages/(agent-profiles|container-config|ci-panorama|communication|document-governance|experiment-workbench|gate-diagnostics|investigations|issue-observer|orchestration-board|precommit-workbench|project-admin|repo-governance|workbench-shell|worktrees)/';
 // Additional page bundles inherit the boundary for their entire package, including server code.
 const discoveredPageBundles = fs.globSync('packages/*/client')
   .map(dir => `^packages/${escapeRegExp(path.basename(path.dirname(dir)))}/`);
-const controlCommands = '^bin/(project|delivery|run-task|issue-task-controller|governance-worker-process|xieshu|[^/]+-hook)\\.mjs$';
+const controlCommands = '^bin/(project|delivery|run-task|xieshu|[^/]+-hook)\\.mjs$';
 const gitHook = '^src/agents/git-hook-check\\.mjs$';
 const runtimeConditions = ['import', 'require', 'node', 'default'];
 
@@ -71,7 +71,7 @@ const knownDshBundles = [
   'agent-profiles', 'ci-panorama', 'communication', 'container-config',
   'document-governance', 'experiment-records', 'experiment-runner',
   'experiment-workbench', 'gate-diagnostics', 'investigations',
-  'issue-observer', 'precommit-workbench', 'project-admin', 'repo-governance', 'worktrees',
+  'issue-observer', 'orchestration-board', 'precommit-workbench', 'project-admin', 'repo-governance', 'worktrees',
 ];
 const knownSharedLibraries = [
   'daemon-client', 'experiment-trace', 'project-console', 'workbench-shell',
@@ -143,22 +143,19 @@ module.exports = {
     {
       name: 'domain-explicit-input',
       severity: 'error',
-      comment: '由控制端或 Activity 读取外部事实，再显式传给领域规则。',
+      comment: '由控制端读取外部事实，再显式传给领域规则与纯内核函数。',
       from: { path: '^src/(domain|platform/contracts)/' },
       to: { reachable: true, path: [
         ioModules, externalClients, dshPackages, deliveryAdapters,
-        '^src/engine/', '^bin/', '^packages/', `${npmRoot}@temporalio/`,
+        '^bin/', '^packages/', `${npmRoot}@temporalio/`,
       ] },
     },
     {
-      name: 'workflow-activity-boundary',
+      name: 'no-temporal-dependency',
       severity: 'error',
-      comment: '用 Temporal Activity 代理请求外部操作，在 Worker 入口装配适配器。',
-      from: { path: '^src/engine/' },
-      to: { reachable: true, path: [
-        deliveryAdapters, deliveryCommands, ioModules, externalClients, dshPackages, '^packages/',
-        `${npmRoot}@temporalio/(?!workflow(/|$))`,
-      ] },
+      comment: '编排已按 ADR-0004 收敛至本机单进程微编排内核（xieshu-daemon），禁止重新引入 @temporalio/* 依赖。',
+      from: { path: '^(src|bin|packages)/' },
+      to: { path: `${npmRoot}@temporalio/` },
     },
     {
       name: 'backend-no-workbench',
@@ -246,7 +243,7 @@ module.exports = {
       name: 'project-tools-use-controller-command',
       severity: 'error',
       comment: '项目工具、工作树盘点与调查详情使用受限的控制端命令，复用原项目登记和交付规则；任务对话页面只经 HTTP 代理接入独立的控制端沟通接口。',
-      from: { path: '^packages/(project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|investigations|worktrees|communication|issue-observer|agent-profiles|container-config|repo-governance)/' },
+      from: { path: '^packages/(project-admin|document-governance|project-console|precommit-workbench|gate-diagnostics|investigations|worktrees|communication|issue-observer|orchestration-board|agent-profiles|container-config|repo-governance)/' },
       to: { reachable: true, path: [
         deliveryAdapters, '^bin/', externalClients, '^src/engine/', '^packages/experiment-(records|runner|workbench)/',
       ] },

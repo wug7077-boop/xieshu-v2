@@ -161,7 +161,7 @@ npm run project -- communication continuation-verify "$REPO" --issue "$PARENT" -
 
 任务对话时间线记录交付关键里程碑：已发现候选进入门禁评估、PR 已就绪正在检查 CI、候选已打回等待返修、需同步最新主线、审查停损等待人工裁决、等待人工合并批准、已合入主线，以及交付已取消、交付已结项和交付执行失败，可查看 PR、完整候选 SHA 和合并提交。门禁评估、CI 检查、返修与同步主线固定只写时间线，不产生唤醒或待办。只有续办已登记且可核对为独立主协调会话时，待批准、审查停损、合入与终态通知才发送一次；线程绑定交付执行会话、缺少续办登记或执行会话身份无法核对时，仅保留时间线记录。主协调会话收到待批准或审查停损通知后用 `communication read` 回读。收到合入、取消、结项或失败通知后用 `communication show` 指定原事项回读，即使原会话席位已释放也可办理。回读后用 `communication ack --sequence <事件序号>` 确认已读，推进态收敛到等待人工办理或终态。
 
-4330 停机时交付 Run 继续写本地登记库。恢复后 4330 依序投影已保存的跃迁和唤醒。原 Run 取消后，同键重试回读已保存的回执或终态裁决。操作端可用原开工回执的 `registration` 查询 Workflow 状态和 `publishedSequence`。[原 Run 裁决](../reference/architecture-delivery-flow.md#52-版本隔离与原-run-裁决)
+4330 停机时交付 Run 继续写本地登记库。恢复后 4330 依序投影已保存的跃迁和唤醒。原 Run 取消后，同键重试回读已保存的回执或终态裁决。操作端可用原开工回执的 `registration` 查询 Workflow 状态和 `publishedSequence`。[分离式门禁与原 Run 裁决](../reference/architecture-delivery-flow.md#分离式门禁-spi)
 
 ## 主 Agent 停靠与异常报告
 

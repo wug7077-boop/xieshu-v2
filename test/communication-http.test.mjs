@@ -14,7 +14,6 @@ import { workbenchCommands } from '../src/control/workbench-commands.mjs';
 import { grantAccess, machineCredential } from '../src/control/communication-access.mjs';
 import { manageCommunicationHooks, runCommunicationHook } from '../src/control/communication-hook.mjs';
 import { communicationService } from '../src/control/communication.mjs';
-import { consumeDeliveryTransitions } from '../src/control/delivery-transition-consumer.mjs';
 import { communicationError, communicationThreadId } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { containerConfigMigrationKey, openProjectStore } from '../src/control/project-store.mjs';
@@ -29,55 +28,6 @@ import { structuredSessionFixture, workingChat } from './fixtures/structured-ses
 const repository = 'acme/demo';
 const session = '11111111-1111-4111-8111-111111111111';
 const other = '22222222-2222-4222-8222-222222222222';
-
-test('the task conversation HTTP timeline exposes V2 delivery milestones', async t => {
-  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-milestones-'));
-  const store = openProjectStore(path.join(home, 'registry.sqlite'));
-  let listening;
-  t.after(async () => {
-    await listening?.close();
-    store.close();
-    await rm(home, {recursive: true, force: true});
-  });
-  store.put({state: 'active', profile: {repository}});
-  const service = communicationService(store);
-  const thread = service.bind({repository, issue: 7, session});
-  const {threadId} = thread;
-  const runId = 'original-v2-run';
-  const workflowId = threadId + '-intake';
-  store.putOperation(repository, {id: workflowId, workflowId, runId, engineVersion: 'v2', type: 'issueTaskIntake', state: 'reserved'});
-  store.putCommunicationThread({...thread, continuation: {intakeRunId: runId, sessionId: session}});
-  const sha = 'a'.repeat(40);
-  const mergeSha = 'b'.repeat(40);
-  const target = {pr: 17, sha, reportId: `${session}#entry:1:${sha}`};
-  const phases = ['launching', 'evaluating-gates', 'evaluating-gates', 'checking-ci', 'awaiting-approval',
-    'rechecking-for-merge', 'checking-ci', 'awaiting-approval', 'merged', 'merged'];
-  for (const [index, phase] of phases.entries()) {
-    store.appendTransitionEvent({stream: threadId, epoch: runId, workflowId, threadId, runId, repository,
-      engineVersion: 'v2', sequence: index + 1, kind: 'delivery.' + phase,
-      payload: {state: {phase, target, ...(phase === 'merged' && {mergeSha})},
-        continuation: {mode: phase === 'merged' ? 'closed' : 'active', sessionId: session, items: []}}});
-  }
-  assert.equal(consumeDeliveryTransitions(store), phases.length);
-  assert.equal(consumeDeliveryTransitions(store), 0);
-
-  listening = await listenCommunication(service, {port: 0});
-  const env = {XIESHU_COMMUNICATION_HOME: home};
-  grantAccess(store, {role: 'workbench', repository, threadId, api: listening.url, env});
-  const {token} = machineCredential('workbench', undefined, env);
-  const client = communicationClient(listening.url, {token});
-  const view = await client.view(threadId);
-  const milestones = view.events.filter(event => event.type === 'delivery.changed');
-  assert.deepEqual(milestones.map(event => event.delivery), [
-    {state: 'active', phase: 'evaluating-gates', sha},
-    {state: 'active', phase: 'checking-ci', pr: 17, sha},
-    {state: 'active', phase: 'awaiting-approval', pr: 17, sha},
-    {state: 'ended', phase: 'merged', pr: 17, sha, mergeSha},
-  ]);
-  assert.ok(milestones[0].sequence < milestones[1].sequence);
-  assert.deepEqual(milestones.map(event => event.timelineOnly), [true, true, true, true]);
-  assert.deepEqual(view.thread.mergedDelivery, {pr: 17, sha, mergeSha});
-});
 
 async function command(args, env, input, {program = process.execPath, ...options} = {}) {
   const p = spawn(program,args,{env,stdio:['pipe','pipe','pipe'],...options});

@@ -318,7 +318,7 @@ export function finalizeCiCodeGovernance({
   const hasIntegration = env.HAS_INTEGRATION === 'true';
   const integrationOk = env.INTEGRATION_RESULT === 'success';
 
-  const authoritativeCiGates = new Set(['test', 'xieshu.replay-history', 'test:integration', 'xieshu.code-governance']);
+  const authoritativeCiGates = new Set(['test', 'xieshu.orchestrator-hardening', 'test:integration', 'xieshu.code-governance']);
   const assembledGates = [];
   const seen = new Set();
   for (const entry of staticGates) {
@@ -343,16 +343,16 @@ export function finalizeCiCodeGovernance({
     });
   }
 
-  if (!seen.has('xieshu.replay-history')) {
-    seen.add('xieshu.replay-history');
+  if (!seen.has('xieshu.orchestrator-hardening')) {
+    seen.add('xieshu.orchestrator-hardening');
     assembledGates.push({
-      id: 'xieshu.replay-history',
+      id: 'xieshu.orchestrator-hardening',
       status: unitOk ? 'pass' : 'fail',
       durationMs: 0,
-      violations: unitOk ? [] : [{ code: 'ci-job-failed', message: `unit-tests（含 replay-history）未通过：${env.UNIT_RESULT || 'unknown'}` }],
+      violations: unitOk ? [] : [{ code: 'ci-job-failed', message: `unit-tests（含 orchestrator-hardening）未通过：${env.UNIT_RESULT || 'unknown'}` }],
       skipped: false,
-      command: 'node --test test/replay-history.test.mjs',
-      anchor: 'test/replay-history.test.mjs',
+      command: 'node --test test/orchestrator-kernel.test.mjs test/orchestrator-e2e.test.mjs test/orchestrator-hardening.test.mjs',
+      anchor: 'test/orchestrator-hardening.test.mjs',
     });
   }
 

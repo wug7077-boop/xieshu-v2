@@ -3,10 +3,10 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { acceptanceDefinition } from '../src/business/acceptance/definition.mjs';
 import { openProjectStore, singlePrPathFloor, validateContainerFloor } from '../src/control/project-store.mjs';
-import { sliceClaimBinding } from '../src/control/run-slices.mjs';
 import { bindPathPolicy, bindWorktreeScope } from '../src/domain/path-policy.mjs';
+
+const acceptanceCapabilities = ['read-only-workspace', 'communication-thread', 'acceptance-report'];
 import {
   DEFAULT_MAX_REVIEW_ROUNDS as DELIVERY_DEFAULT_MAX_REVIEW_ROUNDS,
   MAX_MAX_REVIEW_ROUNDS as DELIVERY_MAX_MAX_REVIEW_ROUNDS,
@@ -289,15 +289,9 @@ test('a legacy floor can bind through each slice without binding the whole floor
     containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
   const legacyFloor = singlePrPathFloor(store, project);
   assert.throws(() => bindWorktreeScope(repository, workflowId, undefined, legacyFloor), violation);
-  const slicePaths = [['docs/b'], ['docs/c']];
-  const bindSlices = floor => Promise.all(slicePaths.map((paths, i) =>
-    sliceClaimBinding({repository, workflowId}, {id: `slice-${i}`}, paths, floor)));
-  assert.deepEqual((await bindSlices(legacyFloor)).map(binding => binding.pathPolicy.allowlist), slicePaths);
-
   const child = {containerId: 'single-pr-default', businessType: 'single-pr', declared};
   const {effectivePathFloor} = resolveContainerConfig({...child, projectPathAllowlist});
   assert.deepEqual(effectivePathFloor, legacyFloor);
-  assert.deepEqual(await bindSlices(effectivePathFloor), await bindSlices(legacyFloor));
   const projectPathPolicy = {rules: [{id: 'project.private', path: 'private/'}]};
   assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist, projectPathPolicy}), []);
   assert.throws(() => resolveContainerConfig({...child, projectPathPolicy: {rules: [{id: 'project.docs', path: 'docs/'}]}}), violation);
@@ -392,22 +386,10 @@ test('a legacy project list rejected by ordinary binding does not create a conta
       {mode: 'strict', paths}), /路径白名单含无效路径/);
     assert.equal(bindWorktreeScope(repository, 'governance', undefined, legacyFloor).mode, 'open');
 
-    const slice = floor => sliceClaimBinding({repository, workflowId: 'task'}, {id: 'A'}, ['docs/b'], floor, filename);
-    const {projectId} = store.projectIdentity(repository);
-    const setHook = enabled => store.putContainerConfigOverride(projectId, containerId,
-      {set: {'gitHooks.installationRequested': enabled}},
-      {expectedRevision: store.containerConfigOverride(projectId, containerId).revision});
-    setHook(true);
-    const legacyBinding = await slice(legacyFloor);
-    assert.deepEqual(legacyBinding.pathPolicy.allowlist, ['docs/b']);
-
     const child = {containerId, businessType: 'single-pr'};
     const result = resolveContainerConfig({...child, projectPathAllowlist});
     assert.equal(result.effectivePathFloor, undefined);
     assert.deepEqual(result.guardFloor.effective, {deny: [workflowDeny], allow: paths});
-    assert.deepEqual(await slice(result.effectivePathFloor), legacyBinding);
-    setHook(false);
-    assert.equal(await slice(result.effectivePathFloor), undefined);
     assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist}), []);
   } finally { store.close(); }
 });
@@ -512,7 +494,7 @@ test('container values distinguish explicit overrides, explicit project values a
   const acceptance = resolveContainerConfig({businessType: 'acceptance', projectConfig});
   assert.deepEqual(acceptance.values, {});
   assert.deepEqual(acceptance.sources, {});
-  assert.deepEqual(acceptance.capabilities, acceptanceDefinition.capabilities);
+  assert.deepEqual(acceptance.capabilities, acceptanceCapabilities);
   assert.deepEqual(acceptance.guardFloor.mandatoryNodes, ['read-only-workspace']);
   assert.equal(acceptance.effectivePathFloor, undefined);
 });
@@ -624,7 +606,7 @@ test('shared platform writer nodes apply to writers and do not conflict with acc
   assert.deepEqual(resolveContainerConfig({...containers[0], platformFloor}).guardFloor.mandatoryNodes, writerNodes);
   const acceptance = resolveContainerConfig({...containers[1], platformFloor});
   assert.deepEqual(acceptance.guardFloor.mandatoryNodes, ['read-only-workspace']);
-  assert.deepEqual(acceptance.capabilities, acceptanceDefinition.capabilities);
+  assert.deepEqual(acceptance.capabilities, acceptanceCapabilities);
   assert.equal(acceptance.effectivePathFloor, undefined);
   assert.deepEqual(platformFloor.nodes, {'pretool-r1-r4': true});
 });

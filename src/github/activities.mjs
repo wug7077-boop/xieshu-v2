@@ -2,8 +2,23 @@ import { observeProject, workflowMetadata } from './project-checks.mjs';
 import { readRepoFile, workflowPath } from './project-remote.mjs';
 import { readCandidateCheck } from './candidate-check.mjs';
 import { api, run, openIssueTitle } from './api.mjs';
-import { ApplicationFailure } from '@temporalio/activity';
 import { execFile } from 'node:child_process';
+
+class ApplicationFailure extends Error {
+  constructor(message, type, nonRetryable = false, details = [], options) {
+    super(message, options);
+    this.name = 'ApplicationFailure';
+    this.type = type;
+    this.nonRetryable = nonRetryable;
+    this.details = details;
+  }
+  static nonRetryable(message, type, ...details) {
+    return new ApplicationFailure(message, type, true, details);
+  }
+  static create({ message, type, details = [], nonRetryable = false, cause }) {
+    return new ApplicationFailure(message, type, nonRetryable, details, cause ? { cause } : undefined);
+  }
+}
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';

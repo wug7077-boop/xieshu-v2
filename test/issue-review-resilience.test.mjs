@@ -1,22 +1,14 @@
+import { spawnSync } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { Context } from '@temporalio/activity';
-import { bindDeliveryWriter } from '../src/agents/delivery-writer-binding.mjs';
 import { inspectOrcaWorkerLifecycle, isOrcaWorkerTerminated } from '../src/agents/worker-dispatch.mjs';
 import { communicationCommand } from '../src/control/communication-cli.mjs';
-import { issueDeliveryCoreActivities, issueDeliveryManifest } from '../src/control/issue-delivery-core.mjs';
 import { classifyDeliveryReviewFailure } from '../src/control/issue-review.mjs';
-import { collectIssueWorkerMail } from '../src/control/issue-worker-mail.mjs';
-import { openProjectStore } from '../src/control/project-store.mjs';
-import { parseGateManifest } from '../src/domain/delivery-core.mjs';
 import { normalizeReviewConclusion, reviewerBrief, REVIEW_REPORT_SUBJECT } from '../src/domain/issue-review.mjs';
-import { putSetting } from './fixtures/config-settings.mjs';
 
 const projectBin = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
 const SHA = 'a'.repeat(40);
@@ -266,204 +258,42 @@ test('AC2: inspectOrcaWorkerLifecycle normalizes live/exited/released/failed sta
   assert.equal(isOrcaWorkerTerminated(mismatched), false);
 });
 
-test('AC2: collectIssueWorkerMail preserves structured rejection fields and reviewFeedback v5 vs v4 handles malformed/exited/unavailable safely', async t => {
-  const root = await mkdtemp(path.join(os.tmpdir(), 'xs-review-feedback-478-'));
-  t.after(() => rm(root, {recursive: true, force: true}));
-  const tree = path.join(root, 'worktree');
-  const stateRoot = path.join(root, 'state');
-  const filename = path.join(root, 'registry.sqlite');
-  const repository = 'example/review-resilience';
-  const branch = 'xieshu/issue-478';
-  const threadId = 'issue-478-test';
-  const workflowId = threadId + '-intake';
-  const runId = 'run-intake-478';
-  const workspaceIdentity = 'wt2:local:478';
-  const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'test', allowedPaths: ['app.mjs']};
-
-  execFileSync('git', ['init', '-b', branch, tree], {encoding: 'utf8'});
-  execFileSync('git', ['config', 'user.email', 'test@example.invalid'], {cwd: tree});
-  execFileSync('git', ['config', 'user.name', 'Test'], {cwd: tree});
-  await writeFile(path.join(tree, 'app.mjs'), 'export const v = 1;\n');
-  execFileSync('git', ['add', 'app.mjs'], {cwd: tree});
-  execFileSync('git', ['commit', '-m', 'init'], {cwd: tree});
-  const candidateSha = execFileSync('git', ['rev-parse', 'HEAD'], {cwd: tree, encoding: 'utf8'}).trim();
-
-  const store = openProjectStore(filename);
-  t.after(() => store.close());
-  store.put({profile, state: 'active', onboardPlan: 'plan-1'});
-  store.putOperation(repository, {
-    id: workflowId, workflowId, runId, engineVersion: 'v2',
-    type: 'issueTaskIntake', state: 'reserved', onboardPlan: 'plan-1',
+test('AC2: classifyDeliveryReviewFailure classifies malformed submission, dead worker exit, and transient sender-unavailable', () => {
+  const candidateSha = 'c'.repeat(40);
+  const malformed = classifyDeliveryReviewFailure({
+    delegationId: DELEGATION_ID,
+    sha: candidateSha,
+    rejected: [{
+      messageId: 'msg-bad-side-1',
+      type: 'worker_done',
+      code: 'invalid-review-side',
+      field: 'findings[0].side',
+      actual: 'advisory',
+      error: 'findings[0].side 非法',
+    }],
   });
-  store.putCommunicationThread({
-    threadId, repository, issue: 478, sessionId: MAIN_SESSION,
-    continuation: {intakeRunId: runId, sessionId: MAIN_SESSION, workspaceIdentity},
+  assert.equal(malformed.kind, 'review-malformed-submission');
+  assert.equal(malformed.receipt.recoverable, true);
+  assert.equal(malformed.receipt.code, 'invalid-review-side');
+
+  const exited = classifyDeliveryReviewFailure({
+    delegationId: DELEGATION_ID,
+    sha: candidateSha,
+    lifecycle: {status: 'available', state: 'failed', stage: 'turn_failed', liveness: 'exited', terminalState: 'released'},
+    alerts: [{source: {messageId: 'msg-esc-3'}, reason: 'providerResponseFailed'}],
   });
-  putSetting(store, 'review.dispatchEnabled', true, {repository});
-  const delegation = {
-    threadId,
-    repository,
-    issue: 478,
-    operationId: DELEGATION_ID,
-    status: 'assigned',
-    deliveryReview: true,
-    reviewRequired: true,
-    owner: {mainSessionId: MAIN_SESSION, runId},
-    target: {id: 'repo::review-tree', path: tree},
-    scope: {kind: 'review', baseSha: candidateSha, review: {mode: 'full', diffBaseSha: BASE_SHA}},
-    assignee: {
-      runId: 'run_native_478',
-      taskId: 'task_478',
-      dispatchId: 'ctx_478',
-      sessionId: REVIEWER_SESSION,
-      worktreeId: 'repo::review-tree',
-      sender: {handle: `orca_session_id:${REVIEWER_SESSION}`, paneKey: `structured-agent-session-${REVIEWER_SESSION}:pane-1`},
-    },
-  };
-  store.putIssueDelegation(delegation);
-
-  const taskInput = {
-    workflowId: threadId, repository, issue: 478, branch, baseSha: BASE_SHA,
-    workspaceIdentity, sessionId: MAIN_SESSION, profileDigest: 'p1', pathPolicyDigest: 'pp1',
-  };
-  const taskReceipt = {
-    result: {
-      worktree: {path: tree, branch: 'refs/heads/' + branch, identity: {key: workspaceIdentity}},
-      launch: {outcome: {sessionId: MAIN_SESSION}},
-    },
-  };
-  await bindDeliveryWriter(tree, taskInput, taskReceipt);
-
-  let mailboxMessages = [];
-  let lifecycleReply = {status: 'unavailable', state: null, stage: null, liveness: null, terminalState: null, reason: 'timeout'};
-  const mailRun = async () => JSON.stringify({ok: true, result: {messages: mailboxMessages, count: mailboxMessages.length}});
-
-  t.mock.method(Context, 'current', () => ({info: {workflowExecution: {workflowId, runId}}}));
-
-  const digest = payload => createHash('sha256').update(JSON.stringify(payload)).digest('hex');
-  const v4Manifest = parseGateManifest(issueDeliveryManifest.entries.map(entry =>
-    entry.id === 'review-dispatch' ? {...entry, implementationVersion: 'v1', paramsDigest: digest([entry.id, 'v1'])}
-      : ['candidate-review', 'merge-review'].includes(entry.id)
-        ? {...entry, implementationVersion: 'v4', paramsDigest: digest([entry.id, 'v4'])}
-        : entry));
-
-  const makeActivities = manifest => issueDeliveryCoreActivities({
-    request: {workflowId: threadId, repository, issue: 478, stateRoot, profileDigest: 'p1', pathPolicyDigest: 'pp1', gateManifest: manifest},
-    project: profile,
-    managed: {},
-    filename,
-    runId,
-    collectReviewMail: (s, th, inp, onReport, opts) => collectIssueWorkerMail(s, th, inp, onReport, {...opts, run: mailRun}),
-    inspectWorkerLifecycle: async () => lifecycleReply,
-  });
-
-  const v5Activities = makeActivities(issueDeliveryManifest);
-  const v4Activities = makeActivities(v4Manifest);
-  const v5Gate = issueDeliveryManifest.entries.find(entry => entry.id === 'candidate-review');
-  const v4Gate = v4Manifest.entries.find(entry => entry.id === 'candidate-review');
-  const target = {repository, pr: null, branch, sha: candidateSha, baseSha: BASE_SHA, policyDigest: 'pp1'};
-  const ctxFor = (manifest, gate) => ({
-    instanceId: runId, stage: 'pre-publish', round: 1, target, manifestDigest: manifest.manifestDigest,
-    gate, stageOutcomes: {'review-dispatch': {verdict: 'pass', receipt: {operationId: DELEGATION_ID}}},
-  });
-
-  // 1) Empty mailbox + worker-show unavailable -> MUST stay wait/review-pending (never false-positive exit).
-  const unavailableWait = await v5Activities.evaluateGate(ctxFor(issueDeliveryManifest, v5Gate));
-  assert.equal(unavailableWait.verdict, 'wait');
-  assert.equal(unavailableWait.reason, 'review-pending');
-
-  // 2) Malformed worker_done (side: "advisory") -> v5 returns structured block-for-human; v4 preserves legacy wait.
-  const badMail = {
-    id: 'msg-bad-side-1',
-    sequence: 1,
-    run_id: 'run_native_478',
-    to_handle: 'run:run_native_478',
-    from_handle: delegation.assignee.sender.handle,
-    sender_pane_key: delegation.assignee.sender.paneKey,
-    type: 'worker_done',
-    subject: REVIEW_REPORT_SUBJECT,
-    created_at: '2026-12-15T16:00:00Z',
-    payload: JSON.stringify({taskId: 'task_478', dispatchId: 'ctx_478', outcome: 'succeeded'}),
-    body: JSON.stringify(validConclusion({sha: candidateSha, findings: [validFinding({side: 'advisory'})]})),
-  };
-  mailboxMessages = [badMail];
-
-  const v5Malformed = await v5Activities.evaluateGate(ctxFor(issueDeliveryManifest, v5Gate));
-  assert.equal(v5Malformed.verdict, 'block-for-human');
-  assert.match(v5Malformed.reason, /invalid-review-side/);
-  assert.match(v5Malformed.reason, /findings\[0\]\.side/);
-  assert.equal(v5Malformed.receipt.kind, 'review-malformed-submission');
-  assert.equal(v5Malformed.receipt.recoverable, true);
-  assert.equal(v5Malformed.receipt.messageId, 'msg-bad-side-1');
-  assert.equal(v5Malformed.receipt.type, 'worker_done');
-  assert.equal(v5Malformed.receipt.code, 'invalid-review-side');
-  assert.equal(v5Malformed.receipt.field, 'findings[0].side');
-  assert.equal(v5Malformed.receipt.actual, 'advisory');
-
-  const v4Malformed = await v4Activities.evaluateGate(ctxFor(v4Manifest, v4Gate));
-  assert.equal(v4Malformed.verdict, 'wait');
-  assert.equal(v4Malformed.reason, 'review-pending');
-
-  // 3) Status resubmission on same delegation heals cleanly to pass.
-  mailboxMessages = [badMail, {
-    ...badMail,
-    id: 'msg-status-fix-2',
-    sequence: 2,
-    type: 'status',
-    payload: JSON.stringify({taskId: 'task_478', dispatchId: 'ctx_478'}),
-    body: JSON.stringify(validConclusion({sha: candidateSha, findings: []})),
-  }];
-  const healed = await v5Activities.evaluateGate(ctxFor(issueDeliveryManifest, v5Gate));
-  assert.equal(healed.verdict, 'pass');
-
-  // 4) Silent exit without worker_done (liveness: exited, terminalState: released) -> block-for-human with workerState.
-  mailboxMessages = [];
-  lifecycleReply = {status: 'available', state: 'failed', stage: 'turn_failed', liveness: 'exited', terminalState: 'released'};
-  const exited = await v5Activities.evaluateGate(ctxFor(issueDeliveryManifest, v5Gate));
-  assert.equal(exited.verdict, 'block-for-human');
-  assert.equal(exited.receipt.kind, 'review-worker-exited');
+  assert.equal(exited.kind, 'review-worker-exited');
   assert.equal(exited.receipt.recoverable, true);
-  assert.deepEqual(exited.receipt.workerState, {state: 'failed', stage: 'turn_failed', liveness: 'exited', terminalState: 'released'});
+  assert.equal(exited.receipt.alert?.reason, 'providerResponseFailed');
 
-  // 5) Native escalation alone while worker-show is unavailable MUST stay wait/review-pending (no false-positive exit).
-  lifecycleReply = {status: 'unavailable', state: null, stage: null, liveness: null, terminalState: null, reason: 'timeout'};
-  mailboxMessages = [{
-    id: 'msg-esc-3',
-    sequence: 3,
-    run_id: 'run_native_478',
-    to_handle: 'run:run_native_478',
-    from_handle: delegation.assignee.sender.handle,
-    sender_pane_key: null,
-    type: 'escalation',
-    subject: 'Worker stopped on an error without reporting',
-    created_at: '2026-12-15T16:05:00Z',
-    payload: JSON.stringify({
-      taskId: 'task_478', dispatchId: 'ctx_478',
-      handle: delegation.assignee.sender.handle, sessionId: REVIEWER_SESSION,
-      turnOutcome: 'failure', failureKind: 'providerResponseFailed',
-    }),
-    body: 'provider failed',
-  }];
-  const unavailableWithAlert = await v5Activities.evaluateGate(ctxFor(issueDeliveryManifest, v5Gate));
-  assert.equal(unavailableWithAlert.verdict, 'wait');
-  assert.equal(unavailableWithAlert.reason, 'review-pending');
+  const unavailable = classifyDeliveryReviewFailure({
+    delegationId: DELEGATION_ID,
+    sha: candidateSha,
+    lifecycle: {status: 'unavailable', state: null, stage: null, liveness: null, terminalState: null},
+    alerts: [{source: {messageId: 'msg-esc-3'}, reason: 'providerResponseFailed'}],
+  });
+  assert.equal(unavailable, null);
 
-  // 5b) Once worker-show confirms termination, read-only native escalation alert is attached to diagnostics.
-  lifecycleReply = {status: 'available', state: 'failed', stage: 'turn_failed', liveness: 'exited', terminalState: 'released'};
-  const alerted = await v5Activities.evaluateGate(ctxFor(issueDeliveryManifest, v5Gate));
-  assert.equal(alerted.verdict, 'block-for-human');
-  assert.equal(alerted.receipt.kind, 'review-worker-exited');
-  assert.equal(alerted.receipt.alert.reason, 'providerResponseFailed');
-  assert.equal(alerted.receipt.alert.messageId, 'msg-esc-3');
-  assert.match(alerted.reason, /alert=providerResponseFailed/);
-
-  // 6) Live worker with an earlier escalation stays wait/review-pending.
-  lifecycleReply = {status: 'available', state: 'ready', stage: 'input_accepted', liveness: 'live', terminalState: 'active'};
-  const liveDespiteAlert = await v5Activities.evaluateGate(ctxFor(issueDeliveryManifest, v5Gate));
-  assert.equal(liveDespiteAlert.verdict, 'wait');
-  assert.equal(liveDespiteAlert.reason, 'review-pending');
-
-  // 7) Transient sender-unavailable rejection returns read-unavailable instead of malformed block.
   const senderUnavailable = classifyDeliveryReviewFailure({
     delegationId: DELEGATION_ID,
     sha: candidateSha,

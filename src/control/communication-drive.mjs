@@ -1,10 +1,7 @@
-import { isDeepStrictEqual } from 'node:util';
 import { existsSync } from 'node:fs';
 import { deliveryTerminalPhase, mainAgentDrive } from '../domain/main-agent-drive.mjs';
-import { canVerifyChildMerge, continuationItems } from '../domain/issue-continuation.mjs';
 import { digest } from './communication-access.mjs';
 import { investigationState } from './investigation-events.mjs';
-import { settleWakeItems } from './wake-outbox.mjs';
 import { openProjectStore } from './project-store.mjs';
 
 export function threadDeliveryTerminal(store, thread, snapshot = store.threadDriveSnapshot(thread.threadId)) {
@@ -63,28 +60,11 @@ export function communicationDrive(store, {thread, events, requests, delegations
     drive.pending.map(item => item.id).sort()]))};
 }
 
-function readyItem(item) {
-  return {id: item.id, ...(item.step?.next && {next: item.step.next}),
-    ...(canVerifyChildMerge(item) && {verifyMerge: true}),
-    ...(item.evidence?.answer?.sequence && {answerSequence: item.evidence.answer.sequence})};
-}
-
-function trackedItem(item) {
-  return {...readyItem(item), ...(item.claim && {claim: {operationKey: item.claim.operationKey}}),
-    ...(item.result && {result: true})};
-}
-
-function trackingOf(status) {
-  return {mode: status.mode, items: (status.items ?? []).filter(item => item.claim || item.result).map(trackedItem)};
-}
-
 function snapshotFor(store, threadId, intakeRunId) {
   const current = store.threadDriveSnapshot(threadId);
   return current && current.intakeRunId === intakeRunId ? current : {intakeRunId, revision: 0};
 }
 
-// The task controller already holds the result of the verified original Run. Persist it for
-// later hook reads, including threads that never registered continuation.
 export function recordDriveTerminal(filename, {threadId, repository, issue, intakeRunId}, result) {
   const {pr, sha, mergeSha} = result ?? {};
   const phase = deliveryTerminalPhase({state: 'ended', phase: result?.phase});
@@ -108,49 +88,4 @@ export function recordDriveTerminal(filename, {threadId, repository, issue, inta
       if (phase === 'merged' && !thread.mergedDelivery) store.putCommunicationThread({...thread, mergedDelivery: {pr, sha, mergeSha}});
     });
   } finally { store.close(); }
-}
-
-// Called inside the Activity's local transaction. Only the observation ages out. The operator's
-// mode and accepted claim/result receipts stay usable when a poll is late or the Worker restarts.
-export function recordDriveObservation(store, thread, {registration, plan, facts, status, revision, observedAt}) {
-  const intakeRunId = registration.intakeRunId;
-  const current = snapshotFor(store, thread.threadId, intakeRunId);
-  const {observedAt: previousAt = 0, ...prior} = current;
-  if (observedAt < previousAt) return;
-  const {delivery, children} = facts;
-  const next = {...prior, delivery: delivery ?? null,
-    children: plan.steps.filter(step => children?.[step.id]?.state === 'active')
-      .map(step => ({state: 'active', issue: step.childIssue, runId: step.childRunId})),
-    ready: facts.hold ? [] : continuationItems(plan, facts).filter(item => item.ready).map(readyItem),
-  };
-  if (status && revision === current.revision) next.tracking = trackingOf(status);
-  // Keep the freshness lease current without rewriting an unchanged row on every iteration.
-  if (!isDeepStrictEqual(next, prior) || observedAt - previousAt >= 7000) {
-    store.putThreadDriveSnapshot(thread.threadId, {...next, observedAt});
-  }
-}
-
-export function recordDriveContinuation(store, binding, action, body, response) {
-  if (!response || response.status === 'blocked') return;
-  store.transaction(() => {
-    const thread = store.communicationThread(binding.threadId);
-    const intakeRunId = thread?.continuation?.intakeRunId;
-    if (!intakeRunId || thread.sessionId !== binding.sessionId ||
-        (binding.continuation && binding.continuation.intakeRunId !== intakeRunId)) return;
-    const current = snapshotFor(store, thread.threadId, intakeRunId);
-    if (response.claim || response.result) settleWakeItems(store, thread.threadId, [body.id]);
-    const previous = current.tracking ?? {mode: 'active', items: []};
-    let tracking = previous;
-    if (response.mode) tracking = trackingOf(response);
-    else if (response.claim || response.result) {
-      const items = new Map(previous.items.map(item => [item.id, item]));
-      const prior = items.get(body.id);
-      items.set(body.id, response.result ? {...prior, id: body.id, result: true} :
-        {...trackedItem({...response.item, id: body.id, claim: response.claim}), ...(prior?.result && {result: true})});
-      tracking = {...previous, items: [...items.values()]};
-    }
-    if (!isDeepStrictEqual(previous, tracking) || (action === 'mode' && !current.tracking)) {
-      store.putThreadDriveSnapshot(thread.threadId, {...current, revision: current.revision + 1, tracking});
-    }
-  });
 }

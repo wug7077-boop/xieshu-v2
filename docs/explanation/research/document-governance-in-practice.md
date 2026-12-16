@@ -22,7 +22,7 @@
 
 > 在指定工作树核对基准提交。先读 AGENTS.md 和 docs/document-governance.md，再打开冲突列表中的原文、目标文件及引用。只处理这些冲突，保留有追溯价值的来源，更新现行引用。汇报实际路径和仍需维护者决定的问题。
 
-协枢现行单 Issue 和切片首发简报已经携带工单、允许路径及验收资料，执行会话由 Claude 在绑定工作树启动。建议先保留这一交付入口，分别用新会话读入规则和实际文档改动验证落盘约定。验证材料应给出读到的文件、实际改动和引用核对结果。[单 Issue 首发简报](../../../src/agents/issue-worktree.mjs) · [切片首发简报](../../../src/agents/slice-activities.mjs) · [Orca 会话启动](../../../src/agents/workspace-writer.mjs)
+协枢单 Issue 首发简报已经携带工单、允许路径及验收资料，执行会话由 Claude 在绑定工作树启动（原切片编排 `src/agents/slice-activities.mjs` 已按 ADR-0004 退场）。建议先保留这一交付入口，分别用新会话读入规则和实际文档改动验证落盘约定。验证材料应给出读到的文件、实际改动和引用核对结果。[单 Issue 首发简报](../../../src/agents/issue-worktree.mjs) · [Orca 会话启动](../../../src/agents/workspace-writer.mjs)
 
 ## Matt 技能已有的分工
 

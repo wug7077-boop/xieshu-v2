@@ -488,8 +488,8 @@ test('project doctor and injection status expose the same manifest through the c
   assert.deepEqual(doctor.result.injectionWarnings.find(warning => warning.id === trust.id), trust);
   assert.equal(await readFile(config, 'utf8'), toml);
   assert.deepEqual(doctor.result.project.health.checks
-    .filter(check => check.blocking !== false && check.status !== 'pass').map(check => check.name), ['Temporal']);
-  assert.equal(doctor.code, 1, 'the existing Temporal check is the sole blocker');
+    .filter(check => check.blocking !== false && check.status !== 'pass').map(check => check.name), []);
+  assert.equal(doctor.code, 0, 'removing Temporal clears the last project doctor blocker');
 });
 
 for (const status of ['conflict', 'unknown']) {

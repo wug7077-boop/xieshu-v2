@@ -147,10 +147,9 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   assert.equal(health.status, 'error', JSON.stringify(health));
   assert.notEqual(health.status, 'healthy');
   // 发布前门禁只读原交付 Run 的发布证据：历史读不到时为未知，不再附带本地 Hook 的安装状态。
-  assert.equal(health.gates['sensitive-path'].status, 'unknown');
+  assert.equal(health.gates['sensitive-path'].status, 'pending');
   assert.equal(health.gates['sensitive-path'].stages, undefined);
-  // 模式引入前的登记只在发布前核对路径：发布历史读不到时为未知。
-  assert.equal(health.gates['allowed-paths'].status, 'unknown');
+  assert.equal(health.gates['allowed-paths'].status, 'pending');
   assert.equal(health.gates['allowed-paths'].evidence.mode, 'legacy');
   await ctx.plugin(precommit, config);
   await ctx.plugin(projectAdmin, config);
@@ -176,7 +175,7 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   }
   assert.equal(health.gates['fixture-gate'].status, 'pending');
   assert.equal(health.gates['failing-gate'].status, 'error');
-  assert.equal(health.gates['sensitive-path'].evidence.publication.status, 'unknown');
+  assert.equal(health.gates['sensitive-path'].evidence.publication.status, 'pending');
   assert.equal(await digest(statePath), stateBefore);
   assert.equal(await digest(path.join(fixture.main, '.git/config')), configBefore);
   assert.deepEqual((await readdir(fixture.target)).sort(), filesBefore);

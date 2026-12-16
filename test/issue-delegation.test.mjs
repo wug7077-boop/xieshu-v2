@@ -12,7 +12,6 @@ import { communicationClient, listenCommunication } from '../src/control/communi
 import { issueCoordinatorSettings } from '../src/control/controller-wake-client.mjs';
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation, reconcileDeliveryCandidateReview } from '../src/control/issue-delegation.mjs';
-import { dispatchOnce, ensureIntent, reconcileByOriginalKey } from '../src/control/separated-gate-executor.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { putSetting, setSetting } from './fixtures/config-settings.mjs';
@@ -2282,73 +2281,4 @@ test('#448 AC3: post-dispatch readback refusal with requestSent=false preserves 
     {repository: REPOSITORY, workspaceIdentity: original.target.identity});
   assert.equal(claimConfirmed.operation.launchState, 'confirmed');
   assert.equal(claimConfirmed.operation.sessionId, f.state.starts[0].sessionId);
-});
-
-test('#448 AC1/AC2: separated review-dispatch gate retries unsent worktree create and worker-start on the same key without withdrawal', async t => {
-  const f = await fixture(t, {background: true});
-  const handoff = {sha: f.baseSha, reportId: 'gate-report'};
-  const gate = {id: 'review-dispatch', kind: 'side-effect', timing: 'pre-publish', implementationVersion: 'v1', paramsDigest: 'p1'};
-  const provider = {
-    provider: 'review-dispatch',
-    implementationVersion: 'v1',
-    paramsDigest: 'p1',
-    async dispatch(key) {
-      const result = await advanceDeliveryCandidateReview(f.store, f.registration, handoff, {
-        run: f.run, observe: async () => handoff, operationKey: key,
-      });
-      if (result.status === 'assigned') return {status: 'applied', receipt: {operationId: result.operationId}};
-      if (result.status === 'read-unavailable') return {status: 'rejected', error: {verdict: 'read-unavailable', reason: result.reason}};
-      return {status: 'pending'};
-    },
-    async reconcile(key) {
-      const receipt = await reconcileDeliveryCandidateReview(f.store, f.registration, key, {run: f.run});
-      if (receipt?.status === 'unsent') return {status: 'unsent', reason: 'review-substage-unsent'};
-      return receipt ? {status: 'applied', receipt} : {status: 'pending'};
-    },
-  };
-  const binding = {
-    instanceId: f.id, gateId: gate.id, stage: 'pre-publish', provider: provider.provider,
-    repository: REPOSITORY, pr: null, branch: f.registration.binding.branch,
-    targetSha: f.baseSha, baseSha: f.baseSha, policyDigest: f.registration.binding.pathPolicyDigest, round: 1,
-  };
-  const context = {
-    instanceId: f.id, stage: 'pre-publish', round: 1, gate,
-    target: {repository: REPOSITORY, pr: null, branch: f.registration.binding.branch,
-      sha: f.baseSha, baseSha: f.baseSha, policyDigest: f.registration.binding.pathPolicyDigest},
-  };
-
-  const firstIntent = ensureIntent(f.store, binding, {retryReadUnavailable: true});
-  f.state.createError = {code: 'transport_unavailable', message: '建树未发送', data: {requestSent: false}};
-  const createFailed = await dispatchOnce(f.store, firstIntent.operationKey, provider, context);
-  assert.equal(createFailed.verdict, 'read-unavailable');
-  assert.equal(createFailed.retryableRead, true);
-  assert.deepEqual(await reconcileDeliveryCandidateReview(f.store, f.registration, firstIntent.operationKey, {run: f.run}), {status: 'unsent'});
-
-  // Same key re-arms when retryReadUnavailable is set; now inject worker-start unsent and simulate crashed dispatch -> reconcile sees unsent.
-  f.state.createError = undefined;
-  f.state.workerRefusal = {code: 'transport_unavailable', message: '派工未发送', data: {requestSent: false}};
-  const secondIntent = ensureIntent(f.store, binding, {retryReadUnavailable: true});
-  assert.equal(secondIntent.operationKey, firstIntent.operationKey);
-  const workerFailed = await dispatchOnce(f.store, secondIntent.operationKey, provider, context);
-  assert.equal(workerFailed.verdict, 'read-unavailable');
-  assert.equal(workerFailed.retryableRead, true);
-  assert.equal(f.state.creates.length, 1);
-  assert.equal(f.state.starts.length, 0);
-
-  // Also prove reconcileByOriginalKey converts an uncertain dispatched intent whose substage reset to unsent into retryable read-unavailable.
-  const thirdIntent = ensureIntent(f.store, binding, {retryReadUnavailable: true});
-  f.store.transitionGateIntent(thirdIntent.operationKey, 'dispatched');
-  const reconciled = await reconcileByOriginalKey(f.store, thirdIntent.operationKey, provider, context);
-  assert.equal(reconciled.verdict, 'read-unavailable');
-  assert.equal(reconciled.reason, 'review-substage-unsent');
-  assert.equal(reconciled.retryableRead, true);
-
-  f.state.workerRefusal = undefined;
-  const finalIntent = ensureIntent(f.store, binding, {retryReadUnavailable: true});
-  assert.equal(finalIntent.operationKey, firstIntent.operationKey);
-  const confirmed = await dispatchOnce(f.store, finalIntent.operationKey, provider, context);
-  assert.equal(confirmed.verdict, 'pass');
-  assert.equal(confirmed.receipt.operationId, f.store.issueDelegations(f.id)[0].operationId);
-  assert.equal(f.state.creates.length, 1);
-  assert.equal(f.state.starts.length, 1);
 });

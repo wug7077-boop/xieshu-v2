@@ -2,6 +2,13 @@
 
 本页维护各独立 DSH bundle 的路由、profile、代理接口与宿主边界；请求总览、装配规范与全量验收命令见[DSH 插件开发架构](dsh-plugins.md)，护栏与 Hook 运行机制见[强制护栏与运行时 Hook](architecture-guards-and-hooks.md)。
 
+## 编排与验收看板
+
+独立的 `@xieshu-v2/orchestration-board` bundle 注入本机 `webServer`，在 `/xieshu/orchestration/` 提供零流程硬编码的编排与验收可视化看板（`observe`/`experiment` 默认装配，独立 profile：`--profile orchestration` 或 `--orchestration`；默认代理 `http://127.0.0.1:4330`）。[看板插件](../../packages/orchestration-board/src/index.mjs) · [独立 profile](../../profiles/dsh/orchestration.json) · [4330 编排接口](../../src/control/orchestrator/http.mjs)
+
+- **通用接口与零特判渲染**：页面仅消费 `GET /api/runs`、`GET /api/runs/:runId`、`GET /api/events`（SSE）与同源 JSON `POST /api/waits/:waitId/resolve` / `POST /api/runs/:runId/cancel`，按 `run_artifacts.kind` 自动渲染 6 种标准视图（`checklist` 逐项 AC 证据矩阵、`pr`、`review`、`deploy`、`media`/`log`、`decision_card` 统一裁决卡），并实时呈现多 Agent 运行树与 `resource_locks` 占用。新增任意编排 Flow 无需修改看板前端。
+- **鉴权与卸载边界**：通过 `@xieshu-v2/daemon-client` 附加工作台凭据转发，不向浏览器暴露凭据或本地文件系统绝对路径；卸载只关闭路由、SSE 代理与导航，不中断 `xieshu-daemon` 在途运行。验收命令：`npm run workbench -- --profile orchestration --dump-config`、`node --test test/orchestration-board.test.mjs`。
+
 ## 项目接入与注入健康
 
 独立的 `@xieshu-v2/project-admin` bundle 注入本机 `webServer`，在 `/xieshu/projects/` 提供页面和路由（独立 profile：`--profile project-admin`，或 `--project-admin` 组合装配）。宿主为 `xieshu-v2-project-admin` 配置可信协枢控制树的绝对 `repository` 路径；可选 `statePath` 须与 `XIESHU_PROJECT_STATE` 指向同一登记，`temporalAddress` 与交付入口共用。
@@ -59,8 +66,7 @@
 
 独立的 `@xieshu-v2/document-governance` bundle 已收口为旧路由 `/xieshu/governance/` → `/xieshu/repo-governance/` 的 308 永久跳转适配层（支持 `--profile document-governance` 或 `--document-governance`），不注册独立「文档治理」侧边栏，彻底清除旧前端 8 项冗余（ASCII 全景树、6 KB 提示词与复制钮、手工 `governance-apply` 命令框、复制只读体检提示词、独立侧边栏、派 Agent 改造按钮/弹窗/轮询进度与计划外改动 diff），且工作台启动器不再拉起 `governance-worker`。[跳转插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../how-to/project-onboarding.md#文档治理检查与补齐)
 
-- **后端体检与兼容边界**：`src/domain/document-audit.mjs`、`src/domain/document-governance.mjs` 与 `src/control/document-governance.mjs` 排除冻结 `docs/history/` 出 160 份待核对硬上限，跨仓读取优先复用本机 Orca 源仓对象库，补齐 `docs/explanation/` 45 KB 预算与 `docs/other/` 积压统计，接通 `forbiddenLinks`（引用已停用文档触发 `forbidden-target`），并提供 5 分区只读台账与文档类注入状态投影；历史 Temporal `documentGovernance` Workflow 重放定义与控制端 CLI 命令保持兼容。
-- **固定试验回读（S12–S14）**：返修试验夹具记录模拟 Orca 传输与回执丢失，S12 回读资源端 SQLite 账本与写入权回执，S13/S14a/S14b 在同一父任务下展示双切片收集与分开/合成子交付 Run 的 Temporal 与外部证据。[V2 试验驱动](../../test/integration/delivery-core-v2-experiment.mjs)
+- **后端体检与兼容边界**：`src/domain/document-audit.mjs`、`src/domain/document-governance.mjs` 与 `src/control/document-governance.mjs` 排除冻结 `docs/history/` 出 160 份待核对硬上限，跨仓读取优先复用本机 Orca 源仓对象库，补齐 `docs/explanation/` 45 KB 预算与 `docs/other/` 积压统计，接通 `forbiddenLinks`（引用已停用文档触发 `forbidden-target`），并提供 5 分区只读台账与文档类注入状态投影。纯 Node 微编排试验入口见[试验入口](../../bin/experiment.mjs)。
 
 ## 多仓治理中心
 

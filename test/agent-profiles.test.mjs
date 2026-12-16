@@ -735,22 +735,3 @@ test('workspace writer reconciles a lost receipt using the original Agent after 
   assert.equal(recovered.confirmationSource, 'orca-workspace-session-readback');
   assert.equal(attempts, 1);
 });
-
-test('managed slice and governance reservations retain their role settings across re-admission', async t => {
-  const filename = path.join(await tempDir(t), 'registry.sqlite');
-  const profile = {repository, baseBranch: 'main', workflow: 'checks.yml', job: 'checks', allowedPaths: ['src/module.mjs']};
-  const store = openProjectStore(filename);
-  t.after(() => store.close());
-  store.put({profile, state: 'active', onboardPlan: 'original'});
-  for (const [role, type] of [['slice', 'parallelSliceCollection'], ['governance', 'documentGovernance']]) {
-    const initial = {agent: 'codex', model: role + '-model', effort: 'high'};
-    await setAgentProfile({repository, role, ...initial}, {filename});
-    const admit = id => admitProjectTask(profile, {id, workflowId: id, type}, {filename, health: () => ({checks: []})});
-    assert.deepEqual((await admit(role)).agentProfile, initial);
-    const updated = {agent: 'claude', model: role + '-model-new', effort: 'medium'};
-    await setAgentProfile({repository, role, ...updated}, {filename});
-    assert.deepEqual((await admit(role)).agentProfile, initial);
-    assert.deepEqual((await admit(role + '-new')).agentProfile, updated);
-    assert.deepEqual(store.operation(repository, role).managed.agentProfile, initial);
-  }
-});

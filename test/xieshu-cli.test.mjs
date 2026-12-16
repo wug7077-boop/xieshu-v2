@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import { copyFileSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { approveIssue } from '../src/control/issue-approval.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
 import { setSetting } from './fixtures/config-settings.mjs';
@@ -106,42 +107,43 @@ test('xieshu issue-readback and issue-approve recognize the bound session from t
   assert.deepEqual(fixture.lookups(), [tree, tree, tree]);
 });
 
-test('xieshu non-Linux launcher forwards the caller cwd to run-task.mjs', t => {
-  const {home, tree, env, json} = externalWorktree(t);
-  const control = path.join(home, 'control');
-  const bin = path.join(control, 'bin');
-  const profile = path.join(control, 'profile.json');
-  const preload = path.join(control, 'non-linux.cjs');
-  mkdirSync(bin, {recursive: true});
-  copyFileSync(launcher, path.join(bin, 'xieshu.mjs'));
-  symlinkSync(path.join(root, 'src'), path.join(control, 'src'), 'junction');
-  writeFileSync(preload, "Object.defineProperty(process, 'platform', {value: 'darwin'});\n");
-  writeFileSync(path.join(bin, 'project.mjs'), `console.log(${JSON.stringify(profile)});\n`);
-  writeFileSync(path.join(bin, 'run-task.mjs'), `console.log(JSON.stringify({
-    args: process.argv.slice(2), cwd: process.cwd(), caller: process.env.INIT_CWD,
-  }));\n`);
-  const task = json(['task', '9'], {
-    script: path.join(bin, 'xieshu.mjs'),
-    environment: {...env, TEMPORAL_ADDRESS: '127.0.0.1:7233', NODE_OPTIONS: '--require=' + JSON.stringify(preload)},
+test('xieshu task submits single-pr-delivery directly to xieshu-daemon without Temporal or systemd', async t => {
+  const { home, tree, filename, env, json } = externalWorktree(t);
+  const { grantAccess } = await import('../src/control/communication-access.mjs');
+  const { startXieshuDaemon } = await import('../src/control/orchestrator/daemon.mjs');
+  const commHome = path.join(home, 'comm-home');
+  const daemon = await startXieshuDaemon({
+    filename,
+    port: 0,
+    startScheduler: false,
   });
-  assert.deepEqual(task, {args: ['--issue', '9', profile], cwd: control, caller: tree});
-});
+  t.after(() => daemon.close());
+  grantAccess(daemon.store, {
+    role: 'operator',
+    repository: 'global',
+    api: daemon.url,
+    env: { ...env, XIESHU_COMMUNICATION_HOME: commHome },
+  });
+  const taskEnv = {
+    ...env,
+    XIESHU_COMMUNICATION_HOME: commHome,
+    XIESHU_DAEMON_API: daemon.url,
+  };
+  const execFileAsync = promisify(execFile);
+  const runAsyncJson = async (args) => {
+    const { stdout } = await execFileAsync(process.execPath, [launcher, ...args], {
+      cwd: tree, env: taskEnv, encoding: 'utf8', timeout: 10_000,
+    });
+    return JSON.parse(stdout);
+  };
+  const receipt = await runAsyncJson(['task', '9']);
+  assert.equal(receipt.run.flowType, 'single-pr-delivery');
+  assert.equal(receipt.run.repository, repository);
+  assert.equal(receipt.run.externalRef, 'issue:9');
+  assert.equal(receipt.run.context.issue, 9);
+  assert.equal(receipt.run.context.cwd, tree);
 
-test('issue continuation starter resolves from INIT_CWD or an explicitly supplied checkout', t => {
-  const {home, tree, source, env, fixture} = externalWorktree(t);
-  const activity = new URL('../src/control/issue-continuation-activities.mjs', import.meta.url).href;
-  const script = `
-    import {resolveIssueContinuationStarter} from ${JSON.stringify(activity)};
-    const orca = {locate: async (repository, session) => ({state: 'busy', workspaceIdentity: repository + ':' + session})};
-    console.log(JSON.stringify([
-      await resolveIssueContinuationStarter(${JSON.stringify(repository)}, orca),
-      await resolveIssueContinuationStarter(${JSON.stringify(repository)}, orca, {cwd: process.argv[1]}),
-    ]));
-  `;
-  const result = execFileSync(process.execPath, ['--input-type=module', '-e', script, source],
-    {cwd: home, env: {...env, INIT_CWD: tree}, encoding: 'utf8', timeout: 10_000});
-  assert.deepEqual(JSON.parse(result), [session, other].map(sessionId => ({
-    sessionId, workspaceIdentity: repository + ':' + sessionId,
-  })));
-  assert.deepEqual(fixture.lookups(), [tree, source]);
+  const list = await runAsyncJson(['run', 'list']);
+  assert.equal(list.runs.length, 1);
+  assert.equal(list.runs[0].runId, receipt.run.runId);
 });

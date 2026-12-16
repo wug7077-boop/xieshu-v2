@@ -225,7 +225,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
   }
 
   async function updateOperations(repository) {
-    const observations = await readOperations(store.operations(repository));
+    const observations = await readOperations(store.operations(repository), { store });
     store.transaction(() => {
       for (const operation of observations) {
         if (store.operation(repository, operation.id)?.state === 'reserved') store.putOperation(repository, operation);

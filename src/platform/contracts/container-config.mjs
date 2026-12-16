@@ -1,4 +1,3 @@
-import { acceptanceDefinition } from '../../business/acceptance/definition.mjs';
 import { declareCapabilities } from './capability-catalog.mjs';
 import { mergeGuardFloor } from '../../domain/guard-floor.mjs';
 import { guardFloorViolation, mergePathPolicyFloor } from '../../domain/path-policy.mjs';
@@ -28,7 +27,7 @@ export const CONTAINER_CONFIG_REGISTRY = Object.freeze({
   'single-pr': contract(writerRole, singlePrCapabilities, [
     'admission.requireApprovedRevision', 'candidates.dualCandidate', 'review.dispatchEnabled', 'review.maxReviewRounds', gitHooks,
   ]),
-  [acceptanceDefinition.businessType]: contract(acceptanceRole, acceptanceDefinition.capabilities, []),
+  acceptance: contract(acceptanceRole, ['read-only-workspace', 'communication-thread', 'acceptance-report'], []),
   'standalone-task': contract(writerRole, writerCapabilities, [gitHooks]),
 });
 

@@ -4,10 +4,7 @@ import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 
 export const DEFAULT_SUITES = [
-  'test/integration/delivery-entrypoints.mjs',
-  'test/integration/delivery-core-v2.mjs',
-  'test/integration/issue-continuation.mjs',
-  'test/integration/read-only-acceptance.mjs',
+  'test/integration/orchestrator-daemon.mjs',
 ];
 
 function parsePositiveInt(value) {

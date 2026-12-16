@@ -54,8 +54,8 @@ export async function gateHealth(statePath, repository, identity, id) {
       return {generatedAt, repository, identity, status: 'unknown', statusLabel: vocabulary.status.unknown,
         detail: '无法解析绑定的 Orca 工作树：' + error.message, gates: {}};
     }
-    const context = {statePath, registration, tree, identity, resource, run: command,
-      readOperation: id => store.operation(repository, id), address: process.env.TEMPORAL_ADDRESS};
+    const context = {statePath, store, registration, tree, identity, resource, run: command,
+      readOperation: id => store.operation(repository, id)};
     const results = {};
     for (const gate of await loadGateProviders()) {
       if ((id && gate.id !== id) || gate.status === 'pending') continue;
@@ -70,7 +70,7 @@ export async function gateHealth(statePath, repository, identity, id) {
     }
     const status = results[id]?.status ?? overallStatus(results);
     return {generatedAt, repository, identity, worktree: tree.path,
-      scope: '只读读取项目登记、Orca 工作树、交卷自检 Hook 配置、Git 与适用的 Temporal 历史',
+      scope: '只读读取项目登记、Orca 工作树、交卷自检 Hook 配置、Git 与微编排历史',
       status, statusLabel: vocabulary.status[status], gates: results};
   } finally { store.close(); }
 }

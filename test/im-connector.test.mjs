@@ -775,12 +775,9 @@ test('real SSE resumes and backfills snapshots, while platform wake, claim, appr
     f.store.putWakeOutbox({threadId: f.primary, operationKey: 'orca-wake', status: 'delivered', itemIds: ['original-orca-item']});
     f.store.putIssueApprovalDecision({repository: repo, issue: 7, decisionId: 'frozen-approval'}, null);
     f.store.putInvestigationDecision({decisionId: 'frozen-investigation', approved: true});
-    f.store.reserveContinuationCommand({threadId: f.primary, runId: 'original-run', action: 'claim', operationKey: 'orca-claim'},
-      'original-update-id', {itemId: 'original-orca-item'});
     const platformState = () => ({
       readSequence: f.store.communicationThread(f.primary).readSequence,
-      tables: ['wake_outbox', 'issue_approvals', 'issue_approval_decisions', 'investigation_decisions',
-        'continuation_commands', 'continuation_command_payloads'].map(table => allRows(f.sql, table)),
+      tables: ['wake_outbox', 'issue_approvals', 'issue_approval_decisions', 'investigation_decisions'].map(table => allRows(f.sql, table)),
     });
     const before = platformState();
     assert.ok(before.tables.every(table => table.length === 1));
