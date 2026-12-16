@@ -125,7 +125,7 @@ async function runSuite() {
       },
       async rollback({ environment, targetSha }) {
         rolledBackEnvs.push(`${environment}:${targetSha.slice(0, 4)}`);
-        return { ok: true };
+        return { ok: true, restoredSha: targetSha };
       },
     },
   });
