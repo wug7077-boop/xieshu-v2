@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { communicationError } from '../domain/communication.mjs';
 
 export const overdueOperationKey = wakeKey => 'claim-overdue-' + createHash('sha256').update(wakeKey).digest('hex');
 
@@ -13,12 +14,11 @@ export function* overdueWakeGroups(store, threadId, rows, time, defaultTimeoutMs
   for (const batch of Map.groupBy(overdue, wakeBatchKey).values()) {
     for (const group of Map.groupBy(batch, deadline).values()) {
       const { operationKey, deliveredAt } = group[0];
-      const itemIds = [...new Set(group.flatMap(row => row.pendingItemIds ?? row.itemIds))];
       // Old gateways used the first submitted key even when a different row
       // expired first. Use the old event's distinct key for the later group.
       const legacy = store.communicationOperation(threadId, overdueOperationKey(operationKey));
       const key = legacy?.type === 'claim-overdue' ? legacy.operationKey : operationKey;
-      yield { group, alert: { operationKey: key, deliveredAt, itemIds } };
+      yield { group, alert: { operationKey: key, deliveredAt } };
     }
   }
 }
@@ -49,6 +49,30 @@ export function wakeSources(store, rows) {
     } else sources.set(row.operationKey, row);
   }
   return [...sources.values()];
+}
+
+// Retrying one uncertain mail can cover multiple claim deadlines. Enqueue one
+// row per deadline in the same transaction. The gateway sends them together.
+export function enqueueWakeRetries(store, thread, request, sources, defaultTimeoutMs) {
+  const groups = Map.groupBy(sources, source => source.claimTimeoutMs ?? defaultTimeoutMs);
+  const items = rows => [...new Set(rows.flatMap(source => source.pendingItemIds ?? source.itemIds))];
+  const replacements = new Map();
+  let retry;
+  for (const [claimTimeoutMs, group] of groups) {
+    const operationKey = retry
+      ? 're-nudge-' + createHash('sha256').update(JSON.stringify([request.operationKey, claimTimeoutMs])).digest('hex')
+      : request.operationKey;
+    if (retry && store.wakeOutbox(thread.threadId, operationKey)) {
+      throw communicationError(409, 'wake-conflict', '补发子项操作键已被占用');
+    }
+    const row = enqueueWake(store, thread, {
+      ...request, operationKey, kind: 're-nudge', claimTimeoutMs, sources: group.map(source => source.operationKey),
+      itemIds: items(group), ...(!retry && groups.size > 1 && { retryItemIds: items(sources) }),
+    });
+    retry ??= row;
+    for (const source of group) replacements.set(source.operationKey, operationKey);
+  }
+  return { retry, replacements };
 }
 
 export function settleWakeItems(store, threadId, itemIds) {

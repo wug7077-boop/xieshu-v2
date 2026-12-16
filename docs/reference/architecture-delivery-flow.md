@@ -99,6 +99,7 @@
 - 登记库用 `communication_threads_active_session` 部分唯一索引约束 `released_at IS NULL` 的主会话独占绑定；确认终态且无待答请求时在同一事务内释放占位，保留历史事件与只读回看。
 - 精简后的 [wake-gateway.mjs](../../src/control/wake-gateway.mjs) 负责发件终端健康探测、同线程待办合批投递、认领超时按到期时间分组告警及操作员手动补发，健康核验短暂等待期间沿用可用状态，持续阻塞 8 秒后撤销可用状态，恢复时重新核对终端。
 - [唤醒发件箱](../../src/control/wake-outbox.mjs) 用 `batchKey` 关联同封邮件的回执，用 `alertKey` 关联同一批次内同时到期的待办。旧告警沿用原批次键。补发只替代所选告警内尚未认领的待办。异步查询返回后，网关在事务内逐项核对投递尝试和当前状态，跳过已处理项。[重启、补发与并发回归](../../test/wake-batch.test.mjs)
+- [Orca 唤醒适配器](../../src/agents/issue-continuation-orca.mjs) 拒绝空白工作区身份。原生回执中的收件会话、标题、正文与消息 ID 都通过核对后才确认送达。发件箱保存发送实例和恢复核对时间，重启后在回读前记录核对机会已使用。探测期间入队的新操作键按线程清除旧退避，健康查询不改投递状态。[回执、计时与退避回归](../../test/wake-delivery.test.mjs)
 
 #### 主 Agent 的合法交接点
 
