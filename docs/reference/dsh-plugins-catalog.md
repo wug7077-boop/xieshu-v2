@@ -19,10 +19,10 @@
 
 ## 门禁管理
 
-可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供门禁管理页（独立 profile：`--profile precommit`，或 `--precommit` 组合装配）。
+可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供按交付 Run 回读门禁证据与源仓项目级 Git 钩子的页面（独立 profile：`--profile precommit`，或 `--precommit` 组合装配）；不再注册独立侧边栏菜单，也不再提供工作台路径白名单编辑表单（L1 钩子与黑名单已收口至治理中心 Tab 1，单次 Run 门禁证据归入「真实交付」，路径白名单由控制端 CLI `npm run project -- path-allowlist` 维护）。
 
-- 页面以所选交付 Run 为主对象，由同一份规则索引驱动「交付检查」（按提交前/推送前/合并前展示原 Run 执行证据，无证据不标通过）与「项目规则」（展示源仓「项目级 Git 钩子」卡片与项目路径白名单表单）。诊断页面由独立 `gate-diagnostics` 插件提供。
-- `api/gate-context` 回读当前配置与固定策略；`api/gate-allowlist`（唯一白名单写入口，同源 JSON 显式确认）转发至 `POST /v1/projects/path-allowlist`；`api/git-hooks` 的 GET/POST 回读或执行控制端 `git-hooks install|uninstall`；`api/gate-deliveries` / `api/gate-run` / `api/gate-trees` 消费宿主可选 `deliveryRecords` 与工作树指纹比对。停用插件只撤路由与导航，已安装的源仓 Git 钩子不受影响。[门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [L1 共享 Git 钩子](architecture-guards-and-hooks.md#l1-共享-git-钩子) · [设计与复测](../explanation/design/precommit-smoke.md)
+- 页面以所选交付 Run 为主对象，由同一份规则索引驱动「交付检查」（按提交前/推送前/合并前展示原 Run 执行证据，无证据不标通过）与「项目规则」（只读展示当前项目配置与源仓「项目级 Git 钩子」卡片）。诊断页面由独立 `gate-diagnostics` 插件提供。
+- `api/gate-context` 回读当前配置与固定策略；`api/git-hooks` 的 GET/POST 回读或执行控制端 `git-hooks install|uninstall`；`api/gate-deliveries` / `api/gate-run` / `api/gate-trees` 消费宿主可选 `deliveryRecords` 与工作树指纹比对；旧 `api/gate-allowlist` 已退场。停用插件只撤路由，已安装的源仓 Git 钩子不受影响。[门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [L1 共享 Git 钩子](architecture-guards-and-hooks.md#l1-共享-git-钩子) · [设计与复测](../explanation/design/precommit-smoke.md)
 
 ## 工作树与调查详情
 
@@ -36,7 +36,7 @@
 `@xieshu-v2/communication` bundle 注入本机 `webServer`，经 `@xieshu-v2/workbench-shell` 与 `@xieshu-v2/daemon-client` 在 `/xieshu/communication/` 提供任务对话页面（`observe`/`experiment` 默认装配，独立 profile：`--profile communication`；宿主读 `XIESHU_COMMUNICATION_API`，默认 `http://127.0.0.1:4330`）。[独立 profile](../../profiles/dsh/communication.json) · [插件入口](../../packages/communication/src/index.mjs) · [控制端接口](../../src/control/communication-http.mjs)
 
 - **代理与鉴权边界**：页面经 `api/` 同源代理访问 4330（限定本机回环、同源 Origin、`application/json` 且 ≤ 64 KiB），代理放行服务查询、线程与事件回读、留言、超时重发、答复、调查批准（超时 195 秒）、合并批准（`POST threads/{thread}/merge-approvals`，超时 60 秒）与审查停损风险放行（`POST threads/{thread}/review-risk-acceptances`，超时 60 秒），自动附加工作台用户入口身份；提交草稿、提问、撤回与确认已读仍由获授原主会话办理，控制端不可达时页面保留并提示启动命令。卸载只关路由与导航，事件与绑定留在控制端。
-- **页面呈现范围**：按仓库列出事项线程，展示启动事件、草稿版本与修改提议、请求状态、合并终态、Worker 报告、审查结论、推进态头部与异常停止卡（`agent.stopped`/`agent.paused`）、认领超时告警与「手动重发一次」，以及需求澄清的调查审批卡（同时装配 `@xieshu-v2/investigations` 时自动链接 `/xieshu/investigations/`）。从绑定起，工作台和原主会话并行受理留言、答复和调查审批；已释放且未合并的事项始终显示「本事项已释放主会话，历史仍可查看，留言已关闭。」并禁用留言框，同时隐藏告警重发按钮并停止普通旧通知投递（历史仍可查，已受理同键重试返回原回执）。`src/business/acceptance/` 只读验收实例与单 PR 实例可并列展示，按 `businessType` 与 `capabilities` 区分操作；线程元信息的能力展示名称直接取自 4330 下发的 `capabilityLabels`，待合并批准与待审查裁决的等待标签取自 4330 `service` 视图下发的 `waitingLabels`，头部操作区按 `availableActions` 驱动：含 `merge-approval` 时渲染目标 PR、完整候选 SHA 核对信息、「批准合并」按钮与回执状态（每次批准生成一次 `decisionId`，回执不明时重试沿用同一 ID）；含 `review-risk-acceptance` 时渲染熔断候选完整 SHA 核对信息、风险接受理由输入框、「按风险放行」按钮与回执状态（理由校验沿用 `validateReviewRiskAcceptance`，错误原因原样呈现，回执不明时锁定理由并沿用同一 `decisionId` 重试）。页面可见时每 3 秒刷新并保留未提交输入，回执不明沿原操作键重试。
+- **页面呈现范围**：按仓库列出事项线程，展示启动事件、草稿版本与修改提议、请求状态、合并终态、Worker 报告、审查结论、推进态头部与异常停止卡（`agent.stopped`/`agent.paused`）、认领超时告警与「手动重发一次」，以及需求澄清的调查审批卡（同时装配 `@xieshu-v2/investigations` 时自动链接 `/xieshu/investigations/`）。从绑定起，工作台和原主会话并行受理留言、答复和调查审批；已释放且未合并的事项始终显示「本事项已释放主会话，历史仍可查看，留言已关闭。」并禁用留言框，同时隐藏告警重发按钮并停止普通旧通知投递（历史仍可查，已受理同键重试返回原回执）。`src/business/acceptance/` 只读验收实例与单 PR 实例可并列展示，按 `businessType` 与 `capabilities` 区分操作；线程元信息的能力展示名称直接取自 4330 下发的 `capabilityLabels`，待合并批准与待审查裁决的等待标签取自 4330 `service` 视图下发的 `waitingLabels`，头部操作区按 `availableActions` 驱动：含 `merge-approval` 时渲染目标 PR、完整候选 SHA 核对信息、可选只读 `codeGovernanceSummary`（精确匹配 40 位候选 SHA 的门禁实证摘要、可展开 `gateId` 明细、`/xieshu/repo-governance/` 直链与顶部红框绑定/未批豁免冲突警示，缺失时平滑降级）、「批准合并」按钮与回执状态（每次批准生成一次 `decisionId`，回执不明时重试沿用同一 ID）；含 `review-risk-acceptance` 时渲染熔断候选完整 SHA 核对信息、风险接受理由输入框、「按风险放行」按钮与回执状态（理由校验沿用 `validateReviewRiskAcceptance`，错误原因原样呈现，回执不明时锁定理由并沿用同一 `decisionId` 重试）。页面可见时每 3 秒刷新并保留未提交输入，回执不明沿原操作键重试。
 - 时间线中的 **Worker 与独立审查运行告警**（`worker.alerted`）由 4330 核对。页面只读呈现原因和来源，不提供认领或重发操作。[查看 Orca 运行告警](../how-to/operator-communication-delegation.md#查看-orca-运行告警)
 - 端到端往返步骤、Hook 装卸、自动续办、Worker 报告与接口一览见[任务对话操作指南](../how-to/operator-communication.md)与[委托、审查与续办指南](../how-to/operator-communication-delegation.md)；DELETE 日志模式定夺见[存储模型](architecture-onboarding.md#项目接入和退出)。
 
@@ -64,7 +64,14 @@
 
 ## 文档治理
 
-独立的 `@xieshu-v2/document-governance` bundle 注入本机 `webServer`，在 `/xieshu/governance/` 提供资料全景图、项目选择、计划预览、只读上下文体检、确认派发和进度查询（支持 `--profile document-governance` 或 `--document-governance`）。与项目接入同宿主装配时，旧治理标签链接保留仓库参数跳转至本页。
+独立的 `@xieshu-v2/document-governance` bundle 已收口为旧路由 `/xieshu/governance/` → `/xieshu/repo-governance/` 的 308 永久跳转适配层（支持 `--profile document-governance` 或 `--document-governance`），不注册独立「文档治理」侧边栏，彻底清除旧前端 8 项冗余（ASCII 全景树、6 KB 提示词与复制钮、手工 `governance-apply` 命令框、复制只读体检提示词、独立侧边栏、派 Agent 改造按钮/弹窗/轮询进度与计划外改动 diff），且工作台启动器不再拉起 `governance-worker`。[跳转插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../how-to/project-onboarding.md#文档治理检查与补齐)
 
-- 通过 `@xieshu-v2/project-console` 调用控制端固定命令，共用登记库与 Temporal 地址；工作台启动器管理 `governance-worker`，自定义宿主可独立运行该 CLI。检查报告随带非阻断的 `audit` 体检结果（活文档体积/行数清点、预算与 100 KB 读取上限告警、相对链接与锚点核对），页面在「上下文体检」卡呈现并支持复制只读四分类体检提示词。页面轮询只读进度，列出本地候选实际改动路径及计划外改动差异供维护者审阅；卸载释放路由并等待在途命令结束。[文档治理插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../how-to/project-onboarding.md#文档治理检查与补齐)
-- **静态体检与治理边界**：原 Temporal 驱动的后台文档治理派发工作流已按 [ADR-0004](../adr/0004-micro-orchestrator-kernel.md) 退场（`governance-dispatch` 路由返回 `410`）；页面保留资料全景图、静态文档体检（`audit` 体积/行数与链接核对）及计划预览能力。纯 Node 微编排试验入口见[试验入口](../../bin/experiment.mjs)。
+- **后端体检与兼容边界**：`src/domain/document-audit.mjs`、`src/domain/document-governance.mjs` 与 `src/control/document-governance.mjs` 排除冻结 `docs/history/` 出 160 份待核对硬上限，跨仓读取优先复用本机 Orca 源仓对象库，补齐 `docs/explanation/` 45 KB 预算与 `docs/other/` 积压统计，接通 `forbiddenLinks`（引用已停用文档触发 `forbidden-target`），并提供 5 分区只读台账与文档类注入状态投影。纯 Node 微编排试验入口见[试验入口](../../bin/experiment.mjs)。
+
+## 多仓治理中心
+
+独立的 `@xieshu-v2/repo-governance` bundle 注入本机 `webServer`，在 `/xieshu/repo-governance/` 提供统一「治理中心」工作台（`observe`/`experiment` 默认装配，侧边栏唯一入口「治理中心」，支持 `--profile repo-governance` 或 `--repo-governance`，并自带 `/xieshu/governance/` 308 兼容跳转）。[插件入口](../../packages/repo-governance/src/index.mjs) · [独立 profile](../../profiles/dsh/repo-governance.json) · [缓存模块](../../src/control/code-governance-cache.mjs)
+
+- **前置边界与缓存**：100% 仅面向 `registry.sqlite` 已接入受管仓，未接入仓不进入总览或单仓详情。云端 CI `gate-report.json` Artifact 按不可变 `(repository, commitSha)` 在本机持久化只读缓存，命中后零重复拉取，未命中后台异步补拉不阻塞首屏。
+- **4 维接管健康总览、Tab 1「7 大机械治理清单」与 Tab 2「文档治理台账」**：首屏呈现 ① 交付通道 / ② 规则与护栏注入（L1 按开关核验）/ ③ 文档治理 / ④ 代码治理的 5 档总态、核验时间与提交 SHA（无首轮实证标 `pending-verification`，不可达标 `unknown`）。单仓 Tab 1 提供 7 格速览卡、7 大落点分组（三端 Hook / L1 `pre-push` / 高危黑名单 / `xieshu` CLI 归入 ⑤ Hook 与护栏，`xieshu-delivery.yml` 归入 ⑦ CI 与合并门禁）、来源筛选芯片（全部 / 协枢注入 / 模板要求 / 项目追加 / 缺口）与「按 7 大落点 ⇄ 按 6 执行时机泳道」视角切换；Tab 2 提供顶部文档类协枢注入状态条（`xieshu-flow` / `xieshu-governance` 技能、共用治理规则段与入口/模板对齐）、最近合入治理提交摘要、5 分区真实台账（常驻入口 / 治理与规则 / 活文档 / 冻结与草稿 / 待治理与异常）、预算进度条、断链直定位，并与入口 ② GitHub 预填治理工单及入口 ③ 唤起本仓原生 Orca 会话联动。
+- **策略、豁免与 3+1 入口**：策略绑定与豁免审批/驳回/撤回经 `@xieshu-v2/daemon-client` 同源代理 4330（保留 `operationKey` 幂等与 409 冲突反馈）；本机确定性修复与只读聚合经 `@xieshu-v2/project-console` 最小环境子进程（`allowGitHub: false`、`allowOperatorCredential: false`）执行；入口 ② 纯函数生成 GitHub 原生 `/issues/new?...` 预填链接，工作台服务端零 GitHub 写凭据；入口 ③ 按 `(repository, selectionDigest)` 防重唤起本仓原生 Orca 会话；第 ④ 类外部/环境冲突（外部 `core.hooksPath`、GitHub 设置、4330 未启动）展示精确原因与外链，绝不强覆盖。卸载释放路由、导航与在途请求。

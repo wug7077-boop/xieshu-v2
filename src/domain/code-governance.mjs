@@ -2713,3 +2713,144 @@ export function summarizeTakeoverHealth({
     reasons,
   });
 }
+
+/**
+ * 为合并审批卡与真实交付构建完全只读的候选代码治理摘要（C0 纯函数）：
+ * - 严格按 40 位小写 hex candidateSha 匹配 gate-report.json；SHA 或仓库不匹配时一律忽略，绝不透传旧绿灯。
+ * - 当同时具备控制端权威绑定与候选提交的 docs/code-governance.json 时，运行绑定与双签豁免对账，
+ *   识别绕过本机降档（binding-mismatch）、未批/篡改/过期豁免（unapproved-waiver）、缩窄受保护路径或损坏清单。
+ * - 若既无匹配当前候选 SHA 的门禁回执，也无任何绑定/豁免冲突，返回 null 以便旧 PR/未接入仓库平滑降级。
+ */
+export function summarizeCandidateCodeGovernance({
+  candidateSha,
+  repository,
+  report,
+  binding,
+  approvedWaivers = [],
+  manifest,
+  now,
+} = {}) {
+  if (typeof candidateSha !== 'string' || !SHA40_RE.test(candidateSha)) {
+    return null;
+  }
+
+  let parsedBinding = null;
+  if (binding !== undefined && binding !== null) {
+    try {
+      parsedBinding = parseGovernanceBinding(binding);
+    } catch {
+      parsedBinding = null;
+    }
+  }
+
+  const effectiveRepository = isValidRepository(repository)
+    ? repository
+    : parsedBinding?.repository ?? null;
+
+  let reportSummary = null;
+  if (report !== undefined && report !== null) {
+    try {
+      const parsedReport = parseGateReport(report);
+      const shaMatches = parsedReport.commitSha === candidateSha;
+      const repoMatches = parsedReport.repository === undefined
+        || effectiveRepository === null
+        || parsedReport.repository.toLowerCase() === effectiveRepository.toLowerCase();
+      if (shaMatches && repoMatches) {
+        let passed = 0;
+        let failed = 0;
+        let warned = 0;
+        let skipped = 0;
+        let durationMs = 0;
+        const gates = parsedReport.gates.map((entry) => {
+          durationMs += entry.durationMs;
+          if (entry.skipped || entry.status === 'skipped') skipped += 1;
+          else if (entry.status === 'pass') passed += 1;
+          else if (entry.status === 'warn') warned += 1;
+          else if (entry.status === 'fail' || entry.status === 'error') failed += 1;
+          return {
+            id: entry.id,
+            status: entry.status,
+            durationMs: entry.durationMs,
+            skipped: entry.skipped,
+            ...(entry.skipReason !== undefined && { skipReason: entry.skipReason }),
+            violationCount: entry.violations.length,
+            ...(entry.violations.length > 0 && {
+              violations: entry.violations.map((v) => ({
+                code: v.code,
+                message: v.message,
+                ...(v.path !== undefined && { path: v.path }),
+                ...(v.line !== undefined && { line: v.line }),
+              })),
+            }),
+            ...(entry.command !== undefined && { command: entry.command }),
+            ...(entry.script !== undefined && { script: entry.script }),
+            ...(entry.anchor !== undefined && { anchor: entry.anchor }),
+          };
+        });
+        reportSummary = {
+          commitSha: parsedReport.commitSha,
+          mode: parsedReport.mode ?? null,
+          generatedAt: parsedReport.generatedAt ?? null,
+          total: parsedReport.gates.length,
+          passed,
+          failed,
+          warned,
+          skipped,
+          durationMs,
+          gates,
+        };
+      }
+    } catch {
+      // 损坏或无法解析的 gate-report.json 在只读摘要中静默忽略，避免阻塞旧 PR 审批。
+      reportSummary = null;
+    }
+  }
+
+  const conflicts = [];
+  if (parsedBinding && manifest !== undefined && manifest !== null) {
+    let parsedManifest = null;
+    try {
+      parsedManifest = parseCodeGovernanceManifest(manifest);
+    } catch (error) {
+      conflicts.push({
+        code: VIOLATION_CODES.INVALID_MANIFEST,
+        message: error.message,
+      });
+    }
+    if (parsedManifest) {
+      conflicts.push(...reconcileBinding(parsedManifest, parsedBinding));
+      const parsedApproved = parseApprovedWaiverList(approvedWaivers);
+      const validApproved = parsedApproved.ok ? parsedApproved.waivers : [];
+      const nowMs = parseNowMs(now);
+      const evaluationNowMs = Number.isNaN(nowMs) ? null : nowMs;
+      const waiverCheck = reconcileWaivers(parsedManifest.waivers, validApproved, parsedBinding, evaluationNowMs);
+      conflicts.push(...waiverCheck.violations);
+    }
+  }
+
+  if (!reportSummary && conflicts.length === 0) {
+    return null;
+  }
+
+  const governanceUrl = effectiveRepository
+    ? `/xieshu/repo-governance/?repository=${encodeURIComponent(effectiveRepository)}`
+    : '/xieshu/repo-governance/';
+
+  return deepFreeze({
+    candidateSha,
+    repository: effectiveRepository,
+    governanceUrl,
+    binding: parsedBinding
+      ? {
+          repository: parsedBinding.repository,
+          template: parsedBinding.template,
+          traits: [...parsedBinding.traits],
+          tier: parsedBinding.tier,
+          manifestPath: parsedBinding.manifestPath,
+          ...(parsedBinding.revision !== undefined && { revision: parsedBinding.revision }),
+        }
+      : null,
+    report: reportSummary,
+    conflicts,
+  });
+}

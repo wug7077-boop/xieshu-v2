@@ -103,11 +103,12 @@ async function accessCheck(profile, request) {
       available('branches/' + ref + '/protection'),
     ]);
     if (!rules && !protection) return item('GitHub 访问', 'unknown', '目标分支已受保护，详细保护规则暂不可读', evidence);
-    if (rules?.some(rule => ['required_linear_history', 'merge_queue'].includes(rule.type)) ||
+    if (rules?.some(rule => rule.type === 'required_linear_history') ||
         protection?.required_linear_history?.enabled) {
-      return item('GitHub 访问', 'blocked', '目标分支要求线性历史或合并队列，与当前交付的直接 merge commit 不兼容', evidence);
+      return item('GitHub 访问', 'blocked', '目标分支要求线性历史，与当前交付的直接 merge commit 不兼容', evidence);
     }
     evidence.rules = rules?.map(rule => rule.type) ?? [];
+    evidence.mergeQueue = evidence.rules.includes('merge_queue');
     evidence.requiredChecks = protection?.required_status_checks?.contexts ??
       branch.protection?.required_status_checks?.contexts ?? [];
   }

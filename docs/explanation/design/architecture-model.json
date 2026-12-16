@@ -98,8 +98,8 @@
       "title": "4328 DSH 工作台",
       "sub1": "{{navCount}} 条路由 · {{dshBundleCount}} 插件 + {{sharedPkgCount}} 库",
       "sub2": "对话 3s 刷新 · 配置 SSE · 浏览器零凭据",
-      "runtime": "DSH 宿主进程（bin/workbench.mjs），按 profiles/dsh/*.json（{{dshProfileCount}} 个 profile）按需装配；启用 --document-governance 时可随启动器托管治理 Worker 子进程。",
-      "desc": "操作员统一工作台：含统一编排与验收看板（@xieshu-v2/orchestration-board，零硬编码渲染 6 种 Artifact 与人工裁决）；{{workbenchCmdCount}} 类常规配置写控经 @xieshu-v2/daemon-client 走 4330 HTTP；项目接入与冒烟经 @xieshu-v2/project-console 调用 bin/project.mjs；真实交付经 deliveryRecords 只读查询本地 SQLite；CI 全景经 gh 只读查询。",
+      "runtime": "DSH 宿主进程（bin/workbench.mjs），按 profiles/dsh/*.json（{{dshProfileCount}} 个 profile）按需装配；前端已与 governance-worker 解绑，旧 /xieshu/governance/ 308 跳转至 /xieshu/repo-governance/。",
+      "desc": "操作员统一工作台：含统一编排与验收看板（@xieshu-v2/orchestration-board，零硬编码渲染 6 种 Artifact 与人工裁决）及多仓治理中心（@xieshu-v2/repo-governance）；{{workbenchCmdCount}} 类常规配置写控经 @xieshu-v2/daemon-client 走 4330 HTTP；项目接入与多仓只读核验经 @xieshu-v2/project-console 调用 bin/project.mjs；真实交付经 deliveryRecords 只读查询本地 SQLite；CI 全景经 gh 只读查询。",
       "codePaths": [
         "bin/workbench.mjs",
         "packages/workbench-shell/navigation.mjs",

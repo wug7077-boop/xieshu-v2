@@ -1955,3 +1955,154 @@ test('AC1, AC2, AC7: GET /v1/config/* returns scope-appropriate fields while POS
     assert.equal(Object.hasOwn(receipt, 'fields'), false, key);
   }
 });
+
+test('GET /v1/threads/:id attaches read-only codeGovernanceSummary matched by 40-char candidate SHA and checks registry conflicts (AC1, AC2, AC3)', async t => {
+  const home = await mkdtemp(path.join(os.tmpdir(), 'comm-code-gov-'));
+  const repoDir = path.join(home, 'repo');
+  const statePath = path.join(home, 'registry.sqlite');
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test Author',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test Author',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const git = (...args) => execFileSync('git', args, { cwd: repoDir, env: gitEnv, encoding: 'utf8' }).trim();
+  await mkdir(path.join(repoDir, 'docs'), { recursive: true });
+  await mkdir(path.join(repoDir, '.xieshu'), { recursive: true });
+  git('init', '-b', 'main');
+  await writeFile(path.join(repoDir, 'README.md'), '# demo\n');
+
+  const manifestFor = (overrides = {}) => ({
+    schemaVersion: 1,
+    template: 'generic-repo@1',
+    traits: [],
+    tier: 'strict',
+    entrypoints: ['README.md'],
+    watchGlobs: [],
+    protectedPaths: ['docs/code-governance.json'],
+    orchestrators: [],
+    gates: [
+      { id: 'typecheck', slot: 'typecheck', pillar: 'typecheck', timings: ['local-ci', 'pr-ci'], command: 'true', anchor: 'README.md' },
+      { id: 'hygiene', slot: 'hygiene', pillar: 'lint', timings: ['pre-commit', 'local-ci', 'pr-ci'], command: 'true', anchor: 'README.md' },
+      { id: 'architecture', slot: 'architecture', pillar: 'architecture', timings: ['local-ci', 'pr-ci'], command: 'true', anchor: 'README.md' },
+      { id: 'test', slot: 'test', pillar: 'test', timings: ['local-ci', 'pr-ci', 'merge-queue'], command: 'true', anchor: 'README.md' },
+    ],
+    extraGates: [],
+    ciBindings: [],
+    waivers: [],
+    ...overrides,
+  });
+
+  // Commit 1: clean strict manifest
+  await writeFile(path.join(repoDir, 'docs', 'code-governance.json'), JSON.stringify(manifestFor(), null, 2));
+  git('add', '.');
+  git('commit', '-m', 'clean strict candidate');
+  const cleanSha = git('rev-parse', 'HEAD');
+
+  // Commit 2: bypassed downgrade (strict -> observe) + unapproved waiver
+  await writeFile(path.join(repoDir, 'docs', 'code-governance.json'), JSON.stringify(manifestFor({
+    tier: 'observe',
+    waivers: [{
+      id: 'w-unapproved-bypass',
+      repository,
+      gateId: 'architecture',
+      reason: 'bypassed local hook',
+      expiresAt: '2099-01-01T00:00:00Z',
+    }],
+  }), null, 2));
+  git('add', 'docs/code-governance.json');
+  git('commit', '-m', 'downgraded tier and unapproved waiver');
+  const bypassedSha = git('rev-parse', 'HEAD');
+
+  const store = openProjectStore(statePath);
+  let listening;
+  t.after(async () => {
+    await listening?.close();
+    store.close();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  store.put({ state: 'active', profile: { repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['src'] } });
+  const fixedNow = '2026-12-16T00:00:00.000Z';
+  const service = communicationService(store, { storePath: statePath, now: () => fixedNow });
+  const { threadId } = service.bind({ repository, issue: 475, session });
+  const intakeRunId = 'run-475-gov';
+  const worktreeIdentity = 'wt2:local:issue-475';
+  store.putCommunicationThread({ ...store.communicationThread(threadId), continuation: { intakeRunId, sessionId: session, workspaceIdentity: worktreeIdentity } });
+  store.putWorktreeName({
+    repository,
+    identity: worktreeIdentity,
+    source: 'intake',
+    operationKey: 'op-475',
+    worktreeId: 'wt-475',
+    path: repoDir,
+    branch: 'refs/heads/xieshu/' + threadId,
+    issue: 475,
+    initialName: threadId,
+    state: 'confirmed',
+  });
+
+  listening = await listenCommunication(service, { port: 0 });
+  const env = { XIESHU_COMMUNICATION_HOME: home };
+  const grant = grantAccess(store, { role: 'workbench', repository, api: listening.url, env });
+  const workbench = communicationClient(listening.url, { token: JSON.parse(await readFile(grant.file, 'utf8')).token });
+
+  const setApprovalWait = (sha) => {
+    store.putThreadDriveSnapshot(threadId, {
+      intakeRunId,
+      revision: 1,
+      observedAt: Date.parse(fixedNow),
+      delivery: { state: 'active', phase: 'awaiting-approval', pr: 475, sha },
+    });
+  };
+
+  // AC3: Unbound repository without gate-report.json degrades cleanly (omits codeGovernanceSummary)
+  setApprovalWait(cleanSha);
+  const unboundView = await workbench.view(threadId);
+  assert.equal(unboundView.codeGovernanceSummary, undefined);
+  assert.deepEqual(unboundView.availableActions, ['merge-approval']);
+
+  // Bind strict policy in registry.sqlite
+  store.putCodeGovernanceBinding({
+    repository,
+    template: 'generic-repo@1',
+    traits: [],
+    tier: 'strict',
+    protectedPaths: ['docs/code-governance.json'],
+  }, { operationKey: 'bind-475', actorScope: 'operator', boundBy: 'operator' });
+
+  // AC1: Matching 40-char candidate SHA gate-report.json is projected with per-gate details and governance URL
+  await writeFile(path.join(repoDir, '.xieshu', 'gate-report.json'), JSON.stringify({
+    schemaVersion: 1,
+    commitSha: cleanSha,
+    repository,
+    generatedAt: '2026-12-16T00:00:00Z',
+    mode: 'ci',
+    gates: [
+      { id: 'typecheck', status: 'pass', durationMs: 2400, violations: [], skipped: false },
+      { id: 'hygiene', status: 'pass', durationMs: 1200, violations: [], skipped: false },
+      { id: 'architecture', status: 'pass', durationMs: 1800, violations: [], skipped: false },
+      { id: 'test', status: 'pass', durationMs: 4000, violations: [], skipped: false },
+    ],
+  }));
+  const matchedView = await workbench.view(threadId);
+  assert.ok(matchedView.codeGovernanceSummary);
+  assert.equal(matchedView.codeGovernanceSummary.candidateSha, cleanSha);
+  assert.equal(matchedView.codeGovernanceSummary.governanceUrl, '/xieshu/repo-governance/?repository=acme%2Fdemo');
+  assert.deepEqual(matchedView.codeGovernanceSummary.conflicts, []);
+  assert.equal(matchedView.codeGovernanceSummary.report.total, 4);
+  assert.equal(matchedView.codeGovernanceSummary.report.passed, 4);
+  assert.equal(matchedView.codeGovernanceSummary.report.skipped, 0);
+  assert.equal(matchedView.codeGovernanceSummary.report.durationMs, 9400);
+  assert.deepEqual(matchedView.codeGovernanceSummary.report.gates.map(g => g.id), ['typecheck', 'hygiene', 'architecture', 'test']);
+
+  // AC2: Candidate commit downgrades strict -> observe and adds unapproved waiver while gate-report still holds old cleanSha
+  setApprovalWait(bypassedSha);
+  const conflictView = await workbench.view(threadId);
+  assert.ok(conflictView.codeGovernanceSummary);
+  assert.equal(conflictView.codeGovernanceSummary.candidateSha, bypassedSha);
+  assert.equal(conflictView.codeGovernanceSummary.report, null, 'stale gate-report for cleanSha must never be shown for bypassedSha');
+  assert.ok(conflictView.codeGovernanceSummary.conflicts.some(c => c.code === 'binding-mismatch' && c.field === 'tier'));
+  assert.ok(conflictView.codeGovernanceSummary.conflicts.some(c => c.code === 'unapproved-waiver' && c.waiverId === 'w-unapproved-bypass'));
+});

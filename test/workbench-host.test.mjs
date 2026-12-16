@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -9,6 +10,7 @@ import WebServer from '@deepseek-ai/dsh-host-webserver';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import ExperimentRunner from '@xieshu-v2/experiment-runner';
 import * as workbench from '@xieshu-v2/experiment-workbench';
+import { openProjectStore } from '../src/control/project-store.mjs';
 
 test('Cordis owns the records service and releases the HTTP routes on unload', async (t) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-workbench-test-'));
@@ -291,4 +293,132 @@ test('layers API preserves capture, archived projection and older summary granul
   }
   await writeFile(file, raw + ' ');
   assert.equal((await layers('publish-green')).status, 409);
+});
+
+test('deliveries API projects read-only codeGovernanceSummary only when gate-report.json matches full candidate SHA (AC1, AC2, AC3)', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-workbench-gov-'));
+  const signoffRoot = path.join(dir, 'signoff');
+  const historyDir = path.join(dir, 'docs', 'history');
+  await mkdir(historyDir, { recursive: true });
+  const signoffRaw = JSON.parse(await readFile(new URL('../docs/history/claude-task-signoff.json', import.meta.url), 'utf8'));
+  const { workflowId, candidateSha, repository } = signoffRaw;
+  await writeFile(path.join(historyDir, 'claude-task-signoff.json'), JSON.stringify(signoffRaw));
+
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await ctx.plugin(ExperimentRecords, { repository: dir, roots: [dir], signoffRoot });
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
+  await ctx.plugin(workbench);
+  const deliveryUrl = ctx.webServer.getOrigin() + '/xieshu/experiments/api/deliveries/' + workflowId;
+
+  // AC3: No gate-report.json => legacy delivery record degrades cleanly without codeGovernanceSummary
+  const legacy = await (await fetch(deliveryUrl)).json();
+  assert.equal(legacy.codeGovernanceSummary, undefined);
+
+  // AC2: Mismatched SHA gate-report.json => ignored, never shows stale green light
+  const taskSignoffDir = path.join(signoffRoot, workflowId);
+  await mkdir(taskSignoffDir, { recursive: true });
+  const reportFile = path.join(taskSignoffDir, 'gate-report.json');
+  await writeFile(reportFile, JSON.stringify({
+    schemaVersion: 1,
+    commitSha: 'f'.repeat(40),
+    repository,
+    generatedAt: '2026-12-16T00:00:00Z',
+    mode: 'ci',
+    gates: [{ id: 'test', status: 'pass', durationMs: 1500, violations: [], skipped: false }],
+  }));
+  const stale = await (await fetch(deliveryUrl)).json();
+  assert.equal(stale.codeGovernanceSummary, undefined);
+
+  // AC1: Matching 40-char candidate SHA gate-report.json => projected with aggregated stats, gates, and governance URL
+  await writeFile(reportFile, JSON.stringify({
+    schemaVersion: 1,
+    commitSha: candidateSha,
+    repository,
+    generatedAt: '2026-12-16T00:00:00Z',
+    mode: 'ci',
+    gates: [
+      { id: 'architecture', status: 'pass', durationMs: 1400, violations: [], skipped: false },
+      { id: 'test', status: 'pass', durationMs: 8000, violations: [], skipped: false },
+    ],
+  }));
+  const matched = await (await fetch(deliveryUrl)).json();
+  assert.ok(matched.codeGovernanceSummary);
+  assert.equal(matched.codeGovernanceSummary.candidateSha, candidateSha);
+  assert.equal(matched.codeGovernanceSummary.governanceUrl, '/xieshu/repo-governance/?repository=' + encodeURIComponent(repository));
+  assert.equal(matched.codeGovernanceSummary.report.total, 2);
+  assert.equal(matched.codeGovernanceSummary.report.passed, 2);
+  assert.equal(matched.codeGovernanceSummary.report.skipped, 0);
+  assert.equal(matched.codeGovernanceSummary.report.durationMs, 9400);
+  assert.deepEqual(matched.codeGovernanceSummary.report.gates.map((g) => g.id), ['architecture', 'test']);
+});
+
+test('deliveries API reconciles candidate commit manifest against authoritative registry.sqlite binding (AC2)', async (t) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'xieshu-workbench-gov-conflict-'));
+  const statePath = path.join(dir, 'registry.sqlite');
+  const gitEnv = {
+    ...process.env,
+    GIT_AUTHOR_NAME: 'Test Author',
+    GIT_AUTHOR_EMAIL: 'test@example.com',
+    GIT_COMMITTER_NAME: 'Test Author',
+    GIT_COMMITTER_EMAIL: 'test@example.com',
+  };
+  const git = (...args) => execFileSync('git', args, { cwd: dir, env: gitEnv, encoding: 'utf8' }).trim();
+  git('init', '-b', 'main');
+  await mkdir(path.join(dir, 'docs', 'history'), { recursive: true });
+  await writeFile(path.join(dir, 'README.md'), '# pilot\n');
+  const signoffRaw = JSON.parse(await readFile(new URL('../docs/history/claude-task-signoff.json', import.meta.url), 'utf8'));
+  const { workflowId, repository } = signoffRaw;
+  await writeFile(path.join(dir, 'docs', 'code-governance.json'), JSON.stringify({
+    schemaVersion: 1,
+    template: 'generic-repo@1',
+    traits: [],
+    tier: 'observe',
+    entrypoints: ['README.md'],
+    watchGlobs: [],
+    protectedPaths: ['docs/code-governance.json'],
+    orchestrators: [],
+    gates: [
+      { id: 'typecheck', slot: 'typecheck', pillar: 'typecheck', timings: ['local-ci', 'pr-ci'], command: 'true', anchor: 'README.md' },
+      { id: 'hygiene', slot: 'hygiene', pillar: 'lint', timings: ['pre-commit', 'local-ci', 'pr-ci'], command: 'true', anchor: 'README.md' },
+      { id: 'architecture', slot: 'architecture', pillar: 'architecture', timings: ['local-ci', 'pr-ci'], command: 'true', anchor: 'README.md' },
+      { id: 'test', slot: 'test', pillar: 'test', timings: ['local-ci', 'pr-ci', 'merge-queue'], command: 'true', anchor: 'README.md' },
+    ],
+    extraGates: [],
+    ciBindings: [],
+    waivers: [{ id: 'w-unapproved-del', repository, gateId: 'test', reason: 'bypass', expiresAt: '2099-01-01T00:00:00Z' }],
+  }, null, 2));
+  git('add', 'README.md', 'docs/code-governance.json');
+  git('commit', '-m', 'downgraded manifest candidate');
+  const candidateSha = git('rev-parse', 'HEAD');
+  signoffRaw.candidateSha = candidateSha;
+  await writeFile(path.join(dir, 'docs', 'history', 'claude-task-signoff.json'), JSON.stringify(signoffRaw));
+
+  const store = openProjectStore(statePath);
+  store.put({ state: 'active', profile: { repository, baseBranch: 'main' } });
+  store.putCodeGovernanceBinding({
+    repository,
+    template: 'generic-repo@1',
+    traits: [],
+    tier: 'strict',
+    protectedPaths: ['docs/code-governance.json'],
+  }, { operationKey: 'bind-pilot-475', actorScope: 'operator', boundBy: 'operator' });
+  store.close();
+
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await rm(dir, { recursive: true, force: true });
+  });
+  await ctx.plugin(ExperimentRecords, { repository: dir, roots: [dir], statePath });
+  await ctx.plugin(WebServer, { host: '127.0.0.1', port: 0 });
+  await ctx.plugin(workbench);
+  const delivery = await (await fetch(ctx.webServer.getOrigin() + '/xieshu/experiments/api/deliveries/' + workflowId)).json();
+  assert.ok(delivery.codeGovernanceSummary);
+  assert.equal(delivery.codeGovernanceSummary.report, null);
+  assert.ok(delivery.codeGovernanceSummary.conflicts.some((c) => c.code === 'binding-mismatch'));
+  assert.ok(delivery.codeGovernanceSummary.conflicts.some((c) => c.code === 'unapproved-waiver'));
 });

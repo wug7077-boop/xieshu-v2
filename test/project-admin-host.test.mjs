@@ -12,6 +12,7 @@ import WebServer from '@deepseek-ai/dsh-host-webserver';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import * as workbench from '@xieshu-v2/experiment-workbench';
 import * as governancePlugin from '@xieshu-v2/document-governance';
+import * as repoGovernancePlugin from '@xieshu-v2/repo-governance';
 import * as projectAdmin from '@xieshu-v2/project-admin';
 import * as containerConfig from '@xieshu-v2/container-config';
 import { execFile } from 'node:child_process';
@@ -292,7 +293,7 @@ test('serves only repository names without creating a registry, and accepts only
   assert.equal(post.headers.get('allow'), 'GET, HEAD');
 });
 
-test('治理独立装配，组合时保留项目链接，卸载后可从原登记恢复', async (t) => {
+test('旧 /xieshu/governance/ 路由 308 跳转至治理中心，项目接入与治理中心组合时链接至 Tab 2', async (t) => {
   const { ctx, origin, temp } = await host(t);
   const config = { repository: root, statePath: path.join(temp, 'projects.sqlite') };
   seed(config.statePath);
@@ -300,40 +301,31 @@ test('治理独立装配，组合时保留项目链接，卸载后可从原登�
   const projectPage = origin + mount;
   const instance = await ctx.plugin(governancePlugin, config);
   assert.equal((await fetch(projectPage)).status, 404);
-  const page = await (await fetch(url)).text();
-  assert.match(page, /href="\/xieshu\/governance\/" aria-current="page"/);
-  assert.match(page, /id="dispatch-governance"/);
-  assert.match(page, /<summary>文档治理全景图<\/summary>/);
-  assert.match(page, /&lt;feature-slug&gt;/);
-  assert.match(page, /research\/&lt;主题&gt;\.md/);
-  const prompt = /<pre id="governance-prompt"[^>]*>([\s\S]*?)<\/pre>/.exec(page)[1];
-  assert.match(prompt, /&lt;!-- xieshu:governance:start --&gt;/);
-  assert.match(prompt, /### 证据引用/);
-  assert.match(prompt, /&lt;!-- xieshu:governance:end --&gt;/);
-  assert.doesNotMatch(page, /href="\/xieshu\/projects\/"/);
-  for (const asset of ['shell.css', 'governance.css', 'governance.js'])
-    assert.equal((await fetch(url + asset)).status, 200);
-  const projects = async () => (await (await fetch(url + 'api/projects')).json()).map(row => row.project.profile.repository);
-  assert.deepEqual(await projects(), [tunnel, pilot]);
-  const dispatch = url + 'api/governance-dispatch';
-  assert.equal(await (await fetch(dispatch + '?repository=' + tunnel)).json(), null);
-  assert.equal((await fetch(url + 'api/governance?repository=example/unknown')).status, 422);
-  const body = {action:'governance-dispatch', repository:tunnel, planId,baseSha:'b'.repeat(40)};
-  const post = (source, data) => fetch(dispatch, {method:'POST',
-    headers:{Origin:source, 'Content-Type':'application/json'}, body:JSON.stringify(data)});
-  assert.equal((await post(origin, body)).status, 400);
-  assert.equal((await post('http://example.invalid', {...body,confirmed:true})).status, 403);
+  const redirectRoot = await fetch(url, { redirect: 'manual' });
+  assert.equal(redirectRoot.status, 308);
+  assert.equal(redirectRoot.headers.get('location'), '/xieshu/repo-governance/');
+  assert.equal((await fetch(url + 'api/governance-dispatch', { method: 'POST', headers: { Origin: origin }, body: '{}' })).status, 405);
+  assert.equal((await fetch(url + 'governance.js')).status, 404);
+  assert.equal((await fetch(url, { headers: { Origin: 'http://example.invalid' } })).status, 403);
 
   await ctx.plugin(projectAdmin, config);
-  assert.match(await (await fetch(projectPage)).text(), /id="governance-link"/);
-  const oldUrl = projectPage + '?tab=governance&repo=test%2Fdsh-tunnel-view';
-  const redirect = await fetch(oldUrl, {redirect:'manual'});
-  assert.equal(redirect.headers.get('location'), '/xieshu/governance/?repo=test%2Fdsh-tunnel-view');
-  await instance.dispose();
-  assert.equal((await fetch(url)).status, 404);
+  assert.doesNotMatch(await (await fetch(projectPage)).text(), /href="\/xieshu\/governance\/"/);
   assert.doesNotMatch(await (await fetch(projectPage)).text(), /id="governance-link"/);
-  await ctx.plugin(governancePlugin, config);
-  assert.deepEqual(await projects(), [tunnel, pilot]);
+
+  const rgInstance = await ctx.plugin(repoGovernancePlugin, config);
+  const projectHtml = await (await fetch(projectPage)).text();
+  assert.match(projectHtml, /id="governance-link" href="\/xieshu\/repo-governance\/\?tab=docs"/);
+  const oldUrl = projectPage + '?tab=governance&repo=test%2Fdsh-tunnel-view';
+  const redirect = await fetch(oldUrl, { redirect: 'manual' });
+  assert.equal(redirect.status, 308);
+  assert.equal(redirect.headers.get('location'), '/xieshu/repo-governance/?tab=docs&repository=test%2Fdsh-tunnel-view');
+
+  await instance.dispose();
+  // repoGovernance still mounted -> /xieshu/governance/ stays 308
+  assert.equal((await fetch(url, { redirect: 'manual' })).status, 308);
+  await rgInstance.dispose();
+  assert.equal((await fetch(url, { redirect: 'manual' })).status, 404);
+  assert.doesNotMatch(await (await fetch(projectPage)).text(), /id="governance-link"/);
 });
 
 async function untilFile(pathname) {
@@ -397,20 +389,27 @@ test('unloading closes project routes while an accepted command finishes in the 
   }
 });
 
-test('旧治理 Temporal 派发入口已按 ADR-0004 退场，进度查询保持只读返回 null', async (t) => {
+test('旧文档治理派发与进度查询前端接口已退役，不触发控制端 CLI', async (t) => {
   const { ctx, origin, temp } = await host(t);
+  await mkdir(path.join(temp, 'bin'));
+  await writeFile(path.join(temp, 'bin/project.mjs'), `
+    import { appendFileSync } from 'node:fs';
+    appendFileSync('calls', JSON.stringify(process.argv.slice(2)) + '\\n');
+    console.log('{}');
+  `);
   await ctx.plugin(projectAdmin, { repository: temp });
   await ctx.plugin(governancePlugin, { repository: temp });
   const repo = 'example/project';
-  const progress = origin + mount + 'api/governance-dispatch?repository=' + repo;
-  assert.equal(await (await fetch(progress)).json(), null);
+  assert.equal((await fetch(origin + mount + 'api/governance-dispatch?repository=' + repo)).status, 404);
+  assert.equal((await fetch(origin + '/xieshu/governance/api/governance-dispatch?repository=' + repo)).status, 404);
   const baseSha = 'b'.repeat(40);
   const response = await fetch(origin + mount + 'api/projects', {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ action:'governance-dispatch', repository:repo, planId, baseSha, confirmed:true }),
+    body: JSON.stringify({ action: 'governance-dispatch', repository: repo, planId, baseSha, confirmed: true }),
   });
-  assert.equal(response.status, 410);
+  assert.equal(response.status, 400);
+  await assert.rejects(readFile(path.join(temp, 'calls'), 'utf8'), { code: 'ENOENT' });
 });
 
 test('项目暂停通过工作台 HTTP 写入项目登记，重试返回原回执', async t => {

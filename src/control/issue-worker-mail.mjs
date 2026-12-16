@@ -111,7 +111,7 @@ export async function collectIssueWorkerMail(store, thread, input, recordReport,
   for (const message of mail.sort((a, b) => a.sequence - b.sequence)) {
     if (messageId && message.id !== messageId) continue;
     const isReport = message.type === 'worker_done' || [WORKER_REPORT_SUBJECT, REVIEW_REPORT_SUBJECT].includes(message.subject);
-    // Structured Worker escalations remain reports. Review gates never opt in to native alerts.
+    // Structured Worker escalations remain reports. Review gates may opt in to read-only native alerts via recordAlert.
     const isAlert = !isReport && recordAlert && message.type === 'escalation';
     if (!isReport && !isAlert) continue;
     const payload = json(message.payload);
@@ -153,8 +153,9 @@ export async function collectIssueWorkerMail(store, thread, input, recordReport,
         : cause;
       if (error.status === undefined || messageId) throw error;
       summary.rejected.push({messageId: isAlert && error.code === 'invalid-identifier' ? null : message.id,
+        type: message.type,
         code: error.code, error: error.message,
-        ...(error.field && {field: error.field}),
+        ...(error.field !== undefined && {field: error.field}),
         ...(error.limit !== undefined && {limit: error.limit}),
         ...(error.actual !== undefined && {actual: error.actual})});
     }

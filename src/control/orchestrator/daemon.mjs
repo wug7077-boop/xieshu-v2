@@ -129,7 +129,7 @@ export async function startXieshuDaemon({
       onWakeQueued: triggerWakePoll,
       workbenchCommands: workbenchCommands(store),
       delegations: issueDelegationClient(store),
-      codeGovernance: codeGovernanceControl(store),
+      codeGovernance: codeGovernanceControl(store, { storePath }),
       orchestratorRoute: createOrchestratorRoute({ orchestrator, store: store.orchestrator }),
       agentProfiles: {
         catalog: query => agentCatalog({ ...query, store }),

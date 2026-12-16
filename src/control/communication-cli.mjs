@@ -1,13 +1,18 @@
 import { communicationSession } from '../agents/communication-session.mjs';
+import { command, orca } from '../agents/native-orca.mjs';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest, grantAccess, machineCredential } from './communication-access.mjs';
 import { once } from 'node:events';
 import { parseArgs } from 'node:util';
 import {
-  COMMUNICATION_SCHEMA_VERSION, communicationTargetArgs, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
+  COMMUNICATION_SCHEMA_VERSION, communicationError, communicationTargetArgs, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
 } from '../domain/communication.mjs';
+import { normalizeReviewConclusion, REVIEW_REPORT_SUBJECT } from '../domain/issue-review.mjs';
 import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationClient, listenCommunication } from './communication-http.mjs';
 import { deliverPending, manageCommunicationHooks } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
@@ -43,6 +48,10 @@ const usage = `沟通事件
   npm run project -- communication delegate <owner/repo> --issue <编号> < delegation.json
   npm run project -- communication delegations <owner/repo> --issue <编号>
   npm run project -- communication withdraw-delegation <owner/repo> --issue <编号> --delegation <委托 ID>
+  npm run project -- communication submit-review --delegation <委托 ID> --sha <完整 40 位 SHA> --session <Orca 会话 UUID>
+                                 --task-id <任务 ID> --dispatch-id <派发 ID> [--to <Run 收件箱>] [--from <发送身份>]
+                                 [--type worker_done|status] --body-file <文件路径|->
+                                 发件前执行本地 Schema 强校验，不通过则非零退出且绝不发送 worker_done
   npm run project -- communication collect-reports <owner/repo> --issue <编号> [--message-id <原生邮件 ID>]
   npm run project -- communication worker-reports <owner/repo> --issue <编号> [--delegation <委托 ID>] [--role reader]
   npm run project -- communication receive-report <owner/repo> --issue <编号> --sequence <报告序号> --text <核收说明>
@@ -79,6 +88,9 @@ const options = {
   role: { type:'string' }, sequence: { type:'string' }, 'observer-receipt': { type:'string' },
   after: { type: 'string' }, port: { type: 'string' }, api: { type: 'string' },
   mode: { type: 'string' }, item: { type: 'string' }, outcome: { type: 'string' },
+  sha: { type: 'string' }, to: { type: 'string' }, from: { type: 'string' },
+  'task-id': { type: 'string' }, 'dispatch-id': { type: 'string' },
+  type: { type: 'string' }, 'body-file': { type: 'string' },
 };
 
 function integer(value, label, { zero = false } = {}) {
@@ -103,6 +115,92 @@ async function textOf(value, flag, label) {
   const text = value === '-' ? (await readStdin()).trim() : value;
   if (!text?.trim()) throw new Error(`请用 ${flag} 提供${label}，或以 ${flag} - 从标准输入读取。\n${usage}`);
   return text;
+}
+
+function formatReviewValidationError(error) {
+  const details = [];
+  if (error.field !== undefined) details.push(`field=${error.field}`);
+  if (error.actual !== undefined) {
+    const rendered = typeof error.actual === 'string' ? JSON.stringify(error.actual) : String(error.actual);
+    details.push(`actual=${rendered}`);
+  }
+  if (error.limit !== undefined) details.push(`limit=${error.limit}`);
+  if (error.min !== undefined) details.push(`min=${error.min}`);
+  const code = error.code ?? 'invalid-review-conclusion';
+  const suffix = details.length ? ` (${details.join(', ')})` : '';
+  return Object.assign(
+    new Error(`审查结论本地校验失败 [${code}]${suffix}: ${error.message}`),
+    {
+      status: error.status ?? 400,
+      code,
+      ...(error.field !== undefined && {field: error.field}),
+      ...(error.actual !== undefined && {actual: error.actual}),
+      ...(error.limit !== undefined && {limit: error.limit}),
+      ...(error.min !== undefined && {min: error.min}),
+    },
+  );
+}
+
+async function submitReview(values, { env, cwd, run, readStdinText }) {
+  const delegationId = required(values.delegation, '委托 ID（--delegation）').trim();
+  if (!delegationId) throw communicationError(400, 'invalid-delegation-id', '委托 ID 不能为空');
+  const sha = required(values.sha, '完整候选 SHA（--sha）').trim();
+  if (!/^[a-f0-9]{40}$/.test(sha)) {
+    throw communicationError(400, 'invalid-review-sha', '--sha 须为 40 位小写十六进制完整提交 SHA', {field: 'sha', actual: sha});
+  }
+  const rawSession = values.session ?? env.ORCA_AGENT_SESSION_ID;
+  if (!rawSession) throw new Error(`请用 --session 提供 Reviewer 会话 UUID，或在 Orca 会话环境中运行。\n${usage}`);
+  const sessionId = normalizeSessionId(rawSession);
+  const taskId = required(values['task-id'], '原生任务 ID（--task-id）').trim();
+  const dispatchId = required(values['dispatch-id'], '原生派发 ID（--dispatch-id）').trim();
+  if (!taskId || !dispatchId) throw communicationError(400, 'invalid-review-dispatch', '--task-id 与 --dispatch-id 不能为空');
+  const mailType = values.type ?? 'worker_done';
+  if (!['worker_done', 'status'].includes(mailType)) {
+    throw communicationError(400, 'invalid-review-mail-type', '--type 仅支持 worker_done 或 status',
+      {field: 'type', actual: mailType});
+  }
+  const bodyFile = required(values['body-file'], '审查结论正文文件（--body-file <path|->）');
+  const rawBody = bodyFile === '-'
+    ? await (readStdinText ? readStdinText() : readStdin())
+    : readFileSync(bodyFile, 'utf8');
+  let parsed;
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch (error) {
+    throw formatReviewValidationError(
+      communicationError(400, 'invalid-review-json', `审查结论正文不是合法 JSON：${error.message}`, {field: 'body'}),
+    );
+  }
+  let normalized;
+  try {
+    normalized = normalizeReviewConclusion(parsed, {
+      operationId: delegationId,
+      scope: {baseSha: sha, review: {mode: 'full'}},
+      assignee: {sessionId},
+    });
+  } catch (error) {
+    throw formatReviewValidationError(error);
+  }
+
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-review-submit-'));
+  const payloadFile = path.join(directory, 'review.json');
+  try {
+    await writeFile(payloadFile, JSON.stringify(normalized), {encoding: 'utf8', mode: 0o600, flag: 'wx'});
+    const args = [
+      'orchestration', 'send',
+      ...(values.to ? ['--to', values.to] : []),
+      ...(values.from ? ['--from', values.from] : []),
+      '--type', mailType,
+      ...(mailType === 'worker_done' ? ['--outcome', 'succeeded'] : []),
+      '--task-id', taskId,
+      '--dispatch-id', dispatchId,
+      '--subject', REVIEW_REPORT_SUBJECT,
+      '--body-file', payloadFile,
+    ];
+    return await orca(run, args, cwd);
+  } finally {
+    await rm(directory, {recursive: true, force: true});
+  }
 }
 
 async function serve(values) {
@@ -138,7 +236,7 @@ async function serve(values) {
       {
         port, workbenchCommands: workbenchCommands(store), wakeGateway: gateway, onWakeQueued: triggerWakePoll,
         delegations: issueDelegationClient(store),
-        codeGovernance: codeGovernanceControl(store),
+        codeGovernance: codeGovernanceControl(store, { storePath }),
         orchestratorRoute: createOrchestratorRoute({ orchestrator, store: store.orchestrator }),
         agentProfiles: {
           catalog: query => agentCatalog({...query, store}),
@@ -182,7 +280,7 @@ async function serve(values) {
 }
 
 // 沟通命令行是控制端 HTTP 接口的客户端；serve 启动该接口，其余子命令经同一版本接口收发。
-export async function communicationCommand(argv, { env = process.env, issue, cwd = env.INIT_CWD || process.cwd() } = {}) {
+export async function communicationCommand(argv, { env = process.env, issue, cwd = env.INIT_CWD || process.cwd(), run = command, readStdinText } = {}) {
   let positionals;
   let values;
   try {
@@ -199,6 +297,10 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
   if (action === 'serve') {
     if (positionals.length !== 1) throw new Error(usage);
     return serve(values);
+  }
+  if (action === 'submit-review') {
+    if (positionals.length !== 1) throw new Error(usage);
+    return submitReview(values, { env, cwd, run, readStdinText });
   }
   if (!repository || positionals.length !== 2) throw new Error(usage);
   for (const name of ['container', 'instance']) {

@@ -1,5 +1,7 @@
 import { existsSync } from 'node:fs';
+import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { readDeliveryCodeGovernanceSummary } from './code-governance-evidence.mjs';
 
 const SAFE_ID = /^[a-zA-Z0-9][\w.:-]{0,127}$/;
 
@@ -34,9 +36,14 @@ function mapRunRow(row) {
 
 /**
  * Live delivery source backed directly by the unified SQLite `runs` kernel tables.
- * Replaces 609 lines of Temporal gRPC + protobuf history decoding with zero Temporal dependencies.
+ * Replaces 609 lines of Temporal gRPC + protobuf history decoding with zero Temporal dependencies,
+ * while surfacing read-only code-governance evidence summary (`codeGovernanceSummary`).
  */
-export function createLiveDeliverySource({ statePath = process.env.XIESHU_PROJECT_STATE } = {}) {
+export function createLiveDeliverySource({
+  repository: repoDir,
+  signoffRoot,
+  statePath = process.env.XIESHU_PROJECT_STATE,
+} = {}) {
   let db = null;
 
   function openDb() {
@@ -72,12 +79,22 @@ export function createLiveDeliverySource({ statePath = process.env.XIESHU_PROJEC
         'SELECT * FROM runs WHERE run_id=? OR thread_id=? ORDER BY updated_at DESC LIMIT 1',
       ).get(id, id);
       if (!row) throw problem(404, '没有此交付');
+      const ctx = JSON.parse(row.context_json ?? '{}');
       const steps = conn.prepare('SELECT * FROM run_steps WHERE run_id=? ORDER BY rowid').all(row.run_id);
       const events = conn.prepare('SELECT * FROM run_events WHERE run_id=? ORDER BY event_seq LIMIT 500').all(row.run_id);
       const artifacts = conn.prepare('SELECT * FROM run_artifacts WHERE run_id=? ORDER BY created_at').all(row.run_id);
       const summary = mapRunRow(row);
+      const codeGovernanceSummary = readDeliveryCodeGovernanceSummary({
+        repository: summary.repository,
+        candidateSha: summary.sha,
+        repoDir,
+        signoffDir: signoffRoot ? path.join(signoffRoot, row.run_id) : undefined,
+        worktreePath: ctx.worktreePath ?? null,
+        statePath,
+      });
       return {
         ...summary,
+        ...(codeGovernanceSummary && { codeGovernanceSummary }),
         steps: steps.map(s => ({
           stepId: s.step_id,
           label: s.label,

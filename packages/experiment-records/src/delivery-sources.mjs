@@ -71,9 +71,11 @@ export function combineDeliverySources(archive, live) {
     const highlighted = new Set(record.events.map(event => String(event.eventId)));
     const temporal = online.timeline.map(row => ({ ...row, highlighted: highlighted.has(row.key) }));
     const external = record.timeline.filter(row => row.source !== 'index');
+    const codeGovernanceSummary = online.codeGovernanceSummary ?? record.codeGovernanceSummary ?? null;
     return { ...record, ...(online.issue !== undefined && { issue: online.issue }),
       evidenceSource: 'live', phase: online.phase, ciStatus: online.ciStatus,
       gateEvidence: online.gateEvidence,
+      ...(codeGovernanceSummary && { codeGovernanceSummary }),
       evidenceEvents: online.evidenceEvents, githubReadback: record.githubReadback ?? online.githubReadback,
       timeline: orderedTimeline([...temporal, ...external]) };
   }

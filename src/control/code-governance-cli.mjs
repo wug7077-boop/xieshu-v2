@@ -22,6 +22,11 @@ import {
   verifyCodeGovernance,
 } from './code-governance.mjs';
 import {
+  getGovernanceTemplate,
+  listGovernanceTemplates,
+  resolveGovernanceTemplate,
+} from '../domain/code-governance.mjs';
+import {
   applyDocumentGovernance,
   readDocumentGovernance,
   readLocalDocumentGovernance,
@@ -52,6 +57,10 @@ export const PROJECT_CODE_GOVERNANCE_USAGE = `代码治理控制端命令
   npm run project -- code-governance bind <owner/repo> --template <id> [--traits <a,b>] --tier <observe|standard|strict> [--protected-path <p>]... [--manifest-path <p>] [--binding-version <v>] [--expected-revision <n>] [--operation-key <key>] [--bound-by <actor>]
   npm run project -- code-governance show <owner/repo>
   npm run project -- code-governance matrix [<owner/repo>]
+  npm run project -- code-governance overview [--cache-dir <dir>] [--skip-remote]
+  npm run project -- code-governance detail <owner/repo> [--cache-dir <dir>] [--skip-remote]
+  npm run project -- code-governance cache-fetch <owner/repo> <commitSha> [--cache-dir <dir>]
+  npm run project -- code-governance launch-orca <owner/repo>
   npm run project -- code-governance waiver list <owner/repo> [--status <pending|approved|rejected|revoked>]
   npm run project -- code-governance waiver propose <owner/repo> (<waiver.json|-> | --id <id> --gate <gateId> [--rule <rule>] --reason <reason> --expires-at <iso> [--operation-key <key>])
   npm run project -- code-governance waiver approve <waiverId> [--actor <actor>] [--note <note>] [--signature <sig>] [--operation-key <key>]
@@ -91,10 +100,12 @@ const CLI_OPTIONS = {
   remote: { type: 'boolean' },
   now: { type: 'string' },
   'commit-sha': { type: 'string' },
+  'cache-dir': { type: 'string' },
+  'skip-remote': { type: 'boolean' },
 };
 
 const AGENT_FORBIDDEN_OPTIONS = [
-  'state', 'now', 'cwd', 'commit-sha', 'manifest-path',
+  'state', 'now', 'cwd', 'commit-sha', 'manifest-path', 'cache-dir', 'skip-remote',
   'bound-by', 'expected-revision', 'binding-version', 'protected-path', 'signature', 'actor',
 ];
 
@@ -261,6 +272,90 @@ export async function codeGovernanceCommand(argv, { mode = 'control', repository
     if (rest.length > 1 || (rest[0] !== undefined && !isValidRepository(rest[0]))) throw new Error(usage);
     return withStore(statePath, { readOnly: true }, store =>
       store.readSnapshot(() => codeGovernanceMatrix(store, { repository: rest[0] })),
+    );
+  }
+
+  if (action === 'overview') {
+    if (mode === 'agent') throw new Error(usage);
+    if (rest.length > 0) throw new Error(usage);
+    const filename = statePath ?? await projectStorePath();
+    if (!existsSync(filename)) {
+      const templates = listGovernanceTemplates().map(id => {
+        const tpl = getGovernanceTemplate(id);
+        const resolved = resolveGovernanceTemplate(id, []);
+        return {
+          id: tpl.id,
+          extends: tpl.extends,
+          description: tpl.description,
+          supportedTraits: [...resolved.supportedTraits],
+          requiredSlots: [...resolved.requiredSlotIds],
+        };
+      });
+      return {
+        generatedAt: now,
+        counts: { total: 0, healthy: 0, 'pending-verification': 0, observing: 0, 'needs-attention': 0, drifted: 0, unknown: 0 },
+        templates,
+        repositories: [],
+      };
+    }
+    const { repoGovernanceOverview } = await import('./repo-governance.mjs');
+    return withStore(filename, { readOnly: true }, store =>
+      repoGovernanceOverview(store, {
+        statePath: filename,
+        cacheDir: values['cache-dir'],
+        skipRemote: values['skip-remote'] !== false,
+        now,
+      }),
+    );
+  }
+
+  if (action === 'detail') {
+    if (mode === 'agent') throw new Error(usage);
+    const [repo] = rest;
+    if (rest.length !== 1 || !isValidRepository(repo)) throw new Error(usage);
+    const filename = statePath ?? await projectStorePath();
+    const { repoGovernanceDetail } = await import('./repo-governance.mjs');
+    return withStore(filename, { readOnly: true }, store =>
+      repoGovernanceDetail(store, repo, {
+        statePath: filename,
+        cacheDir: values['cache-dir'],
+        skipRemote: values['skip-remote'] !== false,
+        now,
+      }),
+    );
+  }
+
+  if (action === 'cache-fetch') {
+    if (mode === 'agent') throw new Error(usage);
+    const [repo, commitSha] = rest;
+    if (rest.length !== 2 || !isValidRepository(repo) || !/^[a-f0-9]{40}$/.test(commitSha)) {
+      throw new Error(usage);
+    }
+    const filename = statePath ?? await projectStorePath();
+    const { createCodeGovernanceReportCache, defaultCacheDir } = await import('./code-governance-cache.mjs');
+    const cache = createCodeGovernanceReportCache({
+      cacheDir: values['cache-dir'] ?? defaultCacheDir({ statePath: filename }),
+      statePath: filename,
+    });
+    return cache.getOrFetch(repo, commitSha);
+  }
+
+  if (action === 'launch-orca') {
+    if (mode === 'agent') throw new Error(usage);
+    const [repo] = rest;
+    if (rest.length !== 1 || !isValidRepository(repo)) throw new Error(usage);
+    const rawText = await readStdin();
+    const body = rawText.trim() ? JSON.parse(rawText) : {};
+    const filename = statePath ?? await projectStorePath();
+    const { launchGovernanceOrcaSession } = await import('./repo-governance.mjs');
+    return withStore(filename, { readOnly: true }, store =>
+      launchGovernanceOrcaSession(store, {
+        repository: repo,
+        itemIds: body.itemIds,
+        items: Array.isArray(body.items) ? body.items : [],
+        agent: body.agent,
+        statePath: filename,
+      }),
     );
   }
 

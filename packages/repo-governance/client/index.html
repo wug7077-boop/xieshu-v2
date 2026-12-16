@@ -1,0 +1,236 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>多仓治理中心 · 协枢工作台</title>
+  <link rel="stylesheet" href="./shell.css">
+  <link rel="stylesheet" href="./repo-governance.css">
+  <script type="module" src="./repo-governance.js"></script>
+</head>
+<body>
+<!-- workbench-navigation:repo-governance -->
+<main class="wb-main rg-page">
+  <header class="rg-header">
+    <div>
+      <h1>多仓治理中心</h1>
+      <p class="rg-subtitle">仅面向控制端 <code>registry.sqlite</code> 已接入受管仓 · 4 维接管健康总览、Tab 1 机械治理清单、Tab 2 文档治理台账与 3+1 分类处理入口</p>
+    </div>
+    <div class="rg-header-actions">
+      <span id="daemon-badge" class="rg-pill rg-pill-neutral">4330 检测中…</span>
+      <button type="button" class="btn" id="btn-sync-user-injection">同步本机共享底座</button>
+      <button type="button" class="btn btn-primary" id="btn-reload">刷新核验</button>
+    </div>
+  </header>
+
+  <p id="status-banner" class="feedback" role="status">正在读取多仓接管总览…</p>
+  <p id="notice-banner" class="feedback" role="status" hidden></p>
+
+  <!-- 首屏：多仓 4 维接管健康总览 -->
+  <section id="overview-section" class="card rg-section" aria-label="多仓 4 维接管健康总览">
+    <div class="rg-section-head">
+      <div>
+        <h2>多仓 4 维接管健康总览</h2>
+        <p class="rg-muted">维度：① 交付通道 · ② 规则与护栏注入（L1 按开关核验）· ③ 文档治理 · ④ 代码治理。无首轮提交 SHA 对齐 CI 回执标 <code>pending-verification</code>，不可达标 <code>unknown</code>。</p>
+      </div>
+      <span id="overview-meta" class="rg-muted mono"></span>
+    </div>
+    <div id="overview-summary" class="rg-summary-strip"></div>
+    <div id="overview-table-wrap" class="rg-table-wrap"></div>
+  </section>
+
+  <!-- 单仓深度视图 -->
+  <section id="detail-section" class="rg-detail" hidden aria-label="单仓治理详情">
+    <div class="card rg-detail-header">
+      <div class="rg-detail-top">
+        <div class="rg-detail-title">
+          <button type="button" class="btn" id="btn-back-overview">← 返回总览</button>
+          <h2 id="detail-repo-name" class="mono"></h2>
+          <span id="detail-takeover-badge" class="rg-pill"></span>
+        </div>
+        <div class="rg-detail-meta">
+          <span id="detail-sha" class="mono rg-muted"></span>
+          <span id="detail-checked-at" class="mono rg-muted"></span>
+          <span id="detail-ci-cache" class="rg-pill rg-pill-neutral"></span>
+        </div>
+      </div>
+      <div id="detail-four-dims" class="rg-dim-grid"></div>
+      <nav class="rg-tabs" role="tablist" aria-label="单仓治理视图">
+        <button type="button" role="tab" class="rg-tab is-active" id="tab-btn-mechanical" data-tab="mechanical" aria-selected="true">Tab 1 · 7 大机械治理清单</button>
+        <button type="button" role="tab" class="rg-tab" id="tab-btn-docs" data-tab="docs" aria-selected="false">Tab 2 · 文档治理台账</button>
+      </nav>
+    </div>
+
+    <!-- Tab 1: 7 大机械治理清单 -->
+    <div id="tab-panel-mechanical" class="rg-tab-panel" role="tabpanel">
+      <!-- 顶部 7 格速览卡 -->
+      <section class="card rg-section" aria-label="7 大机械治理落点速览">
+        <div class="rg-section-head">
+          <h3>7 大机械治理落点速览</h3>
+          <span class="rg-muted">三端 Hook / L1 pre-push / 高危黑名单 / xieshu CLI 归入 ⑤ Hook 与护栏；交付 workflow 归入 ⑦ CI 与合并门禁</span>
+        </div>
+        <div id="pillar-cards" class="rg-pillar-grid"></div>
+      </section>
+
+      <!-- 3+1 分类处理入口与筛选栏 -->
+      <section class="card rg-section" aria-label="治理清单筛选与 3+1 处理入口">
+        <div class="rg-toolbar">
+          <div class="rg-chips" id="source-filter-chips" role="group" aria-label="来源筛选">
+            <button type="button" class="rg-chip is-active" data-source-filter="all">全部</button>
+            <button type="button" class="rg-chip" data-source-filter="xieshu-injected">协枢注入</button>
+            <button type="button" class="rg-chip" data-source-filter="template-required">模板要求</button>
+            <button type="button" class="rg-chip" data-source-filter="project-extra">项目追加</button>
+            <button type="button" class="rg-chip" data-source-filter="gap">缺口</button>
+          </div>
+          <div class="rg-layout-switch" role="group" aria-label="排布视角切换">
+            <button type="button" class="rg-chip is-active" data-layout-mode="pillars">按 7 大落点</button>
+            <button type="button" class="rg-chip" data-layout-mode="timings">按 6 执行时机泳道</button>
+          </div>
+        </div>
+
+        <div class="rg-action-bar" aria-label="3+1 分类处理操作条">
+          <div class="rg-selection-info">
+            <strong id="selected-count">已勾选 0 项欠账</strong>
+            <button type="button" class="btn btn-sm" id="btn-select-all-gaps">全选可发单/唤起欠账</button>
+            <button type="button" class="btn btn-sm" id="btn-clear-selection">清空勾选</button>
+          </div>
+          <div class="rg-entry-buttons">
+            <button type="button" class="btn btn-sm" id="btn-entry-local-sync" title="入口 ①：对本仓执行确定性本机注入预览与同步">① 同步本机确定性注入</button>
+            <button type="button" class="btn btn-sm btn-primary" id="btn-entry-issue" disabled title="入口 ②：预览标准工单并生成 GitHub /issues/new 预填链接（零后端写凭据）">② 预览并生成 GitHub 工单</button>
+            <button type="button" class="btn btn-sm" id="btn-entry-orca" disabled title="入口 ③：按 (repository, selectionDigest) 防重唤起本仓原生 Orca 会话">③ 唤起本仓 Orca 会话</button>
+          </div>
+        </div>
+
+        <div id="checklist-container" class="rg-checklist"></div>
+      </section>
+
+      <!-- 经 4330 的策略拍板与豁免审批区 -->
+      <div class="rg-two-col">
+        <section class="card rg-section" aria-label="代码治理策略拍板（经 4330）">
+          <div class="rg-section-head">
+            <h3>策略拍板（经 4330 控制端）</h3>
+            <span id="binding-revision" class="mono rg-muted"></span>
+          </div>
+          <form id="policy-form" class="rg-form">
+            <label>
+              <span>通用模板</span>
+              <select id="policy-template" required></select>
+            </label>
+            <fieldset class="rg-fieldset">
+              <legend>可选特征（Traits）</legend>
+              <div id="policy-traits" class="rg-traits-list"></div>
+            </fieldset>
+            <label>
+              <span>执行档位（Tier）</span>
+              <select id="policy-tier" required>
+                <option value="observe">observe（观察档 · 记录不阻断）</option>
+                <option value="standard">standard（标准档 · 必选门禁生效）</option>
+                <option value="strict">strict（严格档 · 全量阻断与零跳过）</option>
+              </select>
+            </label>
+            <label>
+              <span>受保护路径（每行一条，须包含 docs/code-governance.json）</span>
+              <textarea id="policy-protected-paths" rows="3" placeholder="docs/code-governance.json"></textarea>
+            </label>
+            <div class="rg-form-actions">
+              <button type="submit" class="btn btn-primary" id="btn-save-policy">保存策略绑定（4330）</button>
+              <span id="policy-feedback" class="rg-muted"></span>
+            </div>
+          </form>
+        </section>
+
+        <section class="card rg-section" aria-label="豁免审批台账（经 4330）">
+          <div class="rg-section-head">
+            <h3>豁免审批台账（经 4330）</h3>
+            <button type="button" class="btn btn-sm" id="btn-refresh-waivers">刷新豁免</button>
+          </div>
+          <div id="waiver-list" class="rg-waiver-list"></div>
+        </section>
+      </div>
+
+      <!-- 第 ④ 类：外部与环境前置（绝不强覆盖） -->
+      <section class="card rg-section" aria-label="第 ④ 类外部与环境前置">
+        <div class="rg-section-head">
+          <h3>④ 外部与环境前置（精确原因与外链 · 绝不强覆盖）</h3>
+          <span class="rg-muted">涉及外部 core.hooksPath 冲突、GitHub 仓级设置、4330 服务或 Orca 连接时仅呈现精确原因与指引</span>
+        </div>
+        <div id="prerequisites-list" class="rg-prereq-list"></div>
+      </section>
+    </div>
+
+    <!-- Tab 2: 文档治理台账 -->
+    <div id="tab-panel-docs" class="rg-tab-panel" role="tabpanel" hidden>
+      <!-- 顶部文档类协枢注入状态条与体检汇总 -->
+      <section class="card rg-section" aria-label="文档类协枢注入状态">
+        <div class="rg-section-head">
+          <div>
+            <h3>文档类协枢注入状态</h3>
+            <p class="rg-muted">核对三端 <code>xieshu-flow</code> / <code>xieshu-governance</code> 技能、仓内共用治理规则段及入口/模板对齐状态</p>
+          </div>
+          <span id="docs-meta" class="mono rg-muted"></span>
+        </div>
+        <div id="docs-injection-strip" class="rg-dim-grid"></div>
+        <div id="docs-summary-strip" class="rg-summary-strip"></div>
+      </section>
+
+      <!-- 最近合入治理提交摘要 -->
+      <section class="card rg-section" aria-label="最近合入治理提交摘要">
+        <div class="rg-section-head">
+          <h3>最近合入治理提交摘要</h3>
+          <span class="rg-muted">仅从本机受管源仓只读回读最近触及常驻入口、<code>docs/</code> 与 Issue 模板的提交</span>
+        </div>
+        <div id="docs-recent-commits" class="rg-commit-list"></div>
+      </section>
+
+      <!-- 5 分区真实台账与入口 ② / ③ 联动 -->
+      <section class="card rg-section" aria-label="文档治理 5 分区真实台账">
+        <div class="rg-section-head">
+          <div>
+            <h3>文档治理 5 分区台账</h3>
+            <p class="rg-muted">分区：① 常驻入口 · ② 治理与规则 · ③ 活文档（含 <code>docs/explanation/</code> 预算）· ④ 冻结与草稿（排除出 160 份上限）· ⑤ 待治理与异常（含断链直定位与 <code>docs/other/</code> 积压）</p>
+          </div>
+        </div>
+
+        <div id="docs-action-bar" class="rg-action-bar" aria-label="文档待治项处理操作条">
+          <div class="rg-selection-info">
+            <strong id="docs-selected-count">已勾选 0 项文档待治项</strong>
+            <button type="button" class="btn btn-sm" id="btn-docs-select-all">全选待治项</button>
+            <button type="button" class="btn btn-sm" id="btn-docs-clear-selection">清空勾选</button>
+          </div>
+          <div class="rg-entry-buttons">
+            <button type="button" class="btn btn-sm btn-primary" id="btn-docs-entry-issue" disabled title="入口 ②：按勾选文档待治项预览并生成 GitHub /issues/new 预填链接（零后端写凭据）">② 预览并生成 GitHub 治理工单</button>
+            <button type="button" class="btn btn-sm" id="btn-docs-entry-orca" disabled title="入口 ③：按 (repository, selectionDigest) 防重唤起本仓原生 Orca 会话">③ 唤起本仓 Orca 会话</button>
+          </div>
+        </div>
+
+        <div id="docs-zones-container" class="rg-checklist"></div>
+      </section>
+    </div>
+  </section>
+
+  <!-- 入口 ② 标准工单预览弹窗 -->
+  <dialog id="issue-modal" class="rg-modal" aria-labelledby="issue-modal-title">
+    <div class="rg-modal-box">
+      <header class="rg-modal-head">
+        <h3 id="issue-modal-title">标准治理工单预览（入口 ② · 零后端写凭据）</h3>
+        <button type="button" class="btn btn-sm" id="btn-close-modal">关闭</button>
+      </header>
+      <p class="rg-muted">工作台服务端不持有或透传任何 GitHub 写/发单凭据。点击下方按钮将在浏览器打开 GitHub 原生 <code>/issues/new</code> 预填页面由你确认提交。</p>
+      <label class="rg-modal-field">
+        <span>工单标题</span>
+        <input id="issue-preview-title" type="text" readonly>
+      </label>
+      <label class="rg-modal-field">
+        <span>工单正文（Markdown）</span>
+        <textarea id="issue-preview-body" rows="12" readonly></textarea>
+      </label>
+      <p id="issue-truncated-note" class="rg-warn-text" hidden>正文较长，URL 预填参数已自动截断，请先点击「复制完整正文」再粘贴到 GitHub。</p>
+      <footer class="rg-modal-foot">
+        <button type="button" class="btn" id="btn-copy-issue-body">复制完整正文</button>
+        <a id="issue-github-link" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer">前往 GitHub 新建工单 ↗</a>
+      </footer>
+    </div>
+  </dialog>
+</main>
+</body>
+</html>

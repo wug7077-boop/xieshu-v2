@@ -9,7 +9,7 @@
 | 任务上下文进入会话 | 简报提供任务 ID 和候选回报格式。控制端从项目清单和 Orca 回执固定仓库、工作树与会话；适配器回读原生身份、分支和 HEAD。 |
 | 以已有 GitHub Issue 开工 | `xieshu task` / `xieshu run start` 向 `xieshu-daemon`（4330）提交创建 Run 请求。守护进程在单库短事务中核对项目登记、工单准入与冻结 `config_snapshot`，申请 `worktree:<path>` 独占锁并推进 `single-pr-delivery` 流程。 |
 | 多 Agent 并行协作 | `parent-multi-agent` 流程由 Lead 生成计划产物后，经 `Fork`/`Join` 原语并行派发 N 个子 Run（可写子 Agent 独占各自 `worktree:*` 锁，只读调研/审查免写锁）。所有跨 Agent 交接通过 `run_artifacts` 与内核事件星型路由，禁止兄弟直聊；子 Agent 上报 `stuck` 自动触发 `Escalate`；父 Run 取消时级联取消子 Run 并回收全部锁与会话。 |
-| 普通工单候选独立审查 | `single-pr-delivery` 读到有效交卷后，固定完整 40 位 SHA 派发独立审查。结论按 `blocking` / `advisory` 严重度分级（缺省按 `blocking` 兜底）；命中 `blocking` 时向原存活作者会话投递有界结构化反馈。连续打回达到 `maxReviewRounds`（默认 3）即触发停损熔断，开启 `review_risk` 等待，由维护者经 4328 看板或 `xieshu run resolve` 显式决定放行或止损。 |
+| 普通工单候选独立审查 | `single-pr-delivery` 读到有效交卷后，固定完整 40 位 SHA 派发独立审查。简报引导 Reviewer 用 `communication submit-review` 本地跑 `normalizeReviewConclusion` 强校验再提交；结论按 `blocking` / `advisory` 严重度分级（缺省按 `blocking` 兜底）。出现畸形报告或审查会话异常退出时自动补派至多 1 次，超限或连续打回达 `maxReviewRounds`（默认 3）触发熔断并开启 `review_risk` 等待，由维护者经 4328 看板或 `xieshu run resolve` 显式决定放行、打回或取消。 |
 | 工作树与部署环境互斥锁 | `resource_locks` 表统一管理 `worktree:<realpath>` 物理写锁与 `env:<repo>:<stage>` 部署环境锁；同时结合源仓 `writer-claims.sqlite` 保障跨进程与 Git Hook 的只读互斥。锁释放时调度器立即唤醒排队等待同一资源的 Run。 |
 | 自动部署与验收验证 | `deploy-verify` 流程在合并后竞争 `env:<repo>:staging` 锁，部署并写入 `deploy` 产物，执行自动冒烟与验收 Agent 产出 `checklist` + `media` 证据，经统一 `decision_card` 放行后部署生产并进入 `Timer` 健康观察窗；任意环节失败执行 `compensate` 步骤回滚至 `previousSha` 并验绿收口。 |
 | 需求澄清 A 与 A→B | `clarification` 流程与项目开关 `clarification.enabled` 配合：A 产出规格草稿并开 `approval` Wait（看板审批卡与原主会话共用同一 `wait_id`），批准后 `Fork` 只读调查子 Run B 并回写调查产物结项。[需求澄清操作指南](../how-to/requirement-clarification.md) |

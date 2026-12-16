@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   auditLiveDocuments,
+  DEFAULT_FORBIDDEN_LINKS,
   GOVERNANCE_READ_LIMIT,
   isLiveDocPath,
 } from '../src/domain/document-audit.mjs';
@@ -105,4 +106,44 @@ test('auditLiveDocuments 校验相对链接、跨文件锚点、忽略代码块�
       ['docs/reference/arch.md', '#缺少本页锚点', 'missing-anchor'],
     ],
   );
+});
+
+test('auditLiveDocuments 补齐 docs/explanation/ 体积预算与 docs/other/ 积压统计，并导出默认停用链接清单', () => {
+  assert.ok(DEFAULT_FORBIDDEN_LINKS.includes('docs/other/progress.md'));
+  const okDesign = '# 正常设计\n' + 'a'.repeat(1024);
+  const bigExplanation = '# 超大解释说明\n' + 'b'.repeat(50_000);
+  const files = new Map([
+    ['docs/explanation/design/ok.md', okDesign],
+    ['docs/explanation/research/too-big.md', bigExplanation],
+    ['docs/other/legacy-note.md', '# 积压文档\n'],
+  ]);
+  const treePaths = new Map([
+    ['docs/explanation/design/ok.md', 'blob'],
+    ['docs/explanation/research/too-big.md', 'blob'],
+    ['docs/other/.gitkeep', 'blob'],
+    ['docs/other/legacy-note.md', 'blob'],
+    ['docs/other/legacy-governance.json', 'blob'],
+  ]);
+  const fileSizes = new Map([
+    ['docs/explanation/design/ok.md', Buffer.byteLength(okDesign)],
+    ['docs/explanation/research/too-big.md', Buffer.byteLength(bigExplanation)],
+    ['docs/other/.gitkeep', 0],
+    ['docs/other/legacy-note.md', 15],
+    ['docs/other/legacy-governance.json', 120],
+  ]);
+
+  const report = auditLiveDocuments({ files, treePaths, fileSizes });
+  assert.equal(report.summary.explanationDocCount, 2);
+  assert.equal(report.summary.explanationOverBudgetCount, 1);
+  assert.equal(report.summary.otherBacklogCount, 2);
+  assert.equal(report.summary.otherBacklogBytes, 135);
+  assert.deepEqual(
+    report.otherBacklog.map((item) => item.path),
+    ['docs/other/legacy-governance.json', 'docs/other/legacy-note.md'],
+  );
+  const bigItem = report.inventory.find((item) => item.path === 'docs/explanation/research/too-big.md');
+  assert.equal(bigItem.budgetId, 'explanation');
+  assert.equal(bigItem.maxBytes, 46_080);
+  assert.equal(bigItem.overBudget, true);
+  assert.ok(report.sizeWarnings.some((w) => w.path === 'docs/explanation/research/too-big.md'));
 });

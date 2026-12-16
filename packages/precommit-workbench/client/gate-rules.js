@@ -363,8 +363,7 @@ const allowedPaths = {
   effect: ['阻断发布', 'bad'],
   timing: '协枢推送候选前核对净变更；严格白名单的项目级 Git 钩子另在本地提交时拦截清单外的改动。',
   records: 'Temporal 历史里发布活动的拒绝事件；拒绝只保留原因，不保存清单外的具体路径。',
-  source: '项目登记内的路径白名单。控制端命令 npm run project -- path-allowlist <owner/repo> on|off <清单>。',
-  edit: 'allowlist',
+  source: '项目登记内的路径白名单。控制端命令 npm run project -- path-allowlist <owner/repo> on|off <清单>。本页不提供编辑。',
   delivery(state) {
     const policy = pin(state);
     const scope = pathScope(state, policy);
@@ -551,7 +550,7 @@ export function projectEntries(catalog, state) {
     const view = rule.project?.(state) ?? {summary: ['—'], facts: declared(rule).facts};
     return {rule, key: key(rule), stage: stages[rule.stage] ?? rule.stage, summary: view.summary,
       facts: [...common(rule), ...view.facts, ['策略来源', rule.source, true],
-        ['已有配置操作', {allowlist: '展开后编辑路径白名单。', hooks: '在本页「项目级 Git 钩子」卡片安装、恢复或卸载。'}[rule.edit]
+        ['已有配置操作', {hooks: '在本页「项目级 Git 钩子」卡片安装、恢复或卸载。'}[rule.edit]
           ?? '本页不提供该规则的编辑入口。']]};
   });
 }

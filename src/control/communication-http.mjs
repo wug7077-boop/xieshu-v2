@@ -511,7 +511,21 @@ export function createCommunicationServer(service, {
         onlyQuery(query, []);
         const actor = actorFor(grant, undefined, 'read');
         await service.refreshMergedDelivery?.(threadId, actor);
-        return send(200, await service.view(threadId, actor, {grant, entry}));
+        const payload = await service.view(threadId, actor, {grant, entry});
+        if (!service.hasCodeGovernanceSummary && !payload?.codeGovernanceSummary && codeGovernance?.candidateSummary &&
+            payload?.driveState?.waiting?.kind === 'merge-approval' &&
+            typeof payload.driveState.waiting.sha === 'string') {
+          try {
+            const summary = codeGovernance.candidateSummary({
+              thread: payload.thread,
+              candidateSha: payload.driveState.waiting.sha,
+            });
+            if (summary) return send(200, { ...payload, codeGovernanceSummary: summary });
+          } catch {
+            // 只读扩展异常降级，不阻塞审批视图
+          }
+        }
+        return send(200, payload);
       }
       if (sub === 'events' && requestId === undefined) {
         if (!read) throw methodNotAllowed('GET, HEAD');

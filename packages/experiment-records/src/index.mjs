@@ -17,6 +17,7 @@ export const Config = Schema.object({
   signoffRoot: Schema.string(),
   statePath: Schema.string(),
   temporalAddress: Schema.string(),
+  statePath: Schema.string(),
 });
 
 // Timeline evidence is fetched for the selected scenario through the layers endpoint.

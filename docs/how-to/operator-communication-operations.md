@@ -93,7 +93,9 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 | `investigation-rejected`（409） | 调查控制端拒绝了这次批准，例如工作树绑定漂移、草稿或固定对象变化、另有调查待核对。原因随响应返回，恢复后沿同一决定重试 |
 | `worker-mail-incomplete`（503） | 原生只读窗口尚不能覆盖目标邮件。已保存的报告可直接从登记库回读 |
 | `invalid-review-text`（400） | 审查结论文本为空或超过字段上限。响应带字段名、上限和当前长度，压缩后沿同一委托重投 |
-| `invalid-review-severity`（400） | 审查发现的 `severity` 非法，合法值仅为 `blocking` 或 `advisory`（省略默认 `blocking`）。修正后沿同一委托重投 |
+| `invalid-review-location`（400） | 审查发现的 `path` 或正整数 `line` 非法，错误细节带精确字段路径（如 `findings[i].path` / `findings[i].line`）与实际非法值 |
+| `invalid-review-side`（400） | 审查发现的 `side` 非法，合法值仅为 `base` 或 `candidate`（省略默认 `candidate`），错误细节带 `findings[i].side` 与实际非法值；建议用 `communication submit-review` 发件前本地校验 |
+| `invalid-review-severity`（400） | 审查发现的 `severity` 非法，合法值仅为 `blocking` 或 `advisory`（省略默认 `blocking`），错误细节带 `findings[i].severity` 与实际非法值。修正后沿同一委托重投 |
 | `review-conclusion-required`（422） | 审查交卷须是带原委托和候选 SHA 的结构化结论；原派发结束后可用同一委托的 `status` 补交 |
 | `review-conclusion-recorded`（409） | 原审查委托已有结论，不能再撤回或改交另一版；沿原回执核对 |
 | `delegation-action-unsupported`（422） | 撤回只用于审查委托；其他委托沿原派发办理 |
@@ -129,7 +131,7 @@ npm run project -- communication re-nudge <owner/repo> --issue <编号> --wake-k
 | 列出事项对话 | `GET /threads?repository=<owner/repo>` 或 `GET /threads?session=<会话 ID>` |
 | 绑定 | `POST /threads`，正文 `{repository, issue 或 task, session}` |
 | 提交工单草稿并沿授权绑定 | `POST /issue-drafts`，正文 `{repository, issue, operationKey, expectedVersion, draft, replyTo?}` |
-| 线程全貌 | `GET /threads/{thread}`。`channel` 与 `entry` 均为 `parallel`；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号；`capabilityLabels` 给出线程能力的展示名称，`availableActions` 按能力目录、当前 `driveState.waiting.kind` 与调用方授权投影当前可办用户操作 |
+| 线程全貌 | `GET /threads/{thread}`。`channel` 与 `entry` 均为 `parallel`；`events` 含调查的预览、批准、派发与结果事件，`investigations` 给出每张审批卡的当前状态和回执序号；`capabilityLabels` 给出线程能力的展示名称，`availableActions` 按能力目录、当前 `driveState.waiting.kind` 与调用方授权投影当前可办用户操作；待合并批准且存在匹配当前完整 40 位候选 SHA 的门禁回执或绑定冲突时，附带可选只读 `codeGovernanceSummary` |
 | 按游标补读 | `GET /threads/{thread}/events?after=<游标>`，同时返回当前入口、`driveState`、`availableActions` 与 `capabilityLabels` |
 | 读取 Stop 所需事实 | 原主会话用 `GET /active-thread` 取当前绑定线程、待办及 `driveState` |
 | 申报与汇报停止 | 原主会话在仍活跃的事项用 `POST /threads/{thread}/pause` 传 `{operationKey, reason}`。Hook 用 `POST /threads/{thread}/agent-stops` 传 `{operationKey, fingerprint, reason}`。已释放事项的新停止报告返回 `409 thread-released`，原报告可沿同键回读 |

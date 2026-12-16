@@ -36,6 +36,57 @@ console.log(readFileSync(join(process.env.DSH_HOME, 'profiles', profile, 'cordis
   assert.ok(!stdout.includes(token));
 });
 
+test('observe dump-config forwards custom XIESHU_PROJECT_STATE to experiment-records statePath', async t => {
+  const bin = await mkdtemp(path.join(os.tmpdir(), 'xieshu-dump-state-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  await writeFile(path.join(bin, 'dsh'), `#!/usr/bin/env node
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const [option, profile, mode] = process.argv.slice(2);
+if (option !== '--profile' || mode !== '--dump-config') process.exit(2);
+console.log(readFileSync(join(process.env.DSH_HOME, 'profiles', profile, 'cordis.patch.yml'), 'utf8'));
+`, { mode: 0o700 });
+  const customState = path.join(bin, 'custom-registry.sqlite');
+  const { stdout: withState } = await execFile(process.execPath, ['bin/workbench.mjs', '--profile', 'observe', '--dump-config'], {
+    cwd: new URL('../', import.meta.url),
+    env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH, XIESHU_PROJECT_STATE: customState },
+  });
+  const recordsWithState = JSON.parse(withState).find(entry => entry.id === 'xieshu-v2-experiment-records');
+  assert.equal(recordsWithState.config.statePath, customState);
+
+  const envWithoutState = { ...process.env, PATH: bin + path.delimiter + process.env.PATH };
+  delete envWithoutState.XIESHU_PROJECT_STATE;
+  const { stdout: withoutState } = await execFile(process.execPath, ['bin/workbench.mjs', '--profile', 'observe', '--dump-config'], {
+    cwd: new URL('../', import.meta.url),
+    env: envWithoutState,
+  });
+  const recordsWithoutState = JSON.parse(withoutState).find(entry => entry.id === 'xieshu-v2-experiment-records');
+  assert.equal(recordsWithoutState.config.statePath, undefined);
+});
+
+test('AC3: workbench launcher unbinds from governance-worker and document-governance profile includes repo-governance', async t => {
+  const launcherSource = await readFile(new URL('../bin/workbench.mjs', import.meta.url), 'utf8');
+  assert.doesNotMatch(launcherSource, /startGovernanceWorker|governance-worker-process/);
+
+  const bin = await mkdtemp(path.join(os.tmpdir(), 'xieshu-dump-docgov-'));
+  t.after(() => rm(bin, { recursive: true, force: true }));
+  await writeFile(path.join(bin, 'dsh'), `#!/usr/bin/env node
+const {readFileSync} = require('node:fs');
+const {join} = require('node:path');
+const [option, profile, mode] = process.argv.slice(2);
+if (option !== '--profile' || mode !== '--dump-config') process.exit(2);
+console.log(readFileSync(join(process.env.DSH_HOME, 'profiles', profile, 'cordis.patch.yml'), 'utf8'));
+`, { mode: 0o700 });
+
+  const { stdout } = await execFile(process.execPath, ['bin/workbench.mjs', '--profile', 'document-governance', '--dump-config'], {
+    cwd: new URL('../', import.meta.url),
+    env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH },
+  });
+  const patch = JSON.parse(stdout);
+  assert.ok(patch.some(entry => entry.id === 'xieshu-v2-document-governance'));
+  assert.ok(patch.some(entry => entry.id === 'xieshu-v2-repo-governance'));
+});
+
 async function waitForStatus(launcher, expected) {
   const deadline = Date.now() + 5000;
   while (Date.now() < deadline) {

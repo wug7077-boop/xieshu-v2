@@ -6,8 +6,6 @@ const repository = q('#precommit-repository');
 const task = q('#gate-task');
 const tabs = [...document.querySelectorAll('[role=tab][data-view]')];
 const hookButtons = [...document.querySelectorAll('[data-git-hooks]')];
-const allowlist = {paths: q('#gate-allowlist-paths'), enabled: q('#gate-allowlist-enabled'),
-  save: q('[data-gate-allowlist="save"]')};
 // 页面元素的 id 用连字符：eventBox 对应 #recap-event-box。
 const nodes = (prefix, keys) => Object.fromEntries(keys.map(key => [key, q('#' + prefix + key.replace(/[A-Z]/g, letter => '-' + letter.toLowerCase()))]));
 const recap = nodes('recap-', ['phase', 'title', 'reason', 'others', 'facts', 'run', 'tree', 'sha', 'pr', 'policy',
@@ -23,8 +21,6 @@ let rows = [];
 let tasks = new Map();
 let current = readLocation(location.search);
 let changing = false;
-let savingAllowlist = false;
-const allowlistAttempts = new Map();
 let projectRequest;
 let taskRequest;
 const page = new AbortController();
@@ -62,11 +58,6 @@ function options(select, placeholder, values, value) {
   select.replaceChildren(new Option(placeholder, ''),
     ...values.map(([key, label]) => new Option(label, key)));
   select.value = values.some(([key]) => key === value) ? value : '';
-}
-
-function fillAllowlist(setting) {
-  allowlist.paths.value = setting.paths.join('\n');
-  allowlist.enabled.checked = setting.enabled;
 }
 
 function taskLabel(row) {
@@ -144,10 +135,6 @@ const deliveryList = mountRules('#delivery-rules', rules, (parts, entry) => {
 const projectCatalog = rules.filter(rule => rule.scope === 'project');
 const projectList = mountRules('#project-rules', projectCatalog, (parts, entry) =>
   paintEntry(parts, {status: {label: entry.summary[0], tone: entry.summary[1]}, facts: entry.facts}));
-// 白名单编辑沿用已验证的表单：整块挪进声明了编辑能力的条目里。
-const editor = q('#gate-allowlist-editor');
-projectList.find(item => item.rule.edit === 'allowlist').body.after(editor);
-editor.hidden = false;
 
 function renderRecap({kind, phase, title, reason, rule, event, others}) {
   const {run} = state;
@@ -196,18 +183,14 @@ function renderHooks() {
 }
 
 function render() {
-  const busy = changing || savingAllowlist;
+  const busy = changing;
   const writable = rows.some(row => row.repository === current.repository && row.state === 'active');
-  const configurable = Boolean(state.project);
   const evidence = state.deliveries;
   const hooks = state.gitHooks;
   options(repository, headings.projects, rows.map(row => [row.repository, row.repository]), current.repository);
   options(task, headings.tasks, [...tasks].map(([key, row]) => [key, taskLabel(row)]), taskKey());
   repository.disabled = busy || !rows.length;
   task.disabled = busy || !tasks.size;
-  allowlist.paths.disabled = savingAllowlist || !configurable;
-  allowlist.enabled.disabled = savingAllowlist || !configurable;
-  allowlist.save.disabled = busy || !configurable;
   // 安装只在项目可写、钩子未就绪且源仓没有外部 hook 冲突时可用；卸载只在确有协枢写入的钩子时可用。
   for (const button of hookButtons) {
     const action = button.dataset.gitHooks;
@@ -252,8 +235,6 @@ async function loadProject() {
   Object.assign(state, {project: null, projectError: null, trees: null, treesError: null, gitHooks: null, gitHooksError: null,
     gitHooksMessage: '', task: null, run: null, runNote: '', deliveries: selected ? {status:'loading'} : null});
   tasks = new Map();
-  fillAllowlist({enabled: false, paths: []});
-  notice('gate-allowlist-notice', selected ? '' : '请选择接入项目，读取当前的路径白名单。');
   render();
   if (!selected) return;
   const values = {repository: selected};
@@ -268,10 +249,7 @@ async function loadProject() {
   await Promise.all([
     read('api/gate-context', (reason, result) => {
       if (reason) state.projectError = reason;
-      else {
-        state.project = result;
-        fillAllowlist(result.pathAllowlist);
-      }
+      else state.project = result;
       render();
     }),
     read('api/gate-trees', (reason, result) => {
@@ -361,40 +339,6 @@ async function changeGitHooks(action) {
   render();
 }
 
-/** 保存只改所选项目的白名单开关与清单，不触碰项目级 Git 钩子和其他项目设置。 */
-async function saveAllowlist() {
-  const selected = current.repository;
-  const enabled = allowlist.enabled.checked;
-  if (savingAllowlist || !state.project) return;
-  if (!window.confirm('保存路径白名单 · ' + selected + ' · ' + (enabled ? '开启' : '关闭') +
-      '？只影响之后登记的新普通工单。')) return;
-  const paths = allowlist.paths.value;
-  const previous = allowlistAttempts.get(selected);
-  const operationKey = previous?.enabled === enabled && previous.paths === paths
-    ? previous.operationKey : crypto.randomUUID();
-  allowlistAttempts.set(selected, {enabled, paths, operationKey});
-  savingAllowlist = true;
-  render();
-  try {
-    const result = await request('api/gate-allowlist', page.signal,
-      {repository: selected, enabled, paths, confirmed: true, operationKey});
-    allowlistAttempts.delete(selected);
-    state.project = {...state.project, pathAllowlist: result.pathAllowlist};
-    fillAllowlist(result.pathAllowlist);
-    notice('gate-allowlist-notice', '已保存：严格白名单' + (result.pathAllowlist.enabled ? '开启' : '关闭') +
-      '，只影响之后登记的新普通工单。');
-  } catch (error) {
-    if (error.status < 500) allowlistAttempts.delete(selected);
-    const key = error.operationKey ?? operationKey;
-    const receipt = allowlistAttempts.has(selected) ? ' · 待核操作键 ' + key
-      : error.status === 409 ? ' · 操作键 ' + key : '';
-    notice('gate-allowlist-notice', error.message + receipt, true);
-  } finally {
-    savingAllowlist = false;
-    render();
-  }
-}
-
 async function init() {
   render();
   notice('project-notice', '正在读取接入项目…');
@@ -431,7 +375,6 @@ for (const tab of tabs) {
   };
 }
 for (const button of hookButtons) button.onclick = () => void changeGitHooks(button.dataset.gitHooks);
-allowlist.save.onclick = () => void saveAllowlist();
 recap.event.onclick = () => {
   recap.eventBox.hidden = !recap.eventBox.hidden;
   recap.event.setAttribute('aria-expanded', String(!recap.eventBox.hidden));

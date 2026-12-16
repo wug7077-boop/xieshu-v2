@@ -12,11 +12,12 @@
     "@xieshu-v2/investigations": "0.1.0",
     "@xieshu-v2/issue-observer": "0.1.0",
     "@xieshu-v2/orchestration-board": "0.1.0",
+    "@xieshu-v2/repo-governance": "0.1.0",
     "@xieshu-v2/worktrees": "0.1.0"
   },
   "dsh": {
     "profile": {
-      "bundles": ["@xieshu-v2/experiment-records", "@xieshu-v2/experiment-workbench", "@xieshu-v2/orchestration-board", "@xieshu-v2/ci-panorama", "@xieshu-v2/worktrees", "@xieshu-v2/investigations", "@xieshu-v2/agent-profiles", "@xieshu-v2/container-config", "@xieshu-v2/communication", "@xieshu-v2/issue-observer"]
+      "bundles": ["@xieshu-v2/experiment-records", "@xieshu-v2/experiment-workbench", "@xieshu-v2/orchestration-board", "@xieshu-v2/ci-panorama", "@xieshu-v2/worktrees", "@xieshu-v2/investigations", "@xieshu-v2/agent-profiles", "@xieshu-v2/container-config", "@xieshu-v2/communication", "@xieshu-v2/issue-observer", "@xieshu-v2/repo-governance"]
     }
   }
 }
