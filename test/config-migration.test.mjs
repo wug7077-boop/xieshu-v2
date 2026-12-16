@@ -1038,10 +1038,10 @@ test('CLI retires a frozen archive after legal set and unset operations in every
   }
 });
 
-for (const [reason, corrupt] of [
-  ['incorrect-freeze-trigger', db => db.exec('DROP TRIGGER freeze_flow_plugins_INSERT')],
+for (const [reason, corrupt, suffix = ''] of [
+  ['incorrect-freeze-trigger', db => db.exec('DROP TRIGGER freeze_flow_plugins_INSERT'), ' missing'],
   ['incorrect-freeze-trigger', db => db.exec(`CREATE TRIGGER freeze_flow_plugins_extra AFTER INSERT ON projects
-    BEGIN SELECT 1; END`)],
+    BEGIN SELECT 1; END`), ' extra'],
   ['legacy-stream-triggers-present', db => db.exec(`CREATE TRIGGER stream_flow_plugins_INSERT AFTER INSERT ON flow_plugins
     BEGIN SELECT 1; END`)],
   ['flow-plugins-archive-drift', db => db.exec(`UPDATE config_migrations SET source_digest='incorrect'`)],
@@ -1052,7 +1052,7 @@ for (const [reason, corrupt] of [
   ['retirement-failed', db => db.exec(`CREATE TRIGGER reject_retirement BEFORE UPDATE OF phase ON config_migrations
     WHEN NEW.phase='retired' BEGIN SELECT RAISE(ABORT, 'fixture-retirement-write-failure'); END`)],
 ]) {
-  test(`retirement conflict preserves the original archive and marker (${reason})`, t => {
+  test(`retirement conflict preserves the original archive and marker (${reason})${suffix}`, t => {
     const {filename, store, add, plugin, read} = registry(t);
     add(main);
     plugin('issue-review', true, main, {agent: 'codex', model: 'reviewer'});

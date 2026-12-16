@@ -293,6 +293,27 @@
         "test/orchestrator-hardening.test.mjs"
       ],
       "description": "微编排 6 原语内核、四类可插拔流与冷重启/并发/鉴权加固回归"
+    },
+    {
+      "id": "xieshu.quality-observation",
+      "pillar": "test",
+      "timings": [
+        "pr-ci",
+        "merge-queue"
+      ],
+      "kind": "custom",
+      "custom": true,
+      "command": "node scripts/quality/ci-observe.mjs",
+      "anchor": "scripts/quality/ci-observe.mjs",
+      "anchors": [
+        "scripts/quality/ci.mjs",
+        "packages/quality-center/src/delivery.mjs"
+      ],
+      "testFiles": [
+        "test/quality-delivery-evidence.test.mjs",
+        "test/quality-ci.test.mjs"
+      ],
+      "description": "可选项目质量采集，保留本次交付事件和实测版本，不作为合并批准依据。"
     }
   ],
   "ciBindings": [
@@ -336,6 +357,20 @@
         "check:gates"
       ],
       "required": true,
+      "reportPath": ".xieshu/reports/gate-report.json"
+    },
+    {
+      "id": ".github/workflows/check.yml#quality-observation",
+      "workflow": ".github/workflows/check.yml",
+      "job": "quality-observation",
+      "timings": [
+        "pr-ci",
+        "merge-queue"
+      ],
+      "gates": [
+        "xieshu.quality-observation"
+      ],
+      "required": false,
       "reportPath": ".xieshu/reports/gate-report.json"
     },
     {

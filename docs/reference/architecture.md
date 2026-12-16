@@ -2,6 +2,10 @@
 
 本页维护协枢 V2 的顶层三层职责、核心架构约束、模块依赖检查与专题索引。职责或实现边界改变时，随代码更新对应专题。微编排内核与单守护进程架构决策见 [ADR-0004](../adr/0004-micro-orchestrator-kernel.md) 和[微编排内核设计说明](../explanation/design/micro-orchestrator-kernel.md)；早期平台化决策与选型见 [ADR-0001](../adr/0001-thin-kernel-event-bus-spi.md) 和[重设计原提案](../history/redesign-proposal.md)。
 
+## 唤醒与恢复边界
+
+网关使用单调时钟判断已核验终端的健康期限。默认健康期 25 秒，单次收件阻塞上限 8 秒。持续取得进展只更新本次阻塞计时。定位后、发送前复核终端与会话工作区。异常待办保留待核对，有可信工作区时其余合法待办仍可发送。重测和合并的原操作键、授权与提交核对见[交付恢复](architecture-delivery-flow.md#合并前重测)。
+
 ## 技术栈与架构约束
 
 V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块与纯 Node.js 微编排内核（`xieshu-daemon`）**。**DSH 与 Cordis** 为需要宿主的可视化页面与管理插件提供装配壳。所有编排流运行在唯一常驻写库进程 `xieshu-daemon`（监听 `127.0.0.1:4330`）内，不再依赖 Temporal 或每工单动态 systemd unit。
@@ -83,6 +87,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 
 | 归属 | 允许的调用和事实 | 应在评审中拒绝的例子 | 验证方法 |
 |---|---|---|---|
+| [测试中心](../how-to/quality-center.md) | [接入巡检](../how-to/quality-sync.md#从受管名册生成接入配置)由 CLI 只读匹配名册，按本机授权执行。[常驻巡检](../how-to/quality-sync.md#配置常驻巡检)由现有守护进程按本机私有策略调度短时子进程。服务心跳、巡检摘要和测试原件独立存放。[巡检整改](quality-remediation-spec.md)使用同一套主线投影。操作员 CLI 经[版本化的整改入口](architecture-delivery-flow.md)向原内核提交调查或单 PR 交付。受管整改审查沿用开工时的验收项。测试中心只读取进度副本。[技术回归](../how-to/quality-onboarding.md#协枢存量回归)按文件分组、按用例取证。[质量 CLI](../how-to/quality-onboarding.md)独立采集 Node、Python 或导入其他项目报告，按[设计说明](../explanation/design/quality-center.md)与[实施 Spec](quality-center-spec.md)提供只读 MCP、本地草案与规则登记、跨轮巡检、分层回执汇总、CI 分片核对和独立验证回读，按功能、组件和依赖展示。质量报告、逐仓远端 HEAD 观测、交付尝试凭据和规则映射分别校验。可选的[持续核对](../how-to/quality-onboarding.md#多项目持续核对)只执行显式列出的可信采集。各入口共用[轮次选择](../../packages/quality-center/client/projection.js)，默认只采信与已核对的远程分支和完整提交匹配的主线报告。治理中心在同一宿主按名册和单仓摘要互查，保留两套独立判断。留存评估绑定基线、原轮次和对照，独立于当前重评。业务基线保留修复前后提交与缺陷引用，页面和查询工具按项目汇总回归用例及本轮回执。组件节点汇集资料、宿主装配、消费的服务和场景用例，按组合区分运行证据。浏览器、CLI 与只读 MCP 共用业务基线和回执判定，故障注入只在隔离副本中验证。浏览器与 CLI 共用十大分类巡检、跨仓接口汇总与复测范围计算，独立保护从另一份受信输入复跑 | 在页面运行候选脚本、据版本号认定兼容或把诊断当作合并授权 | 拒绝写入、隔离损坏报告、按仓和轮次回读，使用独立基线故障注入核对保护缺失 |
 | 领域规则（C0） | 控制端读取可信项目清单与数据库快照，领域函数接收显式值计算状态转移与准入结果 | 在 `orchestrator-kernel.mjs` 或 `allowsChangedPaths` 中访问文件、网络、SQLite 或子进程 | C0 依赖规则与纯单测直接传入显式快照验证 |
 | 零 Temporal 边界 | 编排完全运行在 `src/domain/orchestrator-kernel.mjs` 与 `src/control/orchestrator/`，禁止引入任何 `@temporalio/*` | 任何模块重新引入 `@temporalio/*` 依赖 | `.dependency-cruiser.cjs` `no-temporal-dependency` 常驻拦截 |
 | 跨模块复用 | workspace 包通过包名及 `exports` 公开接口协作。工作台与看板通过 4330 公开接口与 `RunStore` 读同一份事实 | 跨包引用私有实现、导入未导出子路径、循环依赖，或由页面自行推断批准状态 | `npm run check:architecture` 常驻拦截；评审公开接口及循环依赖 |
