@@ -97,6 +97,7 @@ test('daemon default single PR path checks registration before any host writes',
 });
 
 test('default daemon drives a registered issue via host boundaries and reconciles lost receipts', async t => {
+  const repository = 'Demo/Fixture';
   const dir = await mkdtemp(path.join(tmpdir(), 'xieshu-daemon-boundaries-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const coder = '11111111-1111-4111-8111-111111111111';
@@ -159,6 +160,8 @@ test('default daemon drives a registered issue via host boundaries and reconcile
         reconcileInitialPublication: () => ({ status: 'confirmed', head: sha, pr: 7 }),
         inspectCandidate: () => ({ status: 'passed', verification: proof }),
         requestVerificationRerun(input, decision, pr, candidate, verification) {
+          assert.equal(input.repository, repository);
+          assert.equal(decision.repository, repository);
           assert.equal(local.approvalEvidence(decision), 'confirmed');
           assert.equal(local.approvalEvidence({ ...decision, sha: baseSha }), 'conflict');
           assert.deepEqual(verification, proof);

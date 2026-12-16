@@ -139,7 +139,11 @@ export async function startXieshuDaemon({
       workbenchCommands: workbenchCommands(store),
       delegations: issueDelegationClient(store),
       codeGovernance: codeGovernanceControl(store, { storePath }),
-      orchestratorRoute: createOrchestratorRoute({ orchestrator, store: store.orchestrator }),
+      orchestratorRoute: createOrchestratorRoute({ orchestrator, store: store.orchestrator,
+        verifyQuality: async runId => {
+          const { verifyDispatch } = await import('../quality-worker.mjs');
+          return verifyDispatch(storePath,runId);
+        } }),
       agentProfiles: {
         catalog: query => agentCatalog({ ...query, store }),
         models: query => listRoleAgentModels({ ...query, store }),

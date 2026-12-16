@@ -1,3 +1,4 @@
+import { checkQualityIntake } from './quality-intake.mjs';
 import { createOrchestrator } from './scheduler.mjs';
 import { createGitHubDeliveryAdapter } from './adapters/github-delivery.mjs';
 import { createOrcaSessionAdapter } from './adapters/orca-session.mjs';
@@ -32,10 +33,11 @@ export function createDefaultOrchestrator({ store, adapters = {}, extraFlows = [
     adapters,
     flows: [...CORE_FLOWS, ...extraFlows],
     ...options,
+    checkAdmission: checkQualityIntake,
   });
 }
 
 /** Build the route adapter passed to `listenCommunication(..., { orchestratorRoute })`. */
-export function createOrchestratorRoute({ orchestrator, store }) {
-  return params => handleOrchestratorHttp({ ...params, orchestrator, store });
+export function createOrchestratorRoute({ orchestrator, store, verifyQuality }) {
+  return params => handleOrchestratorHttp({ ...params, orchestrator, store, verifyQuality });
 }

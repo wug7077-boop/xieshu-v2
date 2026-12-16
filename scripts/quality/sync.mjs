@@ -16,6 +16,7 @@ import {auditProject,registrationPlan} from '@xieshu-v2/quality-center/governanc
 import {checkout,checkoutRepository} from './checkout.mjs';
 import {refreshMainline} from './mainline.mjs';
 import {importRecords} from './center.mjs';
+import {refreshTasks} from './task-progress.mjs';
 
 const cli = fileURLToPath(new URL('cli.mjs',import.meta.url));
 const quiet = ()=>{};
@@ -152,6 +153,7 @@ export async function syncProjects(options) {
           {message:'请核对项目清单、检出、运行环境与快照目录'})});
       }
     }
+    if (registry) await refreshTasks({directory,registry},projects.map((p,i)=>({...p,root:rows[i].root})));
     const publishOffline=offline ? monitor=>importRecords({directory,offline:true},quiet,monitor) : undefined;
     const {entry,nextDueAt,attempt}=await saveMonitor(directory,{mode,projects,managed:Boolean(registry),interval},publishOffline);
     return {mode,projects,entry,nextDueAt,attempt,needsReview:!projects.length || projects.some(p=>p.status!=='ready')};

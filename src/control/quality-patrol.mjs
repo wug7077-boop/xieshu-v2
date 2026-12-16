@@ -1,4 +1,5 @@
 import {fork} from 'node:child_process';
+import {workerEnvironment} from './quality-worker.mjs';
 import {randomUUID} from 'node:crypto';
 import {realpath} from 'node:fs/promises';
 import {resolve} from 'node:path';
@@ -10,14 +11,9 @@ import {completedPass,editPolicy,finishPass,readPolicy} from './quality-policy.m
 const worker=new URL('../../scripts/quality/service-pass.mjs',import.meta.url);
 const date=ms=>new Date(ms).toISOString();
 
-// Git reads may need the operator's SSH agent. Do not forward daemon secrets,
-// Node preload flags, command overrides, or the writable control environment.
 export function launchQualityPass(policy,{timeoutMs}={}) {
   const {registry,directory,config,status:{mode,timeout,retestAfter,offline}}=policy;
-  const env={};
-  for (const key of ['PATH','HOME','LANG','LC_ALL','TMPDIR','TEMP','TMP','SystemRoot','SSH_AUTH_SOCK']) {
-    if (process.env[key]!==undefined) env[key]=process.env[key];
-  }
+  const env=workerEnvironment();
   const group=process.platform!=='win32';
   const child=fork(worker,[],{env,execArgv:[],detached:group,cwd:fileURLToPath(new URL('../../',import.meta.url)),
     stdio:['ignore','ignore','ignore','ipc']});
