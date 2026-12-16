@@ -91,7 +91,7 @@
 人工等待开启、裁决或 Agent 阻塞上报时，`xieshu-daemon` 为同仓库仍有效的绑定线程在同一 SQLite 事务中写入 `run_events`、`communication_events` 和 `wake_outbox`。看板读取编排事件，主会话经发件箱异步接收提醒。内部汇聚和资源锁等待不发提醒。
 
 - 登记库用 `communication_threads_active_session` 部分唯一索引约束 `released_at IS NULL` 的主会话独占绑定；确认终态且无待答请求时在同一事务内释放占位，保留历史事件与只读回看。
-- 精简后的 [wake-gateway.mjs](../../src/control/wake-gateway.mjs) 负责发件终端健康探测、同线程待办合批投递、认领超时按批告警及操作员手动补发，清除了旧版双时钟 TTL、8 秒阻塞撤回与多套内存退避状态机。
+- 精简后的 [wake-gateway.mjs](../../src/control/wake-gateway.mjs) 负责发件终端健康探测、同线程待办合批投递、认领超时按批告警及操作员手动补发，健康核验短暂等待期间沿用可用状态，持续阻塞 8 秒后撤销可用状态，恢复时重新核对终端。
 
 #### 主 Agent 的合法交接点
 
