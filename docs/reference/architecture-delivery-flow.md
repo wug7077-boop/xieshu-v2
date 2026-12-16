@@ -100,3 +100,7 @@
 #### 主 Agent 的合法交接点
 
 领域函数 [mainAgentDrive](../../src/domain/main-agent-drive.mjs) 按本地事实判定合法交接点：未读留言/答复、待核收报告、就绪待办触发 `RUNNABLE`；终态进入 `TERMINAL`；待答请求、调查审批、PR 合并批准与审查停损裁决进入 `WAITING_HUMAN`；活跃 Worker/审查/CI 证据触发 `WAITING_EXTERNAL`；其余空闲停靠。[操作与恢复](../how-to/operator-communication-delegation.md#工单主会话自动续办)
+
+## 常驻质量巡检
+
+统一守护进程按登记库托管可选巡检，默认关闭。启用后按本机策略调度单轮子进程，只读活跃名册。巡检执行与编排调度相互隔离，巡检本身不创建交付任务。使用 `xieshu quality service status` 查看心跳、最近完整巡检和下次到期时间。异常尝试保留逐仓结果，不刷新最近完整巡检时间。
