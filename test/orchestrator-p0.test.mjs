@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { evaluateReviewOutcome } from '../src/domain/orchestrator-kernel.mjs';
 import { openOrchestratorStore } from '../src/control/store/orchestrator-store.mjs';
+import { managedGitHub } from '../src/control/orchestrator/adapters/managed-github.mjs';
 import { startXieshuDaemon } from '../src/control/orchestrator/daemon.mjs';
 import { createDefaultOrchestrator, createOrcaSessionAdapter, singlePrDeliveryFlow } from '../src/control/orchestrator/index.mjs';
 
@@ -16,9 +17,12 @@ const withPool = (_, fn) => fn();
 
 for (const stepId of ['checking_ci', 'rechecking']) {
   test(stepId + ' only accepts explicit CI success', async () => {
-    const step = { stepId, pendingOpMeta: { triggered: true, baseSha, attempt: 2 } };
+    const step = { stepId, pendingOpKey: 'rerun:fixture:1:' + sha + ':2',
+      pendingOpMeta: { triggered: true, runId: 91, baseSha, attempt: 2 } };
+    const approved = { ...run, context: { ...run.context, ciRunId: 91, ciAttempt: 1,
+      approval: { action: 'approve', decisionId: 'fixture', repository, pr: 1, sha } } };
     for (const status of ['unknown', undefined, 'stale', 'cancelled', 'passed', 'pending', 'failed', null]) {
-      const result = await singlePrDeliveryFlow.executeStep(step, run, {
+      const result = await singlePrDeliveryFlow.executeStep(step, stepId === 'rechecking' ? approved : run, {
         store: { listAgentSessions: () => [] }, withPool, orca: { send: async () => {} },
         github: { readChecks: async () => status === null ? null : { status } },
       });
@@ -100,7 +104,8 @@ test('default daemon drives a registered issue via host boundaries and reconcile
   const profile = { repository, baseBranch: 'main', workflow: 'check.yml', job: 'delivery-checks', allowedPaths: ['src/'] };
   const tree = { id: 'fixture', path: dir, identity: { key: 'wt2:fixture' }, projectId: 'github:' + repository, head: sha };
   const writes = [];
-  const proof = { repository, headSha: sha, pr: 7, runId: 91, attempt: 1, baseSha };
+  const proof = { repository, headSha: sha, pr: 7, runId: 91, attempt: 1, baseSha: 'c'.repeat(40) };
+  let mergePreflights = 0;
   let plan, daemon, runId;
   const current = () => daemon.store.orchestrator.getRun(runId);
   const step = () => daemon.store.orchestrator.getStep(runId, current().currentStep);
@@ -157,11 +162,17 @@ test('default daemon drives a registered issue via host boundaries and reconcile
           assert.equal(local.approvalEvidence(decision), 'confirmed');
           assert.equal(local.approvalEvidence({ ...decision, sha: baseSha }), 'conflict');
           assert.deepEqual(verification, proof);
+          assert.equal(step().pendingOpMeta.attempt, 2);
+          assert.equal(step().pendingOpMeta.runId, proof.runId);
           lose('rerun');
         },
         reconcileVerificationRequest: () => ({ status: 'confirmed', runId: 91, expectedAttempt: 2 }),
-        inspectVerificationRerun: () => ({ status: 'passed', verification: { ...proof, attempt: 2 } }),
-        mergeCandidate: () => lose('merge'),
+        inspectVerificationRerun: () => ({ status: 'passed', verification: { ...proof, attempt: 2, baseSha } }),
+        mergeCandidate() {
+          assert.equal(step().pendingOpKey == null, true);
+          if (++mergePreflights === 1) throw new Error('lost read before PUT');
+          lose('merge');
+        },
         reconcileMerge: () => ({ status: 'confirmed', mergeSha: 'f'.repeat(40) }),
       };
     },
@@ -195,5 +206,54 @@ test('default daemon drives a registered issue via host boundaries and reconcile
   }
   assert.equal(current().status, 'completed', JSON.stringify(step()?.error));
   assert.equal(restarted, true);
+  assert.equal(mergePreflights, 2);
   assert.deepEqual(writes, ['opening', 'review', 'push', 'create-pr', 'rerun', 'merge']);
+});
+
+test('managed delivery rejects crossed rerun proofs and reconciles pending writes without resending', async () => {
+  const approval = { action: 'approve', decisionId: 'operator', repository, pr: 1, sha };
+  const verification = { repository, pr: 1, headSha: sha, baseSha, runId: 91, attempt: 1 };
+  const profile = { repository, baseBranch: 'main', workflow: 'check.yml', job: 'delivery-checks', allowedPaths: ['src/'] };
+  const project = { profile, state: 'active', repositoryId: 19, workflowBlob: 'f'.repeat(40) };
+  const session = { handleId: 'worker', workspaceKey: 'isolated', worktreePath: '/fixture', branch: 'topic' };
+  const registry = { get: () => project, orchestrator: {
+    listAgentSessions: () => [session],
+    latestResolvedWait: () => ({ kind: 'approval', resolution: approval }),
+  } };
+  const candidate = { ...run, context: { ...run.context, ...session, coderHandleId: 'worker', baseBranch: 'main',
+    delivery: { profile, managed: project }, pathPolicy: { mode: 'strict', digest: sha }, approval, verification } };
+  let proof, observed, refReads = 0, writes = 0;
+  const github = managedGitHub(registry, {
+    readRef() { refReads++; return 'c'.repeat(40); },
+    activitiesFor: () => ({
+      inspectVerificationRerun: () => ({ status: 'passed', verification: proof }),
+      requestVerificationRerun: () => writes++,
+      reconcileVerificationRequest: () => observed,
+      mergeCandidate: () => writes++,
+      reconcileMerge: () => observed,
+    }),
+  });
+  const rerun = github.forRun(candidate, { stepId: 'rechecking' });
+  const expected = { ciRunId: 91, expectedAttempt: 2, baseSha, pendingOpKey: 'rerun:fixture:1:' + sha + ':2' };
+  const conflict = { code: 'delivery-binding-conflict', retryable: false };
+  observed = { status: 'pending' };
+  assert.equal((await rerun.triggerRerun(expected)).pending, true);
+  observed = { status: 'confirmed', runId: 92, expectedAttempt: 2 };
+  await assert.rejects(rerun.triggerRerun(expected), conflict);
+  for (const change of [{ runId: 92 }, { attempt: 3 }, { baseSha: sha }, { pr: 7 }]) {
+    proof = { ...verification, attempt: 2, ...change };
+    await assert.rejects(rerun.readChecks({ runId: 91, attempt: 2, baseSha }), conflict);
+  }
+  const merge = github.forRun(candidate, { stepId: 'merging' });
+  const pending = { baseSha, pendingOpKey: 'merge:fixture:1:' + sha };
+  observed = { status: 'pending' };
+  assert.equal((await merge.prepareMerge(pending)).pending, true);
+  observed = { status: 'confirmed', mergeSha: 'e'.repeat(40), head: baseSha };
+  await assert.rejects(merge.prepareMerge(pending), conflict);
+  observed.head = sha;
+  assert.equal((await merge.prepareMerge(pending)).mergeSha, observed.mergeSha);
+  assert.equal(refReads, 0);
+  assert.equal((await merge.prepareMerge({ baseSha })).blocked, true);
+  assert.equal(refReads, 1);
+  assert.equal(writes, 0);
 });

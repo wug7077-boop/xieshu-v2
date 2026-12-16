@@ -121,8 +121,8 @@ test('[B2][B8] read-only reviewer release preserves coder worktree lock; dead re
       async findOpenPullRequest() { return null; },
       async getPullRequest({ pr }) { return { pr, state: 'open', head: coderSha, url: `https://gh/pr/${pr}` }; },
       async createPullRequest() { return { pr: 77, head: coderSha, url: 'https://gh/pr/77' }; },
-      async readChecks({ attempt }) { return { status: 'passed', runId: 9, attempt, baseSha: SHA_BASE, checks: [] }; },
-      async triggerRerun({ expectedAttempt }) { return { runId: 9, attempt: expectedAttempt }; },
+      async readChecks({ attempt, ...binding }) { return { ...binding, status: 'passed', runId: 9, attempt, baseSha: SHA_BASE, checks: [] }; },
+      async triggerRerun({ expectedAttempt, ...binding }) { return { ...binding, runId: 9, attempt: expectedAttempt }; },
       async mergePullRequest() { return { merged: true, mergeSha: '9'.repeat(40) }; },
     },
   });

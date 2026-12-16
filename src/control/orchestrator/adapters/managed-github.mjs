@@ -27,23 +27,29 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
       const wait = store.latestResolvedWait(runId, 'awaiting_approval');
       const res = wait?.resolution;
       return wait?.kind === 'approval' && res?.action === 'approve' &&
-        res.decisionId === decision.decisionId && res.pr === pr && res.sha.toLowerCase() === sha &&
+        res.decisionId === decision.decisionId && res.pr === pr && typeof res.sha === 'string' &&
+        res.sha.toLowerCase() === sha && typeof res.repository === 'string' &&
         res.repository.toLowerCase() === run.repository.toLowerCase() && decision.sha === sha && decision.pr === pr &&
         decision.repository === run.repository ? 'confirmed' : 'conflict';
     }
 
-    function markWrite(action) {
+    function markWrite(action, mergeIntent) {
       const live = store.getRun(runId);
       if (live?.status !== 'running' || live.currentStep !== step.stepId || live.context.sha !== sha) {
         conflict('写入前 Run 或候选已变化');
       }
       const current = store.getStep(runId, step.stepId);
-      const pendingOpKey = ['merge', 'rerun'].includes(action) ? current.pendingOpKey : [action, runId, sha].join(':');
+      const pendingOpKey = action === 'merge' ? mergeIntent?.operationKey :
+        action === 'rerun' ? current.pendingOpKey : [action, runId, sha].join(':');
+      if (action === 'merge') {
+        mergeIntent?.signal?.throwIfAborted();
+        if (current.pendingOpKey || pendingOpKey !== `merge:${runId}:${pr}:${sha}`) conflict('合并操作已发送或绑定不符');
+      }
       if (!pendingOpKey) conflict('缺少外部操作键');
-      store.upsertStep({ ...current, pendingOpKey, pendingOpMeta: { sent: action } });
+      store.upsertStep({ ...current, pendingOpKey, pendingOpMeta: { ...current.pendingOpMeta, sent: action } });
     }
 
-    function bound() {
+    function bound(mergeIntent) {
       const session = store.listAgentSessions(runId).find(s => s.handleId === ctx.coderHandleId);
       if (!delivery || !session?.workspaceKey || session.worktreePath !== ctx.worktreePath ||
           session.branch !== ctx.branch || delivery.profile.repository !== run.repository) conflict('交付工作树或项目绑定不符');
@@ -61,7 +67,7 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
       };
       const activities = activitiesFor(() => ({
         ...input, project: profile, managed, pathPolicy: ctx.pathPolicy, candidateSha: sha,
-        worktreePath: ctx.worktreePath, approvalEvidence, markWrite,
+        worktreePath: ctx.worktreePath, approvalEvidence, markWrite: action => markWrite(action, mergeIntent),
       }));
       return { input, activities };
     }
@@ -107,7 +113,7 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
       return { ...receipt, url: 'https://github.com/' + run.repository + '/pull/' + receipt.pr };
     }
 
-    async function readChecks() {
+    async function readChecks({ runId: expectedRun, attempt, baseSha }) {
       const { input, activities } = bound();
       const checks = step.stepId === 'rechecking'
         ? await activities.inspectVerificationRerun(input, pr, sha, verification)
@@ -115,25 +121,56 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
       if (checks == null) return { status: 'unknown' };
       const proof = checks.verification;
       if (checks.status === 'passed' && (!proof || proof.headSha !== sha || proof.pr !== pr ||
-          proof.repository !== run.repository || !Number.isSafeInteger(proof.runId) || !Number.isSafeInteger(proof.attempt))) {
+          proof.repository !== run.repository || !Number.isSafeInteger(proof.runId) || proof.runId < 1 ||
+          !Number.isSafeInteger(proof.attempt) || proof.attempt < 1 ||
+          (expectedRun != null && (proof.runId !== expectedRun || proof.attempt !== attempt || proof.baseSha !== baseSha)))) {
         conflict('CI 缺少与候选一致的验证回执');
       }
       return { ...checks, runId: proof?.runId, attempt: proof?.attempt, failureSummary: checks.summary, checks: [checks] };
     }
 
-    async function triggerRerun() {
+    async function triggerRerun({ ciRunId, expectedAttempt, baseSha, pendingOpKey }) {
       const { input, activities } = bound();
-      const baseSha = await readBaseSha(run.repository, ctx.baseBranch);
-      const result = sent === 'rerun'
-        ? confirmed(await activities.reconcileVerificationRequest(input, pr, sha, verification))
+      if (verification?.runId !== ciRunId || verification.attempt + 1 !== expectedAttempt ||
+          !SHA_PATTERN.test(baseSha) || !SHA_PATTERN.test(verification.baseSha)) conflict('重测与原验证运行、尝试次数或目标基点不符');
+      const result = pendingOpKey
+        ? await activities.reconcileVerificationRequest(input, pr, sha, verification)
         : await activities.requestVerificationRerun(input, approval, pr, sha, verification);
+      if (result?.status === 'pending') return { pending: true };
+      if (pendingOpKey) confirmed(result);
+      else if (result?.status !== 'requested') conflict('重测请求回执无效');
+      if (result.runId !== ciRunId || result.expectedAttempt !== expectedAttempt) conflict('重测回执与原操作不符');
       return { runId: result.runId, attempt: result.expectedAttempt, baseSha };
     }
 
-    async function mergePullRequest() {
-      const { input, activities } = bound();
-      return sent === 'merge' ? confirmed(await activities.reconcileMerge(input, approval))
-        : activities.mergeCandidate(input, pr, sha);
+    async function prepareMerge({ pendingOpKey, baseSha, operationKey, signal }) {
+      const { input, activities } = bound({ operationKey, signal });
+      if (approval?.action !== 'approve' || approvalEvidence(approval) !== 'confirmed') conflict('批准决定已失效');
+      // A completed merge may have advanced the base. On recovery consult only
+      // the original PR receipt, never the write path or a replacement base.
+      if (pendingOpKey) {
+        const receipt = await activities.reconcileMerge(input, approval);
+        if (receipt?.status === 'pending') return { pending: true };
+        confirmed(receipt);
+        if (!SHA_PATTERN.test(receipt.mergeSha) ||
+            (receipt.repository !== undefined && receipt.repository !== run.repository) ||
+            (receipt.pr !== undefined && receipt.pr !== pr) ||
+            (receipt.head !== undefined && receipt.head !== sha) ||
+            (receipt.baseBranch !== undefined && receipt.baseBranch !== ctx.baseBranch)) {
+          conflict('合并回执与原操作不符');
+        }
+        return { reconciled: true, mergeSha: receipt.mergeSha };
+      }
+      if (await readBaseSha(run.repository, ctx.baseBranch) !== baseSha) {
+        return { blocked: true, reason: '目标分支已变化，须重新核对并重测' };
+      }
+      // mergeCandidate still has read-only checks. markWrite persists the key
+      // after the last read, immediately before the actual PUT.
+      return { persistsOnSend: true, commit: operation(async () => {
+        const receipt = await activities.mergeCandidate(input, pr, sha);
+        if (!SHA_PATTERN.test(receipt?.mergeSha)) return { pending: true };
+        return { mergeSha: receipt.mergeSha };
+      }) };
     }
 
     // Keep GitHub-specific failure types out of the scheduler. A lost POST is read back.
@@ -150,7 +187,7 @@ export function managedGitHub(registry, { activitiesFor = githubActivitiesFor, r
     }
     return {
       readBaseSha, pushCandidate: operation(pushCandidate), ensurePullRequest: operation(ensurePullRequest),
-      readChecks: operation(readChecks), triggerRerun: operation(triggerRerun), mergePullRequest: operation(mergePullRequest),
+      readChecks: operation(readChecks), triggerRerun: operation(triggerRerun), prepareMerge: operation(prepareMerge),
     };
   }
 

@@ -95,11 +95,11 @@ async function runSuite() {
         async getPullRequest({ pr }) {
           return { pr, state: prMerged ? 'closed' : 'open', merged: prMerged, head: SHA_1, mergeSha: prMerged ? MERGE_SHA : null };
         },
-        async readChecks({ baseSha, attempt }) {
-          return { status: 'passed', runId: 1001, attempt: attempt ?? 1, baseSha, checks: [{ name: 'ci', status: 'pass' }] };
+        async readChecks({ baseSha, attempt, ...binding }) {
+          return { ...binding, status: 'passed', runId: 1001, attempt: attempt ?? 1, baseSha, checks: [{ name: 'ci', status: 'pass' }] };
         },
-        async triggerRerun({ expectedAttempt, baseSha }) {
-          return { runId: 1001, attempt: expectedAttempt, baseSha };
+        async triggerRerun({ expectedAttempt, baseSha, ...binding }) {
+          return { ...binding, runId: 1001, attempt: expectedAttempt, baseSha };
         },
         async mergePullRequest({ pr, sha }) {
           mergePostCalls++;

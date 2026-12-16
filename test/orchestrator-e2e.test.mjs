@@ -90,11 +90,11 @@ test('E2E: single-pr-delivery full lifecycle with review rejection, lost merge r
       prExists = { pr: 101, head: sha, state: 'open', url: 'https://github.com/org/repo/pull/101' };
       return prExists;
     },
-    async readChecks({ attempt }) {
-      return { status: 'passed', runId: 500, attempt, baseSha: SHA_BASE, checks: [{ name: 'test', status: 'pass' }] };
+    async readChecks({ attempt, ...binding }) {
+      return { ...binding, status: 'passed', runId: 500, attempt, baseSha: SHA_BASE, checks: [{ name: 'test', status: 'pass' }] };
     },
-    async triggerRerun({ expectedAttempt }) {
-      return { runId: 500, attempt: expectedAttempt };
+    async triggerRerun({ expectedAttempt, ...binding }) {
+      return { ...binding, runId: 500, attempt: expectedAttempt };
     },
     async mergePullRequest({ sha }) {
       mergePostCalls++;
@@ -103,7 +103,7 @@ test('E2E: single-pr-delivery full lifecycle with review rejection, lost merge r
         mergeAlreadyApplied = true;
         throw Object.assign(new Error('ETIMEDOUT'), { retryable: true });
       }
-      return { mergeSha: SHA_MERGE, sha };
+      return { merged: true, mergeSha: SHA_MERGE, sha };
     },
   };
 
@@ -192,7 +192,7 @@ test('E2E: review 3-round circuit breaker halts for review_risk decision and hon
       async pushBranch({ sha }) { return { head: sha }; },
       async findOpenPullRequest() { return null; },
       async createPullRequest({ sha }) { return { pr: 202, head: sha }; },
-      async readChecks({ attempt }) { return { status: 'passed', runId: 1, attempt, baseSha: SHA_BASE, checks: [] }; },
+      async readChecks({ attempt, ...binding }) { return { ...binding, status: 'passed', runId: 1, attempt, baseSha: SHA_BASE, checks: [] }; },
     },
   });
 

@@ -75,8 +75,8 @@ for (const args of [['bin/project.mjs', 'communication', 'serve'], ['bin/xieshu.
   });
 }
 
-const target = { repository, pr: 7, sha, baseBranch: 'main', ciRunId: 91, expectedAttempt: 2,
-  approval: { repository, pr: 7, sha, decisionId: 'fixture' } };
+const target = { repository, pr: 7, sha, baseBranch: 'main', baseSha, ciRunId: 91, ciAttempt: 1, expectedAttempt: 2,
+  approval: { action: 'approve', repository, pr: 7, sha, decisionId: 'fixture' } };
 
 for (const [stepId, action] of [['rechecking', 'triggerRerun'], ['merging', 'mergePullRequest']]) {
   test(stepId + ' retries a failed preflight, persists the key before sending and only reads back afterwards', async t => {
@@ -95,7 +95,7 @@ for (const [stepId, action] of [['rechecking', 'triggerRerun'], ['merging', 'mer
         writes++;
         throw new Error('lost response');
       },
-      readChecks: async () => ({ runId: 91, attempt: 2 }),
+      readChecks: async query => ({ ...query, runId: 91, attempt: 2 }),
       getPullRequest: async () => ({ pr: 7, head: sha, merged: true, mergeSha }),
     } });
     const execute = () => singlePrDeliveryFlow.executeStep(step(), { ...run, context: target },
@@ -105,6 +105,7 @@ for (const [stepId, action] of [['rechecking', 'triggerRerun'], ['merging', 'mer
     await assert.rejects(execute(), /lost response/);
     const result = await execute();
     assert.equal(result.status, stepId === 'rechecking' ? 'wait' : 'completed');
+    if (stepId === 'rechecking') assert.equal(result.pendingOpMeta.triggered, true);
     assert.deepEqual({ reads, writes }, { reads: 2, writes: 1 });
   });
 }
@@ -115,7 +116,7 @@ for (const action of ['triggerRerun', 'mergePullRequest']) {
     let visible = false;
     const github = createGitHubDeliveryAdapter({ client: {
       readBaseSha: async () => baseSha,
-      readChecks: async () => ({ runId: 91, attempt: visible ? 2 : 1 }),
+      readChecks: async query => ({ ...query, runId: 91, attempt: visible ? 2 : 1 }),
       getPullRequest: async () => ({ pr: 7, head: sha, merged: visible, state: visible ? 'closed' : 'open', mergeSha }),
       async [action]() { writes++; throw new Error('lost response'); },
     } });
