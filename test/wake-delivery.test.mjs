@@ -243,3 +243,52 @@ test('补发排队后又认领一项，实际邮件与后续告警只展示剩�
   await f.poll(2100);
   assert.deepEqual(f.alerts().at(-1).pendingItemIds, ['beta']);
 });
+
+test('空闲时启动探测与首轮共用结果，满十五秒复查，发送前仍核验发件端', async t => {
+  const f = fixture(t);
+  let probes = 0;
+  f.transport.senderTerminalHandle = async () => 'term_' + ++probes;
+  await f.gateway.initializeSender();
+  for (const at of [0, 3500, 7000, 10500, 14999]) await f.poll(at);
+  assert.equal(probes, 1);
+  assert.equal(f.gateway.health().coordinatorHandle, 'term_1');
+  await f.poll(15000);
+  assert.equal(probes, 2);
+  f.submit('A');
+  await f.poll(15001);
+  assert.equal(f.get('A').status, 'delivered');
+  assert.equal(f.gateway.health().coordinatorHandle, 'term_3');
+  await f.poll(30000);
+  assert.equal(probes, 3);
+  await f.poll(30001);
+  assert.equal(probes, 4);
+});
+
+test('工作区冲突保留可回读原因，只在首次发现时报告线程和操作键，修正绑定后可投递', async t => {
+  const f = fixture(t);
+  const operationKey = 'wrong-workspace';
+  const other = 'wt2:private';
+  f.gateway.submit(f.threadId, { operationKey, intakeRunId: 'original', workspaceIdentity: other, itemIds: ['item'] });
+  await f.poll(0);
+  const blocked = f.get(operationKey);
+  assert.equal(blocked.status, 'deferred');
+  assert.match(blocked.reason, /工作区/);
+  assert.notEqual(blocked.reason, 'queued');
+  assert.equal(f.errors.length, 1);
+  const [error] = f.errors;
+  assert.equal(error.code, 'wake-conflict');
+  assert.ok(error.message.includes(f.threadId) && error.message.includes(operationKey));
+  assert.ok(!error.message.includes(other) && !blocked.reason.includes(other));
+  f.reopen();
+  assert.equal(f.get(operationKey).reason, blocked.reason);
+  await f.poll(3500);
+  await f.poll(7000);
+  assert.equal(f.errors.length, 1);
+  assert.equal(f.mails.length, 0);
+  const thread = f.store.communicationThread(f.threadId);
+  f.store.putCommunicationThread({ ...thread, continuation: { ...thread.continuation, workspaceIdentity: other } });
+  f.transport.locate = async () => ({ state: 'idle', workspaceIdentity: other });
+  await f.poll(10500);
+  assert.equal(f.get(operationKey).messageId, 'msg_1');
+  assert.equal(f.get(operationKey).reason, null);
+});

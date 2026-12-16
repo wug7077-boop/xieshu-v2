@@ -94,7 +94,7 @@ export function wakeGateway(store, filename, {
   run,
   now = Date.now,
   monotonicNow = now === Date.now ? () => performance.now() : now,
-  senderProbeIntervalMs = 0,
+  senderProbeIntervalMs = 15_000,
   senderHealthTtlMs = Math.max(25_000, senderProbeIntervalMs + 5_000),
   blockedLookupTtlMs = 8_000,
   claimTimeoutMs = 300_000,
@@ -357,21 +357,26 @@ export function wakeGateway(store, filename, {
     });
   }
 
-  function recipientBatch(thread, rows) {
-    // Only the thread can disambiguate conflicting persisted workspaces.
-    // Keep unrelated rows deferred, including arrivals while locating Orca.
+  // Called inside both the initial scan and the final send reservation. A
+  // conflicting row stays recoverable, including one queued during lookup.
+  function recipientBatch(thread, rows, notices) {
     const bound = thread?.continuation?.workspaceIdentity;
     const valid = value => value === undefined || (typeof value === 'string' && value.trim());
-    if (normalizeSessionId(thread?.sessionId) !== thread.sessionId || !valid(bound)) {
-      throw conflict('原发起会话或工作区无效');
-    }
-    const eligible = rows.filter(row => row.sessionId === thread.sessionId &&
+    const eligible = valid(bound) ? rows.filter(row => row.sessionId === thread.sessionId &&
       row.repository === thread.repository && row.threadId === thread.threadId &&
-      valid(row.workspaceIdentity) && (!bound || !row.workspaceIdentity || row.workspaceIdentity === bound));
+      valid(row.workspaceIdentity) && (!bound || !row.workspaceIdentity || row.workspaceIdentity === bound)) : [];
     const identities = new Set(eligible.map(row => row.workspaceIdentity ?? bound));
     identities.delete(undefined);
-    if (!eligible.length || identities.size > 1) throw conflict('原发起会话工作区无效或不一致');
-    return { rows: eligible, identity: bound ?? identities.values().next().value };
+    // Without an authoritative binding, insertion order cannot pick the recipient.
+    const ambiguous = identities.size > 1;
+    const accepted = new Set(ambiguous ? [] : eligible);
+    const reason = ambiguous ? '工作区身份有冲突，请核对原会话绑定' : '待办与原会话的工作区绑定不匹配';
+    for (const row of rows) {
+      if (accepted.has(row) || row.reason === reason) continue;
+      save({ ...row, reason });
+      notices.push(conflict(reason + '（线程 ' + row.threadId + '，操作键 ' + row.operationKey + '）'));
+    }
+    return { rows: [...accepted], identity: bound ?? identities.values().next().value };
   }
 
   function recoveryDue(row, time) {
@@ -379,7 +384,7 @@ export function wakeGateway(store, filename, {
     return row.status === 'deferred' && row.unavailableSince != null && time - row.unavailableSince >= terminalGraceMs;
   }
 
-  async function visit(threadId) {
+  async function visit(threadId, notices) {
     const state = store.transaction(() => {
       const thread = store.communicationThread(threadId);
       const terminal = Boolean(thread && threadDeliveryTerminal(store, thread));
@@ -390,7 +395,10 @@ export function wakeGateway(store, filename, {
           save({ ...row, alertKey: alert.operationKey, status: 'claim-overdue', reason: '等待主会话认领超时' });
         }
       }
-      return { thread, terminal, rows: activeRows(threadId, terminal) };
+      const active = activeRows(threadId, terminal);
+      const pending = active.filter(row => row.status === 'deferred');
+      const batch = pending.length ? recipientBatch(thread, pending, notices) : null;
+      return { thread, terminal, rows: active, batch };
     });
     const wait = backoff.get(threadId);
     const time = now();
@@ -435,11 +443,10 @@ export function wakeGateway(store, filename, {
     if (hasUnresolvedUncertain) return;
 
     // 2. Deliver deferred rows when sender is ready and target session is idle.
-    const pending = state.rows.filter(row => row.status === 'deferred');
-    if (!pending.length) { backoff.delete(threadId); return; }
+    if (!state.batch?.rows.length) { backoff.delete(threadId); return; }
     if (snapshot.state === 'sender-unavailable') { backoff.set(threadId, nextBackoff(wait, now())); return; }
-    const { rows: deferred, identity } = recipientBatch(state.thread, pending);
-    if (deferred.length !== pending.length) onError(conflict('部分唤醒工作区不一致，已保留待核对'));
+    const { rows: deferred, identity } = state.batch;
+    if (normalizeSessionId(state.thread.sessionId) !== state.thread.sessionId) throw conflict('原发起会话无效');
     const first = deferred[0];
     const target = await lookupWithDeadline(() =>
       transport.locate(first.repository, first.sessionId, identity, { history: false }));
@@ -477,8 +484,8 @@ export function wakeGateway(store, filename, {
           current.continuation?.workspaceIdentity !== state.thread.continuation?.workspaceIdentity) return null;
       const ready = activeRows(threadId, Boolean(threadDeliveryTerminal(store, current))).filter(r => r.status === 'deferred');
       if (!ready.length) return null;
-      const { rows: candidates, identity: verified } = recipientBatch(current, ready);
-      if (verified !== identity) return null;
+      const { rows: candidates, identity: verified } = recipientBatch(current, ready, notices);
+      if (!candidates.length || verified !== identity) return null;
       const mail = mailFor(candidates);
       const batchKey = candidates[0].operationKey;
       const attempt = { at: stamp(), mail };
@@ -543,7 +550,9 @@ export function wakeGateway(store, filename, {
     const threads = new Set(store.pendingWakeOutbox().map(row => row.threadId));
     for (const threadId of backoff.keys()) if (!threads.has(threadId)) backoff.delete(threadId);
     for (const threadId of threads) {
-      try { await visit(threadId); } catch (error) { onError(error); }
+      const notices = [];
+      try { await visit(threadId, notices); } catch (error) { onError(error); }
+      for (const notice of notices) onError(notice);
     }
   }
 
