@@ -1,7 +1,7 @@
 <!-- 从已归档的试验清单与 docs/reference/product-flows.json 自动生成，请勿手改 -->
 # 协枢 V2 产品流程与待开发项
 
-依据主线提交 `1a1147a8a914f125d93a1ba11f37bdd5d352901d` 的试验记录，14 个主编号、14 个可执行场景均通过。[本轮归档][archive] · [自动更新的最新版][latest]
+依据主线提交 `f664fcfdba4461023a49d9d78c35b3ccc6742179` 的试验记录，14 个主编号、14 个可执行场景均通过。[本轮归档][archive] · [自动更新的最新版][latest]
 
 本轮在 Node.js 和临时 SQLite 上执行候选测试，Orca、GitHub 和部署响应使用本地替身。
 
@@ -22,7 +22,7 @@
 | S26 | 调查审批与多任务协作 | 只派发获批版本和范围内的调查。全部子任务限定在父仓库，只有内核能按真实状态汇聚。停止回执待核对期间保留原会话与工作树写锁。 | [固定试验][archive] |
 | S27 | 编排推进、阻塞上报与主会话唤醒 | 拒绝无效调查回执。步骤提交异常时撤回部分结果并收口。派发和返修遵守名额限制，慢观察不阻塞其他任务。子任务阻塞上报父任务，人工等待与主会话唤醒同步提交。启动恢复和级联取消覆盖分页之外的任务。 | [固定试验][archive] |
 | S28 | 唤醒分时告警与补发 | 同封邮件按到期时间分别告警，补发只替代选中告警的未认领项。重启后新通知照常投递，迟到的会话状态与回执不会覆盖已答复或已补发的记录。 | [固定试验][archive] |
-| S29 | 唤醒回执与会话恢复 | 回执须匹配原会话和邮件内容。补发保留各项时限，重启后最多再核对一次未明回执。终态通知按连续不可达时间结清，读取健康状态不影响其他线程投递，新待办不继承旧退避。 | [固定试验][archive] |
+| S29 | 唤醒回执与会话恢复 | 回执须匹配原会话和邮件内容。补发保留各项时限，重启后最多再核对一次未明回执。终态通知按连续不可达时间结清，读取健康状态不影响其他线程投递，新待办不继承旧退避。空闲时按默认间隔探测，工作区冲突保留原因，修正绑定后继续投递。 | [固定试验][archive] |
 
 ## 待开发的流程产品债
 
@@ -33,5 +33,5 @@
 | 额外会话阻塞候选读取 | 暂缓。保持候选树的唯一会话门禁，交付中只保留原执行会话。若同类阻塞再次影响交付，补明确的流程阻塞原因。只有确实需要原会话返修时在同树另开会话调研，才评估变更权限模型。届时调研会话须获得可强制执行的只读访问，写入权继续绑定原执行会话。 | B 已提交修复，同树额外会话触发门禁。原 Run 留证并等待，期间无新增推送。关闭额外会话后，原 Run 接收修复 SHA 并更新原 PR，反馈累计仍只发一次。 | [真实阻塞记录](https://github.com/wug7077-boop/xieshu-v2/blob/22a8ffbacf696bb60e3ed4bf56da395fcb6c0c42/docs/progress.md#L13) |
 | 多切片任务的 lead 接管 | 暂缓。实际出现跨人或跨班推进，且需要收回旧 lead 权限时启动。纳入迁移范围后，先验收交接，再安排 V1 在途任务排空。 | A 已合并、B 正在返修时显式交接。新 lead 在同一父 Run 取得 A 的回执、B 的原会话和待办。Worker 重启后可继续推进，旧 lead 的迟到指令被拒并留证。B 沿原 PR 继续，修复 SHA 通过 CI 并取得独立批准。 | [多切片迁移方案](https://github.com/wug7077-boop/xieshu-v2/blob/22a8ffbacf696bb60e3ed4bf56da395fcb6c0c42/docs/history/redesign-proposal.md#L114) |
 
-[archive]: https://github.com/wug7077-boop/xieshu-v2/blob/experiment-history/runs/1a1147a8a914f125d93a1ba11f37bdd5d352901d/49899743468-1/manifest.json
+[archive]: https://github.com/wug7077-boop/xieshu-v2/blob/experiment-history/runs/f664fcfdba4461023a49d9d78c35b3ccc6742179/49902749591-1/manifest.json
 [latest]: https://github.com/wug7077-boop/xieshu-v2/blob/experiment-history/docs/reference/product-flows.md
