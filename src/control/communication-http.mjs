@@ -213,6 +213,8 @@ export function createCommunicationServer(service, {
         const handled = await orchestratorRoute({
           req, res, pathname: normalizedPath, query, readJson, grant,
           actor: `${grant.role}:${grant.id ?? grant.session ?? 'local'}`,
+          subscriptions,
+          reauthenticate: () => authenticate(req.headers, service.grant),
         });
         if (handled) return;
       }

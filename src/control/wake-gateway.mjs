@@ -295,6 +295,7 @@ export function wakeGateway(store, filename, {
     if (wait && now() < wait.nextAt) return;
 
     // 1. Reconcile any uncertain batch by its original key.
+    let hasUnresolvedUncertain = false;
     for (const [batchKey, group] of Map.groupBy(state.rows.filter(r => r.status === 'uncertain'), wakeBatchKey)) {
       const row = group[0];
       const attemptedAt = Date.parse(row.attempt?.at);
@@ -315,13 +316,16 @@ export function wakeGateway(store, filename, {
           });
           backoff.delete(threadId);
         } else {
+          hasUnresolvedUncertain = true;
           backoff.set(threadId, nextBackoff(wait, now()));
         }
       } catch (error) {
         onError(error);
+        hasUnresolvedUncertain = true;
         backoff.set(threadId, nextBackoff(wait, now()));
       }
     }
+    if (hasUnresolvedUncertain) return;
 
     // 2. Deliver deferred rows when sender is ready and target session is idle.
     const deferred = state.rows.filter(row => row.status === 'deferred');

@@ -209,7 +209,7 @@ test('E2E: review 3-round circuit breaker halts for review_risk decision and hon
   assert.ok(riskWait);
 
   // Accept risk -> proceeds past review to publishing -> awaiting_approval!
-  orch.resolveWait(riskWait.waitId, { action: 'accept', sha: currentSha(), decisionId: 'risk-1', reason: 'accepted for pilot' }, 'maintainer');
+  orch.resolveWait(riskWait.waitId, { action: 'accept', repository: 'org/repo', sha: currentSha(), decisionId: 'risk-1', reason: 'accepted for pilot' }, 'maintainer');
   const next = await driveUntilSettled(orch, run.runId, ms => { clock += ms; });
   assert.equal(next.context.pr, 202);
   assert.equal(store.listOpenWaits({ runId: run.runId, kind: 'approval' }).length, 1);

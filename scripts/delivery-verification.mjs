@@ -338,12 +338,9 @@ function verify(env) {
   appendFileSync(env.GITHUB_STEP_SUMMARY,
     `### 交付验证\n\n候选 \`${versions.headSha}\`，目标 \`${versions.baseSha}\`，实际检出 \`${versions.testedSha}\`。\n\n${selection.reason}。集成用例：${selection.suites.join('、') || '本次不适用'}。\n`);
   if (selection.suites.length) {
-    run('npm', ['run', 'experiment:setup'], env);
-    const cli = path.join(git('rev-parse', '--path-format=absolute', '--git-common-dir'), 'experiment-tools', 'temporal');
-    const testEnv = { ...env, TEMPORAL_CLI: cli };
-    if (selection.mode === 'full') run('npm', ['run', 'test:integration'], testEnv);
-    else if (selection.suites.length > 1) run(process.execPath, ['scripts/run-integration.mjs', ...selection.suites], testEnv);
-    else run(process.execPath, [selection.suites[0]], testEnv);
+    if (selection.mode === 'full') run('npm', ['run', 'test:integration'], env);
+    else if (selection.suites.length > 1) run(process.execPath, ['scripts/run-integration.mjs', ...selection.suites], env);
+    else run(process.execPath, [selection.suites[0]], env);
   }
   writeFileSync(path.join(env.RUNNER_TEMP, 'delivery-verification.json'), JSON.stringify({
     ...receipt, status: 'passed', basicChecks: ['npm run check:architecture', 'npm test'],

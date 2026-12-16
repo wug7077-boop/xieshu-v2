@@ -60,6 +60,12 @@ export const deployVerifyFlow = {
     const ctx = run.context;
     const stagingLock = envLockKey(run.repository, ctx.stagingEnv);
     const prodLock = ctx.prodEnv ? envLockKey(run.repository, ctx.prodEnv) : null;
+    if (step.stepId !== 'approve_prod' && !deployer) {
+      throw Object.assign(new Error('缺少必填编排适配器：deployer'), {
+        retryable: false,
+        code: 'adapter-not-configured',
+      });
+    }
 
     if (step.stepId === 'deploy_staging') {
       const lock = store.acquireLock(stagingLock, run.runId, { meta: { environment: ctx.stagingEnv, targetSha: ctx.targetSha } });
@@ -123,6 +129,9 @@ export const deployVerifyFlow = {
 
     if (step.stepId === 'rollback_staging' || step.stepId === 'rollback_prod') {
       const envName = step.stepId === 'rollback_prod' ? ctx.prodEnv : ctx.stagingEnv;
+      const rollbackLock = envLockKey(run.repository, envName);
+      const lock = store.acquireLock(rollbackLock, run.runId, { meta: { environment: envName, rollback: true, targetSha: ctx.previousSha } });
+      if (!lock.acquired) return { status: 'lock-wait', resourceKey: rollbackLock, holder: lock.holder };
       const res = await withPool('deploy', () => deployer.rollback({
         repository: run.repository, environment: envName, targetSha: ctx.previousSha, failedSha: ctx.targetSha,
       }));

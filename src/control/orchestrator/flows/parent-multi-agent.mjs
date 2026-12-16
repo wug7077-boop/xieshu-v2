@@ -41,16 +41,19 @@ export const parentMultiAgentFlow = {
     };
   },
 
-  async executeStep(step, run, { store, orca, withPool }) {
+  async executeStep(step, run, { store, orca, withPool }, signal) {
     const ctx = run.context;
 
     if (step.stepId === 'plan') {
+      if (!orca) throw Object.assign(new Error('缺少必填编排适配器：orca'), { retryable: false, code: 'adapter-not-configured' });
       let lead = store.listAgentSessions(run.runId).find(s => s.role === 'lead' && !['released', 'stopped'].includes(s.status));
       if (!lead) {
         const spawned = await withPool('orca', () => orca.spawn({
           store, run, role: 'lead', writable: false, brief: ctx.leadBrief ?? ctx.title,
           pendingOpKey: step.pendingOpKey ?? `lead:${run.runId}`,
+          signal,
         }));
+        if (spawned.status === 'cancelled') return { status: 'wait', keepAttempt: true, retryAfterMs: 1_000 };
         lead = spawned.session;
       }
       const obs = await withPool('orca', () => orca.observe({ store, session: lead }));

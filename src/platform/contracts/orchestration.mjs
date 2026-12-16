@@ -165,6 +165,9 @@ export function validateWaitResolution(wait, resolution) {
       return { valid: false, reason: '审查停损裁决须指定 action: accept | reject | cancel' };
     }
     if (resolution.action === 'accept') {
+      if (binding.repository && String(resolution.repository ?? '').toLowerCase() !== String(binding.repository).toLowerCase()) {
+        return { valid: false, reason: '风险接受仓库与当前绑定不符' };
+      }
       if (binding.sha && String(resolution.sha ?? '').toLowerCase() !== String(binding.sha).toLowerCase()) {
         return { valid: false, reason: '风险接受 SHA 与当前熔断候选不符' };
       }

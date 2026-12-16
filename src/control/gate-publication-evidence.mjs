@@ -15,8 +15,20 @@ export function publicationEvidence(events, { scope, policy, runId }) {
   const records = [];
   for (const event of events) {
     if (event?.eventType === 'step.completed' && event?.data?.stepId === 'publishing') {
-      const sha = event.data?.output?.head ?? event.data?.output?.sha ?? null;
-      if (SHA_PATTERN.test(sha ?? '')) {
+      const output = event.data?.output ?? {};
+      const sha = output.head ?? output.sha ?? null;
+      if (output.verdict === 'reject-to-author' && (output.reason === 'path-policy-violation' || output.reason === 'SensitivePathsBlocked' || Array.isArray(output.violations))) {
+        records.push({
+          activity: 'publishing',
+          sha: SHA_PATTERN.test(sha ?? '') ? sha : null,
+          eventId: String(event.eventSeq ?? event.eventId ?? records.length + 1),
+          at: event.createdAt ?? null,
+          outcome: 'blocked',
+          type: 'SensitivePathsBlocked',
+          version: policy?.version ?? null,
+          violations: output.violations ?? [],
+        });
+      } else if (SHA_PATTERN.test(sha ?? '')) {
         records.push({
           activity: 'publishing',
           sha,

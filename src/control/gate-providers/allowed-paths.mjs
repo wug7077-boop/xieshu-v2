@@ -17,7 +17,7 @@ const closed = () => ({status: 'disabled', inactive: true,
   observedAt: new Date().toISOString()});
 
 async function health(context) {
-  const {registration, tree, readOperation, address, readHistory, run} = context;
+  const {registration, tree, store, readOperation, readHistory, run} = context;
   try {
     const policy = worktreePathPolicy(registration, tree, readOperation);
     if (!policy) return {status: 'unavailable', detail: '该工作树不是带路径快照的普通工单工作树', observedAt: new Date().toISOString()};
@@ -28,8 +28,7 @@ async function health(context) {
       const common = await realpath((await run('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], tree.path)).trimEnd());
       scopeExtensions = readScopeExtensions(common, policy.repository, policy);
     }
-    const publication = await readPublication({profile: registration.profile, tree, policy,
-      address: readOperation(policy.taskId + '-intake')?.address ?? address, readHistory});
+    const publication = await readPublication({profile: registration.profile, tree, policy, store, readHistory});
     return {
       status: publication.status === 'verified' ? 'healthy' : publication.status,
       observedAt: new Date().toISOString(),

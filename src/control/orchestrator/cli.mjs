@@ -39,7 +39,9 @@ function parsePort(value, fallback = DEFAULT_COMMUNICATION_PORT) {
 }
 
 export async function daemonRequest(pathname, { method = 'GET', body, api, env = process.env, fetchImpl = fetch } = {}) {
-  const credential = machineCredential('operator', undefined, env);
+  const credential = env.XIESHU_OPERATOR_CREDENTIAL
+    ? JSON.parse(readFileSync(env.XIESHU_OPERATOR_CREDENTIAL, 'utf8'))
+    : machineCredential('operator', undefined, env);
   const baseApi = (api || env.XIESHU_DAEMON_API || env.XIESHU_COMMUNICATION_API || credential?.api || DEFAULT_COMMUNICATION_API).replace(/\/$/, '');
   if (!credential?.token) {
     throw new Error('缺少 operator 机器凭据，请先运行 npm run project -- communication grant global --role operator');

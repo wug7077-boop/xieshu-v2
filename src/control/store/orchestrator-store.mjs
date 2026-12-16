@@ -380,11 +380,11 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     if (readOnly && !hasTable('runs')) return [];
     return db.prepare(`
       SELECT * FROM runs
-      WHERE status IN ('queued','running','waiting','cancelling')
-        AND (next_tick_at IS NULL OR next_tick_at <= ?)
+      WHERE (status IN ('queued','running','cancelling') AND (next_tick_at IS NULL OR next_tick_at <= ?))
+         OR (status = 'waiting' AND next_tick_at IS NOT NULL AND next_tick_at <= ?)
       ORDER BY priority DESC, COALESCE(next_tick_at, 0) ASC, created_at ASC
       LIMIT ?
-    `).all(nowMs, limit).map(decodeRun);
+    `).all(nowMs, nowMs, limit).map(decodeRun);
   }
 
   function upsertStep({
@@ -466,6 +466,37 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     return db.prepare(`SELECT * FROM run_waits WHERE ${where.join(' AND ')} ORDER BY created_at ASC`).all(...args).map(decodeWait);
   }
 
+  function latestResolvedWait(runId, stepId) {
+    if (readOnly && !hasTable('run_waits')) return null;
+    return decodeWait(db.prepare(
+      "SELECT * FROM run_waits WHERE run_id=? AND step_id=? AND status='resolved' ORDER BY resolved_at DESC, rowid DESC LIMIT 1",
+    ).get(runId, stepId));
+  }
+
+  function expireWait(waitId, at = now()) {
+    return atomic(() => {
+      const wait = getWait(waitId);
+      if (!wait || wait.status !== 'open') return null;
+      const resolvedAt = new Date(at).toISOString();
+      const { changes } = db.prepare(`
+        UPDATE run_waits SET status='expired', resolution_json=?, resolved_by='timer', resolved_at=?
+        WHERE wait_id=? AND status='open'
+      `).run(JSON.stringify({ expired: true, at }), resolvedAt, waitId);
+      if (changes === 0) return null;
+      const run = getRun(wait.runId);
+      if (run && ['waiting', 'queued', 'running'].includes(run.status)) {
+        updateRun(run.runId, { status: 'running', nextTickAt: 0 });
+      }
+      appendEvent({
+        runId: wait.runId, rootRunId: run?.rootRunId ?? wait.runId, stepId: wait.stepId,
+        eventType: 'wait.expired',
+        summary: `等待已超时 ${wait.kind}`,
+        data: { waitId, kind: wait.kind, at },
+      });
+      return getWait(waitId);
+    });
+  }
+
   function resolveWait(waitId, resolution, resolvedBy = 'human') {
     return atomic(() => {
       const wait = getWait(waitId);
@@ -478,7 +509,7 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
         WHERE wait_id=? AND status='open'
       `).run(JSON.stringify(resolution), resolvedBy, resolvedAt, waitId);
       const run = getRun(wait.runId);
-      if (run && ['waiting', 'queued'].includes(run.status)) {
+      if (run && ['waiting', 'queued', 'running'].includes(run.status)) {
         updateRun(run.runId, { status: 'running', nextTickAt: 0 });
       }
       appendEvent({
@@ -613,10 +644,18 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     return woken;
   }
 
-  function releaseLock(resourceKey, ownerRunId) {
+  function getLock(resourceKey) {
+    if (readOnly && !hasTable('resource_locks')) return null;
+    return decodeLock(db.prepare('SELECT * FROM resource_locks WHERE resource_key=?').get(resourceKey));
+  }
+
+  function releaseLock(resourceKey, ownerRunId, { ownerSessionId = null } = {}) {
     return atomic(() => {
-      const { changes } = db.prepare('DELETE FROM resource_locks WHERE resource_key=? AND owner_run_id=?')
-        .run(resourceKey, ownerRunId);
+      const { changes } = ownerSessionId != null
+        ? db.prepare('DELETE FROM resource_locks WHERE resource_key=? AND owner_run_id=? AND owner_session_id=?')
+            .run(resourceKey, ownerRunId, ownerSessionId)
+        : db.prepare('DELETE FROM resource_locks WHERE resource_key=? AND owner_run_id=?')
+            .run(resourceKey, ownerRunId);
       const wokenRunIds = changes > 0 ? wakeLockWaiters([resourceKey]) : [];
       return { released: changes > 0, wokenRunIds };
     });
@@ -703,10 +742,10 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     readSnapshot: fn => readSnapshot(db, fn),
     createRun, getRun, listRuns, updateRun, claimRunnableRuns,
     upsertStep, getStep, getSteps,
-    openWait, getWait, listOpenWaits, resolveWait, cancelOpenWaits,
+    openWait, getWait, listOpenWaits, latestResolvedWait, expireWait, resolveWait, cancelOpenWaits,
     appendArtifact, listArtifacts, latestArtifact,
     upsertAgentSession, listAgentSessions, countActiveAgentSessions,
-    acquireLock, releaseLock, releaseLocksByRun, listLocks,
+    acquireLock, getLock, releaseLock, releaseLocksByRun, listLocks,
     cancelRunTree,
     appendEvent, readEventsAfter, latestEventSeq,
     runTreeView,

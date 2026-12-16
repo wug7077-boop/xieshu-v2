@@ -17,15 +17,17 @@ const reason = {
   interrupted: '原核对未取得完成回执，请沿该记录核对',
 };
 
-async function readLiveDelivery(thread, address) {
-  const records = createLiveDeliverySource({address});
+async function readLiveDelivery(thread, statePath) {
+  const records = createLiveDeliverySource({ statePath });
   try { return await records.read(thread.threadId); }
   finally { await records.close(); }
 }
 
 export function issueObserver(store, {
   findWorktree = observerWorktree, listAgents = observerAgents, supports = canRunObserver,
-  observe = runObserver, readDelivery = readLiveDelivery, temporalAddress = process.env.TEMPORAL_ADDRESS,
+  observe = runObserver, readDelivery = readLiveDelivery,
+  statePath = process.env.XIESHU_PROJECT_STATE,
+  temporalAddress = process.env.TEMPORAL_ADDRESS,
   now = () => new Date().toISOString(),
 } = {}) {
   const running = new Set();
@@ -137,7 +139,7 @@ export function issueObserver(store, {
       const reservation = reservationFor(thread);
       const ledger = observerLedger(thread, store.communicationEvents(thread.threadId), reservation?.intakeRequest?.issueCard, proposed);
       store.putObserverCheck(check);
-      return {check, ledger, address: reservation?.address ?? temporalAddress ?? (reservation && '127.0.0.1:7233')};
+      return {check, ledger, address: statePath ?? reservation?.address ?? temporalAddress ?? null};
     }
     const claimed = inTransaction ? claim() : store.transaction(claim);
     if (!claimed) return null;

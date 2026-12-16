@@ -15,6 +15,7 @@ export const Config = Schema.object({
   repository: Schema.string().required(),
   roots: Schema.array(Schema.string()).required(),
   signoffRoot: Schema.string(),
+  statePath: Schema.string(),
   temporalAddress: Schema.string(),
 });
 

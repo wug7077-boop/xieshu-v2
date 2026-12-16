@@ -64,25 +64,38 @@ export const singlePrDeliveryFlow = {
         approval: null,
         mergeSha: null,
         repairHistory: [],
+        pendingFeedback: null,
         requireReview: input.requireReview ?? configSnapshot.requireReview ?? true,
       },
       steps: STAGES.map(stage => ({ ...stage, status: 'pending' })),
     };
   },
 
-  async executeStep(step, run, { store, orca, github, withPool }) {
+  async executeStep(step, run, { store, orca, github, withPool }, signal) {
     const ctx = run.context;
+    const requireAdapter = (adapter, name) => {
+      if (!adapter) {
+        throw Object.assign(new Error(`缺少必填编排适配器：${name}`), {
+          retryable: false,
+          code: 'adapter-not-configured',
+        });
+      }
+      return adapter;
+    };
 
     // 1. opening: spawn writable coder Agent session with exclusive worktree lock.
     if (step.stepId === 'opening') {
+      requireAdapter(orca, 'orca');
       const res = await withPool('orca', () => orca.spawn({
         store, run, role: 'coder', writable: true,
         worktreePath: ctx.worktreePath,
         brief: ctx.brief,
         model: run.configSnapshot?.coderModel ?? null,
         pendingOpKey: step.pendingOpKey ?? `open:${run.runId}`,
+        signal,
       }));
       if (res.status === 'lock-wait') return res;
+      if (res.status === 'cancelled') return { status: 'wait', keepAttempt: true, retryAfterMs: 1_000 };
       return {
         status: 'completed',
         output: {
@@ -96,9 +109,19 @@ export const singlePrDeliveryFlow = {
 
     const coderSession = store.listAgentSessions(run.runId).find(s => s.role === 'coder' && s.status !== 'released');
 
-    // 2. coding: observe coder session for XIESHU_CANDIDATE or XIESHU_BLOCKED / crash.
+    // 2. coding: deliver any pending human-rejection feedback, then observe coder session.
     if (step.stepId === 'coding') {
+      requireAdapter(orca, 'orca');
       if (!coderSession) return { status: 'failed', error: { message: '缺少执行会话句柄' } };
+      if (ctx.pendingFeedback) {
+        await withPool('orca', () => orca.send({
+          session: coderSession,
+          subject: ctx.pendingFeedback.subject,
+          body: ctx.pendingFeedback.body,
+          opKey: ctx.pendingFeedback.opKey,
+        }));
+        store.updateRun(run.runId, { context: { ...store.getRun(run.runId).context, pendingFeedback: null } });
+      }
       const obs = await withPool('orca', () => orca.observe({
         store, session: coderSession, expectedId: run.externalRef ?? run.runId,
       }));
@@ -125,7 +148,7 @@ export const singlePrDeliveryFlow = {
         // Ignore stale duplicate candidate already rejected in repairHistory.
         const rejectedAlready = (ctx.repairHistory ?? []).some(entry => entry.sha === obs.sha && entry.reportId === obs.reportId);
         if (rejectedAlready) return { status: 'wait', keepAttempt: true, retryAfterMs: 3_000 };
-        const baseSha = obs.baseSha ?? await withPool('github', () => github.readBaseSha(run.repository, ctx.baseBranch));
+        const baseSha = obs.baseSha ?? await withPool('github', () => requireAdapter(github, 'github').readBaseSha(run.repository, ctx.baseBranch));
         return {
           status: 'completed',
           output: { sha: obs.sha, baseSha, branch: obs.branch ?? ctx.branch, reportId: obs.reportId },
@@ -143,6 +166,7 @@ export const singlePrDeliveryFlow = {
       if (riskAccepted) {
         return { status: 'completed', output: { verdict: 'pass', reason: 'review-risk-accepted' } };
       }
+      requireAdapter(orca, 'orca');
       // Spawn read-only reviewer (lock-free!) if none active for current SHA.
       let reviewer = store.listAgentSessions(run.runId)
         .find(s => s.role === 'reviewer' && s.lastReportId !== `done:${ctx.sha}` && !['released', 'stopped'].includes(s.status));
@@ -153,7 +177,9 @@ export const singlePrDeliveryFlow = {
           brief: `独立审查候选 ${ctx.sha}（基线 ${ctx.baseSha}）`,
           model: run.configSnapshot?.reviewerModel ?? null,
           pendingOpKey: step.pendingOpKey ?? `review:${run.runId}:${ctx.sha}:${ctx.reviewRedispaches}`,
+          signal,
         }));
+        if (spawned.status === 'cancelled') return { status: 'wait', keepAttempt: true, retryAfterMs: 1_000 };
         reviewer = spawned.session;
       }
       const obs = await withPool('orca', () => orca.observe({ store, session: reviewer }));
@@ -167,6 +193,7 @@ export const singlePrDeliveryFlow = {
           return {
             status: 'wait',
             retryAfterMs: 1_000,
+            pendingOpKey: null,
             setContext: { reviewRedispaches: (ctx.reviewRedispaches ?? 0) + 1 },
           };
         }
@@ -258,6 +285,7 @@ export const singlePrDeliveryFlow = {
 
     // 4. publishing: check live base, run path policy + git push + naturally-idempotent ensurePullRequest.
     if (step.stepId === 'publishing') {
+      requireAdapter(github, 'github');
       const liveBase = await withPool('github', () => github.readBaseSha(run.repository, ctx.baseBranch));
       const pushed = await withPool('github', () => github.pushCandidate({
         repository: run.repository,
@@ -268,13 +296,22 @@ export const singlePrDeliveryFlow = {
         pathPolicy: ctx.pathPolicy,
       }));
       if (pushed.rejected) {
+        requireAdapter(orca, 'orca');
         await withPool('orca', () => orca.send({
           session: coderSession,
           subject: '路径门禁拦截',
           body: JSON.stringify({ sha: ctx.sha, reason: pushed.reason, violations: pushed.violations }),
           opKey: `feedback:${run.runId}:${ctx.sha}:path`,
         }));
-        return { status: 'completed', output: { verdict: 'reject-to-author', reason: pushed.reason } };
+        return {
+          status: 'completed',
+          output: {
+            verdict: 'reject-to-author',
+            reason: pushed.reason,
+            sha: ctx.sha,
+            violations: pushed.violations ?? [],
+          },
+        };
       }
       const pr = await withPool('github', () => github.ensurePullRequest({
         repository: run.repository,
@@ -288,13 +325,14 @@ export const singlePrDeliveryFlow = {
       if (pr.blocked) return { status: 'failed', error: { message: pr.reason } };
       return {
         status: 'completed',
-        output: { verdict: 'published', pr: pr.pr, url: pr.url, baseSha: liveBase },
+        output: { verdict: 'published', pr: pr.pr, url: pr.url, sha: ctx.sha, baseSha: liveBase },
       };
     }
 
     // 5. checking_ci: check first-round CI; check author SHA drift while polling!
     if (step.stepId === 'checking_ci') {
-      if (coderSession) {
+      requireAdapter(github, 'github');
+      if (coderSession && orca) {
         const driftObs = await withPool('orca', () => orca.observe({ store, session: coderSession }));
         if (driftObs.state === 'candidate') {
           const drift = evaluateCandidateDrift({
@@ -310,6 +348,7 @@ export const singlePrDeliveryFlow = {
       }));
       if (checks.status === 'pending') return { status: 'wait', keepAttempt: true, retryAfterMs: 5_000 };
       if (checks.status === 'failed') {
+        requireAdapter(orca, 'orca');
         await withPool('orca', () => orca.send({
           session: coderSession,
           subject: `CI 失败 (PR #${ctx.pr})`,
@@ -343,6 +382,18 @@ export const singlePrDeliveryFlow = {
 
     // 7. rechecking: trigger pre-merge rerun against live baseSha and wait until green.
     if (step.stepId === 'rechecking') {
+      requireAdapter(github, 'github');
+      if (coderSession && orca) {
+        const driftObs = await withPool('orca', () => orca.observe({ store, session: coderSession }));
+        if (driftObs.state === 'candidate') {
+          const drift = evaluateCandidateDrift({
+            currentSha: ctx.sha, observedSha: driftObs.sha, openWaits: store.listOpenWaits({ runId: run.runId }),
+          });
+          if (drift.drifted) {
+            return { status: 'completed', output: { verdict: 'drifted', nextSha: drift.nextSha, baseSha: driftObs.baseSha ?? ctx.baseSha, reportId: driftObs.reportId } };
+          }
+        }
+      }
       const expectedAttempt = (ctx.ciAttempt ?? 1) + 1;
       const opKey = step.pendingOpKey ?? `rerun:${run.runId}:${ctx.pr}:${ctx.sha}:${expectedAttempt}`;
       if (!step.pendingOpMeta?.triggered) {
@@ -367,6 +418,7 @@ export const singlePrDeliveryFlow = {
       }));
       if (checks.status === 'pending') return { status: 'wait', keepAttempt: true, retryAfterMs: 5_000 };
       if (checks.status === 'failed') {
+        requireAdapter(orca, 'orca');
         await withPool('orca', () => orca.send({
           session: coderSession,
           subject: `合并前重测失败 (PR #${ctx.pr})`,
@@ -380,6 +432,7 @@ export const singlePrDeliveryFlow = {
 
     // 8. merging: persist pendingOpKey BEFORE calling GitHub Merge API so timeout/crash always reconciles!
     if (step.stepId === 'merging') {
+      requireAdapter(github, 'github');
       const opKey = step.pendingOpKey ?? `merge:${run.runId}:${ctx.pr}:${ctx.sha}`;
       const hadPending = Boolean(step.pendingOpKey);
       if (!hadPending) store.upsertStep({ ...step, pendingOpKey: opKey });
@@ -413,14 +466,29 @@ export const singlePrDeliveryFlow = {
           };
         }
         return {
-          setContext: { repairHistory: [...(ctx.repairHistory ?? []).slice(-9), { sha: ctx.sha, reportId: ctx.reportId, reason: 'human-rejected-at-review' }] },
+          setContext: {
+            repairHistory: [...(ctx.repairHistory ?? []).slice(-9), { sha: ctx.sha, reportId: ctx.reportId, reason: 'human-rejected-at-review' }],
+            pendingFeedback: {
+              subject: '人工在审查停损阶段打回返修',
+              body: JSON.stringify({ sha: ctx.sha, reason: res.reason ?? 'human-rejected-at-review', waitId: wait.waitId }),
+              opKey: `feedback:${run.runId}:${ctx.sha}:review-reject:${wait.waitId}`,
+            },
+          },
           addSteps: resetForStage('coding'),
         };
       }
       if (wait.kind === 'approval') {
         if (res.action === 'reject') {
           return {
-            setContext: { approval: null, repairHistory: [...(ctx.repairHistory ?? []).slice(-9), { sha: ctx.sha, reportId: ctx.reportId, reason: 'approval-rejected' }] },
+            setContext: {
+              approval: null,
+              repairHistory: [...(ctx.repairHistory ?? []).slice(-9), { sha: ctx.sha, reportId: ctx.reportId, reason: 'approval-rejected' }],
+              pendingFeedback: {
+                subject: `合并审批被拒绝 (PR #${ctx.pr})`,
+                body: JSON.stringify({ pr: ctx.pr, sha: ctx.sha, reason: res.reason ?? 'approval-rejected', waitId: wait.waitId }),
+                opKey: `feedback:${run.runId}:${ctx.sha}:approval-reject:${wait.waitId}`,
+              },
+            },
             addSteps: resetForStage('coding'),
           };
         }
@@ -472,7 +540,7 @@ export const singlePrDeliveryFlow = {
         if (output.verdict === 'drifted') {
           return {
             cancelWaits: ['approval', 'review_risk'],
-            setContext: { sha: output.nextSha, baseSha: output.baseSha, reportId: output.reportId, approval: null, riskAcceptance: null },
+            setContext: { sha: output.nextSha, baseSha: output.baseSha, reportId: output.reportId, approval: null, riskAcceptance: null, reviewRedispaches: 0 },
             addSteps: resetForStage('reviewing'),
           };
         }
@@ -491,6 +559,13 @@ export const singlePrDeliveryFlow = {
         };
       }
       if (stepId === 'rechecking') {
+        if (output.verdict === 'drifted') {
+          return {
+            cancelWaits: ['approval', 'review_risk'],
+            setContext: { sha: output.nextSha, baseSha: output.baseSha, reportId: output.reportId, approval: null, riskAcceptance: null, reviewRedispaches: 0 },
+            addSteps: resetForStage('reviewing'),
+          };
+        }
         if (output.verdict === 'reject-to-author') {
           return {
             cancelWaits: ['approval'],

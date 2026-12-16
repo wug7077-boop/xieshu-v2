@@ -35,7 +35,7 @@ export const clarificationFlow = {
     };
   },
 
-  async executeStep(step, run, { store, orca, withPool }) {
+  async executeStep(step, run, { store, orca, withPool }, signal) {
     const ctx = run.context;
 
     if (step.stepId === 'approve_investigation') {
@@ -58,6 +58,7 @@ export const clarificationFlow = {
     }
 
     if (step.stepId === 'run_investigation') {
+      if (!orca) throw Object.assign(new Error('缺少必填编排适配器：orca'), { retryable: false, code: 'adapter-not-configured' });
       let researcher = store.listAgentSessions(run.runId).find(s => s.role === 'researcher' && !['released', 'stopped'].includes(s.status));
       if (!researcher) {
         // Read-only investigation runs lock-free!
@@ -65,7 +66,9 @@ export const clarificationFlow = {
           store, run, role: 'researcher', writable: false,
           brief: ctx.investigationScope?.brief ?? ctx.investigationScope?.objective ?? ctx.topic,
           pendingOpKey: step.pendingOpKey ?? `investigate:${run.runId}`,
+          signal,
         }));
+        if (spawned.status === 'cancelled') return { status: 'wait', keepAttempt: true, retryAfterMs: 1_000 };
         researcher = spawned.session;
       }
       const obs = await withPool('orca', () => orca.observe({ store, session: researcher }));

@@ -95,6 +95,11 @@ function renderArtifactCard(artifact) {
 }
 
 async function resolveWaitAction(wait, actionId) {
+  let reason;
+  if (wait.kind === 'review_risk' && actionId === 'accept') {
+    reason = window.prompt('请输入风险接受理由：', '')?.trim();
+    if (!reason) return;
+  }
   const decisionId = `${actionId}-${Date.now()}`;
   const payload = {
     action: actionId,
@@ -102,7 +107,7 @@ async function resolveWaitAction(wait, actionId) {
     ...(wait.binding?.repository && { repository: wait.binding.repository }),
     ...(wait.binding?.pr != null && { pr: wait.binding.pr }),
     ...(wait.binding?.sha && { sha: wait.binding.sha }),
-    ...(wait.kind === 'review_risk' && actionId === 'accept' && { reason: 'accepted-via-orchestration-board' }),
+    ...(reason && { reason }),
   };
   await apiFetch(`waits/${encodeURIComponent(wait.waitId)}/resolve`, {
     method: 'POST',
@@ -142,9 +147,10 @@ async function loadDetail(runId) {
   const cancelBtn = $('#cancel-run-btn');
   const active = !['completed', 'failed', 'cancelled'].includes(root.status);
   cancelBtn.hidden = !active;
-  cancelBtn.onclick = async () => {
-    await apiFetch(`runs/${encodeURIComponent(root.runId)}/cancel`, { method: 'POST', body: JSON.stringify({ reason: 'board-cancel' }) });
-    await refreshAll();
+  cancelBtn.onclick = () => {
+    apiFetch(`runs/${encodeURIComponent(root.runId)}/cancel`, { method: 'POST', body: JSON.stringify({ reason: 'board-cancel' }) })
+      .then(() => refreshAll())
+      .catch(err => window.alert(err.message));
   };
 
   const treeBox = $('#detail-tree');

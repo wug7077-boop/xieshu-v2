@@ -29,7 +29,7 @@ export function readySteps(steps, nowMs) {
     if (step.status !== 'pending') return false;
     if (step.nextRetryAt != null && nowMs < step.nextRetryAt) return false;
     const deps = Array.isArray(step.dependsOn) ? step.dependsOn : [];
-    return deps.every(depId => byId.get(depId)?.status === 'completed');
+    return deps.every(depId => ['completed', 'compensated'].includes(byId.get(depId)?.status));
   });
 }
 
@@ -112,14 +112,19 @@ export function planCascadeCancel(allRuns, targetRunId) {
  * step IDs to run in reverse chronological order.
  */
 export function planCompensation(steps, failedStepId = null) {
-  const eligible = steps.filter(step =>
-    step.compensateStep &&
-    (step.status === 'completed' || (failedStepId && step.stepId === failedStepId)),
-  );
-  eligible.sort((a, b) => String(b.finishedAt ?? '').localeCompare(String(a.finishedAt ?? '')));
+  const eligible = steps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) =>
+      step.compensateStep &&
+      (step.status === 'completed' || (failedStepId && step.stepId === failedStepId)),
+    );
+  eligible.sort((a, b) => {
+    const timeCmp = String(b.step.finishedAt ?? '').localeCompare(String(a.step.finishedAt ?? ''));
+    return timeCmp !== 0 ? timeCmp : b.index - a.index;
+  });
   const seen = new Set();
   const plan = [];
-  for (const step of eligible) {
+  for (const { step } of eligible) {
     if (seen.has(step.compensateStep)) continue;
     seen.add(step.compensateStep);
     plan.push({

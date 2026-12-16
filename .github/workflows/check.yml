@@ -110,11 +110,6 @@ jobs:
           RERUN_MERGE_DATE: ${{ needs.prepare.outputs.merge_date }}
           EXPECTED_TESTED_SHA: ${{ needs.prepare.outputs.tested_sha }}
         run: node scripts/delivery-verification.mjs prepare
-      - name: Cache Temporal CLI
-        uses: actions/cache@v6
-        with:
-          path: ~/.cache/xieshu-temporal-cli
-          key: temporal-cli-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('bin/setup-experiment.sh') }}
       - name: Cache Node compile cache
         uses: actions/cache@v6
         with:
@@ -124,24 +119,13 @@ jobs:
             node-compile-cache-int-${{ runner.os }}-${{ runner.arch }}-node24-
             node-compile-cache-
       - run: npm ci --ignore-scripts --prefer-offline --no-audit --no-fund
-      - name: Install pinned Temporal CLI
-        shell: bash
-        run: |
-          set -euo pipefail
-          TEMPORAL_CLI="$HOME/.cache/xieshu-temporal-cli/temporal" npm run experiment:setup
-          mkdir -p "$HOME/.cache/xieshu-temporal-cli"
-          cli="$(git rev-parse --path-format=absolute --git-common-dir)/experiment-tools/temporal"
-          if [[ ! -f "$HOME/.cache/xieshu-temporal-cli/temporal" ]]; then
-            install -m 755 "$cli" "$HOME/.cache/xieshu-temporal-cli/temporal"
-          fi
       - name: Run integration suite
         shell: bash
         env:
           SUITE: ${{ matrix.suite }}
         run: |
           set -euo pipefail
-          cli="$(git rev-parse --path-format=absolute --git-common-dir)/experiment-tools/temporal"
-          NODE_COMPILE_CACHE="$HOME/.cache/xieshu-node-compile-cache" TEMPORAL_CLI="$cli" node scripts/run-integration.mjs "$SUITE"
+          NODE_COMPILE_CACHE="$HOME/.cache/xieshu-node-compile-cache" node scripts/run-integration.mjs "$SUITE"
 
   delivery-checks:
     needs: [prepare, unit-tests, integration]

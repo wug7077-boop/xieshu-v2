@@ -111,7 +111,7 @@ async function serve(values) {
   const claimTimeoutMs = process.env.XIESHU_WAKE_CLAIM_TIMEOUT_MS === undefined ? undefined :
     integer(process.env.XIESHU_WAKE_CLAIM_TIMEOUT_MS, '唤醒认领时限（毫秒）');
   const store = openProjectStore(storePath);
-  const observer = issueObserver(store);
+  const observer = issueObserver(store, { statePath: storePath });
   const orchestrator = createDefaultOrchestrator({ store: store.orchestrator });
   const service = communicationService(store, {storePath, observer, readMerge: readIssueMerge});
   let listening;

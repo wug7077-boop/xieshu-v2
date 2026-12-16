@@ -91,7 +91,7 @@ test('验证回执绑定实际 PR 合并快照及双亲，基线或检出版本�
   env.COMMAND_LOG = path.join(dir, 'commands');
   env.GITHUB_RUN_ATTEMPT = '2';
   assert.throws(() => check(base, head, merged), /test:integration 执行失败/);
-  assert.equal(readFileSync(env.COMMAND_LOG, 'utf8'), 'run experiment:setup\nrun test:integration\n');
+  assert.equal(readFileSync(env.COMMAND_LOG, 'utf8'), 'run test:integration\n');
   assert.equal(existsSync(receiptPath), false);
   assert.equal(existsSync(env.GITHUB_OUTPUT), false);
 
