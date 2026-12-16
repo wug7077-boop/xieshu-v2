@@ -1,0 +1,395 @@
+{
+  "formatVersion": 2,
+  "id": "2026-12-16T12-32-32-361Z-2e7fdb66",
+  "startedAt": "2026-12-16T12:32:32.361Z",
+  "finishedAt": "2026-12-16T12:32:34.924Z",
+  "durationMs": 2561,
+  "status": "passed",
+  "experimentCommit": "d1d7d115f71431f080878aaebfef57d3de0a2c4b",
+  "workflow": "micro-orchestrator-kernel",
+  "environment": "local-sqlite-micro-orchestrator",
+  "node": "v24.22.3",
+  "revisions": {
+    "base": "83315732c6af7cbc41bc9c0e6b5bccd3fe15b317",
+    "candidate": "d1d7d115f71431f080878aaebfef57d3de0a2c4b"
+  },
+  "baseSelection": "pr-base",
+  "repositoryUrl": "https://github.com/wug7077-boop/xieshu-v2",
+  "actionsUrl": "https://github.com/wug7077-boop/xieshu-v2/actions/runs/49797314591/attempts/1",
+  "scenarioSet": [
+    "kernel-rules",
+    "single-pr-delivery-lifecycle-and-merge-crash-recovery",
+    "review-3-round-circuit-breaker-and-risk-acceptance",
+    "invalid-ci-malformed-review-failed-run-and-default-daemon-recovery",
+    "parent-multi-agent-parallel-and-cascade-cancel",
+    "deploy-verify-env-lock-and-saga-rollback",
+    "orchestrator-http",
+    "orchestration-board-custom-flow-and-isolation",
+    "orchestrator-receipts",
+    "deployment-receipts",
+    "orchestration-coordination"
+  ],
+  "sides": {
+    "candidate": {
+      "commit": "d1d7d115f71431f080878aaebfef57d3de0a2c4b",
+      "status": "passed",
+      "summary": "passed C0 contracts validate all 6 standard renderable artifact kinds and reject malformed payloads\npassed validateWaitResolution enforces strong repo + pr + 40-char SHA binding\npassed readySteps resolves DAG dependencies and nextRetryAt backoff timestamps\npassed evaluateJoin supports all, any, and settle_all policies\npassed planCascadeCancel recursively collects active descendants and skips terminal runs\npassed planCompensation orders rollback steps in reverse chronological order\npassed evaluateReviewOutcome enforces blocking/advisory grading, 3-round circuit breaker, and risk acceptance\npassed evaluateCandidateDrift invalidates open approval and review_risk waits on new SHA\npassed E2E: single-pr-delivery full lifecycle with review rejection, lost merge receipt crash-recovery, and exact-SHA approval\npassed E2E: review 3-round circuit breaker halts for review_risk decision and honors risk acceptance\npassed E2E: parent-multi-agent parallel collaboration (1 parent + 3 children) & cascade cancellation\npassed E2E: deploy-verify exclusive env:* lock queuing and Saga rollback compensation on failure\npassed E2E: deploy-verify production rejection stops forward steps before compensating staging\npassed E2E: deploy-verify only the bound environment can resolve production approval\npassed E2E: deploy-verify refuses legacy production decisions without a matching environment after restart\npassed E2E: deploy-verify a failed production release cannot overwrite a newer staging deployment\npassed E2E: deploy-verify rejection preserves a later release of the same SHA by another run\npassed E2E: deploy-verify rollback stops when the staging owner or version cannot be confirmed\npassed E2E: deploy-verify a conditional rollback preserves a release changed after readback\npassed E2E: 4330 HTTP /api/runs, /api/waits/:id/resolve, /api/locks, and SSE /api/events\npassed checking_ci only accepts explicit CI success\npassed rechecking only accepts explicit CI success\npassed malformed review evidence uses the bounded redispatch and risk wait\npassed unhandled step failure terminates once and frees locks\npassed restart closes a previously stranded failed step without leaking scheduling capacity\npassed approval for an earlier candidate cannot be assigned to a new SHA\npassed daemon default single PR path checks registration before any host writes\npassed default daemon drives a registered issue via host boundaries and reconciles lost receipts\npassed deploy-verify approval button submits the fields bound to the selected wait\npassed clarification approval button submits the fields bound to the selected wait\npassed renderDaemonSystemdUnit emits a single static xieshu-daemon.service unit\npassed orchestration-board renders arbitrary custom flows via daemon proxy and enforces origin & role isolation\npassed invalid step result ends the run without unlocking downstream actions: undefined\npassed invalid step result ends the run without unlocking downstream actions: null\npassed invalid step result ends the run without unlocking downstream actions: {}\npassed invalid step result ends the run without unlocking downstream actions: {\"status\":\"unknown\"}\npassed bin/project.mjs communication serve loads managed adapters and closes cleanly\npassed bin/xieshu.mjs daemon loads managed adapters and closes cleanly\npassed rechecking retries a failed preflight, persists the key before sending and only reads back afterwards\npassed merging retries a failed preflight, persists the key before sending and only reads back afterwards\npassed triggerRerun reconciles a lost response without sending again during readback lag\npassed mergePullRequest reconciles a lost response without sending again during readback lag\npassed rerun readback and polling require the original Actions run and exact next attempt\npassed merge readback requires the approved PR and full head SHA, not just a merge SHA\npassed lost deployment and rollback replies survive SQLite reopen and delayed readback without resending\npassed a rollback already applied after rejection needs only its receipt and a healthy restored version\npassed a lost production reply cannot be confirmed by another operation or by replaying the deployment\npassed a deployment with missing or contradictory evidence cannot start verification or compensation\npassed contradictory or malformed health evidence blocks promotion even when ok is true\npassed rollback needs the observed previous SHA and a passing health check before recording success\npassed resuming a pre-upgrade deployment with a divergent recorded version blocks health checks and approval\npassed readback must identify the original operation even when the requested version matches\npassed a failed production checklist triggers verified rollback in both environments in reverse order\npassed rollback preflight rejects another environment even if its release owner and SHA match\npassed 只有内核可按子任务实际状态汇聚，HTTP 和调用方自称 kernel 都不能裁决\npassed 静态计划、嵌套计划和直接指定父任务都受同一仓库范围约束\npassed Lead 的动态计划在创建第一个子任务前校验全部后代，越界时父任务明确失败\npassed 调查卡绑定主题、版本和完整范围，批准后只向独立只读子任务派发所示简报\npassed 批准后关闭项目开关，恢复调度也不得派发\npassed 批准后替换简报，恢复调度也不得派发\npassed 拒绝停止时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者\npassed 缺少停止能力时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者\npassed 停止回执不明时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者\npassed 停止回执错绑时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者\npassed 启动中取消，迟到的写会话仍由原锁保护，直到宿主确认停止\npassed 默认 Orca 取消沿用原会话回读，子会话未结束时父子均待回收\npassed 写会话启动回执丢失后取消，按原操作键找回写者，确认前不解锁也不重发\npassed 原操作键在停止写入前持久化，成功回执返回前不放行原工作树\npassed 业务失败也须等写者退出，恢复时保留最初的失败原因",
+      "scenarios": {
+        "kernel-rules": {
+          "scenario": "kernel-rules",
+          "file": "test/orchestrator-kernel.test.mjs",
+          "tests": [
+            {
+              "name": "C0 contracts validate all 6 standard renderable artifact kinds and reject malformed payloads",
+              "status": "passed"
+            },
+            {
+              "name": "validateWaitResolution enforces strong repo + pr + 40-char SHA binding",
+              "status": "passed"
+            },
+            {
+              "name": "readySteps resolves DAG dependencies and nextRetryAt backoff timestamps",
+              "status": "passed"
+            },
+            {
+              "name": "evaluateJoin supports all, any, and settle_all policies",
+              "status": "passed"
+            },
+            {
+              "name": "planCascadeCancel recursively collects active descendants and skips terminal runs",
+              "status": "passed"
+            },
+            {
+              "name": "planCompensation orders rollback steps in reverse chronological order",
+              "status": "passed"
+            },
+            {
+              "name": "evaluateReviewOutcome enforces blocking/advisory grading, 3-round circuit breaker, and risk acceptance",
+              "status": "passed"
+            },
+            {
+              "name": "evaluateCandidateDrift invalidates open approval and review_risk waits on new SHA",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        },
+        "single-pr-delivery-lifecycle-and-merge-crash-recovery": {
+          "scenario": "single-pr-delivery-lifecycle-and-merge-crash-recovery",
+          "file": "test/orchestrator-e2e.test.mjs",
+          "tests": [
+            {
+              "name": "E2E: single-pr-delivery full lifecycle with review rejection, lost merge receipt crash-recovery, and exact-SHA approval",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        },
+        "review-3-round-circuit-breaker-and-risk-acceptance": {
+          "scenario": "review-3-round-circuit-breaker-and-risk-acceptance",
+          "file": "test/orchestrator-e2e.test.mjs",
+          "tests": [
+            {
+              "name": "E2E: review 3-round circuit breaker halts for review_risk decision and honors risk acceptance",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        },
+        "invalid-ci-malformed-review-failed-run-and-default-daemon-recovery": {
+          "scenario": "invalid-ci-malformed-review-failed-run-and-default-daemon-recovery",
+          "file": "test/orchestrator-p0.test.mjs",
+          "tests": [
+            {
+              "name": "checking_ci only accepts explicit CI success",
+              "status": "passed"
+            },
+            {
+              "name": "rechecking only accepts explicit CI success",
+              "status": "passed"
+            },
+            {
+              "name": "malformed review evidence uses the bounded redispatch and risk wait",
+              "status": "passed"
+            },
+            {
+              "name": "unhandled step failure terminates once and frees locks",
+              "status": "passed"
+            },
+            {
+              "name": "restart closes a previously stranded failed step without leaking scheduling capacity",
+              "status": "passed"
+            },
+            {
+              "name": "approval for an earlier candidate cannot be assigned to a new SHA",
+              "status": "passed"
+            },
+            {
+              "name": "daemon default single PR path checks registration before any host writes",
+              "status": "passed"
+            },
+            {
+              "name": "default daemon drives a registered issue via host boundaries and reconciles lost receipts",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        },
+        "parent-multi-agent-parallel-and-cascade-cancel": {
+          "scenario": "parent-multi-agent-parallel-and-cascade-cancel",
+          "file": "test/orchestrator-e2e.test.mjs",
+          "tests": [
+            {
+              "name": "E2E: parent-multi-agent parallel collaboration (1 parent + 3 children) & cascade cancellation",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        },
+        "deploy-verify-env-lock-and-saga-rollback": {
+          "scenario": "deploy-verify-env-lock-and-saga-rollback",
+          "file": "test/orchestrator-e2e.test.mjs",
+          "tests": [
+            {
+              "name": "E2E: deploy-verify exclusive env:* lock queuing and Saga rollback compensation on failure",
+              "status": "passed"
+            },
+            {
+              "name": "E2E: deploy-verify production rejection stops forward steps before compensating staging",
+              "status": "passed"
+            },
+            {
+              "name": "E2E: deploy-verify only the bound environment can resolve production approval",
+              "status": "passed"
+            },
+            {
+              "name": "E2E: deploy-verify refuses legacy production decisions without a matching environment after restart",
+              "status": "passed"
+            },
+            {
+              "name": "E2E: deploy-verify a failed production release cannot overwrite a newer staging deployment",
+              "status": "passed"
+            },
+            {
+              "name": "E2E: deploy-verify rejection preserves a later release of the same SHA by another run",
+              "status": "passed"
+            },
+            {
+              "name": "E2E: deploy-verify rollback stops when the staging owner or version cannot be confirmed",
+              "status": "passed"
+            },
+            {
+              "name": "E2E: deploy-verify a conditional rollback preserves a release changed after readback",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        },
+        "orchestrator-http": {
+          "scenario": "orchestrator-http",
+          "file": "test/orchestrator-e2e.test.mjs",
+          "tests": [
+            {
+              "name": "E2E: 4330 HTTP /api/runs, /api/waits/:id/resolve, /api/locks, and SSE /api/events",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        },
+        "orchestration-board-custom-flow-and-isolation": {
+          "scenario": "orchestration-board-custom-flow-and-isolation",
+          "file": "test/orchestration-board.test.mjs",
+          "tests": [
+            {
+              "name": "deploy-verify approval button submits the fields bound to the selected wait",
+              "status": "passed"
+            },
+            {
+              "name": "clarification approval button submits the fields bound to the selected wait",
+              "status": "passed"
+            },
+            {
+              "name": "renderDaemonSystemdUnit emits a single static xieshu-daemon.service unit",
+              "status": "passed"
+            },
+            {
+              "name": "orchestration-board renders arbitrary custom flows via daemon proxy and enforces origin & role isolation",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        },
+        "orchestrator-receipts": {
+          "scenario": "orchestrator-receipts",
+          "file": "test/orchestrator-receipts.test.mjs",
+          "tests": [
+            {
+              "name": "invalid step result ends the run without unlocking downstream actions: undefined",
+              "status": "passed"
+            },
+            {
+              "name": "invalid step result ends the run without unlocking downstream actions: null",
+              "status": "passed"
+            },
+            {
+              "name": "invalid step result ends the run without unlocking downstream actions: {}",
+              "status": "passed"
+            },
+            {
+              "name": "invalid step result ends the run without unlocking downstream actions: {\"status\":\"unknown\"}",
+              "status": "passed"
+            },
+            {
+              "name": "bin/project.mjs communication serve loads managed adapters and closes cleanly",
+              "status": "passed"
+            },
+            {
+              "name": "bin/xieshu.mjs daemon loads managed adapters and closes cleanly",
+              "status": "passed"
+            },
+            {
+              "name": "rechecking retries a failed preflight, persists the key before sending and only reads back afterwards",
+              "status": "passed"
+            },
+            {
+              "name": "merging retries a failed preflight, persists the key before sending and only reads back afterwards",
+              "status": "passed"
+            },
+            {
+              "name": "triggerRerun reconciles a lost response without sending again during readback lag",
+              "status": "passed"
+            },
+            {
+              "name": "mergePullRequest reconciles a lost response without sending again during readback lag",
+              "status": "passed"
+            },
+            {
+              "name": "rerun readback and polling require the original Actions run and exact next attempt",
+              "status": "passed"
+            },
+            {
+              "name": "merge readback requires the approved PR and full head SHA, not just a merge SHA",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        },
+        "deployment-receipts": {
+          "scenario": "deployment-receipts",
+          "file": "test/orchestrator-deployment.test.mjs",
+          "tests": [
+            {
+              "name": "lost deployment and rollback replies survive SQLite reopen and delayed readback without resending",
+              "status": "passed"
+            },
+            {
+              "name": "a rollback already applied after rejection needs only its receipt and a healthy restored version",
+              "status": "passed"
+            },
+            {
+              "name": "a lost production reply cannot be confirmed by another operation or by replaying the deployment",
+              "status": "passed"
+            },
+            {
+              "name": "a deployment with missing or contradictory evidence cannot start verification or compensation",
+              "status": "passed"
+            },
+            {
+              "name": "contradictory or malformed health evidence blocks promotion even when ok is true",
+              "status": "passed"
+            },
+            {
+              "name": "rollback needs the observed previous SHA and a passing health check before recording success",
+              "status": "passed"
+            },
+            {
+              "name": "resuming a pre-upgrade deployment with a divergent recorded version blocks health checks and approval",
+              "status": "passed"
+            },
+            {
+              "name": "readback must identify the original operation even when the requested version matches",
+              "status": "passed"
+            },
+            {
+              "name": "a failed production checklist triggers verified rollback in both environments in reverse order",
+              "status": "passed"
+            },
+            {
+              "name": "rollback preflight rejects another environment even if its release owner and SHA match",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        },
+        "orchestration-coordination": {
+          "scenario": "orchestration-coordination",
+          "file": "test/orchestrator-coordination.test.mjs",
+          "tests": [
+            {
+              "name": "只有内核可按子任务实际状态汇聚，HTTP 和调用方自称 kernel 都不能裁决",
+              "status": "passed"
+            },
+            {
+              "name": "静态计划、嵌套计划和直接指定父任务都受同一仓库范围约束",
+              "status": "passed"
+            },
+            {
+              "name": "Lead 的动态计划在创建第一个子任务前校验全部后代，越界时父任务明确失败",
+              "status": "passed"
+            },
+            {
+              "name": "调查卡绑定主题、版本和完整范围，批准后只向独立只读子任务派发所示简报",
+              "status": "passed"
+            },
+            {
+              "name": "批准后关闭项目开关，恢复调度也不得派发",
+              "status": "passed"
+            },
+            {
+              "name": "批准后替换简报，恢复调度也不得派发",
+              "status": "passed"
+            },
+            {
+              "name": "拒绝停止时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者",
+              "status": "passed"
+            },
+            {
+              "name": "缺少停止能力时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者",
+              "status": "passed"
+            },
+            {
+              "name": "停止回执不明时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者",
+              "status": "passed"
+            },
+            {
+              "name": "停止回执错绑时原写者保留锁，重启后只回读，确认停止才唤醒下一位写者",
+              "status": "passed"
+            },
+            {
+              "name": "启动中取消，迟到的写会话仍由原锁保护，直到宿主确认停止",
+              "status": "passed"
+            },
+            {
+              "name": "默认 Orca 取消沿用原会话回读，子会话未结束时父子均待回收",
+              "status": "passed"
+            },
+            {
+              "name": "写会话启动回执丢失后取消，按原操作键找回写者，确认前不解锁也不重发",
+              "status": "passed"
+            },
+            {
+              "name": "原操作键在停止写入前持久化，成功回执返回前不放行原工作树",
+              "status": "passed"
+            },
+            {
+              "name": "业务失败也须等写者退出，恢复时保留最初的失败原因",
+              "status": "passed"
+            }
+          ],
+          "verdict": "passed"
+        }
+      }
+    }
+  },
+  "comparisons": {}
+}
