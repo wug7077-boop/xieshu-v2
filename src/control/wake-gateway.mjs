@@ -2,7 +2,7 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { nativeWriteUnsent } from '../agents/native-orca.mjs';
 import { issueContinuationOrca } from '../agents/issue-continuation-orca.mjs';
-import { communicationError, communicationTargetArgs, validateOperationKey } from '../domain/communication.mjs';
+import { communicationError, communicationTargetArgs, normalizeSessionId, validateOperationKey } from '../domain/communication.mjs';
 import { threadDeliveryTerminal } from './communication-drive.mjs';
 import { investigationWakeHold, investigationWakeMail, reconcileInvestigation } from './investigation-wake.mjs';
 import { enqueueWake, wakeSources } from './wake-outbox.mjs';
@@ -85,11 +85,26 @@ export function wakeGateway(store, filename, {
   recordWakeOverdue,
   run,
   now = Date.now,
+  monotonicNow = now === Date.now ? () => performance.now() : now,
+  senderProbeIntervalMs = 0,
+  senderHealthTtlMs = Math.max(25_000, senderProbeIntervalMs + 5_000),
+  blockedLookupTtlMs = 8_000,
   claimTimeoutMs = 300_000,
   uncertainMaxAgeMs = 3_600_000,
   onError = error => console.error('任务唤醒核对失败', error.message),
 } = {}) {
+  if (!Number.isFinite(senderProbeIntervalMs) || senderProbeIntervalMs < 0) {
+    throw new RangeError('senderProbeIntervalMs 须为非负有限数值');
+  }
+  if (!Number.isSafeInteger(senderHealthTtlMs) || senderHealthTtlMs <= senderProbeIntervalMs) {
+    throw new RangeError('senderHealthTtlMs 须为大于 senderProbeIntervalMs 的正整数');
+  }
+  if (!Number.isSafeInteger(blockedLookupTtlMs) || blockedLookupTtlMs <= 0) {
+    throw new RangeError('blockedLookupTtlMs 须为正整数');
+  }
   let snapshot = { state: 'sender-unavailable' };
+  let verifiedAt = null;
+  let activeLookup = null;
   let initialProbe;
   const backoff = new Map();
   const stamp = () => new Date(now()).toISOString();
@@ -114,6 +129,7 @@ export function wakeGateway(store, filename, {
     try {
       const coordinatorHandle = transport.senderTerminalHandle ? await transport.senderTerminalHandle() : undefined;
       const available = transport.senderTerminalHandle ? Boolean(coordinatorHandle) : await transport.senderAvailable();
+      verifiedAt = available ? monotonicNow() : null;
       snapshot = {
         state: available ? targetState : 'sender-unavailable',
         checkedAt: stamp(),
@@ -121,6 +137,7 @@ export function wakeGateway(store, filename, {
       };
       return available;
     } catch (error) {
+      verifiedAt = null;
       snapshot = { state: 'sender-unavailable', checkedAt: stamp() };
       throw error;
     }
@@ -130,8 +147,36 @@ export function wakeGateway(store, filename, {
     return initialProbe ??= probeSender().catch(onError);
   }
 
+  // Progress renews only the current read deadline. It cannot extend the
+  // verified terminal lifetime or revive a handle after a stalled read.
+  function expireSender(time) {
+    if (verifiedAt !== null && (time < verifiedAt || time - verifiedAt >= senderHealthTtlMs ||
+        (activeLookup && (time < activeLookup.since || time - activeLookup.since >= blockedLookupTtlMs)))) {
+      verifiedAt = null;
+      snapshot = { state: 'sender-unavailable' };
+    }
+  }
+
   function health() {
+    expireSender(monotonicNow());
     return { ...snapshot };
+  }
+
+  async function collectReports() {
+    const lookup = { since: monotonicNow() };
+    activeLookup = lookup;
+    const touch = () => {
+      if (activeLookup !== lookup) return;
+      const time = monotonicNow();
+      expireSender(time);
+      lookup.since = time;
+    };
+    try { await collectWakeReports(touch); }
+    catch (error) { onError(error); }
+    finally {
+      expireSender(monotonicNow());
+      activeLookup = null;
+    }
   }
 
   function submit(threadId, { operationKey, intakeRunId: runId, itemIds, claimTimeoutMs: timeout, workspaceIdentity }) {
@@ -277,6 +322,23 @@ export function wakeGateway(store, filename, {
     return active;
   }
 
+  function recipientBatch(thread, rows) {
+    // Only the thread can disambiguate conflicting persisted workspaces.
+    // Keep unrelated rows deferred, including arrivals while locating Orca.
+    const bound = thread?.continuation?.workspaceIdentity;
+    const valid = value => value === undefined || (typeof value === 'string' && value.trim());
+    if (normalizeSessionId(thread?.sessionId) !== thread.sessionId || !valid(bound)) {
+      throw conflict('原发起会话或工作区无效');
+    }
+    const eligible = rows.filter(row => row.sessionId === thread.sessionId &&
+      row.repository === thread.repository && row.threadId === thread.threadId &&
+      valid(row.workspaceIdentity) && (!bound || !row.workspaceIdentity || row.workspaceIdentity === bound));
+    const identities = new Set(eligible.map(row => row.workspaceIdentity ?? bound));
+    identities.delete(undefined);
+    if (!eligible.length || identities.size > 1) throw conflict('原发起会话工作区无效或不一致');
+    return { rows: eligible, identity: bound ?? identities.values().next().value };
+  }
+
   async function visit(threadId) {
     const state = store.transaction(() => {
       const thread = store.communicationThread(threadId);
@@ -289,7 +351,7 @@ export function wakeGateway(store, filename, {
         recordWakeOverdue?.(threadId, { operationKey: batchKey, deliveredAt: overdue[0].deliveredAt, itemIds });
         for (const row of overdue) save({ ...row, status: 'claim-overdue', reason: '等待主会话认领超时' });
       }
-      return { thread, terminal, rows: activeRows(threadId, terminal) };
+      return { thread, rows: activeRows(threadId, terminal) };
     });
     const wait = backoff.get(threadId);
     if (wait && now() < wait.nextAt) return;
@@ -328,15 +390,18 @@ export function wakeGateway(store, filename, {
     if (hasUnresolvedUncertain) return;
 
     // 2. Deliver deferred rows when sender is ready and target session is idle.
-    const deferred = state.rows.filter(row => row.status === 'deferred');
-    if (!deferred.length) { backoff.delete(threadId); return; }
+    const pending = state.rows.filter(row => row.status === 'deferred');
+    if (!pending.length) { backoff.delete(threadId); return; }
     if (snapshot.state === 'sender-unavailable') { backoff.set(threadId, nextBackoff(wait, now())); return; }
+    const { rows: deferred, identity } = recipientBatch(state.thread, pending);
+    if (deferred.length !== pending.length) onError(conflict('部分唤醒工作区不一致，已保留待核对'));
     const first = deferred[0];
-    const identity = first.workspaceIdentity ?? state.thread?.continuation?.workspaceIdentity;
     const target = await transport.locate(first.repository, first.sessionId, identity, { history: false });
-    const targetState = target?.state === 'idle' ? 'ready' : target?.state === 'busy' ? 'session-busy' : 'session-unavailable';
+    const targetState = identity && identity !== target?.workspaceIdentity ? 'session-unavailable'
+      : target?.state === 'idle' ? 'ready' : target?.state === 'busy' ? 'session-busy' : 'session-unavailable';
     if (targetState !== 'ready') {
-      snapshot = { ...snapshot, state: targetState, checkedAt: stamp() };
+      expireSender(monotonicNow());
+      if (verifiedAt !== null) snapshot = { ...snapshot, state: targetState, checkedAt: stamp() };
       const reason = targetState + (target?.reason ? '：' + target.reason : '');
       store.transaction(() => {
         for (const row of deferred) if (row.reason !== reason) save({ ...row, reason });
@@ -345,9 +410,20 @@ export function wakeGateway(store, filename, {
       return;
     }
     await refreshMergedDelivery?.(threadId);
+    // The service terminal can disappear during target lookup or refresh.
+    // Recheck before reserving a send or writing an uncertain outbox row.
+    if (!await probeSender().catch(error => { onError(error); return false; })) {
+      backoff.set(threadId, nextBackoff(wait, now()));
+      return;
+    }
     const reserved = store.transaction(() => {
-      const candidates = activeRows(threadId, state.terminal).filter(r => r.status === 'deferred');
-      if (!candidates.length) return null;
+      const current = store.communicationThread(threadId);
+      if (current?.sessionId !== first.sessionId || current.repository !== first.repository ||
+          current.continuation?.workspaceIdentity !== state.thread.continuation?.workspaceIdentity) return null;
+      const ready = activeRows(threadId, Boolean(threadDeliveryTerminal(store, current))).filter(r => r.status === 'deferred');
+      if (!ready.length) return null;
+      const { rows: candidates, identity: verified } = recipientBatch(current, ready);
+      if (verified !== identity) return null;
       const mail = mailFor(candidates);
       const batchKey = candidates[0].operationKey;
       const attempt = { at: stamp(), mail };
@@ -363,7 +439,10 @@ export function wakeGateway(store, filename, {
       receipt = await transport.send(first.sessionId, reserved.mail);
     } catch (error) {
       if (nativeWriteUnsent(error, { send: true })) {
-        if (error.nativeCode === 'no_active_sender_terminal') snapshot = { state: 'sender-unavailable', checkedAt: stamp() };
+        if (error.nativeCode === 'no_active_sender_terminal') {
+          verifiedAt = null;
+          snapshot = { state: 'sender-unavailable', checkedAt: stamp() };
+        }
         store.transaction(() => {
           for (const row of store.pendingWakeOutbox(threadId).filter(r => wakeBatchKey(r) === reserved.batchKey && r.status === 'uncertain')) {
             const { attempt: _a, batchKey: _b, ...rest } = row;
@@ -392,8 +471,13 @@ export function wakeGateway(store, filename, {
 
   let active;
   async function cycle() {
-    await probeSender().catch(onError);
-    try { if (collectWakeReports) await collectWakeReports(); } catch (error) { onError(error); }
+    const first = !initialProbe;
+    await initializeSender();
+    if (collectWakeReports) await collectReports();
+    const time = monotonicNow();
+    expireSender(time);
+    if ((!first && (verifiedAt === null || time - verifiedAt >= senderProbeIntervalMs)) ||
+        (first && !snapshot.checkedAt)) await probeSender().catch(onError);
     await enqueuePendingWork();
     const threads = new Set(store.pendingWakeOutbox().map(row => row.threadId));
     for (const threadId of backoff.keys()) if (!threads.has(threadId)) backoff.delete(threadId);

@@ -423,6 +423,10 @@ test('outbox handles timeout, rejection, restart and bounded reconciliation with
   };
   const dispatcher = createOutboxDispatcher({store, provider, isBound: () => true, providerTimeoutMs: 30,
     retryDelayMs: 250, maxReconcileAttempts: 2});
+  // SQLite writes can outlast the retry interval on a busy host. Advance
+  // the lease clock explicitly while keeping the provider timeout real.
+  let leaseTime = Date.now();
+  t.mock.method(Date, 'now', () => leaseTime);
   const rows = () => Object.fromEntries(allRows(sql, 'channel_outbox').map(row => [row.event_key, row]));
   await Promise.all([dispatcher.flush(), dispatcher.flush()]);
   assert.equal(rows().lost.status, 'uncertain');
@@ -435,7 +439,11 @@ test('outbox handles timeout, rejection, restart and bounded reconciliation with
   assert.equal(rows().missing.status, 'uncertain');
   assert.equal(rows()['late-404'].status, 'uncertain');
   assert.equal(rows()['no-key'].status, 'manual-required');
-  await delay(260);
+  const firstLookups = [...checked];
+  leaseTime += 249;
+  await dispatcher.flush();
+  assert.deepEqual(checked, firstLookups);
+  leaseTime += 1;
   await dispatcher.flush();
   const final = rows();
   assert.equal(final.missing.status, 'manual-required');
