@@ -1,0 +1,370 @@
+{
+  "schemaVersion": 1,
+  "template": "node-js-ts@1",
+  "traits": [],
+  "tier": "strict",
+  "entrypoints": [
+    "README.md",
+    "bin/delivery.mjs",
+    "bin/project.mjs",
+    "bin/xieshu.mjs",
+    "package.json"
+  ],
+  "watchGlobs": [
+    ".dependency-cruiser.cjs",
+    "scripts/check-*.mjs",
+    "scripts/hook-closure*.mjs"
+  ],
+  "protectedPaths": [
+    ".dependency-cruiser.cjs",
+    ".github/workflows/check.yml",
+    "docs/code-governance.json",
+    "scripts/check-architecture.mjs",
+    "scripts/check-code-governance.mjs",
+    "scripts/check-gates.mjs",
+    "scripts/check-lockfile-integrity.mjs",
+    "scripts/check-no-test-only.mjs",
+    "scripts/check-static-js-ts.mjs",
+    "scripts/hook-closure-baseline.json",
+    "scripts/hook-closure.mjs"
+  ],
+  "orchestrators": [
+    {
+      "id": "check:gates",
+      "timings": [
+        "local-ci",
+        "pr-ci",
+        "merge-queue"
+      ],
+      "script": "check:gates",
+      "anchor": "scripts/check-gates.mjs",
+      "command": "npm run check:gates",
+      "gates": [
+        "architecture",
+        "hygiene.lockfile-integrity",
+        "hygiene.no-test-only",
+        "typecheck",
+        "xieshu.arch-docs",
+        "xieshu.code-governance",
+        "xieshu.hook-closure"
+      ],
+      "description": "快速静态门禁总入口（串行执行静态类型、卫生、架构、文档与治理验真并输出 gate-report.json）"
+    },
+    {
+      "id": "delivery-verification",
+      "timings": [
+        "pr-ci",
+        "merge-queue"
+      ],
+      "anchor": "scripts/delivery-verification.mjs",
+      "workflow": ".github/workflows/check.yml",
+      "job": "delivery-checks",
+      "gates": [
+        "architecture",
+        "test",
+        "test:integration"
+      ],
+      "description": "PR 路径选集、批准后重测本地合并与 delivery-verification-* 回执编排"
+    }
+  ],
+  "gates": [
+    {
+      "id": "architecture",
+      "slot": "architecture",
+      "pillar": "architecture",
+      "timings": [
+        "local-ci",
+        "pr-ci"
+      ],
+      "kind": "template-slot",
+      "custom": false,
+      "command": "npm run check:architecture",
+      "script": "check:architecture",
+      "anchor": "scripts/check-architecture.mjs",
+      "anchors": [
+        ".dependency-cruiser.cjs"
+      ],
+      "testFiles": [
+        "test/architecture.test.mjs"
+      ],
+      "description": "C0–C4 模块依赖方向、跨包 exports 隔离与未解析导入静态拦截"
+    },
+    {
+      "id": "hygiene.lockfile-integrity",
+      "slot": "hygiene.lockfile-integrity",
+      "pillar": "ci",
+      "timings": [
+        "local-ci",
+        "pr-ci"
+      ],
+      "kind": "template-slot",
+      "custom": false,
+      "command": "npm run check:lockfile",
+      "script": "check:lockfile",
+      "anchor": "scripts/check-lockfile-integrity.mjs",
+      "anchors": [
+        "package-lock.json"
+      ],
+      "testFiles": [
+        "test/code-governance-repo.test.mjs"
+      ],
+      "description": "根包及全部 workspaces 清单与 package-lock.json 完整性一致校验"
+    },
+    {
+      "id": "hygiene.no-test-only",
+      "slots": [
+        "hygiene",
+        "hygiene.no-test-only"
+      ],
+      "pillar": "lint",
+      "timings": [
+        "pre-commit",
+        "local-ci",
+        "pr-ci"
+      ],
+      "kind": "template-slot",
+      "custom": false,
+      "command": "npm run check:no-test-only",
+      "script": "check:no-test-only",
+      "anchor": "scripts/check-no-test-only.mjs",
+      "testFiles": [
+        "test/check-no-test-only.test.mjs"
+      ],
+      "description": "禁止测试文件遗留 test.only / it.only / describe.only / { only: true }"
+    },
+    {
+      "id": "test",
+      "slot": "test",
+      "pillar": "test",
+      "timings": [
+        "local-ci",
+        "pr-ci",
+        "merge-queue"
+      ],
+      "kind": "template-slot",
+      "custom": false,
+      "command": "npm test",
+      "script": "test",
+      "anchor": "scripts/run-unit-shard.mjs",
+      "testFiles": [
+        "test/delivery-verification.test.mjs"
+      ],
+      "description": "全量单元测试（CI 4 分片并行执行）"
+    },
+    {
+      "id": "typecheck",
+      "slots": [
+        "typecheck",
+        "typecheck.static-js-ts"
+      ],
+      "pillar": "typecheck",
+      "timings": [
+        "local-ci",
+        "pr-ci"
+      ],
+      "kind": "template-slot",
+      "custom": false,
+      "command": "npm run check:types",
+      "script": "check:types",
+      "anchor": "scripts/check-static-js-ts.mjs",
+      "testFiles": [
+        "test/code-governance-repo.test.mjs"
+      ],
+      "description": "全仓 JS/TS 静态语法解析与 workspace package.json#exports 契约核验"
+    }
+  ],
+  "extraGates": [
+    {
+      "id": "test:integration",
+      "pillar": "test",
+      "timings": [
+        "local-ci",
+        "pr-ci",
+        "merge-queue"
+      ],
+      "kind": "custom",
+      "custom": true,
+      "command": "npm run test:integration",
+      "script": "test:integration",
+      "anchor": "scripts/run-integration.mjs",
+      "anchors": [
+        "test/integration/orchestrator-daemon.mjs"
+      ],
+      "testFiles": [
+        "test/delivery-verification.test.mjs",
+        "test/orchestrator-e2e.test.mjs"
+      ],
+      "description": "纯 Node 微编排守护进程与四类并发流集成回归（PR 按路径选集，批准重测与合并队列全量）"
+    },
+    {
+      "id": "xieshu.arch-docs",
+      "pillar": "architecture",
+      "timings": [
+        "local-ci",
+        "pr-ci"
+      ],
+      "kind": "custom",
+      "custom": true,
+      "command": "npm run check:arch-docs",
+      "script": "check:arch-docs",
+      "anchor": "scripts/generate-architecture-html.mjs",
+      "testFiles": [
+        "test/architecture-html.test.mjs"
+      ],
+      "description": "组件架构全景 HTML 与控制权不变量漂移校验"
+    },
+    {
+      "id": "xieshu.code-governance",
+      "pillar": "ci",
+      "timings": [
+        "local-ci",
+        "pr-ci",
+        "merge-queue"
+      ],
+      "kind": "custom",
+      "custom": true,
+      "command": "npm run check:governance",
+      "script": "check:governance",
+      "anchor": "scripts/check-code-governance.mjs",
+      "testFiles": [
+        "test/code-governance-repo.test.mjs"
+      ],
+      "description": "零外部依赖代码治理静态验真与 CI gate-report.json 汇聚核验"
+    },
+    {
+      "id": "xieshu.experiment",
+      "pillar": "test",
+      "timings": [
+        "pr-ci"
+      ],
+      "kind": "custom",
+      "custom": true,
+      "anchor": "bin/experiment.mjs",
+      "anchors": [
+        "bin/product-flows.mjs",
+        "test/orchestrator-e2e.test.mjs"
+      ],
+      "workflow": ".github/workflows/experiment.yml",
+      "job": "experiment",
+      "testFiles": [
+        "test/experiment-event-evidence.test.mjs",
+        "test/orchestrator-e2e.test.mjs"
+      ],
+      "description": "纯 Node 微编排内核场景对照试验与主线产品流程图生成"
+    },
+    {
+      "id": "xieshu.hook-closure",
+      "pillar": "architecture",
+      "timings": [
+        "local-ci",
+        "pr-ci"
+      ],
+      "kind": "custom",
+      "custom": true,
+      "command": "node scripts/hook-closure.mjs --check",
+      "anchor": "scripts/hook-closure.mjs",
+      "anchors": [
+        "scripts/hook-closure-baseline.json"
+      ],
+      "testFiles": [
+        "test/architecture.test.mjs"
+      ],
+      "description": "C4 五类 Hook 轻量闭包与已审基线审计"
+    },
+    {
+      "id": "xieshu.orchestrator-hardening",
+      "pillar": "test",
+      "timings": [
+        "local-ci",
+        "pr-ci",
+        "merge-queue"
+      ],
+      "kind": "custom",
+      "custom": true,
+      "command": "node --test test/orchestrator-kernel.test.mjs test/orchestrator-e2e.test.mjs test/orchestrator-hardening.test.mjs",
+      "anchor": "test/orchestrator-hardening.test.mjs",
+      "anchors": [
+        "src/domain/orchestrator-kernel.mjs",
+        "src/control/orchestrator/scheduler.mjs"
+      ],
+      "testFiles": [
+        "test/orchestrator-kernel.test.mjs",
+        "test/orchestrator-e2e.test.mjs",
+        "test/orchestrator-hardening.test.mjs"
+      ],
+      "description": "微编排 6 原语内核、四类可插拔流与冷重启/并发/鉴权加固回归"
+    }
+  ],
+  "ciBindings": [
+    {
+      "id": ".github/workflows/check.yml#delivery-checks",
+      "workflow": ".github/workflows/check.yml",
+      "job": "delivery-checks",
+      "timings": [
+        "pr-ci",
+        "merge-queue"
+      ],
+      "gates": [
+        "xieshu.code-governance"
+      ],
+      "required": true,
+      "reportPath": ".xieshu/reports/gate-report.json"
+    },
+    {
+      "id": ".github/workflows/check.yml#integration",
+      "workflow": ".github/workflows/check.yml",
+      "job": "integration",
+      "timings": [
+        "pr-ci",
+        "merge-queue"
+      ],
+      "gates": [
+        "test:integration"
+      ],
+      "required": false,
+      "reportPath": ".xieshu/reports/gate-report.json"
+    },
+    {
+      "id": ".github/workflows/check.yml#prepare",
+      "workflow": ".github/workflows/check.yml",
+      "job": "prepare",
+      "timings": [
+        "pr-ci",
+        "merge-queue"
+      ],
+      "gates": [
+        "check:gates"
+      ],
+      "required": true,
+      "reportPath": ".xieshu/reports/gate-report.json"
+    },
+    {
+      "id": ".github/workflows/check.yml#unit-tests",
+      "workflow": ".github/workflows/check.yml",
+      "job": "unit-tests",
+      "timings": [
+        "pr-ci",
+        "merge-queue"
+      ],
+      "gates": [
+        "test",
+        "xieshu.orchestrator-hardening"
+      ],
+      "required": true,
+      "reportPath": ".xieshu/reports/gate-report.json"
+    },
+    {
+      "id": ".github/workflows/experiment.yml#experiment",
+      "workflow": ".github/workflows/experiment.yml",
+      "job": "experiment",
+      "timings": [
+        "pr-ci"
+      ],
+      "gates": [
+        "xieshu.experiment"
+      ],
+      "required": false
+    }
+  ],
+  "waivers": []
+}

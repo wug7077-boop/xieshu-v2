@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { cruise } from 'dependency-cruiser';
 
 const defaultRoot = fileURLToPath(new URL('../', import.meta.url));
@@ -118,4 +118,42 @@ export async function inspectHookClosures(rootDir = defaultRoot, { bySource, bas
   return Object.entries(effectiveBaseline.hooks).map(([entry, spec]) =>
     auditHookClosure(moduleMap, entry, spec, effectiveBaseline.packages),
   );
+}
+
+export async function checkHookClosures(rootDir = defaultRoot) {
+  const effectiveBaseline = readHookClosureBaseline(rootDir);
+  const entries = Object.keys(effectiveBaseline.hooks);
+  const require = createRequire(import.meta.url);
+  const configPath = path.join(rootDir, '.dependency-cruiser.cjs');
+  delete require.cache[configPath];
+  const config = require(configPath);
+  const { output } = await cruise(entries, {
+    ...config.options,
+    baseDir: rootDir,
+    outputType: 'json',
+  });
+  const { modules } = JSON.parse(output);
+  const bySource = new Map(modules.map(mod => [mod.source, mod]));
+  const reports = entries.map(entry =>
+    auditHookClosure(bySource, entry, effectiveBaseline.hooks[entry], effectiveBaseline.packages),
+  );
+  const violations = reports.flatMap(report =>
+    report.violations.map(item => ({ entry: report.entry, ...item })),
+  );
+  return { ok: violations.length === 0, reports, violations };
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  const rootDir = process.argv.find(arg => !arg.startsWith('-') && arg !== process.argv[0] && arg !== process.argv[1])
+    ? path.resolve(process.argv.slice(2).find(arg => !arg.startsWith('-')))
+    : defaultRoot;
+  const result = await checkHookClosures(rootDir);
+  if (!result.ok) {
+    for (const item of result.violations) {
+      console.error(`${item.from} [hook-reviewed-closure] → ${item.chain.join(' → ')}`);
+    }
+    process.exitCode = 1;
+  } else {
+    console.log(`Hook 闭包基线检查通过（已核验 ${result.reports.length} 个 Hook 入口，0 越界依赖）。`);
+  }
 }

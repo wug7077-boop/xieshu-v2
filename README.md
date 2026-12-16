@@ -24,7 +24,7 @@
 
 ## 开发与验证
 
-Node.js 24（零 Temporal 外部依赖）。运行 `npm ci --ignore-scripts`、`npm run check:architecture`、`npm run check:arch-docs`、`npm test`、`npm run test:integration` 与 `npm run experiment`。纯领域规则与微编排内核位于 `src/domain`，`xieshu-daemon` 调度器与 4 类可插拔流程（`single-pr-delivery`、`parent-multi-agent`、`clarification`、`deploy-verify`）位于 `src/control/orchestrator`，GitHub 副作用由 `src/github` 实现，统一 CLI 入口为 `bin/xieshu.mjs`（`xieshu daemon` / `xieshu run` / `xieshu task`）。组件拓扑与实时代码事实见自动生成并经漂移门禁校验的[协枢组件架构](docs/explanation/design/协枢组件架构.html)。
+Node.js 24（零 Temporal 外部依赖）。运行 `npm ci --ignore-scripts`、`npm run check:gates`（串行执行 `check:architecture`、`check:arch-docs`、禁 `.only` 卫生、锁文件完整性、静态 JS/TS 语法与零依赖代码治理验真并产出 `.xieshu/reports/gate-report.json`）、`npm test`、`npm run test:integration` 与 `npm run experiment`。代码治理契约登记在 [docs/code-governance.json](docs/code-governance.json)。纯领域规则与微编排内核位于 `src/domain`，`xieshu-daemon` 调度器与 4 类可插拔流程（`single-pr-delivery`、`parent-multi-agent`、`clarification`、`deploy-verify`）位于 `src/control/orchestrator`，GitHub 副作用由 `src/github` 实现，统一 CLI 入口为 `bin/xieshu.mjs`（`xieshu daemon` / `xieshu run` / `xieshu task`）。组件拓扑与实时代码事实见自动生成并经漂移门禁校验的[协枢组件架构](docs/explanation/design/协枢组件架构.html)。
 
 真实试点的原始运行、工作区绑定和人工决定保存在操作员本机。首版基线源自[旧仓固定提交](https://github.com/wug7077-boop/dsh-xieshu/commit/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595)，试点候选审批后由 GitHub 按完整 SHA 合并（[试点 PR](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/1)）。
 
@@ -34,7 +34,7 @@ Node.js 24（零 Temporal 外部依赖）。运行 `npm ci --ignore-scripts`、`
 
 | 何时 | 协枢产品仓实际执行 | 通过条件 |
 | --- | --- | --- |
-| PR 创建、恢复或候选更新 | 在候选与目标分支的合并快照上经前置架构检查与计划分流，多 runner 并行分片执行全量单测并按变更路径并行跑对应集成（纯文档、设计快照及静态隔离的工作台/单测/非交付集成模块跳过集成，其他改动按矩阵并行跑完整集成），最后由单一 `delivery-checks` 门禁校验全部上游结果并上传回执 | 指定 job 成功，回执对应当前候选、目标分支和实际检出的提交 |
+| PR 创建、恢复或候选更新 | 在候选与目标分支的合并快照上经前置 `check:gates` 静态门禁与计划分流，多 runner 并行分片执行全量单测并按变更路径并行跑对应集成（纯文档、设计快照及静态隔离的工作台/单测/非交付集成模块跳过集成，其他改动按矩阵并行跑完整集成），最后由单一 `delivery-checks` 门禁校验全部上游结果、执行零依赖代码治理静态验真并上传 `delivery-verification-*` 与 `gate-report-*` 回执 | 指定 job 成功，回执对应当前候选、目标分支和实际检出的提交 |
 | 操作员批准合并 | 请求 GitHub 重新执行同一 Actions run。新一轮即使只改文档也跑完整集成 | 等到原 run 的下一次 attempt 通过，合并前再次回读版本、批准和结果 |
 | 仓库使用 GitHub 合并队列 | 收到 `merge_group` 后对队列实际组合提交跑全量单测和完整集成 | GitHub 按队列的必需检查办理合入 |
 
