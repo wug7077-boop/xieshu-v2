@@ -285,10 +285,12 @@
       "title": "xieshu-daemon 单常驻进程",
       "sub1": "静态 xieshu-daemon.service",
       "sub2": "同进程总线 + 调度器 + 唤醒网关",
-      "runtime": "本机唯一常驻守护进程（src/control/orchestrator/daemon.mjs，静态 systemd unit 由 xieshu daemon-unit 输出），统一托管 SQLite 连接、微编排调度器、4330 HTTP/SSE API 与精简 Wake Gateway。",
+      "runtime": "本机唯一常驻守护进程（src/control/orchestrator/daemon.mjs，静态 systemd unit 由 xieshu daemon-unit 输出），统一托管 SQLite 连接、微编排调度器、4330 HTTP/SSE API 与精简 Wake Gateway。启用常驻质量巡检后，按登记库旁的私有策略调度短时子进程。",
       "desc": "彻底替代旧版每工单动态 systemd 单元签名/cgroup 校验/自毁机制与后台治理 Worker 进程；异常重启后自动执行 recoverInterruptedRuns 恢复全部在途编排。",
       "codePaths": [
         "src/control/orchestrator/daemon.mjs",
+        "src/control/quality-patrol.mjs",
+        "src/control/quality-policy.mjs",
         "src/control/orchestrator/index.mjs",
         "src/control/orchestrator/http.mjs"
       ]
