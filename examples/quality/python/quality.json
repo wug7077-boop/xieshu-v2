@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "repository": "local/temperature",
+  "sourceSha": "0000000000000000000000000000000000000000",
+  "adapter": "python",
+  "components": [
+    {
+      "id": "decoder", "title": "传感器报文解析", "type": "sensor-decoder", "version": "1.0.0",
+      "paths": ["decoder.py"], "attributes": {"protocol": "JSON", "unit": "°C"}
+    },
+    {
+      "id": "alarms", "title": "超温检测", "type": "threshold-rule", "version": "1.0.0",
+      "paths": ["alarms.py"], "attributes": {"threshold": "30 °C"}, "dependsOn": ["decoder"]
+    }
+  ],
+  "dependencies": [
+    {
+      "ecosystem": "pypi", "name": "ujson", "declared": "==5.10.0", "version": null,
+      "source": "requirements.txt", "kind": "optionalDependencies", "componentIds": ["decoder"]
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "decode.temperature", "feature": "读取温度", "version": 1, "variant": "normal",
+      "expect": "保留零下温度的小数值。", "componentIds": ["decoder"], "interfaces": ["decode"]
+    },
+    {
+      "id": "decode.invalid", "feature": "读取温度", "version": 1, "variant": "error",
+      "expect": "拒绝布尔值、空值和字符串。", "componentIds": ["decoder"], "interfaces": ["decode"]
+    },
+    {
+      "id": "alarm.threshold", "feature": "温度告警", "version": 1, "variant": "boundary",
+      "expect": "低于阈值时不触发，等于阈值时触发告警。", "componentIds": ["alarms"], "interfaces": ["overheated"]
+    }
+  ],
+  "cases": [
+    {
+      "id": "negative", "level": "L1", "behaviorIds": ["decode.temperature"],
+      "file": "tests/test_temperature.py", "name": "TemperatureTests.test_negative"
+    },
+    {
+      "id": "invalid", "level": "L1", "behaviorIds": ["decode.invalid"],
+      "file": "tests/test_temperature.py", "name": "TemperatureTests.test_invalid_reading"
+    },
+    {
+      "id": "threshold", "level": "L1", "behaviorIds": ["alarm.threshold"],
+      "file": "tests/test_temperature.py", "name": "TemperatureTests.test_threshold"
+    }
+  ]
+}
