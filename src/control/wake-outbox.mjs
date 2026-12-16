@@ -1,3 +1,28 @@
+import { createHash } from 'node:crypto';
+
+export const overdueOperationKey = wakeKey => 'claim-overdue-' + createHash('sha256').update(wakeKey).digest('hex');
+
+export const wakeBatchKey = row => row.batchKey ?? row.operationKey;
+export const wakeAlertKey = row => row.alertKey ?? wakeBatchKey(row);
+
+// A delivery can span several deadlines. Even after a late poll, each cohort
+// gets its own action key, and rows due together stay in one alert.
+export function* overdueWakeGroups(store, threadId, rows, time, defaultTimeoutMs) {
+  const deadline = row => Date.parse(row.deliveredAt) + (row.claimTimeoutMs ?? defaultTimeoutMs);
+  const overdue = rows.filter(row => row.status === 'delivered' && deadline(row) <= time);
+  for (const batch of Map.groupBy(overdue, wakeBatchKey).values()) {
+    for (const group of Map.groupBy(batch, deadline).values()) {
+      const { operationKey, deliveredAt } = group[0];
+      const itemIds = [...new Set(group.flatMap(row => row.pendingItemIds ?? row.itemIds))];
+      // Old gateways used the first submitted key even when a different row
+      // expired first. Use the old event's distinct key for the later group.
+      const legacy = store.communicationOperation(threadId, overdueOperationKey(operationKey));
+      const key = legacy?.type === 'claim-overdue' ? legacy.operationKey : operationKey;
+      yield { group, alert: { operationKey: key, deliveredAt, itemIds } };
+    }
+  }
+}
+
 // Call within the producer's transaction so an event cannot commit without its wake.
 export function enqueueWake(store, thread, request) {
   const prior = store.wakeOutbox(thread.threadId, request.operationKey);

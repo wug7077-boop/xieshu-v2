@@ -13,6 +13,7 @@ export const kernelScenarios = {
   'deployment-receipts': { file: 'test/orchestrator-deployment.test.mjs' },
   'orchestration-coordination': { file: 'test/orchestrator-coordination.test.mjs' },
   'orchestration-progress': { file: 'test/orchestrator-progress.test.mjs' },
+  'wake-batch-recovery': { file: 'test/wake-batch.test.mjs' },
 };
 
 export function passedKernelScenario(key, row) {

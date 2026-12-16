@@ -204,6 +204,14 @@ export function threadStore(db, {
       return (threadId ? db.prepare(query + ' AND thread_id=? ORDER BY rowid').all(threadId)
         : db.prepare(query + ' ORDER BY rowid').all()).map(decode);
     },
+    renudgedWakeRefs(threadId) {
+      if (readOnly && !hasTable('wake_outbox')) return [];
+      // A source can be claimed after a retry. Its renudgedBy survives settlement.
+      return db.prepare(`SELECT operation_key AS operationKey, json_extract(data,'$.alertKey') AS alertKey,
+        json_extract(data,'$.batchKey') AS batchKey FROM wake_outbox WHERE thread_id=?
+        AND (status='superseded' OR (status='settled' AND json_extract(data,'$.renudgedBy') IS NOT NULL))`)
+        .all(threadId);
+    },
     latestWakeOutboxRowId() {
       return db.prepare('SELECT COALESCE(MAX(rowid), 0) AS rowId FROM wake_outbox').get().rowId;
     },

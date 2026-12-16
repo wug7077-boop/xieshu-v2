@@ -28,6 +28,7 @@ import { investigationCards, investigationReferable } from './investigation-even
 import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 import { recordIssueReview } from './issue-review.mjs';
 import { grantAccess, permitsAction, threadBusinessContext } from './communication-access.mjs';
+import { overdueOperationKey } from './wake-outbox.mjs';
 import { wakeAlertProjections } from './wake-gateway.mjs';
 import { communicationDrive, threadDeliveryTerminal } from './communication-drive.mjs';
 import { readCandidateCodeGovernanceSummary } from './code-governance.mjs';
@@ -852,7 +853,7 @@ export function communicationService(store, {
     recordWakeOverdue(threadId, {operationKey, deliveredAt, itemIds}) {
       const thread = threadFor(threadId);
       const actor = {role: 'control'};
-      const key = 'claim-overdue-' + createHash('sha256').update(operationKey).digest('hex');
+      const key = overdueOperationKey(operationKey);
       const alert = {wakeKey: operationKey, deliveredAt, itemIds};
       return command(thread, actor, key, 'claim-overdue', alert, () =>
         receipt(append(thread, 'claim-overdue', key, actor, alert, {alert})));

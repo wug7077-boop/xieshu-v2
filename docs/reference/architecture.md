@@ -59,7 +59,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 | `Orca` 建树 / 派审 / 反馈回执不明 | 步骤保留 `pending_op_key` 与原生 `requestId`/`runId` | 按原 `requestId`/`runId` 回读确认未发出后才重发 |
 | 确认远端冲突或越过停损上限 | 进入 `waiting`（`review_risk` / 人工介入 `decision_card`） | 操作员经看板或 `xieshu run resolve` 显式裁决 |
 
-[Orca 回执解析](../../src/agents/native-orca.mjs)供建树、派工、反馈与唤醒共用；[编排集成测试](../../test/integration/orchestrator-daemon.mjs)覆盖并发流、合并中崩溃重启幂等性（`mergePostCalls === 1`）与部署回滚。
+[Orca 回执解析](../../src/agents/native-orca.mjs)供建树、派工、反馈与唤醒共用。[唤醒网关](../../src/control/wake-gateway.mjs) 按邮件核对送达回执，按同一邮件内的到期时间分组告警和补发。[编排集成测试](../../test/integration/orchestrator-daemon.mjs)覆盖并发流、合并中崩溃重启幂等性（`mergePostCalls === 1`）与部署回滚。
 
 ### 扩展时先找已有入口
 

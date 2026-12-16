@@ -2610,6 +2610,23 @@
       "reg.cb4f0f0e72db": "local Stop budget: target 200ms, warn on (200, 300], fail strictly > 300ms without rounding"
     }
   },
+  "test/wake-batch.test.mjs": {
+    "component": "wakegw",
+    "feature": "自动唤醒",
+    "title": "分时告警与补发恢复",
+    "selectors": {
+      "reg.d4d83a0f7a25": "同一封邮件按认领时限分别告警，重启后继续投递新待办",
+      "reg.84171137e19a": "会话定位期间已答复的消息不会被迟到的忙碌结果重新激活",
+      "reg.9e3d4b49585c": "手动补发已接管原操作键时，迟到的核对回执不能替换补发回执",
+      "reg.b0d6be912e8f": "升级后旧版批次键已被较早到期的待办占用，后续告警仍能独立补发",
+      "reg.34412fdcdda0": "未到期的待办键不能借同封邮件的其他告警申请补发",
+      "reg.be9b0db0aab1": "核对回执时只跳过已答复项，同批未处理项仍记录送达"
+    },
+    "runtime": {
+      "reg.f5ed826af790": "补发只替代所选告警的待办，另一组保留原回执，补发时刻 1000ms",
+      "reg.4b43ab1e0764": "补发只替代所选告警的待办，另一组保留原回执，补发时刻 2000ms"
+    }
+  },
   "test/workbench-batch-compare.test.mjs": {
     "component": "experimentWorkbench",
     "feature": "试验工作台",
