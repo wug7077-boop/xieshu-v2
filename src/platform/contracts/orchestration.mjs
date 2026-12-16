@@ -130,7 +130,7 @@ export function validateArtifactPayload(kind, payload) {
   return payload;
 }
 
-/** Validate Wait resolution against strong binding fields (repo + pr + 40-char SHA). */
+/** Validate approval against the fields bound by the flow, including the deployment environment. */
 export function validateWaitResolution(wait, resolution) {
   assertObject(wait, '缺少等待记录');
   assertObject(resolution, '裁决载荷须为对象');
@@ -142,6 +142,9 @@ export function validateWaitResolution(wait, resolution) {
   if (wait.kind === 'approval') {
     if (typeof resolution.action !== 'string' || !['approve', 'reject'].includes(resolution.action)) {
       return { valid: false, reason: '批准决定须指定 action: approve 或 reject' };
+    }
+    if (binding.environment != null && resolution.environment !== binding.environment) {
+      return { valid: false, reason: '裁决环境与当前绑定不符' };
     }
     if (resolution.action === 'approve') {
       if (binding.repository && String(resolution.repository ?? '').toLowerCase() !== String(binding.repository).toLowerCase()) {

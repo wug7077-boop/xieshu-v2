@@ -6,6 +6,8 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { runInNewContext } from 'node:vm';
+import { setImmediate } from 'node:timers/promises';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as orchestrationBoard from '@xieshu-v2/orchestration-board';
@@ -15,6 +17,36 @@ import { renderDaemonSystemdUnit, startXieshuDaemon } from '../src/control/orche
 const execFileAsync = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(root, 'bin/xieshu.mjs');
+
+test('production approval button submits the environment bound to the selected wait', async () => {
+  const nodes = new Map();
+  const element = () => ({
+    children: [], append(child) { this.children.push(child); }, replaceChildren(...children) { this.children = children; },
+    addEventListener(event, fn) { this[event] = fn; }, setAttribute() {},
+  });
+  function querySelector(id) {
+    if (!nodes.has(id)) nodes.set(id, element());
+    return nodes.get(id);
+  }
+  const run = { runId: 'r1', flowType: 'deploy-verify', repository: 'org/app', status: 'waiting' };
+  const binding = { repository: run.repository, sha: 'a'.repeat(40), environment: 'production-eu' };
+  const wait = { waitId: 'w1', kind: 'approval', status: 'open', binding };
+  const view = { runs: [run], rootRunId: run.runId, stepsByRun: {}, waitsByRun: { r1: [wait] } };
+  const writes = [];
+  runInNewContext(readFileSync(path.join(root, 'packages/orchestration-board/client/board.js'), 'utf8'), {
+    document: { querySelector, createElement: element }, setInterval() {},
+    async fetch(route, options) {
+      if (options.method === 'POST') writes.push({ route, body: JSON.parse(options.body) });
+      return { ok: true, json: async () => view };
+    },
+  });
+  await setImmediate();
+  await querySelector('#run-list').children[0].click();
+  await querySelector('#detail-waits').children[0].children.at(-1).children[0].click();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].route, 'api/orchestrator/waits/w1/resolve');
+  assert.deepEqual(writes[0].body, { ...binding, action: 'approve', decisionId: writes[0].body.decisionId });
+});
 
 function customSecurityAuditFlow() {
   return {

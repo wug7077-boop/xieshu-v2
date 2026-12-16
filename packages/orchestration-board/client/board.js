@@ -107,6 +107,7 @@ async function resolveWaitAction(wait, actionId) {
     ...(wait.binding?.repository && { repository: wait.binding.repository }),
     ...(wait.binding?.pr != null && { pr: wait.binding.pr }),
     ...(wait.binding?.sha && { sha: wait.binding.sha }),
+    ...(wait.binding?.environment != null && { environment: wait.binding.environment }),
     ...(reason && { reason }),
   };
   await apiFetch(`waits/${encodeURIComponent(wait.waitId)}/resolve`, {

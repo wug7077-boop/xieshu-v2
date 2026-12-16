@@ -40,7 +40,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 - **`single-pr-delivery`**（[源码](../../src/control/orchestrator/flows/single-pr-delivery.mjs)）：从绑定工作树、交卷、发布前独立审查（`blocking`/`advisory` 分级 + `maxReviewRounds` 熔断）、推送建 PR、CI、强绑定人工批准、最新 `baseSha` 重测走到合并回读。候选漂移自动重置到审查并作废旧等待。
 - **`parent-multi-agent`**（[源码](../../src/control/orchestrator/flows/parent-multi-agent.mjs)）：Lead 规划后按 `Fork`/`Join` 并行拉起 N 个子 Run（可写子 Agent 申请独占 `worktree:*` 锁，只读调研/审查免锁），子 Agent `stuck` 自动上抛 `Escalate`，父 Run 取消时级联取消子 Run 并回收锁与会话。
 - **`clarification`**（[源码](../../src/control/orchestrator/flows/clarification.mjs)）：草稿撰写 → 统一 `approval` Wait → 批准后派发只读调查子 Run → 回写结构化调查产物结项。
-- **`deploy-verify`**（[源码](../../src/control/orchestrator/flows/deploy-verify.mjs)）：竞争 `env:<repo>:<stage>` 互斥锁 → 部署并落 `deploy` 产物 → 自动冒烟/验收 Agent 落 `checklist` 与 `media` 产物 → 放行 `decision_card` → 生产部署与健康观察窗；任一失败触发 `compensate` 回滚并验绿后释放锁。
+- **`deploy-verify`**（[源码](../../src/control/orchestrator/flows/deploy-verify.mjs)）：预发验收后释放环境锁。生产发布必须获批且匹配仓库、候选和目标环境。进入回滚时停用未执行的正向步骤，重新取得环境锁后须核对[当前发布的归属](architecture-delivery-flow.md#部署回滚的版本归属)。
 
 ### 外部操作的裁决与恢复
 

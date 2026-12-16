@@ -67,6 +67,12 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 运行 `npm run test:integration` 验证临时 SQLite、4330 路由、DSH 看板、冷重启恢复和多流程调度。Orca 与 GitHub 使用隔离响应。
 
+### 生产发布裁决与回滚
+
+使用已接入部署器的 `deploy-verify` 流程时，从编排看板核对生产环境与候选。看板会随批准或拒绝回传绑定的 `environment`。使用 `xieshu run resolve <waitId> <裁决.json>` 时，带上等待项中的 `repository`、完整 `sha` 和原样的 `environment`，并设置唯一 `decisionId` 和 `action`（`approve` 或 `reject`）。环境缺失或不匹配会返回 409，原等待项保留。单 PR 合并审批无需填写环境。
+
+拒绝后不发布生产。提供了 `previousSha` 时，流程尝试回滚预发。若出现 `rollback-ownership-conflict`，先用 `xieshu run show <runId>` 查看环境、预期版本和回读结果，再核对当前发布任务，避免覆盖后续发布。[部署器约定](../reference/architecture-delivery-flow.md#部署回滚的版本归属)
+
 ## 何时用 strict、何时用 open
 
 | 场景 | 路径模式 | 范围与检查 |
