@@ -19,7 +19,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 
 ## 组件职责与编排路径
 
-默认守护进程将[本机 Orca 适配器](../../src/control/orchestrator/adapters/managed-orca.mjs)和[受管 GitHub 适配器](../../src/control/orchestrator/adapters/managed-github.mjs)接入单 PR 流程，复用工作树写入权、路径检查、CI 实证和合并回读。嵌入调用方显式传入 `adapters` 时使用提供的整套依赖，隔离试验不会静默转向真实服务。部署执行器由部署环境提供。
+`xieshu daemon` 和兼容入口 `communication serve` 共用同一个守护进程启动函数，将[本机 Orca 适配器](../../src/control/orchestrator/adapters/managed-orca.mjs)和[受管 GitHub 适配器](../../src/control/orchestrator/adapters/managed-github.mjs)接入单 PR 流程，复用工作树写入权、路径检查、CI 实证和合并回读。嵌入调用方显式传入 `adapters` 时使用提供的整套依赖，隔离试验不会静默转向真实服务。部署执行器由部署环境提供。
 
 排查一次交付或编排任务时，通过 `xieshu run show <runId>`、4330 `/api/runs/:runId` 或 4328「编排与验收看板」查看 Run 树、步骤进度、活跃 Wait、`run_artifacts`、`resource_locks` 与 `run_events` 时间线。等待外部写入时，按 `run_steps.pending_op_key` 核对原操作回执。
 
@@ -33,7 +33,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 | 谁需要下一步行动 | [任务对话](../how-to/operator-communication.md)与 [4330 编排 HTTP/SSE 网关](../../src/control/orchestrator/http.mjs)承载统一 `Wait` 裁决，[外部渠道](../../src/adapters/channels/)转发普通留言 | 统一 `POST /api/waits/:waitId/resolve` 裁决回执；角色隔离阻止执行 Agent 自批人工等待 |
 | 工具调用是否越界，何时报告停止 | [Git 和运行时 Hook](architecture-guards-and-hooks.md)只读 `registry.sqlite` / `writer-claims.sqlite` 按工作树角色与事件检查 | 对本次工具调用的决定或可核对的停止事实；Hook 保持零网络与 ≤200ms 延迟 |
 | 操作员如何看记录、验收、改配置 | [DSH 插件](dsh-plugins-catalog.md)按 profile 组合页面和服务，[编排看板](../../packages/orchestration-board/src/index.mjs)零硬编码渲染 6 类标准产物 | 页面展示逐项 AC 证据矩阵、多 Agent 树与统一审批卡；CLI 和试验可脱离宿主独立运行 |
-| 怎样比较迭代行为 | [试验入口](../../bin/experiment.mjs)在纯 Node.js 下驱动微编排内核场景，[记录投影](../../packages/experiment-trace/)和[报告](../../src/lab/report.mjs)对照事件 | 每个场景的状态迁移、产物、锁回收与幂等外写证据 |
+| 怎样核对迭代行为 | [试验入口](../../bin/experiment.mjs)按[场景映射](../../src/lab/kernel-scenarios.mjs)归集 Node.js 测试结果，[报告](../../src/lab/report.mjs)和流程表读取同一清单 | 候选提交、轮次与每个场景实际执行的测试及结论 |
 
 ### 各可插拔流程的完成条件
 

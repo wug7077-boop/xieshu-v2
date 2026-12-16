@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { machineCredential } from '../communication-access.mjs';
 import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT } from '../communication-http.mjs';
-import { installDaemonSystemdUnit, renderDaemonSystemdUnit, startXieshuDaemon } from './daemon.mjs';
+import { installDaemonSystemdUnit, renderDaemonSystemdUnit, startXieshuDaemon, waitForDaemonShutdown } from './daemon.mjs';
 
 export const ORCHESTRATOR_CLI_USAGE = `编排与常驻守护进程命令
   xieshu daemon [--host 127.0.0.1] [--port 4330] [--no-wake]
@@ -82,6 +82,7 @@ export async function runDaemonCommand(args, { env = process.env } = {}) {
     port: parsePort(values.port),
     startScheduler: true,
     startWakeLoop: !values['no-wake'],
+    claimTimeoutMs: env.XIESHU_WAKE_CLAIM_TIMEOUT_MS,
   });
   console.log(JSON.stringify({
     status: 'running',
@@ -89,16 +90,7 @@ export async function runDaemonCommand(args, { env = process.env } = {}) {
     pid: process.pid,
     flows: daemon.orchestrator.listFlows(),
   }));
-  await new Promise(resolve => {
-    const shutdown = () => {
-      process.off('SIGINT', shutdown);
-      process.off('SIGTERM', shutdown);
-      resolve();
-    };
-    process.once('SIGINT', shutdown);
-    process.once('SIGTERM', shutdown);
-  });
-  await daemon.close();
+  await waitForDaemonShutdown(daemon);
   return undefined;
 }
 

@@ -30,7 +30,7 @@ Node.js 24（零 Temporal 外部依赖）。运行 `npm ci --ignore-scripts`、`
 
 ### 交付验证
 
-`xieshu daemon` 默认通过本机 Orca 与 GitHub 办理已登记项目的单 PR 工单。首轮 CI 与合并前重测都必须明确通过。审查回执异常会触发有限补派，未安排恢复的步骤失败会终止 Run。[开工与查看结果](docs/how-to/delivery-cli.md#从已有-github-issue-开工)
+`xieshu daemon` 默认通过本机 Orca 与 GitHub 办理已登记项目的单 PR 工单。首轮 CI 与合并前重测都必须明确通过。审查回执异常会触发有限补派，未安排恢复的步骤失败会终止 Run。重测和合并回执不明时，只回读原操作。[开工与查看结果](docs/how-to/delivery-cli.md#从已有-github-issue-开工)
 
 新建的普通、分拆和合成 PR 交付常驻启用交付验证。通过 `delivery start` 新建的手动试点也执行同一合并前重测。可在「真实交付」中按仓库筛选任务，回读原 Run 的检查运行。
 

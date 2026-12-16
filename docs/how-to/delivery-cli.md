@@ -31,7 +31,7 @@ npm run project -- issue-readback owner/repo 18
 
 `reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。双切片仍按通用工单策略登记，已开工任务沿原 Run 续办。[修订与定稿](../agents/issue-tracker.md#修订定稿与首次开工核对)
 
-守护进程重启后按原 Run 继续。遇到待核对的外部操作时，先按步骤的 `pendingOpKey` 回读原工作树、会话或 GitHub 回执。不要为补回执再次派工。
+守护进程重启后按原 Run 继续。重测和合并请求回执不明时只回读，不重复提交。按步骤的 `pendingOpKey` 回读原工作树、会话或 GitHub 回执。不要为补回执再次派工。
 
 ### 只读验收
 
@@ -63,7 +63,7 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 在 `approval` 等待项核对仓库、PR 和完整候选 SHA。获得明确合并授权后，使用上述裁决命令提交含 `action`（值为 `approve`）、`repository`、`pr`、`sha` 和唯一 `decisionId` 的 JSON。控制端从 SQLite 回读已裁决的等待项，重测原 Actions 运行并在合并前核对最新目标分支。候选变化后原批准失效。
 
-首轮 CI 和重测均只接受 `passed`。`pending` 等待后重查，`failed` 反馈给作者，缺失或未知的状态以 `invalid-ci-status` 停止流程。未声明恢复动作的失败步骤会结束 Run 并释放内核锁，可从 `run.failed` 事件查看原因。
+首轮 CI 和重测均只接受 `passed`。`pending` 等待后重查，`failed` 反馈给作者，缺失或未知的状态以 `invalid-ci-status` 停止流程。步骤返回值缺失或状态未知时记为 `invalid-step-result`。未声明恢复动作的失败步骤会结束 Run 并释放内核锁，可从 `run.failed` 事件查看原因。
 
 运行 `npm run test:integration` 验证临时 SQLite、4330 路由、DSH 看板、冷重启恢复和多流程调度。Orca 与 GitHub 使用隔离响应。
 
@@ -126,9 +126,9 @@ npm run task -- --publish-slices <父任务ID> <收集RunID> combined <项目清
 
 先提交本地候选，再运行 `npm run experiment`。默认记录 HEAD 与其父提交，结果写入 `manifest.json` 和 `report.html`。试验执行当前控制树的微编排内核、交付和看板测试，包括 CI 非法回执、审查补派、失败收尾以及默认守护进程的外部回执恢复。外部操作使用替身。基线提交仅作为版本记录，试验不会另行检出基线运行。
 
-本地记录默认位于 `$(git rev-parse --path-format=absolute --git-common-dir)/experiments/`，同仓库的工作树共享，重跑产生独立目录。需要指定位置时传 `--out <新目录>`。其他平台可用 `TEMPORAL_CLI` 指向现有的兼容 CLI。运行未提交的流程改动前，请先提交一个本地候选，报告会精确绑定该提交。
+本地记录默认位于 `$(git rev-parse --path-format=absolute --git-common-dir)/experiments/`，同仓库的工作树共享。需要指定位置时传 `--out <新目录>`。候选须为当前检出的 HEAD。运行 `node bin/product-flows.mjs --manifest <清单路径>` 可预览本轮流程表。
 
-GitHub 在触及交付核心、试验驱动或集成路径的 PR 更新、推入 main 或手工触发时运行这组对照。新建或重新打开 PR 时与目标分支比较，随后每次更新优先与该 PR 的上一个候选比较。先前的提交通常可从 Git 历史取得；若强推后无法取得，使用目标分支并在 manifest 记录原因。main 推送使用推送前后的两个提交。完整证据包随 Actions 运行保留 90 天。默认分支启用归档工作流后，每次本仓 PR 或 main 试验的精简报告会追加到 `experiment-history` 分支，按提交、运行号与重试次数索引。
+GitHub Actions 将仓库、运行号和尝试次数写入本轮清单。主线归档先核对这些绑定、完整候选 SHA 和各场景的通过证据，再生成流程表。证据包随 Actions 运行保留 90 天，归档工作流按提交与轮次写入 `experiment-history` 分支。
 
 ### 平台化隔离基线
 

@@ -153,6 +153,7 @@
       "desc": "承载任务对话投影、{{workbenchCmdCount}} 类工作台配置写控与载荷幂等校验（command_receipts），同时挂载微编排内核 /api/runs、/api/waits/:id/resolve、/api/locks、/api/events（SSE）路由；直接启动无工具只读观察者，并只读核对 Orca 工作树与 SQLite 运行记录。",
       "codePaths": [
         "src/control/communication-cli.mjs",
+        "src/control/orchestrator/daemon.mjs",
         "src/control/communication-http.mjs",
         "src/control/communication.mjs",
         "src/control/workbench-commands.mjs",
@@ -982,7 +983,7 @@
       "lx": 764,
       "ly": 138,
       "evidence": {
-        "file": "src/control/communication-cli.mjs",
+        "file": "src/control/orchestrator/daemon.mjs",
         "pattern": "wakeGateway\\("
       }
     },

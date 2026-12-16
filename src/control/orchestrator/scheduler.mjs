@@ -525,7 +525,7 @@ export function createOrchestrator({
         }
         const latestStep = store.getStep(runId, step.stepId) ?? marked;
 
-        if (result.status === 'lock-wait') {
+        if (result?.status === 'lock-wait') {
           const alreadyFree = store.transaction(() => {
             const holder = store.getLock(result.resourceKey);
             if (!holder || holder.ownerRunId === runId) {
@@ -545,7 +545,7 @@ export function createOrchestrator({
           return;
         }
 
-        if (result.status === 'wait') {
+        if (result?.status === 'wait') {
           const stepPatch = {
             ...latestStep,
             status: result.wait ? 'waiting' : 'pending',
@@ -575,7 +575,7 @@ export function createOrchestrator({
           return;
         }
 
-        if (result.status === 'retry') {
+        if (result?.status === 'retry') {
           const delayMs = result.retryAfterMs ?? computeRetryDelayMs(attempt);
           const exhausted = step.maxAttempts != null && attempt >= step.maxAttempts;
           if (!exhausted) {
@@ -593,21 +593,25 @@ export function createOrchestrator({
           result = { status: 'failed', error: result.error ?? { message: 'retry-exhausted' } };
         }
 
-        if (result.status === 'failed') {
+        if (result?.status !== 'completed') {
+          if (result?.status !== 'failed') {
+            result = { status: 'failed', error: { code: 'invalid-step-result', message: '步骤未返回有效执行状态' } };
+          }
+          const error = result.error ?? { message: result.reason ?? 'step-failed' };
           store.transaction(() => {
             store.upsertStep({
               ...latestStep,
               status: 'failed',
-              error: result.error ?? { message: result.reason ?? 'step-failed' },
+              error,
               finishedAt: new Date(now()).toISOString(),
             });
             const directives = flow.onTransition(
               store.getRun(runId),
               store.getSteps(runId),
               store.listArtifacts(freshRun.rootRunId),
-              { type: 'step.failed', stepId: step.stepId, error: result.error, result },
+              { type: 'step.failed', stepId: step.stepId, error, result },
             );
-            applyDirectives(store.getRun(runId), onFailure(directives, result.error ?? { message: result.reason ?? 'step-failed' }));
+            applyDirectives(store.getRun(runId), onFailure(directives, error));
           });
           return;
         }
