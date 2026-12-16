@@ -19,6 +19,7 @@
     "task": "node bin/run-task.mjs",
     "test:integration": "node scripts/run-integration.mjs",
     "experiment": "node bin/experiment.mjs",
+    "quality": "node scripts/quality/cli.mjs",
     "workbench": "node bin/workbench.mjs",
     "workbench:sync": "git fetch --no-tags origin refs/heads/experiment-history:refs/remotes/origin/experiment-history",
     "project": "node bin/project.mjs"

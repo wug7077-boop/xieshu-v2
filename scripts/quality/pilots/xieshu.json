@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "repository": "wug7077-boop/xieshu-v2",
+  "sourceSha": "b9664a6e7aa13fc31d24b7d8e065eedb38d6c291",
+  "components": [
+    {"id": "wakegw", "title": "唤醒网关"},
+    {"id": "bus4330", "title": "事件总线"},
+    {"id": "orcaRun", "title": "Orca 编排与派发"}
+  ],
+  "behaviors": [
+    {
+      "id": "sender.pending", "version": 1, "feature": "任务对话", "variant": "normal",
+      "expect": "短暂收件和复查期间网关与 HTTP 仍返回已核验的可用终端，成功后同时切换到新终端。",
+      "componentIds": ["wakegw", "bus4330"], "interfaces": ["senderHealth"]
+    },
+    {
+      "id": "sender.expiry", "version": 1, "feature": "任务对话", "variant": "boundary",
+      "expect": "阻塞上限为 8 秒时，7999 毫秒仍可用，到 8000 毫秒撤回，探测成功后才恢复。",
+      "componentIds": ["wakegw", "bus4330"], "interfaces": ["senderHealth"]
+    },
+    {
+      "id": "sender.reconnect", "version": 1, "feature": "任务对话", "variant": "recovery",
+      "expect": "终端断开时清除健康状态并暂缓投递，恢复后才发送待办。",
+      "componentIds": ["wakegw"], "interfaces": ["senderHealth"]
+    },
+    {
+      "id": "run.request-id", "version": 1, "feature": "任务派发", "variant": "error",
+      "expect": "创建 Run 失败时保留服务端写入请求号供核对，忽略传输层请求号和错误文本中的编号。",
+      "componentIds": ["orcaRun"], "interfaces": ["orca orchestration run-create"]
+    }
+  ],
+  "cases": [
+    {
+      "id": "wake.brief", "behaviorIds": ["sender.pending"], "level": "L1",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "sender health stays ready while report collection and sender verification are briefly pending"
+    },
+    {
+      "id": "wake.overdue", "behaviorIds": ["sender.expiry"], "level": "L1",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "an overdue report lookup withdraws sender health until a fresh probe succeeds"
+    },
+    {
+      "id": "wake.disconnect", "behaviorIds": ["sender.reconnect"], "level": "L1",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "#309 a mid-cycle terminal loss clears health and defers delivery until recovery"
+    },
+    {
+      "id": "orca.run-create.receipt", "behaviorIds": ["run.request-id"], "level": "L1",
+      "file": "test/orca.test.mjs",
+      "name": "#389 A2 run-create uses the mutation key independently of the transport envelope"
+    }
+  ]
+}

@@ -1,0 +1,851 @@
+{
+  "schemaVersion": 1,
+  "mode": "business-baseline",
+  "repository": "wug7077-boop/xieshu-v2-pilot",
+  "version": 1,
+  "sourceSha": "59fabf9fecd4209f4e9d9975061d118a43b0f18e",
+  "features": [
+    {
+      "id": "sum",
+      "title": "基础加法",
+      "priority": "important",
+      "impact": "基础加法结果变化会影响依赖加法的计算。",
+      "requirements": [
+        {
+          "behaviorId": "sum.binary",
+          "version": 1,
+          "expect": "按 JavaScript 数值加法返回两数之和",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sum"
+          ],
+          "caseIds": [
+            "pilot.7276d5bffabc",
+            "pilot.a9bab9a8c110",
+            "pilot.3c32fc402bd9",
+            "pilot.abb6c6b8e3e7",
+            "pilot.c25a17ca8454"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sumAll",
+      "title": "多参数求和",
+      "priority": "important",
+      "impact": "多参数输入的累加规则或数值精度变化会造成合计偏差。",
+      "requirements": [
+        {
+          "behaviorId": "sumAll.variadic",
+          "version": 1,
+          "expect": "多参数累加，非数字保留原生加法行为",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumAll"
+          ],
+          "caseIds": [
+            "pilot.3ec0c415b658",
+            "pilot.38916866e50d"
+          ]
+        },
+        {
+          "behaviorId": "sumAll.empty",
+          "version": 1,
+          "expect": "无参数返回零，单项保持原值",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumAll"
+          ],
+          "caseIds": [
+            "pilot.1780360c61fd",
+            "pilot.68d24cb8b29d"
+          ]
+        },
+        {
+          "behaviorId": "sumAll.precision",
+          "version": 1,
+          "expect": "大数抵消后保留小量",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumAll"
+          ],
+          "caseIds": [
+            "pilot.911e5484e190",
+            "pilot.56000444d4cf",
+            "pilot.c334e32bd937"
+          ]
+        },
+        {
+          "behaviorId": "sumAll.nonfinite",
+          "version": 1,
+          "expect": "无穷、溢出和 NaN 按数值规则传播",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumAll"
+          ],
+          "caseIds": [
+            "pilot.8f13d1f22a93",
+            "pilot.915dc168a368",
+            "pilot.8fd002cfb40a",
+            "pilot.ffc4a610eb80",
+            "pilot.09216d6bb5a1"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "sumIterable",
+      "title": "序列求和",
+      "priority": "important",
+      "impact": "序列求和错误会影响统计结果，异常退出未清理还会占用资源。",
+      "requirements": [
+        {
+          "behaviorId": "sumIterable.iterate",
+          "version": 1,
+          "expect": "单次遍历数组、集合、映射的值或生成器",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumIterable"
+          ],
+          "caseIds": [
+            "pilot.e5a23abcaded",
+            "pilot.a08e8cb9117b",
+            "pilot.5c887e7cd0f4",
+            "pilot.50be91131227"
+          ]
+        },
+        {
+          "behaviorId": "sumIterable.typed",
+          "version": 1,
+          "expect": "按数值累加类型数组，不按底层元素位宽回绕",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumIterable"
+          ],
+          "caseIds": [
+            "pilot.571b2d296de2",
+            "pilot.9fd37e1d6708",
+            "pilot.f754bf45e0cb",
+            "pilot.660366fc4530",
+            "pilot.7fcd90ac33ba",
+            "pilot.c764aa15d965",
+            "pilot.716fecae37db",
+            "pilot.1e8ed6c9b0b3",
+            "pilot.f9403d8f713d"
+          ]
+        },
+        {
+          "behaviorId": "sumIterable.empty",
+          "version": 1,
+          "expect": "空序列或空类型数组返回零",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumIterable"
+          ],
+          "caseIds": [
+            "pilot.dc4f9f108eed",
+            "pilot.53ff58932f9b"
+          ]
+        },
+        {
+          "behaviorId": "sumIterable.slice",
+          "version": 1,
+          "expect": "仅读取类型数组视图范围",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumIterable"
+          ],
+          "caseIds": [
+            "pilot.81bd3e40c3c8"
+          ]
+        },
+        {
+          "behaviorId": "sumIterable.precision",
+          "version": 1,
+          "expect": "大数抵消后保留小量",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumIterable"
+          ],
+          "caseIds": [
+            "pilot.03b7e4a7fa83",
+            "pilot.fa515ec9fb5f",
+            "pilot.56000444d4cf",
+            "pilot.c334e32bd937",
+            "pilot.d8712f4607ef"
+          ]
+        },
+        {
+          "behaviorId": "sumIterable.nonfinite",
+          "version": 1,
+          "expect": "正确处理无穷、溢出和 NaN",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumIterable"
+          ],
+          "caseIds": [
+            "pilot.270d237ba1d2",
+            "pilot.472befb5cf49",
+            "pilot.e1b2bd9ef834",
+            "pilot.9be6762a58fd",
+            "pilot.828cc302b048"
+          ]
+        },
+        {
+          "behaviorId": "sumIterable.invalid",
+          "version": 1,
+          "expect": "非数字、稀疏项和 BigInt 触发 TypeError",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumIterable"
+          ],
+          "caseIds": [
+            "pilot.476e88422f9f",
+            "pilot.25768168d9b4",
+            "pilot.1479e5f6d961",
+            "pilot.c5f937a8b4ce"
+          ]
+        },
+        {
+          "behaviorId": "sumIterable.generator",
+          "version": 1,
+          "expect": "异常时关闭生成器或透传原始异常",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "sumIterable"
+          ],
+          "caseIds": [
+            "pilot.596ba8339ebc",
+            "pilot.ae8c2921e84a"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "average",
+      "title": "计算均值",
+      "priority": "critical",
+      "impact": "异常时继续读取或遗漏清理会占用上游资源，均值错误会导致统计偏差。",
+      "requirements": [
+        {
+          "behaviorId": "average.values",
+          "version": 1,
+          "expect": "单次遍历求均值，不受定宽整数回绕影响",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "average"
+          ],
+          "caseIds": [
+            "pilot.f59f32892127",
+            "pilot.5284d7caffef",
+            "pilot.ad086dbb8540",
+            "pilot.754636678779",
+            "pilot.ea6cb1ee639b",
+            "pilot.888f0c03acf2"
+          ]
+        },
+        {
+          "behaviorId": "average.empty",
+          "version": 1,
+          "expect": "空输入返回零，单值返回自身",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "average"
+          ],
+          "caseIds": [
+            "pilot.168e6b1d803f",
+            "pilot.6fefd3760208",
+            "pilot.754636678779",
+            "pilot.01304ab18215"
+          ]
+        },
+        {
+          "behaviorId": "average.view",
+          "version": 1,
+          "expect": "均值只计入视图内元素",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "average"
+          ],
+          "caseIds": [
+            "pilot.9a6a5a0e8aec"
+          ]
+        },
+        {
+          "behaviorId": "average.precision",
+          "version": 1,
+          "expect": "均值保留大数抵消后的小量",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "average"
+          ],
+          "caseIds": [
+            "pilot.7392fc65c981",
+            "pilot.337a56174f38"
+          ]
+        },
+        {
+          "behaviorId": "average.invalid",
+          "version": 1,
+          "expect": "拒绝不可迭代输入和非数字元素",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "average"
+          ],
+          "caseIds": [
+            "pilot.f3593e9b6cee",
+            "pilot.402e8374b1f2",
+            "pilot.4b9b3f2d82f8"
+          ]
+        },
+        {
+          "behaviorId": "average.close",
+          "version": 1,
+          "expect": "average 读到非数字元素时立即抛出 TypeError，执行源生成器的 finally，跳过后续元素且生成器已关闭。",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "average"
+          ],
+          "caseIds": [
+            "pilot.average.close"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "clamp",
+      "title": "区间限幅",
+      "priority": "important",
+      "impact": "范围判断或非法参数处理变化可能使越界输入进入后续计算。",
+      "requirements": [
+        {
+          "behaviorId": "clamp.within",
+          "version": 1,
+          "expect": "区间内值保持不变",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "clamp"
+          ],
+          "caseIds": [
+            "pilot.79ed0b2b37d5",
+            "pilot.1cb97aa55e9e"
+          ]
+        },
+        {
+          "behaviorId": "clamp.bounds",
+          "version": 1,
+          "expect": "按闭区间上下界截断，支持相等边界与无穷输入",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "clamp"
+          ],
+          "caseIds": [
+            "pilot.16025d4b85c3",
+            "pilot.17ca1a5fe910",
+            "pilot.06ace64be265",
+            "pilot.0fc77933a492",
+            "pilot.97bcefee0950"
+          ]
+        },
+        {
+          "behaviorId": "clamp.invalid",
+          "version": 1,
+          "expect": "边界反转报 RangeError，非数字或 NaN 报 TypeError",
+          "componentIds": [
+            "math"
+          ],
+          "interfaces": [
+            "clamp"
+          ],
+          "caseIds": [
+            "pilot.aeb496284845",
+            "pilot.efcd4e8e921e",
+            "pilot.ac05cc63b4ae"
+          ]
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "pilot.f59f32892127",
+      "level": "L1",
+      "file": "test/average.test.mjs",
+      "name": "averages a plain array"
+    },
+    {
+      "id": "pilot.5284d7caffef",
+      "level": "L1",
+      "file": "test/average.test.mjs",
+      "name": "averages a TypedArray"
+    },
+    {
+      "id": "pilot.7392fc65c981",
+      "level": "L1",
+      "file": "test/average.test.mjs",
+      "name": "keeps small values in the mean after large-number cancellation"
+    },
+    {
+      "id": "pilot.168e6b1d803f",
+      "level": "L1",
+      "file": "test/average.test.mjs",
+      "name": "returns the value itself for a single element"
+    },
+    {
+      "id": "pilot.6fefd3760208",
+      "level": "L1",
+      "file": "test/average.test.mjs",
+      "name": "returns zero for an empty array"
+    },
+    {
+      "id": "pilot.ad086dbb8540",
+      "level": "L1",
+      "file": "test/average.test.mjs",
+      "name": "averages a one-shot iterable such as a generator"
+    },
+    {
+      "id": "pilot.f3593e9b6cee",
+      "level": "L1",
+      "file": "test/average.test.mjs",
+      "name": "rejects non-iterable input with a TypeError"
+    },
+    {
+      "id": "pilot.402e8374b1f2",
+      "level": "L1",
+      "file": "test/average.test.mjs",
+      "name": "rejects non-number elements with a TypeError"
+    },
+    {
+      "id": "pilot.4b9b3f2d82f8",
+      "level": "L1",
+      "file": "test/average.test.mjs",
+      "name": "rejects BigInt TypedArray elements with a TypeError"
+    },
+    {
+      "id": "pilot.79ed0b2b37d5",
+      "level": "L1",
+      "file": "test/clamp.test.mjs",
+      "name": "keeps in-range values unchanged"
+    },
+    {
+      "id": "pilot.16025d4b85c3",
+      "level": "L1",
+      "file": "test/clamp.test.mjs",
+      "name": "clamps values below the minimum to it"
+    },
+    {
+      "id": "pilot.17ca1a5fe910",
+      "level": "L1",
+      "file": "test/clamp.test.mjs",
+      "name": "clamps values above the maximum to it"
+    },
+    {
+      "id": "pilot.06ace64be265",
+      "level": "L1",
+      "file": "test/clamp.test.mjs",
+      "name": "keeps values equal to the bounds"
+    },
+    {
+      "id": "pilot.aeb496284845",
+      "level": "L1",
+      "file": "test/clamp.test.mjs",
+      "name": "throws a RangeError when the bounds are reversed"
+    },
+    {
+      "id": "pilot.efcd4e8e921e",
+      "level": "L1",
+      "file": "test/clamp.test.mjs",
+      "name": "rejects non-number parameters with a TypeError"
+    },
+    {
+      "id": "pilot.ac05cc63b4ae",
+      "level": "L1",
+      "file": "test/clamp.test.mjs",
+      "name": "rejects NaN parameters with a TypeError"
+    },
+    {
+      "id": "pilot.571b2d296de2",
+      "level": "L1",
+      "file": "test/strict-prefix.test.mjs",
+      "name": "sumIterable 对含负数的 Int32Array 求和"
+    },
+    {
+      "id": "pilot.1cb97aa55e9e",
+      "level": "L1",
+      "file": "test/strict-prefix.test.mjs",
+      "name": "clamp 保持对称区间内的零值不变"
+    },
+    {
+      "id": "pilot.dc4f9f108eed",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable returns zero for an empty sequence"
+    },
+    {
+      "id": "pilot.e5a23abcaded",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable adds an array including negative numbers"
+    },
+    {
+      "id": "pilot.a08e8cb9117b",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable adds the values of a Set"
+    },
+    {
+      "id": "pilot.5c887e7cd0f4",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable adds the values of a Map"
+    },
+    {
+      "id": "pilot.50be91131227",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable consumes a one-shot generator in a single pass"
+    },
+    {
+      "id": "pilot.476e88422f9f",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable throws TypeError when an element is not a number"
+    },
+    {
+      "id": "pilot.25768168d9b4",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable throws TypeError on a sparse array hole between numbers"
+    },
+    {
+      "id": "pilot.596ba8339ebc",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable closes a one-shot generator when throwing on a non-number"
+    },
+    {
+      "id": "pilot.03b7e4a7fa83",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable keeps a small value cancelled by large opposite-signed values in an array"
+    },
+    {
+      "id": "pilot.fa515ec9fb5f",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable keeps a small value cancelled by large opposite-signed values from a one-shot generator"
+    },
+    {
+      "id": "pilot.ae8c2921e84a",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable rethrows the exact error object a generator throws after a number"
+    },
+    {
+      "id": "pilot.270d237ba1d2",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable returns Infinity once a finite prefix is followed by Infinity"
+    },
+    {
+      "id": "pilot.472befb5cf49",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable returns NaN when positive and negative Infinity meet"
+    },
+    {
+      "id": "pilot.e1b2bd9ef834",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable propagates NaN from the input"
+    },
+    {
+      "id": "pilot.9be6762a58fd",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable returns Infinity when two finite values overflow positively"
+    },
+    {
+      "id": "pilot.828cc302b048",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable returns -Infinity when two finite values overflow negatively"
+    },
+    {
+      "id": "pilot.911e5484e190",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumAll keeps a small value cancelled by large opposite-signed values"
+    },
+    {
+      "id": "pilot.56000444d4cf",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable and sumAll keep 1 after cancellation at two magnitudes"
+    },
+    {
+      "id": "pilot.c334e32bd937",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable and sumAll keep -1 after cancellation at two magnitudes"
+    },
+    {
+      "id": "pilot.3ec0c415b658",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumAll keeps JavaScript addition for non-number arguments"
+    },
+    {
+      "id": "pilot.8f13d1f22a93",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumAll returns Infinity once a finite prefix is followed by Infinity"
+    },
+    {
+      "id": "pilot.915dc168a368",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumAll returns NaN when positive and negative Infinity meet"
+    },
+    {
+      "id": "pilot.8fd002cfb40a",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumAll propagates NaN from the input"
+    },
+    {
+      "id": "pilot.ffc4a610eb80",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumAll returns Infinity when two finite values overflow positively"
+    },
+    {
+      "id": "pilot.09216d6bb5a1",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumAll returns -Infinity when two finite values overflow negatively"
+    },
+    {
+      "id": "pilot.9fd37e1d6708",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable adds the values of an Int32Array"
+    },
+    {
+      "id": "pilot.f754bf45e0cb",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable adds the values of an Int16Array"
+    },
+    {
+      "id": "pilot.660366fc4530",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable adds the values of an Int8Array"
+    },
+    {
+      "id": "pilot.7fcd90ac33ba",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable adds the values of a Uint8ClampedArray"
+    },
+    {
+      "id": "pilot.c764aa15d965",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "sumIterable adds the values of a Uint16Array"
+    },
+    {
+      "id": "pilot.754636678779",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "average averages an Int16Array including positive and negative numbers and returns zero for an empty Float64Array"
+    },
+    {
+      "id": "pilot.0fc77933a492",
+      "level": "L1",
+      "file": "test/sum-all.test.mjs",
+      "name": "clamp keeps values when the bounds are equal and when a value equals a bound"
+    },
+    {
+      "id": "pilot.d8712f4607ef",
+      "level": "L1",
+      "file": "test/sum-iterable-typed-array.test.mjs",
+      "name": "sumIterable keeps a small value cancelled by large opposite-signed values in a Float64Array"
+    },
+    {
+      "id": "pilot.716fecae37db",
+      "level": "L1",
+      "file": "test/sum-iterable-typed-array.test.mjs",
+      "name": "sumIterable adds a signed integer TypedArray including negative numbers"
+    },
+    {
+      "id": "pilot.53ff58932f9b",
+      "level": "L1",
+      "file": "test/sum-iterable-typed-array.test.mjs",
+      "name": "sumIterable returns zero for an empty TypedArray"
+    },
+    {
+      "id": "pilot.7276d5bffabc",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sums two numbers"
+    },
+    {
+      "id": "pilot.a9bab9a8c110",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sums exact binary fractions"
+    },
+    {
+      "id": "pilot.3c32fc402bd9",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sums two negative numbers"
+    },
+    {
+      "id": "pilot.abb6c6b8e3e7",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sums two zeros"
+    },
+    {
+      "id": "pilot.c25a17ca8454",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sums two decimal fractions"
+    },
+    {
+      "id": "pilot.1780360c61fd",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sumAll returns zero with no arguments"
+    },
+    {
+      "id": "pilot.38916866e50d",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sumAll adds all arguments including negative numbers"
+    },
+    {
+      "id": "pilot.68d24cb8b29d",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sumAll returns the value when given a single negative number"
+    },
+    {
+      "id": "pilot.1e8ed6c9b0b3",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sumIterable adds Uint32Array elements without wrapping"
+    },
+    {
+      "id": "pilot.1479e5f6d961",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sumIterable rejects BigInt64Array elements with a TypeError"
+    },
+    {
+      "id": "pilot.c5f937a8b4ce",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sumIterable rejects non-empty BigUint64Array elements with a TypeError"
+    },
+    {
+      "id": "pilot.f9403d8f713d",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sumIterable adds exactly representable positive and negative Float32Array values"
+    },
+    {
+      "id": "pilot.81bd3e40c3c8",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "sumIterable adds only the elements within a TypedArray subarray view"
+    },
+    {
+      "id": "pilot.9a6a5a0e8aec",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "average averages only the elements within a Float64Array subarray view"
+    },
+    {
+      "id": "pilot.01304ab18215",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "average returns zero for an empty Float64Array subarray view"
+    },
+    {
+      "id": "pilot.337a56174f38",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "average keeps a small value cancelled by large values in a Float64Array subarray view"
+    },
+    {
+      "id": "pilot.ea6cb1ee639b",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "average averages Uint32Array elements without wrapping the sum"
+    },
+    {
+      "id": "pilot.97bcefee0950",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "clamp truncates infinite values into the bounded range"
+    },
+    {
+      "id": "pilot.888f0c03acf2",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "average averages Int32Array negative-minimum elements without wrapping the sum"
+    },
+    {
+      "id": "pilot.average.close",
+      "level": "L1",
+      "file": "test/sum.test.mjs",
+      "name": "average closes a one-shot generator when throwing on a non-number"
+    }
+  ]
+}

@@ -15,6 +15,7 @@ import {
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const usage = `在已登记项目的 Git 工作树中使用协枢
+  xieshu quality init|discover|enroll|doctor|collect|business|impact|plan|patrol|onboard|sync|service|overview|publish|mcp|ci-plan|ci-merge [参数]（独立质量工具）
   xieshu status | doctor
   xieshu injection status | plan | apply [--uninstall] [--user]
   xieshu clarification open|start|inventory|verify|history <主题>
@@ -67,10 +68,10 @@ async function invocationCwd(repository) {
   return cwd;
 }
 
-function run(script, args, env = {...process.env, INIT_CWD: process.cwd()}) {
+function run(script, args, env = {...process.env, INIT_CWD: process.cwd()}, cwd = root) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [path.join(root, 'bin', script), ...args], {
-      cwd: root, stdio: 'inherit', env,
+      cwd, stdio: 'inherit', env,
     });
     child.once('error', reject);
     child.once('exit', (code, signal) => {
@@ -95,6 +96,7 @@ async function main([action, ...args]) {
   if (action === undefined || (['--help', '-h', 'help'].includes(action) && args.length === 0)) {
     return console.log(usage);
   }
+  if (action === 'quality') return run('../scripts/quality/cli.mjs', args, undefined, process.cwd());
   if (action === 'injection') {
     const [operation, ...flags] = args;
     if (!['status', 'plan', 'apply'].includes(operation) || new Set(flags).size !== flags.length ||

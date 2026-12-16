@@ -2,6 +2,10 @@
 
 本页回答：如何接入/巡检/暂停/卸载受管项目，如何管理工单准入、三层容器配置、登记库退役、受管项目注入与文档治理检查补齐。项目总览见[README](../../README.md)，存储与注册表架构见[项目接入、存储模型与退出边界](../reference/architecture-onboarding.md)。
 
+## 登记质量证据
+
+在可信检出执行 `node bin/xieshu.mjs quality --help` 查看清单、采集、发布和巡检入口。先运行 `quality discover` 只读盘点，项目负责人核对清单后再用 `quality collect` 执行本地用例。默认只执行选定用例。显式使用 `--whole-files` 会运行选中文件内的全部测试，只能用于确认可本地运行的文件。包含已登记专项用例的混合文件须先拆开。
+
 ## 项目接入、巡检与卸载
 
 `doctor` 检查 Temporal 时优先使用显式传入的地址，其次读取 `TEMPORAL_ADDRESS`，最后使用项目登记的地址。三者都没有时显示 `unknown`。

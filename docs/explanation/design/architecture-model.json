@@ -129,9 +129,11 @@
       "sub1": "xieshu daemon / run / task",
       "sub2": "project · delivery · experiment",
       "runtime": "原生 Node.js ESM 短命命令（bin/{xieshu,project,delivery,run-task,experiment}.mjs）；统一通过 xieshu daemon / xieshu run / xieshu task 与本机常驻 xieshu-daemon 交互，彻底告别每工单动态 systemd 单元。",
-      "desc": "受 C2 边界保护、可完全脱离 4328 独立运行。承载项目接入/核验/退出、任务扩窗授权（scope-extensions.sqlite）、高权 Hook/Git 钩子装卸、单常驻守护进程启停（xieshu daemon / daemon-unit）、多编排任务提交与裁决（xieshu run / xieshu task）以及纯 Node 离线内核试验。",
+      "desc": "受 C2 边界保护、可完全脱离 4328 独立运行。承载独立质量接入与本地诊断、项目接入/核验/退出、任务扩窗授权（scope-extensions.sqlite）、高权 Hook/Git 钩子装卸、单常驻守护进程启停（xieshu daemon / daemon-unit）、多编排任务提交与裁决（xieshu run / xieshu task）以及纯 Node 离线内核试验。",
       "codePaths": [
         "bin/xieshu.mjs",
+        "scripts/quality/cli.mjs",
+        "scripts/quality/adapters/index.mjs",
         "bin/project.mjs",
         "bin/delivery.mjs",
         "bin/run-task.mjs",

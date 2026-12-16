@@ -1,0 +1,395 @@
+{
+  "schemaVersion": 1,
+  "repository": "wug7077-boop/xieshu-v2",
+  "sourceSha": "f84a556e896d56a04f4eeed99dbc841b05de08df",
+  "components": [
+    {
+      "id": "wakegw",
+      "title": "唤醒网关"
+    },
+    {
+      "id": "bus4330",
+      "title": "事件总线"
+    },
+    {
+      "id": "orcaRun",
+      "title": "Orca 编排与派发"
+    },
+    {
+      "id": "orcaWt",
+      "title": "Orca 工作树与会话托管"
+    },
+    {
+      "id": "agImpl",
+      "title": "实施 / 切片 / 验收 Agent"
+    },
+    {
+      "id": "orcaMail",
+      "title": "Orca Agent Mail 收件箱"
+    },
+    {
+      "id": "agRev",
+      "title": "独立审查 Reviewer"
+    },
+    {
+      "id": "ghActions",
+      "title": "GitHub Actions 流水线"
+    },
+    {
+      "id": "wfV2",
+      "title": "deliveryCoreV2 交付编排核"
+    },
+    {
+      "id": "dbMain",
+      "title": "registry.sqlite 主库"
+    },
+    {
+      "id": "ui4328",
+      "title": "4328 DSH 工作台"
+    }
+  ],
+  "behaviors": [
+    {
+      "id": "sender.pending",
+      "version": 1,
+      "feature": "任务对话",
+      "variant": "normal",
+      "expect": "短暂收件和复查期间网关与 HTTP 仍返回已核验的可用终端，成功后同时切换到新终端。",
+      "componentIds": [
+        "wakegw",
+        "bus4330"
+      ],
+      "interfaces": [
+        "senderHealth"
+      ]
+    },
+    {
+      "id": "sender.expiry",
+      "version": 1,
+      "feature": "任务对话",
+      "variant": "boundary",
+      "expect": "阻塞上限为 8 秒时，7999 毫秒仍可用，到 8000 毫秒撤回，探测成功后才恢复。",
+      "componentIds": [
+        "wakegw",
+        "bus4330"
+      ],
+      "interfaces": [
+        "senderHealth"
+      ]
+    },
+    {
+      "id": "sender.reconnect",
+      "version": 1,
+      "feature": "任务对话",
+      "variant": "recovery",
+      "expect": "终端断开时清除健康状态并暂缓投递，恢复后才发送待办。",
+      "componentIds": [
+        "wakegw"
+      ],
+      "interfaces": [
+        "senderHealth"
+      ]
+    },
+    {
+      "id": "run.request-id",
+      "version": 1,
+      "feature": "任务派发",
+      "variant": "error",
+      "expect": "创建 Run 失败时保留服务端写入请求号供核对，忽略传输层请求号和错误文本中的编号。",
+      "componentIds": [
+        "orcaRun"
+      ],
+      "interfaces": [
+        "orca orchestration run-create"
+      ]
+    },
+    {
+      "id": "sender.terminal",
+      "version": 1,
+      "feature": "任务对话",
+      "variant": "normal",
+      "expect": "从已核验的服务终端发送消息，不能继承用户会话身份。",
+      "componentIds": [
+        "wakegw",
+        "orcaWt"
+      ],
+      "interfaces": [
+        "orca terminal show",
+        "orca orchestration send"
+      ]
+    },
+    {
+      "id": "agent.models",
+      "version": 1,
+      "feature": "任务派发",
+      "variant": "normal",
+      "expect": "先核对仓库身份，再读取可用模型选项。",
+      "componentIds": [
+        "agImpl",
+        "orcaWt"
+      ],
+      "interfaces": [
+        "orca agent models"
+      ]
+    },
+    {
+      "id": "review.alarm",
+      "version": 1,
+      "feature": "任务派发",
+      "variant": "boundary",
+      "expect": "审查告警只进入时间线，不能替代正式审查结论。",
+      "componentIds": [
+        "orcaMail",
+        "agRev"
+      ],
+      "interfaces": [
+        "orca orchestration inbox"
+      ]
+    },
+    {
+      "id": "feedback.reconcile",
+      "version": 1,
+      "feature": "交付反馈",
+      "variant": "recovery",
+      "expect": "回执不明时仅按原请求号、收件方、主题和完整正文确认发送结果。",
+      "componentIds": [
+        "orcaMail",
+        "orcaWt"
+      ],
+      "interfaces": [
+        "orca orchestration request-show",
+        "orca orchestration send"
+      ]
+    },
+    {
+      "id": "feedback.check-url",
+      "version": 1,
+      "feature": "交付反馈",
+      "variant": "error",
+      "expect": "候选检查和批准后重测失败时，作者反馈均保留 CI 检查地址。",
+      "componentIds": [
+        "ghActions",
+        "wfV2"
+      ],
+      "interfaces": [
+        "author-feedback@v2"
+      ]
+    },
+    {
+      "id": "drain.fresh",
+      "version": 1,
+      "feature": "项目生命周期",
+      "variant": "boundary",
+      "expect": "容器排空期间拒绝新操作和迟到的预留。",
+      "componentIds": [
+        "dbMain"
+      ],
+      "interfaces": [
+        "admitProjectTask"
+      ]
+    },
+    {
+      "id": "drain.recover.container",
+      "version": 1,
+      "feature": "项目生命周期",
+      "variant": "recovery",
+      "expect": "容器排空期间可以沿原预留恢复，拒绝新操作键。",
+      "componentIds": [
+        "dbMain"
+      ],
+      "interfaces": [
+        "admitProjectTask"
+      ]
+    },
+    {
+      "id": "drain.recover.instance",
+      "version": 1,
+      "feature": "项目生命周期",
+      "variant": "recovery",
+      "expect": "实例排空期间可以沿原预留恢复，拒绝新操作键。",
+      "componentIds": [
+        "dbMain"
+      ],
+      "interfaces": [
+        "admitProjectTask"
+      ]
+    },
+    {
+      "id": "quality.read",
+      "version": 1,
+      "feature": "测试中心",
+      "variant": "error",
+      "expect": "拒绝跨站与写请求，区分空目录、损坏记录和读取失败。",
+      "componentIds": [
+        "ui4328"
+      ],
+      "interfaces": [
+        "GET /xieshu/quality/api/records"
+      ]
+    },
+    {
+      "id": "quality.lifecycle",
+      "version": 1,
+      "feature": "测试中心",
+      "variant": "recovery",
+      "expect": "卸载后释放路由，重新装配后导航只出现一次。",
+      "componentIds": [
+        "ui4328"
+      ],
+      "interfaces": [
+        "GET /xieshu/quality/api/records"
+      ]
+    },
+    {
+      "id": "architecture.paths",
+      "version": 1,
+      "feature": "架构校验",
+      "variant": "error",
+      "expect": "架构图存在失效路径、错误连线或未登记的引擎文件时，校验应失败。",
+      "componentIds": [
+        "ui4328",
+        "wfV2"
+      ],
+      "interfaces": [
+        "verifyArchitectureModel"
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "wake.brief",
+      "behaviorIds": [
+        "sender.pending"
+      ],
+      "level": "L1",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "sender health stays ready while report collection and sender verification are briefly pending"
+    },
+    {
+      "id": "wake.overdue",
+      "behaviorIds": [
+        "sender.expiry"
+      ],
+      "level": "L1",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "an overdue report lookup withdraws sender health until a fresh probe succeeds"
+    },
+    {
+      "id": "wake.disconnect",
+      "behaviorIds": [
+        "sender.reconnect"
+      ],
+      "level": "L1",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "#309 a mid-cycle terminal loss clears health and defers delivery until recovery"
+    },
+    {
+      "id": "orca.run-create.receipt",
+      "behaviorIds": [
+        "run.request-id"
+      ],
+      "level": "L1",
+      "file": "test/orca.test.mjs",
+      "name": "#389 A2 run-create uses the mutation key independently of the transport envelope"
+    },
+    {
+      "id": "sender.terminal.contract",
+      "behaviorIds": [
+        "sender.terminal"
+      ],
+      "level": "L1",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "the communication service sends from its own Orca terminal without inheriting a chat identity"
+    },
+    {
+      "id": "agent.models.contract",
+      "behaviorIds": [
+        "agent.models"
+      ],
+      "level": "L1",
+      "file": "test/orca-model-catalog.test.mjs",
+      "name": "reads the verified Orca repository catalog and returns safe model choices"
+    },
+    {
+      "id": "review.alarm.contract",
+      "behaviorIds": [
+        "review.alarm"
+      ],
+      "level": "L1",
+      "file": "test/issue-worker-report.test.mjs",
+      "name": "#389 A3: #408 形态的审查告警只进时间线，离线收件仍只认正式结论"
+    },
+    {
+      "id": "feedback.reconcile.contract",
+      "behaviorIds": [
+        "feedback.reconcile"
+      ],
+      "level": "L1",
+      "file": "test/orca.test.mjs",
+      "name": "a native request confirms only its original send, target and full feedback body"
+    },
+    {
+      "id": "feedback.check-url.contract",
+      "behaviorIds": [
+        "feedback.check-url"
+      ],
+      "level": "L1",
+      "file": "test/author-feedback-evidence.test.mjs",
+      "name": "AC2: candidate-verification@v2 and verified-rerun@v3 forward CI checkUrl via author-feedback@v2"
+    },
+    {
+      "id": "drain.fresh.contract",
+      "behaviorIds": [
+        "drain.fresh"
+      ],
+      "level": "L1",
+      "file": "test/lifecycle-drain.test.mjs",
+      "name": "draining container rejects fresh and late reservations and scoped writes while another connection can write"
+    },
+    {
+      "id": "drain.recover.container.contract",
+      "behaviorIds": [
+        "drain.recover.container"
+      ],
+      "level": "L1",
+      "file": "test/lifecycle-drain.test.mjs",
+      "name": "draining container recovers the original intake reservation and rejects a new operation key"
+    },
+    {
+      "id": "drain.recover.instance.contract",
+      "behaviorIds": [
+        "drain.recover.instance"
+      ],
+      "level": "L1",
+      "file": "test/lifecycle-drain.test.mjs",
+      "name": "draining instance recovers the original intake reservation and rejects a new operation key"
+    },
+    {
+      "id": "quality.read.contract",
+      "behaviorIds": [
+        "quality.read"
+      ],
+      "level": "L1",
+      "file": "test/quality-center-host.test.mjs",
+      "name": "测试中心只读同源访问，空目录、读取失败与单份损坏分别呈现"
+    },
+    {
+      "id": "quality.lifecycle.contract",
+      "behaviorIds": [
+        "quality.lifecycle"
+      ],
+      "level": "L1",
+      "file": "test/quality-center-host.test.mjs",
+      "name": "测试中心路由和导航可独立卸载重装，工作台静态资源限定为公开清单"
+    },
+    {
+      "id": "architecture.paths.contract",
+      "behaviorIds": [
+        "architecture.paths"
+      ],
+      "level": "L0",
+      "file": "test/architecture-html.test.mjs",
+      "name": "verifyArchitectureModel catches dead paths, false edge claims, and unmapped engine files"
+    }
+  ]
+}
