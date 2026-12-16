@@ -1,0 +1,33 @@
+{
+  "formatVersion": 2,
+  "id": "2026-12-16T08-40-17-005Z-d21018f2",
+  "startedAt": "2026-12-16T08:40:17.005Z",
+  "finishedAt": "2026-12-16T08:40:18.031Z",
+  "durationMs": 1024,
+  "status": "completed",
+  "experimentCommit": "e11aad02f7ae1d8e5bf0ae0eed3477eedf32edae",
+  "workflow": "micro-orchestrator-kernel",
+  "environment": "local-sqlite-micro-orchestrator",
+  "node": "v24.22.3",
+  "revisions": {
+    "base": "9a0a38f96dc02c186857555b19b1f37252cbaf77",
+    "candidate": "e11aad02f7ae1d8e5bf0ae0eed3477eedf32edae"
+  },
+  "scenarioSet": [
+    "single-pr-delivery-lifecycle-and-merge-crash-recovery",
+    "review-3-round-circuit-breaker-and-risk-acceptance",
+    "invalid-ci-malformed-review-failed-run-and-default-daemon-recovery",
+    "parent-multi-agent-parallel-and-cascade-cancel",
+    "deploy-verify-env-lock-and-saga-rollback",
+    "orchestration-board-custom-flow-and-isolation"
+  ],
+  "sides": {
+    "candidate": {
+      "revision": "e11aad02f7ae1d8e5bf0ae0eed3477eedf32edae",
+      "status": "completed",
+      "summary": "✔ renderDaemonSystemdUnit emits a single static xieshu-daemon.service unit (0.739157ms)\n✔ orchestration-board renders arbitrary custom flows via daemon proxy and enforces origin & role isolation (737.108478ms)\n✔ E2E: single-pr-delivery full lifecycle with review rejection, lost merge receipt crash-recovery, and exact-SHA approval (284.929565ms)\n✔ E2E: review 3-round circuit breaker halts for review_risk decision and honors risk acceptance (130.699836ms)\n✔ E2E: parent-multi-agent parallel collaboration (1 parent + 3 children) & cascade cancellation (57.227799ms)\n✔ E2E: deploy-verify exclusive env:* lock queuing and Saga rollback compensation on failure (47.717094ms)\n✔ E2E: 4330 HTTP /api/runs, /api/waits/:id/resolve, /api/locks, and SSE /api/events (94.881072ms)\n✔ C0 contracts validate all 6 standard renderable artifact kinds and reject malformed payloads (2.479724ms)\n✔ validateWaitResolution enforces strong repo + pr + 40-char SHA binding (0.333461ms)\n✔ readySteps resolves DAG dependencies and nextRetryAt backoff timestamps (0.921568ms)\n✔ evaluateJoin supports all, any, and settle_all policies (0.320884ms)\n✔ planCascadeCancel recursively collects active descendants and skips terminal runs (0.263623ms)\n✔ planCompensation orders rollback steps in reverse chronological order (7.407631ms)\n✔ evaluateReviewOutcome enforces blocking/advisory grading, 3-round circuit breaker, and risk acceptance (0.289774ms)\n✔ evaluateCandidateDrift invalidates open approval and review_risk waits on new SHA (0.256805ms)\n✔ checking_ci only accepts explicit CI success (1.379314ms)\n✔ rechecking only accepts explicit CI success (0.387578ms)\n✔ malformed review evidence uses the bounded redispatch and risk wait (1.591076ms)\n✔ unhandled step failure terminates once and frees locks (8.990202ms)\n✔ restart closes a previously stranded failed step without leaking scheduling capacity (2.813247ms)\n✔ approval for an earlier candidate cannot be assigned to a new SHA (0.214379ms)\n✔ daemon default single PR path checks registration before any host writes (33.542644ms)\n✔ default daemon drives a registered issue via host boundaries and reconciles lost receipts (239.496612ms)\nℹ tests 23\nℹ suites 0\nℹ pass 23\nℹ fail 0\nℹ cancelled 0\nℹ skipped 0\nℹ todo 0\nℹ duration_ms 992.591089",
+      "scenarios": {}
+    }
+  },
+  "comparisons": {}
+}
