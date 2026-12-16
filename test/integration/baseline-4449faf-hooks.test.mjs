@@ -43,6 +43,8 @@ test('isolated Hook smoke reports every cold, hot and SQLite contention group fr
   const root = fileURLToPath(new URL('../../', import.meta.url));
   const product = path.join(directory, 'revision#280?hooks');
   await exec('git', ['clone', '--quiet', '--local', root, product]);
+  const revision = (await exec('git',['-C',root,'rev-parse','HEAD'])).stdout.trim();
+  await exec('git',['-C',product,'checkout','--quiet','--detach',revision]);
   // Node resolves installed dependencies in the parent of this clean checkout.
   await symlink(path.join(root, 'node_modules'), path.join(directory, 'node_modules'), 'dir');
   const trace = path.join(directory, 'inherited-git-trace');
@@ -57,6 +59,7 @@ test('isolated Hook smoke reports every cold, hot and SQLite contention group fr
   assert.equal(report.formatVersion, 1);
   assert.equal(report.baseline, '4449fafa2b2ecc7e3fa64d185321b98f9a6c9486');
   assert.match(report.revision, /^[0-9a-f]{40}$/);
+  assert.equal(report.revision, revision);
   assert.equal(report.independence, undefined);
   assert.deepEqual(JSON.parse(await readFile(report.reportPath, 'utf8')), report);
   assert.ok(report.reportPath.startsWith(directory + path.sep));

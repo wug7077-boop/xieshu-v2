@@ -183,13 +183,15 @@ export function normalizeSnapshot(data) {
   const knownFiles = Map.groupBy(catalog.cases, item => item.file);
   const seen = new Set();
   requireRecord(unique(data.files.map(row => row.file)));
-  const files = data.files.map(({file, success, wholeFile, results}) => {
+  const files = data.files.map(({file, success, wholeFile, enumerated, results}) => {
     requireRecord(knownFiles.has(file) && typeof success === 'boolean' && Array.isArray(results));
     // Legacy and selector-only receipts provide no evidence of a full-file run.
     // Unique, same-file IDs below make this count an exact check of the registered set.
     requireRecord(wholeFile === undefined || (typeof wholeFile === 'boolean' &&
       (!wholeFile || results.length === knownFiles.get(file).length)));
-    return {file, success, ...(wholeFile === undefined ? {} : {wholeFile}), results: results.map(({id, status, line, durationMs, children}) => {
+    requireRecord(enumerated === undefined || (wholeFile && Number.isSafeInteger(enumerated) &&
+      enumerated >= results.filter(r => r.status !== 'unobserved').length));
+    return {file, success, ...(enumerated === undefined ? {} : {enumerated}), ...(wholeFile === undefined ? {} : {wholeFile}), results: results.map(({id, status, line, durationMs, children}) => {
       requireRecord(cases.get(id)?.file === file && !seen.has(id) && states.includes(status));
       seen.add(id);
       const result = {id, status};

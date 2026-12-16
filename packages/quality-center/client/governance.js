@@ -66,13 +66,32 @@ function inspect(snapshot) {
   // An architecture diagram may cite a plugin's source to explain its host.
   // Only infer service ownership from those citations without explicit paths.
   const claimed = new Set(scan?.components.filter(row => components.some(c => claims(c,row.path))).map(row => row.path));
-  const registeredTests = new Set(cases.map(c => c.file));
+  const assets = quality?.testAssets ?? [];
+  const registeredTests = new Set([...cases.map(c => c.file), ...assets.map(a => a.file)]);
+  const scannedTests = new Set(scan?.tests);
+  if (scan?.tests && !scan.truncated) for (const asset of assets) {
+    if (!scannedTests.has(asset.file)) add('tests',keyOf('asset',asset.file),asset.file,
+      '已登记的测试辅助文件不在盘点范围内','核对文件位置和组件归属。');
+  }
   const selectors = scan?.testSelectors?.files;
   const selectorCount = selectors?.reduce((sum,row) => sum + row.count,0);
   // Normalized reports bind unique case events to their file in this run.
   const observed = new Set(snapshot.files?.filter(f => f.success)
     .flatMap(f => f.results.filter(r => r.status === 'pass').map(r => r.id)));
   const runtimeSelectorIds = selectors && [];
+  const verifiedFiles = new Set();
+  const extraFiles = new Set();
+  const byFile = Map.groupBy(cases,c => c.file);
+  if (dirty === false && checkoutChanged === false && !scan?.truncated && !scan?.testSelectors?.truncated) {
+    for (const row of snapshot.files ?? []) {
+      if (!row.wholeFile || !row.success || row.enumerated === undefined) continue;
+      const ids = new Set(row.results.filter(r => r.status === 'pass').map(r => r.id));
+      const expected = byFile.get(row.file) ?? [];
+      if (row.enumerated > expected.length) extraFiles.add(row.file);
+      if (row.enumerated === expected.length && row.results.length === expected.length &&
+          expected.every(c => ids.has(c.id))) verifiedFiles.add(row.file);
+    }
+  }
   const uncovered = {
     source:scan?.sources?.filter(file => !components.some(c => owns(c,file))),
     tests:scan?.tests?.filter(file => !registeredTests.has(file)),
@@ -91,9 +110,9 @@ function inspect(snapshot) {
   }
   if (!selectors) unknown('tests');
   else {
-    const dynamic = selectors.filter(row => row.dynamicDigest);
+    const dynamic = selectors.filter(row => (row.dynamicDigest && !verifiedFiles.has(row.file)) || extraFiles.has(row.file));
     if (dynamic.length) add('tests','inventory.dynamic',dynamic.slice(0,3).map(row=>row.file).join('、'),
-      dynamic.length + ' 个文件包含动态测试定义，静态数量仅覆盖字面量',
+      dynamic.length + ' 个文件的动态或额外测试尚未与整文件运行逐条核对',
       '核对完整运行的逐例事件。筛选执行仅能确认已登记名称，不能发现新生成的用例。');
     const scanned = new Set(selectors.map(row => row.file));
     const matched = new Set(selectors.flatMap(row => row.matched));
@@ -239,6 +258,7 @@ function inspect(snapshot) {
   for (const f of findings.values()) status.set(f.category,'review');
   return {templates:selected, assemblies, findings, uncovered,
     scope:{sourceCount:scan?.sourceCount, testCount:scan?.testCount, truncated:scan?.truncated,
+      testAssets:assets, verifiedFiles:[...verifiedFiles], extraFiles:[...extraFiles],
       selectorCount,runtimeSelectorIds,selectorFileCount:selectors?.length,selectorsTruncated:scan?.testSelectors?.truncated,
       framework:quality?.framework, runtime:quality?.runtime, observedRuntime:snapshot.runtime,
       rules:quality?.rules, baseline:quality?.baseline}, categories:Object.entries(titles).map(([id,title]) =>
@@ -305,7 +325,7 @@ function compareAudit(snapshot, previous, prior) {
       if (/^(ambiguous|unconfirmed)\./.test(item.id) && !verifiedSelectors.has(item.id)) continue;
       if (!sameSources && /^(inventory\.source$|partial\.scan$|candidate\.|consume\.|provide\.)/.test(item.id)) continue;
       if (!sameTests && item.id === 'inventory.tests') continue;
-      if (!sameSelectors && /^(inventory\.selectors$|partial\.selectors$|ambiguous\.|unconfirmed\.)/.test(item.id)) continue;
+      if (!sameSelectors && /^(inventory\.(selectors|dynamic)$|asset\.|partial\.selectors$|ambiguous\.|unconfirmed\.)/.test(item.id)) continue;
       if (retired.has(item.id)) continue;
       if (!current.findings.has(item.id) && !current.categories.some(c => c.id === item.category && c.status === 'unknown')) {
         findings.push({...item, state:'resolved'});
@@ -514,6 +534,9 @@ export function registrationPlan(snapshot, previous = null) {
   const runtimeAmbiguities = new Set(files.flatMap(row => row.results.filter(c => c.status === 'ambiguous').map(c => c.id)));
   const pending = new Set(findings.filter(f => f.state !== 'resolved').map(f => f.id));
   const tests = [];
+  const assets = new Set(scope.testAssets.map(a => a.file));
+  const verifiedFiles = new Set(scope.verifiedFiles);
+  const extras = new Set(scope.extraFiles);
   for (const file of new Set([...(scan?.tests ?? []), ...registered.keys()])) {
     const row = inventory.get(file);
     const cases = registered.get(file) ?? [];
@@ -523,8 +546,10 @@ export function registrationPlan(snapshot, previous = null) {
     const ambiguous = caseIds.filter(id => runtimeAmbiguities.has(id) || row?.ambiguous.includes(id));
     const unconfirmed = caseIds.filter(id => pending.has(keyOf('unconfirmed',id)));
     const unverified = caseIds.filter(id => !verified.has(id));
-    if (caseIds.length && !row?.dynamicDigest && !requiresInventory && !missing && !unverified.length && !ambiguous.length && !unconfirmed.length) continue;
-    tests.push({file,caseIds,missing,ambiguous,unverified,unconfirmed,requiresInventory,...(row?.dynamicDigest && {dynamic:true})});
+    if (assets.has(file) && !row) continue;
+    const dynamic = (row?.dynamicDigest && !verifiedFiles.has(file)) || extras.has(file);
+    if (caseIds.length && !dynamic && !requiresInventory && !missing && !unverified.length && !ambiguous.length && !unconfirmed.length) continue;
+    tests.push({file,caseIds,missing,ambiguous,unverified,unconfirmed,requiresInventory,...(dynamic && {dynamic:true})});
   }
   const knownMissingSelectors = uncovered.selectors?.reduce((n,r) => n+r.count,0) ?? null;
   const incomplete = tests.some(row => row.requiresInventory);

@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {setTimeout as wait} from 'node:timers/promises';
 import {readSmallJson,withLease} from '@xieshu-v2/quality-runtime/files';
+import {selfReceipt} from './self.mjs';
 import {catalogDigest,targets} from './onboard.mjs';
 import {archiveMessage,governanceOf,readMonitor,saveMonitor,readQualityRecords,writeMainline} from '@xieshu-v2/quality-center/records';
 import {selectQualityRuns} from '@xieshu-v2/quality-center/projection';
@@ -20,18 +21,21 @@ import {refreshTasks} from './task-progress.mjs';
 
 const cli = fileURLToPath(new URL('cli.mjs',import.meta.url));
 const quiet = ()=>{};
-async function collect({repository,root,catalog},head,directory,digest,observations) {
+async function collect({repository,root,catalog,collector},head,directory,digest,observations) {
   const dir = await mkdtemp(join(tmpdir(),'quality-sync-'));
   try {
     const report = join(dir,'run.json');
     const input=join(dir,'observations.json');
     if (observations) await writeFile(input,JSON.stringify(observations),{mode:0o600,flag:'wx'});
-    const child = spawn(process.execPath,[cli,'collect','--round','mainline','--root',root,
-      '--catalog',catalog,'--output',report,'--directory',directory,...(observations?['--observations',input]:[])],{stdio:'ignore'});
+    const args = collector ? ['self'] : ['collect','--root',root,'--catalog',catalog,
+      ...(observations?['--observations',input]:[])];
+    const child = spawn(process.execPath,[cli,...args,'--round','mainline','--output',report,
+      '--directory',directory],{stdio:'ignore'});
     const [code]=await once(child,'close');
     if (![0,1].includes(code)) throw new Error('采集失败，请核对检出、远程主线、清单与运行环境');
     const raw = JSON.parse(await readFile(report,'utf8'));
-    if (raw.catalog.repository !== repository || raw.catalogDigest !== digest ||
+    if (raw.catalog.repository !== repository || (collector ? raw.catalog.sourceSha!==head.headSha :
+        raw.catalogDigest !== digest) ||
       raw.round?.branch !== head.branch || raw.headSha !== head.headSha) throw new Error('采集期间项目、清单或主线发生变化');
     await importRecords({directory,report},quiet);
     return raw.runId;
@@ -77,7 +81,7 @@ function resultOf({current:row,prior,records},action) {
 }
 
 async function syncOne(project,directory,mode,ttl) {
-  const {repository,catalog} = project;
+  const {repository,catalog,collector} = project;
   let root;
   const observedAt = new Date().toISOString();
   try {
@@ -103,14 +107,14 @@ async function syncOne(project,directory,mode,ttl) {
       digest=await catalogDigest(catalog,repository);
     } catch { return {...observed,status:'catalog-invalid'}; }
   }
-  if (mode==='refresh' || !catalog) {
+  if (mode==='refresh' || (!catalog && !collector)) {
     if (current && digest && current.catalogDigest!==digest) return {...observed,status:'catalog-changed'};
     return current ? resultOf(existing,'checked') : observed;
   }
   let host;
   try { host=await hostInput(project,head,current?.catalogDigest===digest ? current : null); }
   catch { return {...observed,status:'error',message:'请核对宿主回执的仓库、提交、装配、成员与时间，保留上轮原件'}; }
-  if (!host.changed && mode!=='retest' && current?.catalogDigest===digest) {
+  if (!host.changed && mode!=='retest' && (collector ? selfReceipt(current) : current?.catalogDigest===digest)) {
     const age=Date.now()-Date.parse(current.startedAt);
     if (ttl===undefined || (age>=0 && age<ttl*60000)) return resultOf(existing,'reused');
   }
@@ -144,7 +148,7 @@ export async function syncProjects(options) {
     for (const project of rows) {
       const {repository,status}=project;
       if (status) { projects.push({repository,status,access:'none'}); continue; }
-      const access=project.catalog?'configured':'observe-only';
+      const access=project.catalog || project.collector ? 'configured':'observe-only';
       try {
         projects.push({repository,access,...await syncOne(project,directory,mode,ttl)});
       } catch (error) {

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execFile } from 'node:child_process';
-import { access, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -20,7 +20,7 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log('node scripts/baseline-4449faf.mjs [--smoke | --samples N] [--hooks-only | --independence-only] [--product <checkout>] [--allow-dirty]');
-  console.log('默认每组 120 个样本。--smoke 每组 1 个样本。独立性验证需要 Linux、bwrap 与 Temporal CLI。');
+  console.log('默认每组 120 个样本。--smoke 每组 1 个样本。独立性验证需要 Linux、bwrap 与本地微编排内核。');
   process.exit(0);
 }
 if ((values['hooks-only'] && values['independence-only']) || (values.smoke && values.samples !== undefined)) {
@@ -36,7 +36,6 @@ const scratch = await realpath(await mkdtemp(path.join(tmpdir(), 'xieshu-baselin
 const isolated = path.join(scratch, 'isolated');
 const home = path.join(isolated, 'home');
 await mkdir(home, { recursive: true, mode: 0o700 });
-const cliOverride = process.env.TEMPORAL_CLI;
 const isolatedEnv = {
   PATH: process.env.PATH ?? '/usr/bin:/bin',
   LANG: 'C.UTF-8',
@@ -53,16 +52,12 @@ Object.assign(process.env, isolatedEnv);
 const git = async (...args) => (await exec('git', args, { cwd: product })).stdout.trim();
 
 async function verifyIndependence() {
-  const common = await git('rev-parse', '--path-format=absolute', '--git-common-dir');
-  const cached = path.join(common, 'experiment-tools', 'temporal');
-  const cli = cliOverride || (await access(cached).then(() => cached, () => 'temporal'));
-  const temporal = cli.includes(path.sep) ? path.resolve(cli) : cli;
   const evidenceDir = path.join(scratch, 'issue-intake');
   const { stdout } = await exec('bwrap', [
     '--die-with-parent', '--unshare-net', '--unshare-pid', '--new-session',
     '--ro-bind', '/', '/', '--proc', '/proc', '--dev', '/dev', '--bind', scratch, scratch,
     '--chdir', product, process.execPath, intake, product, evidenceDir,
-  ], { timeout: 310_000, env: { ...isolatedEnv, TEMPORAL_CLI: temporal } });
+  ], { timeout: 310_000, env: isolatedEnv });
   return JSON.parse(stdout);
 }
 

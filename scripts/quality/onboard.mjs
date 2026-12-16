@@ -3,6 +3,7 @@ import {lstat,readFile,readdir,realpath,writeFile} from 'node:fs/promises';
 import {dirname,join,resolve} from 'node:path';
 import {repositoryId,validateCatalog} from '@xieshu-v2/quality-center/catalog';
 import {openProjectStore} from '../../src/control/project-store.mjs';
+import {selfRoot,selfRepository} from './self.mjs';
 import {checkoutRepository} from './checkout.mjs';
 
 const pathValue = value => typeof value === 'string' && value.trim() && !value.includes('\0');
@@ -19,15 +20,18 @@ async function settings(config, registry) {
   const data = JSON.parse(await readFile(config,'utf8'));
   const projects = data?.projects;
   if (data?.schemaVersion !== 1 || Object.keys(data).some(k=>!['schemaVersion','projects'].includes(k)) || !Array.isArray(projects) || (!projects.length && !registry) || projects.length>100 ||
-    projects.some(p=>!repositoryId(p?.repository) || p.repository.startsWith('local/') || !pathValue(p.root) ||
+    projects.some(p=>!repositoryId(p?.repository) || p.repository.startsWith('local/') ||
+      (p.collector!==undefined ? (p.collector!=='xieshu-release' || p.repository!==selfRepository ||
+        Object.keys(p).length!==2) : (!pathValue(p.root) ||
       (p.catalog !== undefined && !pathValue(p.catalog)) ||
       (p.observations !== undefined && (!p.catalog || !pathValue(p.observations))) ||
-      Object.keys(p).some(k=>!['repository','root','catalog','observations'].includes(k))) ||
+      Object.keys(p).some(k=>!['repository','root','catalog','observations'].includes(k))))) ||
     new Set(projects.map(p=>p.repository.toLowerCase())).size !== projects.length) {
     throw new Error('请配置不重复的 GitHub 项目、检出路径和可选清单，不接受项目命令');
   }
-  return projects.map(({repository,root,catalog,observations})=>({repository,root:resolve(dirname(config),root),
-    catalog:catalog && resolve(dirname(config),catalog),observations:observations && resolve(dirname(config),observations)}));
+  return projects.map(({repository,root,catalog,observations,collector})=>collector ?
+    {repository,root:selfRoot,collector} : {repository,root:resolve(dirname(config),root),
+    catalog:catalog && resolve(dirname(config),catalog),observations:observations && resolve(dirname(config),observations)});
 }
 
 // The operator's registry can restrict a local allowlist, never expand execution rights.
@@ -81,7 +85,7 @@ export async function onboard(options) {
   const rows=await targets(options);
   const found=await candidates(options.workspace,new Set(rows.filter(p=>!p.root).map(p=>p.repository)));
   const draft=[], projects=[];
-  for (const {repository,root,catalog,observations,status} of rows) {
+  for (const {repository,root,catalog,observations,collector,status} of rows) {
     if (status==='inactive') { projects.push({repository,status}); continue; }
     const paths=root ? [root] : found.get(repository) ?? [];
     if (paths.length!==1) {
@@ -91,6 +95,11 @@ export async function onboard(options) {
     try {
       const path=await realpath(paths[0]);
       if (checkoutRepository(path)!==repository) throw new Error();
+      if (collector) {
+        draft.push({repository,collector});
+        projects.push({repository,status:'configured',collector});
+        continue;
+      }
       draft.push({repository,root:path,catalog,observations});
       const hint=await lstat(join(path,'.xieshu/quality/project.json')).then(s=>s.isFile(),()=>false);
       const verified=catalog && await catalogDigest(catalog,repository).catch(()=>null);

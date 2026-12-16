@@ -32,7 +32,7 @@ async function prepareFixture(scratch, product) {
 
   const moduleUrl = relative => pathToFileURL(path.join(product, relative)).href;
   const { openProjectStore } = await import(moduleUrl('src/control/project-store.mjs'));
-  const { setFlowPluginEnabled } = await import(moduleUrl('src/control/flow-plugins.mjs'));
+  const { setSetting } = await import(moduleUrl('test/fixtures/config-settings.mjs'));
   const store = openProjectStore(registry);
   try {
     store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
@@ -42,8 +42,8 @@ async function prepareFixture(scratch, product) {
   } finally {
     store.close();
   }
-  await setFlowPluginEnabled('agent-stop-guard', true, { filename: registry, repository });
-  await setFlowPluginEnabled('requirement-clarification', true, { filename: registry, repository });
+  await setSetting('guards.stop.enabled', true, { filename: registry, repository });
+  await setSetting('clarification.enabled', true, { filename: registry, repository });
 
   const { openWriterClaims } = await import(moduleUrl('src/agents/writer-claims.mjs'));
   const { bindWorktreeScope } = await import(moduleUrl('src/domain/path-policy.mjs'));

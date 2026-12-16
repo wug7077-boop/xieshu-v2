@@ -70,9 +70,9 @@ function project(t, adapter, file, contents, selected) {
     git('-c','user.email=trial@example.invalid','-c','user.name=Trial','commit','-qm','sample');
   };
   commit();
-  const run = action => {
+  const run = (action,...flags) => {
     const cli = fileURLToPath(new URL('../scripts/quality/cli.mjs',import.meta.url));
-    const result = spawnSync(process.execPath,[cli,action,'--catalog','quality.json'],{cwd,env,encoding:'utf8'});
+    const result = spawnSync(process.execPath,[cli,action,'--catalog','quality.json',...flags],{cwd,env,encoding:'utf8'});
     assert.equal(result.status,1,result.stderr);
     return JSON.parse(result.stdout);
   };
@@ -323,4 +323,59 @@ test('Python 静态登记保留三次同名的准确次数，忽略已登记、�
     selectorDigest:digest('["Sensor.test_known","Sensor.test_known","Sensor.test_new","Sensor.test_new","Sensor.test_new"]')}]});
   assert.doesNotMatch(JSON.stringify(inventory), /test_new|test_known|fileDigest/);
   assert.equal(existsSync(join(root,'executed')),false);
+});
+
+test('动态测试只有整文件逐例一致才消除发现，新增、跳过、脏检出和旧回执不得代替本轮证据', t => {
+  const file='tests/meter.test.mjs';
+  const body = names=>"import test from 'node:test';for(const name of "+JSON.stringify(names)+
+    ") test(name,async t=>{await t.test('child',()=>{})});";
+  const {run,write,commit} = project(t,'node',file,body(['read','write']),['read','write']);
+  const pending = data=>auditProject(normalizeSnapshot(data)).findings.some(f=>f.id==='inventory.dynamic');
+  assert.ok(pending(run('collect')));
+  const complete=run('collect','--whole-files');
+  assert.equal(complete.files[0].enumerated,2);
+  assert.equal(pending(complete),false);
+  for (const change of [
+    d=>delete d.files[0].enumerated,d=>d.dirty=true,d=>d.checkoutChanged=true,
+    d=>d.files[0].success=false,d=>d.files[0].results[0].status='skip',
+    d=>d.governance.scan.testSelectors.truncated=true,
+  ]) {
+    const data=structuredClone(complete);
+    change(data);
+    assert.ok(pending(data));
+  }
+  for (const change of [d=>d.files[0].wholeFile=false,d=>d.files[0].enumerated=1]) {
+    const data=structuredClone(complete);
+    change(data);
+    assert.throws(()=>normalizeSnapshot(data));
+  }
+  write(file,body(['read','write','PRIVATE']));
+  commit();
+  const extra=run('collect','--whole-files');
+  assert.equal(extra.files[0].enumerated,3);
+  assert.ok(pending(extra));
+  assert.ok(!JSON.stringify(extra).includes('PRIVATE'));
+  write(file,body(['read','write'])+"test.skip('other',()=>{});");
+  commit();
+  assert.ok(pending(run('collect','--whole-files')));
+});
+
+test('辅助文件逐个登记归属且不计用例，不得遮盖新文件、失效路径或可执行选择器', () => {
+  const data = sample(), file='tests/helper.py';
+  data.governance.scan.tests[1]=file;
+  const componentId=data.catalog.components[0].id;
+  const item={file,componentId,role:'fixture'};
+  data.catalog.quality.testAssets=[item];
+  const audit=auditProject(normalizeSnapshot(data));
+  assert.deepEqual(audit.uncovered.tests,[]);
+  assert.match(auditPanel(audit,new URLSearchParams()),/helper\.py/);
+  data.governance.scan.tests[1]='tests/new.py';
+  const next=auditProject(normalizeSnapshot(data));
+  assert.deepEqual(next.uncovered.tests,['tests/new.py']);
+  assert.ok(next.findings.some(f=>f.id.startsWith('asset.')));
+  for (const patch of [{file:'tests/extra.test.mjs'},{file:'tests/test_extra.py'},{file:'../bad'},
+    {componentId:'absent'},{role:'case'},{}]) {
+    data.catalog.quality.testAssets=Object.keys(patch).length ? [{...item,...patch}] : [item,item];
+    assert.throws(()=>normalizeSnapshot(data));
+  }
 });

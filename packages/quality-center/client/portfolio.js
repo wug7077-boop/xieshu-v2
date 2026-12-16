@@ -346,6 +346,9 @@ export function auditPanel(audit, params, previous = null) {
     [['source','源码',scope.sourceCount],['tests','测试',scope.testCount]].map(([id,title,count]) =>
       '<details><summary>' + title + '文件 · ' + (count ?? '未盘点') + '　未关联候选 · ' +
       (uncovered[id]?.length ?? '待确认') + '</summary><p>' + esc(uncovered[id]?.join(' · ')) + '</p></details>').join('') +
+    (scope.testAssets?.length ? '<details><summary>测试辅助与示例 · ' + scope.testAssets.length +
+      '（不计入用例）</summary>' + table(['文件','类型','归属组件'],scope.testAssets.map(a =>
+        [esc(a.file),esc(({fixture:'夹具',runner:'运行入口',example:'示例'})[a.role]),esc(a.componentId)])) + '</details>' : '') +
     '<details><summary>静态选择器 · ' + (scope.selectorCount ?? '未盘点') +
     '　已盘点测试文件 · ' + (scope.selectorFileCount ?? '待确认') + '</summary><p>' +
     esc(uncovered.selectors?.map(row => row.file + ' · ' + row.count + ' 个未登记选择器').join('、') ??
