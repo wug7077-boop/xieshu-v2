@@ -282,7 +282,8 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
   const id = communicationThreadId(REPOSITORY, {issue: 1}).threadId;
   const otherId = communicationThreadId(REPOSITORY, {issue: 2}).threadId;
   const service = communicationService(store, {run});
-  const gateway = background ? wakeGateway(store, filename, {monotonicNow, transport: {
+  // These polls explicitly simulate coordinator disconnects and restarts without waiting for idle refresh.
+  const gateway = background ? wakeGateway(store, filename, {monotonicNow, senderProbeIntervalMs: 0, transport: {
     senderTerminalHandle: async () => state.senderAvailable ? state.advertisedHandle : null,
   }}) : undefined;
   const listen = port => listenCommunication(service, {port, delegations, wakeGateway: gateway});

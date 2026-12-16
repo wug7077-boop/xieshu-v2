@@ -123,6 +123,7 @@ test('sender health stays ready while report collection and sender verification 
   await gateway.poll();
   const before = {state: 'ready', checkedAt: new Date(time).toISOString(), coordinatorHandle: 'term_original'};
   delay = true;
+  time += 15_000;
   const poll = gateway.poll();
   try {
     await collecting.promise;
@@ -318,6 +319,8 @@ test('同一会话的异常工作区行保持待核对，合法唤醒独立投�
   assert.equal(gateway.get(threadId, 'valid-request').status, 'delivered');
   for (const key of ['wrong-workspace', 'blank-workspace', 'late-mismatch']) {
     assert.equal(gateway.get(threadId, key).status, 'deferred');
+    assert.match(gateway.get(threadId, key).reason, /工作区/);
+    assert.ok(errors.some(message => message.includes(threadId) && message.includes(key)));
     assert.equal(store.wakeOutbox(threadId, key).attempt, undefined);
   }
   // No trusted thread identity. Neither candidate may win by insertion order.
@@ -327,5 +330,6 @@ test('同一会话的异常工作区行保持待核对，合法唤醒独立投�
   assert.equal(lookups.length, 1);
   assert.equal(sends.length, 1);
   assert.equal(gateway.get(threadId, 'new-identity').status, 'deferred');
-  assert.ok(errors.some(message => message.includes('工作区')));
+  assert.match(gateway.get(threadId, 'new-identity').reason, /工作区身份有冲突/);
+  assert.ok(errors.some(message => message.includes('工作区') && message.includes('new-identity')));
 });
