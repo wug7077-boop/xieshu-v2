@@ -1,0 +1,254 @@
+{
+  "schemaVersion": 1,
+  "mode": "business-baseline",
+  "repository": "wug7077-boop/dsh-tunnel-view",
+  "version": 2,
+  "sourceSha": "972ca3618abd3333549865ea14f8a52d4dc1a9af",
+  "features": [
+    {
+      "id": "device-collection",
+      "title": "设备数据采集",
+      "priority": "critical",
+      "impact": "设备读数可能无法显示，操作人员也可能无法判断连接是否正常或控制命令是否生效。",
+      "requirements": [
+        {
+          "behaviorId": "opcua.simulation",
+          "version": 1,
+          "expect": "仿真源默认只读，开启控制后按命令关联回执。",
+          "componentIds": [
+            "dsh-tunnel-data-sources",
+            "dsh-tunnel-device-driver-opcua"
+          ],
+          "interfaces": [
+            "tunnelDataSources"
+          ],
+          "caseIds": [
+            "opcua.simulation-lifecycle"
+          ]
+        },
+        {
+          "behaviorId": "opcua.connection",
+          "version": 1,
+          "expect": "服务端证书不匹配或鉴权失败时连接检查返回 502，错误信息不泄露凭据。",
+          "componentIds": [
+            "dsh-tunnel-data-sources",
+            "dsh-tunnel-device-driver-opcua"
+          ],
+          "interfaces": [
+            "tunnelDataSources"
+          ],
+          "caseIds": [
+            "opcua.kepware-connection"
+          ]
+        },
+        {
+          "behaviorId": "opcua.reinstall",
+          "version": 1,
+          "expect": "卸载驱动后停采，重装后仿真源重新上线。",
+          "componentIds": [
+            "dsh-tunnel-data-sources",
+            "dsh-tunnel-device-driver-opcua"
+          ],
+          "interfaces": [
+            "tunnelDataSources"
+          ],
+          "caseIds": [
+            "opcua.simulation-lifecycle"
+          ]
+        },
+        {
+          "behaviorId": "opcua.compatibility",
+          "version": 2,
+          "expect": "沿用 981badc 的驱动注册字段，无工作台描述也能采样，指令成功后按原命令号和会话回执。",
+          "componentIds": [
+            "dsh-tunnel-data-sources",
+            "dsh-tunnel-device-driver-opcua"
+          ],
+          "interfaces": [
+            "tunnelDataSources"
+          ],
+          "caseIds": [
+            "opcua.legacy-registration"
+          ]
+        },
+        {
+          "behaviorId": "opcua.missing-service",
+          "version": 2,
+          "expect": "缺少 webServer 或数据源服务时不开放操作。服务补齐后仅注册一次，撤销时移除路由，恢复后可用且不影响其他驱动。",
+          "componentIds": [
+            "dsh-tunnel-device-driver-opcua"
+          ],
+          "interfaces": [
+            "webServer",
+            "tunnelDataSources"
+          ],
+          "caseIds": [
+            "opcua.service-recovery"
+          ]
+        },
+        {
+          "behaviorId": "opcua.feedback",
+          "version": 1,
+          "defect": "5ba3141",
+          "expect": "显式配置动作模板的仿真设备应接受命令并回采多路反馈，同构的监测设备仍只读。",
+          "componentIds": [
+            "dsh-tunnel-data-sources",
+            "dsh-tunnel-device-driver-opcua"
+          ],
+          "interfaces": [
+            "tunnelDataSources"
+          ],
+          "caseIds": [
+            "opcua.feedback-command"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "connection-recovery",
+      "title": "断线恢复",
+      "priority": "critical",
+      "impact": "现场断线时用户可能把旧读数当成实时数据，重连后也可能看不到新的设备状态。",
+      "requirements": [
+        {
+          "behaviorId": "opcua.reconnect",
+          "version": 1,
+          "expect": "连接中断后读数清空，重连后恢复采集并记录一次重连。",
+          "componentIds": [
+            "dsh-tunnel-data-sources",
+            "dsh-tunnel-device-driver-opcua"
+          ],
+          "interfaces": [
+            "tunnelDataSources"
+          ],
+          "caseIds": [
+            "opcua.kepware-connection"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "preset-save",
+      "title": "环境预设保存",
+      "priority": "important",
+      "impact": "用户保存的环境设置可能在重启后丢失、被旧页面覆盖，或在仍有引用时被删除。",
+      "requirements": [
+        {
+          "behaviorId": "preset.concurrent",
+          "version": 1,
+          "expect": "两个请求并发更新同一修订，首个成功升版，另一个返回 409。",
+          "componentIds": [
+            "environment"
+          ],
+          "interfaces": [
+            "saveOriginal"
+          ],
+          "caseIds": [
+            "preset.concurrent-save"
+          ]
+        },
+        {
+          "behaviorId": "preset.persist",
+          "version": 1,
+          "expect": "重启服务仍读到成功的修改，源快照保持不变。",
+          "componentIds": [
+            "environment"
+          ],
+          "interfaces": [
+            "readOriginal",
+            "tunnelSceneEnvironment"
+          ],
+          "caseIds": [
+            "preset.concurrent-save"
+          ]
+        },
+        {
+          "behaviorId": "preset.offline-reference",
+          "version": 1,
+          "expect": "关闭验证插件时，离线容器引用仍阻止删除并返回 409，解除引用后允许删除。",
+          "componentIds": [
+            "environment"
+          ],
+          "interfaces": [
+            "/twin/api/environment-presets/save"
+          ],
+          "caseIds": [
+            "preset.offline-delete"
+          ]
+        },
+        {
+          "behaviorId": "preset.late-update",
+          "version": 1,
+          "expect": "首次保存完成后再单独提交旧修订，服务层应返回 409 并保留新版本。",
+          "componentIds": [
+            "environment"
+          ],
+          "interfaces": [
+            "saveOriginal"
+          ],
+          "caseIds": [
+            "preset.late-update.packed"
+          ]
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "opcua.simulation-lifecycle",
+      "file": "test/device-runtime-opcua.test.js",
+      "name": "OPC UA 仿真源通过统一台账管理，默认只读，启停隔离并关联执行回执",
+      "level": "L1"
+    },
+    {
+      "id": "opcua.kepware-connection",
+      "file": "test/device-runtime-kepware.test.js",
+      "name": "Kepware 接口在本地加密 UA 服务上校验证书、鉴权、浏览、映射、采集及只读保护",
+      "level": "L1"
+    },
+    {
+      "id": "preset.concurrent-save",
+      "file": "test/environment-editor.test.js",
+      "name": "预设编辑保持源快照，连续保存和复制按修订约束",
+      "level": "L1"
+    },
+    {
+      "id": "preset.offline-delete",
+      "file": "test/environment-editor.test.js",
+      "name": "停用验证插件后，离线容器引用仍阻止删除预设",
+      "level": "L1"
+    },
+    {
+      "id": "preset.late-update.packed",
+      "file": "e2e/specs/03-environment-presets.spec.mjs",
+      "name": "另一页先保存时，旧修订返回 409 并保留浏览器草稿 @packed @cross-page",
+      "level": "L2"
+    },
+    {
+      "id": "opcua.legacy-registration",
+      "file": "test/device-runtime-opcua.test.js",
+      "name": "OPC UA 旧版注册契约无需工作台描述即可采样并按原命令号回执",
+      "level": "L1"
+    },
+    {
+      "id": "opcua.service-recovery",
+      "file": "test/device-runtime-opcua.test.js",
+      "name": "OPC UA 依赖缺失时不开放操作，服务补齐、撤销及恢复时只注册一次",
+      "level": "L1"
+    },
+    {
+      "id": "opcua.feedback-command",
+      "file": "test/device-runtime-opcua-control.test.js",
+      "name": "仿真控制：多路反馈按动作同步回采，未选动作的同构自定义设备保持只读",
+      "level": "L1"
+    }
+  ],
+  "defects": [
+    {
+      "id": "5ba3141",
+      "title": "多路反馈仿真设备已配置动作模板却拒绝控制命令",
+      "beforeSha": "c7f71d527aa3be333e36ee0c1219e8890246d7db",
+      "fixSha": "5ba31418577c127dba9047e6bad72686634b522e"
+    }
+  ]
+}

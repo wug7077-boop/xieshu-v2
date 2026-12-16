@@ -1,0 +1,343 @@
+{
+  "schemaVersion": 1,
+  "mode": "business-baseline",
+  "repository": "wug7077-boop/xieshu-v2",
+  "version": 2,
+  "sourceSha": "e21a0d203a9e25e4df98edda73143e3a1da584ab",
+  "features": [
+    {
+      "id": "auto-wake",
+      "title": "自动唤醒",
+      "priority": "critical",
+      "impact": "终端离线时可能继续向失效会话发送唤醒，恢复后待处理的任务也可能无人接续。",
+      "requirements": [
+        {
+          "behaviorId": "sender.pending",
+          "version": 1,
+          "expect": "短暂收件和复查期间网关与 HTTP 仍返回已核验的可用终端，成功后同时切换到新终端。",
+          "componentIds": [
+            "wakegw",
+            "bus4330"
+          ],
+          "interfaces": [
+            "senderHealth"
+          ],
+          "caseIds": [
+            "wake.brief"
+          ],
+          "defect": "#329"
+        },
+        {
+          "behaviorId": "sender.progress",
+          "version": 1,
+          "defect": "#329",
+          "expect": "连续十二次收件均有进展时，始终保留已核验的发件终端，不因总时长超过单次阻塞上限而撤回。",
+          "componentIds": [
+            "wakegw"
+          ],
+          "interfaces": [
+            "senderHealth"
+          ],
+          "caseIds": [
+            "wake.progress"
+          ]
+        },
+        {
+          "behaviorId": "sender.expiry",
+          "version": 1,
+          "expect": "阻塞上限为 8 秒时，7999 毫秒仍可用，到 8000 毫秒撤回，探测成功后才恢复。",
+          "componentIds": [
+            "wakegw",
+            "bus4330"
+          ],
+          "interfaces": [
+            "senderHealth"
+          ],
+          "caseIds": [
+            "wake.overdue"
+          ],
+          "defect": "#329"
+        },
+        {
+          "behaviorId": "sender.reconnect",
+          "version": 1,
+          "expect": "终端断开时清除健康状态并暂缓投递，恢复后才发送待办。",
+          "componentIds": [
+            "wakegw"
+          ],
+          "interfaces": [
+            "senderHealth"
+          ],
+          "caseIds": [
+            "wake.disconnect"
+          ]
+        },
+        {
+          "behaviorId": "sender.terminal",
+          "version": 1,
+          "expect": "从已核验的服务终端发送消息，不能继承用户会话身份。",
+          "componentIds": [
+            "wakegw",
+            "orcaWt"
+          ],
+          "interfaces": [
+            "orca terminal show",
+            "orca orchestration send",
+            "orca.terminal.show"
+          ],
+          "caseIds": [
+            "sender.terminal.contract"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "message-delivery",
+      "title": "消息可靠投递",
+      "priority": "critical",
+      "impact": "用户可能漏收或重复收到任务通知，发送状态还可能与实际收到的消息不一致。",
+      "requirements": [
+        {
+          "behaviorId": "imconn.outbox.commit",
+          "version": 1,
+          "expect": "发件内容冲突时回滚游标和新增记录，回放旧事件不会使游标后退。",
+          "componentIds": [
+            "imconn"
+          ],
+          "interfaces": [
+            "recordConsumedEvents"
+          ],
+          "caseIds": [
+            "imconn.outbox.commit.contract"
+          ]
+        },
+        {
+          "behaviorId": "imconn.outbox.snapshot",
+          "version": 1,
+          "expect": "多批次快照发布中断时不推进水位且不可领取，重启后只发布本次快照的记录并更新水位。",
+          "componentIds": [
+            "imconn"
+          ],
+          "interfaces": [
+            "recordConsumedEvents"
+          ],
+          "caseIds": [
+            "imconn.outbox.snapshot.contract"
+          ]
+        },
+        {
+          "behaviorId": "imconn.outbox.reconcile",
+          "version": 1,
+          "expect": "超时或重启后按原操作键对账，不重发。未到重试间隔不重复查询，达到核对上限仍无法确认时转人工处理。",
+          "componentIds": [
+            "imconn"
+          ],
+          "interfaces": [
+            "createOutboxDispatcher"
+          ],
+          "caseIds": [
+            "imconn.outbox.reconcile.contract"
+          ]
+        },
+        {
+          "behaviorId": "feedback.reconcile",
+          "version": 1,
+          "expect": "回执不明时仅按原请求号、收件方、主题和完整正文确认发送结果。",
+          "componentIds": [
+            "orcaMail",
+            "orcaWt"
+          ],
+          "interfaces": [
+            "orca orchestration request-show",
+            "orca orchestration send"
+          ],
+          "caseIds": [
+            "feedback.reconcile.contract"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "task-recovery",
+      "title": "任务恢复",
+      "priority": "critical",
+      "impact": "任务中断后可能无法回到原会话继续办理，或重复派发同一任务。",
+      "requirements": [
+        {
+          "behaviorId": "workflow.receipt",
+          "version": 1,
+          "expect": "派发回执丢失后按原键重读，不产生第二次派发。",
+          "componentIds": [
+            "wfV2",
+            "workflowReplay"
+          ],
+          "interfaces": [
+            "dispatchGateOnce",
+            "reconcileGateByOriginalKey"
+          ],
+          "caseIds": [
+            "workflow.receipt.contract"
+          ]
+        },
+        {
+          "behaviorId": "worker.session",
+          "version": 1,
+          "expect": "从控制器记录恢复原发起会话，拒绝无效身份。",
+          "componentIds": [
+            "workers"
+          ],
+          "interfaces": [
+            "issueControllerStarter"
+          ],
+          "caseIds": [
+            "worker.session.contract"
+          ]
+        },
+        {
+          "behaviorId": "run.request-id",
+          "version": 1,
+          "expect": "创建 Run 失败时保留服务端写入请求号供核对，忽略传输层请求号和错误文本中的编号。",
+          "componentIds": [
+            "orcaRun"
+          ],
+          "interfaces": [
+            "orca orchestration run-create"
+          ],
+          "caseIds": [
+            "orca.run-create.receipt"
+          ]
+        },
+        {
+          "behaviorId": "drain.recover.container",
+          "version": 1,
+          "expect": "容器排空期间可以沿原预留恢复，拒绝新操作键。",
+          "componentIds": [
+            "dbMain"
+          ],
+          "interfaces": [
+            "admitProjectTask"
+          ],
+          "caseIds": [
+            "drain.recover.container.contract"
+          ],
+          "defect": "#306"
+        },
+        {
+          "behaviorId": "drain.recover.instance",
+          "version": 1,
+          "expect": "实例排空期间可以沿原预留恢复，拒绝新操作键。",
+          "componentIds": [
+            "dbMain"
+          ],
+          "interfaces": [
+            "admitProjectTask"
+          ],
+          "caseIds": [
+            "drain.recover.instance.contract"
+          ],
+          "defect": "#306"
+        }
+      ]
+    }
+  ],
+  "cases": [
+    {
+      "id": "wake.brief",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "sender health stays ready while report collection and sender verification are briefly pending",
+      "level": "L1"
+    },
+    {
+      "id": "wake.progress",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "sender health stays ready across twelve progressing inbox reads",
+      "level": "L1"
+    },
+    {
+      "id": "wake.overdue",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "an overdue report lookup withdraws sender health until a fresh probe succeeds",
+      "level": "L1"
+    },
+    {
+      "id": "wake.disconnect",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "#309 a mid-cycle terminal loss clears health and defers delivery until recovery",
+      "level": "L1"
+    },
+    {
+      "id": "sender.terminal.contract",
+      "file": "test/communication-message-wake.test.mjs",
+      "name": "the communication service sends from its own Orca terminal without inheriting a chat identity",
+      "level": "L1"
+    },
+    {
+      "id": "imconn.outbox.commit.contract",
+      "file": "test/im-connector.test.mjs",
+      "name": "cursor and intents commit together, including replay, conflict and snapshot watermark",
+      "level": "L1"
+    },
+    {
+      "id": "imconn.outbox.snapshot.contract",
+      "file": "test/im-connector.test.mjs",
+      "name": "a multi-batch snapshot stays hidden across interruption and publishes with its watermark",
+      "level": "L1"
+    },
+    {
+      "id": "imconn.outbox.reconcile.contract",
+      "file": "test/im-connector.test.mjs",
+      "name": "outbox handles timeout, rejection, restart and bounded reconciliation without resending",
+      "level": "L1"
+    },
+    {
+      "id": "feedback.reconcile.contract",
+      "file": "test/orca.test.mjs",
+      "name": "a native request confirms only its original send, target and full feedback body",
+      "level": "L1"
+    },
+    {
+      "id": "workflow.receipt.contract",
+      "file": "test/replay-history.test.mjs",
+      "name": "replays a v2 lost dispatch receipt with original-key readback and no second dispatch",
+      "level": "L1"
+    },
+    {
+      "id": "worker.session.contract",
+      "file": "test/issue-controller.test.mjs",
+      "name": "the worker recovers the original session recorded by its controller",
+      "level": "L0"
+    },
+    {
+      "id": "orca.run-create.receipt",
+      "file": "test/orca.test.mjs",
+      "name": "#389 A2 run-create uses the mutation key independently of the transport envelope",
+      "level": "L1"
+    },
+    {
+      "id": "drain.recover.container.contract",
+      "file": "test/lifecycle-drain.test.mjs",
+      "name": "draining container recovers the original intake reservation and rejects a new operation key",
+      "level": "L1"
+    },
+    {
+      "id": "drain.recover.instance.contract",
+      "file": "test/lifecycle-drain.test.mjs",
+      "name": "draining instance recovers the original intake reservation and rejects a new operation key",
+      "level": "L1"
+    }
+  ],
+  "defects": [
+    {
+      "id": "#329",
+      "title": "短暂收件或持续收件时发件终端状态闪断",
+      "beforeSha": "fcab4b395355b7363bda8184dfe2e698ad6d8e90",
+      "fixSha": "ee2560cf815ee1b64c4ebd03e61d508a7f71293d"
+    },
+    {
+      "id": "#306",
+      "title": "排空期间已有任务被拒绝，无法沿原预留恢复",
+      "beforeSha": "7e292193668668427bee4c9fa09e001f9973827d",
+      "fixSha": "3d37cace0c575ae8be84ef552b2973b8a8eda9e3"
+    }
+  ]
+}
