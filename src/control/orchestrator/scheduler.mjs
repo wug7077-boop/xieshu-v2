@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import {
   TERMINAL_RUN_STATUSES,
+  childrenWithinRepository,
   validateFlowDefinition,
 } from '../../platform/contracts/orchestration.mjs';
 import {
   computeRetryDelayMs,
-  evaluateJoin,
   planCompensation,
   readySteps,
 } from '../../domain/orchestrator-kernel.mjs';
@@ -74,13 +74,6 @@ export function createOrchestrator({
     return pool ? pool(fn) : fn();
   }
 
-  function stopLiveSessionsBestEffort(sessions) {
-    if (!adapters.orca?.stopSession || !Array.isArray(sessions) || sessions.length === 0) return;
-    for (const session of sessions) {
-      Promise.resolve(adapters.orca.stopSession(session)).catch(() => {});
-    }
-  }
-
   /**
    * Evaluate open `children_join` waits for `parentRunId` inside the current transaction.
    * Returns any non-terminal sibling child run IDs that should be cascade-cancelled due to
@@ -88,20 +81,9 @@ export function createOrchestrator({
    */
   function evaluateParentJoinsInTx(parentRunId) {
     const parent = store.getRun(parentRunId);
-    if (!parent || TERMINAL_RUN_STATUSES.has(parent.status)) return [];
+    if (!parent || parent.status === 'cancelling' || TERMINAL_RUN_STATUSES.has(parent.status)) return [];
     const openJoins = store.listOpenWaits({ runId: parentRunId, kind: 'children_join' });
-    const siblingsToCancel = [];
-    for (const wait of openJoins) {
-      const childIds = Array.isArray(wait.binding?.childRunIds) ? wait.binding.childRunIds : [];
-      const children = childIds.map(id => store.getRun(id)).filter(Boolean);
-      const outcome = evaluateJoin(wait.binding?.policy ?? 'all', children, { failFast: wait.binding?.failFast ?? true });
-      if (!outcome.settled) continue;
-      store.resolveWait(wait.waitId, outcome, 'kernel');
-      for (const child of children) {
-        if (!TERMINAL_RUN_STATUSES.has(child.status)) siblingsToCancel.push(child.runId);
-      }
-    }
-    return siblingsToCancel;
+    return openJoins.flatMap(wait => store.reconcileKernelWait(wait.waitId));
   }
 
   function cancelEarlySettledSiblings(siblingIds) {
@@ -118,7 +100,7 @@ export function createOrchestrator({
     const active = store.listRuns({ status: ['running', 'queued', 'waiting', 'cancelling'], limit: 500 });
     for (const run of active) {
       if (run.status === 'cancelling') {
-        cancelRun(run.runId, { actor: 'kernel', reason: 'recovered-cancel' });
+        store.updateRun(run.runId, { nextTickAt: 0 });
         continue;
       }
       const steps = store.getSteps(run.runId);
@@ -139,11 +121,7 @@ export function createOrchestrator({
 
     // Reconcile orphaned `resource_lock` waits whose lock is already free or owned by this run.
     for (const wait of store.listOpenWaits({ kind: 'resource_lock' })) {
-      const resourceKey = wait.binding?.resourceKey;
-      const holder = resourceKey ? store.getLock(resourceKey) : null;
-      if (!holder || holder.ownerRunId === wait.runId) {
-        store.resolveWait(wait.waitId, { resourceKey, released: true, recovered: true }, 'kernel');
-      }
+      store.reconcileKernelWait(wait.waitId);
     }
 
     // Reconcile open `children_join` waits in case a child terminated right before crash.
@@ -166,7 +144,11 @@ export function createOrchestrator({
     priority = 0,
   }) {
     const flow = getFlow(flowType);
-    const plan = flow.initialPlan(input, configSnapshot);
+    if (flowType === 'parent-multi-agent' && Array.isArray(input.children) &&
+        !childrenWithinRepository(repository, input.children)) {
+      throw Object.assign(new Error('子任务超出父任务仓库范围'), { status: 403, code: 'scope-denied' });
+    }
+    const plan = flow.initialPlan(input, configSnapshot, parentRunId ? store.getRun(parentRunId) : null);
     const run = store.transaction(() => {
       const created = store.createRun({
         runId,
@@ -201,33 +183,29 @@ export function createOrchestrator({
   }
 
   function cancelRun(runId, opts = {}) {
-    const { result, liveSessions, siblingsToCancel } = store.transaction(() => {
+    const { result, siblingsToCancel } = store.transaction(() => {
       const target = store.getRun(runId);
-      const family = target ? store.listRuns({ rootRunId: target.rootRunId, limit: 1000 }) : [];
-      const sessionsBefore = family.flatMap(r => store.listAgentSessions(r.runId))
-        .filter(s => !['released', 'stopped'].includes(s.status));
-      const cancelResult = store.cancelRunTree(runId, opts);
-      const cancelledSet = new Set(cancelResult.cancelledRunIds);
-      const cancelledSessions = sessionsBefore.filter(s => cancelledSet.has(s.runId));
-      const siblings = target?.parentRunId ? evaluateParentJoinsInTx(target.parentRunId) : [];
-      return { result: cancelResult, liveSessions: cancelledSessions, siblingsToCancel: siblings };
+      const result = store.cancelRunTree(runId, { ...opts, inFlight });
+      const siblingsToCancel = target?.parentRunId ? evaluateParentJoinsInTx(target.parentRunId) : [];
+      return { result, siblingsToCancel };
     });
-    for (const cancelledId of result.cancelledRunIds) {
-      inFlight.get(cancelledId)?.controller.abort(new Error(opts.reason ?? 'cancelled'));
+    for (const id of result.cancellingRunIds) {
+      inFlight.get(id)?.controller.abort(new Error(opts.reason ?? 'cancelled'));
     }
-    stopLiveSessionsBestEffort(liveSessions);
     cancelEarlySettledSiblings(siblingsToCancel);
     nudge();
     return result;
   }
 
   function finalizeRun(run, status, { error = null, summary } = {}) {
-    const { updated, liveSessions, siblingsToCancel } = store.transaction(() => {
+    const { updated, siblingsToCancel } = store.transaction(() => {
       store.cancelOpenWaits(run.runId);
-      const activeSessions = store.listAgentSessions(run.runId)
-        .filter(session => !['released', 'stopped'].includes(session.status));
-      for (const session of activeSessions) {
-        store.upsertAgentSession({ ...session, status: 'released' });
+      if (store.pendingSessionLaunch(run) || store.liveSessions(run.runId).length) {
+        const pendingTerminal = { status, error, summary };
+        return {
+          updated: store.updateRun(run.runId, { status: 'cancelling', error: { pendingTerminal }, nextTickAt: 0 }),
+          siblingsToCancel: [],
+        };
       }
       store.releaseLocksByRun(run.runId);
       const next = store.updateRun(run.runId, { status, error, nextTickAt: null });
@@ -238,9 +216,9 @@ export function createOrchestrator({
         data: { status, ...(error && { error }) },
       });
       const siblings = next.parentRunId ? evaluateParentJoinsInTx(next.parentRunId) : [];
-      return { updated: next, liveSessions: activeSessions, siblingsToCancel: siblings };
+      return { updated: next, siblingsToCancel: siblings };
     });
-    stopLiveSessionsBestEffort(liveSessions);
+    if (updated.status === 'cancelling') return updated;
     cancelEarlySettledSiblings(siblingsToCancel);
     onNotify?.({ type: 'run.terminal', run: updated });
     return updated;
@@ -277,11 +255,14 @@ export function createOrchestrator({
       }
       if (directives.forkChildren) {
         const { stepId, children, policy = 'all', failFast = true } = directives.forkChildren;
+        if (!childrenWithinRepository(current.repository, children)) {
+          return finalizeRun(current, 'failed', { error: { code: 'scope-denied', message: '子任务超出父任务仓库范围' } });
+        }
         const childRunIds = [];
         for (const spec of children) {
           const child = startRun({
             flowType: spec.flowType,
-            repository: spec.repository ?? current.repository,
+            repository: current.repository,
             externalRef: spec.externalRef ?? null,
             threadId: spec.threadId ?? current.threadId,
             parentRunId: current.runId,
@@ -376,16 +357,45 @@ export function createOrchestrator({
     return finalRun;
   }
 
-  function releaseTerminalResidue(runId) {
-    const liveSessions = store.transaction(() => {
-      const current = store.getRun(runId);
-      if (!current || !TERMINAL_RUN_STATUSES.has(current.status)) return [];
-      const active = store.listAgentSessions(runId).filter(s => !['released', 'stopped'].includes(s.status));
-      for (const s of active) store.upsertAgentSession({ ...s, status: 'released' });
-      store.releaseLocksByRun(runId);
-      return active;
+  // Host I/O happens outside the transaction. A restart resumes cleanup, never the business step.
+  async function settleSessions(runId) {
+    try {
+      const step = store.pendingSessionLaunch(store.getRun(runId));
+      if (step) await withPool('orca', () => adapters.orca.reconcileLaunch({ store, step }));
+      for (const session of store.liveSessions(runId)) {
+        await withPool('orca', () => adapters.orca.release({ store, session, releaseLock: false }));
+      }
+    } catch (error) {
+      const run = store.getRun(runId);
+      const attempt = (run.error?.attempt ?? 0) + 1;
+      const detail = { code: 'session-release-unconfirmed', message: error.message, attempt };
+      store.updateRun(runId, {
+        error: { ...run.error, ...detail }, nextTickAt: now() + computeRetryDelayMs(attempt),
+      });
+      if (attempt === 1) {
+        store.appendEvent({ runId, rootRunId: run.rootRunId, eventType: 'session.release-pending',
+          summary: '会话停止尚未确认，保留资源锁', data: detail });
+        onError(error);
+      }
+      return;
+    }
+    const run = store.getRun(runId);
+    const terminal = run.error?.pendingTerminal;
+    if (terminal) {
+      finalizeRun(run, terminal.status, terminal);
+      return;
+    }
+    const siblings = store.transaction(() => {
+      if (store.finishCancellation(runId) === null) {
+        store.updateRun(runId, { nextTickAt: now() + pollIntervalMs });
+        return [];
+      }
+      if (!run.parentRunId) return [];
+      const parent = store.getRun(run.parentRunId);
+      if (parent.status === 'cancelling') store.updateRun(parent.runId, { nextTickAt: 0 });
+      return evaluateParentJoinsInTx(parent.runId);
     });
-    stopLiveSessionsBestEffort(liveSessions);
+    cancelEarlySettledSiblings(siblings);
   }
 
   // A flow may replace failure with an explicit recovery (e.g. a deployment rollback).
@@ -403,7 +413,7 @@ export function createOrchestrator({
     const promise = Promise.resolve().then(async () => {
       try {
         let run = store.getRun(runId);
-        if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return;
+        if (!run || run.status === 'cancelling' || TERMINAL_RUN_STATUSES.has(run.status)) return;
         const flow = getFlow(run.flowType);
 
         // 1. Check if any previously open waits have been resolved and hand them to onTransition.
@@ -428,7 +438,7 @@ export function createOrchestrator({
             );
             return applyDirectives(store.getRun(runId), directives ?? {});
           });
-          if (TERMINAL_RUN_STATUSES.has(run.status)) return;
+          if (run.status === 'cancelling' || TERMINAL_RUN_STATUSES.has(run.status)) return;
         }
 
         // 2. If still waiting on an open wait, check expiration or park until resolved.
@@ -463,7 +473,7 @@ export function createOrchestrator({
             );
             return applyDirectives(store.getRun(runId), directives ?? {});
           });
-          if (!run || TERMINAL_RUN_STATUSES.has(run.status)) return;
+          if (!run || run.status === 'cancelling' || TERMINAL_RUN_STATUSES.has(run.status)) return;
         }
 
         // 3. Pick next ready DAG step(s) and execute.
@@ -521,15 +531,9 @@ export function createOrchestrator({
           };
         }
 
-        if (controller.signal.aborted) {
-          releaseTerminalResidue(runId);
-          return;
-        }
+        if (controller.signal.aborted) return;
         const freshRun = store.getRun(runId);
-        if (!freshRun || TERMINAL_RUN_STATUSES.has(freshRun.status)) {
-          releaseTerminalResidue(runId);
-          return;
-        }
+        if (!freshRun || freshRun.status === 'cancelling' || TERMINAL_RUN_STATUSES.has(freshRun.status)) return;
         const latestStep = store.getStep(runId, step.stepId) ?? marked;
 
         if (result?.status === 'lock-wait') {
@@ -655,7 +659,13 @@ export function createOrchestrator({
       } catch (error) {
         onError(error);
       } finally {
-        inFlight.delete(runId);
+        try {
+          if (store.getRun(runId)?.status === 'cancelling') await settleSessions(runId);
+        } catch (error) {
+          onError(error);
+        } finally {
+          inFlight.delete(runId);
+        }
       }
     });
 

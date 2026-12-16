@@ -110,7 +110,7 @@ test('[B2][B8] read-only reviewer release preserves coder worktree lock; dead re
         }
         return { ok: true };
       },
-      async releaseSession() {},
+      async releaseSession() { return { ok: true }; },
     },
   });
 
@@ -241,7 +241,7 @@ test('[B4][B5][B15] lock-wait race recovery, mid-spawn cancel zero-leak, and sto
       },
       async observeSession() { return { state: 'working' }; },
       async sendMessage() { return { ok: true }; },
-      async releaseSession(arg) { releasedTransportSessions.push(arg.sessionId); },
+      async releaseSession(arg) { releasedTransportSessions.push(arg.sessionId); return { ok: true }; },
     },
   });
 

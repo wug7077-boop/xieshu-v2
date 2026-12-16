@@ -505,7 +505,7 @@ test('E2E: 4330 HTTP /api/runs, /api/waits/:id/resolve, /api/locks, and SSE /api
 
   const resolved = await fetch(`${server.url}/api/waits/${wait.waitId}/resolve`, {
     method: 'POST', headers,
-    body: JSON.stringify({ action: 'approve', repository: 'org/http', decisionId: 'd-http-1' }),
+    body: JSON.stringify({ action: 'approve', ...wait.binding, decisionId: 'd-http-1' }),
   }).then(r => r.json());
   assert.equal(resolved.wait.status, 'resolved');
 

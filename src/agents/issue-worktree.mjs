@@ -133,7 +133,7 @@ async function findIssueTree(plan, run) {
   return {tree, observedHead: shown.result.worktree.head};
 }
 
-async function recoverFromWorkspace(plan, run, agent) {
+export async function recoverFromWorkspace(plan, run, agent = plan.agent ?? configuredAgent()) {
   const {tree, observedHead} = await findIssueTree(plan, run);
   const sessionId = await journaledSession(tree, plan.repoPath, plan.prompt, run, {agent});
   return { ok: true, result: { worktree: tree,

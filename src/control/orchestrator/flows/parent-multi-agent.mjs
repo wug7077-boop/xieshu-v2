@@ -17,7 +17,6 @@ export const parentMultiAgentFlow = {
         failFast: input.failFast ?? true,
         childrenSpecs: input.children ?? [],
         leadBrief: input.leadBrief ?? null,
-        joinResult: null,
       },
       steps: [
         ...(hasStaticChildren
@@ -74,7 +73,11 @@ export const parentMultiAgentFlow = {
     }
 
     if (step.stepId === 'aggregate') {
-      const join = ctx.joinResult ?? { ok: true, summary: { total: 0, completedIds: [], failedIds: [] } };
+      const wait = store.latestResolvedWait(run.runId, 'join_children');
+      const join = store.readJoin(wait)?.outcome;
+      if (wait?.resolvedBy !== 'kernel' || !join?.settled) {
+        return { status: 'failed', error: { code: 'unconfirmed-join', message: '缺少内核核实的子任务汇聚结果' } };
+      }
       const allArtifacts = store.listArtifacts(run.rootRunId);
       const items = [
         ...(join.summary?.completedIds ?? []).map(id => ({ id, title: `子任务 ${id.slice(0, 8)}`, status: 'pass', source: 'agent' })),
@@ -83,7 +86,7 @@ export const parentMultiAgentFlow = {
       return {
         status: 'completed',
         output: {
-          ok: join.ok,
+          join,
           artifactCount: allArtifacts.length,
           checklist: { items },
         },
@@ -118,20 +121,17 @@ export const parentMultiAgentFlow = {
       };
     }
 
-    if (trigger.type === 'wait.resolved' && trigger.wait?.kind === 'children_join') {
-      return { setContext: { joinResult: trigger.wait.resolution } };
-    }
-
     if (trigger.type === 'step.completed' && trigger.stepId === 'aggregate') {
       const artifacts = [{ name: 'multi_agent_summary', kind: 'checklist', payload: trigger.output.checklist }];
-      if (!trigger.output.ok) {
+      if (!trigger.output.join.ok) {
         return {
           recordArtifacts: artifacts,
-          failRun: { reason: 'multi-agent-children-failed', joinResult: ctx.joinResult },
+          failRun: { reason: 'multi-agent-children-failed', joinResult: trigger.output.join },
         };
       }
       return {
         recordArtifacts: artifacts,
+        setContext: { joinResult: trigger.output.join },
         completeRun: { summary: `并行协作完成（${trigger.output.checklist.items.length} 个子任务）` },
       };
     }

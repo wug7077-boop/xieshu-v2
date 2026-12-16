@@ -14,6 +14,8 @@
 
 本仓维护 V2 产品和试验插件。真实 GitHub 副作用的验收使用明确选定的目标仓库。独立试点在 [xieshu-v2-pilot](https://github.com/wug7077-boop/xieshu-v2-pilot)。V1 的业务规则、反例和试验归档供历史回读。S12 已覆盖本机同一工作树的写入排他。父任务派发多个切片和 lead 更换按后续阶段分别验收。当前单 PR 的交付终点是托管端确认合入，部署与业务生效各需另取环境证据。使用 [部署流程](docs/how-to/delivery-cli.md#生产发布裁决与回滚)时，批准须匹配目标环境。部署与回滚回执丢失时只按原操作键核对。回滚前须确认版本归属，回滚后须核实恢复版本并通过健康检查。[组件职责与编排路径](docs/reference/architecture.md#组件职责与编排路径) · [失败后怎样恢复](docs/reference/architecture.md#外部操作的裁决与恢复)
 
+[多任务协作](docs/how-to/delivery-cli.md#调查审批子任务与取消)限定在父任务仓库。调查审批绑定草稿版本和实际简报，子任务由内核汇聚。取消时要等原会话结束并确认写锁已释放，才能让下一位写者进入同一工作树。
+
 ## 方案与进度
 
 - 父单只需核对子单 PR 合入时，登记 `verify-merge`，原主会话可用 [`communication continuation-verify`](docs/how-to/operator-communication-delegation.md#工单主会话自动续办) 对照原 Run 与 GitHub，生成摘要并回传。部署和业务验收另行取证。

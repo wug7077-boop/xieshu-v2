@@ -67,6 +67,14 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 运行 `npm run test:integration` 验证临时 SQLite、4330 路由、DSH 看板、冷重启恢复和多流程调度。Orca 与 GitHub 使用隔离响应。
 
+### 调查审批、子任务与取消
+
+在编排看板核对主题、草稿版本和只读调查简报。通过 `xieshu run resolve` 批准或拒绝时，从当前等待项的 `binding` 原样复制 `repository`、`topic`、`draftVersion`、`scopeDigest`，并提供 `action` 和唯一的 `decisionId`。绑定不符会返回 409。旧版调查卡缺少绑定时，取消原任务并重新发起调查。项目必须在派发时开启 `clarification.enabled`。
+
+并行计划的所有子任务都应使用父任务的仓库，可以省略子任务的 `repository`。内核根据子任务状态处理 `children_join`，根据锁的实际归属处理 `resource_lock`。两者不接受人工裁决。
+
+执行 `xieshu run cancel <runId>` 后，`cancelledRunIds` 列出已取消的任务，`cancellingRunIds` 列出仍在回收的任务。存在待回收任务时接口返回 202。使用 `xieshu run show <runId>` 核对原会话和锁。普通 Orca 聊天仍在工作时，守护进程会等待该轮结束。需要提前中止时，在 Orca 核对原会话并停止该轮，等待守护进程确认。出现 `session-release-unconfirmed` 时保留工作树与原始回执，避免另起写者。
+
 ### 生产发布裁决与回滚
 
 使用已接入部署器的 `deploy-verify` 流程时，从编排看板核对生产环境与候选。看板会随批准或拒绝回传绑定的 `environment`。使用 `xieshu run resolve <waitId> <裁决.json>` 时，带上等待项中的 `repository`、完整 `sha` 和原样的 `environment`，并设置唯一 `decisionId` 和 `action`（`approve` 或 `reject`）。环境缺失或不匹配会返回 409，原等待项保留。单 PR 合并审批无需填写环境。
