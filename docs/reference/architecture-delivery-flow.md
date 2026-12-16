@@ -22,6 +22,18 @@
 
 相关源码：[纯微编排内核](../../src/domain/orchestrator-kernel.mjs) · [调度器](../../src/control/orchestrator/scheduler.mjs) · [单 PR 交付流](../../src/control/orchestrator/flows/single-pr-delivery.mjs) · [多 Agent 协作流](../../src/control/orchestrator/flows/parent-multi-agent.mjs) · [Orca 会话适配器](../../src/control/orchestrator/adapters/orca-session.mjs)
 
+### 部署与验收回执
+
+`deploy-verify` 使用运行环境提供的部署器。预发和生产按相同规则执行。调用 `deploy` 或 `rollback` 前，流程在 SQLite 步骤中提交 `pending_op_key`，再把 `opKey`、`action`、`repository`、`environment`、`runId` 和完整 `targetSha` 传给部署器。部署器应按操作键保留结果。
+
+| 时点 | 部署器须提供的证据 | 流程如何处理 |
+|---|---|---|
+| 写入返回 | `ok: true`，部署返回实际 `deployedSha`，回滚返回实际 `restoredSha` | 实际版本须等于目标。回执中给出的仓库、环境、任务、操作和版本信息必须一致。结果不明或冲突时不推断写入成功，也不自动覆盖环境 |
+| 超时或重启 | `readOperation` 接收上述六个字段，最终回执还须返回原 `opKey` | 暂无结果可返回 `null` 或 `{ status: 'pending' }`。流程退避后继续回读，不重发写入。缺少回读能力时保留原键并以 `deployment-receipt-unknown` 结束 |
+| 健康检查 | `verify` 接收仓库、环境、任务、目标版本和 `phase`（`deploy` 或 `rollback`），须明确返回 `ok: true`。可附标准 `items` 清单，条目仅允许通过或已豁免 | 失败、待定或格式错误的条目均阻断放行。确认恢复版本后持久化该结果，健康检查超时只重试检查。检查通过才写入回滚产物和验收清单 |
+
+[部署回执与重启回归](../../test/orchestrator-deployment.test.mjs)
+
 ### 部署回滚的版本归属
 
 部署器在 `deploy` 时记录传入的 `runId` 和实际部署的完整 SHA。预发验收后释放锁，其他任务可在等待生产裁决时发布。回滚重新取得锁后，流程通过 `readDeployment({ repository, environment })` 读取当前 `{ runId, deployedSha }`。归属或 SHA 不匹配、缺少读取能力或返回空结果时，流程以 `rollback-ownership-conflict` 结束，保留冲突信息且不写回滚成功产物。

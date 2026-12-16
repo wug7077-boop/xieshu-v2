@@ -73,6 +73,8 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 拒绝后不发布生产。提供了 `previousSha` 时，流程尝试回滚预发。若出现 `rollback-ownership-conflict`，先用 `xieshu run show <runId>` 查看环境、预期版本和回读结果，再核对当前发布任务，避免覆盖后续发布。[部署器约定](../reference/architecture-delivery-flow.md#部署回滚的版本归属)
 
+部署或回滚超时后，用 `xieshu run show <runId>` 查看步骤的 `pendingOpKey`。流程沿该键回读，期间不要重新发起发布。若出现 `deployment-receipt-unknown`，用原键在部署端查明执行结果。若出现 `deployment-target-mismatch`，核对错误中的 `field`、`expected` 和 `observed`。回滚时同时查看 `rollback_<环境>` 和 `verify_rollback_<环境>` 两份产物，分别确认恢复版本和健康检查。[回执要求](../reference/architecture-delivery-flow.md#部署与验收回执)
+
 ## 何时用 strict、何时用 open
 
 | 场景 | 路径模式 | 范围与检查 |

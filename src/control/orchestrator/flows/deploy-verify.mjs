@@ -1,4 +1,101 @@
-import { envLockKey } from '../../../platform/contracts/orchestration.mjs';
+import { envLockKey, SHA_PATTERN, validateArtifactPayload } from '../../../platform/contracts/orchestration.mjs';
+
+function failure(code, message, details) {
+  return { status: 'failed', error: { code, message, ...details } };
+}
+
+// Fields echoed by the adapter must agree with the request, including on readback.
+function targetConflict(receipt, target, requiredSha) {
+  const fields = { ...target, deployedSha: target.targetSha, restoredSha: target.targetSha };
+  for (const [field, expected] of Object.entries(fields)) {
+    const observed = receipt?.[field];
+    if ((field === requiredSha || observed !== undefined) && observed !== expected) {
+      return failure('deployment-target-mismatch', `部署回执的 ${field} 与请求不符`, {
+        environment: target.environment, field, expected, observed: observed ?? null,
+      });
+    }
+  }
+}
+
+async function verifyTarget(deployer, target, phase) {
+  if (typeof deployer.verify !== 'function') return failure('adapter-not-configured', '部署器缺少健康验收能力');
+  const res = await deployer.verify({ ...target, phase });
+  const conflict = targetConflict(res, target);
+  if (conflict) return conflict;
+  const items = res?.items === undefined ? [] : res.items;
+  const media = res?.media ?? [];
+  try {
+    validateArtifactPayload('checklist', { items });
+    if (!Array.isArray(media)) throw new TypeError('验收媒体须为数组');
+    for (const entry of media) validateArtifactPayload('media', entry);
+  } catch (error) {
+    return failure('invalid-verification-receipt', error.message);
+  }
+  if (res?.ok !== true || items.some(item => !['pass', 'waived'].includes(item.status))) {
+    return failure('verification-failed', res?.reason ?? `${target.environment} 健康验收未通过`, { items });
+  }
+  const output = { environment: target.environment, items, media };
+  if (phase === 'rollback') output.restoredSha = target.targetSha;
+  return { status: 'completed', output };
+}
+
+async function changeDeployment(step, run, target, action, { store, deployer }, signal) {
+  const { repository, environment, targetSha, runId } = target;
+  const rollback = action === 'rollback';
+  signal?.throwIfAborted();
+  const resourceKey = envLockKey(repository, environment);
+  const lock = store.acquireLock(resourceKey, runId, { meta: { environment, targetSha, rollback } });
+  if (!lock.acquired) return { status: 'lock-wait', resourceKey, holder: lock.holder };
+
+  const opKey = `${step.stepId}:${runId}:${environment}:${targetSha}`;
+  const request = { ...target, opKey, action };
+  const ctx = run.context;
+  let receipt;
+  if (step.pendingOpKey) {
+    if (step.pendingOpKey !== opKey) return failure('deployment-operation-mismatch', '待核对的操作与本次发布不符');
+    if (rollback && step.pendingOpMeta?.restoredSha === targetSha) {
+      return verifyTarget(deployer, target, 'rollback');
+    }
+    if (typeof deployer.readOperation !== 'function') return failure('deployment-receipt-unknown', '缺少按原操作键回读部署回执的能力', { opKey });
+    receipt = await deployer.readOperation(request);
+  } else {
+    // An existing deploy lock retains its metadata. A newly acquired rollback
+    // lock needs an ownership check before the first write, never after it.
+    if (rollback && lock.lock.meta.rollback) {
+      const current = await deployer.readDeployment?.({ repository, environment });
+      const owner = { ...target, targetSha: ctx.targetSha };
+      if (current?.runId !== runId || targetConflict(current, owner, 'deployedSha')) {
+        return failure('rollback-ownership-conflict', '无法确认环境仍属于本次发布，已停止回滚', {
+          environment, expectedSha: ctx.targetSha, observedSha: current?.deployedSha ?? null,
+          observedRunId: current?.runId ?? null, observedEnvironment: current?.environment ?? null,
+        });
+      }
+    }
+    signal?.throwIfAborted();
+    store.upsertStep({ ...step, pendingOpKey: opKey });
+    receipt = rollback
+      ? await deployer.rollback({ ...request, failedSha: ctx.targetSha, expectedRunId: runId })
+      : await deployer.deploy({ ...request, previousSha: ctx.previousSha });
+  }
+
+  const pending = receipt == null || receipt.status === 'pending';
+  if (step.pendingOpKey && !pending && receipt.opKey !== opKey) {
+    return failure('deployment-operation-mismatch', '回读结果缺少匹配的操作键', { opKey });
+  }
+  const requiredSha = rollback ? 'restoredSha' : 'deployedSha';
+  const conflict = targetConflict(receipt, request, !pending && receipt.ok === true ? requiredSha : null);
+  if (conflict) return conflict;
+  if (pending) return { status: 'retry', error: { code: 'deployment-receipt-pending', message: '等待原操作回执', opKey } };
+  if (receipt.ok !== true) {
+    return failure('invalid-deployment-receipt', receipt.reason ?? '缺少目标版本的成功回执', { environment, targetSha, opKey });
+  }
+  if (!rollback) return { status: 'completed', output: { environment, deployedSha: receipt.deployedSha, url: receipt.url ?? null } };
+
+  // A health probe may time out after a confirmed restore. Retry only the probe.
+  signal?.throwIfAborted();
+  store.upsertStep({ ...step, pendingOpKey: opKey, pendingOpMeta: { restoredSha: receipt.restoredSha } });
+  return verifyTarget(deployer, target, 'rollback');
+}
 
 /**
  * Extension Flow #4: Automated Deployment & Target-Environment Verification.
@@ -58,36 +155,11 @@ export const deployVerifyFlow = {
 
   async executeStep(step, run, { store, deployer, withPool }, signal) {
     const ctx = run.context;
-    const stagingLock = envLockKey(run.repository, ctx.stagingEnv);
-    const prodLock = ctx.prodEnv ? envLockKey(run.repository, ctx.prodEnv) : null;
     if (step.stepId !== 'approve_prod' && !deployer) {
       throw Object.assign(new Error('缺少必填编排适配器：deployer'), {
         retryable: false,
         code: 'adapter-not-configured',
       });
-    }
-
-    if (step.stepId === 'deploy_staging') {
-      const lock = store.acquireLock(stagingLock, run.runId, { meta: { environment: ctx.stagingEnv, targetSha: ctx.targetSha } });
-      if (!lock.acquired) return { status: 'lock-wait', resourceKey: stagingLock, holder: lock.holder };
-      const res = await withPool('deploy', () => deployer.deploy({
-        repository: run.repository, environment: ctx.stagingEnv, runId: run.runId, targetSha: ctx.targetSha, previousSha: ctx.previousSha,
-      }));
-      if (!res.ok) return { status: 'failed', error: { message: res.reason ?? 'staging-deploy-failed' } };
-      return { status: 'completed', output: { environment: ctx.stagingEnv, deployedSha: res.deployedSha ?? ctx.targetSha, url: res.url ?? null } };
-    }
-
-    if (step.stepId === 'verify_staging') {
-      const res = await withPool('deploy', () => deployer.verify({
-        repository: run.repository, environment: ctx.stagingEnv, targetSha: ctx.targetSha,
-      }));
-      if (!res.ok) {
-        return {
-          status: 'failed',
-          error: { message: res.reason ?? 'staging-verify-failed', items: res.items ?? [] },
-        };
-      }
-      return { status: 'completed', output: { environment: ctx.stagingEnv, items: res.items ?? [], media: res.media ?? [] } };
     }
 
     if (step.stepId === 'approve_prod') {
@@ -117,50 +189,23 @@ export const deployVerifyFlow = {
           approval.binding.sha !== ctx.targetSha) {
         return { status: 'failed', error: { code: 'invalid-production-approval', message: '缺少与本次生产发布匹配的批准' } };
       }
-      const lock = store.acquireLock(prodLock, run.runId, { meta: { environment: ctx.prodEnv, targetSha: ctx.targetSha } });
-      if (!lock.acquired) return { status: 'lock-wait', resourceKey: prodLock, holder: lock.holder };
-      const res = await withPool('deploy', () => deployer.deploy({
-        repository: run.repository, environment: ctx.prodEnv, runId: run.runId, targetSha: ctx.targetSha, previousSha: ctx.previousSha,
-      }));
-      if (!res.ok) return { status: 'failed', error: { message: res.reason ?? 'prod-deploy-failed' } };
-      return { status: 'completed', output: { environment: ctx.prodEnv, deployedSha: res.deployedSha ?? ctx.targetSha, url: res.url ?? null } };
     }
 
-    if (step.stepId === 'verify_prod') {
-      const res = await withPool('deploy', () => deployer.verify({
-        repository: run.repository, environment: ctx.prodEnv, targetSha: ctx.targetSha,
-      }));
-      if (!res.ok) return { status: 'failed', error: { message: res.reason ?? 'prod-verify-failed', items: res.items ?? [] } };
-      return { status: 'completed', output: { environment: ctx.prodEnv, items: res.items ?? [] } };
+    const match = /^(deploy|verify|rollback)_(staging|prod)$/.exec(step.stepId);
+    if (!match) return failure('unknown-deployment-step', `未知部署步骤：${step.stepId}`);
+    const [, action, stage] = match;
+    const environment = stage === 'prod' ? ctx.prodEnv : ctx.stagingEnv;
+    const targetSha = action === 'rollback' ? ctx.previousSha : ctx.targetSha;
+    if (typeof targetSha !== 'string' || !SHA_PATTERN.test(targetSha)) return failure('invalid-deployment-sha', '发布目标须为完整 SHA');
+    const target = { repository: run.repository, environment, targetSha, runId: run.runId };
+    if (action === 'verify') {
+      // Completed steps from older versions may contain a different deployed SHA.
+      const deployed = store.getStep(run.runId, `deploy_${stage}`).output;
+      const conflict = targetConflict(deployed, target, 'deployedSha');
+      if (conflict) return conflict;
+      return withPool('deploy', () => verifyTarget(deployer, target, 'deploy'));
     }
-
-    if (step.stepId === 'rollback_staging' || step.stepId === 'rollback_prod') {
-      const envName = step.stepId === 'rollback_prod' ? ctx.prodEnv : ctx.stagingEnv;
-      const rollbackLock = envLockKey(run.repository, envName);
-      const lock = store.acquireLock(rollbackLock, run.runId, { meta: { environment: envName, rollback: true, targetSha: ctx.previousSha } });
-      if (!lock.acquired) return { status: 'lock-wait', resourceKey: rollbackLock, holder: lock.holder };
-      const target = { repository: run.repository, environment: envName };
-      // Re-entering an existing lock preserves its original metadata. A new rollback
-      // lock means another release could have taken ownership during approval.
-      if (lock.lock.meta.rollback) {
-        const current = await withPool('deploy', () => deployer.readDeployment?.(target));
-        if (current?.runId !== run.runId || current.deployedSha !== ctx.targetSha) {
-          return { status: 'failed', error: {
-            code: 'rollback-ownership-conflict', message: '无法确认环境仍属于本次发布，已停止回滚',
-            environment: envName, expectedSha: ctx.targetSha, observedSha: current?.deployedSha ?? null,
-            observedRunId: current?.runId ?? null,
-          } };
-        }
-      }
-      const res = await withPool('deploy', () => {
-        signal?.throwIfAborted();
-        return deployer.rollback({ ...target, targetSha: ctx.previousSha, failedSha: ctx.targetSha, expectedRunId: run.runId });
-      });
-      if (!res.ok) return { status: 'failed', error: { message: res.reason ?? `rollback-${envName}-failed` } };
-      return { status: 'completed', output: { environment: envName, restoredSha: ctx.previousSha } };
-    }
-
-    return { status: 'failed', error: { message: `未知部署步骤：${step.stepId}` } };
+    return withPool('deploy', () => changeDeployment(step, run, target, action, { store, deployer }, signal));
   },
 
   onTransition(run, steps, _artifacts, trigger) {
@@ -170,8 +215,9 @@ export const deployVerifyFlow = {
 
     if (trigger.type === 'step.failed') {
       const { stepId, error } = trigger;
-      if (error?.code === 'invalid-production-approval') return { failRun: error };
-      if (['deploy_staging', 'verify_staging', 'deploy_prod', 'verify_prod'].includes(stepId) && ctx.previousSha) {
+      // Only compensate a confirmed deployment. An unknown or conflicting
+      // write receipt does not establish ownership of the target environment.
+      if (['verify_staging', 'verify_prod'].includes(stepId) && ctx.previousSha && error?.code !== 'deployment-target-mismatch') {
         return {
           setContext: { rollbackReason: error?.message ?? stepId },
           triggerCompensate: { failedStepId: stepId },
@@ -237,6 +283,8 @@ export const deployVerifyFlow = {
             environment: output.environment, targetSha: output.restoredSha,
             previousSha: ctx.targetSha, status: 'rolled-back', rollbackAvailable: false,
           },
+        }, {
+          name: `verify_rollback_${output.environment}`, kind: 'checklist', payload: { items: output.items },
         }];
         if (pendingCompensates.length === 0) {
           return {

@@ -288,7 +288,7 @@ test('E2E: deploy-verify exclusive env:* lock queuing and Saga rollback compensa
     },
     async rollback({ environment, targetSha }) {
       log.push(`rollback:${environment}:${targetSha.slice(0, 4)}`);
-      return { ok: true };
+      return { ok: true, restoredSha: targetSha };
     },
   };
 
@@ -324,6 +324,7 @@ test('E2E: deploy-verify exclusive env:* lock queuing and Saga rollback compensa
     'deploy:staging:2222',
     'verify:staging:2222',
     'rollback:staging:1111',
+    'verify:staging:1111',
   ]);
 });
 
@@ -338,9 +339,10 @@ async function productionApproval(t, { failProduction = false } = {}) {
       live.set(environment, { deployedSha: targetSha, runId });
       return { ok: true, deployedSha: targetSha };
     },
-    async verify({ environment }) {
+    async verify({ environment, targetSha }) {
       calls.push('verify ' + environment);
-      return { ok: !(failProduction && environment === 'prod') };
+      const deployedSha = live.get(environment).deployedSha;
+      return { ok: !(failProduction && environment === 'prod' && targetSha === SHA_1), deployedSha };
     },
     async readDeployment({ environment }) { return live.get(environment); },
     async rollback({ environment, targetSha, expectedRunId, failedSha }) {
@@ -350,7 +352,7 @@ async function productionApproval(t, { failProduction = false } = {}) {
         return { ok: false, reason: 'deployment changed' };
       }
       live.set(environment, { deployedSha: targetSha });
-      return { ok: true };
+      return { ok: true, restoredSha: targetSha };
     },
   };
   let clock = Date.now();
@@ -368,7 +370,7 @@ test('E2E: deploy-verify production rejection stops forward steps before compens
   const { store, runId, calls, decide, drive } = await productionApproval(t);
   decide({ action: 'reject' });
   const run = await drive(runId);
-  assert.deepEqual(calls, ['deploy staging', 'verify staging', 'rollback staging']);
+  assert.deepEqual(calls, ['deploy staging', 'verify staging', 'rollback staging', 'verify staging']);
   assert.equal(run.status, 'failed');
   assert.equal(run.error.reason, 'prod-approval-rejected');
   assert.equal(run.error.rolledBack, true);

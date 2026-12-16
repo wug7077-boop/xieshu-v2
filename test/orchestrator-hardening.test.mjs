@@ -44,14 +44,15 @@ test('[B1][B8] multi-step Saga rollback runs rollback_prod -> rollback_staging A
       return { ok: true, deployedSha: targetSha, url: `https://${environment}.example` };
     },
     async readDeployment({ environment }) { return deployments.get(environment); },
-    async verify({ environment }) {
-      if (environment === 'prod') return { ok: false, reason: 'prod-smoke-failed', items: [{ id: 'P1', title: 'prod health', status: 'fail', source: 'auto' }] };
+    async verify({ environment, targetSha }) {
+      if (environment === 'prod' && targetSha === SHA_NEW) return { ok: false, reason: 'prod-smoke-failed', items: [{ id: 'P1', title: 'prod health', status: 'fail', source: 'auto' }] };
       return { ok: true, items: [{ id: 'S1', title: 'staging ok', status: 'pass', source: 'auto' }] };
     },
-    async rollback({ environment }) {
+    async rollback({ environment, targetSha }) {
       rollbacks.push(environment);
       lockSnapshotsAtRollback.push({ environment, lock: store.getLock(envLockKey('org/app', environment)) });
-      return { ok: true };
+      deployments.set(environment, { deployedSha: targetSha });
+      return { ok: true, restoredSha: targetSha };
     },
   };
 
