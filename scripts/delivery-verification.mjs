@@ -208,6 +208,10 @@ export function prepareRerunMerge(env) {
   return { baseSha, headSha, testedSha, mergeDate };
 }
 
+function isAncestor(ancestor, descendant) {
+  return spawnSync('git', ['merge-base', '--is-ancestor', ancestor, descendant], { stdio: 'ignore' }).status === 0;
+}
+
 function verificationInput(event, payload, eventSha, testedSha, attempt, mergedBaseSha = '') {
   let headSha, baseSha;
   if (event === 'pull_request') {
@@ -226,7 +230,11 @@ function verificationInput(event, payload, eventSha, testedSha, attempt, mergedB
   }
   if (event === 'pull_request') {
     const parents = git('show', '-s', '--format=%P', testedSha).split(' ');
-    if (parents.length !== 2 || parents[1] !== headSha || (!freshPull && parents[0] !== baseSha)) {
+    if (
+      parents.length !== 2 ||
+      parents[1] !== headSha ||
+      (!freshPull && parents[0] !== baseSha && !isAncestor(baseSha, parents[0]))
+    ) {
       throw new Error('PR 合并快照与目标分支或批准的候选版本不符');
     }
     if (freshPull && mergedBaseSha) {
@@ -234,7 +242,8 @@ function verificationInput(event, payload, eventSha, testedSha, attempt, mergedB
         throw new Error('PR 重测合并快照与最新目标分支不符');
       }
     }
-    // A rerun merges the pinned candidate onto the latest remote target branch in the runner.
+    // GitHub's initial PR merge ref can advance ahead of a stale webhook pull_request.base.sha,
+    // and a rerun merges the pinned candidate onto the latest remote target branch in the runner.
     baseSha = parents[0];
   } else {
     if (headSha !== testedSha) throw new Error('合并队列版本与检出不符');
