@@ -815,9 +815,9 @@ function ciGateSources(manifest, snapshot) {
   if (!manifest?.entrypoints.includes(GATE_PLAN_PATH)) return undefined;
   const orch = manifest.orchestrators.find(o => o.id === snapshot.gatePlan?.orchestrator);
   return {
-    main: manifest.ciBindings.find(b => b.required && b.gates.includes(orch?.id))?.workflow,
+    main: snapshot.gatePlan?.aggregateWorkflow ?? manifest.ciBindings.find(b => b.required && b.gates.includes(orch?.id))?.workflow,
     mainIds: orch?.gates ?? [],
-    quality: manifest.ciBindings.find(b => b.required && !b.gates.includes(orch?.id))?.workflow,
+    quality: snapshot.gatePlan?.aggregateWorkflow ? undefined : manifest.ciBindings.find(b => b.required && !b.gates.includes(orch?.id))?.workflow,
     planDigest: snapshot.planDigest,
   };
 }
@@ -1019,7 +1019,7 @@ async function inspectSingleProject(store, project, {
     manifestStatus: manifestInfo.status,
     manifest: manifestInfo.manifest ? serializeCodeGovernanceManifest(manifestInfo.manifest) : null,
     compliance,
-    gateFlow: governanceFlow(checkout.path, snapshot, manifestInfo.manifest),
+    gateFlow: governanceFlow(checkout.path, snapshot, manifestInfo.manifest, binding?.manifestPath),
     gatePlans: projectGatePlans(checkout.path, manifestInfo.manifest, snapshot, repository, ciCacheState.entry?.report),
     pillars: SEVEN_PILLARS,
     timings: SIX_TIMING_LANES,

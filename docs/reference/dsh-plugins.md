@@ -21,7 +21,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「工作树」/「调查研究」→ `worktrees` / `investigations` | `/xieshu/worktrees/` 与 `/xieshu/investigations/` 经 `project-console` 执行只读盘点与预览。[详述](dsh-plugins-catalog.md#工作树与调查详情) |
 | 「Agent 管理」/「项目配置」/「观察者情报」/「任务对话」→ 4330 | 分别挂载 `/xieshu/{agents,config,observer,communication}/`，经 `@xieshu-v2/daemon-client` 同源代理访问 4330，凭据留在宿主服务端；Claude、Codex 与 Antigravity 三端角色与本机无工具观察者对称接入。[详述](dsh-plugins-catalog.md#任务对话) |
 | 「文档治理（兼容跳转）」→ `document-governance` | 旧 `/xieshu/governance/` 已收口为 308 跳转至 `/xieshu/repo-governance/`，不注册独立侧边栏且与 `governance-worker` 解绑。[详述](dsh-plugins-catalog.md#文档治理) |
-| 「治理中心」→ `repo-governance` → `project-console` + `daemon-client` | `/xieshu/repo-governance/` 提供已接入仓 4 维接管健康总览、单仓 Tab 1「7 大机械治理清单」（来源筛选与 6 时机泳道切换）、[分时机执行计划与七类门禁执行图](../how-to/workbenches.md#多仓治理中心)、Tab 2「文档治理台账」（文档类注入状态条、最近治理提交、5 分区台账、预算进度与断链直定位）、经 4330 代理的策略与豁免操作，以及 3+1 分类处理入口（入口 ② 仅拼装 GitHub `/issues/new?...` 预填链接，零后端写凭据）。[详述](dsh-plugins-catalog.md#多仓治理中心) |
+| 「治理中心」→ `repo-governance` → `project-console` + `daemon-client` | `/xieshu/repo-governance/` 提供项目生命周期、接入结构目录和已接入仓 4 维接管健康总览、单仓 Tab 1「7 大机械治理清单」（来源筛选与 6 时机泳道切换）、[分时机执行计划与七类门禁执行图](../how-to/workbenches.md#多仓治理中心)、Tab 2「文档治理台账」（文档类注入状态条、最近治理提交、5 分区台账、预算进度与断链直定位）、经 4330 代理的策略与豁免操作，以及 3+1 分类处理入口（入口 ② 仅拼装 GitHub `/issues/new?...` 预填链接，零后端写凭据）。[详述](dsh-plugins-catalog.md#多仓治理中心) |
 
 工作台页面共用 `@xieshu-v2/workbench-shell`，各插件装配时登记导航、卸载时释放。工作台只监听本机回环地址，只呈现三层步骤、差异和取证范围；真实交付是否合入仍以托管端对应 PR 与 SHA 为准。
 

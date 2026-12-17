@@ -107,7 +107,36 @@ function sourceReader(root, files, warnings) {
   };
 }
 
-export function governanceFlow(cwd, snapshot, manifest) {
+// 只投影与治理有关的路径和角色。忽略目录中的本地报告由计划回读单独标记。
+function entryFiles(files, manifest, manifestPath, routes, workflows) {
+  const roles = new Map();
+  function add(file, role) {
+    if (!file || file.startsWith('/') || file.split('/').some(part => !part || part === '..' || part === '.')) return;
+    if (!roles.has(file)) roles.set(file, new Set());
+    roles.get(file).add(role);
+  }
+  add(manifestPath, '治理清单');
+  if (manifest?.entrypoints?.includes('docs/gate-plan.json') || files.has('docs/gate-plan.json')) {
+    add('docs/gate-plan.json', manifest?.entrypoints?.includes('docs/gate-plan.json') ? '执行计划' : '计划未登记');
+  }
+  if (files.has('package.json')) add('package.json', '项目脚本');
+  for (const w of workflows) add(w.file, '云端工作流');
+  for (const b of manifest?.ciBindings ?? []) add(b.workflow, '云端工作流');
+  for (const r of routes) {
+    add(r.runner, '执行入口');
+    for (const check of r.checks) add(check.file, '检查实现');
+    for (const mod of r.modules) add(mod.file, '公共模块');
+  }
+  for (const gate of [...(manifest?.gates ?? []), ...(manifest?.extraGates ?? [])]) {
+    add(gate.anchor, '检查实现');
+    for (const file of gate.anchors ?? []) add(file, '关联文件');
+    for (const file of gate.testFiles ?? []) add(file, '门禁自测');
+  }
+  return [...roles].sort(([a], [b]) => a.localeCompare(b)).map(([file, labels]) =>
+    ({ file, roles: [...labels], exists: files.has(file) }));
+}
+
+export function governanceFlow(cwd, snapshot, manifest, manifestPath = 'docs/code-governance.json') {
   if (!snapshot) return null;
   const warnings = new Set();
   const files = new Set(snapshot.files);
@@ -171,8 +200,10 @@ export function governanceFlow(cwd, snapshot, manifest) {
       modules: [...modules].map(([file, users]) => ({ file, users })),
     });
   }
+  const workflows = workflowTriggers(snapshot.workflows, warnings);
   return {
-    hooks: gitHooks(cwd), workflows: workflowTriggers(snapshot.workflows, warnings),
+    hooks: gitHooks(cwd), workflows,
+    entryFiles: entryFiles(files, manifest, manifestPath, routes, workflows),
     routes, warnings: [...warnings],
   };
 }

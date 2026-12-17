@@ -597,3 +597,27 @@ test('门禁执行图分时机显示依赖、告警、上游阻塞与手动专�
   assert.match(body.text, /待取证.*队列单测/);
   assert.deepEqual(app.posts(), []);
 });
+
+test('项目生命周期区分重测和首轮，跳转按时机执行图，接入目录只链接仓内文件', async () => {
+  const app = client({ query: '?repository=team%2Falpha&tab=flow&flowView=lifecycle', respond(path, repo) {
+    if (path.startsWith('./api/detail?')) return ok({ ...detail(repo),
+      ciReceipt: { verified: true }, gateFlow: { hooks: ['pre-commit'], workflows: [], routes: [], warnings: [],
+        entryFiles: [{ file: 'docs/gate-plan.json', roles: ['执行计划'], exists: true },
+          { file: 'scripts/missing.mjs', roles: ['检查实现'], exists: false }] },
+      gatePlans: ['local-ci','pr-ci','merge-queue'].map(timing => ({ timing, command: 'node tests.mjs',
+        attempt: 2, ok: timing === 'pr-ci', manual: [], problems: [], hasReceipt: timing === 'pr-ci',
+        steps: [{ id: 'test', level: 1, scope: '单测', status: 'pass', needs: [], entry: 'unit' }] })),
+    });
+  } });
+  await settle();
+  const box = app.get('gate-flow');
+  assert.match(box.text, /编码.*pre-commit.*本机验收.*未发现 pre-push.*暂无首轮实证.*第 2 次已核验.*合并队列.*部署验收/);
+  app.find('stagePlan', 'pr-ci')[0].dispatch('click');
+  assert.equal(app.location.searchParams.get('timing'), 'pr-ci');
+  assert.match(box.text, /1\/1 通过 · 已核验/);
+  app.find('flowView', 'tree')[0].dispatch('click');
+  assert.match(box.text, /docs\/.*gate-plan.json.*missing.mjs.*本机缺失.*gate-report.json/);
+  assert.deepEqual(box.all().filter(n => n.tag === 'a').map(n => n.href),
+    ['https://github.com/team/alpha/blob/' + sha + '/docs/gate-plan.json']);
+  assert.deepEqual(app.posts(), []);
+});

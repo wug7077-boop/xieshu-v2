@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "orchestrator": "verification",
+  "aggregateWorkflow": ".github/workflows/check.yml",
+  "finalizer": "delivery-checks",
+  "conditional": [
+    "test:integration"
+  ],
+  "supplemental": [
+    "xieshu.experiment",
+    "xieshu.quality-observation"
+  ],
+  "needs": {
+    "test": [
+      "architecture",
+      "hygiene.lockfile-integrity",
+      "hygiene.no-test-only",
+      "typecheck",
+      "xieshu.arch-docs",
+      "xieshu.code-governance",
+      "xieshu.hook-closure"
+    ],
+    "xieshu.orchestrator-hardening": [
+      "architecture",
+      "hygiene.lockfile-integrity",
+      "hygiene.no-test-only",
+      "typecheck",
+      "xieshu.arch-docs",
+      "xieshu.code-governance",
+      "xieshu.hook-closure"
+    ],
+    "test:integration": [
+      "architecture",
+      "hygiene.lockfile-integrity",
+      "hygiene.no-test-only",
+      "typecheck",
+      "xieshu.arch-docs",
+      "xieshu.code-governance",
+      "xieshu.hook-closure"
+    ]
+  },
+  "scopes": {
+    "architecture": "模块依赖与包边界",
+    "hygiene.lockfile-integrity": "工作区依赖和锁文件",
+    "hygiene.no-test-only": "禁止独占测试",
+    "typecheck": "静态语法与导出契约",
+    "xieshu.arch-docs": "架构全景与控制权约束",
+    "xieshu.code-governance": "治理清单与验真规则",
+    "xieshu.hook-closure": "五类 Hook 闭包",
+    "test": "全量单测（云端四分片）",
+    "xieshu.orchestrator-hardening": "内核加固用例（计入全量单测）",
+    "test:integration": "守护进程集成回归（首轮按路径，重测和队列全量）",
+    "xieshu.experiment": "微编排场景试验",
+    "xieshu.quality-observation": "可选质量观测"
+  },
+  "manual": [],
+  "advisory": []
+}
