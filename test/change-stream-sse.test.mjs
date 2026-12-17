@@ -149,7 +149,7 @@ test('agent profile snapshots and deltas require workbench or operator scope', {
   const scopes = ['global', 'repository:' + repo, 'repository:' + otherRepo, 'thread:' + f.first];
   const writeProfiles = effort => {
     for (const scope of scopes) f.writer.putAgentProfile({
-      scope, role: scope.startsWith('thread:') ? 'observer' : 'worker', agent: 'codex', model: 'test-model', effort,
+      scope, role: scope.startsWith('thread:') ? 'observer' : 'lead', agent: 'codex', model: 'test-model', effort,
     });
   };
   writeProfiles('medium');

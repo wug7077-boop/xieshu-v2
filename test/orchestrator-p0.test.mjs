@@ -123,6 +123,8 @@ test('default daemon drives a registered issue via host boundaries and reconcile
         case 'worktree show': return reply({ worktree: tree });
         case 'agent launch':
           assert.match(step().pendingOpKey, /^review:/);
+          assert.deepEqual(args.slice(args.indexOf('--agent'), args.indexOf('--surface')),
+            ['--agent', 'codex', '--model', 'review-model', '--effort', 'high']);
           writes.push('review');
           return reply({ worktreeId: tree.id, outcome: { kind: 'structured', sessionId: reviewer }, prompt: { outcome: 'journaled' } });
         case 'agent read': {
@@ -136,6 +138,7 @@ test('default daemon drives a registered issue via host boundaries and reconcile
     },
     async prepareTree(input, { recover, binding }) {
       plan = input;
+      assert.deepEqual([plan.agent, plan.model, plan.effort], ['claude', 'code-model', 'medium']);
       assert.match(step().pendingOpKey, /^open:/);
       assert.equal(binding(baseSha).pathPolicy.digest, current().context.pathPolicy.digest);
       tree.branch = 'refs/heads/' + input.branch;
@@ -184,6 +187,8 @@ test('default daemon drives a registered issue via host boundaries and reconcile
   daemon = await startXieshuDaemon(options);
   t.after(() => daemon.close());
   daemon.store.save({ profile, state: 'active', repositoryId: 19, workflowBlob: 'f'.repeat(40) });
+  daemon.store.putAgentProfile({scope: 'global', role: 'delivery', agent: 'claude', model: 'code-model', effort: 'medium'});
+  daemon.store.putAgentProfile({scope: 'global', role: 'review', agent: 'codex', model: 'review-model', effort: 'high'});
   ({ runId } = daemon.orchestrator.startRun({ flowType: singlePrDeliveryFlow.type, repository,
     input: { issue: 7 }, externalRef: 'issue:7' }));
   let restarted = false;

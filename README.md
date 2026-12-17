@@ -57,7 +57,7 @@ GitHub 的直接合并 API 只接收候选 SHA。要在托管端也挡住最后�
 
 ## 操作指南与工作台入口
 
-执行策略使用全局、项目和容器三级配置，Agent、模型与强度使用独立角色配置。工作台提供「项目配置」「Agent 管理」「工作树」和「调查研究」。新登记库直接采用现行 Schema。已切权并完成验收的宿主库可在升级后，经维护者单独批准退役冻结旧表。[配置退役决策](docs/adr/0003-retire-flow-plugins-for-container-config.md)
+执行策略使用全局、项目和容器三级配置，[Agent 角色配置](docs/how-to/workbenches.md#agent-配置)分别管理默认值、多 Agent 协调、单工单实施、审查、调查和观察者的 Agent、模型与强度。工作台提供「项目配置」「Agent 管理」「工作树」和「调查研究」。新登记库直接采用现行 Schema。已切权并完成验收的宿主库可在升级后，经维护者单独批准退役冻结旧表。[配置退役决策](docs/adr/0003-retire-flow-plugins-for-container-config.md)
 
 | 任务 | 指南入口 |
 |---|---|

@@ -728,7 +728,7 @@ test('#195 delivery and manual review use repository settings and reconcile the 
   assert.equal(f.store.issueDelegations(f.id)[0].operationId, reserved.operationId);
   assert.deepEqual(f.state.starts.map(start => [start.agent, start.model, start.effort]), [['codex', 'review-code', 'high']]);
 
-  await setAgentProfile({role: 'worker', repository: REPOSITORY, agent: 'claude', model: 'worker-model', effort: 'medium'}, settings);
+  await setAgentProfile({role: 'delivery', repository: REPOSITORY, agent: 'claude', model: 'worker-model', effort: 'medium'}, settings);
   await f.main.delegate(f.id, worker);
   const focused = await f.main.delegate(f.id, {key: 'focused-model', kind: 'review', sha: candidate.sha,
     objective: '核对局部差异', review: {mode: 'focused'}});

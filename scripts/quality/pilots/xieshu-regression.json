@@ -13,6 +13,7 @@
     "feature": "Agent配置",
     "title": "配置读写",
     "selectors": {
+      "reg.f6599a224bc1": "registry retires only obsolete profile keys once and rejects their reuse",
       "reg.2176c431fee5": "4330 authorizes profile reads and commits idempotent scoped writes with changes and receipts",
       "reg.0fc411b3feca": "Orca discovery normalizes installed agents and model metadata, caches success and honors forced refresh",
       "reg.31bb96bf9096": "Orca model discovery returns unavailable on invalid inputs, selector errors, legacy CLI, timeout or malformed payloads",
@@ -1550,6 +1551,7 @@
     "feature": "编排执行",
     "title": "调查审批、子任务汇聚和会话回收",
     "selectors": {
+      "reg.e506b171c0cd": "Lead uses its own profile or default and never inherits investigation",
       "reg.e3f221684fb6": "只有内核可按子任务实际状态汇聚，HTTP 和调用方自称 kernel 都不能裁决",
       "reg.79742077739e": "静态计划、嵌套计划和直接指定父任务都受同一仓库范围约束",
       "reg.a133bcb65c69": "Lead 的动态计划在创建第一个子任务前校验全部后代，越界时父任务明确失败",

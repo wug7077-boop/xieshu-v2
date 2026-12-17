@@ -2,7 +2,6 @@ import { existsSync } from 'node:fs';
 import { bindPathPolicy } from '../domain/path-policy.mjs';
 import { parseProject, projectDigest, requireSinglePrProfile } from '../domain/project.mjs';
 import { isReadinessBlocker, projectHealth } from './project-health.mjs';
-import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { isIssueRevisionAdmissionEnabled, isProjectGitHooksEnabled } from './config-read.mjs';
 import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approval.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';

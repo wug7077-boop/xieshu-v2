@@ -56,7 +56,7 @@
 `@xieshu-v2/agent-profiles` 挂载 `/xieshu/agents/` 并登记导航（`observe`/`experiment` 默认装配，支持 `--profile agent-profiles` 或 `--agent-profiles`；读 `XIESHU_COMMUNICATION_API` 与 `XIESHU_WORKBENCH_CREDENTIAL`）。[插件入口](../../packages/agent-profiles/src/index.mjs) · [独立 profile](../../profiles/dsh/agent-profiles.json)
 
 - 代理仅放行 `GET service`、`GET agents/{catalog,models,profiles}` 与同源 JSON `POST agents/profiles`，4330 校验 `workbench`/`operator` 权限（全局范围须覆盖全部已登记仓库）。回执待核对保留原操作键，同键异载荷返回 409；卸载释放路由、导航并取消在途代理。
-- 角色卡标明生效来源、可选 Agent、模型目录刷新、自定义模型 ID、思维强度联动与恢复继承。验收命令：`npm run workbench -- --profile agent-profiles --dump-config`、`npm run workbench -- --profile observer --agent-profiles --dump-config`、`node --test test/agent-profiles.test.mjs test/workbench-navigation.test.mjs`。
+- 角色卡由共享目录生成，展示默认、协调、实施、审查、调查和观察者配置，标明生效来源、可选 Agent、模型目录刷新、自定义模型 ID、思维强度联动与恢复继承。验收命令：`npm run workbench -- --profile agent-profiles --dump-config`、`npm run workbench -- --profile observer --agent-profiles --dump-config`、`node --test test/agent-profiles.test.mjs test/workbench-navigation.test.mjs`。
 
 ## 容器配置
 

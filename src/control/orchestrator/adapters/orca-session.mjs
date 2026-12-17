@@ -54,7 +54,7 @@ export function createOrcaSessionAdapter({ transport }) {
 
   async function spawn({
     store, run, role, writable = true, worktreePath = null,
-    brief, model = null, pendingOpKey, signal = null,
+    brief, pendingOpKey, signal = null,
   }) {
     const opKey = pendingOpKey ?? `spawn:${run.runId}:${role}`;
 
@@ -91,7 +91,7 @@ export function createOrcaSessionAdapter({ transport }) {
     let launched;
     try {
       launched = recovered?.sessionId ? recovered : await transport.spawnSession({
-        opKey, repository: run.repository, runId: run.runId, role, writable, worktreePath, brief, model, signal,
+        opKey, repository: run.repository, runId: run.runId, role, writable, worktreePath, brief, signal,
       });
     } catch (error) {
       if (error.createUnsent || error.preCreateReadUnavailable) {

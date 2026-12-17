@@ -6,6 +6,7 @@ export { projectStorePath } from '../agents/project-registry.mjs';
 import { projectCommunication } from '../domain/communication.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { parseProject } from '../domain/project.mjs';
+import { agentProfileError, isValidAgentRole } from '../platform/contracts/agent-profiles.mjs';
 import { configError, resolveProjectConfig } from '../platform/contracts/platform-settings.mjs';
 import { containerConfigContract, resolveContainerConfig } from '../platform/contracts/container-config.mjs';
 import { configAuthorityPhase } from './config-authority.mjs';
@@ -72,8 +73,12 @@ function migrateCommunicationThreads(db) {
     PRAGMA legacy_alter_table = OFF;`);
 }
 
+// Only these obsolete profile keys are retired. Historical sessions, claims and receipts keep their roles.
+const retiredProfiles = "role IN ('worker','acceptance','slice','governance')";
+
 function migrateRegistry(db) {
-  if (!registryNeedsSchema(db) && !staleRegistryTriggers(db).length && !identityBackfill(db)) return;
+  if (!registryNeedsSchema(db) && !staleRegistryTriggers(db).length && !identityBackfill(db) &&
+      !db.prepare('SELECT 1 FROM agent_profiles WHERE ' + retiredProfiles + ' LIMIT 1').get()) return;
   atomicWrite(db, () => {
     const stale = staleRegistryTriggers(db);
     if (stale.length || registryNeedsSchema(db)) {
@@ -87,6 +92,7 @@ function migrateRegistry(db) {
           VALUES(?, 'retired', ?)`).run(containerConfigMigrationKey, new Date().toISOString());
       }
     }
+    db.prepare('DELETE FROM agent_profiles WHERE ' + retiredProfiles).run();
     identityBackfill(db, true);
   });
 }
@@ -388,6 +394,7 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
       return rows.map(decode);
     },
     putAgentProfile(record) {
+      if (!isValidAgentRole(record.role)) throw agentProfileError(422, 'invalid-agent-role', '未知 Agent 角色：' + record.role);
       db.prepare(`INSERT INTO agent_profiles VALUES(?,?,?) ON CONFLICT(scope,role) DO UPDATE SET data=excluded.data`)
         .run(record.scope, record.role, JSON.stringify(record));
     },

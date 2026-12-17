@@ -170,11 +170,23 @@ npm run workbench -- --profile communication --port 4329     # 只启动任务�
 npm run project -- agents catalog
 npm run project -- agents models --agent codex --role review --repository owner/repo --refresh
 npm run project -- agents list --repository owner/repo
+npm run project -- agents configure lead --repository owner/repo --agent claude
 npm run project -- agents configure review --repository owner/repo --agent codex --model '<模型ID>' --effort high
 npm run project -- agents reset review --repository owner/repo
 ```
 
-角色显示「与继承值相同」时，可用「恢复继承」跟随上层后续变更。要固定当前选择则保留覆盖。配置或重置时省略 `--repository` 即修改该角色的全局配置。角色按仓库、全局角色、仓库 `default`、全局 `default`、`XIESHU_ORCA_AGENT`、内置 Claude 的顺序选择允许的配置。观察者可在事项级覆盖，候选审查也可回读旧仓级设置。支持 Claude、Codex 和 Antigravity。只读验收和观察者限 Claude 或 Codex，观察者只接受本地执行可用的思维强度。
+| 配置 | 使用时机 |
+|---|---|
+| `default` | 未指定角色配置时提供整组默认值 |
+| `lead` | 多 Agent 父任务未预设子任务时，由协调会话拆解目标 |
+| `delivery` | 单 PR 工单创建实施工作树与会话 |
+| `review` | 为候选提交启动独立审查 |
+| `investigation` | 按已批准的澄清范围派发调查 |
+| `observer` | 在已开启观察者的事项中触发只读核对 |
+
+协调与调查可分别选择模型。仅配置调查时，协调会话仍继承默认值。指定子任务的父任务会直接派发，各子任务按自己的流程选取角色。
+
+角色显示「与继承值相同」时，可用「恢复继承」跟随上层后续变更。要固定当前选择则保留覆盖。配置或重置时省略 `--repository` 即修改该角色的全局配置。角色按仓库、全局角色、仓库 `default`、全局 `default`、`XIESHU_ORCA_AGENT`、内置 Claude 的顺序选择允许的配置。支持 Claude、Codex 和 Antigravity。观察者可在事项级覆盖，只接受本地执行可用的思维强度。
 
 目录读不到时可输入自定义模型 ID。`--model ""` 和 `--effort ""` 分别清除显式模型和强度，交给 Orca 或只读客户端使用默认值。指定思维强度需要显式模型。切换 Agent 会清除旧模型和强度，切换模型会清除旧强度。用 `reset` 恢复整条配置的继承。已经固定执行配置的任务沿原快照办理。
 
