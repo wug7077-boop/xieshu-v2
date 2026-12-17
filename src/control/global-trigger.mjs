@@ -112,6 +112,17 @@ function distributedSkill(spec, home) {
     if (!dir.startsWith(home + path.sep)) return;
     for (let ancestor = path.dirname(dir); ancestor !== home; ancestor = path.dirname(ancestor)) {
       const info = lstat(ancestor);
+      // Orca account homes may share exactly the default Codex skills
+      // directory. This exception only applies to read-only Magpie inspection.
+      const shared = path.join(home, '.codex/skills');
+      if (info?.isSymbolicLink() && info.uid === uid && ancestor === path.dirname(dir) &&
+          spec.id.endsWith('-codex') && file !== spec.path && readlinkSync(ancestor) === shared) {
+        for (const folder of [path.dirname(shared), shared]) {
+          const target = lstat(folder);
+          if (!target?.isDirectory() || target.uid !== uid || (target.mode & 0o002)) return;
+        }
+        continue;
+      }
       if (info && (!info.isDirectory() || info.uid !== uid || (info.mode & 0o002))) return;
     }
     const link = lstat(dir);

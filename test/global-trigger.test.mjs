@@ -184,6 +184,18 @@ test('AC3 conflicting named files and symlinks are visible and preserved', t => 
     assert.deepEqual([result.status, result.managed, result.changed], ['pass', false, false]);
     assert.deepEqual(readFileSync(path.join(linked, 'SKILL.md')), contents);
   }
+  const account = path.join(options.home, '.config/orca/account');
+  mkdirSync(account, {recursive: true});
+  const alias = path.join(account, 'skills');
+  const scoped = {...options, env: {...options.env, CODEX_HOME: account}};
+  symlinkSync(path.dirname(linked), alias);
+  assert.equal(status(scoped, 'skill-codex').reason, 'externally-managed');
+  rmSync(alias);
+  const foreign = path.join(options.home, 'other-skills');
+  mkdirSync(foreign);
+  symlinkSync(library, path.join(foreign, 'xieshu-flow'));
+  symlinkSync(foreign, alias);
+  assert.equal(status(scoped, 'skill-codex').status, 'conflict');
   chmodSync(file, 0o666);
   assert.equal(status(options, 'skill-codex').status, 'conflict');
   chmodSync(file, 0o600);
