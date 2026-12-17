@@ -1,4 +1,4 @@
-import {card, line, link, active, inspection, resourceSummary, tasks, taskRow, deliveryRow} from './overview.js';
+import {card, line, link, active, inspection, needsInspection, resourceSummary, tasks, taskRow, deliveryRow} from './overview.js';
 import {injectionPanel, itemLabel, reasons} from './injection.js';
 import {add, facts, githubLink, stamp, badge, request} from './ui.js';
 import { issueFinalizationPanel } from './issue-finalization.js';
@@ -28,7 +28,8 @@ const operatorForm = q('#operator-form');
 let rows = [];
 const locationParams = new URLSearchParams(location.search);
 let selected = locationParams.get('repo');
-let filterMode = 'all';
+let filterMode = !selected && ['ready','attention'].includes(locationParams.get('filter')) ? locationParams.get('filter') : 'all';
+for (const button of filters) button.setAttribute('aria-pressed', String(button.dataset.filter === filterMode));
 const pageSize = 6;
 let listPage = 1;
 let reading = false;
@@ -53,8 +54,6 @@ const blocking = (row) =>
   row.project.health?.checks.some(
     (check) => check.blocking !== false && check.status !== 'pass',
   );
-const ready = (row) =>
-  row.project.state === 'active' && !row.stale && !blocking(row);
 const injection = injectionPanel({ request, add, badge, onChange() {
   // A background protection read must not replace an open diff or reset the records page.
   if (systemPage) return;
@@ -105,7 +104,7 @@ function business(row) {
   line(capabilities,'工单管理', (row.admission?.issuePolicy?.value === 'required' ? '要求工单格式' : '未要求工单格式') +
     (row.admission?.requireApprovedRevision?.value ? ' · 开工需定稿' : ' · 未强制定稿'),wb?.href('issues',repo));
   line(capabilities,'单 PR 交付',project.profile.workflow ? project.profile.workflow + ' · ' + project.profile.job : '未配置交付检查',
-    wb?.href('precommit',repo),project.profile.workflow ? inspection(row) : ['未配置','neutral']);
+    wb?.href('precommit',repo,{view:'project'}),project.profile.workflow ? ['已配置','info'] : ['未配置','neutral']);
   if (wb?.has('repo-governance')) line(capabilities,'代码与文档治理','检查策略、整改和豁免',wb.href('repo-governance',repo));
   if (wb?.has('quality')) line(capabilities,'测试中心','查看本项目测试快照与覆盖缺口',wb.href('quality',repo));
   const progress = card(area,'在途任务',wb?.href('orchestration',repo));
@@ -172,8 +171,8 @@ function visibleRows() {
       repositoryOf(row).toLowerCase().includes(query) &&
       (filterMode === 'all' ||
         (filterMode === 'ready'
-          ? ready(row)
-          : scanEligible(row) && !ready(row))),
+          ? scanEligible(row) && inspection(row)[1] === 'pass'
+          : needsInspection(row))),
   );
 }
 
@@ -181,6 +180,7 @@ function selectRepository(repository) {
   selected = repository;
   const url = new URL(location.href);
   url.searchParams.set('repo', repository);
+  url.searchParams.delete('filter');
   history.replaceState(history.state, '', url);
 }
 
@@ -199,7 +199,7 @@ function renderList() {
   q('.list').hidden = Boolean(wb && selected);
   if (listing()) {
     for (const [title,count] of [['登记项目',rows.length],['已接入',rows.filter(r=>r.project.state==='active').length],
-      ['已暂停',rows.filter(r=>r.project.state==='paused').length],['检查异常或待复检',rows.filter(r=>inspection(r)[1]!=='pass').length]]) {
+      ['已暂停',rows.filter(r=>r.project.state==='paused').length],['需巡检项目',rows.filter(needsInspection).length]]) {
       const item = add(metrics,'div','','card hub-metric');
       add(item,'span',title);
       add(item,'strong',count);
@@ -590,7 +590,7 @@ function renderDetail(row) {
         ? onboardPlan
         : null;
   resume.hidden = !planId;
-  resume.textContent = state === 'removing' ? '核对卸载结果' : '核对接入 PR';
+  resume.textContent = state === 'removing' ? '继续办理卸载计划' : '继续办理接入计划';
   resume.onclick = () =>
     showOperator(
       resume.textContent,
@@ -689,7 +689,7 @@ async function inspectProjects(repositories) {
         );
         if (injectionEligible(next) && next.injection) injection.observe(next.injection);
         else renderList();
-        if (!ready(next)) needsAttention++;
+        if (needsInspection(next)) needsAttention++;
       } catch {
         failed.push(repository);
       }
@@ -888,6 +888,10 @@ q('#filter').oninput = () => {
 for (const button of filters)
   button.onclick = () => {
     filterMode = button.dataset.filter;
+    const url = new URL(location.href);
+    if (filterMode === 'all') url.searchParams.delete('filter');
+    else url.searchParams.set('filter', filterMode);
+    history.replaceState(history.state, '', url);
     listPage = 1;
     for (const sibling of filters)
       sibling.setAttribute('aria-pressed', String(sibling === button));

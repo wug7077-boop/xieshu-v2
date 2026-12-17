@@ -237,7 +237,14 @@ async function save(enabled) {
   }
 }
 
-repository.addEventListener('change', () => { void loadIssues(); });
+repository.addEventListener('change', () => {
+  threads = [];
+  const repo = repository.value;
+  window.history.replaceState(null, '', repo ? '?' + new URLSearchParams({repo}) : location.pathname);
+  globalThis.workbench?.sync();
+  if (!repo) feedback('请选择项目和工单。');
+  void loadIssues();
+});
 issue.addEventListener('change', () => { void loadIssue(); });
 el('refresh').addEventListener('click', () => {
   void (selected() ? loadIssue() : repository.value ? loadIssues() : loadRepositories());

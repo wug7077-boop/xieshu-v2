@@ -166,7 +166,8 @@ function render() {
   list.replaceChildren();
   const visible = inventory.rows.filter(matches);
   empty.hidden = Boolean(visible.length);
-  empty.textContent = inventory.rows.length ? '没有符合筛选条件的工作树。' : 'Orca 环境里没有可枚举的工作树。';
+  empty.textContent = inventory.rows.length ? '没有符合筛选条件的工作树。'
+    : globalThis.workbench?.selected() ? '本次盘点未找到属于当前项目的工作树。' : 'Orca 环境里没有可枚举的工作树。';
   visible.forEach((row, index) => renderRow(row, index));
 }
 
@@ -180,7 +181,7 @@ function renderSummary() {
   summary.textContent = ['共 ' + counts.total + ' 棵', '协枢树 ' + counts.xieshu, '来源待确认 ' + counts.unconfirmed,
     '命名待补 ' + counts.namingPending,
     ...(counts.truncated ? ['Orca 清单被截断，请提高限制后重试'] : []),
-    ...(counts.lineageLimited ? [counts.lineageLimited + ' 棵 Worker 树未回读历史父子关系'] : [])].join(' · ');
+    ...(counts.lineageLimited ? [(globalThis.workbench?.selected() ? '全局盘点中有 ' : '') + counts.lineageLimited + ' 棵 Worker 树未回读历史父子关系'] : [])].join(' · ');
 }
 
 async function load() {
@@ -188,14 +189,15 @@ async function load() {
   refresh.disabled = true;
   showFeedback('正在盘点 Orca 工作树…');
   try {
-    inventory = await checkedJson(await fetch('api/worktrees'));
+    const result = await checkedJson(await fetch('api/worktrees'));
     if (attempt !== loading) return;
+    inventory = result;
     const repo = globalThis.workbench?.selected();
     if (repo) {
       inventory.rows = inventory.rows.filter(row => row.repository === repo);
       const {rows,summary} = inventory;
       Object.assign(summary,{total:rows.length,xieshu:rows.filter(filters.xieshu).length,
-        unconfirmed:rows.filter(filters.unconfirmed).length,namingPending:rows.filter(filters['naming-pending']).length,lineageLimited:null});
+        unconfirmed:rows.filter(filters.unconfirmed).length,namingPending:rows.filter(filters['naming-pending']).length});
     }
     renderSummary();
     render();

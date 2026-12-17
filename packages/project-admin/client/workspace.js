@@ -44,7 +44,7 @@
     const repo = selected();
     option(repo);
     picker.value = repo;
-    picker.title = repo || '全部项目';
+    picker.title = repo || picker.options[0].textContent;
     for (const link of links) link.href = href(link.dataset.page, repo);
     for (const link of shell.querySelectorAll('#wb-home,.wb-brand')) link.href = href('home', repo);
     relatedLinks.replaceChildren();
@@ -86,14 +86,17 @@
   window.addEventListener('hashchange', sync);
   document.addEventListener('DOMContentLoaded', () => {
     sync();
-    // Honour the host layout on small screens without hiding collapsed desktop groups.
-    const small = matchMedia('(max-width:760px)');
-    const groups = shell.querySelectorAll('.wb-group');
-    const reveal = () => {
-      if (small.matches) for (const group of groups) group.open = true;
-    };
-    small.addEventListener('change', reveal);
-    reveal();
+    const toggle = document.querySelector('#wb-menu-toggle');
+    const menu = document.querySelector('#wb-menu');
+    const narrow = matchMedia('(max-width:760px)');
+    function showMenu(open) {
+      toggle.hidden = !narrow.matches;
+      toggle.setAttribute('aria-expanded', String(open));
+      menu.hidden = !open;
+    }
+    toggle.onclick = () => showMenu(menu.hidden);
+    narrow.addEventListener('change', () => showMenu(!narrow.matches));
+    showMenu(!narrow.matches);
   });
   fetch('/xieshu/projects/api/repositories').then(async response => {
     if (!response.ok) throw Error();

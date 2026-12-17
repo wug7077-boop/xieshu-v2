@@ -27,3 +27,15 @@ test('工作台按仓库隔离任务和待答卡片，资源预留不会成为�
   assert.deepEqual(inspection({project:{health:{checks:[{status:'blocked',blocking:false}]}}}),['接入检查通过','pass']);
   assert.deepEqual(inspection({stale:true,project:{health:{checks:[{status:'blocked'}]}}}),['上次异常 · 待复检','warn']);
 });
+
+test('巡检待办按有效证据统计，暂停接单仍可巡检，已卸载项目不入列', async () => {
+  const {needsInspection} = await import('../packages/project-admin/client/overview.js');
+  const row = (state, status, stale = false) => ({
+    project: {state, health: status && {checks: [{status}]}}, stale,
+  });
+  assert.equal(needsInspection(row('active')), true);
+  assert.equal(needsInspection(row('active', 'blocked')), true);
+  assert.equal(needsInspection(row('active', 'pass', true)), true);
+  assert.equal(needsInspection(row('paused', 'pass')), false);
+  assert.equal(needsInspection(row('removed')), false);
+});

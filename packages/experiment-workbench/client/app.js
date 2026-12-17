@@ -234,7 +234,10 @@ function renderRuns() {
     );
     revisions.title = `${versionTitle(run.base, run.baseSubject)} → ${versionTitle(run.candidate, run.candidateSubject)}`;
     b.append(top, title, meta, revisions);
-    b.addEventListener("click", () => selectRun(run.key));
+    b.addEventListener("click", () => {
+      initialSelection.pending = false;
+      selectRun(run.key);
+    });
     return b;
   });
   replace(
@@ -261,7 +264,9 @@ async function loadRuns(preferredRunId = null) {
     if (!state.runs.length) {
       state.key = null;
       renderRuns();
-      setMain("暂无实验轮次。运行一次实验后，点击刷新查看。");
+      setMain(document.body?.hasAttribute?.("data-observe-only")
+        ? "暂无可回读的试验轮次。请核对试验归档后刷新。"
+        : "暂无实验轮次。运行一次实验后，点击刷新查看。");
       return;
     }
     const preferred =
@@ -269,6 +274,14 @@ async function loadRuns(preferredRunId = null) {
     const initial = initialSelection.pending;
     const fromUrl =
       initial && state.runs.find((r) => r.key === initialSelection.run);
+    const requestedKey = initial ? initialSelection.run : state.key;
+    if (!preferred && requestedKey && !state.runs.some(run => run.key === requestedKey)) {
+      state.key = requestedKey;
+      state.data = null;
+      renderRuns();
+      setMain("当前清单中未找到指定试验轮次。请刷新归档或从列表选择其他轮次。");
+      return;
+    }
     const key =
       preferred?.key ||
       fromUrl?.key ||
@@ -325,6 +338,9 @@ async function selectRun(key, requestedScenario = null) {
     state.compareError = null;
     const m = data.manifest || {};
     const scenarios = scenarioNames(m);
+    if (requestedScenario && !scenarios.includes(requestedScenario)) {
+      message("所选轮次没有链接指定的场景。页面已按本轮记录重新选取场景。", "warning");
+    }
     state.scenario =
       (scenarios.includes(requestedScenario) && requestedScenario) ||
       scenarios.find((s) => m.comparisons?.[s]?.status === "changed") ||

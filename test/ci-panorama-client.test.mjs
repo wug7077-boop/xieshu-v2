@@ -139,3 +139,15 @@ test('失败记录与时间线只渲染 http(s) 链接', async () => {
   assert.match(html, /https:\/\/example\.com\/run\/2/);
   assert.match(html, /Run ↗/);
 });
+
+test('仓库读取失败时标清统计范围，同分支后续成功不充当原候选的重跑凭证', async () => {
+  const page = await mount();
+  page.queue(page.json({projects: [
+    {repository:'acme/read', totalRuns:2, recentFailures:[{branch:'main',fixed:true}]},
+    {repository:'acme/unread', error:'暂不可用'},
+  ]}));
+  await page.context.load();
+  assert.match(page.el('summary').textContent, /已读取 1 个项目、2 次运行 · 1 个读取失败/);
+  assert.match(page.el('projects').innerHTML, /同分支后续运行成功/);
+  assert.doesNotMatch(page.el('projects').innerHTML, /已重跑通过/);
+});

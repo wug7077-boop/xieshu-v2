@@ -1461,11 +1461,10 @@ function runRefresh({report = false, reason = 'manual', uncertainSlot = null} = 
     try {
       const status = await readApi('service');
       if (!isCurrent()) return;
-      const requested = params.get('repository');
-      const nextRepo = status.repositories.includes(targetRepo)
-        ? targetRepo
-        : (status.repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase()) ?? (globalThis.workbench || requested ? '' : status.repositories[0]) ?? '');
-      if (requested && !nextRepo) throw new Error('目标项目没有对话权限，请切换项目。');
+      const requested = targetRepo || new URLSearchParams(location.search).get('repository');
+      const nextRepo = status.repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase())
+        ?? (globalThis.workbench || requested ? '' : status.repositories[0]) ?? '';
+      const unavailableRepo = Boolean(requested && !nextRepo);
       const listed = nextRepo ? await readApi('threads?repository=' + encodeURIComponent(nextRepo)) : {threads: []};
       if (!isCurrent()) return;
       const detail = listed.threads.some(thread => thread.threadId === targetThread)
@@ -1482,6 +1481,7 @@ function runRefresh({report = false, reason = 'manual', uncertainSlot = null} = 
       view = detail?.thread.threadId === targetThread ? detail : null;
       const url = new URL(location.href);
       for (const [key, value] of [['repository', repository], ['thread', threadId]]) {
+        if (key === 'repository' && unavailableRepo) continue;
         if (value) url.searchParams.set(key, value);
         else url.searchParams.delete(key);
       }
@@ -1490,7 +1490,11 @@ function runRefresh({report = false, reason = 'manual', uncertainSlot = null} = 
       renderService();
       renderThreads();
       renderThread();
-      if (uncertainSlot && reconciled.confirmedSlots.includes(uncertainSlot)) {
+      if (unavailableRepo) {
+        showFeedback('目标项目没有对话权限，请切换项目。', 'error');
+      } else if (targetThread && !view) {
+        showFeedback('所选事项未在该项目的授权清单中找到，请核对链接或重新选择。', 'error');
+      } else if (uncertainSlot && reconciled.confirmedSlots.includes(uncertainSlot)) {
         showFeedback('这条提交已在时间线确认记录。', 'ok');
       } else if (uncertainSlot && reconciled.conflictSlots.includes(uncertainSlot)) {
         showFeedback('原操作键存在结果冲突，请核对时间线。', 'error');
@@ -1541,6 +1545,8 @@ function openThread(id) {
   invalidateStaleReads();
   drafts.clear();
   threadId = id;
+  view = null;
+  renderThread();
   rendered = '';
   renderedDrive = '';
   renderedActions = '';
@@ -1729,6 +1735,10 @@ repositoryPicker.addEventListener('change', () => {
   if (globalThis.workbench) return location.assign(workbench.href('communication',repositoryPicker.value));
   repository = repositoryPicker.value;
   threadId = '';
+  view = null;
+  threads = [];
+  renderThread();
+  renderThreads();
   drafts.clear();
   rendered = '';
   renderedDrive = '';

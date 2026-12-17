@@ -289,6 +289,11 @@ async function load({ refresh = false } = {}) {
   if (workspace && !dirty.size) {
     const saved = new URLSearchParams(location.search).get('container');
     if (saved && views.project?.containers?.some(v => v.containerId === saved)) container.value = saved;
+    else if (saved && views.project) {
+      container.add(new Option('链接中的容器不可用，请重新选择', ''));
+      container.value = '';
+      unavailable.container = '当前项目没有链接指定的容器，请核对名称或选择其他容器。';
+    }
   }
   const projectTarget = { repository: repository.value };
   const containerTarget = { ...projectTarget, containerId: container.value };
@@ -307,6 +312,7 @@ async function load({ refresh = false } = {}) {
     (view.writable ? ' · 可编辑' : ' · 只读') : unavailable.project;
   enableTargetPickers(true);
   if (workspace && !repository.value) repository.disabled = false;
+  if (workspace && views.project?.containers?.length) container.disabled = false;
 }
 
 async function save(scope, view, fields, target, button) {
