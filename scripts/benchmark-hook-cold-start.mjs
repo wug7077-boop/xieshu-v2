@@ -528,19 +528,19 @@ async function runSingleRound(roundIndex, samples, fixture, httpServer, claimInf
   const e2eStopBlock = [];
   const e2eStopUnmanaged = [];
   for (let i = 0; i < samples; i++) {
-    const a = spawnTimedSync(process.execPath, [stopScript, '--agent', 'claude', '--scope', 'directory'], {
+    const a = spawnTimedSync(process.execPath, [stopScript, '--agent', 'claude', '--scope', 'user'], {
       cwd: tree, env: guardEnv, input: stopAllowInput,
     });
     assert.deepEqual(JSON.parse(a.stdout), {});
     e2eStopAllow.push(a.ms);
 
-    const b = spawnTimedSync(process.execPath, [stopScript, '--agent', 'claude', '--scope', 'directory'], {
+    const b = spawnTimedSync(process.execPath, [stopScript, '--agent', 'claude', '--scope', 'user'], {
       cwd: tree, env: guardEnv, input: stopBlockInput,
     });
     assert.equal(JSON.parse(b.stdout).decision, 'block');
     e2eStopBlock.push(b.ms);
 
-    const u = spawnTimedSync(process.execPath, [stopScript, '--agent', 'claude', '--scope', 'directory'], {
+    const u = spawnTimedSync(process.execPath, [stopScript, '--agent', 'claude', '--scope', 'user'], {
       cwd: source, env: guardEnv, input: stopUnmanagedInput,
     });
     assert.deepEqual(JSON.parse(u.stdout), {});
@@ -549,7 +549,7 @@ async function runSingleRound(roundIndex, samples, fixture, httpServer, claimInf
   const pairedStopAllow = await measurePairedHook({
     moduleRelativePath: 'src/control/stop-guard-runtime.mjs',
     exportName: 'runStopGuardHook',
-    callExpr: JSON.stringify({ stdinText: stopAllowInput, agent: 'claude', scope: 'directory' }),
+    callExpr: JSON.stringify({ stdinText: stopAllowInput, agent: 'claude', scope: 'user' }),
     env: guardEnv,
     cwd: tree,
     count: samples,
