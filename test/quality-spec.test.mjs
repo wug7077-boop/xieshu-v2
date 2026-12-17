@@ -160,6 +160,8 @@ test('协枢日常清单把实际插件映射到各自的装配和测试，观�
   const consumers = id => contracts.find(k => k.id === id).consumers;
   const members = id => assemblies.find(a => a.id === id).componentIds;
   assert.ok(!members('observe').includes('experimentRunner') && members('experiment').includes('experimentRunner'));
+  assert.equal(contracts.find(k => k.id === 'workbenchProjects').providerId,'projectAdmin');
+  assert.deepEqual(consumers('workbenchProjects'),[{componentId:'ciPanorama',optional:true}]);
   assert.equal(contracts.find(k => k.id === 'deliveryRecords').providerId,'experimentRecords');
   assert.deepEqual(consumers('deliveryRecords'),[{componentId:'experimentWorkbench'},{componentId:'precommitWorkbench',optional:true}]);
   assert.deepEqual(consumers('experimentRunner'),[{componentId:'experimentWorkbench',optional:true}]);

@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
+import * as projectAdmin from '@xieshu-v2/project-admin';
+import { openProjectStore } from '../src/control/project-store.mjs';
 import * as ciPanorama from '@xieshu-v2/ci-panorama';
 
 function fakeGhRunner({ repository = 'example/repo', workflows = [] } = {}) {
@@ -198,6 +200,21 @@ test('CI panorama serves pages and APIs, manages the project list, and releases 
     summary: '配置更新后的说明',
     items: ['重新装配即生效'],
   });
+  // Keep the plugin's own list separate from live project registrations.
+  const statePath = path.join(dir, 'registration.sqlite');
+  const store = openProjectStore(statePath);
+  try {
+    store.put({ profile: { repository: 'example/managed', baseBranch: 'main' }, state: 'active', receipts: [] });
+  } finally {
+    store.close();
+  }
+  const admin = await ctx.plugin(projectAdmin, { repository: path.resolve(import.meta.dirname, '..'), statePath });
+  const current = async () => (await (await fetch(url + 'api/overview')).json()).projects;
+  const managed = (await current()).find(item => item.repository === 'example/managed');
+  assert.equal(managed?.registered, true);
+  assert.equal(managed.error, null);
+  await admin.dispose();
+  assert.deepEqual((await current()).map(item => item.repository), ['example/repo']);
   await restored.dispose();
 });
 
