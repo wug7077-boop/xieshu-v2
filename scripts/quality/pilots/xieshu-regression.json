@@ -385,7 +385,8 @@
       "reg.3290ad18f502": "verifyGovernanceCompliance full checks & double-insurance sentinel (AC2) --ci mode rejects SHA mismatch, unexpected skipped gates, failing gates, and missing report",
       "reg.e764a9909b27": "verifyGovernanceCompliance full checks & double-insurance sentinel (AC2) double-insurance sentinel detects unregistered gates from workflows, package.json#scripts, gate-report.json, and watchGlobs without false positives on mixed-dir helpers",
       "reg.4760be2f20ec": "verifyGovernanceCompliance full checks & double-insurance sentinel (AC2) enforces non-empty and existing testFiles on custom gates in standard/strict tiers, but not observe (missing-gate-tests)",
-      "reg.e41ef569aebf": "verifyGovernanceCompliance full checks & double-insurance sentinel (AC2) rejects missing anchors across files, scripts, workflows, workflow jobs, and orchestrator workflow jobs (missing-anchor)"
+      "reg.e41ef569aebf": "verifyGovernanceCompliance full checks & double-insurance sentinel (AC2) rejects missing anchors across files, scripts, workflows, workflow jobs, and orchestrator workflow jobs (missing-anchor)",
+      "reg.33fd71c313e0": "合并提交实证严格核验父提交基线并拒绝含 unselected 条件项的 PR 首轮回执"
     }
   },
   "test/code-governance-repo.test.mjs": {
@@ -2461,7 +2462,8 @@
       "reg.af6e83930df6": "AC2: (repository, commitSha) CI gate-report 持久化只读缓存命中零重复拉取且首屏非阻塞补拉",
       "reg.7287b6ad27f2": "治理派工先登记意图，并发与丢失回执只能核对同一请求",
       "reg.a6ad171eff4a": "丢失治理派工回执后只凭原工作树、会话与带原操作键的首条简报恢复，证据冲突不重发",
-      "reg.9a51b5f4d9eb": "门禁执行图只读解析工作流事件、Git 钩子、编排器和各检查直接引用的模块"
+      "reg.9a51b5f4d9eb": "门禁执行图只读解析工作流事件、Git 钩子、编排器和各检查直接引用的模块",
+      "reg.ff47b2456687": "合并提交仅在干净合并树且父提交基线、全量门禁和交付回执齐备时复用 PR CI 实证"
     }
   },
   "test/session-hook-json-preservation.test.mjs": {

@@ -776,7 +776,9 @@ function buildChecklistAndPrerequisites({
       isGap: ciReceiptStatus !== 'pass',
       timings: ['pr-ci', 'merge-queue'],
       detail: ciVerified
-        ? `已命中本机缓存（SHA ${ciCacheState.entry.commitSha.slice(0, 8)}，拉取于 ${ciCacheState.entry.fetchedAt ?? '已缓存'}）`
+        ? (ciCacheState.entry.mergeProof
+          ? `已命中本机缓存（合并提交 ${ciCacheState.entry.commitSha.slice(0, 8)} 对应 PR 回执 ${ciCacheState.entry.mergeProof.headSha.slice(0, 8)}，基线 ${ciCacheState.entry.mergeProof.baseSha.slice(0, 8)}，拉取于 ${ciCacheState.entry.fetchedAt ?? '已缓存'}）`
+          : `已命中本机缓存（SHA ${ciCacheState.entry.commitSha.slice(0, 8)}，拉取于 ${ciCacheState.entry.fetchedAt ?? '已缓存'}）`)
         : ciCacheState.entry
           ? '已缓存当前 SHA 的 gate-report.json，但 CI 验真存在违规项'
           : ciCacheState.pending
@@ -819,6 +821,7 @@ function ciGateSources(manifest, snapshot) {
     mainIds: orch?.gates ?? [],
     quality: snapshot.gatePlan?.aggregateWorkflow ? undefined : manifest.ciBindings.find(b => b.required && !b.gates.includes(orch?.id))?.workflow,
     planDigest: snapshot.planDigest,
+    ...(snapshot.mergeProof && { mergeProof: snapshot.mergeProof }),
   };
 }
 
@@ -978,6 +981,7 @@ async function inspectSingleProject(store, project, {
       fetchedAt: ciCacheState.entry?.fetchedAt ?? null,
       runUrl: ciCacheState.entry?.runUrl ?? null,
       artifactName: ciCacheState.entry?.artifactName ?? null,
+      ...(ciCacheState.entry?.mergeProof && { mergeProof: ciCacheState.entry.mergeProof }),
       lastError: ciCacheState.lastError ?? null,
     },
     takeover,

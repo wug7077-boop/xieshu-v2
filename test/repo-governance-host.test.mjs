@@ -1441,3 +1441,131 @@ test('云端计划只合并同一快照的两份回执，最新重测未完成�
   runs[0].status = 'in_progress';
   assert.equal((await fetch()).found, false);
 });
+
+test('合并提交仅在干净合并树且父提交基线、全量门禁和交付回执齐备时复用 PR CI 实证', async t => {
+  const { fetchCiGateReportArtifact } = await import('../src/control/code-governance-cache.mjs');
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'xieshu-merge-proof-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: dir, encoding: 'utf8', env: smokeGitEnv() }).trim();
+  git('init', '-qb', 'main');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  writeFileSync(path.join(dir, 'a.txt'), 'v1\n');
+  git('add', 'a.txt');
+  git('commit', '-qm', 'base');
+  const baseSha = git('rev-parse', 'HEAD');
+  assert.equal(collectRepoSnapshot(dir).mergeProof, undefined);
+
+  git('checkout', '-qb', 'feat');
+  writeFileSync(path.join(dir, 'b.txt'), 'feat\n');
+  git('add', 'b.txt');
+  git('commit', '-qm', 'feat');
+  const headSha = git('rev-parse', 'HEAD');
+
+  git('checkout', '-q', 'main');
+  git('merge', '--no-ff', '-qm', 'Merge PR #1', 'feat');
+  const cleanMergeSha = git('rev-parse', 'HEAD');
+  const cleanSnap = collectRepoSnapshot(dir);
+  assert.deepEqual(cleanSnap.mergeProof, { mergeSha: cleanMergeSha, baseSha, headSha });
+
+  // 反例：合并提交被夹带额外修改（树与 merge-tree(p1, p2) 不一致）时绝不产生 mergeProof
+  git('reset', '--hard', '-q', baseSha);
+  git('merge', '--no-ff', '--no-commit', 'feat');
+  writeFileSync(path.join(dir, 'sneaky.txt'), 'untested edit\n');
+  git('add', 'sneaky.txt');
+  git('commit', '-qm', 'Tampered merge');
+  assert.equal(collectRepoSnapshot(dir).mergeProof, undefined);
+
+  const repository = 'acme/demo';
+  const testedSha = 'e'.repeat(40);
+  const mergeProof = { mergeSha: cleanMergeSha, baseSha, headSha };
+  const sources = { main: 'main.yml', mainIds: ['test'], planDigest: 'd'.repeat(64), mergeProof };
+  let reportBaseSha = baseSha;
+  let unselected;
+  let includeDeliveryProof = true;
+  const runGh = async ([url]) => {
+    const attempt = unselected ? 1 : 2;
+    if (url.includes(`head_sha=${cleanMergeSha}`)) return { workflow_runs: [] };
+    if (url.includes(`head_sha=${headSha}`)) {
+      return {
+        workflow_runs: [{
+          path: 'main.yml',
+          id: 9,
+          head_sha: headSha,
+          event: 'pull_request',
+          status: 'completed',
+          conclusion: 'success',
+          run_attempt: attempt,
+          html_url: 'https://github.com/acme/demo/actions/runs/9',
+        }],
+      };
+    }
+    if (url.includes('/runs/9/artifacts')) {
+      return {
+        artifacts: [
+          { id: 90, name: `gate-report-main-9-${attempt}` },
+          ...(includeDeliveryProof ? [{ id: 91, name: `delivery-verification-9-${attempt}-${headSha}-${reportBaseSha}-${testedSha}` }] : []),
+        ],
+      };
+    }
+    const payload = {
+      repository,
+      commitSha: headSha,
+      mode: 'ci',
+      gates: [{ id: 'test', scope: 'test', durationMs: 5, violations: [], skipped: false, status: 'pass' }],
+      execution: {
+        version: 1,
+        timing: 'pr-ci',
+        planDigest: sources.planDigest,
+        runId: '9',
+        attempt,
+        baseSha: reportBaseSha,
+        testedSha,
+        ...(unselected ? { unselected } : {}),
+      },
+    };
+    return makeSingleFileZip('gate-report.json', Buffer.from(JSON.stringify(payload)));
+  };
+
+  // 正例：干净合并树 + 基线一致 + 交付回执齐全 + 无 unselected
+  const ok = await fetchCiGateReportArtifact(repository, cleanMergeSha, { runGh, sources });
+  assert.equal(ok.found, true);
+  assert.deepEqual(ok.mergeProof, mergeProof);
+  assert.equal(ok.report.commitSha, headSha);
+
+  const cacheDir = mkdtempSync(path.join(os.tmpdir(), 'xieshu-merge-cache-'));
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
+  const cache = createCodeGovernanceReportCache({
+    cacheDir,
+    fetcher: (repo, commit, options) => fetchCiGateReportArtifact(repo, commit, { ...options, runGh }),
+  });
+  t.after(() => cache.dispose());
+  const cached = await cache.getOrFetch(repository, cleanMergeSha, { sources });
+  assert.equal(cached.fetched, true);
+  assert.equal(cache.peekOrSchedule(repository, cleanMergeSha, { sources, schedule: false }).hit, true);
+  // 若工作树失去 mergeProof，缓存立即失效
+  assert.equal(cache.peekOrSchedule(repository, cleanMergeSha, {
+    sources: { main: 'main.yml', mainIds: ['test'], planDigest: sources.planDigest },
+    schedule: false,
+  }).hit, false);
+
+  // 反例 1：合并前基线漂移（其他 PR 插队合入且未重测）
+  reportBaseSha = '9'.repeat(40);
+  const drifted = await fetchCiGateReportArtifact(repository, cleanMergeSha, { runGh, sources });
+  assert.equal(drifted.found, false);
+  assert.match(drifted.reason, /基线已漂移/);
+  reportBaseSha = baseSha;
+
+  // 反例 2：PR 首轮含未选中的条件门禁
+  unselected = ['test:integration'];
+  const partial = await fetchCiGateReportArtifact(repository, cleanMergeSha, { runGh, sources });
+  assert.equal(partial.found, false);
+  assert.match(partial.reason, /未选中的条件门禁/);
+  unselected = undefined;
+
+  // 反例 3：缺少 delivery-verification 完整交付回执
+  includeDeliveryProof = false;
+  const incomplete = await fetchCiGateReportArtifact(repository, cleanMergeSha, { runGh, sources });
+  assert.equal(incomplete.found, false);
+  assert.match(incomplete.reason, /完整交付核验/);
+});

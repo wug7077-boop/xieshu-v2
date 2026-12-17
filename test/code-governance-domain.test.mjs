@@ -1405,3 +1405,117 @@ test('执行计划区分 PR 专项与队列，拒绝依赖环、缺证、越界�
   report.execution.attempt = 2;
   assert.throws(() => joinGateReports(report, quality), /重测/);
 });
+
+test('合并提交实证严格核验父提交基线并拒绝含 unselected 条件项的 PR 首轮回执', () => {
+  const fixture = buildXieshuV2Fixture();
+  const { manifest, repoSnapshot, report } = fixture;
+  const mergeSha = 'c'.repeat(40);
+  const testedSha = 'e'.repeat(40);
+  manifest.entrypoints.push('docs/gate-plan.json');
+  repoSnapshot.files.push('docs/gate-plan.json');
+  const main = manifest.orchestrators[0];
+  main.command = 'npm test';
+  main.timings = ['local-ci', 'pr-ci', 'merge-queue'];
+  const allIds = [...manifest.gates.map(g => g.id), ...manifest.extraGates.map(g => g.id)];
+  main.gates = allIds;
+  for (const gate of [...manifest.gates, ...manifest.extraGates]) gate.timings = main.timings;
+  const condGate = manifest.extraGates[0];
+  const alwaysIds = allIds.filter(id => id !== condGate.id);
+  const wfPath = manifest.ciBindings[0].workflow;
+  manifest.ciBindings = [
+    { workflow: wfPath, job: 'delivery-checks', gates: alwaysIds, timings: ['pr-ci', 'merge-queue'], required: true },
+    { workflow: wfPath, job: 'always-gates', gates: alwaysIds, timings: ['pr-ci', 'merge-queue'], required: true },
+    { workflow: wfPath, job: 'cond-gates', gates: [condGate.id], timings: ['pr-ci', 'merge-queue'], required: false },
+  ];
+  const wf = repoSnapshot.workflows[wfPath];
+  wf.events = ['pull_request', 'merge_group'];
+  wf.jobs['delivery-checks'] = { steps: [] };
+  wf.jobs['always-gates'] = { steps: [] };
+  wf.jobs['cond-gates'] = { steps: [] };
+  repoSnapshot.gatePlan = {
+    schemaVersion: 1,
+    orchestrator: main.id,
+    aggregateWorkflow: wfPath,
+    finalizer: 'delivery-checks',
+    needs: {},
+    scopes: Object.fromEntries(allIds.map(id => [id, 'scope-' + id])),
+    conditional: [condGate.id],
+    manual: [],
+    advisory: [],
+  };
+  repoSnapshot.planDigest = 'f'.repeat(64);
+  repoSnapshot.commitSha = mergeSha;
+  repoSnapshot.mergeProof = { mergeSha, baseSha: SHA_B, headSha: SHA_A };
+  const fullGates = report.gates.filter(g => allIds.includes(g.id)).map(g => ({ ...g, scope: 'scope-' + g.id }));
+  const prReport = {
+    ...report,
+    commitSha: SHA_A,
+    gates: fullGates,
+    execution: {
+      version: 1,
+      timing: 'pr-ci',
+      baseSha: SHA_B,
+      testedSha,
+      runId: '201',
+      attempt: 2,
+      planDigest: repoSnapshot.planDigest,
+    },
+  };
+  const okRes = verifyGovernanceCompliance({
+    ...fixture,
+    mode: 'ci',
+    ciTiming: 'pr-ci',
+    report: prReport,
+    expectedExecution: prReport.execution,
+    now: NOW,
+  });
+  assert.equal(okRes.ok, true, JSON.stringify(okRes.violations));
+  assert.equal(okRes.summary.ciVerified, true);
+  assert.equal(okRes.summary.executionVerified, true);
+
+  // 反例 1：合并前基线已漂移（report.execution.baseSha !== mergeProof.baseSha）
+  const driftedReport = {
+    ...prReport,
+    execution: { ...prReport.execution, baseSha: '9'.repeat(40) },
+  };
+  const driftedRes = verifyGovernanceCompliance({
+    ...fixture,
+    mode: 'ci',
+    ciTiming: 'pr-ci',
+    report: driftedReport,
+    expectedExecution: driftedReport.execution,
+    now: NOW,
+  });
+  assert.equal(driftedRes.ok, false);
+  assert.equal(driftedRes.summary.ciVerified, false);
+
+  // 反例 2：PR 首轮跳过了条件门禁（execution.unselected 非空），不能当作主线全量实证
+  const partialReport = {
+    ...prReport,
+    gates: fullGates.filter(g => g.id !== condGate.id),
+    execution: { ...prReport.execution, attempt: 1, unselected: [condGate.id] },
+  };
+  const partialRes = verifyGovernanceCompliance({
+    ...fixture,
+    mode: 'ci',
+    ciTiming: 'pr-ci',
+    report: partialReport,
+    expectedExecution: partialReport.execution,
+    now: NOW,
+  });
+  assert.equal(partialRes.ok, false);
+  assert.equal(partialRes.summary.ciVerified, false);
+
+  // 反例 3：mergeProof.mergeSha 与 commitSha 不一致时被域层拒绝
+  const badProofRes = verifyGovernanceCompliance({
+    ...fixture,
+    repoSnapshot: { ...repoSnapshot, mergeProof: { mergeSha: SHA_A, baseSha: SHA_B, headSha: mergeSha } },
+    mode: 'ci',
+    ciTiming: 'pr-ci',
+    report: prReport,
+    expectedExecution: prReport.execution,
+    now: NOW,
+  });
+  assert.equal(badProofRes.ok, false);
+  assert.equal(badProofRes.summary.ciVerified, false);
+});

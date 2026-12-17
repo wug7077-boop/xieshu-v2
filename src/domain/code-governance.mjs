@@ -1757,7 +1757,23 @@ function normalizeRepoSnapshot(repoSnapshot) {
     commitSha = repoSnapshot.commitSha;
   }
 
-  return { fileSet, packageScripts, workflows, commitSha };
+  let mergeProof;
+  if (repoSnapshot.mergeProof !== undefined) {
+    if (!isPlainObject(repoSnapshot.mergeProof)) {
+      throw new TypeError('repoSnapshot.mergeProof must be a plain object');
+    }
+    const { mergeSha, baseSha, headSha } = repoSnapshot.mergeProof;
+    if (typeof mergeSha !== 'string' || !SHA40_RE.test(mergeSha)
+      || typeof baseSha !== 'string' || !SHA40_RE.test(baseSha)
+      || typeof headSha !== 'string' || !SHA40_RE.test(headSha)
+      || baseSha === headSha
+      || (commitSha !== undefined && mergeSha !== commitSha)) {
+      throw new TypeError('repoSnapshot.mergeProof must contain valid 40-char mergeSha, baseSha and headSha matching commitSha');
+    }
+    mergeProof = { mergeSha, baseSha, headSha };
+  }
+
+  return { fileSet, packageScripts, workflows, commitSha, mergeProof };
 }
 
 function normalizeVerificationMode(mode) {
@@ -2319,6 +2335,14 @@ export function verifyGovernanceCompliance({
     }
   }
 
+  const usingMergeProof = Boolean(
+    normalizedMode === 'ci'
+    && parsedReport
+    && snapshot.mergeProof
+    && parsedReport.commitSha === snapshot.mergeProof.headSha
+  );
+  const expectedReportSha = usingMergeProof ? snapshot.mergeProof.headSha : snapshot.commitSha;
+
   const optedIn = parsedManifest.entrypoints.includes(GATE_PLAN_PATH);
   let assessment;
   if (optedIn) {
@@ -2330,13 +2354,21 @@ export function verifyGovernanceCompliance({
       }
       if (parsedReport) {
         assessment = assessGatePlan(plans[timing], parsedReport, {
-          ...expectedExecution, repository: parsedBinding.repository, commitSha: snapshot.commitSha,
-          planDigest: repoSnapshot.planDigest, worktreeDigest: repoSnapshot.worktreeDigest,
+          ...expectedExecution,
+          repository: parsedBinding.repository,
+          commitSha: expectedReportSha,
+          ...(usingMergeProof && { baseSha: snapshot.mergeProof.baseSha }),
+          planDigest: repoSnapshot.planDigest,
+          worktreeDigest: repoSnapshot.worktreeDigest,
         });
         if (normalizedMode === 'ci' && (!expectedExecution?.baseSha || !expectedExecution?.testedSha
           || !expectedExecution?.runId || !expectedExecution?.attempt)) {
           assessment.ok = false;
           assessment.problems.push('缺少外部指定的基线、受测提交、运行号或尝试次数');
+        }
+        if (usingMergeProof && Array.isArray(parsedReport.execution?.unselected) && parsedReport.execution.unselected.length > 0) {
+          assessment.ok = false;
+          assessment.problems.push('合并主线实证不接受含未选中条件门禁的 PR 首轮回执');
         }
         if (!assessment.ok) {
           const issue = { code: VIOLATION_CODES.INVALID_GATE_REPORT, message: assessment.problems.join('；') };
@@ -2376,7 +2408,25 @@ export function verifyGovernanceCompliance({
     }
 
     if (snapshot.commitSha !== undefined) {
-      if (parsedReport.commitSha !== snapshot.commitSha) {
+      if (usingMergeProof) {
+        if (parsedReport.execution?.baseSha !== snapshot.mergeProof.baseSha) {
+          violations.push({
+            code: VIOLATION_CODES.REPORT_SHA_MISMATCH,
+            expected: snapshot.mergeProof.baseSha,
+            actual: parsedReport.execution?.baseSha ?? null,
+            message: `合并提交 PR 回执的 baseSha (${parsedReport.execution?.baseSha ?? '缺失'}) 与第一父提交 (${snapshot.mergeProof.baseSha}) 不一致`,
+          });
+        } else if (Array.isArray(parsedReport.execution?.unselected) && parsedReport.execution.unselected.length > 0) {
+          violations.push({
+            code: VIOLATION_CODES.INVALID_GATE_REPORT,
+            field: 'execution.unselected',
+            reason: 'merge-proof-unselected-gates',
+            message: `合并主线实证不接受含未选中条件门禁（${parsedReport.execution.unselected.join(', ')}）的 PR 首轮回执`,
+          });
+        } else {
+          reportShaMatched = true;
+        }
+      } else if (parsedReport.commitSha !== snapshot.commitSha) {
         violations.push({
           code: VIOLATION_CODES.REPORT_SHA_MISMATCH,
           expected: snapshot.commitSha,
