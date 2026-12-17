@@ -61,7 +61,7 @@ console.log(readFileSync(join(process.env.DSH_HOME, 'profiles', profile, 'cordis
     env: envWithoutState,
   });
   const recordsWithoutState = JSON.parse(withoutState).find(entry => entry.id === 'xieshu-v2-experiment-records');
-  assert.equal(recordsWithoutState.config.statePath, undefined);
+  assert.equal(recordsWithoutState.config.statePath, path.join(os.homedir(), '.local/state/xieshu/projects/registry.sqlite'));
 });
 
 test('AC3: workbench launcher unbinds from governance-worker and document-governance profile includes repo-governance', async t => {

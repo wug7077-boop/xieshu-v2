@@ -79,8 +79,8 @@ const usage = `项目管理
   npm run project -- clarification save|preview|record|agree|close <owner/repo> <主题> <输入.json|->
   npm run project -- clarification approve <owner/repo> <主题> <决定 ID> <预览版本>
   npm run project -- clarification dispatch|status <owner/repo> <主题> <决定 ID>
-  npm run project -- clarification-hooks status|install|uninstall [--user | <工作树根目录>]
-  npm run project -- stop-guard-hooks status|install|uninstall [--user | <工作树根目录>]
+  npm run project -- clarification-hooks status|install|uninstall --user
+  npm run project -- stop-guard-hooks status|install|uninstall --user
   npm run project -- pretool-guard-hooks status|install|uninstall --user
   npm run project -- communication serve [--port 4330]
   npm run project -- communication submit-draft|bind|show|read|message|ask|decision|answer|close|deliver|re-nudge <owner/repo> (--issue <编号> | --task <任务 ID>) [参数见 communication --help]`;
@@ -469,26 +469,18 @@ try {
     const {clarificationReview} = await import('../src/control/requirement-clarification.mjs');
     print(await clarificationReview(target, third, JSON.parse(await readStdin())));
   }
-  else if (action === 'clarification-hooks') {
-    if (positionals.length !== (values.user ? 2 : 3) || !['status', 'install', 'uninstall'].includes(target)) {
-      throw new Error(usage);
-    }
-    const {manageClarificationHooks} = await import('../src/control/clarification-hook.mjs');
-    const statePath = process.env.XIESHU_PROJECT_STATE || undefined;
-    print(manageClarificationHooks(target, third, {statePath, user: values.user, env: process.env}));
-  }
-  else if (action === 'stop-guard-hooks') {
-    if (positionals.length > (values.user ? 2 : 3)) throw new Error(usage);
-    const {manageStopGuardHooks} = await import('../src/control/stop-guard-hook.mjs');
-    print(manageStopGuardHooks(target, third ?? process.cwd(), {
-      user: values.user, statePath: process.env.XIESHU_PROJECT_STATE, env: process.env,
-    }));
+  else if (['clarification-hooks', 'stop-guard-hooks'].includes(action)) {
+    if (!values.user || positionals.length !== 2 || !['status', 'install', 'uninstall'].includes(target)) throw new Error(usage);
+    const manage = action === 'clarification-hooks'
+      ? (await import('../src/control/clarification-hook.mjs')).manageClarificationHooks
+      : (await import('../src/control/stop-guard-hook.mjs')).manageStopGuardHooks;
+    print(manage(target, {user: true, statePath: await projectStorePath(), env: process.env}));
   }
   else if (action === 'pretool-guard-hooks') {
     if (positionals.length !== 2 || !values.user) throw new Error(usage);
     const {managePretoolGuardHooks} = await import('../src/control/pretool-guard-hook.mjs');
-    print(await managePretoolGuardHooks(target, process.cwd(), {
-      user: true, statePath: process.env.XIESHU_PROJECT_STATE, env: process.env,
+    print(await managePretoolGuardHooks(target, {
+      user: true, statePath: await projectStorePath(), env: process.env,
     }));
   }
   else if (action === 'injection') {

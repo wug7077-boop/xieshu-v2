@@ -68,19 +68,19 @@ const needsAttention = (item) => !isRemote(item) && !item.advisory && item.statu
 const referenceCount = ({ count }) => count + ' 个受管项目引用';
 
 export function itemLabel(item) {
-  const hook = /^(user-)?(clarification|stop|pretool)-hook-(claude|codex|antigravity)$/.exec(item.id);
+  const hook = /^user-(clarification|stop|pretool)-hook-(claude|codex|antigravity)$/.exec(item.id);
   if (hook) {
-    const [, user, kind, agent] = hook;
+    const [, kind, agent] = hook;
     const name = {clarification: '澄清 Hook', stop: ' Stop Hook', pretool: ' PreToolUse 护栏'}[kind];
-    return (user ? '' : '仓级兼容 · ') + agentNames[agent] + name;
+    return agentNames[agent] + name;
   }
   const communication = /^user-communication-hook-(claude|codex|antigravity)-([a-z]+)$/.exec(item.id);
   if (communication) {
     const [, agent, event] = communication;
     return agentNames[agent] + ' 任务通信 · ' + (communicationEvents[event] ?? item.event ?? event);
   }
-  const skill = /^(governance-)?skill-(claude|codex|antigravity)$/.exec(item.id);
-  if (skill) return agentNames[skill[2]] + (skill[1] ? ' xieshu-governance Skill' : ' xieshu-flow Skill');
+  const skill = /^(?:(governance|quality)-)?skill-(claude|codex|antigravity)$/.exec(item.id);
+  if (skill) return agentNames[skill[2]] + ' xieshu-' + (skill[1] ?? 'flow') + ' Skill';
   return labels[item.id] ?? item.id;
 }
 

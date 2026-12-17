@@ -174,7 +174,7 @@ npm run project -- agents configure review --repository owner/repo --agent codex
 npm run project -- agents reset review --repository owner/repo
 ```
 
-配置或重置时省略 `--repository` 即修改该角色的全局配置。角色按仓库、全局角色、仓库 `default`、全局 `default`、`XIESHU_ORCA_AGENT`、内置 Claude 的顺序选择允许的配置。观察者可在事项级覆盖，候选审查也可回读旧仓级设置。支持 Claude、Codex 和 Antigravity。只读验收和观察者限 Claude 或 Codex，观察者只接受本地执行可用的思维强度。
+角色显示「与继承值相同」时，可用「恢复继承」跟随上层后续变更。要固定当前选择则保留覆盖。配置或重置时省略 `--repository` 即修改该角色的全局配置。角色按仓库、全局角色、仓库 `default`、全局 `default`、`XIESHU_ORCA_AGENT`、内置 Claude 的顺序选择允许的配置。观察者可在事项级覆盖，候选审查也可回读旧仓级设置。支持 Claude、Codex 和 Antigravity。只读验收和观察者限 Claude 或 Codex，观察者只接受本地执行可用的思维强度。
 
 目录读不到时可输入自定义模型 ID。`--model ""` 和 `--effort ""` 分别清除显式模型和强度，交给 Orca 或只读客户端使用默认值。指定思维强度需要显式模型。切换 Agent 会清除旧模型和强度，切换模型会清除旧强度。用 `reset` 恢复整条配置的继承。已经固定执行配置的任务沿原快照办理。
 

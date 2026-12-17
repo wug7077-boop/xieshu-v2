@@ -87,10 +87,8 @@ function renderReport(node, report) {
       const evidence = row.evidence;
       if (!evidence) continue;
       if (evidence.hooks && evidence.binding) {
-        for (const [scope, installation] of Object.entries(evidence.hooks)) {
-          for (const [agent, hook] of Object.entries(installation.agents ?? {})) {
-            lines.push([scope === 'user' ? '用户级' : '仓级', agent, hook.reason, hook.configPath].join(' · '));
-          }
+        for (const [agent, hook] of Object.entries(evidence.hooks.user?.agents ?? {})) {
+          lines.push(['用户级', agent, hook.reason, hook.configPath].join(' · '));
         }
         const binding = evidence.binding;
         if (binding?.baseSha) lines.push('建树基准 ' + binding.baseSha);

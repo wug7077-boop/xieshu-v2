@@ -5,24 +5,25 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const cliMarker = '# Managed by Xieshu: cli';
 const hookLauncherMarker = '# Managed by Xieshu: hook-launcher';
 const skillMarker = '<!-- Managed by Xieshu: xieshu-flow -->';
-const governanceSkillMarker = '<!-- Managed by Xieshu: xieshu-governance -->';
 const quote = value => "'" + value.replaceAll("'", "'\"'\"'") + "'";
 
-function readGovernanceSkill(controlRoot) {
-  const candidates = [
-    path.resolve(controlRoot, 'skills', 'xieshu-governance', 'SKILL.md'),
-    path.resolve(root, 'skills', 'xieshu-governance', 'SKILL.md'),
-  ];
-  for (const filename of candidates) {
-    if (existsSync(filename)) return readFileSync(filename, 'utf8');
+function packagedSkill(controlRoot, name) {
+  for (const directory of [controlRoot, root]) {
+    const filename = path.resolve(directory, 'skills', name, 'SKILL.md');
+    if (!existsSync(filename)) continue;
+    const contents = readFileSync(filename, 'utf8');
+    // Installed copies live outside the checkout. Resolve trusted documentation
+    // relative to the packaged source, never to the consumer's current directory.
+    return contents.replace(/\]\((\.\.\/\.\.\/docs\/[^)]+)\)/g,
+      (_, target) => '](' + new URL(target, pathToFileURL(filename)).href + ')');
   }
-  throw new Error('缺少内置技能文件 skills/xieshu-governance/SKILL.md');
+  throw new Error('缺少内置技能文件 skills/' + name + '/SKILL.md');
 }
 
 export function hookLauncherPath(home = homedir()) {
@@ -39,7 +40,7 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
   ].join('\n');
   const hookLauncher = [
     '#!/bin/sh', hookLauncherMarker,
-    'export XIESHU_HOOK_PARENT_PROJECT_STATE="${XIESHU_PROJECT_STATE-}"', ...state,
+    ...state,
     'case "$1" in',
     ...['clarification', 'stop-guard', 'communication', 'pretool-guard'].map(name =>
       `  ${name}) shift; exec ${quote(process.execPath)} ${quote(path.resolve(controlRoot, 'bin', name + '-hook.mjs'))} "$@" ;;`),
@@ -64,7 +65,6 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
     '',
   ].join('\n');
   const skillPath = (name, ...parts) => path.resolve(...parts, name, 'SKILL.md');
-  const governanceSkill = readGovernanceSkill(controlRoot);
   const claudeHome = path.isAbsolute(env.CLAUDE_CONFIG_DIR ?? '') ? env.CLAUDE_CONFIG_DIR : path.join(home, '.claude');
   const codexHome = path.isAbsolute(env.CODEX_HOME ?? '') ? env.CODEX_HOME : path.join(home, '.codex');
   const specs = [
@@ -73,26 +73,22 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
         .map(directory => path.resolve(directory, 'xieshu'))},
     {id: 'hook-launcher', path: hookLauncherPath(home), contents: hookLauncher,
       marker: hookLauncherMarker, mode: 0o755},
-    {id: 'skill-claude', path: skillPath('xieshu-flow', claudeHome, 'skills')},
-    {id: 'skill-codex', path: skillPath('xieshu-flow', home, '.agents/skills'), alternatives: [skillPath('xieshu-flow', codexHome, 'skills')]},
-    {id: 'skill-antigravity', path: skillPath('xieshu-flow', home, '.gemini/config/skills'), alternatives: [
-      skillPath('xieshu-flow', home, '.gemini/antigravity/skills'), skillPath('xieshu-flow', home, '.gemini/antigravity-cli/skills'),
-      skillPath('xieshu-flow', home, '.gemini/skills'),
-    ]},
-    {id: 'governance-skill-claude', path: skillPath('xieshu-governance', claudeHome, 'skills'),
-      contents: governanceSkill, marker: governanceSkillMarker},
-    {id: 'governance-skill-codex', path: skillPath('xieshu-governance', home, '.agents/skills'),
-      contents: governanceSkill, marker: governanceSkillMarker,
-      alternatives: [skillPath('xieshu-governance', codexHome, 'skills')]},
-    {id: 'governance-skill-antigravity', path: skillPath('xieshu-governance', home, '.gemini/config/skills'),
-      contents: governanceSkill, marker: governanceSkillMarker,
-      alternatives: [
-        skillPath('xieshu-governance', home, '.gemini/antigravity/skills'),
-        skillPath('xieshu-governance', home, '.gemini/antigravity-cli/skills'),
-        skillPath('xieshu-governance', home, '.gemini/skills'),
-      ]},
   ];
-  return specs.map(spec => ({contents: skill, marker: skillMarker, mode: 0o644, ...spec}));
+  for (const kind of ['flow', 'governance', 'quality']) {
+    const name = 'xieshu-' + kind;
+    const prefix = kind === 'flow' ? 'skill-' : kind + '-skill-';
+    const shared = {name, contents: kind === 'flow' ? skill : packagedSkill(controlRoot, name),
+      marker: '<!-- Managed by Xieshu: ' + name + ' -->', mode: 0o644};
+    specs.push(
+      {...shared, id: prefix + 'claude', path: skillPath(name, claudeHome, 'skills')},
+      {...shared, id: prefix + 'codex', path: skillPath(name, home, '.agents/skills'),
+        alternatives: [skillPath(name, codexHome, 'skills')]},
+      {...shared, id: prefix + 'antigravity', path: skillPath(name, home, '.gemini/config/skills'),
+        alternatives: ['.gemini/antigravity/skills', '.gemini/antigravity-cli/skills', '.gemini/skills']
+          .map(dir => skillPath(name, home, dir))},
+    );
+  }
+  return specs;
 }
 
 function lstat(filename) {
@@ -104,11 +100,11 @@ function lstat(filename) {
 }
 
 // Magpie owns the directory link. Only recognize an exact, single distribution
-// of the packaged flow skill. Never install or remove a file through this link.
-function distributedFlowSkill(spec, home) {
-  if (!spec.id.startsWith('skill-') || !process.getuid) return;
+// of the packaged skill. Never install or remove a file through this link.
+function distributedSkill(spec, home) {
+  if (!spec.name || !process.getuid) return;
   const uid = process.getuid();
-  const library = path.join(home, '.config/magpie/library/skills/xieshu-flow');
+  const library = path.join(home, '.config/magpie/library/skills', spec.name);
   const locations = [...new Set([spec.path, ...(spec.alternatives ?? [])])];
   let found;
   for (const file of locations) {
@@ -116,6 +112,17 @@ function distributedFlowSkill(spec, home) {
     if (!dir.startsWith(home + path.sep)) return;
     for (let ancestor = path.dirname(dir); ancestor !== home; ancestor = path.dirname(ancestor)) {
       const info = lstat(ancestor);
+      // Orca account homes may share exactly the default Codex skills
+      // directory. This exception only applies to read-only Magpie inspection.
+      const shared = path.join(home, '.codex/skills');
+      if (info?.isSymbolicLink() && info.uid === uid && ancestor === path.dirname(dir) &&
+          spec.id.endsWith('-codex') && file !== spec.path && readlinkSync(ancestor) === shared) {
+        for (const folder of [path.dirname(shared), shared]) {
+          const target = lstat(folder);
+          if (!target?.isDirectory() || target.uid !== uid || (target.mode & 0o002)) return;
+        }
+        continue;
+      }
       if (info && (!info.isDirectory() || info.uid !== uid || (info.mode & 0o002))) return;
     }
     const link = lstat(dir);
@@ -138,7 +145,7 @@ function inspect(spec, home, stagedName) {
   const entry = {id: spec.id, scope: 'user', path: spec.path, managed: false};
   const result = (status, reason, fields) => ({...entry, status, reason, ...fields});
   try {
-    const distributed = distributedFlowSkill(spec, home);
+    const distributed = distributedSkill(spec, home);
     if (distributed) return result('pass', 'externally-managed', {path: distributed});
     const directories = [];
     for (let dir = path.dirname(spec.path); dir !== home && dir !== path.parse(dir).root; dir = path.dirname(dir)) {
@@ -152,7 +159,7 @@ function inspect(spec, home, stagedName) {
     const stat = lstat(spec.path);
     if (stat && (!stat.isFile() || stat.nlink !== 1)) return result('conflict', 'unmanaged-file');
     const contents = stat && readFileSync(spec.path, 'utf8');
-    const skill = spec.id.startsWith('skill-') || spec.id.startsWith('governance-skill-');
+    const skill = Boolean(spec.name);
     const markerLine = skill ? 4 : 1;
     if (stat && contents.split('\n', markerLine + 1)[markerLine] !== spec.marker) {
       return result('conflict', 'unmanaged-file');

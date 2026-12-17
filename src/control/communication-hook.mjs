@@ -1,6 +1,5 @@
-import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
+import { manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
 import {
-  buildCommunicationRepoHookCheck,
   communicationControlRoot,
   communicationDefinition,
   communicationEvents,
@@ -10,26 +9,20 @@ import {
 
 export { deliverPending, runCommunicationHook };
 
-export function planCommunicationHooks(action, targetDir, options = {}) {
-  return manageCommunication(action, targetDir, options, planSessionHooks);
+export function planCommunicationHooks(action, options = {}) {
+  return manageCommunication(action, options, planSessionHooks);
 }
 
-export function manageCommunicationHooks(action, targetDir, options = {}) {
-  return manageCommunication(action, targetDir, options, manageSessionHooks);
+export function manageCommunicationHooks(action, options = {}) {
+  return manageCommunication(action, options, manageSessionHooks);
 }
 
-function manageCommunication(action, targetDir, options, operate) {
+function manageCommunication(action, options, operate) {
   return communicationEvents.flatMap(spec => {
     if (options.event && spec.event !== options.event) return [];
     const agents = spec.agents.filter(agent => !options.agents || options.agents.includes(agent));
-    return agents.length ? [operate(action, targetDir, {
+    return agents.length ? [operate(action, {
       controlRoot: communicationControlRoot, ...options, agents, definition: communicationDefinition(spec),
     })] : [];
   });
-}
-
-export function hasActiveRepoCommunicationHook(top, agent, eventName, options = {}) {
-  const check = buildCommunicationRepoHookCheck(agent, eventName, options);
-  if (!check) return false;
-  return hasActiveRepoSessionHook(top, agent, check.definition, check.options);
 }

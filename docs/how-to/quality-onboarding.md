@@ -331,7 +331,7 @@ node scripts/quality/business-experiment.mjs --archive-deps-root "$ARCHIVE_DEPS_
 
 使用 Java、硬件或其他运行器时，项目可直接构造 `mode: project-report` 的 JSON。顶层带 `schemaVersion: 1`、`catalog`、`catalogDigest`（原清单字节的 SHA-256）、`headSha`（完整 40 位）、唯一 `runId`、UTC 毫秒 ISO 格式 `startedAt`、布尔值 `dirty` 与 `checkoutChanged`、`runtime`（旧报告可用 `node`）及 `files`。同仓每轮单独保存。每个文件含 `file,success,results`，每条结果含 `id,status`，可加 `line,durationMs,children`。状态支持 pass、fail、skip、todo、ambiguous、unobserved 和 incomplete。L2 实包、L3 专项只导入已采集证据。文件失败单独提示，缺少用例事件保持未取证。未知主版本拒绝，未知非展示字段丢弃。参考[报告读端](../../packages/quality-center/src/records.mjs)。
 
-新增可执行适配器时，复用[发现与采集入口](../../scripts/quality/adapters/index.mjs)，为选择器和隔离输出增加正反例。页面不解释项目提供的可执行命令。[接入 Skill](../../.agents/skills/xieshu-quality/SKILL.md) 随仓库提供，在本仓可由 Agent 发现，在其他项目中可直接指定该文件及协枢检出位置。没有修改用户级 Skill 或目标项目配置。
+新增可执行适配器时，复用[发现与采集入口](../../scripts/quality/adapters/index.mjs)，为选择器和隔离输出增加正反例。页面不解释项目提供的可执行命令。[接入 Skill](../../skills/xieshu-quality/SKILL.md) 随仓库提供，在本仓可由 Agent 发现，在其他项目中可直接指定该文件及协枢检出位置。没有修改用户级 Skill 或目标项目配置。
 
 ### 复现数据源接口的影响范围
 

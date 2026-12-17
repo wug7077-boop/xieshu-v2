@@ -1,5 +1,5 @@
 import { isStopGuardEnabled, readExecutionConfig } from '../config-read.mjs';
-import { hasActiveRepoStopGuard, inspectStopGuardBinding, planStopGuardHooks, usesDefaultStopRegistry } from '../stop-guard-hook.mjs';
+import { inspectStopGuardBinding, planStopGuardHooks } from '../stop-guard-hook.mjs';
 import { smokeStopGuard } from '../stop-guard-smoke.mjs';
 import { defineGate, worstStatus } from './index.mjs';
 
@@ -10,26 +10,15 @@ const hookStates = {pass: 'pending', missing: 'uninstalled', disabled: 'disabled
 async function health({statePath, registration, tree, homeDir, env = process.env}) {
   const {repository} = registration.profile;
   const enabled = await readExecutionConfig(statePath, store => isStopGuardEnabled(store, repository));
-  const options = {statePath, homeDir, env, acceptDefaultRegistry: usesDefaultStopRegistry(tree.path, statePath)};
-  const hooks = {
-    user: planStopGuardHooks('status', tree.path, {...options, user: true}),
-    repository: planStopGuardHooks('status', tree.path, options),
-  };
+  const hooks = {user: planStopGuardHooks('status', {statePath, homeDir, env, user: true})};
   const binding = inspectStopGuardBinding(tree, repository);
-  const agents = Object.keys(hooks.repository.agents).map(agent => {
-    const local = hooks.repository.agents[agent].status;
-    const user = hooks.user.agents[agent].status;
-    // 用户级 Stop 只向可执行的仓级 Hook 让位，禁用或损坏的仓级配置仍保留在证据中。
-    if (hasActiveRepoStopGuard(tree.path, agent, statePath, {env})) return {agent, status: hookStates[local], source: '仓级'};
-    if (user === 'pass' || local === 'missing') return {agent, status: hookStates[user], source: '用户级'};
-    return {agent, status: hookStates[local], source: '仓级'};
-  });
+  const agents = Object.entries(hooks.user.agents).map(([agent, hook]) => ({agent, status: hookStates[hook.status]}));
   const installation = worstStatus(...agents.map(row => row.status));
   const status = !enabled ? 'disabled' : binding.status === 'pass' ? installation : binding.status;
-  const details = agents.map(({agent, status, source}) => agent + ' ' + {
-    pending: source + '已安装', uninstalled: '未安装', disabled: '已禁用', invalid: '配置失效', unknown: '未知',
+  const details = agents.map(({agent, status}) => agent + ' ' + {
+    pending: '用户级已安装', uninstalled: '未安装', disabled: '已禁用', invalid: '配置失效', unknown: '未知',
   }[status]);
-  const detail = [enabled ? '仓级 Stop Guard已启用' : '仓级 Stop Guard已停用', binding.detail, details.join('、')];
+  const detail = [enabled ? '项目 Stop Guard已启用' : '项目 Stop Guard已停用', binding.detail, details.join('、')];
   if (status === 'pending') detail.push('等待真实 Stop 执行记录');
   return {status, detail: detail.join('；'), ...(!enabled && {inactive: true}), observedAt: new Date().toISOString(),
     evidence: {plugin: {enabled}, hooks, binding}};

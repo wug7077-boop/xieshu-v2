@@ -1,29 +1,12 @@
 {
-  "packages": {
-    "smol-toml": [
-      "node_modules/smol-toml/dist/date.js",
-      "node_modules/smol-toml/dist/error.js",
-      "node_modules/smol-toml/dist/extract.js",
-      "node_modules/smol-toml/dist/index.js",
-      "node_modules/smol-toml/dist/parse.js",
-      "node_modules/smol-toml/dist/primitive.js",
-      "node_modules/smol-toml/dist/stringify.js",
-      "node_modules/smol-toml/dist/struct.js",
-      "node_modules/smol-toml/dist/util.js"
-    ]
-  },
+  "packages": {},
   "hooks": {
     "bin/stop-guard-hook.mjs": {
       "local": [
-        "src/control/codex-hook-file.mjs",
-        "src/control/codex-hook-trust.mjs",
-        "src/control/global-trigger.mjs",
+        "src/agents/registry-location.mjs",
         "src/control/hook-registry-read.mjs",
-        "src/control/node-runtime.mjs",
-        "src/control/session-hook-config.mjs",
         "src/control/session-hook-runtime.mjs",
         "src/control/stop-guard-runtime.mjs",
-        "src/control/timeout-command.mjs",
         "src/domain/clarification-draft.mjs",
         "src/domain/clarification-hook.mjs",
         "src/domain/clarification-json-stream.mjs",
@@ -42,12 +25,11 @@
         "url",
         "util"
       ],
-      "packages": [
-        "smol-toml"
-      ]
+      "packages": []
     },
     "bin/pretool-guard-hook.mjs": {
       "local": [
+        "src/agents/registry-location.mjs",
         "src/control/hook-registry-read.mjs",
         "src/control/pretool-guard-runtime.mjs",
         "src/domain/clarification-draft.mjs",
@@ -87,17 +69,11 @@
     },
     "bin/clarification-hook.mjs": {
       "local": [
+        "src/agents/registry-location.mjs",
         "src/agents/communication-session.mjs",
         "src/agents/native-orca.mjs",
         "src/control/clarification-hook-runtime.mjs",
-        "src/control/codex-hook-file.mjs",
-        "src/control/codex-hook-trust.mjs",
-        "src/control/global-trigger.mjs",
         "src/control/hook-registry-read.mjs",
-        "src/control/node-runtime.mjs",
-        "src/control/session-hook-config.mjs",
-        "src/control/session-hook-runtime.mjs",
-        "src/control/timeout-command.mjs",
         "src/domain/clarification-draft.mjs",
         "src/domain/clarification-hook.mjs",
         "src/domain/clarification-json-stream.mjs",
@@ -114,27 +90,19 @@
         "url",
         "util"
       ],
-      "packages": [
-        "smol-toml"
-      ]
+      "packages": []
     },
     "bin/communication-hook.mjs": {
       "local": [
         "src/agents/communication-session.mjs",
         "src/agents/native-orca.mjs",
-        "src/control/codex-hook-file.mjs",
-        "src/control/codex-hook-trust.mjs",
         "src/control/communication-access.mjs",
         "src/control/communication-hook-runtime.mjs",
         "src/control/communication-http.mjs",
         "src/control/communication-native-turn.mjs",
         "src/control/communication-schedule-guard.mjs",
         "src/control/communication-transcript.mjs",
-        "src/control/global-trigger.mjs",
-        "src/control/node-runtime.mjs",
-        "src/control/session-hook-config.mjs",
         "src/control/session-hook-runtime.mjs",
-        "src/control/timeout-command.mjs",
         "src/domain/clarification-draft.mjs",
         "src/domain/clarification-hook.mjs",
         "src/domain/clarification-json-stream.mjs",
@@ -158,9 +126,7 @@
         "url",
         "util"
       ],
-      "packages": [
-        "smol-toml"
-      ]
+      "packages": []
     }
   }
 }

@@ -4,10 +4,10 @@
 
 ## 从受管名册生成接入配置
 
-在协枢工作树执行。指定实际使用的项目登记库。使用 Git 公共目录存放登记库时，可按以下方式定位。示例中的 `WORKSPACE` 指向存放可信 Git 检出的父目录，`CENTER` 指向测试中心快照目录。
+在协枢工作树执行。指定实际使用的项目登记库。下例使用用户级默认路径。尚未迁移的控制树需指定实际旧库的绝对路径。示例中的 `WORKSPACE` 指向存放可信 Git 检出的父目录，`CENTER` 指向测试中心快照目录。
 
 ```sh
-REGISTRY="$(git rev-parse --path-format=absolute --git-common-dir)/xieshu-v2/projects/registry.sqlite"
+REGISTRY="${XIESHU_PROJECT_STATE:-$HOME/.local/state/xieshu/projects/registry.sqlite}"
 node bin/xieshu.mjs quality onboard --registry "$REGISTRY" --workspace "$WORKSPACE" --output projects.review.json
 node bin/xieshu.mjs quality sync --registry "$REGISTRY" --config projects.review.json --directory "$CENTER" --offline
 ```

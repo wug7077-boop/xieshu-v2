@@ -30,7 +30,7 @@
 
 按仓启用方法见[单 PR 自动交付指南](../how-to/delivery-cli.md#从已有-github-issue-开工)。双切片遵循项目通用工单准入策略；PR 合并另按仓库、PR 和完整候选 SHA 批准。
 
-事实依赖型未知可使用仓级 `requirement-clarification`（A 保存并回读草稿，操作员核对 `preview` 并批准，A→B 在独立 Orca 树只读调查），完整流程见[需求澄清操作指南](../how-to/requirement-clarification.md)。它不替代旧 A→D/EF/O 流程或工单定稿与开工批准。
+事实依赖型未知可使用 `xieshu clarification start`（A 保存并回读草稿，操作员核对 `preview` 并批准，A→B 在独立 Orca 树只读调查），完整流程见[需求澄清操作指南](../how-to/requirement-clarification.md)。它不替代旧 A→D/EF/O 流程或工单定稿与开工批准。
 
 ## 交给协枢执行
 

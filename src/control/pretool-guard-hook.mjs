@@ -25,8 +25,8 @@ export const pretoolHookDefinition = Object.freeze({
   formatFallback: agent => (agent === 'antigravity' ? {decision: 'allow'} : {}),
 });
 
-export function planPretoolGuardHooks(action, targetDir, options = {}) {
-  return import('./session-hook-config.mjs').then(({planSessionHooks}) => Promise.resolve(planSessionHooks(action, targetDir, {
+export function planPretoolGuardHooks(action, options = {}) {
+  return import('./session-hook-config.mjs').then(({planSessionHooks}) => Promise.resolve(planSessionHooks(action, {
     ...options,
     agents: options.agents ?? pretoolHookDefinition.agents,
     controlRoot: options.controlRoot ?? controlRoot,
@@ -34,8 +34,8 @@ export function planPretoolGuardHooks(action, targetDir, options = {}) {
   })));
 }
 
-export function managePretoolGuardHooks(action, targetDir, options = {}) {
-  return import('./session-hook-config.mjs').then(({manageSessionHooks}) => Promise.resolve(manageSessionHooks(action, targetDir, {
+export function managePretoolGuardHooks(action, options = {}) {
+  return import('./session-hook-config.mjs').then(({manageSessionHooks}) => Promise.resolve(manageSessionHooks(action, {
     ...options,
     agents: options.agents ?? pretoolHookDefinition.agents,
     controlRoot: options.controlRoot ?? controlRoot,

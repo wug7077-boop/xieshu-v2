@@ -408,7 +408,7 @@ const stopGuard = {
   name: 'Agent Stop Guard · Agent 交卷自检', title: 'Agent 交卷自检',
   purpose: '核对当前工作树绑定、Stop Hook 安装和交卷条件。', effect: ['阻断交卷', 'bad'],
   timing: 'Agent Stop 时，在回报候选前核对。',
-  records: '项目登记、用户级与仓级 Stop Hook、工作树任务绑定。',
+  records: '项目登记、用户级 Stop Hook、工作树任务绑定。',
   source: 'Agent 运行时 Stop Hook，按仓库启用；安装状态在项目管理的注入健康中核对。',
   delivery: localDelivery,
 };

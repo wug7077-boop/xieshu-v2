@@ -127,36 +127,12 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.match(one.reason, new RegExp(`communication ack.*--sequence ${first}`));
   assert.deepEqual(traffic, ['GET /v1/active-thread']);
   assert.equal(mergeReads, previousMergeReads);
-  await command(['bin/project.mjs', 'communication', 'install-hooks', tree], env);
-  const claudePath = path.join(tree, '.claude/settings.json');
-  const repoHooks = await readHooks(claudePath);
-  traffic.length = 0;
-  assert.deepEqual(await fire('Stop', {}, 'claude'), {});
-  assert.deepEqual(traffic, [], '仓级 Claude Stop 已启用，用户级在访问控制端前让位');
-  assert.equal((await fire('Stop', {}, 'claude', session, repoHooks)).decision, 'block');
-  assert.deepEqual(traffic, ['GET /v1/active-thread'], '两级 Hook 只查询一次');
-  await command(['bin/project.mjs', 'communication', 'install-hooks', source], env);
-  assert.equal((await fire()).decision, 'block', 'Codex 新树尚未允许仓级 Hook，用户级继续守门');
-  await command(['bin/project.mjs', 'communication', 'uninstall-hooks', source], env);
-  const oldRelease = path.join(home, "previous release's files");
-  await symlink(path.resolve('.'), oldRelease);
-  await command(['--preserve-symlinks', '--preserve-symlinks-main', path.join(oldRelease, 'bin/project.mjs'),
-    'communication', 'install-hooks', tree], env);
-  const oldHooks = await readHooks(claudePath);
-  assert.match(communicationCommand(oldHooks, 'Stop'), /previous release/);
-  assert.deepEqual(await fire('Stop', {}, 'claude'), {}, '旧发布入口仍可运行');
-  assert.equal((await fire('Stop', {}, 'claude', session, oldHooks)).decision, 'block');
-  await rm(oldRelease);
-  assert.equal((await fire('Stop', {}, 'claude')).decision, 'block', '旧发布入口已移除时由用户级接管');
-  const saveStop = async groups => writeFile(claudePath, JSON.stringify({hooks: {...repoHooks, Stop: groups}}));
-  await saveStop([]);
-  assert.equal((await fire('Stop', {}, 'claude')).decision, 'block', '其他事件和其他 Agent 的 Stop 不能接管');
-  const handler = repoHooks.Stop[0].hooks[0];
-  for (const override of [{enabled: false}, {command: ': xieshu-communication-stop; missing-script'}]) {
-    await saveStop([{hooks: [{...handler, ...override}]}]);
-    assert.equal((await fire('Stop', {}, 'claude')).decision, 'block', '禁用或命令失效的仓级 Hook 不能接管');
+  for (const action of ['install-hooks', 'uninstall-hooks']) {
+    await assert.rejects(command(['bin/project.mjs', 'communication', action, tree], env), /communication/);
   }
-  await command(['bin/project.mjs', 'communication', 'uninstall-hooks', tree], env);
+  traffic.length = 0;
+  assert.equal((await fire('Stop', {}, 'claude')).decision, 'block');
+  assert.deepEqual(traffic, ['GET /v1/active-thread']);
   assert.equal((await fire()).decision, 'block', '同一非续跑 Stop 的重放保留纠偏且不消耗第二次');
   const second = await add('工作台新留言改变待办指纹');
   assert.match((await fire()).reason, new RegExp(`communication ack.*--sequence ${second}`));
@@ -394,35 +370,30 @@ exit 1
     setTimeout(() => { if (!response.destroyed) dispatch(request, response); }, 900);
   });
   const hook = fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url));
-  for (const [scope, issue, sessionId] of [['directory', 7, session], ['user', 8, other]]) {
-    await t.test(scope, async t => {
-      const user = scope === 'user';
-      const target = user ? undefined : checkout;
-      const options = {user, agents: ['codex'], homeDir: home, statePath, env};
-      manageCommunicationHooks('install', target, options);
-      t.after(() => manageCommunicationHooks('uninstall', target, options));
-      const {hooks} = JSON.parse(await readFile(path.join(user ? home : checkout, '.codex/hooks.json'), 'utf8'));
-      const [handler] = hooks.SessionEnd[0].hooks;
-      assert.equal(handler.timeout, 3);
-      const {threadId} = service.bind({repository, issue, session: sessionId});
-      db.putCommunicationThread({...service.binding(threadId), finalization: {decisionId: 'fixture'}});
-      grantAccess(db, {role: 'agent', session: sessionId, repository, threadId, api: listening.url, env});
-      service.message(threadId, {operationKey: 'pending', text: '退出前尚有待办'}, {role: 'user', entry: 'workbench'});
-      await writeFile(gitCalls, '');
-      const child = spawn(process.execPath, [hook, '--agent', 'codex', '--scope', scope], {
-        cwd: checkout, env: {...env, ORCA_AGENT_SESSION_ID: sessionId}, timeout: handler.timeout * 1000,
-        stdio: ['pipe', 'ignore', 'ignore'],
-      });
-      const exited = once(child, 'exit');
-      child.stdin.end(JSON.stringify({hook_event_name: 'SessionEnd', session_id: 'native-end', cwd: checkout}));
-      const [code, signal] = await exited;
-      const report = service.view(threadId).events.at(-1);
-      assert.equal(report.type, 'agent.stopped', `Hook 退出状态 ${signal ?? code}`);
-      assert.equal(report.stoppage.reason, 'native-exit');
-      assert.equal(code, 0);
-      assert.equal(await readFile(gitCalls, 'utf8'), user ? 'rev-parse --show-toplevel\n' : '');
-    });
-  }
+  const issue = 8, sessionId = other;
+  const options = {user: true, agents: ['codex'], homeDir: home, statePath, env};
+  manageCommunicationHooks('install', options);
+  const {hooks} = JSON.parse(await readFile(path.join(home, '.codex/hooks.json'), 'utf8'));
+  const [handler] = hooks.SessionEnd[0].hooks;
+  assert.equal(handler.timeout, 3);
+  const {threadId} = service.bind({repository, issue, session: sessionId});
+  db.putCommunicationThread({...service.binding(threadId), finalization: {decisionId: 'fixture'}});
+  grantAccess(db, {role: 'agent', session: sessionId, repository, threadId, api: listening.url, env});
+  service.message(threadId, {operationKey: 'pending', text: '退出前尚有待办'}, {role: 'user', entry: 'workbench'});
+  await writeFile(gitCalls, '');
+  const child = spawn(process.execPath, [hook, '--agent', 'codex', '--scope', 'user'], {
+    cwd: checkout, env: {...env, ORCA_AGENT_SESSION_ID: sessionId}, timeout: handler.timeout * 1000,
+    stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  const exited = once(child, 'exit');
+  child.stdin.end(JSON.stringify({hook_event_name: 'SessionEnd', session_id: 'native-end', cwd: checkout}));
+  const [code, signal] = await exited;
+  const report = service.view(threadId).events.at(-1);
+  assert.equal(report.type, 'agent.stopped', `Hook 退出状态 ${signal ?? code}`);
+  assert.equal(report.stoppage.reason, 'native-exit');
+  assert.equal(code, 0);
+  assert.equal(await readFile(gitCalls, 'utf8'), '');
+  manageCommunicationHooks('uninstall', options);
 });
 
 test('workbench native turns finish and keep the Stop guard active', async t => {
@@ -718,7 +689,7 @@ test('CLI resolves a legacy task in its repository and selects the requested ins
 test('trusted CLI bindings, principal-scoped API, installed native hooks, restart and explicit acknowledgement',async t => {
   const home = await mkdtemp(path.join(os.tmpdir(),'communication-native-'));
   const state = path.join(home,'registry.sqlite');
-  const env = {...process.env,XIESHU_COMMUNICATION_HOME:home,XIESHU_PROJECT_STATE:state};
+  const env = {...process.env,HOME:home,CODEX_HOME:path.join(home,'.codex'),CLAUDE_CONFIG_DIR:path.join(home,'.claude'),XIESHU_COMMUNICATION_HOME:home,XIESHU_PROJECT_STATE:state};
   delete env.ORCA_AGENT_SESSION_ID;
   delete env.ORCA_TERMINAL_HANDLE;
   delete env.ORCA_WORKTREE_ID;
@@ -826,7 +797,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   const answer = await web.answer(id,q.request.requestId,body);
   const {file} = await grant('agent',['--issue','7','--session',session]);
   assert.equal((await readFile(file,'utf8')).includes(token),true);
-  await cli(['install-hooks',home]);
+  manageCommunicationHooks('install', {user: true, homeDir: home, env});
   const hooks = JSON.parse(await readFile(path.join(home,'.codex/hooks.json'))).hooks;
   const native = {...env,ORCA_AGENT_SESSION_ID:session};
   delete native.XIESHU_COMMUNICATION_API;
@@ -1057,17 +1028,9 @@ test('user communication hooks re-read working chat identity at SessionStart, Pr
   for (const [id, threadId] of [[session, agyThread], [other, claudeThread]]) {
     grantAccess(db, {role: 'agent', session: id, repository, threadId, api: listening.url, env});
   }
-  manageCommunicationHooks('install', undefined, {user: true, homeDir: home, statePath, env, agents: ['antigravity', 'claude']});
+  manageCommunicationHooks('install', {user: true, homeDir: home, statePath, env, agents: ['antigravity', 'claude']});
   const agyHooks = JSON.parse(await readFile(path.join(config, 'hooks.json')))['xieshu-communication'];
   const claudeHooks = JSON.parse(await readFile(path.join(home, '.claude', 'settings.json'))).hooks;
-  await mkdir(path.join(tree, 'bin'));
-  await symlink(fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url)),
-    path.join(tree, 'bin', 'communication-hook.mjs'));
-  manageCommunicationHooks('install', tree, {agents: ['antigravity'], env});
-  const repoHooks = JSON.parse(await readFile(path.join(tree, '.agents', 'hooks.json')))['xieshu-communication'];
-  assert.deepEqual(await command(['-c', repoHooks.SessionStart[0].command], env, JSON.stringify({
-    hookEventName: 'SessionStart', workspacePaths: [tree], conversationId: 'agy-native',
-  }), {program: '/bin/sh', cwd: config}), {});
   const fire = (event, extra = {}) => command(['-c', agyHooks[event][0].command], env, JSON.stringify({
     hookEventName: event, workspacePaths: [home, tree], conversationId: 'agy-native', invocationNum: 0, ...extra,
   }), {program: '/bin/sh', cwd: config});
@@ -1127,8 +1090,8 @@ async function antigravityFixture(t, workbench, {observer} = {}) {
   const env = {HOME: home, PATH: process.env.PATH, XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
   grantAccess(db, {role: 'agent', session, repository, threadId, api: listening.url, env});
   const client = communicationClient(listening.url, {session, token: machineCredential('agent', session, env).token});
-  await command(['bin/project.mjs', 'communication', 'install-hooks', home], env);
-  const hooks = JSON.parse(await readFile(path.join(home, '.agents/hooks.json')))['xieshu-communication'];
+  manageCommunicationHooks('install', {user: true, homeDir: home, env});
+  const hooks = JSON.parse(await readFile(path.join(home, '.gemini/config/hooks.json')))['xieshu-communication'];
   const transcriptPath = path.join(home, 'transcript.jsonl');
   const step = row => appendFile(transcriptPath, JSON.stringify(row) + '\n');
   const prompt = '请核对本单进度';

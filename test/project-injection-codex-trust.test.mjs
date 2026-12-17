@@ -1,27 +1,10 @@
-import { putSetting, setSetting } from './fixtures/config-settings.mjs';
-import {
-  admit, checkBashLauncherUninstall, codexPromptApproval, exec, fixture, gitHook, injectionLease,
-  interruptedProjectUninstall, issue, item, killedApply, legacyRelativeClarificationCommand, locate,
-  pluginIds, promptEventKey, recoverRepoInjectionCLI, repository, taskId,
-} from './fixtures/project-injection.mjs';
+import { codexPromptApproval, fixture, gitHook, item, pluginIds, repository } from './fixtures/project-injection.mjs';
 import assert from 'node:assert/strict';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import { closeSync, constants, openSync } from 'node:fs';
-import { access, chmod, cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
-import os from 'node:os';
+import { chmod, mkdir, readdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
-import { DatabaseSync } from 'node:sqlite';
-import { fileURLToPath } from 'node:url';
-import { openWriterClaims } from '../src/agents/writer-claims.mjs';
-import { manageClarificationHooks, runClarificationHook } from '../src/control/clarification-hook.mjs';
-import { pretoolHookDefinition } from '../src/control/pretool-guard-hook.mjs';
-import { codexHookTrust, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
-import { projectInjection } from '../src/control/project-injection.mjs';
-import { openProjectStore } from '../src/control/project-store.mjs';
-import { hasActiveRepoStopGuard, manageStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
-import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
+import { manageClarificationHooks } from '../src/control/clarification-hook.mjs';
+
 test('default injection previews, applies and reads back all layers idempotently; project uninstall releases even an active reference', async t => {
   const f = await fixture(t);
   const {target, main, injection, home, filename, git} = f;
@@ -60,7 +43,7 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.equal(item(status, 'skill-codex').status, 'conflict');
   assert.equal(item(plan, 'project-git-hooks').change, 'skip');
   assert.equal(gitHook(plan).change, 'install');
-  assert.equal(item(plan, 'clarification-hook-claude').change, 'skip');
+  assert.equal(item(plan, 'clarification-hook-claude'), undefined);
   assert.equal(item(plan, 'document-governance').change, 'skip');
   const wrongMode = await injection('apply', {uninstall: true, planId: plan.planId});
   assert.equal(wrongMode.expired, true);
@@ -81,8 +64,7 @@ test('default injection previews, applies and reads back all layers idempotently
   const targetGitDir = (await git(target, 'rev-parse', '--absolute-git-dir')).trim();
   await assert.rejects(readFile(path.join(targetGitDir, 'config.worktree')), {code: 'ENOENT'});
   assert.deepEqual((await readdir(targetGitDir)).filter(name => name.startsWith('xieshu')), []);
-  assert.equal(item(applied.readback, 'clarification-hook-claude').status, 'missing');
-  assert.equal(item(applied.readback, 'clarification-hook-claude')?.scope, 'repository');
+  assert.equal(item(applied.readback, 'clarification-hook-claude'), undefined);
   assert.equal(await readFile(repoHooks, 'utf8'), tracked);
   await assert.rejects(readFile(path.join(target, '.codex/hooks.json')), {code: 'ENOENT'});
   const appliedSettings = JSON.parse(await readFile(settings, 'utf8'));
@@ -101,8 +83,7 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.equal(gitHook(tightened.readback).status, 'pass');
   assert.deepEqual([await readFile(token, 'utf8'), (await stat(token)).mode & 0o777], [secret, 0o600]);
   assert.deepEqual((await injection('apply')).results, []);
-  const legacy = manageClarificationHooks('install', main, {statePath: filename});
-  assert.equal(legacy.installed, true);
+  assert.throws(() => manageClarificationHooks('install', {statePath: filename}), /仅支持用户级/);
   const blocked = await injection('apply', {user: true, uninstall: true});
   assert.equal(blocked.blockers[0].repository, repository);
   assert.deepEqual(blocked.results, []);
@@ -139,150 +120,18 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.equal(await readFile(userConflict, 'utf8'), 'user skill');
 });
 
-test('injection reports repository Hook trust independently of the user Hook and the install plan', async t => {
-  const f = await fixture(t);
-  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
-  await f.injection('apply', {user: true});
-  const repoHooks = path.join(f.main, '.codex/hooks.json');
-  const userHooks = path.join(f.home, '.codex/hooks.json');
-  const config = path.join(f.home, '.codex/config.toml');
-  const repoId = 'clarification-hook-codex';
-  const userId = 'user-' + repoId;
-  const workspace = `[projects."${f.main}"]\ntrust_level = "trusted"\n`;
-  const userTrust = await codexPromptApproval(userHooks);
-  const repoTrust = await codexPromptApproval(repoHooks);
-  const repoEntry = `[hooks.state."${repoHooks}:${promptEventKey}:0:0"]\n`;
-  await writeFile(config, workspace + userTrust);
-  assert.equal(item(await f.injection('status'), repoId).status, 'missing');
-  const first = await f.injection('plan');
-  assert.equal(item(first, repoId).status, 'missing');
-  assert.equal(item(first, repoId).configurationStatus, 'pass');
-  assert.equal(item(first, repoId).runtimeStatus, 'untrusted');
-  assert.equal(item(first, repoId).change, 'skip');
-  assert.equal(item(first, userId).status, 'pass');
-  assert.equal(item(first, userId).runtimeStatus, 'trusted');
-  for (const agent of ['claude', 'antigravity']) {
-    const result = item(first, 'clarification-hook-' + agent);
-    assert.equal(result.status, 'unknown');
-    assert.equal(result.configurationStatus, 'pass');
-    assert.equal(result.runtimeStatus, 'unknown');
-  }
-
-  for (const [toml, status, runtimeStatus] of [
-    [workspace + userTrust + repoTrust, 'pass', 'trusted'],
-    [workspace + userTrust + repoEntry + 'trusted_hash = "old"\n', 'drifted', 'modified'],
-    [workspace + userTrust + repoTrust + 'enabled = false\n', 'disabled', 'disabled'],
-    [userTrust + repoTrust, 'unknown', 'unknown'],
-    [workspace.replace('"trusted"', '"untrusted"') + userTrust + repoTrust, 'missing', 'untrusted'],
-    ['[malformed\n', 'unknown', 'unknown'],
-  ]) {
-    await writeFile(config, toml);
-    const report = await f.injection('plan');
-    assert.equal(item(report, repoId).status, status);
-    assert.equal(item(report, repoId).runtimeStatus, runtimeStatus);
-    assert.equal(item(report, repoId).change, 'skip');
-    assert.equal(report.planId, first.planId);
-    assert.equal(await readFile(config, 'utf8'), toml);
-  }
-});
-
-test('project injection reads a Codex zero limit from the declaration and rechecks each scope independently', async t => {
-  const f = await fixture(t);
-  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
-  await f.injection('apply', {user: true});
-  const repoFile = path.join(f.main, '.codex/hooks.json');
-  const userFile = path.join(f.home, '.codex/hooks.json');
-  const trustFile = path.join(f.home, '.codex/config.toml');
-  const original = JSON.parse(await readFile(repoFile, 'utf8'));
-  const handler = original.hooks.UserPromptSubmit[0].hooks[0];
-  handler.additionalContextLimit = 0;
-  const normalized = {event_name: promptEventKey, hooks: [{additionalContextLimit: 0,
-    async: false, command: handler.command, timeout: handler.timeout, type: 'command'}]};
-  const hash = createHash('sha256').update(JSON.stringify(normalized)).digest('hex');
-  const userGrant = `[projects.${JSON.stringify(f.main)}]\ntrust_level="trusted"\n` + await codexPromptApproval(userFile);
-  const repoGrant = `[hooks.state.${JSON.stringify(repoFile + ':' + promptEventKey + ':0:0')}]\ntrusted_hash="sha256:${hash}"\n`;
-  await writeFile(trustFile, userGrant + repoGrant);
-  for (const token of ['0', '-0']) {
-    const raw = JSON.stringify(original).replace('"additionalContextLimit":0', '"additionalContextLimit":' + token);
-    await writeFile(repoFile, raw);
-    const plan = await f.injection('plan');
-    const repo = item(plan, 'clarification-hook-codex');
-    assert.equal(repo.status, 'pass');
-    assert.equal(repo.runtimeStatus, 'trusted');
-    assert.equal(await readFile(repoFile, 'utf8'), raw);
-    await writeFile(trustFile, userGrant);
-    const withoutGrant = await f.injection('plan');
-    assert.equal(withoutGrant.planId, plan.planId);
-    const untrusted = item(withoutGrant, 'clarification-hook-codex');
-    assert.equal(untrusted.status, 'missing');
-    assert.equal(untrusted.runtimeStatus, 'untrusted');
-    assert.equal(item(withoutGrant, 'user-clarification-hook-codex').runtimeStatus, 'trusted');
-    assert.equal(await readFile(trustFile, 'utf8'), userGrant);
-    await writeFile(trustFile, userGrant + repoGrant);
-  }
-});
-
-test('Codex health uses the main checkout definition when the registered source is a linked worktree', async t => {
+test('Codex feature switch applies to user Hooks in trusted workspaces without changing the plan', async t => {
   const f = await fixture(t, {linkedSource: true});
-  for (const cwd of [f.main, f.target]) {
-    await manageClarificationHooks('install', cwd, {statePath: f.filename, env: f.env});
-  }
-  const mainHooks = path.join(f.main, '.codex/hooks.json');
-  const linkedHooks = path.join(f.target, '.codex/hooks.json');
-  const config = path.join(f.home, '.codex/config.toml');
-  await mkdir(path.dirname(config));
-  const main = JSON.parse(await readFile(mainHooks, 'utf8'));
-  main.hooks.UserPromptSubmit.unshift({hooks: [{type: 'command', command: 'echo other'}]});
-  await writeFile(mainHooks, JSON.stringify(main));
-  const mainTrust = await codexPromptApproval(mainHooks, 1);
-  const linkedTrust = await codexPromptApproval(linkedHooks);
-  const workspace = root => `[projects."${root}"]\ntrust_level = "trusted"\n`;
-
-  await writeFile(config, workspace(f.main) + mainTrust);
-  const first = await f.injection('plan');
-  const row = item(first, 'clarification-hook-codex');
-  assert.equal(row.status, 'pass');
-  assert.equal(row.runtimeStatus, 'trusted');
-  assert.equal(row.path, linkedHooks);
-  assert.equal(row.runtimePath, mainHooks);
-
-  await writeFile(config, workspace(f.target) + linkedTrust);
-  const second = await f.injection('plan');
-  const untrusted = item(second, 'clarification-hook-codex');
-  assert.equal(untrusted.status, 'missing');
-  assert.equal(untrusted.runtimeStatus, 'untrusted');
-  assert.equal(untrusted.configurationStatus, 'pass');
-  assert.equal(second.planId, first.planId);
-
-  for (const absent of [{}, {disableAllHooks: true}]) {
-    await writeFile(mainHooks, JSON.stringify(absent));
-    const missing = item(await f.injection('status'), 'clarification-hook-codex');
-    assert.equal(missing.status, 'unknown');
-    assert.equal(missing.configurationStatus, 'pass');
-    assert.equal(missing.runtimePath, mainHooks);
-  }
-
-  await writeFile(mainHooks, JSON.stringify({...main, disableAllHooks: true}));
-  const invalidRoot = item(await f.injection('status'), 'clarification-hook-codex');
-  assert.equal(invalidRoot.runtimeStatus, 'unknown');
-  assert.equal(invalidRoot.runtimePath, mainHooks);
-});
-
-test('Codex feature switch applies to trusted repository and user Hooks without changing the plan', async t => {
-  const f = await fixture(t, {linkedSource: true});
-  for (const root of [f.main, f.target]) {
-    await manageClarificationHooks('install', root, {statePath: f.filename, env: f.env});
-  }
+  for (const root of [f.main, f.target]) await mkdir(path.join(root, '.codex'), {recursive: true});
   await f.injection('apply', {user: true});
-  const repoFile = path.join(f.main, '.codex/hooks.json');
   const userFile = path.join(f.home, '.codex/hooks.json');
   const config = path.join(f.home, '.codex/config.toml');
   const workspaces = [f.main, f.target].map(root => `[projects."${root}"]\ntrust_level = "trusted"\n`).join('');
   const approvals = workspaces
-    + await codexPromptApproval(repoFile) + await codexPromptApproval(userFile);
+    + await codexPromptApproval(userFile);
   await writeFile(config, approvals);
   const enabled = await f.injection('plan');
-  const ids = ['clarification-hook-codex', 'user-clarification-hook-codex'];
+  const ids = ['user-clarification-hook-codex'];
   for (const id of ids) assert.equal(item(enabled, id).runtimeStatus, 'trusted');
 
   const disabled = '[features]\nhooks = false\n' + approvals;
@@ -310,15 +159,13 @@ test('Codex feature switch applies to trusted repository and user Hooks without 
   assert.equal(item(user, 'user-clarification-hook-codex').runtimeStatus, 'disabled');
 });
 
-test('Codex health reads legacy feature flags and invalid sibling approvals in both scopes', async t => {
+test('Codex health reads legacy feature flags and invalid sibling approvals for user Hooks', async t => {
   const f = await fixture(t);
-  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
   await f.injection('apply', {user: true});
   const config = path.join(f.home, '.codex/config.toml');
   const approvals = `[projects."${f.main}"]\ntrust_level = "trusted"\n`
-    + await codexPromptApproval(path.join(f.main, '.codex/hooks.json'))
     + await codexPromptApproval(path.join(f.home, '.codex/hooks.json'));
-  const rows = ['clarification-hook-codex', 'user-clarification-hook-codex'];
+  const rows = ['user-clarification-hook-codex'];
   await writeFile(config, approvals);
   const initial = await f.injection('plan');
   for (const id of rows) assert.equal(item(initial, id).runtimeStatus, 'trusted');
@@ -340,7 +187,6 @@ test('Codex health reads legacy feature flags and invalid sibling approvals in b
 
 test('workspace feature overrides use the real path of an Orca source alias', async t => {
   const f = await fixture(t, {sourceAlias: true});
-  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
   await f.injection('apply', {user: true});
   const config = path.join(f.home, '.codex/config.toml');
   const approvals = `[projects."${f.main}"]\ntrust_level = "trusted"\n`
@@ -353,35 +199,16 @@ test('workspace feature overrides use the real path of an Orca source alias', as
   assert.equal(item(await f.injection('status', {user: true}), id).runtimeStatus, 'trusted');
 
   const alias = path.join(f.directory, 'registered-source');
-  await writeFile(config, approvals.replace(JSON.stringify(f.main), JSON.stringify(alias))
-    + await codexPromptApproval(path.join(f.main, '.codex/hooks.json')));
+  await writeFile(config, approvals.replace(JSON.stringify(f.main), JSON.stringify(alias)));
   assert.equal(item(await f.injection('status'), id).runtimeStatus, 'disabled');
-  await rm(path.join(f.main, '.codex/config.toml'));
-  const repo = 'clarification-hook-codex';
-  const aliasFile = path.join(alias, '.codex/hooks.json');
-  const userHook = () => runClarificationHook({agent: 'codex', scope: 'user', cwd: alias,
-    filename: f.filename, env: f.env, stdinText: JSON.stringify({
-      cwd: alias, hook_event_name: 'UserPromptSubmit', prompt: '核对仓级 Hook',
-    })});
-  const onlyPhysical = item(await f.injection('plan'), repo);
-  assert.equal(onlyPhysical.runtimeStatus, 'untrusted');
-  assert.equal(onlyPhysical.runtimePath, aliasFile);
-  assert.notEqual((await userHook()).decision.reason, 'active-repository-hook');
-  await writeFile(config, approvals + await codexPromptApproval(aliasFile));
-  const ready = item(await f.injection('status'), repo);
-  assert.equal(ready.status, 'pass');
-  assert.equal(ready.runtimeStatus, 'trusted');
-  assert.equal(ready.runtimePath, aliasFile);
-  assert.equal((await userHook()).decision.reason, 'active-repository-hook');
 });
 
 test('Codex positional declarations retain their handler indices during inspection and uninstall', async t => {
   const f = await fixture(t, {sourceAlias: true});
-  const alias = path.join(f.directory, 'registered-source');
-  const file = path.join(alias, '.codex/hooks.json');
+  const file = path.join(f.home, '.codex/hooks.json');
   const config = path.join(f.home, '.codex/config.toml');
-  const options = {agents: ['codex'], statePath: f.filename, env: f.env};
-  await manageClarificationHooks('install', f.main, options);
+  const options = {user: true, homeDir: f.home, agents: ['codex'], statePath: f.filename, env: f.env};
+  await manageClarificationHooks('install', options);
   const declared = JSON.parse(await readFile(file, 'utf8'));
   const handlers = declared.hooks.UserPromptSubmit[0].hooks;
   handlers.push({type: 'command', command: 'true', timeout: 7});
@@ -391,227 +218,36 @@ test('Codex positional declarations retain their handler indices during inspecti
     + await codexPromptApproval(file) + await codexPromptApproval(file, 0, 'UserPromptSubmit', 1));
   const positional = JSON.stringify([null, {UserPromptSubmit: [[null, handlers]]}]);
   await writeFile(file, positional);
-  const row = item(await f.injection('status'), 'clarification-hook-codex');
+  const row = item(await f.injection('status'), 'user-clarification-hook-codex');
   assert.equal(row.configurationStatus, 'pass');
   assert.equal(row.runtimeStatus, 'trusted');
-  const result = await manageClarificationHooks('uninstall', f.main, options);
+  const result = await manageClarificationHooks('uninstall', options);
   assert.equal(result.agents.codex.change, 'none');
   assert.equal(await readFile(file, 'utf8'), positional);
 });
 
-test('Codex rejects an invalid sibling event for the entire repository or user Hook file', async t => {
+test('Codex rejects an invalid sibling event for the entire user Hook file', async t => {
   const f = await fixture(t);
-  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
   await f.injection('apply', {user: true});
-  const repoFile = path.join(f.main, '.codex/hooks.json');
   const userFile = path.join(f.home, '.codex/hooks.json');
   const approvals = `[projects."${f.main}"]\ntrust_level = "trusted"\n`
-    + await codexPromptApproval(repoFile) + await codexPromptApproval(userFile);
+    + await codexPromptApproval(userFile);
   await writeFile(path.join(f.home, '.codex/config.toml'), approvals);
-  const repoId = 'clarification-hook-codex';
-  const userId = 'user-' + repoId;
-  for (const [file, id, other] of [[repoFile, repoId, userId], [userFile, userId, repoId]]) {
-    const original = await readFile(file, 'utf8');
-    const config = JSON.parse(original);
-    config.hooks.Stop = 'invalid';
-    const invalidEvent = JSON.stringify(config);
-    config.hooks.Stop = [{hooks: [{type: 'command', command: 'true', timeout: 72147}]}];
-    const invalidTimeout = JSON.stringify(config).replace('"timeout":72147', '"timeout":1e0');
-    const invalidDescription = JSON.stringify({...JSON.parse(original), description: String.fromCharCode(0xd800)});
-    const invalidBytes = Buffer.concat([
-      Buffer.from(original.trimEnd().slice(0, -1) + ',"description":"'), Buffer.from([0xff]), Buffer.from('"}'),
-    ]);
-    for (const text of [invalidEvent, invalidTimeout, invalidDescription, invalidBytes]) {
-      await writeFile(file, text);
-      const report = await f.injection('status');
-      assert.equal(item(report, id).runtimeStatus, 'unknown', id);
-      assert.notEqual(item(report, id).advisory, true, id + ' file rejection affects project health');
-      assert.equal(item(report, other).runtimeStatus, 'trusted', other);
-    }
-    await writeFile(file, original);
-  }
-});
-
-test('Codex health and clarification fallback recognize a trusted legacy relative command in the registered checkout', async t => {
-  const f = await fixture(t, {defaultRegistry: true});
-  const entry = 'bin/clarification-hook.mjs';
-  const script = path.join(f.main, entry);
-  await mkdir(path.dirname(script));
-  await writeFile(script, '');
-  await manageClarificationHooks('install', f.main, {agents: ['codex'], env: f.env});
-  await f.injection('apply', {user: true});
-  const repoFile = path.join(f.main, '.codex/hooks.json');
-  const userFile = path.join(f.home, '.codex/hooks.json');
-  const json = JSON.parse(await readFile(repoFile, 'utf8'));
-  json.hooks.UserPromptSubmit[0].hooks[0].command = legacyRelativeClarificationCommand(entry);
-  await writeFile(repoFile, JSON.stringify(json));
-  const config = path.join(f.home, '.codex/config.toml');
-  const workspace = `[projects.${JSON.stringify(f.main)}]\ntrust_level="trusted"\n`;
-  const userGrant = await codexPromptApproval(userFile);
-  const repoGrant = await codexPromptApproval(repoFile);
-  const check = async (status, runtimeStatus, yieldToRepo) => {
+  const id = 'user-clarification-hook-codex';
+  const original = await readFile(userFile, 'utf8');
+  const config = JSON.parse(original);
+  config.hooks.Stop = 'invalid';
+  const invalidEvent = JSON.stringify(config);
+  config.hooks.Stop = [{hooks: [{type: 'command', command: 'true', timeout: 72147}]}];
+  const invalidTimeout = JSON.stringify(config).replace('"timeout":72147', '"timeout":1e0');
+  const invalidDescription = JSON.stringify({...JSON.parse(original), description: String.fromCharCode(0xd800)});
+  const invalidBytes = Buffer.concat([
+    Buffer.from(original.trimEnd().slice(0, -1) + ',"description":"'), Buffer.from([0xff]), Buffer.from('"}'),
+  ]);
+  for (const text of [invalidEvent, invalidTimeout, invalidDescription, invalidBytes]) {
+    await writeFile(userFile, text);
     const report = await f.injection('status');
-    const repo = item(report, 'clarification-hook-codex');
-    assert.equal(repo.status, status);
-    assert.equal(repo.runtimeStatus, runtimeStatus);
-    assert.equal(item(report, 'user-clarification-hook-codex').runtimeStatus, 'trusted');
-    const {decision} = await runClarificationHook({agent: 'codex', scope: 'user', cwd: f.main,
-      filename: f.filename, env: f.env, stdinText: JSON.stringify({
-        cwd: f.main, hook_event_name: 'UserPromptSubmit', prompt: '核对旧仓级入口',
-      })});
-    assert.equal(decision.reason === 'active-repository-hook', yieldToRepo);
-  };
-  await writeFile(config, workspace + userGrant + repoGrant);
-  await check('pass', 'trusted', true);
-  await writeFile(config, workspace + userGrant);
-  await check('missing', 'untrusted', false);
-  await writeFile(config, workspace + userGrant + repoGrant);
-  await rm(script);
-  await check('drifted', 'unknown', false);
-
-  const release = path.join(f.directory, 'other-release');
-  await f.git(f.directory, 'init', '--quiet', '--template=', release);
-  const foreignRegistry = path.join(release, '.git/xieshu-v2/projects/registry.sqlite');
-  await mkdir(path.dirname(foreignRegistry), {recursive: true});
-  await writeFile(foreignRegistry, '');
-  const otherScript = path.join(release, entry);
-  await mkdir(path.dirname(otherScript));
-  await writeFile(otherScript, '');
-  await symlink(otherScript, script);
-  await check('drifted', 'unknown', false);
-});
-
-test('Codex health and user fallback agree when portable clarification commands inherit the registry', async t => {
-  const f = await fixture(t);
-  const entry = 'bin/clarification-hook.mjs';
-  const script = path.join(f.main, entry);
-  await mkdir(path.dirname(script));
-  await writeFile(script, '');
-  await manageClarificationHooks('install', f.main, {agents: ['codex'], env: f.env});
-  await f.injection('apply', {user: true});
-  const repoFile = path.join(f.main, '.codex/hooks.json');
-  const config = path.join(f.home, '.codex/config.toml');
-  const userGrant = await codexPromptApproval(path.join(f.home, '.codex/hooks.json'));
-  const workspace = `[projects.${JSON.stringify(f.main)}]\ntrust_level="trusted"\n`;
-  const json = JSON.parse(await readFile(repoFile, 'utf8'));
-  const handler = json.hooks.UserPromptSubmit[0].hooks[0];
-  const check = async (inherited, expected) => {
-    const env = {...f.env, XIESHU_PROJECT_STATE: inherited};
-    const report = await f.injection('status', {env});
-    const row = item(report, 'clarification-hook-codex');
-    assert.deepEqual([row.status, row.runtimeStatus], expected ? ['pass', 'trusted'] : ['drifted', 'unknown']);
-    assert.equal(item(report, 'user-clarification-hook-codex').runtimeStatus, 'trusted');
-    const {decision} = await runClarificationHook({agent: 'codex', scope: 'user', cwd: f.main,
-      env: {...f.env, XIESHU_PROJECT_STATE: f.filename, XIESHU_HOOK_PARENT_PROJECT_STATE: inherited},
-      stdinText: JSON.stringify({cwd: f.main, hook_event_name: 'UserPromptSubmit', prompt: '核对登记库'}),
-    });
-    assert.equal(decision.reason === 'active-repository-hook', expected);
-  };
-  const other = path.join(f.directory, 'other.sqlite');
-  await writeFile(other, '');
-  for (const command of [legacyRelativeClarificationCommand(entry), handler.command]) {
-    handler.command = command;
-    await writeFile(repoFile, JSON.stringify(json));
-    await writeFile(config, workspace + userGrant + await codexPromptApproval(repoFile));
-    await check(f.filename, true);
-    await check(other, false);
-    await check(path.join(f.directory, 'missing.sqlite'), false);
-    await check('relative.sqlite', false);
-    await check('', false);
+    assert.equal(item(report, id).runtimeStatus, 'unknown', id);
+    assert.notEqual(item(report, id).advisory, true, id + ' file rejection affects project health');
   }
-  await rm(script);
-  await check(f.filename, false);
-});
-
-test('Codex health and user Hook fallback agree on the default registry across installation modes', async t => {
-  const f = await fixture(t, {linkedSource: true, defaultRegistry: true});
-  const scripts = path.join(f.target, 'bin');
-  await mkdir(scripts);
-  await writeFile(path.join(scripts, 'clarification-hook.mjs'), '');
-  await manageClarificationHooks('install', f.main, {statePath: f.filename, env: f.env});
-  const mainHooks = path.join(f.main, '.codex/hooks.json');
-  const linkedHooks = path.join(f.target, '.codex/hooks.json');
-  const config = path.join(f.home, '.codex/config.toml');
-  await mkdir(path.dirname(config));
-  const workspace = `[projects."${f.main}"]\ntrust_level = "trusted"\n`;
-  const userHook = () => runClarificationHook({agent: 'codex', scope: 'user', cwd: f.target,
-    filename: f.filename, env: f.env, stdinText: JSON.stringify({
-      cwd: f.target, hook_event_name: 'UserPromptSubmit', prompt: '核对仓级 Hook',
-    })});
-
-  for (const [mode, statePath] of [['portable', undefined], ['explicit default registry', f.filename]]) {
-    await rm(linkedHooks, {force: true});
-    await manageClarificationHooks('install', f.target, {statePath, env: f.env});
-    await writeFile(config, workspace + await codexPromptApproval(mainHooks));
-    assert.equal((await userHook()).decision.reason, 'active-repository-hook');
-    const ready = item(await f.injection('status'), 'clarification-hook-codex');
-    assert.equal(ready.status, 'pass', mode);
-    assert.equal(ready.configurationStatus, 'pass', mode);
-    assert.equal(ready.runtimeStatus, 'trusted', mode);
-    assert.equal(ready.runtimePath, mainHooks);
-
-    await writeFile(config, workspace + await codexPromptApproval(linkedHooks));
-    assert.notEqual((await userHook()).decision.reason, 'active-repository-hook');
-    const untrusted = item(await f.injection('status'), 'clarification-hook-codex');
-    assert.equal(untrusted.status, 'missing', mode);
-    assert.equal(untrusted.runtimeStatus, 'untrusted', mode);
-  }
-
-  const original = await readFile(mainHooks, 'utf8');
-  const main = JSON.parse(original);
-  await writeFile(config, workspace + await codexPromptApproval(mainHooks));
-  main.hooks.PostToolUse = 1;
-  await writeFile(mainHooks, JSON.stringify(main));
-  assert.equal(item(await f.injection('status'), 'clarification-hook-codex').runtimeStatus, 'unknown');
-  assert.notEqual((await userHook()).decision.reason, 'active-repository-hook');
-  await writeFile(mainHooks, original);
-
-  await rm(linkedHooks);
-  await manageClarificationHooks('install', f.target, {statePath: path.join(f.directory, 'other.sqlite'), env: f.env});
-  await writeFile(config, workspace + await codexPromptApproval(mainHooks));
-  const drifted = item(await f.injection('status'), 'clarification-hook-codex');
-  assert.equal(drifted.status, 'drifted');
-  assert.equal(drifted.configurationStatus, 'drifted');
-  assert.equal(drifted.runtimeStatus, 'trusted');
-  assert.equal(drifted.runtimePath, mainHooks);
-
-  await writeFile(linkedHooks, '{invalid');
-  const conflict = item(await f.injection('status'), 'clarification-hook-codex');
-  assert.equal(conflict.status, 'conflict');
-  assert.equal(conflict.configurationStatus, 'conflict');
-  assert.equal(conflict.runtimeStatus, 'trusted');
-  assert.equal(conflict.runtimePath, mainHooks);
-});
-
-test('Codex health requires a usable executable and the correct custom registry', async t => {
-  const f = await fixture(t, {linkedSource: true});
-  const scripts = path.join(f.directory, 'control/bin');
-  const root = path.dirname(scripts);
-  await mkdir(scripts, {recursive: true});
-  const stopScript = path.join(scripts, 'stop-guard-hook.mjs');
-  await writeFile(stopScript, '');
-  await writeFile(path.join(scripts, 'clarification-hook.mjs'), '');
-  await manageClarificationHooks('install', f.main, {controlRoot: root, statePath: f.filename, env: f.env});
-  await manageClarificationHooks('install', f.target, {controlRoot: root, env: f.env});
-  for (const cwd of [f.main, f.target]) {
-    await manageStopGuardHooks('install', cwd, {controlRoot: root, statePath: f.filename, env: f.env});
-  }
-  const mainHooks = path.join(f.main, '.codex/hooks.json');
-  const userConfig = path.join(f.home, '.codex/config.toml');
-  await mkdir(path.dirname(userConfig));
-  await writeFile(userConfig, `[projects."${f.main}"]\ntrust_level = "trusted"\n` +
-    await codexPromptApproval(mainHooks) + await codexPromptApproval(mainHooks, 0, 'Stop'));
-
-  const before = await f.injection('status', {root});
-  const unbound = item(before, 'clarification-hook-codex');
-  assert.equal(unbound.status, 'drifted');
-  assert.equal(unbound.runtimeStatus, 'trusted');
-  assert.equal(unbound.runtimePath, mainHooks);
-  assert.equal(item(before, 'stop-hook-codex').status, 'pass');
-
-  await rm(stopScript);
-  const missingExecutable = item(await f.injection('status', {root}), 'stop-hook-codex');
-  assert.equal(missingExecutable.status, 'drifted');
-  assert.equal(missingExecutable.runtimeStatus, 'unknown');
-  assert.equal(missingExecutable.runtimePath, mainHooks);
 });

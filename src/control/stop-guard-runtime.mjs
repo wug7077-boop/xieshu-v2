@@ -12,8 +12,9 @@ import {
   evaluateStopGuard, extractAssistantTextFromTranscript, formatStopOutput, parseStopPayload,
   stopGuardExpectedId, stopGuardLastLine, STOP_BLOCK_LIMIT,
 } from '../domain/stop-guard-hook.mjs';
-import { hasTable, hookDatabaseMissing, readHookDatabase, readHookRegistry } from './hook-registry-read.mjs';
-import { hasActiveRepoSessionHookRuntime, linkedSessionHookLocation } from './session-hook-runtime.mjs';
+import { hasTable, readHookDatabase, readHookRegistry } from './hook-registry-read.mjs';
+import { registryPath } from '../agents/registry-location.mjs';
+import { linkedSessionHookLocation } from './session-hook-runtime.mjs';
 
 export const stopGuardControlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const tag = 'xieshu-stop-guard-hook';
@@ -21,18 +22,6 @@ const antigravityKey = 'xieshu-stop-guard';
 const allow = { action: 'allow' };
 const unreadableClaims = { action: 'block', reason: '无法核对任务写者绑定（claims-unreadable），请恢复读取后重试。' };
 const digest = value => createHash('sha256').update(value).digest('hex');
-const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
-
-function legacyPortableStopCommand(agent) {
-  const result = shellQuote(JSON.stringify(formatStopOutput(agent)));
-  const fallback = `printf '%s\\n' ${result}`;
-  const invoke = script => `node ${script} --agent ${agent} || ${fallback}`;
-  const prefix = `: ${tag}; `;
-  const script = 'bin/stop-guard-hook.mjs';
-  const projectDir = agent === 'claude' ? '"${CLAUDE_PROJECT_DIR-}"' : "''";
-  return `${prefix}root=${projectDir}; if [ -z "$root" ]; then root=$(git --no-optional-locks rev-parse --show-toplevel 2>/dev/null); fi; if [ -n "$root" ] && [ -f "$root/${script}" ]; then ${invoke('"$root/' + script + '"')}; else ${fallback}; fi`;
-}
-
 export const stopHookDefinition = {
   key: 'stop-guard',
   tag,
@@ -40,7 +29,6 @@ export const stopHookDefinition = {
   antigravityKey,
   script: 'bin/stop-guard-hook.mjs',
   formatFallback: agent => formatStopOutput(agent),
-  legacyCommands: (agent, {portable}) => portable ? [legacyPortableStopCommand(agent)] : [],
 };
 
 function git(cwd, args, { missing = false, missingOrigin = false } = {}) {
@@ -98,27 +86,6 @@ export function inspectStopGuardBinding(tree, repository) {
     return { status: 'pass', expectedId, role, workflowId, sliceId, baseSha, detail: '已绑定任务 ' + expectedId };
   } catch (error) {
     return { status: 'unknown', detail: '无法读取工作树任务绑定：' + error.message };
-  }
-}
-
-export function stopHookRegistry({controlRoot: root, workspaceGitCommonDir, env, filename = env?.XIESHU_PROJECT_STATE}) {
-  if (filename) return path.isAbsolute(filename) ? filename : null;
-  return defaultStopHookRegistry(root, workspaceGitCommonDir);
-}
-
-export function defaultStopHookRegistry(root, workspaceGitCommonDir) {
-  const relative = path.join('xieshu-v2', 'projects', 'registry.sqlite');
-  const common = git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir'], { missing: true }).trimEnd();
-  const primary = common && path.join(common, relative);
-  return primary && !hookDatabaseMissing(primary) ? primary : path.join(workspaceGitCommonDir, relative);
-}
-
-export function usesDefaultStopRegistry(cwd, statePath) {
-  try {
-    const commonDir = git(cwd, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trimEnd();
-    return defaultStopHookRegistry(stopGuardControlRoot, commonDir) === statePath;
-  } catch {
-    return false;
   }
 }
 
@@ -188,26 +155,8 @@ function updateCounter(gitDir, key, facts, warn) {
   }
 }
 
-export function buildStopGuardRepoHookOptions(top, agent, filename, {
-  env = process.env, cwd = top, workspaceCwd = cwd, workspaceGitCommonDir,
-} = {}, userHookCodexRegistry) {
-  const options = {controlRoot: stopGuardControlRoot, statePath: filename ?? env.XIESHU_PROJECT_STATE, cwd, workspaceCwd, env};
-  if (agent === 'codex') {
-    try {
-      const commonDir = workspaceGitCommonDir ?? git(top, ['rev-parse', '--path-format=absolute', '--git-common-dir']).trimEnd();
-      const store = stopHookRegistry({controlRoot: stopGuardControlRoot, workspaceGitCommonDir: commonDir, filename, env});
-      if (!store) return null;
-      options.codexRegistry = userHookCodexRegistry({runtimeStatePath: store, filename, env,
-        workspaceGitCommonDir: commonDir, resolveRegistry: stopHookRegistry});
-    } catch {
-      return null;
-    }
-  }
-  return options;
-}
-
 export async function runStopGuardHook({
-  stdinText, agent, scope = 'directory', filename, env = process.env, cwd = process.cwd(), warn = console.warn, readTimeoutMs,
+  stdinText, agent, filename, env = process.env, warn = console.warn, readTimeoutMs,
 }) {
   let claimsUnreadable = false;
   try {
@@ -215,14 +164,6 @@ export async function runStopGuardHook({
     if (!payload || !path.isAbsolute(payload.cwd)) return allow;
     const location = linkedSessionHookLocation(payload.cwd);
     if (!location) return allow;
-    if (scope === 'user' && await hasActiveRepoSessionHookRuntime(
-      location.top,
-      agent,
-      stopHookDefinition,
-      userHookCodexRegistry => buildStopGuardRepoHookOptions(location.top, agent, filename, {
-        env, cwd, workspaceCwd: payload.cwd, workspaceGitCommonDir: location.commonDir,
-      }, userHookCodexRegistry),
-    )) return allow;
     const claims = readBinding(location, readTimeoutMs);
     claimsUnreadable = claims.status === 'unreadable';
     const binding = claims.value;
@@ -231,7 +172,7 @@ export async function runStopGuardHook({
 
     const repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin'], {missingOrigin: true}));
     if (!repository || binding?.repository && binding.repository.toLowerCase() !== repository) return allow;
-    const registry = stopHookRegistry({controlRoot: stopGuardControlRoot, workspaceGitCommonDir: location.commonDir, env, filename});
+    const registry = registryPath(filename, env);
     const project = readHookRegistry(registry, repository, 'agent-stop-guard', {timeout: readTimeoutMs});
     if (project.status !== 'unreadable' && (!project.value?.registered || !project.value.pluginEnabled)) return allow;
     if (claimsUnreadable) return unreadableClaims;

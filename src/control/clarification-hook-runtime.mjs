@@ -8,7 +8,6 @@ import {
   openSync,
   readSync,
   realpathSync,
-  statSync,
 } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -22,8 +21,8 @@ import {
   parseGitHubRemote,
   parseHookPayload,
 } from '../domain/clarification-hook.mjs';
-import { hasTable, hookDatabaseMissing, readHookDatabase, readHookRegistry } from './hook-registry-read.mjs';
-import { hasActiveRepoSessionHookRuntime } from './session-hook-runtime.mjs';
+import { hasTable, readHookDatabase, readHookRegistry } from './hook-registry-read.mjs';
+import { registryPath } from '../agents/registry-location.mjs';
 
 export const clarificationControlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const TRANSCRIPT_CHUNK_BYTES = 64 * 1024;
@@ -51,36 +50,6 @@ function safeRealpath(target) {
   }
 }
 
-function legacyClarificationCommands(agent, { portable, portableAt, bound, allowImplicitBound, controlRoot, statePath, cwd, top, env }) {
-  const commands = [];
-  const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
-  const prefix = `: ${clarificationHookDefinition.tag}; `;
-  const script = clarificationHookDefinition.script;
-  const fallback = "else printf '{}\\n'; fi";
-  if (bound) {
-    const boundScript = quote(path.join(controlRoot, script));
-    const prefixes = allowImplicitBound ? [''] : [];
-    if (statePath) prefixes.push(`XIESHU_PROJECT_STATE=${quote(statePath)} `);
-    for (const envPrefix of prefixes) {
-      commands.push(`${prefix}if [ -f ${boundScript} ]; then ${envPrefix}node ${boundScript} --agent ${agent}; ${fallback}`);
-    }
-  }
-  if (portable || portableAt) {
-    const candidates = [cwd, path.resolve(cwd, '..')];
-    const claudeProjectDir = agent === 'claude' && env?.CLAUDE_PROJECT_DIR;
-    if (claudeProjectDir) candidates.unshift(claudeProjectDir);
-    const selected = candidates.find(directory => statSync(path.resolve(directory, script), {throwIfNoEntry: false})?.isFile());
-    const accepts = portableAt ?? (directory => safeRealpath(path.resolve(directory, script)) === safeRealpath(path.join(top, script)));
-    if (selected && accepts(selected)) {
-      const claudePrefix = agent === 'claude'
-        ? 'if [ -n "${CLAUDE_PROJECT_DIR-}" ] && [ -f "${CLAUDE_PROJECT_DIR}/bin/clarification-hook.mjs" ]; then node "${CLAUDE_PROJECT_DIR}/bin/clarification-hook.mjs" --agent claude; el'
-        : '';
-      commands.push(`${prefix}${claudePrefix}if [ -f ./${script} ]; then node ./${script} --agent ${agent}; elif [ -f ../${script} ]; then node ../${script} --agent ${agent}; ${fallback}`);
-    }
-  }
-  return commands;
-}
-
 export const clarificationHookDefinition = {
   key: 'clarification',
   tag: 'xieshu-clarification-hook',
@@ -88,7 +57,6 @@ export const clarificationHookDefinition = {
   antigravityEvent: 'PreInvocation',
   antigravityKey: 'xieshu-clarification',
   script: 'bin/clarification-hook.mjs',
-  legacyCommands: legacyClarificationCommands,
 };
 
 function readGitFacts(top) {
@@ -104,27 +72,6 @@ function readGitFacts(top) {
     branch,
     remoteUrl,
   };
-}
-
-export function clarificationHookRegistry({ filename, env, controlRoot, workspaceGitCommonDir }) {
-  if (filename) return path.isAbsolute(filename) ? filename : null;
-  if (env?.XIESHU_PROJECT_STATE) {
-    return path.isAbsolute(env.XIESHU_PROJECT_STATE) ? env.XIESHU_PROJECT_STATE : null;
-  }
-  return defaultClarificationHookRegistry(controlRoot, workspaceGitCommonDir);
-}
-
-export function defaultClarificationHookRegistry(controlRoot, workspaceGitCommonDir) {
-  const controlCommon = runGit(['rev-parse', '--path-format=absolute', '--git-common-dir'], controlRoot);
-  if (controlCommon) {
-    const candidate = path.join(safeRealpath(controlCommon), 'xieshu-v2', 'projects', 'registry.sqlite');
-    if (!hookDatabaseMissing(candidate)) return candidate;
-  }
-  if (workspaceGitCommonDir) {
-    const fallback = path.join(workspaceGitCommonDir, 'xieshu-v2', 'projects', 'registry.sqlite');
-    if (!hookDatabaseMissing(fallback)) return fallback;
-  }
-  return null;
 }
 
 function readDeliveryWriterClaim({ gitCommonDir, gitDir }, timeout) {
@@ -291,7 +238,6 @@ function skip(reason) {
 export async function runClarificationHook({
   stdinText = '',
   agent,
-  scope = 'directory',
   env = process.env,
   cwd = process.cwd(),
   filename,
@@ -310,35 +256,7 @@ export async function runClarificationHook({
   if (workspace?.failure) return skip(workspace.failure);
   const gitFacts = workspace && readGitFacts(workspace.top);
   const repository = gitFacts ? parseGitHubRemote(gitFacts.remoteUrl) : null;
-  const storePath = gitFacts && repository
-    ? clarificationHookRegistry({
-      filename,
-      env,
-      controlRoot: resolvedControlRoot,
-      workspaceGitCommonDir: scope === 'directory' ? gitFacts.gitCommonDir : null,
-    })
-    : null;
-  if (repository && scope === 'user' && await hasActiveRepoSessionHookRuntime(
-    gitFacts.top,
-    parsed.agent,
-    clarificationHookDefinition,
-    userHookCodexRegistry => ({
-      controlRoot: resolvedControlRoot,
-      statePath: filename ?? env.XIESHU_PROJECT_STATE,
-      cwd,
-      workspaceCwd: workspace.cwd,
-      env,
-      codexRegistry: storePath && userHookCodexRegistry({
-        runtimeStatePath: storePath,
-        filename,
-        env,
-        workspaceGitCommonDir: gitFacts.gitCommonDir,
-        resolveRegistry: clarificationHookRegistry,
-      }),
-    }),
-  )) {
-    return skip('active-repository-hook');
-  }
+  const storePath = repository ? registryPath(filename, env) : null;
   const registry = storePath && readHookRegistry(storePath, repository, 'requirement-clarification', {
     timeout: readTimeoutMs,
   });

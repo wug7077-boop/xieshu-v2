@@ -5,7 +5,6 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { repoHookConfigMaybePresent } from '../src/control/session-hook-runtime.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const forbiddenColdModules = [
@@ -73,32 +72,6 @@ function traceLoadedModules(scriptCode, { env = {}, cwd = repoRoot } = {}) {
   return JSON.parse(run.stdout);
 }
 
-test('repoHookConfigMaybePresent 仅在磁盘存在对应仓级配置时返回 true 且对异常路径安全返回 false', t => {
-  const { dir, tree } = createTempRepo(t);
-  assert.equal(repoHookConfigMaybePresent(tree, 'claude'), false);
-  assert.equal(repoHookConfigMaybePresent(tree, 'codex'), false);
-  assert.equal(repoHookConfigMaybePresent(tree, 'antigravity'), false);
-  assert.equal(repoHookConfigMaybePresent(tree, 'unknown'), false);
-  assert.equal(repoHookConfigMaybePresent('', 'claude'), false);
-
-  // 普通文件冒充 .claude / .codex 目录时安全返回 false，不抛 ENOTDIR
-  writeFileSync(path.join(tree, '.claude'), 'not-a-dir');
-  writeFileSync(path.join(tree, '.codex'), 'not-a-dir');
-  assert.equal(repoHookConfigMaybePresent(tree, 'claude'), false);
-  assert.equal(repoHookConfigMaybePresent(tree, 'codex'), false);
-
-  // 真实仓级配置文件/目录存在时返回 true
-  const tree2 = path.join(dir, 'tree2');
-  mkdirSync(path.join(tree2, '.claude'), { recursive: true });
-  writeFileSync(path.join(tree2, '.claude/settings.json'), '{}');
-  mkdirSync(path.join(tree2, '.agents'), { recursive: true });
-  writeFileSync(path.join(tree2, '.agents/hooks.json'), '{}');
-  mkdirSync(path.join(tree2, '.codex'), { recursive: true });
-  assert.equal(repoHookConfigMaybePresent(tree2, 'claude'), true);
-  assert.equal(repoHookConfigMaybePresent(tree2, 'antigravity'), true);
-  assert.equal(repoHookConfigMaybePresent(tree2, 'codex'), true);
-});
-
 test('三类运行时 Hook 在无仓级配置的用户态常规路径下不加载 session-hook-config / codex-hook-trust / smol-toml', t => {
   const { dir, tree } = createTempRepo(t);
   const stopUrl = pathToFileURL(path.join(repoRoot, 'src/control/stop-guard-runtime.mjs')).href;
@@ -154,7 +127,7 @@ test('三类运行时 Hook 在无仓级配置的用户态常规路径下不加�
   }
 });
 
-test('存在仓级 Hook 配置时运行时按需动态加载 session-hook-config 并正常核验让位', t => {
+test('存在仓级 Hook 配置时运行时仍不加载 session-hook-config', t => {
   const { dir, tree } = createTempRepo(t);
   mkdirSync(path.join(tree, '.claude'), { recursive: true });
   writeFileSync(path.join(tree, '.claude/settings.json'), JSON.stringify({ hooks: {} }));
@@ -171,5 +144,5 @@ test('存在仓级 Hook 配置时运行时按需动态加载 session-hook-config
     });
   `, { env: { HOME: dir }, cwd: tree });
   assert.equal(trace.result.action, 'allow');
-  assert.equal(trace.loaded.some(u => u.includes('/src/control/session-hook-config.mjs')), true);
+  assert.equal(trace.loaded.some(u => u.includes('/src/control/session-hook-config.mjs')), false);
 });

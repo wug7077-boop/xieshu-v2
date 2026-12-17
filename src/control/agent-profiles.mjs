@@ -120,10 +120,16 @@ export async function listAgentProfiles({ filename, repository, store, env = pro
     const overrides = new Map(scopeRecords.map(record => [record.role, record]));
     const profiles = AGENT_ROLE_CATALOG.map(descriptor => {
       const role = descriptor.id;
-      return {
-        role, descriptor, override: overrides.get(role) ?? null,
-        effective: resolveAgentProfile({ role, repository, records, envAgent: env.XIESHU_ORCA_AGENT }),
-      };
+      const override = overrides.get(role) ?? null;
+      const effective = resolveAgentProfile({role, repository, records, envAgent: env.XIESHU_ORCA_AGENT});
+      const inherited = override && resolveAgentProfile({
+        role, repository, records: records.filter(record => record !== override), envAgent: env.XIESHU_ORCA_AGENT,
+      });
+      // Only stored defaults are stable enough to suggest inheritance. In
+      // particular, a matching environment variable is local to one process.
+      const sameAsInherited = Boolean(inherited && inherited.scope && effective.scope === scope &&
+        ['agent', 'model', 'effort'].every(field => override[field] === inherited[field]));
+      return {role, descriptor, override, effective, sameAsInherited};
     });
     return { scope, ...(repository && { repository: repositoryKey(repository) }), profiles };
   });

@@ -784,8 +784,8 @@ test('manageClarificationHooks and project CLI install, inspect, and cleanly uni
       UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'existing-claude-hook' }] }],
     },
   }, null, 2));
-  mkdirSync(path.join(repoDir, '.agents'), { recursive: true });
-  writeFileSync(path.join(repoDir, '.agents', 'hooks.json'), JSON.stringify({
+  mkdirSync(path.join(repoDir, '.gemini/config'), { recursive: true });
+  writeFileSync(path.join(repoDir, '.gemini/config', 'hooks.json'), JSON.stringify({
     'custom-linter': {
       PostToolUse: [{ matcher: '*', hooks: [{ type: 'command', command: 'existing-agy-hook' }] }],
     },
@@ -794,32 +794,34 @@ test('manageClarificationHooks and project CLI install, inspect, and cleanly uni
   const cli = (...args) => JSON.parse(execFileSync(
     process.execPath,
     [projectCli, 'clarification-hooks', ...args],
-    { cwd: root, env: { ...process.env, XIESHU_PROJECT_STATE: statePath }, encoding: 'utf8' },
+    { cwd: root, env: { ...process.env, HOME: repoDir, CODEX_HOME: path.join(repoDir, '.codex'),
+      CLAUDE_CONFIG_DIR: path.join(repoDir, '.claude'), XIESHU_PROJECT_STATE: statePath }, encoding: 'utf8' },
   ));
 
-  assert.equal(cli('status', repoDir).installed, false);
+  assert.equal(cli('status', '--user').installed, false);
 
-  const installed = cli('install', repoDir);
+  for (const action of ['status', 'install', 'uninstall']) assert.throws(() => cli(action, repoDir), /clarification-hooks/);
+  const installed = cli('install', '--user');
   assert.equal(installed.installed, true);
-  assert.equal(installed.mode, 'bound-control-root');
+  assert.equal(installed.mode, 'user-launcher');
   assert.equal(installed.agents.claude.installed, true);
   assert.equal(installed.agents.codex.installed, true);
   assert.equal(installed.agents.antigravity.installed, true);
 
   // Idempotent second install does not duplicate entries and keeps existing hooks intact.
-  const reinstalled = manageClarificationHooks('install', repoDir, { controlRoot: root, statePath });
+  const reinstalled = cli('install', '--user');
   assert.equal(reinstalled.installed, true);
   const claudeSettings = JSON.parse(readFileSync(path.join(repoDir, '.claude', 'settings.json'), 'utf8'));
   assert.deepEqual(claudeSettings.permissions, { allow: ['Bash'] });
   assert.equal(claudeSettings.hooks.UserPromptSubmit.length, 2);
 
-  const uninstalled = cli('uninstall', repoDir);
+  const uninstalled = cli('uninstall', '--user');
   assert.equal(uninstalled.installed, false);
   const claudeAfter = JSON.parse(readFileSync(path.join(repoDir, '.claude', 'settings.json'), 'utf8'));
   assert.equal(claudeAfter.hooks.UserPromptSubmit.length, 1);
   assert.equal(claudeAfter.hooks.UserPromptSubmit[0].hooks[0].command, 'existing-claude-hook');
   assert.equal(existsSync(path.join(repoDir, '.codex', 'hooks.json')), false);
-  const agyAfter = JSON.parse(readFileSync(path.join(repoDir, '.agents', 'hooks.json'), 'utf8'));
+  const agyAfter = JSON.parse(readFileSync(path.join(repoDir, '.gemini/config', 'hooks.json'), 'utf8'));
   assert.equal(agyAfter['xieshu-clarification'], undefined);
   assert.ok(agyAfter['custom-linter']);
 });
@@ -842,7 +844,7 @@ test('user clarification hooks resolve the same checkout separately for Antigrav
     store.putClarificationTopic({repository, topic: 'claude-topic', sessionId: claude});
   } finally { store.close(); }
   await setSetting('clarification.enabled', true, {filename: statePath, repository});
-  const {agents} = manageClarificationHooks('install', undefined, {user: true, homeDir, statePath, env});
+  const {agents} = manageClarificationHooks('install', {user: true, homeDir, statePath, env});
   const config = agent => JSON.parse(readFileSync(agents[agent].configPath, 'utf8'));
   assert.equal(path.dirname(agents.antigravity.configPath), configDir);
   const agyCommand = config('antigravity')['xieshu-clarification'].PreInvocation[0].command;
@@ -858,13 +860,8 @@ test('user clarification hooks resolve the same checkout separately for Antigrav
     } finally { fs.closeSync(fd); }
   };
   const agyPayload = {hookEventName: 'PreInvocation', cwd: homeDir, workspacePaths: [homeDir, repoDir]};
-  mkdirSync(path.join(repoDir, 'bin'));
-  symlinkSync(hookCli, path.join(repoDir, 'bin', 'clarification-hook.mjs'));
   mkdirSync(path.join(repoDir, '.agents'));
-  writeFileSync(path.join(repoDir, '.agents', 'hooks.json'), readFileSync(path.join(root, '.agents', 'hooks.json')));
-  const repoCommand = JSON.parse(readFileSync(path.join(repoDir, '.agents', 'hooks.json'), 'utf8'))
-    ['xieshu-clarification'].PreInvocation[0].command;
-  assert.deepEqual(invoke(repoCommand, agyPayload), {});
+  writeFileSync(path.join(repoDir, '.agents', 'hooks.json'), '{broken');
   assert.deepEqual(invoke(agyCommand, {...agyPayload, workspacePaths: [repoDir, otherRepo]}), {});
   assert.match(JSON.stringify(invoke(agyCommand, agyPayload)), /agy-topic/);
   const claudeOutput = invoke(claudeCommand, {hook_event_name: 'UserPromptSubmit', cwd: repoDir});
@@ -875,7 +872,7 @@ test('user clarification hooks resolve the same checkout separately for Antigrav
   assert.deepEqual(lookups(), [fs.realpathSync(repoDir), fs.realpathSync(repoDir), fs.realpathSync(repoDir)]);
 });
 
-test('three user hook commands cover external repositories and yield only to runnable repository hooks', async t => {
+test('three user hook commands cover external repositories without repository configuration', async t => {
   const { temp, repoDir, statePath, repository } = setupRepoFixture(t);
   const store = openProjectStore(statePath);
   store.put({ profile: { repository, baseBranch: 'main' }, state: 'active' });
@@ -888,10 +885,10 @@ test('three user hook commands cover external repositories and yield only to run
   mkdirSync(cwd, { recursive: true });
   const env = { HOME: homeDir, CODEX_HOME: path.join(homeDir, '.codex'), CLAUDE_CONFIG_DIR: path.join(homeDir, '.claude') };
   const user = { user: true, homeDir, statePath, env };
-  const before = planClarificationHooks('install', undefined, user);
+  const before = planClarificationHooks('install', user);
   assert.ok(Object.values(before.agents).every(row => row.status === 'missing' && row.change === 'install'));
   assert.ok(Object.values(before.agents).every(row => !existsSync(row.configPath)));
-  const installed = manageClarificationHooks('install', undefined, user);
+  const installed = manageClarificationHooks('install', user);
   assert.ok(Object.values(installed.agents).every(row => row.status === 'pass' && row.change === 'install'));
   const managedCommand = (agent, file, event) => {
     const config = JSON.parse(readFileSync(file, 'utf8'));
@@ -917,185 +914,6 @@ test('three user hook commands cover external repositories and yield only to run
     assert.ok(context.includes(path.join(root, 'docs/how-to/requirement-clarification.md')));
     assert.ok(context.includes(`npm --prefix '${path.resolve(root)}' run --silent project --`));
   }
-
-  mkdirSync(path.join(repoDir, 'bin'));
-  const script = path.join(repoDir, 'bin/clarification-hook.mjs');
-  symlinkSync(hookCli, script);
-  // Use the tracked repository settings to exercise the portable entry and its precedence.
-  for (const [agent, relative] of Object.entries({
-    claude: '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
-  })) {
-    const configPath = path.join(repoDir, relative);
-    const local = readFileSync(path.join(root, relative), 'utf8');
-    const config = JSON.parse(local);
-    mkdirSync(path.dirname(configPath));
-    writeFileSync(configPath, local);
-    const { event } = installed.agents[agent];
-    const localCommand = managedCommand(agent, configPath, event);
-    assert.match(injection(run(localCommand, event), agent), /requirement-clarification/);
-    if (agent === 'codex') {
-      const toml = path.join(env.CODEX_HOME, 'config.toml');
-      const project = `[projects.${JSON.stringify(repoDir)}]\ntrust_level = "trusted"\n`;
-      const disabled = `[hooks.state.${JSON.stringify(configPath + ':user_prompt_submit:0:0')}]\nenabled = false\n`;
-      for (const [reason, state] of [['仓级 Hook 尚未授权', project], ['仓级 Hook 已禁用', project + disabled]]) {
-        writeFileSync(toml, state);
-        const context = run(userCommands[agent], event).hookSpecificOutput?.additionalContext ?? '';
-        assert.match(context, /requirement-clarification/, reason + '时由用户级注入主题');
-        assert.equal(readFileSync(toml, 'utf8'), state);
-      }
-    } else {
-      assert.deepEqual(run(userCommands[agent], event), {});
-    }
-
-    const handler = agent === 'antigravity'
-      ? config['xieshu-clarification'][event][0] : config.hooks[event][0].hooks[0];
-    handler.enabled = false;
-    writeFileSync(configPath, JSON.stringify(config));
-    assert.match(injection(run(userCommands[agent], event), agent), /requirement-clarification/);
-    delete handler.enabled;
-    handler.command = ': xieshu-clarification-hook; missing hook entry';
-    writeFileSync(configPath, JSON.stringify(config));
-    assert.match(injection(run(userCommands[agent], event), agent), /requirement-clarification/);
-
-    writeFileSync(configPath, local);
-    rmSync(script);
-    assert.match(injection(run(userCommands[agent], event), agent), /requirement-clarification/);
-    symlinkSync(hookCli, script);
-    writeFileSync(configPath, '{broken JSON');
-    assert.match(injection(run(userCommands[agent], event), agent), /requirement-clarification/);
-  }
-  const registry = openProjectStore(statePath);
-  registry.put({ profile: { repository, baseBranch: 'main' }, state: 'removed' });
-  registry.close();
-  const contents = readFileSync(statePath);
-  for (const [agent, { event }] of Object.entries(installed.agents)) {
-    assert.deepEqual(run(userCommands[agent], event), {});
-  }
-  assert.deepEqual(readFileSync(statePath), contents);
-});
-
-test('the user Codex launcher yields only to a trusted clarification command using its registry', async t => {
-  const {temp, repoDir, repository} = setupRepoFixture(t);
-  const registry = path.join(repoDir, '.git/xieshu-v2/projects/registry.sqlite');
-  const store = openProjectStore(registry);
-  store.put({profile: {repository, baseBranch: 'main'}, state: 'active'});
-  store.putClarificationTopic({repository, topic: 'registry-routing', sessionId: NATIVE, closure: null});
-  store.close();
-  await setSetting('clarification.enabled', true, {filename: registry, repository});
-  const other = path.join(temp, 'other.sqlite');
-  openProjectStore(other).close();
-
-  const homeDir = path.join(temp, 'home');
-  const env = orcaEnv({HOME: homeDir, CODEX_HOME: path.join(homeDir, '.codex')});
-  delete env.XIESHU_PROJECT_STATE;
-  mkdirSync(homeDir);
-  const entry = 'bin/clarification-hook.mjs';
-  const installScript = directory => {
-    mkdirSync(path.join(directory, 'bin'));
-    fs.copyFileSync(hookCli, path.join(directory, entry));
-    fs.cpSync(path.join(root, 'src'), path.join(directory, 'src'), {recursive: true});
-    for (const name of ['packages', 'node_modules']) symlinkSync(path.join(root, name), path.join(directory, name));
-  };
-  installScript(repoDir);
-  const installed = manageClarificationHooks('install', repoDir, {agents: ['codex'], env}).agents.codex;
-  const user = manageClarificationHooks('install', undefined, {user: true, homeDir, statePath: registry, agents: ['codex'], env}).agents.codex;
-  const userHandler = JSON.parse(readFileSync(user.configPath)).hooks.UserPromptSubmit[0].hooks[0];
-  const userCommand = userHandler.command;
-  const config = JSON.parse(readFileSync(installed.configPath));
-  const handler = config.hooks.UserPromptSubmit[0].hooks[0];
-  const current = handler.command;
-  const legacy = ': xieshu-clarification-hook; ' +
-    `if [ -f ./${entry} ]; then node ./${entry} --agent codex; elif [ -f ../${entry} ]; then node ../${entry} --agent codex; else printf '{}\\n'; fi`;
-  const workspace = `[projects.${JSON.stringify(repoDir)}]\ntrust_level="trusted"\n`;
-  const approval = (file, {command, timeout}) => {
-    const slot = `[hooks.state.${JSON.stringify(file + ':user_prompt_submit:0:0')}]\n`;
-    const hash = createHash('sha256').update(JSON.stringify({
-      event_name: 'user_prompt_submit', hooks: [{async: false, command, timeout, type: 'command'}],
-    })).digest('hex');
-    return slot + `trusted_hash="sha256:${hash}"\n`;
-  };
-  const declare = (command, {jsonEnabled, tomlEnabled = true} = {}) => {
-    handler.command = command;
-    if (jsonEnabled === undefined) delete handler.enabled;
-    else handler.enabled = jsonEnabled;
-    writeFileSync(installed.configPath, JSON.stringify(config));
-    writeFileSync(path.join(env.CODEX_HOME, 'config.toml'), workspace + approval(user.configPath, userHandler) +
-      approval(installed.configPath, handler) + `enabled=${tomlEnabled}\n`);
-  };
-  const invoke = (command, registryOverride, cwd, payloadCwd) => {
-    const payload = path.join(temp, 'user-prompt.json');
-    writeFileSync(payload, JSON.stringify({cwd: payloadCwd, hook_event_name: 'UserPromptSubmit', prompt: '梳理需求'}));
-    // A launcher may exit without reading the prompt when the repository script is absent.
-    const input = fs.openSync(payload, 'r');
-    try {
-      return JSON.parse(execFileSync('sh', ['-c', command], {cwd,
-        env: {...env, ...(registryOverride && {XIESHU_PROJECT_STATE: registryOverride})},
-        stdio: [input, 'pipe', 'pipe'], encoding: 'utf8'}));
-    } finally { fs.closeSync(input); }
-  };
-  const run = (registryOverride, cwd = repoDir) => invoke(userCommand, registryOverride, cwd, cwd);
-  const hasTopic = output => assert.match(output.hookSpecificOutput?.additionalContext ?? '', /registry-routing/);
-
-  await t.test('the repository command inherits the client registry before the launcher binds the user registry', () => {
-    declare(current);
-    assert.deepEqual(run(), {});
-    assert.deepEqual(run(registry), {});
-    hasTopic(run(other));
-  });
-  await t.test('the installed pair resolves the portable entry from the shell and the topic from the payload', async t => {
-    const shellRepo = path.join(temp, 'shell-repo');
-    git(temp, 'init', '--quiet', shellRepo);
-    const checkPair = (name, command, cwd, inherited, repositoryHandles) => t.test(name, () => {
-      declare(command);
-      const local = invoke(command, inherited, cwd, repoDir);
-      const user = invoke(userCommand, inherited, cwd, repoDir);
-      hasTopic(repositoryHandles ? local : user);
-      assert.deepEqual(repositoryHandles ? user : local, {});
-    });
-    await checkPair('same checkout and default registry', current, repoDir, undefined, true);
-    await checkPair('shell outside Git', current, temp, registry, false);
-    await checkPair('another checkout without the script', current, shellRepo, registry, false);
-    installScript(shellRepo);
-    const shellRegistry = path.join(shellRepo, '.git/xieshu-v2/projects/registry.sqlite');
-    openProjectStore(shellRegistry).close();
-    await checkPair('another checkout with a different default registry', current, shellRepo, undefined, false);
-    await checkPair('another checkout inherits the same registry', current, shellRepo, registry, true);
-    await checkPair('legacy relative script uses a different registry', legacy, shellRepo, undefined, false);
-    await checkPair('legacy relative script inherits the same registry', legacy, shellRepo, registry, true);
-    // The older command also checks relative paths without asking Git for a root.
-    mkdirSync(path.join(temp, 'bin'));
-    symlinkSync(path.join(repoDir, entry), path.join(temp, entry));
-    await checkPair('legacy relative script present outside Git', legacy, temp, registry, true);
-  });
-  await t.test('a legacy relative command yields only where its script and registry match', () => {
-    declare(legacy);
-    assert.deepEqual(run(), {});
-    hasTopic(run(other));
-    const deep = path.join(repoDir, 'deep/child');
-    mkdirSync(deep, {recursive: true});
-    hasTopic(run(undefined, deep));
-  });
-  await t.test('Codex runs an approved command with a JSON disabled marker until its TOML position is disabled', () => {
-    declare(current, {jsonEnabled: false});
-    assert.deepEqual(run(), {});
-    declare(current, {jsonEnabled: false, tomlEnabled: false});
-    hasTopic(run());
-  });
-  await t.test('an older bound launcher retains coverage until the repository registry can be verified', () => {
-    const launcher = path.join(homeDir, '.local/bin/xieshu-hook');
-    const previous = readFileSync(launcher, 'utf8').replace(/^export XIESHU_HOOK_PARENT_PROJECT_STATE=.*\n/m, '');
-    writeFileSync(launcher, previous);
-    declare(current);
-    hasTopic(run(other));
-    rmSync(installed.configPath);
-    const bound = manageClarificationHooks('install', repoDir, {controlRoot: root, statePath: registry, agents: ['codex'], env});
-    const binding = JSON.parse(readFileSync(bound.agents.codex.configPath)).hooks.UserPromptSubmit[0].hooks[0].command;
-    assert.match(binding, /XIESHU_PROJECT_STATE=/);
-    declare(binding);
-    assert.deepEqual(run(other), {});
-    hasTopic(invoke(binding, other, temp, repoDir));
-    assert.deepEqual(invoke(userCommand, other, temp, repoDir), {});
-  });
 });
 
 test('hook plans isolate malformed configs and symlinks and do not rewrite healthy custom settings', t => {
@@ -1110,13 +928,13 @@ test('hook plans isolate malformed configs and symlinks and do not rewrite healt
   writeFileSync(elsewhere, '{}');
   symlinkSync(elsewhere, codex);
   const options = { user: true, homeDir };
-  const installed = manageClarificationHooks('install', undefined, options);
+  const installed = manageClarificationHooks('install', options);
   assert.equal(installed.agents.claude.status, 'conflict');
   assert.equal(installed.agents.codex.status, 'conflict');
   assert.equal(installed.agents.antigravity.status, 'pass');
   assert.equal(readFileSync(claude, 'utf8'), '{broken config');
   assert.equal(readFileSync(elsewhere, 'utf8'), '{}');
-  const second = manageClarificationHooks('install', undefined, options);
+  const second = manageClarificationHooks('install', options);
   assert.ok(Object.values(second.agents).every(row => row.change === 'none'));
 });
 

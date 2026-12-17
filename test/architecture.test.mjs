@@ -477,21 +477,19 @@ test('C4 audits the import that expands a Hook closure and reports the entry rea
   });
 
   const result = check(root);
-  for (let line = 1; line <= packages.length + 2; line++) {
+  for (let line = 1; line <= packages.length + 3; line++) {
     expectViolation(result, helper, line, 'hook-reviewed-closure');
   }
   expectViolation(result, entry, 2, 'hook-lightweight-dependencies');
-  expectViolation(result, 'node_modules/smol-toml/dist/index.js', 2, 'hook-reviewed-closure');
   expectViolation(result, 'src/agents/git-hook-check.mjs', 2, 'git-hook-no-npm');
   assert.match(result.output, /bin\/stop-guard-hook\.mjs.*src\/control\/stop-guard-runtime\.mjs.*@temporalio\/worker/);
 });
 
 test('C4 allows reviewed dependencies to remain or disappear independently for each Hook', async t => {
   const root = await createProject(t, {
-    'node_modules/smol-toml/package.json': JSON.stringify({ exports: './dist/index.js' }),
-    'node_modules/smol-toml/dist/index.js': 'export {};',
     'bin/stop-guard-hook.mjs': "import '../src/control/stop-guard-runtime.mjs';",
-    'src/control/stop-guard-runtime.mjs': "import 'smol-toml';",
+    'src/control/stop-guard-runtime.mjs': "import '../agents/registry-location.mjs';",
+    'src/agents/registry-location.mjs': 'export {};',
     'bin/pretool-guard-hook.mjs': "import 'node:util';",
     'src/agents/git-hook-check.mjs': "import 'node:child_process';",
     'bin/clarification-hook.mjs': "import 'node:util';",

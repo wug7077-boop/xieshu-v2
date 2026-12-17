@@ -2,16 +2,17 @@
 name: xieshu-quality
 description: 将项目接入协枢测试中心，发现和维护组件、依赖、行为及测试用例的映射，采集本地测试报告，分析版本变化和复测范围。适用于项目质量接入与质量巡检，不办理真实交付注册、合并授权或部署。
 ---
+<!-- Managed by Xieshu: xieshu-quality -->
 
 # 协枢质量接入
 
-在目标 Git 仓库根目录运行。若已安装的协枢提供 `xieshu quality --help`，可直接使用。也可把下面命令的 `xieshu` 换成 `node "$XIESHU_ROOT/bin/xieshu.mjs"`，其中 `XIESHU_ROOT` 指向已安装依赖的协枢检出。与本 Skill 同仓时从 `SKILL.md` 所在目录向上三级即可找到。用 `xieshu quality --version` 核对工具和协议版本，避免把目标仓提供的同名脚本当成控制端。仅查询时不创建配置、不执行测试。
+在目标 Git 仓库根目录运行。若已安装的协枢提供 `xieshu quality --help`，可直接使用。也可把下面命令的 `xieshu` 换成 `node "$XIESHU_ROOT/bin/xieshu.mjs"`，其中 `XIESHU_ROOT` 指向已安装依赖的协枢检出。与本 Skill 同仓时从 `SKILL.md` 所在目录向上两级即可找到。用 `xieshu quality --version` 核对工具和协议版本，避免把目标仓提供的同名脚本当成控制端。仅查询时不创建配置、不执行测试。
 
-实施和验收依据见[测试中心实施 Spec](../../../docs/reference/quality-center-spec.md)。接入操作见[项目接入指南](../../../docs/how-to/quality-onboarding.md)。
+实施和验收依据见[测试中心实施 Spec](../../docs/reference/quality-center-spec.md)。接入操作见[项目接入指南](../../docs/how-to/quality-onboarding.md)。
 
 ## 多项目接入与巡检
 
-在协枢检出执行 `xieshu quality onboard --registry "$REGISTRY" --workspace "$WORKSPACE" --output projects.review.json`，可用 `--config` 保留现有配置。按 origin 匹配可信目录，核对歧义和缺失项。新检出仅观察，测试须有明确授权及清单。用 `xieshu quality sync --registry "$REGISTRY" --config projects.review.json --directory "$CENTER"` 只读核对。查看 `overview` 或 MCP `quality_projects` 的 `monitor`。如需[常驻运行](../../../docs/how-to/quality-sync.md#配置常驻巡检)，使用同一登记库的 `quality service configure` 和 `start`，用 `status` 核对接管与心跳。不要在接入草案或测试中启用真实服务。定时采集、到期复测及异常恢复见[持续巡检](../../../docs/how-to/quality-sync.md#让巡检随项目变化持续运行)。
+在协枢检出执行 `xieshu quality onboard --registry "$REGISTRY" --workspace "$WORKSPACE" --output projects.review.json`，可用 `--config` 保留现有配置。按 origin 匹配可信目录，核对歧义和缺失项。新检出仅观察，测试须有明确授权及清单。用 `xieshu quality sync --registry "$REGISTRY" --config projects.review.json --directory "$CENTER"` 只读核对。查看 `overview` 或 MCP `quality_projects` 的 `monitor`。如需[常驻运行](../../docs/how-to/quality-sync.md#配置常驻巡检)，使用同一登记库的 `quality service configure` 和 `start`，用 `status` 核对接管与心跳。不要在接入草案或测试中启用真实服务。定时采集、到期复测及异常恢复见[持续巡检](../../docs/how-to/quality-sync.md#让巡检随项目变化持续运行)。
 
 ## 发现与登记
 
@@ -24,7 +25,7 @@ description: 将项目接入协枢测试中心，发现和维护组件、依赖�
 
 ## 采集与影响分析
 
-默认在总览查看远程主线。用 `xieshu quality mainline --root "$PROJECT" --directory "$CENTER"` 明确核对远程默认分支和完整提交。普通采集归入开发，`--round mainline` 要求干净检出且采集前后核对一致。发布后再次核对。缺证时说明原因和核对时间。查询开发、PR、试验或旧报告用 `overview --kind development|pr|experiment|legacy`。详见[轮次规则](../../../docs/how-to/quality-onboarding.md#轮次接入规则)。
+默认在总览查看远程主线。用 `xieshu quality mainline --root "$PROJECT" --directory "$CENTER"` 明确核对远程默认分支和完整提交。普通采集归入开发，`--round mainline` 要求干净检出且采集前后核对一致。发布后再次核对。缺证时说明原因和核对时间。查询开发、PR、试验或旧报告用 `overview --kind development|pr|experiment|legacy`。详见[轮次规则](../../docs/how-to/quality-onboarding.md#轮次接入规则)。
 
 只在可信检出中按任务授权执行测试。了解测试初始化、数据库和外部服务副作用，沿用项目约定的隔离环境。报告写在仓库外或忽略目录，保留各轮独立文件。示例中的变量指向本轮、上轮及本机快照目录。
 
@@ -44,12 +45,12 @@ xieshu quality publish --report "$RUN" --directory "$CENTER" --offline
 
 ## 核对关键业务
 
-从修复记录核对缺陷标识、修复前后提交和对应回归断言。区分修复前已通过的相邻行为与真实复现用例，缺少历史依据的预防性用例不推断缺陷。由负责人确认关键预期、业务影响与缺陷关联，按[业务基线](../../../docs/how-to/quality-onboarding.md#固定业务保护范围)保留原用例定位。先用 `xieshu quality business --report "$REPORT" --baseline "$BUSINESS"` 核对。经授权用 `publish --business FILE` 导入版本，不能从当前清单自动更新约定。报告关键功能通过比例、失败与退化的区别、保护缺口、受影响组件与去重复测用例。缺陷关联只提示复核，隔离故障不能算线上退化。
+从修复记录核对缺陷标识、修复前后提交和对应回归断言。区分修复前已通过的相邻行为与真实复现用例，缺少历史依据的预防性用例不推断缺陷。由负责人确认关键预期、业务影响与缺陷关联，按[业务基线](../../docs/how-to/quality-onboarding.md#固定业务保护范围)保留原用例定位。先用 `xieshu quality business --report "$REPORT" --baseline "$BUSINESS"` 核对。经授权用 `publish --business FILE` 导入版本，不能从当前清单自动更新约定。报告关键功能通过比例、失败与退化的区别、保护缺口、受影响组件与去重复测用例。缺陷关联只提示复核，隔离故障不能算线上退化。
 
 ## 持续接入与只读查询
 
-按[多项目核对与证据接入](../../../docs/how-to/quality-onboarding.md#多项目持续核对)用 `quality sync --config FILE` 刷新明确列出的远端。只有可信清单且获得执行授权时才启用 `--mode collect`。跨中心映射用 `publish --links FILE`，不能凭同名测试文件生成。只在报告摘要来自独立核对的可信 CI 来源时使用 `publish --report FILE --delivery-digest SHA256`。
+按[多项目核对与证据接入](../../docs/how-to/quality-onboarding.md#多项目持续核对)用 `quality sync --config FILE` 刷新明确列出的远端。只有可信清单且获得执行授权时才启用 `--mode collect`。跨中心映射用 `publish --links FILE`，不能凭同名测试文件生成。只在报告摘要来自独立核对的可信 CI 来源时使用 `publish --report FILE --delivery-digest SHA256`。
 
 经项目授权接入流水线时，由可信控制端固定仓库、完整受测提交、触发来源、环境、清单和运行号。用 `ci-plan` 生成计划，`collect --ci-plan FILE --shard N` 分片执行，`ci-merge` 核齐所有分片后再导入。保留失败回执，不能从分片反推应有范围。原有必需检查继续执行。
 
-若已授权只读查询，可用 `xieshu quality mcp --directory "$CENTER"` 启动本地服务。先用 `quality_projects` 找项目。用 `quality_remediation` 传入仓库查询当前主线的分组、关联进度和验收，按[办理指南](../../../docs/how-to/quality-remediation.md)核对原问题、负责人和工单。只读接入不代替操作员确认、委派或批准。再用 `quality_plan`、`quality_component`、`quality_dependencies`、`quality_impact`、`quality_business`、`quality_protection` 查关系与证据。返回空列表时检查项目、轮次、受测提交、清单摘要及检出状态。模拟、录制与真实运行分开报告。专项结果用 `publish --verification FILE` 单独导入，不能增加普通用例的通过数。
+若已授权只读查询，可用 `xieshu quality mcp --directory "$CENTER"` 启动本地服务。先用 `quality_projects` 找项目。用 `quality_remediation` 传入仓库查询当前主线的分组、关联进度和验收，按[办理指南](../../docs/how-to/quality-remediation.md)核对原问题、负责人和工单。只读接入不代替操作员确认、委派或批准。再用 `quality_plan`、`quality_component`、`quality_dependencies`、`quality_impact`、`quality_business`、`quality_protection` 查关系与证据。返回空列表时检查项目、轮次、受测提交、清单摘要及检出状态。模拟、录制与真实运行分开报告。专项结果用 `publish --verification FILE` 单独导入，不能增加普通用例的通过数。

@@ -34,11 +34,13 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
     ['cli', 'missing'], ['hook-launcher', 'missing'],
     ['skill-claude', 'missing'], ['skill-codex', 'missing'], ['skill-antigravity', 'missing'],
     ['governance-skill-claude', 'missing'], ['governance-skill-codex', 'missing'], ['governance-skill-antigravity', 'missing'],
+    ['quality-skill-claude', 'missing'], ['quality-skill-codex', 'missing'], ['quality-skill-antigravity', 'missing'],
   ]);
   assert.deepEqual(entries.map(entry => path.relative(options.home, entry.path)), [
     '.local/bin/xieshu', '.local/bin/xieshu-hook',
     '.claude/skills/xieshu-flow/SKILL.md', '.agents/skills/xieshu-flow/SKILL.md', '.gemini/config/skills/xieshu-flow/SKILL.md',
     '.claude/skills/xieshu-governance/SKILL.md', '.agents/skills/xieshu-governance/SKILL.md', '.gemini/config/skills/xieshu-governance/SKILL.md',
+    '.claude/skills/xieshu-quality/SKILL.md', '.agents/skills/xieshu-quality/SKILL.md', '.gemini/config/skills/xieshu-quality/SKILL.md',
   ]);
   assert.ok(entries.every(entry => !existsSync(path.dirname(entry.path))));
   for (const entry of entries) {
@@ -47,6 +49,11 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
     if (entry.id.startsWith('governance-skill-')) {
       assert.match(readFileSync(entry.path, 'utf8'), /^---\nname: xieshu-governance\ndescription: .+\n---\n/);
       assert.match(readFileSync(entry.path, 'utf8'), /xieshu governance apply-manifest/);
+    } else if (entry.id.startsWith('quality-skill-')) {
+      const quality = readFileSync(entry.path, 'utf8');
+      assert.match(quality, /name: xieshu-quality/);
+      assert.match(quality, /file:\/\/.*quality-center-spec.md/);
+      assert.doesNotMatch(quality, /\]\(\.\.\//);
     } else if (entry.id.startsWith('skill-')) {
       assert.match(readFileSync(entry.path, 'utf8'), /^---\nname: xieshu-flow\ndescription: .+\n---\n/);
       assert.match(readFileSync(entry.path, 'utf8'), /xieshu issue-preview/);
@@ -177,6 +184,18 @@ test('AC3 conflicting named files and symlinks are visible and preserved', t => 
     assert.deepEqual([result.status, result.managed, result.changed], ['pass', false, false]);
     assert.deepEqual(readFileSync(path.join(linked, 'SKILL.md')), contents);
   }
+  const account = path.join(options.home, '.config/orca/account');
+  mkdirSync(account, {recursive: true});
+  const alias = path.join(account, 'skills');
+  const scoped = {...options, env: {...options.env, CODEX_HOME: account}};
+  symlinkSync(path.dirname(linked), alias);
+  assert.equal(status(scoped, 'skill-codex').reason, 'externally-managed');
+  rmSync(alias);
+  const foreign = path.join(options.home, 'other-skills');
+  mkdirSync(foreign);
+  symlinkSync(library, path.join(foreign, 'xieshu-flow'));
+  symlinkSync(foreign, alias);
+  assert.equal(status(scoped, 'skill-codex').status, 'conflict');
   chmodSync(file, 0o666);
   assert.equal(status(options, 'skill-codex').status, 'conflict');
   chmodSync(file, 0o600);
@@ -261,4 +280,38 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
   const removed = run('status');
   assert.equal(removed.status, 1);
   assert.match(removed.stderr, /已退出/);
+});
+
+test('the registry ignores old Git stores and accepts only absolute overrides', async t => {
+  const {registryPath} = await import('../src/agents/registry-location.mjs');
+  const {home, root} = fixture(t);
+  const old = path.join(root, '.git/xieshu-v2/projects/registry.sqlite');
+  const target = path.join(home, '.local/state/xieshu/projects/registry.sqlite');
+  mkdirSync(path.dirname(old), {recursive: true});
+  writeFileSync(old, 'old');
+  assert.equal(registryPath(undefined, {HOME: home}), target);
+  assert.equal(existsSync(target), false);
+  assert.equal(registryPath(undefined, {XIESHU_PROJECT_STATE: old}), old);
+  assert.throws(() => registryPath(undefined, {XIESHU_PROJECT_STATE: 'local.sqlite'}), /绝对路径/);
+  assert.throws(() => registryPath('local.sqlite'), /绝对路径/);
+});
+
+test('governance and quality accept a single verified Magpie source without modifying it', t => {
+  const options = fixture(t);
+  for (const kind of ['governance', 'quality']) {
+    const id = kind + '-skill-codex';
+    const {path: file} = applyGlobalTrigger(id, 'install', options);
+    const library = path.join(options.home, '.config/magpie/library/skills/xieshu-' + kind);
+    mkdirSync(library, {recursive: true, mode: 0o700});
+    const contents = readFileSync(file);
+    const source = path.join(library, 'SKILL.md');
+    writeFileSync(source, contents, {mode: 0o600});
+    rmSync(path.dirname(file), {recursive: true});
+    symlinkSync(library, path.dirname(file));
+    assert.equal(status(options, id).reason, 'externally-managed');
+    assert.equal(applyGlobalTrigger(id, 'uninstall', options).changed, false);
+    writeFileSync(source, 'different version');
+    assert.equal(applyGlobalTrigger(id, 'install', options).status, 'conflict');
+    assert.equal(readFileSync(source, 'utf8'), 'different version');
+  }
 });

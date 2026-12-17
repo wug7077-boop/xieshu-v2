@@ -5,7 +5,8 @@ import { realpathSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hasTable, hookDatabaseMissing, readHookDatabase, readHookRegistry } from './hook-registry-read.mjs';
+import { hasTable, readHookDatabase, readHookRegistry } from './hook-registry-read.mjs';
+import { registryPath } from '../agents/registry-location.mjs';
 import { validStoredPathFloor } from '../domain/project.mjs';
 import { parseGitHubRemote } from '../domain/clarification-hook.mjs';
 import {
@@ -57,14 +58,6 @@ function readBinding({gitDir, commonDir}, timeout) {
     const binding = db.prepare('SELECT role, base_sha AS baseSha, path_policy AS policy FROM writer_bindings WHERE operation_id=?').get(claim.operationId);
     return {claim, binding};
   });
-}
-
-function registryPath(location, filename) {
-  if (filename) return path.isAbsolute(filename) ? filename : null;
-  const relative = path.join('xieshu-v2', 'projects', 'registry.sqlite');
-  const controlCommon = git(controlRoot, ['rev-parse', '--path-format=absolute', '--git-common-dir'], {missing: true}).trimEnd();
-  const controlRegistry = controlCommon && path.join(controlCommon, relative);
-  return controlRegistry && !hookDatabaseMissing(controlRegistry) ? controlRegistry : path.join(location.commonDir, relative);
 }
 
 function agentConfigDirs(home) {
@@ -135,7 +128,7 @@ function guardIdentity(location, filename, timeout) {
   if (!claimsUnreadable) {
     if (!binding) return skipped('no-active-claim');
     if (binding.readonly) {
-      const registry = filename && path.isAbsolute(filename) ? filename : path.join(location.commonDir, 'xieshu-v2', 'projects', 'registry.sqlite');
+      const registry = registryPath(filename);
       return {covered: true, location: location.top, role: 'read-only-acceptance', registry};
     }
     if (!binding.binding) return skipped('missing-binding');
@@ -156,7 +149,7 @@ function guardIdentity(location, filename, timeout) {
   try {
     repository = parseGitHubRemote(git(location.top, ['remote', 'get-url', 'origin'], {missingOrigin: true}));
     if (!repository || binding?.claim.repository && binding.claim.repository.toLowerCase() !== repository) return skipped('origin-mismatch');
-    registry = registryPath(location, filename);
+    registry = registryPath(filename);
   } catch {
     return skipped(claimsUnreadable ? 'claims-unreadable' : 'unmanaged-tree');
   }
