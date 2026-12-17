@@ -20,6 +20,7 @@
 
 ## 方案与进度
 
+- [按时机规划门禁](docs/how-to/project-onboarding.md#按时机规划门禁)在 `dsh-tunnel-view` 观察档试点。治理中心可切换本机验收、PR 与批准后重测、合并队列，逐项核对范围、前置和实际回执。
 - 父单只需核对子单 PR 合入时，登记 `verify-merge`，原主会话可用 [`communication continuation-verify`](docs/how-to/operator-communication-delegation.md#工单主会话自动续办) 对照原 Run 与 GitHub，生成摘要并回传。部署和业务验收另行取证。
 - 新会话从[仓库协作约定](AGENTS.md)开始。设计插件时参照[DSH 开发架构](docs/reference/dsh-plugins.md)。
 - [ADR-0004](docs/adr/0004-micro-orchestrator-kernel.md)记录单守护进程 `xieshu-daemon`、6 原语微编排内核、4 类可插拔 Flow 与零 Temporal 架构重构；[ADR-0001](docs/adr/0001-thin-kernel-event-bus-spi.md)与[ADR-0002](docs/adr/0002-retire-v1-delivery-engine.md)记录早期事件总线与 V1 退场边界。
@@ -58,7 +59,7 @@ GitHub 的直接合并 API 只接收候选 SHA。要在托管端也挡住最后�
 |---|---|
 | 单 PR 自动交付、只读验收、工作树交接、双切片收集/发布与迭代试验 | [交付 CLI 与迭代试验操作指南](docs/how-to/delivery-cli.md) |
 | 基础项目与单 PR 项目接入、巡检、工单准入、暂停/卸载、容器配置、登记库退役、受管注入与文档治理 | [项目接入、注入与文档治理操作指南](docs/how-to/project-onboarding.md) |
-| 门禁管理、试验可视化与真实交付、工作树盘点、门禁诊断、任务对话、Agent 配置与观察者工作台 | [工作台使用与运维指南](docs/how-to/workbenches.md) |
+| [治理中心门禁执行图](docs/how-to/workbenches.md#多仓治理中心)、门禁管理、试验可视化与真实交付、工作树盘点、门禁诊断、任务对话、Agent 配置与观察者工作台 | [工作台使用与运维指南](docs/how-to/workbenches.md) |
 | 工作台与主会话并行收发、调查审批、委托、Worker 报告与运行告警、独立审查、自动续办、IM 连接器与排障 | [任务对话操作指南](docs/how-to/operator-communication.md) · [派审 Run 创建回执核对](docs/how-to/operator-communication-delegation.md#后台派工的-orca-协调终端) |
 | 需求澄清 A 与 A→B 调查 | [需求澄清操作指南](docs/how-to/requirement-clarification.md) |
 | 资料落点与文档治理总图 | [资料落点与维护规则](docs/document-governance.md) |

@@ -10,7 +10,8 @@ import { deflateRawSync } from 'node:zlib';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as repoGovernance from '@xieshu-v2/repo-governance';
-import { codeGovernanceControl } from '../src/control/code-governance.mjs';
+import { governanceFlow } from '../src/control/governance-flow.mjs';
+import { collectRepoSnapshot, codeGovernanceControl } from '../src/control/code-governance.mjs';
 import {
   createCodeGovernanceReportCache,
   extractGateReportFromZip,
@@ -614,6 +615,10 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   assert.equal(detailReady.pillars.length, 7);
   assert.equal(detailReady.pillarCards.length, 7);
   assert.equal(detailReady.timings.length, 6);
+  assert.equal(Object.hasOwn(unreachableRow, 'gateFlow'), false);
+  assert.deepEqual(detailReady.gateFlow.routes[0].tasks, ['Node 单测']);
+  assert.equal(detailReady.gateFlow.workflows[0].pr, true);
+  assert.equal(detailReady.gateFlow.workflows[0].queue, false);
   assert.equal(detailReady.l1Enabled, false);
 
   const hookItems = detailReady.items.filter(i => i.pillar === 'hook');
@@ -1338,4 +1343,99 @@ test('丢失治理派工回执后只凭原工作树、会话与带原操作键�
     assert.equal((await start()).sessionId, session);
     assert.equal(writes, 1);
   }
+});
+
+test('门禁执行图只读解析工作流事件、Git 钩子、编排器和各检查直接引用的模块', t => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'governance-flow-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd: root });
+  git('init', '-q');
+  git('config', 'core.hooksPath', 'hooks');
+  for (const dir of ['hooks', 'scripts', '.github/workflows']) mkdirSync(path.join(root, dir), { recursive: true });
+  const write = (file, text) => writeFileSync(path.join(root, file), text);
+  write('hooks/pre-push', '#!/bin/sh\nexit 1');
+  write('hooks/pre-commit', '#!/bin/sh\nexit 1');
+  chmodSync(path.join(root, 'hooks/pre-push'), 0o755);
+  write('package.json', JSON.stringify({ scripts: {
+    'check:first': 'node scripts/check-a.mjs', test: 'node scripts/run.mjs',
+  } }));
+  write('scripts/run.mjs', `
+    import './check-a.mjs'
+    import { b } from './check-b.mjs'
+    // import './check-ignored.mjs'
+    throw Error('不得执行或返回源码')
+  `);
+  write('scripts/check-ignored.mjs', '');
+  write('scripts/check-a.mjs', "import './shared.mjs'; import './private.mjs'");
+  write('scripts/check-b.mjs', "import './shared.mjs'; export const b = 2");
+  write('scripts/shared.mjs', '');
+  write('scripts/private.mjs', '');
+  write('.github/workflows/both.yml', 'on: [pull_request, merge_group]\njobs: { check: { steps: [{ run: npm test -- --secret }] } }');
+  write('.github/workflows/extra.yml', 'on: pull_request\njobs: { pack: { steps: [{ run: node x.mjs --verify-pack }] } }');
+  write('.github/workflows/unused.yml', 'on: push\njobs: {}');
+  write('.github/workflows/bad.yml', 'invalid: [');
+  const snapshot = collectRepoSnapshot(root);
+  const flow = governanceFlow(root, snapshot, null);
+  assert.deepEqual(flow.hooks, ['pre-push']);
+  assert.deepEqual(flow.workflows.map(w => [w.pr, w.queue, w.jobs[0].commands]),
+    [[true, true, ['npm test']], [true, false, ['打包校验']]]);
+  assert.match(flow.warnings[0], /bad.yml/);
+  assert.doesNotMatch(JSON.stringify(flow), /不得执行|secret|ignored/);
+  const [testRoute, checkRoute] = flow.routes;
+  assert.equal(testRoute.command, 'npm test');
+  assert.equal(testRoute.runner, 'scripts/run.mjs');
+  assert.equal(testRoute.checks.length, 2);
+  assert.equal(testRoute.checks[0].command, 'npm run check:first');
+  assert.deepEqual(testRoute.modules.map(mod => mod.users.length), [2, 1]);
+  assert.equal(checkRoute.checks.length, 1);
+  const declared = governanceFlow(root, snapshot, { orchestrators: [{ id: 'custom', gates: ['a'] }],
+    gates: [{ id: 'a', anchor: 'scripts/check-a.mjs' }] });
+  assert.deepEqual(declared.routes[0].modules[0].users, ['a']);
+  assert.equal(governanceFlow(null, null, null), null);
+});
+
+test('云端计划只合并同一快照的两份回执，最新重测未完成时不回退到旧尝试', async t => {
+  const { fetchCiGateReportArtifact } = await import('../src/control/code-governance-cache.mjs');
+  const repository = 'acme/demo';
+  const sha = 'a'.repeat(40);
+  const baseSha = 'b'.repeat(40);
+  const testedSha = 'c'.repeat(40);
+  const sources = { main: 'main.yml', quality: 'quality.yml', mainIds: ['test'], planDigest: 'd'.repeat(64) };
+  const runs = [sources.main, sources.quality].map((path, i) => ({ path, id: i + 1, head_sha: sha,
+    event: 'pull_request', status: 'completed', conclusion: 'success', run_attempt: 1 }));
+  const report = (id, runId) => ({ repository, commitSha: sha, mode: 'ci', gates: [
+    { id, scope: id, durationMs: 4, violations: [], skipped: false, status: 'pass' }],
+  execution: { version: 1, timing: 'pr-ci', planDigest: sources.planDigest, runId, attempt: 1, baseSha, testedSha } });
+  const main = report('test', '1');
+  const extra = report('pack', '2');
+  const runGh = async ([url]) => {
+    if (url.includes('runs?')) return { workflow_runs: runs };
+    if (url.includes('/runs/1/')) return { artifacts: [
+      { id: 10, name: 'gate-report-main-1-1' },
+      { id: 11, name: `delivery-verification-1-1-${sha}-${baseSha}-${testedSha}` },
+    ] };
+    if (url.includes('/runs/2/')) return { artifacts: [{ id: 20, name: 'gate-report-quality-2-1' }] };
+    return makeSingleFileZip('gate-report.json', Buffer.from(JSON.stringify(url.includes('/10/') ? main : extra)));
+  };
+  const fetch = () => fetchCiGateReportArtifact(repository, sha, { runGh, sources });
+  const result = await fetch();
+  assert.equal(result.source, 'planned-pr-ci');
+  assert.equal(result.report.gates.length, 2);
+  const cacheDir = mkdtempSync(path.join(os.tmpdir(), 'xieshu-plan-cache-'));
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
+  const cache = createCodeGovernanceReportCache({ cacheDir, fetcher: async (repo, commit, options) =>
+    fetchCiGateReportArtifact(repo, commit, { ...options, runGh }) });
+  t.after(() => cache.dispose());
+  cache.writeCached(repository, sha, { ...result, fetchedAt: '2000-01-01T00:00:00Z' });
+  assert.equal(cache.peekOrSchedule(repository, sha, { sources, schedule: false }).hit, false);
+  const refreshed = await cache.getOrFetch(repository, sha, { sources });
+  assert.equal(refreshed.fetched, true);
+  assert.equal(refreshed.entry.report.gates.length, 2);
+  assert.equal((await cache.getOrFetch(repository, sha, { sources })).hit, true);
+  extra.execution.baseSha = sha;
+  await assert.rejects(fetch, /基线/);
+  runs[0].run_attempt = 2;
+  assert.equal((await fetch()).found, false);
+  runs[0].status = 'in_progress';
+  assert.equal((await fetch()).found, false);
 });

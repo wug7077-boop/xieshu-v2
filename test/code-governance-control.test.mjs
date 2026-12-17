@@ -696,3 +696,63 @@ test('审查回归：显式参数优先于 binding、Agent 禁覆盖受控参数
   assert.ok(inspectBroken.json().localReport.parseError);
   assert.ok(inspectBroken.json().compliance.violations.some(v => v.code === 'invalid-gate-report'));
 });
+
+test('本机计划只启动一次编排器，缺少逐项回执和工作树变化均不能沿用旧绿灯', async t => {
+  const { planCodeGovernanceGates, runCodeGovernanceGates, projectGatePlans, collectRepoSnapshot } =
+    await import('../src/control/code-governance.mjs');
+  const { parseCodeGovernanceManifest } = await import('../src/domain/code-governance.mjs');
+  const { repoDir: cwd, repository, root } = createIsolatedRepoFixture(t);
+  const timings = ['local-ci', 'pr-ci', 'merge-queue'];
+  const gates = ['architecture', 'test'].map(id => ({ id, timings, pillar: id, script: id, command: 'exit 99' }));
+  const manifest = { schemaVersion: 1, template: 'node-js-ts@1', tier: 'observe', traits: [],
+    protectedPaths: ['docs/code-governance.json'], watchGlobs: [], entrypoints: ['docs/gate-plan.json'],
+    orchestrators: [{ id: 'main', command: 'node runner.mjs', anchor: 'runner.mjs', timings, gates: gates.map(g => g.id) }],
+    gates, extraGates: [], waivers: [],
+    ciBindings: [{ workflow: '.github/workflows/ci.yml', job: 'verify', timings: timings.slice(1), gates: ['main'] }] };
+  mkdirSync(path.join(cwd, 'docs'));
+  writeFileSync(path.join(cwd, 'docs/code-governance.json'), JSON.stringify(manifest));
+  writeFileSync(path.join(cwd, 'docs/gate-plan.json'), JSON.stringify({ schemaVersion: 1, orchestrator: 'main',
+    scopes: { architecture: 'strict', test: 'all' }, manual: [], advisory: [], needs: { test: ['architecture'] } }));
+  const counter = path.join(root, 'calls');
+  writeFileSync(path.join(cwd, 'runner.mjs'), `
+    import { appendFileSync, writeFileSync } from 'node:fs';
+    import { execFileSync } from 'node:child_process';
+    const e = process.env;
+    appendFileSync(e.COUNTER, '1');
+    if (e.EMPTY) process.exit(0);
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { encoding:'utf8' }).trim();
+    writeFileSync(e.XIESHU_GATE_REPORT, JSON.stringify({ repository: e.XIESHU_REPOSITORY, commitSha: sha,
+      mode: 'local', execution: { version: 1, timing:'local-ci', worktreeDigest: e.XIESHU_WORKTREE_DIGEST,
+        planDigest: e.DIGEST, runId: e.XIESHU_GATE_RUN_ID, attempt: 1, testedSha: sha },
+      gates: [['architecture', 'strict'], ['test', 'all']].slice(0, e.PARTIAL ? 1 : 2)
+        .map(([id, scope]) => ({id, scope, status: 'pass', durationMs: 1, violations: [], skipped: false})) }));
+  `);
+  assert.throws(() => planCodeGovernanceGates({ cwd }), /merge_group/);
+  const workflow = path.join(cwd, '.github/workflows/ci.yml');
+  writeFileSync(workflow, readFileSync(workflow, 'utf8').replace('[pull_request]', '[pull_request, merge_group]'));
+  const plan = planCodeGovernanceGates({ cwd });
+  assert.equal(plan.steps.length, 2);
+  const { resolveCiGateSources } = await import('../src/control/repo-governance.mjs');
+  const store = { codeGovernanceBinding: () => ({ manifestPath: 'docs/code-governance.json' }) };
+  const options = { repoDirMap: new Map([[repository, cwd]]) };
+  const sources = await resolveCiGateSources(store, repository, plan.commitSha, options);
+  assert.equal(sources.planDigest, plan.planDigest);
+  assert.equal(sources.main, '.github/workflows/ci.yml');
+  await assert.rejects(resolveCiGateSources(store, repository, 'a'.repeat(40), options), /提交已变化/);
+  assert.equal(existsSync(counter), false);
+  const run = overrides => runCodeGovernanceGates({ cwd, repository,
+    env: { ...process.env, COUNTER: counter, DIGEST: plan.planDigest, ...overrides } });
+  assert.equal(run().ok, true);
+  assert.equal(readFileSync(counter, 'utf8'), '1');
+  const view = () => projectGatePlans(cwd, parseCodeGovernanceManifest(manifest), collectRepoSnapshot(cwd), repository)[0];
+  assert.equal(view().ok, true);
+  assert.throws(() => run({ EMPTY: 'yes' }), /缺少本轮逐项回执/);
+  assert.equal(view().ok, false);
+  assert.equal(run().ok, true);
+  writeFileSync(path.join(cwd, 'README.md'), 'changed');
+  assert.equal(view().ok, false);
+  assert.throws(() => run({ EMPTY: 'yes' }), /缺少本轮逐项回执/);
+  assert.equal(run({ PARTIAL: 'yes' }).ok, false);
+  assert.equal(view().steps.at(-1).status, 'missing');
+  assert.throws(() => runCodeGovernanceGates({ cwd, repository, mode: 'ci' }), /本机总入口/);
+});

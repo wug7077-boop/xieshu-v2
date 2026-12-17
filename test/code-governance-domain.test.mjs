@@ -1346,3 +1346,62 @@ describe('summarizeCandidateCodeGovernance read-only merge approval summary (iss
     assert.ok(result.conflicts.some((c) => c.code === VIOLATION_CODES.UNAPPROVED_WAIVER && c.waiverId === 'waiver-sneaky-1'));
   });
 });
+
+test('执行计划区分 PR 专项与队列，拒绝依赖环、缺证、越界范围和旧基线', async () => {
+  const { buildGatePlans, joinGateReports } = await import('../src/domain/gate-plan.mjs');
+  const fixture = buildXieshuV2Fixture();
+  const { manifest, repoSnapshot, report } = fixture;
+  manifest.entrypoints.push('docs/gate-plan.json');
+  repoSnapshot.files.push('docs/gate-plan.json');
+  const main = manifest.orchestrators[0];
+  main.command = 'npm test';
+  main.timings = ['local-ci', 'pr-ci', 'merge-queue'];
+  main.gates = manifest.gates.map(g => g.id);
+  for (const gate of manifest.gates) gate.timings = main.timings;
+  for (const gate of manifest.extraGates) gate.timings = ['pr-ci'];
+  const extra = manifest.extraGates.map(g => g.id);
+  manifest.ciBindings[0].gates = [main.id];
+  manifest.ciBindings.push({ workflow: manifest.ciBindings[0].workflow, job: 'quality', gates: extra, timings: ['pr-ci'] });
+  repoSnapshot.workflows[manifest.ciBindings[0].workflow].jobs.quality = { steps: [] };
+  const config = repoSnapshot.gatePlan = { schemaVersion: 1, orchestrator: main.id,
+    needs: { test: ['architecture'] }, scopes: Object.fromEntries(report.gates.map(g => [g.id, 'scope-' + g.id])),
+    manual: [], advisory: [extra[0]] };
+  const parsed = parseCodeGovernanceManifest(manifest);
+  const plans = buildGatePlans(parsed, config);
+  assert.equal(plans['pr-ci'].steps.length, 9);
+  assert.equal(plans['merge-queue'].steps.length, 6);
+  assert.equal(plans['local-ci'].steps.at(-1).level, 2);
+  assert.throws(() => buildGatePlans(parsed, { ...config, needs: { test: ['missing'] } }), /未知门禁/);
+  assert.throws(() => buildGatePlans(parsed, { ...config, needs: { test: ['architecture'], architecture: ['test'] } }), /依赖环/);
+  assert.throws(() => buildGatePlans(parsed, { ...config, advisory: ['test'] }), /不能降为/);
+  assert.throws(() => buildGatePlans({ ...parsed, ciBindings: parsed.ciBindings.slice(0, 1) }, config), /缺少执行入口/);
+  repoSnapshot.planDigest = 'd'.repeat(64);
+  report.execution = { version: 1, timing: 'merge-queue', baseSha: SHA_B, testedSha: SHA_A,
+    runId: '103', attempt: 1, planDigest: repoSnapshot.planDigest };
+  const all = report.gates.map(g => ({ ...g, scope: config.scopes[g.id] }));
+  report.gates = all.slice(0, 6);
+  const verify = (ciTiming, receipt = report, expected = report.execution) =>
+    verifyGovernanceCompliance({ ...fixture, mode: 'ci', now: NOW, ciTiming, report: receipt, expectedExecution: expected });
+  const queue = verify('merge-queue');
+  assert.equal(queue.summary.ciVerified, true, JSON.stringify(queue.violations));
+  assert.equal(verify('pr-ci').summary.ciVerified, false);
+  report.execution.timing = 'pr-ci';
+  assert.equal(verify('pr-ci').summary.ciVerified, false);
+  const quality = { ...report, gates: all.slice(6), execution: { ...report.execution, runId: '104' } };
+  quality.gates[0].status = 'warn';
+  const joined = joinGateReports(report, quality);
+  assert.equal(verify('pr-ci', joined).summary.ciVerified, true);
+  assert.equal(verify('pr-ci', joined, { ...report.execution, baseSha: SHA_A }).summary.ciVerified, false);
+  assert.equal(verify('pr-ci', joined, { ...report.execution, testedSha: SHA_B }).summary.ciVerified, false);
+  assert.equal(verify('pr-ci', joined, {}).summary.ciVerified, false);
+  for (const change of [{ scope: 'subset' }, { status: 'warn' }, { status: 'fail' }, { skipped: true, status: 'skipped' }]) {
+    const bad = structuredClone(joined);
+    Object.assign(bad.gates[1], change);
+    assert.equal(verify('pr-ci', bad).summary.ciVerified, false);
+  }
+  quality.execution.testedSha = SHA_B;
+  assert.throws(() => joinGateReports(report, quality), /受测提交/);
+  quality.execution.testedSha = SHA_A;
+  report.execution.attempt = 2;
+  assert.throws(() => joinGateReports(report, quality), /重测/);
+});

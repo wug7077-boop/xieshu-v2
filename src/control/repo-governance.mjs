@@ -25,9 +25,11 @@ import {
   projectDocumentInjectionStatus,
   projectDocumentLedger,
 } from '../domain/document-governance.mjs';
+import { GATE_PLAN_PATH } from '../domain/gate-plan.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import {
   collectRepoSnapshot,
+  projectGatePlans,
   DEFAULT_MANIFEST_PATH,
   serializeCodeGovernanceManifest,
 } from './code-governance.mjs';
@@ -37,6 +39,7 @@ import {
   readRecentGovernanceCommits,
 } from './document-governance.mjs';
 import { projectInjection } from './project-injection.mjs';
+import { governanceFlow } from './governance-flow.mjs';
 import { repositoryKey } from './project-store.mjs';
 
 export const SEVEN_PILLARS = Object.freeze([
@@ -808,6 +811,31 @@ function buildChecklistAndPrerequisites({
   };
 }
 
+function ciGateSources(manifest, snapshot) {
+  if (!manifest?.entrypoints.includes(GATE_PLAN_PATH)) return undefined;
+  const orch = manifest.orchestrators.find(o => o.id === snapshot.gatePlan?.orchestrator);
+  return {
+    main: manifest.ciBindings.find(b => b.required && b.gates.includes(orch?.id))?.workflow,
+    mainIds: orch?.gates ?? [],
+    quality: manifest.ciBindings.find(b => b.required && !b.gates.includes(orch?.id))?.workflow,
+    planDigest: snapshot.planDigest,
+  };
+}
+
+// 工作台用独立的 cache-fetch 子进程补拉。按登记仓库重新读取计划，不接受浏览器传入的工作流或摘要。
+export async function resolveCiGateSources(store, repository, commitSha, options = {}) {
+  const binding = store.codeGovernanceBinding(repository);
+  if (!binding) return undefined;
+  const checkout = await resolveLocalCheckout(repository, options);
+  if (!checkout.reachable) return undefined;
+  const manifestPath = binding.manifestPath ?? DEFAULT_MANIFEST_PATH;
+  const { manifest } = readManifestFile(checkout.path, manifestPath);
+  if (!manifest?.entrypoints.includes(GATE_PLAN_PATH)) return undefined;
+  const snapshot = collectRepoSnapshot(checkout.path, { manifestPath });
+  if (snapshot.commitSha !== commitSha) throw new Error('工作树提交已变化，请刷新治理详情');
+  return ciGateSources(manifest, snapshot);
+}
+
 async function inspectSingleProject(store, project, {
   statePath,
   cache,
@@ -888,10 +916,12 @@ async function inspectSingleProject(store, project, {
   let codeDim;
 
   if (checkout.reachable) {
-    snapshot = collectRepoSnapshot(checkout.path);
+    if (binding) manifestInfo = readManifestFile(checkout.path, binding.manifestPath ?? DEFAULT_MANIFEST_PATH);
+    snapshot = collectRepoSnapshot(checkout.path, { manifestPath: binding?.manifestPath });
     commitSha = snapshot.commitSha ?? null;
     if (commitSha && cache) {
-      ciCacheState = cache.peekOrSchedule(repository, commitSha, { schedule: !skipRemote });
+      const sources = ciGateSources(manifestInfo.manifest, snapshot);
+      ciCacheState = cache.peekOrSchedule(repository, commitSha, { schedule: !skipRemote, sources });
     }
   }
 
@@ -900,13 +930,17 @@ async function inspectSingleProject(store, project, {
   } else if (!checkout.reachable) {
     codeDim = { status: 'unknown', reachable: false, reason: '本机源仓不可达，无法核对代码治理清单' };
   } else {
-    manifestInfo = readManifestFile(checkout.path, binding.manifestPath ?? DEFAULT_MANIFEST_PATH);
+    const receipt = ciCacheState.entry;
     compliance = verifyGovernanceCompliance({
       binding,
       approvedWaivers,
       manifest: manifestInfo.raw,
       repoSnapshot: snapshot,
-      report: ciCacheState.entry?.report ?? null,
+      report: receipt?.report ?? null,
+      ciTiming: receipt?.source?.endsWith('-merge-queue') ? 'merge-queue' : 'pr-ci',
+      expectedExecution: receipt?.report?.execution && {
+        ...receipt.report.execution, runId: receipt.source?.startsWith('planned-') ? String(receipt.runId) : 'missing-delivery-proof',
+      },
       mode: ciCacheState.entry?.report ? 'ci' : 'local',
       now,
     });
@@ -985,6 +1019,8 @@ async function inspectSingleProject(store, project, {
     manifestStatus: manifestInfo.status,
     manifest: manifestInfo.manifest ? serializeCodeGovernanceManifest(manifestInfo.manifest) : null,
     compliance,
+    gateFlow: governanceFlow(checkout.path, snapshot, manifestInfo.manifest),
+    gatePlans: projectGatePlans(checkout.path, manifestInfo.manifest, snapshot, repository, ciCacheState.entry?.report),
     pillars: SEVEN_PILLARS,
     timings: SIX_TIMING_LANES,
     sourceFilters: SOURCE_FILTERS,

@@ -1,3 +1,4 @@
+import { assessGatePlan, buildGatePlans, GATE_PLAN_PATH, parseExecution } from './gate-plan.mjs';
 /**
  * C0 纯领域模块：代码治理契约、跨语言通用模板、控制端对账、双保险漏登记哨兵与 4 维接管健康归并。
  * 约束：零文件系统/网络/子进程 I/O，零外部运行时依赖，所有外部事实通过显式纯数据对象传入。
@@ -172,6 +173,7 @@ const CI_BINDING_KEYS = new Set([
 ]);
 
 const GATE_REPORT_KEYS = new Set([
+  'execution',
   'schemaVersion',
   'commitSha',
   'repository',
@@ -181,6 +183,8 @@ const GATE_REPORT_KEYS = new Set([
 ]);
 
 const GATE_REPORT_ENTRY_KEYS = new Set([
+  'scope',
+  'counts',
   'id',
   'status',
   'durationMs',
@@ -1123,12 +1127,25 @@ export function parseGateReport(input) {
       throw new TypeError(`${context}(${id}): invalid anchor "${String(entry.anchor)}"`);
     }
 
+    if (entry.counts !== undefined) {
+      const keys = new Set(['files', 'pass', 'fail', 'skipped']);
+      assertAllowedKeys(entry.counts, keys, context + '.counts');
+      if ([...keys].some(k => !Number.isSafeInteger(entry.counts[k]) || entry.counts[k] < 0)
+        || (entry.status === 'pass' && (!entry.counts.pass || !entry.counts.files || entry.counts.fail))) {
+        throw new TypeError(`${context}: invalid test counts`);
+      }
+    }
+    if (entry.scope !== undefined && !isNonEmptyString(entry.scope)) {
+      throw new TypeError(`${context}: scope must be a non-empty string`);
+    }
     const violations = entry.violations.map((v, vIdx) =>
       parseGateReportViolation(v, `${context}(${id}).violations[${vIdx}]`));
 
     return deepFreeze({
       id,
       status: entry.status,
+      ...(entry.scope !== undefined && { scope: entry.scope }),
+      ...(entry.counts !== undefined && { counts: { ...entry.counts } }),
       durationMs: entry.durationMs,
       violations,
       skipped: entry.skipped,
@@ -1142,6 +1159,7 @@ export function parseGateReport(input) {
   return deepFreeze({
     schemaVersion,
     commitSha: raw.commitSha,
+    ...(raw.execution !== undefined && { execution: parseExecution(raw.execution) }),
     ...(raw.repository !== undefined && { repository: raw.repository }),
     ...(raw.generatedAt !== undefined && { generatedAt: raw.generatedAt }),
     ...(raw.mode !== undefined && { mode: raw.mode }),
@@ -1764,6 +1782,8 @@ export function verifyGovernanceCompliance({
   manifest,
   repoSnapshot,
   report,
+  ciTiming = 'pr-ci',
+  expectedExecution = {},
   mode = 'local',
   now,
 } = {}) {
@@ -2299,6 +2319,36 @@ export function verifyGovernanceCompliance({
     }
   }
 
+  const optedIn = parsedManifest.entrypoints.includes(GATE_PLAN_PATH);
+  let assessment;
+  if (optedIn) {
+    try {
+      const plans = buildGatePlans(parsedManifest, repoSnapshot.gatePlan, repoSnapshot.workflows);
+      const timing = normalizedMode === 'ci' ? ciTiming : 'local-ci';
+      if (!Object.hasOwn(plans, timing) || (normalizedMode === 'ci' && timing === 'local-ci')) {
+        throw new Error('无效的 CI 执行时机');
+      }
+      if (parsedReport) {
+        assessment = assessGatePlan(plans[timing], parsedReport, {
+          ...expectedExecution, repository: parsedBinding.repository, commitSha: snapshot.commitSha,
+          planDigest: repoSnapshot.planDigest, worktreeDigest: repoSnapshot.worktreeDigest,
+        });
+        if (normalizedMode === 'ci' && (!expectedExecution?.baseSha || !expectedExecution?.testedSha
+          || !expectedExecution?.runId || !expectedExecution?.attempt)) {
+          assessment.ok = false;
+          assessment.problems.push('缺少外部指定的基线、受测提交、运行号或尝试次数');
+        }
+        if (!assessment.ok) {
+          const issue = { code: VIOLATION_CODES.INVALID_GATE_REPORT, message: assessment.problems.join('；') };
+          if (parsedManifest.tier === 'observe') warnings.push(issue);
+          else violations.push(issue);
+        }
+      }
+    } catch (error) {
+      violations.push({ code: VIOLATION_CODES.INVALID_MANIFEST, message: error.message });
+    }
+  }
+
   // Stage 7: gate-report.json repository/mode/SHA consistency, zero unexpected skipped, and CI completeness
   let reportShaMatched = false;
   const expectedCiGateIds = new Set();
@@ -2392,7 +2442,7 @@ export function verifyGovernanceCompliance({
 
       // Collect all gates bound to required CI jobs (directly or via orchestrator.gates)
       for (const ci of parsedManifest.ciBindings) {
-        if (!ci.required) continue;
+        if (!ci.required || (optedIn && !ci.timings.includes(ciTiming))) continue;
         for (const refId of ci.gates) {
           if (registeredGateIds.has(refId)) {
             expectedCiGateIds.add(refId);
@@ -2413,7 +2463,7 @@ export function verifyGovernanceCompliance({
       );
       for (const slotId of slotCheck.templateSpec.requiredSlotIds) {
         const slotDef = slotCheck.templateSpec.slots[slotId];
-        if (!slotDef?.timings?.includes('pr-ci') || waivedSlots.has(slotId)) continue;
+        if (!slotDef?.timings?.includes(optedIn ? ciTiming : 'pr-ci') || waivedSlots.has(slotId)) continue;
         const fulfillingGates = parsedManifest.gates.filter((g) => g.fulfillsSlots.includes(slotId));
         if (fulfillingGates.length === 0) continue; // already reported as missing-required-slot
         const boundFulfilling = fulfillingGates.filter((g) => expectedCiGateIds.has(g.id));
@@ -2469,6 +2519,7 @@ export function verifyGovernanceCompliance({
     && ok
     && parsedReport !== null
     && reportShaMatched
+    && (!optedIn || assessment?.ok === true)
     && expectedCiGateIds.size > 0
     && parsedReport.gates.length > 0;
 
@@ -2486,6 +2537,7 @@ export function verifyGovernanceCompliance({
       registeredGates: allGates.map((g) => g.id).sort(),
       customGates: allGates.filter((g) => g.custom).map((g) => g.id).sort(),
       ciVerified,
+      ...(optedIn && { executionVerified: assessment?.ok === true }),
     },
   });
 }

@@ -13,6 +13,7 @@ import path from 'node:path';
 import { promisify } from 'node:util';
 import { inflateRawSync } from 'node:zlib';
 import { parseGateReport, SCHEMA_VERSION } from '../domain/code-governance.mjs';
+import { joinGateReports } from '../domain/gate-plan.mjs';
 import { isValidRepository } from '../domain/project.mjs';
 import { repositoryKey } from './project-store.mjs';
 
@@ -144,14 +145,62 @@ async function defaultRunGh(args, { binary = false, signal } = {}) {
   return binary ? stdout : JSON.parse(stdout);
 }
 
+// 计划仓库只接受本轮工作流的精确产物名。重测时专项由主工作流调用，不能借用第一轮的 PR 结果。
+async function fetchPlannedReport(repository, commitSha, runs, sources, runGh, signal) {
+  const latest = (workflow, events) => runs.filter(r => r?.head_sha === commitSha
+    && r.path === workflow && events.includes(r.event)).sort((a, b) => b.id - a.id)[0];
+  const main = latest(sources.main, ['pull_request', 'merge_group']);
+  if (main?.status !== 'completed') return { found: false, reason: '等待本轮主流程' };
+  const timing = main.event === 'merge_group' ? 'merge-queue' : 'pr-ci';
+  const artifacts = new Map();
+  async function part(run, role) {
+    if (run?.status !== 'completed') return null;
+    if (!artifacts.has(run.id)) {
+      const data = await runGh([`repos/${repository}/actions/runs/${run.id}/artifacts?per_page=100`], { signal });
+      artifacts.set(run.id, (data.artifacts ?? []).filter(a => !a.expired));
+    }
+    const name = `gate-report-${role}-${run.id}-${run.run_attempt}`;
+    const matched = artifacts.get(run.id).filter(a => a.name === name);
+    if (matched.length !== 1) return null;
+    const zip = await runGh([`repos/${repository}/actions/artifacts/${matched[0].id}/zip`], { binary: true, signal });
+    const report = parseGateReport(extractGateReportFromZip(zip));
+    const e = report.execution;
+    if (report.mode !== 'ci' || report.repository !== repository || report.commitSha !== commitSha
+      || e?.timing !== timing || e.runId !== String(run.id) || e.attempt !== run.run_attempt
+      || e.planDigest !== sources.planDigest || e.qualityRunId !== undefined
+      || report.gates.some(gate => sources.mainIds.includes(gate.id) !== (role === 'main'))) {
+      throw new Error(`${name} 与当前计划、工作流或运行标识不符`);
+    }
+    return report;
+  }
+  let report = await part(main, 'main');
+  if (!report) return { found: false, reason: '等待主流程逐项回执' };
+  if (timing === 'pr-ci' && sources.quality) {
+    const run = main.run_attempt > 1 ? main : latest(sources.quality, ['pull_request']);
+    const quality = await part(run, 'quality');
+    if (!quality) return { found: false, reason: '等待本轮 PR 专项回执' };
+    report = joinGateReports(report, quality);
+  }
+  const { baseSha, testedSha } = report.execution;
+  const receipt = `delivery-verification-${main.id}-${main.run_attempt}-${commitSha}-${baseSha}-${testedSha}`;
+  const verified = main.conclusion === 'success' && artifacts.get(main.id).some(a => a.name === receipt)
+    && (timing !== 'merge-queue' || testedSha === commitSha);
+  return {
+    found: true, report, runId: main.id, runUrl: main.html_url,
+    source: verified ? 'planned-' + timing : 'incomplete-' + timing,
+    artifactName: `gate-report-main-${main.id}-${main.run_attempt}`, fetchedAt: new Date().toISOString(),
+  };
+}
+
 /**
  * 只读拉取指定 (repository, commitSha) 的云端 CI gate-report.json Artifact。
  * 仅调用 GitHub Actions 只读接口；找不到或未完成时返回 { found: false }。
  */
-export async function fetchCiGateReportArtifact(repository, commitSha, { signal, runGh = defaultRunGh } = {}) {
+export async function fetchCiGateReportArtifact(repository, commitSha, { signal, runGh = defaultRunGh, sources } = {}) {
   const { repoKey } = normalizeKey(repository, commitSha);
   const runsResp = await runGh([`repos/${repository}/actions/runs?head_sha=${commitSha}&per_page=20`], { signal });
   const runs = Array.isArray(runsResp?.workflow_runs) ? runsResp.workflow_runs : [];
+  if (sources) return fetchPlannedReport(repository, commitSha, runs, sources, runGh, signal);
   const completedRuns = runs
     .filter(run => run && run.head_sha === commitSha && run.status === 'completed')
     .sort((a, b) => Date.parse(b.updated_at || b.created_at || 0) - Date.parse(a.updated_at || a.created_at || 0));
@@ -165,7 +214,7 @@ export async function fetchCiGateReportArtifact(repository, commitSha, { signal,
     const zipBuf = await runGh([`repos/${repository}/actions/artifacts/${candidate.id}/zip`], { binary: true, signal });
     const rawReport = extractGateReportFromZip(zipBuf);
     const parsed = parseGateReport(rawReport);
-    if (parsed.commitSha !== commitSha) {
+    if (parsed.execution || parsed.commitSha !== commitSha) {
       continue;
     }
     if (parsed.repository && repositoryKey(parsed.repository) !== repoKey) {
@@ -293,13 +342,13 @@ export function createCodeGovernanceReportCache({
     return entry;
   }
 
-  function startFetch(repository, commitSha) {
+  function startFetch(repository, commitSha, sources) {
     const { cacheKey } = normalizeKey(repository, commitSha);
     if (inFlight.has(cacheKey)) {
       return { scheduled: false, promise: inFlight.get(cacheKey) };
     }
     const promise = Promise.resolve()
-      .then(() => fetcher(repository, commitSha, { signal: lifecycle.signal }))
+      .then(() => fetcher(repository, commitSha, { signal: lifecycle.signal, sources }))
       .then(result => {
         if (result?.found && result.report) {
           const entry = writeCached(repository, commitSha, result);
@@ -325,9 +374,12 @@ export function createCodeGovernanceReportCache({
    * - 命中本机缓存立即返回 entry，零外部拉取
    * - 未命中时可选触发后台异步补拉，不阻塞调用方返回
    */
-  function peekOrSchedule(repository, commitSha, { schedule = true } = {}) {
+  function peekOrSchedule(repository, commitSha, { schedule = true, sources } = {}) {
     const cached = readCached(repository, commitSha);
-    if (cached.hit) {
+    // 同一候选也可能在新基线上重测。计划仓库的缓存是短期快照。
+    const fresh = !sources || (sources.planDigest && cached.entry?.report.execution?.planDigest === sources.planDigest
+      && Date.now() - Date.parse(cached.entry.fetchedAt) < 60_000);
+    if (cached.hit && fresh) {
       return {
         status: 'hit',
         hit: true,
@@ -347,7 +399,7 @@ export function createCodeGovernanceReportCache({
         lastError: cached.lastError,
       };
     }
-    const { scheduled } = startFetch(repository, commitSha);
+    const { scheduled } = startFetch(repository, commitSha, sources);
     return {
       status: 'fetching',
       hit: false,
@@ -361,15 +413,15 @@ export function createCodeGovernanceReportCache({
   /**
    * 同步语义获取：命中缓存直接返回零外部拉取，未命中则等待单次拉取并落盘。
    */
-  async function getOrFetch(repository, commitSha) {
-    const cached = readCached(repository, commitSha);
+  async function getOrFetch(repository, commitSha, { sources } = {}) {
+    const cached = peekOrSchedule(repository, commitSha, { schedule: false, sources });
     if (cached.hit) {
       return { hit: true, fetched: false, entry: cached.entry, reason: null, error: null };
     }
     if (lifecycle.signal.aborted) {
       return { hit: false, fetched: false, entry: null, reason: '缓存已停止', error: '缓存已停止' };
     }
-    const { promise } = startFetch(repository, commitSha);
+    const { promise } = startFetch(repository, commitSha, sources);
     return promise;
   }
 

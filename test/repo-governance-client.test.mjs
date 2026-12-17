@@ -488,3 +488,112 @@ test('治理规则仅定位同仓同版的业务回执，原工单分列复核�
   assert.equal(app.find('qualityRule').length,0);
   assert.deepEqual(app.posts(),[]);
 });
+
+test('全仓门禁执行图能切换入口、回读直链，切仓后不沿用上仓依赖', async () => {
+  const gateFlow = {
+    hooks: ['pre-push'], warnings: [],
+    workflows: [{ file: '.github/workflows/pr.yml', pr: true, queue: false,
+      jobs: [{ id: 'verify', commands: ['npm test'] }] }],
+    routes: [
+      { command: 'npm test', runner: 'scripts/run.mjs', tasks: ['Node 单测'],
+        checks: [{ id: 'test', file: 'scripts/check-architecture.mjs' }],
+        modules: [{ file: 'scripts/source-layers.mjs', users: ['test'] }] },
+      { command: 'npm run check:types', tasks: ['TypeScript 类型检查'], checks: [], modules: [] },
+    ],
+  };
+  const app = client({ respond(path, repo) {
+    if (path.startsWith('./api/detail?')) return ok({ ...detail(repo), repoReachable: repo === alpha,
+      gateFlow: repo === alpha ? gateFlow : null });
+  } });
+  await settle();
+  app.find('repository', alpha)[0].all().find(node => node.className?.includes('rg-open-flow')).dispatch('click');
+  await settle();
+  assert.equal(app.location.searchParams.get('tab'), 'flow');
+  assert.equal(app.get('tab-panel-flow').hidden, false);
+  assert.equal(app.get('tab-panel-mechanical').hidden, true);
+  const body = app.get('gate-flow');
+  assert.match(body.text, /pre-push.*pr.yml.*npm test.*run.mjs.*架构边界.*source-layers.mjs/);
+  assert.doesNotMatch(body.text, /合并队列/);
+  const select = body.querySelector('select');
+  select.value = '1';
+  select.dispatch('change');
+  assert.match(body.text, /TypeScript 类型检查/);
+  assert.doesNotMatch(body.text, /source-layers/);
+  app.go('?repository=team%2Fbeta&tab=flow');
+  await settle();
+  assert.match(body.text, /源仓不可达/);
+  assert.doesNotMatch(body.text, /run.mjs/);
+  assert.deepEqual(app.posts(), []);
+});
+
+test('七个速览卡分别进入本类执行图，保留勾选并区分清单时机、工作流和核验依据', async () => {
+  const pillars = ['typed-api', 'typecheck', 'lint', 'architecture', 'hook', 'test', 'ci'].map(id =>
+    ({ id, label: id, shortLabel: id }));
+  const items = pillars.map(({ id }) => ({
+    id: 'gate:' + id, title: '治理项-' + id, pillar: id, detail: '依据-' + id,
+    status: 'missing', timings: ['pr-ci'], isGap: true,
+  }));
+  items.push({ ...items[3], id: 'slot:arch', title: '缺少架构规则', detail: '应补齐槽位' });
+  const app = client({ query: '?repository=team%2Falpha', respond(path) {
+    if (path.startsWith('./api/detail?')) return ok({ ...detail(alpha), pillars, pillarCards: pillars, items,
+      timings: [{ id: 'pr-ci', label: 'PR 核验' }],
+      manifest: { gates: [{ id: 'architecture', testFiles: ['test/arch.mjs'] }],
+        ciBindings: [{ workflow: '.github/workflows/cloud.yml', job: 'static', gates: ['architecture'] }] },
+      gateFlow: { hooks: [], warnings: [], workflows: [{ file: '.github/workflows/cloud.yml', jobs: [], pr: true, queue: true }],
+        routes: [{ command: 'npm test', tasks: [], checks: [{ id: 'architecture' }],
+          modules: [{ file: 'scripts/shared.mjs', users: ['architecture'] }] }] },
+    });
+  } });
+  await settle();
+  const box = app.find('gapId', 'gate:test')[0];
+  box.checked = true;
+  box.dispatch('change');
+  const body = app.get('gate-flow');
+  assert.equal(app.find('openFlow').length, 7);
+  for (const { id } of pillars) {
+    app.find('openFlow', id)[0].dispatch('click');
+    assert.equal(app.location.searchParams.get('pillar'), id);
+    assert.equal(app.get('tab-panel-flow').hidden, false);
+    assert.equal(app.find('flowScope', id)[0]['aria-pressed'], 'true');
+    assert.ok(body.text.includes('依据-' + id));
+    if (id !== 'architecture') assert.doesNotMatch(body.text, /cloud.yml|shared.mjs|依据-architecture/);
+    app.find('tab', 'mechanical')[0].dispatch('click');
+    assert.equal(box.checked, true);
+  }
+  app.go('?repository=team%2Falpha&tab=flow&pillar=architecture');
+  await settle();
+  assert.equal(app.get('tab-panel-flow').hidden, false);
+  assert.match(body.text, /PR 核验.*cloud.yml.*合并队列.*npm test.*shared.mjs.*依据-architecture.*arch.mjs/);
+  const selector = app.find('flowItems', 'architecture')[0];
+  selector.value = '1';
+  selector.dispatch('change');
+  assert.match(body.text, /待核对.*应补齐槽位/);
+  assert.doesNotMatch(body.text, /cloud.yml|shared.mjs/);
+  app.find('flowScope', 'all')[0].dispatch('click');
+  assert.equal(app.location.searchParams.has('pillar'), false);
+  assert.deepEqual(app.posts(), []);
+});
+
+test('门禁执行图分时机显示依赖、告警、上游阻塞与手动专项', async () => {
+  const plans = ['local-ci', 'pr-ci', 'merge-queue'].map((timing, i) => ({
+    timing, command: 'npm test', hasReceipt: true, ok: false, problems: [],
+    steps: [{ id: 'test', level: 2, scope: ['本机单测', '严格打包', '队列单测'][i],
+      status: ['blocked', 'warn', 'missing'][i], needs: ['build'], entry: 'main', advisory: i === 1 }],
+    manual: i === 0 ? [{ command: 'npm run verify', scope: '隔离验证' }] : [],
+  }));
+  const app = client({ respond(path, repo) {
+    if (path.startsWith('./api/detail?')) return ok({ ...detail(repo), gatePlans: plans,
+      gateFlow: { hooks: [], routes: [], warnings: [], workflows: [] } });
+  } });
+  await settle();
+  app.go('?repository=team%2Falpha&tab=flow');
+  await settle();
+  const body = app.get('gate-flow');
+  assert.match(body.text, /上游阻塞.*本机单测.*build.*隔离验证/);
+  app.find('timing', 'pr-ci').find(n => n.className?.includes('rg-chip')).dispatch('click');
+  assert.match(body.text, /告警.*严格打包/);
+  assert.doesNotMatch(body.text, /隔离验证/);
+  app.find('timing', 'merge-queue').find(n => n.className?.includes('rg-chip')).dispatch('click');
+  assert.match(body.text, /待取证.*队列单测/);
+  assert.deepEqual(app.posts(), []);
+});
