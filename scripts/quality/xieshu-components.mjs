@@ -86,6 +86,8 @@ export function registerWorkspace(catalog,register) {
   catalog.contracts = [
     {id:'webServer',external:true,sharedKey:'dsh/webServer',consumers:plugins
       .filter(([,id]) => !['experimentRecords','experimentRunner'].includes(id)).map(([,componentId]) => ({componentId}))},
+    {id:'workbenchProjects',title:'工作台已接入项目列表',providerId:'projectAdmin',
+      paths:['packages/project-admin/src/index.mjs'],consumers:[{componentId:'ciPanorama',optional:true}]},
     {id:'experimentRecords',title:'试验记录服务',providerId:'experimentRecords',
       paths:['packages/experiment-records/src/index.mjs'],consumers:[{componentId:'experimentWorkbench'}]},
     {id:'deliveryRecords',title:'交付记录服务',providerId:'experimentRecords',
@@ -117,6 +119,8 @@ export function registerWorkspace(catalog,register) {
   register('workbench.ci','CI 全景','normal','页面和 API 可回读项目与流水线，卸载后释放路由。',
     ['ciPanorama'],['webServer'],'ci-panorama-host',
     'CI panorama serves pages and APIs, manages the project list, and releases routes on unload');
+  alsoProtects('workbench.ci','workbench.ci-projects','recovery','CI 全景随项目接入服务的装卸读取已登记仓库，保留自有清单。',
+    ['projectAdmin','ciPanorama'],['workbenchProjects']);
   register('workbench.messages','任务对话','boundary','任务对话只通过工作台用户入口访问控制端。',
     ['communicationPage'],['webServer'],'communication-workbench',
     'the task dialog page reaches the control end only as the workbench user entry');
