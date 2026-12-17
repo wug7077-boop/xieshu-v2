@@ -1394,7 +1394,7 @@ test('门禁执行图只读解析工作流事件、Git 钩子、编排器和各�
   assert.equal(governanceFlow(null, null, null), null);
 });
 
-test('云端计划只合并同一快照的两份回执，最新重测未完成时不回退到旧尝试', async () => {
+test('云端计划只合并同一快照的两份回执，最新重测未完成时不回退到旧尝试', async t => {
   const { fetchCiGateReportArtifact } = await import('../src/control/code-governance-cache.mjs');
   const repository = 'acme/demo';
   const sha = 'a'.repeat(40);
@@ -1421,6 +1421,17 @@ test('云端计划只合并同一快照的两份回执，最新重测未完成�
   const result = await fetch();
   assert.equal(result.source, 'planned-pr-ci');
   assert.equal(result.report.gates.length, 2);
+  const cacheDir = mkdtempSync(path.join(os.tmpdir(), 'xieshu-plan-cache-'));
+  t.after(() => rmSync(cacheDir, { recursive: true, force: true }));
+  const cache = createCodeGovernanceReportCache({ cacheDir, fetcher: async (repo, commit, options) =>
+    fetchCiGateReportArtifact(repo, commit, { ...options, runGh }) });
+  t.after(() => cache.dispose());
+  cache.writeCached(repository, sha, { ...result, fetchedAt: '2000-01-01T00:00:00Z' });
+  assert.equal(cache.peekOrSchedule(repository, sha, { sources, schedule: false }).hit, false);
+  const refreshed = await cache.getOrFetch(repository, sha, { sources });
+  assert.equal(refreshed.fetched, true);
+  assert.equal(refreshed.entry.report.gates.length, 2);
+  assert.equal((await cache.getOrFetch(repository, sha, { sources })).hit, true);
   extra.execution.baseSha = sha;
   await assert.rejects(fetch, /基线/);
   runs[0].run_attempt = 2;

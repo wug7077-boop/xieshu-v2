@@ -377,7 +377,7 @@ export function createCodeGovernanceReportCache({
   function peekOrSchedule(repository, commitSha, { schedule = true, sources } = {}) {
     const cached = readCached(repository, commitSha);
     // 同一候选也可能在新基线上重测。计划仓库的缓存是短期快照。
-    const fresh = !sources || (cached.entry?.report.execution?.planDigest === sources.planDigest
+    const fresh = !sources || (sources.planDigest && cached.entry?.report.execution?.planDigest === sources.planDigest
       && Date.now() - Date.parse(cached.entry.fetchedAt) < 60_000);
     if (cached.hit && fresh) {
       return {
@@ -413,15 +413,15 @@ export function createCodeGovernanceReportCache({
   /**
    * 同步语义获取：命中缓存直接返回零外部拉取，未命中则等待单次拉取并落盘。
    */
-  async function getOrFetch(repository, commitSha) {
-    const cached = readCached(repository, commitSha);
+  async function getOrFetch(repository, commitSha, { sources } = {}) {
+    const cached = peekOrSchedule(repository, commitSha, { schedule: false, sources });
     if (cached.hit) {
       return { hit: true, fetched: false, entry: cached.entry, reason: null, error: null };
     }
     if (lifecycle.signal.aborted) {
       return { hit: false, fetched: false, entry: null, reason: '缓存已停止', error: '缓存已停止' };
     }
-    const { promise } = startFetch(repository, commitSha);
+    const { promise } = startFetch(repository, commitSha, sources);
     return promise;
   }
 

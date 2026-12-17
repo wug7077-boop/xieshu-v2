@@ -345,7 +345,10 @@ export async function codeGovernanceCommand(argv, { mode = 'control', repository
       cacheDir: values['cache-dir'] ?? defaultCacheDir({ statePath: filename }),
       statePath: filename,
     });
-    return cache.getOrFetch(repo, commitSha);
+    const { resolveCiGateSources } = await import('./repo-governance.mjs');
+    const sources = existsSync(filename) ? await withStore(filename, { readOnly: true },
+      store => resolveCiGateSources(store, repo, commitSha)) : undefined;
+    return cache.getOrFetch(repo, commitSha, { sources });
   }
 
   if (action === 'launch-orca') {

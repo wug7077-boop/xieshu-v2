@@ -732,6 +732,13 @@ test('本机计划只启动一次编排器，缺少逐项回执和工作树变�
   writeFileSync(workflow, readFileSync(workflow, 'utf8').replace('[pull_request]', '[pull_request, merge_group]'));
   const plan = planCodeGovernanceGates({ cwd });
   assert.equal(plan.steps.length, 2);
+  const { resolveCiGateSources } = await import('../src/control/repo-governance.mjs');
+  const store = { codeGovernanceBinding: () => ({ manifestPath: 'docs/code-governance.json' }) };
+  const options = { repoDirMap: new Map([[repository, cwd]]) };
+  const sources = await resolveCiGateSources(store, repository, plan.commitSha, options);
+  assert.equal(sources.planDigest, plan.planDigest);
+  assert.equal(sources.main, '.github/workflows/ci.yml');
+  await assert.rejects(resolveCiGateSources(store, repository, 'a'.repeat(40), options), /提交已变化/);
   assert.equal(existsSync(counter), false);
   const run = overrides => runCodeGovernanceGates({ cwd, repository,
     env: { ...process.env, COUNTER: counter, DIGEST: plan.planDigest, ...overrides } });

@@ -811,6 +811,31 @@ function buildChecklistAndPrerequisites({
   };
 }
 
+function ciGateSources(manifest, snapshot) {
+  if (!manifest?.entrypoints.includes(GATE_PLAN_PATH)) return undefined;
+  const orch = manifest.orchestrators.find(o => o.id === snapshot.gatePlan?.orchestrator);
+  return {
+    main: manifest.ciBindings.find(b => b.required && b.gates.includes(orch?.id))?.workflow,
+    mainIds: orch?.gates ?? [],
+    quality: manifest.ciBindings.find(b => b.required && !b.gates.includes(orch?.id))?.workflow,
+    planDigest: snapshot.planDigest,
+  };
+}
+
+// 工作台用独立的 cache-fetch 子进程补拉。按登记仓库重新读取计划，不接受浏览器传入的工作流或摘要。
+export async function resolveCiGateSources(store, repository, commitSha, options = {}) {
+  const binding = store.codeGovernanceBinding(repository);
+  if (!binding) return undefined;
+  const checkout = await resolveLocalCheckout(repository, options);
+  if (!checkout.reachable) return undefined;
+  const manifestPath = binding.manifestPath ?? DEFAULT_MANIFEST_PATH;
+  const { manifest } = readManifestFile(checkout.path, manifestPath);
+  if (!manifest?.entrypoints.includes(GATE_PLAN_PATH)) return undefined;
+  const snapshot = collectRepoSnapshot(checkout.path, { manifestPath });
+  if (snapshot.commitSha !== commitSha) throw new Error('工作树提交已变化，请刷新治理详情');
+  return ciGateSources(manifest, snapshot);
+}
+
 async function inspectSingleProject(store, project, {
   statePath,
   cache,
@@ -895,17 +920,7 @@ async function inspectSingleProject(store, project, {
     snapshot = collectRepoSnapshot(checkout.path, { manifestPath: binding?.manifestPath });
     commitSha = snapshot.commitSha ?? null;
     if (commitSha && cache) {
-      const m = manifestInfo.manifest;
-      let sources;
-      if (m?.entrypoints.includes(GATE_PLAN_PATH)) {
-        const orch = m.orchestrators.find(o => o.id === snapshot.gatePlan?.orchestrator);
-        sources = {
-          main: m.ciBindings.find(b => b.required && b.gates.includes(orch?.id))?.workflow,
-          mainIds: orch?.gates ?? [],
-          quality: m.ciBindings.find(b => b.required && !b.gates.includes(orch?.id))?.workflow,
-          planDigest: snapshot.planDigest,
-        };
-      }
+      const sources = ciGateSources(manifestInfo.manifest, snapshot);
       ciCacheState = cache.peekOrSchedule(repository, commitSha, { schedule: !skipRemote, sources });
     }
   }
