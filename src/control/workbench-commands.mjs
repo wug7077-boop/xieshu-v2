@@ -30,9 +30,6 @@ export function workbenchCommands(store) {
       }
       return projects.pause(payload.repository, commit);
     }
-    if (commandType === 'projects/path-allowlist') {
-      return projects.setPathAllowlist(payload.repository, payload.enabled, payload.paths, commit);
-    }
     throw new TypeError('未知工作台控制命令');
   };
 }

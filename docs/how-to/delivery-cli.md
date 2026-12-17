@@ -92,11 +92,11 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 | 场景 | 路径模式 | 范围与检查 |
 | --- | --- | --- |
 | 常规 T2/T3 工单 | `open` + `guardFloor.deny` | 工单写预期模块目录与主要文件。`open` 不逐文件核对允许清单，候选验收时按实际 diff 说明差异。 |
-| 并行切片、T1 纯文档、窄返修 | `strict` | 逐个列出允许修改的文件，包括本单需新增的文件。切片使用执行计划的 `allowedPaths`，严格白名单按精确文件路径匹配。 |
+| 并行切片或具有显式允许路径的容器 | `strict` | 切片按执行计划的 `allowedPaths` 核对，普通工单按容器生效的 `guardFloor.allow` 核对。 |
 
 两种模式都执行 `guardFloor.deny` 和敏感路径规则。已安装的提交钩子会阻断 `guardFloor.deny` 命中和 `strict` 清单外的路径。其他敏感路径在本地提交时提示，发布前按候选 diff 和引入的提交历史执行阻断。[护栏下界](../reference/architecture-guards-and-hooks.md#强制护栏与工作树角色) · [敏感路径门禁](../explanation/design/precommit-smoke.md#普通工单路径门禁)
 
-单工单在开工登记时固定项目路径白名单的启停状态和有效护栏。项目白名单启用时使用 `strict`，停用时使用 `open`；若有效 `guardFloor.allow` 已固定白名单，仍使用 `strict`。工单的「纳入」与「排除」写法见[工单模板](../agents/issue-tracker.md#启用开工检查时的工单写法)。
+新的普通工单在开工时固定敏感路径策略和有效护栏。只有有效 `guardFloor.allow` 指定允许路径时才使用 `strict`，其余使用 `open`。已登记工单按开工时的路径快照续办。工单的「纳入」与「排除」写法见[工单模板](../agents/issue-tracker.md#启用开工检查时的工单写法)。
 
 ## 并行收集两个切片的候选
 

@@ -382,15 +382,19 @@ function renderConfiguration({ project, profileDigest, plans = [] }) {
   const fields = q('#project-config');
   facts(fields, [
     ['GitHub 仓库', profile.repository, true],
+    ...(profile.workflow ? [
+      ['Workflow 文件', '.github/workflows/' + profile.workflow, true],
+      ['Workflow 来源', workflowChange ? '接入计划安装' : '复用目标仓已有 CI'],
+      ['依赖检查 Workflow', dependencyWorkflow ?? '未配置', true],
+    ] : []),
+  ]);
+  facts(q('#project-config-technical'), [
     ['GitHub 仓库 ID', repositoryId, true],
     ['计划基线 SHA', activePlan?.targetBase, true],
     ['上次巡检目标 SHA', observed?.baseSha, true],
     ...(profile.workflow ? [
-      ['Workflow 文件', '.github/workflows/' + profile.workflow, true],
-      ['Workflow 来源', workflowChange ? '接入计划安装' : '复用目标仓已有 CI'],
       ['登记 Workflow blob', workflowBlob ?? '等待接入验收', true],
       ['上次巡检 Workflow blob', observed?.workflowBlob, true],
-      ['依赖检查 Workflow', dependencyWorkflow ?? '未配置', true],
     ] : []),
     [
       '可信清单来源',
@@ -412,11 +416,6 @@ function renderConfiguration({ project, profileDigest, plans = [] }) {
     'https://github.com/' + profile.repository,
     'receipt-link',
   );
-  const scope = q('#project-scope');
-  q('#scope-details').hidden = !profile.workflow;
-  q('#scope-title').textContent = '清单登记范围 · ' + (profile.allowedPaths?.length ?? 0) + ' 条（实际限制见生效规则）';
-  scope.replaceChildren();
-  for (const path of profile.allowedPaths ?? []) add(add(scope, 'li'), 'code', path);
   const history = q('#project-history');
   history.replaceChildren();
   const otherPlans = plans.filter(

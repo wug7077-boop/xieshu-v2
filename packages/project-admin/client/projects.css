@@ -92,7 +92,6 @@ details[open] summary::before { content: '⌄'; }
 .project-fields dd a { color: var(--link); font-weight: 650; }
 .project-fields div { min-width: 0; }
 .config-heading { margin-top: 14px; font-size: 12.5px; }
-.scope-list { margin: 8px 0 0; padding-left: 18px; list-style: disc; color: var(--ink); font-size: 12.5px; font-weight: 650; }
 .plan-history { margin-top: 12px; border-top: 1px solid var(--line); }
 .receipt-link { display: inline-flex; align-items: center; min-height: 22px; }
 .command { max-height: 220px; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--soft); color: var(--text); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }

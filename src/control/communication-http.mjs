@@ -16,7 +16,6 @@ export const DEFAULT_COMMUNICATION_API = 'http://127.0.0.1:4330';
 export const DEFAULT_COMMUNICATION_PORT = 4330;
 const BODY_LIMIT = 65_536;
 // Reserve room for the operation key on top of the gate page's 256 KiB body.
-const PATH_ALLOWLIST_BODY_LIMIT = 262_144 + 1024;
 // 超限正文继续读到这个上限，保证客户端能收到 413；再大直接断开。
 const DRAIN_LIMIT = 1_048_576;
 const LOOPBACK_HOSTS = ['127.0.0.1', 'localhost', '[::1]'];
@@ -27,7 +26,6 @@ const WORKBENCH_COMMAND_FIELDS = {
   'config/project': ['repository', 'operationKey', 'expectedRevision', 'set', 'unset'],
   'config/container': ['repository', 'containerId', 'operationKey', 'expectedRevision', 'set', 'unset'],
   'projects/pause': ['repository', 'operationKey'],
-  'projects/path-allowlist': ['repository', 'enabled', 'paths', 'operationKey'],
 };
 
 const notFound = () => communicationError(404, 'not-found', '接口路径不存在');
@@ -254,16 +252,12 @@ export function createCommunicationServer(service, {
         const targetFields = threadId === 'global' ? [] : threadId === 'project' ? ['repository']
           : ['repository', 'containerId'];
         onlyQuery(query, config && read ? targetFields : []);
-        const allowlist = controlCommand === 'projects/path-allowlist';
-        const body = config && read ? query : onlyFields(await readJson(req, allowlist ? PATH_ALLOWLIST_BODY_LIMIT : BODY_LIMIT),
+        const body = config && read ? query : onlyFields(await readJson(req, BODY_LIMIT),
           WORKBENCH_COMMAND_FIELDS[controlCommand], '工作台控制命令');
         const profile = controlCommand === 'agents/profiles';
-        if (profile || !config && body.operationKey !== undefined) validateOperationKey(body.operationKey, allowlist ? 512 : undefined);
+        if (profile || !config && body.operationKey !== undefined) validateOperationKey(body.operationKey);
         const global = controlCommand === 'config/global' || profile && body.repository === undefined;
         if (!global) body.repository = communicationRepository(body.repository);
-        if (allowlist && (typeof body.enabled !== 'boolean' || typeof body.paths !== 'string')) {
-          throw communicationError(400, 'invalid-body', '路径白名单需要布尔值 enabled 和路径文本');
-        }
         function authorize() {
           const current = authenticate(req.headers, service.grant);
           if (current.id !== grant.id || current.role !== grant.role) denied();

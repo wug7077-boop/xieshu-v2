@@ -125,7 +125,7 @@
               <button class="btn" data-section="summary">项目概览</button>
               <button class="btn" data-section="checks">健康检查</button>
               <button class="btn" data-section="protection">项目保护</button>
-              <button class="btn" data-section="records">配置与记录</button>
+              <button class="btn" data-section="records">接入与资源</button>
             </div>
             <div id="business" class="hub-grid"></div>
             <div id="protection">
@@ -149,34 +149,32 @@
                 <p role="status" class="subtle" id="stop-guard-report"></p>
               </details>
               <div class="injection-groups" id="injection-groups" hidden>
-                <details>
+                <details open>
                   <summary>本项目本地防护 <span class="subtle" id="local-injection-summary"></span></summary>
                   <ul class="health" id="local-injection-items"></ul>
                 </details>
-                <details>
-                  <summary>本机用户级共享底座 <span class="subtle" id="shared-injection-summary"></span></summary>
+                <section id="shared-injection-alerts" hidden>
+                  <h4>本机共享底座异常</h4>
                   <ul class="health" id="shared-injection-items"></ul>
-                </details>
-                <details>
-                  <summary>接入、CI 与文档治理 <span class="subtle">只读</span></summary>
-                  <ul class="health" id="remote-injection-items"></ul>
-                </details>
+                </section>
               </div>
             </section>
             </div>
             <!-- issue-query -->
             <div class="detail-grid">
               <div class="stack">
-                <details class="card box project-config">
-                  <summary>接入配置与授权范围</summary>
+                <section class="card box project-config" aria-labelledby="project-config-title">
+                  <h3 id="project-config-title">接入配置</h3>
                   <dl class="project-fields" id="project-config"></dl>
-                  <details id="scope-details"><summary id="scope-title">登记路径</summary>
-                  <ul class="scope-list" id="project-scope"></ul></details>
+                  <details>
+                    <summary>技术详情</summary>
+                    <dl class="project-fields" id="project-config-technical"></dl>
+                  </details>
                   <details class="plan-history" id="plan-history" hidden>
                     <summary>历史计划</summary>
                     <ul class="activity" id="project-history"></ul>
                   </details>
-                </details>
+                </section>
                 <section class="card" aria-labelledby="health-title">
                   <div class="card-head">
                     <div>
@@ -185,6 +183,7 @@
                     </div>
                   </div>
                   <ul class="health" id="checks"></ul>
+                  <ul class="health" id="document-governance-status" hidden></ul>
                 </section>
               </div>
               <div class="stack inner-aside">

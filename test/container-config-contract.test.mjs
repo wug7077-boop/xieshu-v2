@@ -1,9 +1,6 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import test from 'node:test';
-import { openProjectStore, singlePrPathFloor, validateContainerFloor } from '../src/control/project-store.mjs';
+import { singlePrPathFloor, validateContainerFloor } from '../src/control/project-store.mjs';
 import { bindPathPolicy, bindWorktreeScope } from '../src/domain/path-policy.mjs';
 
 const acceptanceCapabilities = ['read-only-workspace', 'communication-thread', 'acceptance-report'];
@@ -205,7 +202,6 @@ test('floor allow entries accept exact paths and directory prefixes supported by
     assert.throws(() => parseContainerOverrides(businessType, overrides), violation);
     assert.throws(() => applyContainerOverridePatch(businessType, v1, {set: {guardFloor}}), violation);
     const layers = [{overrides}, {declared: {guardFloor}}, {platformFloor: guardFloor}];
-    if (path === path.trim()) layers.push({projectPathAllowlist: {enabled: true, paths: [path]}});
     for (const {declared, overrides: childOverrides, ...parents} of layers) {
       const child = {containerId: 'child', businessType, declared, overrides: childOverrides};
       assert.throws(() => resolveContainerConfig({...child, ...parents}), violation);
@@ -220,7 +216,7 @@ test('floor allow entries accept exact paths and directory prefixes supported by
   const prefixOverrides = {...v1, guardFloor: prefixFloor};
   assert.deepEqual(parseContainerOverrides(businessType, prefixOverrides).guardFloor, prefixFloor);
   const prefixConfig = resolveContainerConfig({businessType,
-    platformFloor: {allow: ['docs/']}, projectPathAllowlist: {enabled: true, paths: ['docs/api/', 'src/']},
+    platformFloor: {allow: ['docs/']},
     declared: {guardFloor: prefixFloor}, overrides: {...v1, guardFloor: {allow: ['docs/api/test/']}}});
   assert.deepEqual(bind(prefixConfig.effectivePathFloor).allowlist, ['docs/api/test/']);
   const invalidDeny = {...v1, guardFloor: {deny: ['../outside/']}};
@@ -229,36 +225,11 @@ test('floor allow entries accept exact paths and directory prefixes supported by
     projectPathPolicy: {rules: [{path: '../outside/'}]}}), violation);
 });
 
-test('stored project allowlists use worktree binding normalization with or without a container floor', () => {
-  const repository = 'fixture/contract';
-  const paths = [' docs/a ', 'docs/a'];
-  const projectPathAllowlist = {enabled: true, paths};
-  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: paths},
-    pathAllowlist: projectPathAllowlist};
-  const bind = floor => bindPathPolicy(repository, 'task', {rules: [], exceptions: [], floor}, {mode: 'strict', paths});
-  for (const declared of [{}, {guardFloor: {}}]) {
-    const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared}),
-    containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
-    const legacyFloor = singlePrPathFloor(store, project);
-    assert.deepEqual(bind(legacyFloor).allowlist, ['docs/a']);
-
-    const child = {containerId: 'single-pr-default', businessType: 'single-pr', declared};
-    const result = resolveContainerConfig({...child, projectPathAllowlist});
-    assert.deepEqual(result.guardFloor.effective.allow, legacyFloor?.allow ?? ['docs/a']);
-    assert.deepEqual(result.effectivePathFloor, legacyFloor);
-    assert.deepEqual(bind(result.effectivePathFloor).allowlist, ['docs/a']);
-    assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist}), []);
-  }
-  assert.deepEqual(paths, [' docs/a ', 'docs/a']);
-});
-
 test('legacy declarations accept redundant padded aliases without granting undeclared paths', () => {
   const repository = 'fixture/contract';
   const paths = [' docs/a ', 'docs/a'];
   const declared = {guardFloor: {allow: paths}};
-  const projectPathAllowlist = {enabled: false, paths: []};
-  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a'], ...declared},
-    pathAllowlist: projectPathAllowlist};
+  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/a'], ...declared}};
   const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared}),
     containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
   const bind = floor => bindPathPolicy(repository, 'task', {rules: [], exceptions: [], floor}, {mode: 'open'});
@@ -268,32 +239,29 @@ test('legacy declarations accept redundant padded aliases without granting undec
 
   const businessType = 'single-pr';
   const child = {containerId: 'single-pr-default', businessType, declared};
-  const result = resolveContainerConfig({...child, projectPathAllowlist});
+  const result = resolveContainerConfig(child);
   assert.deepEqual(result.effectivePathFloor, legacyFloor);
   assert.deepEqual(bind(result.effectivePathFloor).allowlist, ['docs/a']);
-  assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist}), []);
+  assert.deepEqual(validateParentChangeImpact({containers: [child]}), []);
   assert.deepEqual(declared.guardFloor.allow, [' docs/a ', 'docs/a']);
 
   assert.throws(() => resolveContainerConfig({...child, declared: {guardFloor: {allow: [' docs/b ']}}}), violation);
-  assert.throws(() => resolveContainerConfig({...child, projectPathAllowlist: {enabled: true, paths: ['docs/b']}}), violation);
 });
 
 test('a legacy floor can bind through each slice without binding the whole floor', async () => {
   const repository = 'fixture/contract';
   const workflowId = 'fixture-task';
   const declared = {guardFloor: {allow: [' docs/a ', 'docs/b', 'docs/c']}};
-  const projectPathAllowlist = {enabled: false, paths: []};
-  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/b', 'docs/c'], ...declared},
-    pathAllowlist: projectPathAllowlist};
+  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: ['docs/b', 'docs/c'], ...declared}};
   const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared}),
     containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
   const legacyFloor = singlePrPathFloor(store, project);
   assert.throws(() => bindWorktreeScope(repository, workflowId, undefined, legacyFloor), violation);
   const child = {containerId: 'single-pr-default', businessType: 'single-pr', declared};
-  const {effectivePathFloor} = resolveContainerConfig({...child, projectPathAllowlist});
+  const {effectivePathFloor} = resolveContainerConfig(child);
   assert.deepEqual(effectivePathFloor, legacyFloor);
   const projectPathPolicy = {rules: [{id: 'project.private', path: 'private/'}]};
-  assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist, projectPathPolicy}), []);
+  assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathPolicy}), []);
   assert.throws(() => resolveContainerConfig({...child, projectPathPolicy: {rules: [{id: 'project.docs', path: 'docs/'}]}}), violation);
 });
 
@@ -316,12 +284,6 @@ test('a bindable stored override preserves raw members across migration and pare
   assert.deepEqual(effectivePathFloor, legacyFloor);
   assert.deepEqual(bind(effectivePathFloor), bind(legacyFloor));
 
-  const before = {enabled: true, paths: oldConfig.guardFloor.allow};
-  const after = {enabled: true, paths: ['docs/a']};
-  assert.throws(() => singlePrPathFloor(store, {...project, pathAllowlist: after}), violation);
-  assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist: before}), []);
-  assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist: after})
-    .map(({containerId, code}) => [containerId, code]), [[child.containerId, violation.code]]);
 });
 
 test('legacy floor layers compare raw membership before checking the final bound whitelist', async t => {
@@ -336,129 +298,19 @@ test('legacy floor layers compare raw membership before checking the final bound
 
   await t.test('an override can remove a legacy path before final binding validation', () => {
     const overrides = {...v1, guardFloor: {allow: ['docs/b']}};
-    const projectPathAllowlist = {enabled: false, paths: []};
     for (const path of [' docs/a ', '../outside']) {
       const declared = {guardFloor: {allow: [path, 'docs/b']}};
-      const {mandatoryNodes, ...legacyFloor} = validateContainerFloor(projectFor(declared, projectPathAllowlist), overrides, true);
+      const {mandatoryNodes, ...legacyFloor} = validateContainerFloor(projectFor(declared), overrides, true);
       assert.deepEqual(bind(legacyFloor).allowlist, ['docs/b']);
 
       const input = {...child, declared, overrides};
-      const {effectivePathFloor} = resolveContainerConfig({...input, projectPathAllowlist});
+      const {effectivePathFloor} = resolveContainerConfig(input);
       assert.deepEqual(effectivePathFloor, legacyFloor);
       assert.deepEqual(bind(effectivePathFloor).allowlist, ['docs/b']);
-      assert.deepEqual(validateParentChangeImpact({containers: [input], projectPathAllowlist}), []);
+      assert.deepEqual(validateParentChangeImpact({containers: [input]}), []);
     }
   });
 
-  await t.test('a parent edit cannot remove a raw allow entry referenced by the declaration', () => {
-    const paths = [' docs/a ', 'docs/a'];
-    const declared = {guardFloor: {allow: paths}};
-    const before = {enabled: true, paths};
-    const after = {enabled: true, paths: ['docs/a']};
-    const {mandatoryNodes, ...legacyFloor} = validateContainerFloor(projectFor(declared, before), declared, true);
-    assert.deepEqual(bind(legacyFloor, before.paths).allowlist, ['docs/a']);
-    assert.throws(() => validateContainerFloor(projectFor(declared, after), declared, true), violation);
-
-    const containers = [{...child, declared}];
-    assert.deepEqual(validateParentChangeImpact({containers, projectPathAllowlist: before}), []);
-    const conflicts = validateParentChangeImpact({containers, projectPathAllowlist: after});
-    assert.deepEqual(conflicts.map(({containerId, code}) => [containerId, code]), [[child.containerId, violation.code]]);
-    assert.deepEqual(declared.guardFloor.allow, [' docs/a ', 'docs/a']);
-  });
-});
-
-test('a legacy project list rejected by ordinary binding does not create a container floor', async t => {
-  const repository = 'fixture/contract';
-  const containerId = 'single-pr-default';
-  const paths = [' .github/workflows/ci.yml', 'docs/b'];
-  const projectPathAllowlist = {enabled: true, paths};
-  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: paths},
-    pathAllowlist: projectPathAllowlist};
-  const root = await mkdtemp(join(tmpdir(), 'xieshu-no-container-floor-'));
-  t.after(() => rm(root, {recursive: true, force: true}));
-  const filename = join(root, 'registry.sqlite');
-  const store = openProjectStore(filename);
-  try {
-    store.put(project);
-    const legacyFloor = singlePrPathFloor(store, store.get(repository));
-    assert.equal(legacyFloor, undefined);
-    assert.throws(() => bindPathPolicy(repository, 'task', {rules: [], exceptions: [], floor: legacyFloor},
-      {mode: 'strict', paths}), /路径白名单含无效路径/);
-    assert.equal(bindWorktreeScope(repository, 'governance', undefined, legacyFloor).mode, 'open');
-
-    const child = {containerId, businessType: 'single-pr'};
-    const result = resolveContainerConfig({...child, projectPathAllowlist});
-    assert.equal(result.effectivePathFloor, undefined);
-    assert.deepEqual(result.guardFloor.effective, {deny: [workflowDeny], allow: paths});
-    assert.deepEqual(validateParentChangeImpact({containers: [child], projectPathAllowlist}), []);
-  } finally { store.close(); }
-});
-
-test('raw project allowlist diagnostics still check platform allow intersections', () => {
-  const paths = [' .github/workflows/ci.yml', 'docs/b'];
-  const projectPathAllowlist = {enabled: true, paths};
-  const child = {containerId: 'single-pr-default', businessType: 'single-pr'};
-  const resolve = platformFloor => resolveContainerConfig({...child, projectPathAllowlist, platformFloor});
-  const impact = platformFloor => validateParentChangeImpact({containers: [child], projectPathAllowlist, platformFloor});
-
-  const disjoint = {allow: ['docs/a']};
-  assert.throws(() => resolve(disjoint), violation);
-  assert.deepEqual(impact(disjoint).map(({containerId, code}) => [containerId, code]), [[child.containerId, violation.code]]);
-
-  const overlapping = {allow: ['docs/a', 'docs/b']};
-  assert.deepEqual(resolve(overlapping).guardFloor.effective, {deny: [workflowDeny], allow: ['docs/b']});
-  assert.equal(resolve(overlapping).effectivePathFloor, undefined);
-  assert.deepEqual(impact(overlapping), []);
-  assert.deepEqual(resolve(undefined).guardFloor.effective.allow, paths);
-  assert.equal(resolve(undefined).effectivePathFloor, undefined);
-  assert.deepEqual(impact(undefined), []);
-  assert.deepEqual(projectPathAllowlist.paths, [' .github/workflows/ci.yml', 'docs/b']);
-});
-
-test('raw project allowlist diagnostics still check deny-only platform floors', () => {
-  const paths = [' .github/workflows/ci.yml', 'docs/b'];
-  const projectPathAllowlist = {enabled: true, paths};
-  const child = {containerId: 'single-pr-default', businessType: 'single-pr'};
-  for (const deny of [paths, [' .github/workflows/', 'docs/']]) {
-    const proposed = {projectPathAllowlist, platformFloor: {deny}};
-    assert.throws(() => resolveContainerConfig({...child, ...proposed}), violation);
-    assert.deepEqual(validateParentChangeImpact({containers: [child], ...proposed}).map(({containerId, code}) =>
-      [containerId, code]), [[child.containerId, violation.code]]);
-  }
-
-  const partial = {projectPathAllowlist, platformFloor: {deny: [' .github/workflows/']}};
-  const diagnostic = resolveContainerConfig({...child, ...partial});
-  assert.equal(diagnostic.effectivePathFloor, undefined);
-  assert.deepEqual(diagnostic.guardFloor.effective, {deny: [' .github/workflows/', workflowDeny], allow: paths});
-  assert.deepEqual(validateParentChangeImpact({containers: [child], ...partial}), []);
-});
-
-test('a narrowed legacy floor can bind without parsing project paths outside that floor', () => {
-  const repository = 'fixture/contract';
-  const paths = [' .github/workflows/ci.yml', 'docs/b'];
-  const declared = {guardFloor: {allow: ['docs/b']}};
-  const projectPathAllowlist = {enabled: true, paths};
-  const project = {profile: {repository, workflow: 'ci.yml', job: 'checks', allowedPaths: paths, ...declared},
-    pathAllowlist: projectPathAllowlist};
-  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: declared}),
-    containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
-  const legacyFloor = singlePrPathFloor(store, project);
-  const {mandatoryNodes, ...validated} = validateContainerFloor(project, declared, true);
-  assert.deepEqual(legacyFloor, {deny: [workflowDeny], allow: ['docs/b']});
-  assert.deepEqual(validated, legacyFloor);
-  const bindGovernance = floor => bindWorktreeScope(repository, 'governance', undefined, floor);
-  assert.deepEqual(bindGovernance(legacyFloor).allowlist, ['docs/b']);
-  assert.throws(() => bindPathPolicy(repository, 'task', {rules: [], exceptions: [], floor: legacyFloor},
-    {mode: 'strict', paths}), /路径白名单含无效路径/);
-
-  const child = {containerId: 'single-pr-default', businessType: 'single-pr', declared};
-  const {effectivePathFloor} = resolveContainerConfig({...child, projectPathAllowlist});
-  assert.deepEqual(effectivePathFloor, legacyFloor);
-  assert.deepEqual(bindGovernance(effectivePathFloor).allowlist, ['docs/b']);
-  const inheritsProject = {...child, containerId: 'inherits-project', declared: {guardFloor: {}}};
-  const conflicts = validateParentChangeImpact({containers: [child, inheritsProject], projectPathAllowlist});
-  assert.deepEqual(conflicts.map(({containerId, code}) => [containerId, code]), [['inherits-project', violation.code]]);
-  assert.deepEqual(paths, [' .github/workflows/ci.yml', 'docs/b']);
 });
 
 test('container values distinguish explicit overrides, explicit project values and business defaults', () => {
@@ -509,10 +361,9 @@ test('max review rounds accepts only safe integers within the issue review bound
 });
 
 const projectPathPolicy = {rules: [{id: 'project.private', path: 'private/'}], exceptions: []};
-const projectPathAllowlist = {enabled: true, paths: ['docs/b', 'docs/c', 'docs/a']};
 const platformFloor = {deny: ['platform/'], allow: ['docs/b', 'docs/a'], nodes: {'platform-node': true}};
 const baseDeny = [workflowDeny, 'platform/', 'private/'];
-const base = {businessType: 'single-pr', projectPathPolicy, projectPathAllowlist, platformFloor};
+const base = {businessType: 'single-pr', projectPathPolicy, platformFloor};
 const declared = {guardFloor: {deny: [...baseDeny, 'declared/'], allow: ['docs/a', 'docs/b'], nodes: {'declared-node': true}}};
 const overrideFloor = {deny: [...declared.guardFloor.deny, 'overrides/'], allow: ['docs/b'], nodes: {'override-node': true}};
 
@@ -526,18 +377,16 @@ test('four layers retain platform and project constraints and preserve floor pro
     overrides: {...overrideFloor, deny: [...overrideFloor.deny].sort()},
     effective,
   });
-  const noFloor = resolveContainerConfig({...base, projectPathAllowlist: {enabled: false, paths: ['other']}});
+  const noFloor = resolveContainerConfig(base);
   assert.equal(noFloor.effectivePathFloor, undefined);
   assert.deepEqual(noFloor.guardFloor.effective, {deny: baseDeny, allow: ['docs/a', 'docs/b']});
 });
 
 test('floor composition rejects weakened restrictions and empty intersections at each layer', () => {
   for (const changes of [
-    {platformFloor: {...platformFloor, allow: ['other']}},
+    {platformFloor: {...platformFloor, allow: ['other']}, declared},
     {declared: {guardFloor: {}}, projectPathPolicy: {rules: [{path: 'docs/'}]},
-      projectPathAllowlist: {enabled: true, paths: ['docs/a']}},
-    {projectPathAllowlist: {enabled: true, paths: []}},
-    {projectPathAllowlist: {enabled: true}},
+      platformFloor: {allow: ['docs/a']}},
     {declared: {guardFloor: {deny: ['private/']}}},
     {declared: {guardFloor: {allow: ['docs/c']}}},
     {declared: {guardFloor: {nodes: {'platform-node': false}}}},
@@ -581,11 +430,11 @@ test('single-PR path floors match the legacy contract with either layer present 
       const component = declaredFloor === undefined ? {} : {guardFloor: declaredFloor};
       const stored = storedFloor === undefined ? component : {guardFloor: storedFloor};
       const registryProject = {profile: {repository: 'fixture/contract', workflow: 'ci.yml', job: 'checks',
-        allowedPaths: ['docs/a', 'docs/b'], ...component}, pathPolicy: projectPathPolicy, pathAllowlist: projectPathAllowlist};
+        allowedPaths: ['docs/a', 'docs/b'], ...component}, pathPolicy: projectPathPolicy};
       const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: component}),
         containerConfigOverride: () => ({document: storedFloor === undefined ? v1 : {...v1, guardFloor: storedFloor}}),
         projectConfig: () => ({document: v1})};
-      const result = resolveContainerConfig({businessType: 'single-pr', declared: component, projectPathPolicy, projectPathAllowlist,
+      const result = resolveContainerConfig({businessType: 'single-pr', declared: component, projectPathPolicy,
         projectConfig: {...v1, ...hookSetting}, overrides: storedFloor === undefined ? v1 : {...v1, guardFloor: storedFloor}});
       assert.deepEqual(result.effectivePathFloor, singlePrPathFloor(store, registryProject));
       const {mandatoryNodes, ...effective} = validateContainerFloor(registryProject, stored, true);
@@ -611,30 +460,6 @@ test('shared platform writer nodes apply to writers and do not conflict with acc
   assert.deepEqual(platformFloor.nodes, {'pretool-r1-r4': true});
 });
 
-test('legacy sensitive paths can cover the strict allowlist until a container declares a floor', () => {
-  const projectPathAllowlist = {enabled: true, paths: ['private/a']};
-  const registryProject = {profile: {repository: 'fixture/contract', workflow: 'ci.yml', job: 'checks',
-    allowedPaths: ['private/a']}, pathPolicy: projectPathPolicy, pathAllowlist: projectPathAllowlist};
-  const store = {projectIdentity: () => ({projectId: 'fixture'}), container: () => ({config: {}}),
-    containerConfigOverride: () => ({document: v1}), projectConfig: () => ({document: v1})};
-  assert.equal(singlePrPathFloor(store, registryProject), undefined);
-
-  const parents = {projectPathPolicy, projectPathAllowlist};
-  const legacy = {containerId: 'legacy', businessType: 'single-pr', declared: {}, overrides: v1};
-  const result = resolveContainerConfig({...parents, ...legacy});
-  assert.equal(result.effectivePathFloor, undefined);
-  assert.deepEqual(result.guardFloor.effective, {deny: [workflowDeny, 'private/'], allow: ['private/a']});
-  assert.deepEqual(validateParentChangeImpact({...parents, containers: [legacy]}), []);
-
-  const declaresFloor = {...legacy, containerId: 'declared', declared: {guardFloor: {}}};
-  const overridesFloor = {...legacy, containerId: 'overridden', overrides: {...v1, guardFloor: {}}};
-  for (const child of [declaresFloor, overridesFloor]) {
-    assert.throws(() => resolveContainerConfig({...parents, ...child}), violation);
-  }
-  assert.deepEqual(validateParentChangeImpact({...parents, containers: [legacy, declaresFloor, overridesFloor]})
-    .map(({containerId, code}) => [containerId, code]), [['declared', violation.code], ['overridden', violation.code]]);
-});
-
 test('a parent edit returns each conflicting child without modifying declarations or overrides', () => {
   const containers = [
     {containerId: 'keeps-b', businessType: 'single-pr', overrides: {...v1, guardFloor: {allow: ['docs/b']}}},
@@ -643,9 +468,8 @@ test('a parent edit returns each conflicting child without modifying declaration
     {containerId: 'overrides-deny', businessType: 'single-pr', overrides: {...v1, guardFloor: {deny: [workflowDeny]}}},
   ];
   const original = structuredClone(containers);
-  assert.deepEqual(validateParentChangeImpact({containers, projectPathAllowlist}), []);
-  const conflicts = validateParentChangeImpact({containers, projectPathPolicy,
-    projectPathAllowlist: {enabled: true, paths: ['docs/b']}});
+  assert.deepEqual(validateParentChangeImpact({containers}), []);
+  const conflicts = validateParentChangeImpact({containers, projectPathPolicy, platformFloor: {allow: ['docs/b']}});
   assert.deepEqual(conflicts.map(({containerId, businessType, code}) => [containerId, businessType, code]), [
     ['declares-a', 'standalone-task', violation.code],
     ['overrides-a', 'single-pr', violation.code],

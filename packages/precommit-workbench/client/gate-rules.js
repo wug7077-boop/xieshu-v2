@@ -6,6 +6,7 @@ export const stages = Object.freeze({commit: '提交前', submit: '交卷前', p
 const scopes = Object.freeze({
   worktree: ['工作树级', 'Agent 结束回合时按所在工作树核对，不改项目设置'],
   project: ['项目级', '按接入项目保存与安装，切换交付 Run 不变'],
+  task: ['工单级', '按工单开工或切片收集时固定的路径范围核对'],
   candidate: ['当前候选', '跟随当前 PR 与完整候选 SHA'],
 });
 
@@ -118,10 +119,6 @@ function pinnedPolicy(policy) {
 }
 
 const pathModes = {open: '一般路径模式', strict: '严格白名单'};
-const pathModesNote = '当前设置只影响之后登记的新普通工单。普通工单在登记时固定白名单开关、实际路径清单和敏感路径策略，' +
-  '并沿用整个交付：开关关闭时只按敏感路径门禁核对，开启时另按固定的清单逐文件核对。模式引入前登记的工单沿用原判断；' +
-  '编辑清单、切换开关、返修或重启 Worker 不改变已登记的范围，并行切片沿用冻结范围。';
-
 /** 普通工单登记时固定的路径模式；legacy 表示引入路径模式前的登记。 */
 function pinnedMode(policy) {
   if (policy.state === 'pinned') return pathModes[policy.mode] ? policy.mode : 'legacy';
@@ -357,13 +354,13 @@ const sensitiveGate = {
 };
 
 const allowedPaths = {
-  id: 'allowed-paths', stage: 'publish', scope: 'project',
+  id: 'allowed-paths', stage: 'publish', scope: 'task',
   name: 'Allowed Paths · 路径范围检查', title: '路径范围检查',
-  purpose: '普通工单默认只按敏感路径核对。严格白名单核对开工时固定的清单及该任务已授权扩窗，切片按冻结范围核对。',
+  purpose: '按任务冻结的允许路径及已授权扩窗核对，切片按收集时冻结的范围核对。',
   effect: ['阻断发布', 'bad'],
-  timing: '协枢推送候选前核对净变更；严格白名单的项目级 Git 钩子另在本地提交时拦截清单外的改动。',
+  timing: '协枢推送候选前核对净变更；项目级 Git 钩子另在本地提交时拦截固定范围外的改动。',
   records: 'Temporal 历史里发布活动的拒绝事件；拒绝只保留原因，不保存清单外的具体路径。',
-  source: '项目登记内的路径白名单。控制端命令 npm run project -- path-allowlist <owner/repo> on|off <清单>。本页不提供编辑。',
+  source: '任务开工时固定的路径策略、容器护栏或切片范围。',
   delivery(state) {
     const policy = pin(state);
     const scope = pathScope(state, policy);
@@ -403,18 +400,6 @@ const allowedPaths = {
       next: state.run.phase === 'reconciliation-required'
         ? '这个候选没有推送，原 Run 停在「需要人工核对」，也不另发反馈。对照固定的清单核对候选净差异后，再决定续办方式。'
         : '这个候选没有推送。按固定的范围返修后，由原会话回报新候选。'}};
-  },
-  project(state) {
-    const {enabled, paths} = state.project?.pathAllowlist ?? {};
-    const list = Array.isArray(paths) ? paths : [];
-    const setting = state.project ? '严格白名单 ' + (enabled ? '开启' : '关闭') + ' · ' + list.length + ' 条路径'
-      : state.projectError || '请选择接入项目，读取当前设置。';
-    return {summary: !state.project ? ['待选择项目'] : [(enabled ? '开启' : '关闭') + ' · ' + list.length + ' 条路径'], facts: [
-      ['当前设置', setting, true],
-      ['命中后果', '开启时按工单开工时固定的清单逐文件核对，清单外的改动在候选推送前被拒，源仓装有项目级 Git 钩子时本地提交同样被拦；关闭时只按敏感路径门禁核对。', true],
-      ['生效范围', pathModesNote, true],
-      ['工单扩窗', '在途普通工单需扩大范围时，由操作员经可信控制树 CLI 追加授权。交付检查只读显示对应工单条目。', true],
-    ]};
   },
 };
 

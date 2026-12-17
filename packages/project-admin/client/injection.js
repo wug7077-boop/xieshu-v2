@@ -195,9 +195,13 @@ export function injectionPanel({ request, add, badge, onChange }) {
 
   function paintProject() {
     card.hidden = !repository;
+    const snapshot = reports.get(repository)?.snapshot;
+    const governance = snapshot?.items.filter(item => item.id === 'document-governance') ?? [];
+    const governanceList = q('document-governance-status');
+    governanceList.hidden = !governance.length;
+    items(governanceList, governance);
     if (!repository) return;
     const record = reports.get(repository);
-    const snapshot = record?.snapshot;
     refresh.disabled = Boolean(record?.loading);
     install.disabled = uninstall.disabled = !snapshot || Boolean(record.loading);
     badge(q('injection-state'), projectHealth(repository));
@@ -206,11 +210,11 @@ export function injectionPanel({ request, add, badge, onChange }) {
     q('injection-groups').hidden = !snapshot;
     if (!snapshot) return;
     const local = projectItems(snapshot);
+    const sharedAlerts = sharedItems(snapshot).filter(needsAttention);
     q('local-injection-summary').textContent = local.length + ' 项';
-    q('shared-injection-summary').textContent = referenceCount(shared.dependencies);
+    q('shared-injection-alerts').hidden = !sharedAlerts.length;
     items(q('local-injection-items'), local);
-    items(q('shared-injection-items'), sharedItems(snapshot));
-    items(q('remote-injection-items'), snapshot.items.filter(isRemote));
+    items(q('shared-injection-items'), sharedAlerts);
   }
 
   function observe(snapshot, revision = ++sequence, refreshOthers = !snapshot.repository) {

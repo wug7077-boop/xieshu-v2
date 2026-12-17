@@ -48,7 +48,6 @@ const usage = `项目管理
   npm run project -- issue-readback <owner/repo> <Issue 编号>
   npm run project -- issue-diff <owner/repo> <Issue 编号>
   npm run project -- issue-policy <owner/repo> required|off
-  npm run project -- path-allowlist <owner/repo> on|off [<allowlist.txt>|-]
   npm run project -- governance <owner/repo>
   npm run project -- governance-apply <owner/repo> <绝对工作树路径> <完整计划 ID>
   npm run project -- governance-local <工作树根目录>
@@ -88,7 +87,7 @@ const usage = `项目管理
 
 const registryCommands = new Set([
   'plan', 'apply', 'verify', 'status', 'doctor', 'watch', 'pause',
-  'path-policy', 'issue-policy', 'path-allowlist', 'discard-slices', 'profile',
+  'path-policy', 'issue-policy', 'discard-slices', 'profile',
 ]);
 const projectCommands = new Set([
   ...registryCommands, 'communication', 'config', 'agents', 'gate-diagnose', 'clarification', 'clarification-review',
@@ -346,12 +345,6 @@ async function start(filename, project, store) {
       break;
     case 'issue-policy ':
       if (target && third && !fourth) return print(project.setIssuePolicy(target, third));
-      break;
-    case 'path-allowlist ':
-      if (isValidRepository(target) && ['on', 'off'].includes(third)) {
-        const text = fourth === undefined ? undefined : fourth === '-' ? await readStdin() : await readFile(fourth, 'utf8');
-        return print(await project.setPathAllowlist(target, third === 'on', text));
-      }
       break;
     case 'discard-slices ':
       if (target && third && fourth) {

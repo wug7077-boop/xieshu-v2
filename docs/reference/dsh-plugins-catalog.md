@@ -30,7 +30,7 @@
 
 ## 门禁管理
 
-可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供按交付 Run 回读门禁证据与源仓项目级 Git 钩子的页面（独立 profile：`--profile precommit`，或 `--precommit` 组合装配）；在「质量与治理」提供「门禁管理」入口，工作台不提供路径白名单编辑表单（L1 钩子与黑名单已收口至治理中心 Tab 1，单次 Run 门禁证据归入「交付记录」，路径白名单由控制端 CLI `npm run project -- path-allowlist` 维护）。
+可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供按交付 Run 回读门禁证据与源仓项目级 Git 钩子的页面（独立 profile：`--profile precommit`，或 `--precommit` 组合装配）；在「质量与治理」提供「门禁管理」入口。L1 钩子与黑名单在治理中心 Tab 1 查看，单次 Run 的路径范围和门禁证据在「交付记录」查看。
 
 - 页面以所选交付 Run 为主对象，由同一份规则索引驱动「交付检查」（按提交前/推送前/合并前展示原 Run 执行证据，无证据不标通过）与「项目规则」（只读展示当前项目配置与源仓「项目级 Git 钩子」卡片）。诊断页面由独立 `gate-diagnostics` 插件提供。
 - `api/gate-context` 回读当前配置与固定策略；`api/git-hooks` 的 GET/POST 回读或执行控制端 `git-hooks install|uninstall`；`api/gate-deliveries` / `api/gate-run` / `api/gate-trees` 消费宿主可选 `deliveryRecords` 与工作树指纹比对；旧 `api/gate-allowlist` 已退场。停用插件只撤路由，已安装的源仓 Git 钩子不受影响。[门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [L1 共享 Git 钩子](architecture-guards-and-hooks.md#l1-共享-git-钩子) · [设计与复测](../explanation/design/precommit-smoke.md)

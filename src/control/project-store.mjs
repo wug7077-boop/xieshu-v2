@@ -363,7 +363,7 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
           if ((active || settings && state !== 'tombstone') && containerConfigContract(businessType)?.fields.includes(field)) {
             const {values, sources} = resolveContainerConfig({
               businessType, declared: config, overrides: this.containerConfigOverride(projectId, containerId).document,
-              projectConfig, projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
+              projectConfig, projectPathPolicy: project.pathPolicy,
             });
             requested = values.gitHooks.installationRequested;
             source = sources[field];

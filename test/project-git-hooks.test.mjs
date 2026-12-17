@@ -532,19 +532,12 @@ test('operator CLI appends audited grants and the installed hook accepts the sam
   await writeFile(path.join(common, 'xieshu-v2', 'git-hooks-fingerprint.json'), JSON.stringify({
     hooksPath: installed.hooksPath, manifestSha256: createHash('sha256').update(JSON.stringify(oldFiles)).digest('hex'),
   }));
-  const allowlist = path.join(root, 'allowlist.txt');
-  await writeFile(allowlist, 'src/\n');
-  for (const refused of [cli('path-allowlist', repository, 'on', allowlist), await append({...entry, path: 'test/new.test.mjs'})]) {
-    assert.equal(refused.status, 1);
-    assert.match(refused.stderr, /先运行 .*git-hooks install.*重装/);
-  }
-  assert.equal(store.get(repository).pathAllowlist, undefined);
+  const refused = await append({...entry, path: 'test/new.test.mjs'});
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /先运行 .*git-hooks install.*重装/);
   const ledger = scopeExtensionLedger(common);
   await absent(ledger);
   await hooks('install');
-  const configured = cli('path-allowlist', repository, 'on', allowlist);
-  assert.equal(configured.status, 0, configured.stderr);
-  assert.deepEqual(JSON.parse(configured.stdout).pathAllowlist.paths, ['src/']);
 
   // Lose the first writer after creating the schema but before committing it.
   const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `

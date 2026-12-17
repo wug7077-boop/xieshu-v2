@@ -1,7 +1,7 @@
 import { declareCapabilities } from './capability-catalog.mjs';
 import { mergeGuardFloor } from '../../domain/guard-floor.mjs';
 import { guardFloorViolation, mergePathPolicyFloor } from '../../domain/path-policy.mjs';
-import { isValidPath, parsePathAllowlist, validStoredPathFloor } from '../../domain/project.mjs';
+import { parsePathAllowlist, validStoredPathFloor } from '../../domain/project.mjs';
 import {
   applyConfigPatch, configArray, configError, configObject, configValue, configValues,
   parseConfigDocument, platformSettingField, projectConfigField, resolveProjectConfig,
@@ -155,40 +155,19 @@ function platformFloorForRole(value, role) {
   return {...platform, deny: [platformDeny, ...(platform.deny ?? [])]};
 }
 
-function projectPathConstraints(policy, allowlist) {
+function projectPathConstraints(policy) {
   let deny = [];
   if (policy != null) {
     const {rules} = configObject(policy, invalidFloor, '项目路径策略');
     deny = configArray(rules, invalidFloor, '项目路径规则').map(rule => configObject(rule, invalidFloor, '项目路径规则').path);
   }
-  let allow;
-  if (allowlist != null) {
-    const {enabled, paths} = configObject(allowlist, invalidFloor, '项目路径白名单');
-    if (typeof enabled !== 'boolean') throw guardFloorViolation('项目路径白名单缺少有效的 enabled');
-    if (enabled) allow = configArray(paths, invalidFloor, '项目路径白名单');
-  }
-  return {deny, allow};
-}
-
-function projectAllowView(paths) {
-  if (paths === undefined) return undefined;
-  if (!paths.length) throw guardFloorViolation('严格白名单须非空');
-  try {
-    const allow = parsePathAllowlist(paths);
-    if (allow.length) return allow;
-  } catch (error) {
-    if (!(error instanceof TypeError)) throw error;
-    if (!paths.every(isValidPath)) throw guardFloorViolation(error.message);
-  }
-  // A legacy registry can hold valid raw paths that the ordinary binding cannot normalize.
-  return paths;
+  return {deny};
 }
 
 function composeFloor(role, platform, project, declared, overrides) {
   if (declared === undefined && overrides === undefined) {
-    // Legacy project rules report sensitive hits separately from strict allowlist checks.
-    const allow = projectAllowView(project.allow);
-    const inherited = mergeGuardFloor({role, platform, project: {allow}});
+    // 项目敏感规则单独报告命中，供未声明路径 Floor 的容器继续按任务策略核对。
+    const inherited = mergeGuardFloor({role, platform});
     const {deny} = mergePathPolicyFloor({deny: [...inherited.deny, ...project.deny]});
     return {...inherited, deny};
   }
@@ -200,11 +179,10 @@ function composeFloor(role, platform, project, declared, overrides) {
 }
 
 /**
- * Paths use the project registry shapes (pathPolicy.rules and pathAllowlist.enabled/paths).
  * Values report container, declared, project or default as their source. The Floor has its own layer view.
  */
 export function resolveContainerConfig({
-  businessType, declared, overrides, projectConfig, projectPathPolicy, projectPathAllowlist, platformFloor,
+  businessType, declared, overrides, projectConfig, projectPathPolicy, platformFloor,
 }) {
   const definition = requireContract(businessType);
   const {role, capabilities, fields} = definition;
@@ -229,7 +207,7 @@ export function resolveContainerConfig({
     ? parseGuardFloor(component.guardFloor, role, {legacyDeclaration: true}) : undefined;
   const overrideFloor = explicit.guardFloor;
   const hasPathFloor = declaredFloor !== undefined || overrideFloor !== undefined;
-  const projectPaths = projectPathConstraints(projectPathPolicy, projectPathAllowlist);
+  const projectPaths = projectPathConstraints(projectPathPolicy);
   const {mandatoryNodes, ...effective} = composeFloor(role, platformFloorForRole(platformFloor, role),
     projectPaths, declaredFloor, overrideFloor);
   if (hasPathFloor) requireBindableFloor(effective);
@@ -242,12 +220,12 @@ export function resolveContainerConfig({
 }
 
 /** Run the same resolution against each child before committing the proposed parent settings. */
-export function validateParentChangeImpact({containers, projectConfig, projectPathPolicy, projectPathAllowlist, platformFloor}) {
+export function validateParentChangeImpact({containers, projectConfig, projectPathPolicy, platformFloor}) {
   const conflicts = [];
   for (const child of configArray(containers, invalidContainer, '子容器清单')) {
     const {containerId, businessType, declared, overrides} = configObject(child, invalidContainer, '子容器');
     try {
-      resolveContainerConfig({businessType, declared, overrides, projectConfig, projectPathPolicy, projectPathAllowlist, platformFloor});
+      resolveContainerConfig({businessType, declared, overrides, projectConfig, projectPathPolicy, platformFloor});
     } catch (error) {
       if (error.status !== 422) throw error;
       conflicts.push({containerId, businessType, code: error.code, message: error.message});

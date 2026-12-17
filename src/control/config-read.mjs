@@ -24,7 +24,7 @@ function projectSetting(store, repository, path, containerId) {
     const {values, sources} = resolveContainerConfig({
       businessType: container.businessType, declared: container.config,
       overrides: store.containerConfigOverride(projectId, containerId).document, projectConfig,
-      projectPathPolicy: project?.pathPolicy, projectPathAllowlist: project?.pathAllowlist,
+      projectPathPolicy: project?.pathPolicy,
     });
     return {value: configValue(values, path), source: sources[path]};
   }

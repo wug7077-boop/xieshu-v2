@@ -16,7 +16,7 @@
 | 自动部署与验收验证 | `deploy-verify` 获取环境锁后部署并记录验收证据。生产审批绑定仓库、候选与环境。拒绝后禁止生产发布，调度器在安排补偿的同一事务中把待执行的正向步骤标为 `skipped`。 |
 | 需求澄清 A 与 A→B | `clarification` 流程与项目开关 `clarification.enabled` 配合：A 产出规格草稿并开 `approval` Wait（看板审批卡与原主会话共用同一 `wait_id`），审批绑定仓库、主题、草稿版本与范围摘要。卡片展示实际简报。批准后 `Fork` 只读调查子 Run B，派发前再核对原审批与项目开关，完成后将调查产物回写 A。[需求澄清操作指南](../how-to/requirement-clarification.md) |
 | 主 Agent 与用户的沟通事件 | 沟通与编排合并在同一个 `xieshu-daemon`（4330）进程内运行，共用 `registry.sqlite`（`journal_mode=DELETE`）。工作台与原主会话各持独立凭据并发收发；4330 按角色强制隔离权限，执行 Agent 凭证调用人工 Wait 裁决或取消 Run 一律返回 `403`。[任务对话指南](../how-to/operator-communication.md) |
-| 敏感路径与可选路径白名单 | 登记开工时冻结敏感路径策略与可选白名单模式至 `config_snapshot`。L1 本地 Hook（提交前与交卷 Stop）只读数据库拦阻越界；推送前 Git 适配器再次校验净 diff 与提交历史，命中违规阻断发布并向原会话回传结构化明细。 |
+| 敏感路径与任务范围 | 开工时固定敏感路径策略和适用的容器护栏。切片使用收集时冻结的允许路径。L1 本地 Hook（提交前与交卷 Stop）只读数据库拦阻越界；推送前 Git 适配器再次校验净 diff 与提交历史，命中违规阻断发布并向原会话回传结构化明细。 |
 | 候选漂移与失败反馈 | 作者提交新 `HEAD`（`head !== context.sha`）时，`single-pr-delivery` 自动重置回审查阶段，并取消与旧 SHA 绑定的 `approval` / `review_risk` Wait，杜绝审批错配。 |
 | 合并前重测与精确 SHA 合并 | 人工批准强绑定 `{ repository, pr, sha }`。批准后触发最新 `baseSha` 的合并前重测，通过后向 GitHub Merge API 传入精确 40 位 `sha` 并回读 `merge_commit_sha`。 |
 

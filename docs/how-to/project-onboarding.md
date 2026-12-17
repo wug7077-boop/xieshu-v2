@@ -50,7 +50,7 @@ npm run project -- plan offboard owner/repo
 npm run project -- apply <清理计划ID>
 ```
 
-维护者合入清理 PR 后，重复原 `apply` 回读目标分支并完成卸载。复用的 CI、引导后被维护者改动的文件及历史回执会保留。只暂停时可用 `verify` 重新验收并恢复接单。已验收项目的 workflow 内容变化时，对照「接入配置与授权范围」中的登记与巡检 blob，先审核目标分支上的文件变更。确认后可用 `npm run project -- verify owner/repo <开放 PR 编号> <完整候选 SHA> --workflow-blob <已审核的文件 blob SHA>` 重新验收。只有对应 PR、候选与 CI 回执均核对通过才会更新登记。
+维护者合入清理 PR 后，重复原 `apply` 回读目标分支并完成卸载。复用的 CI、引导后被维护者改动的文件及历史回执会保留。只暂停时可用 `verify` 重新验收并恢复接单。已验收项目的 workflow 内容变化时，展开「接入与资源」里的「技术详情」核对登记与巡检 blob，先审核目标分支上的文件变更。确认后可用 `npm run project -- verify owner/repo <开放 PR 编号> <完整候选 SHA> --workflow-blob <已审核的文件 blob SHA>` 重新验收。只有对应 PR、候选与 CI 回执均核对通过才会更新登记。
 
 项目管理由独立的 `@xieshu-v2/project-admin` DSH 插件提供。仅启动项目管理时运行：
 
@@ -62,7 +62,7 @@ npm run workbench -- --profile project-admin
 
 真实交付页从同源的 `GET /xieshu/projects/api/repositories` 读取登记中的仓库全名数组。项目详情和管理操作继续使用 `/xieshu/projects/api/projects`。
 
-工作台经服务端请求 4330 保存三层配置（`POST /v1/config/{global,project,container}`）、Agent 配置（`POST /v1/agents/profiles`）、项目暂停（`POST /v1/projects/pause`）和路径白名单（`POST /v1/projects/path-allowlist`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。[工作台写入与凭据](../reference/dsh-plugins.md#工作台普通配置写入)
+工作台经服务端请求 4330 保存三层配置（`POST /v1/config/{global,project,container}`）、Agent 配置（`POST /v1/agents/profiles`）和项目暂停（`POST /v1/projects/pause`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。[工作台写入与凭据](../reference/dsh-plugins.md#工作台普通配置写入)
 
 ### 容器配置工作台与本地 CLI
 

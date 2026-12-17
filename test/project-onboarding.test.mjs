@@ -152,12 +152,11 @@ test('activation rechecks the registry uninstall lease after external readiness 
   assert.equal((await service.verify(repository, 4, candidate)).state, 'active');
 });
 
-test('each project keeps its own allowlist and every new Issue task pins the setting at registration', async t => {
+test('ordinary issue admission ignores retired project allowlists and recovers frozen task scopes', async t => {
   const {filename, store, service} = await fixture(t);
   const {repository} = profile;
   const plan = await service.planOnboard(profile);
   await service.apply(plan.id);
-  assert.throws(() => service.setPathAllowlist(repository, true, 'README.md'), /接入验收/);
   await service.verify(repository, 4, candidate);
   const intake = issue => {
     const id = issueTaskId(repository, issue) + '-intake';
@@ -177,37 +176,23 @@ test('each project keeps its own allowlist and every new Issue task pins the set
   assert.equal(pinned(open), true);
   assert.equal(store.get(repository).pathAllowlist, undefined);
 
-  // 启用空名单或含无效路径的名单被拒，原设置不被覆盖。
-  assert.throws(() => service.setPathAllowlist(repository, true, ' \n'), /清单不能为空/);
-  assert.throws(() => service.setPathAllowlist(repository, true, 'src/main.mjs\n../outside.mjs'), /无效路径「\.\.\/outside\.mjs」/);
-  assert.throws(() => service.setPathAllowlist(repository, true, '.github/workflows/ci.yml'), /无效路径/);
-  assert.throws(() => service.setPathAllowlist(repository, 'yes', ''), /开关须为 on 或 off/);
-  assert.equal(store.get(repository).pathAllowlist, undefined);
-
-  service.setPathAllowlist(repository, true, 'test/new.test.mjs\nsrc/main.mjs\ntest/new.test.mjs');
-  const strict = await admit(intake(18));
-  assert.equal(strict.pathPolicy.mode, 'strict');
-  assert.deepEqual(strict.pathPolicy.allowlist, ['src/main.mjs', 'test/new.test.mjs']);
-  assert.equal(pinned(strict), true);
-  // 开启白名单不改变接入清单身份。
-  assert.equal(store.get(repository).profileDigest, undefined);
-  assert.deepEqual(store.get(repository).profile, profile);
-
-  // 编辑只影响之后登记的工单；已登记的工单续办时读回原快照，敏感路径策略另行保存。
-  service.setPathAllowlist(repository, true, 'docs/only.md');
-  assert.deepEqual(await admit(intake(18)), strict);
-  service.setPathAllowlist(repository, false);
-  assert.deepEqual(store.get(repository).pathAllowlist, {enabled: false, paths: ['docs/only.md']});
-  const relaxed = await admit(intake(19));
-  assert.equal(relaxed.pathPolicy.mode, 'open');
+  const registration = store.get(repository);
+  const paths = ['src/main.mjs'];
+  store.put({...registration, pathAllowlist: {enabled: true, paths}});
   const sensitive = {rules: [{id: 'project.private', path: 'private/'}]};
   service.setPathPolicy(repository, sensitive);
   const configured = parsePathPolicy(repository, sensitive);
+
+  const previous = intake(18);
+  const strict = {...registered(intake(17)), pathPolicy: bindPathPolicy(repository, issueTaskId(repository, 18),
+    configured, {mode: 'strict', paths})};
+  store.putOperation(repository, {...previous, onboardPlan: registration.onboardPlan, state: 'reserved', managed: strict});
   const guarded = await admit(intake(20));
   assert.equal(guarded.pathPolicy.mode, 'open');
+  assert.equal('allowlist' in guarded.pathPolicy, false);
   assert.deepEqual(guarded.pathPolicy.rules, configured.rules);
-  assert.deepEqual(await admit(intake(18)), strict);
-  assert.deepEqual(registered(intake(18)), strict);
+  assert.deepEqual(await admit(previous), strict);
+  assert.deepEqual(registered(previous), strict);
 
   // 模式引入前的登记：续办读回原快照；原登记没有策略的旧 Run 续办时仍不固定策略。
   const earlier = {...intake(21), onboardPlan: store.get(repository).onboardPlan, state: 'reserved',
@@ -219,7 +204,6 @@ test('each project keeps its own allowlist and every new Issue task pins the set
   assert.equal('pathPolicy' in registered(intake(22)), false);
 
   await service.pause(repository);
-  service.setPathAllowlist(repository, false, 'README.md');
   assert.deepEqual(await admit(intake(18)), strict);
 });
 
