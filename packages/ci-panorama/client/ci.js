@@ -8,7 +8,7 @@ const API = {
 
 const state = {
   data: null,
-  view: 'all',
+  view: globalThis.workbench?.selected() || 'all',
   interval: 30000,
   timer: null,
   loading: false,
@@ -93,12 +93,12 @@ function renderChips(projects) {
     ...projects.map((p) =>
       `<span class="chip ${current === p.repository ? 'active' : ''}" data-repository="${esc(p.repository)}">` +
       `<button type="button" class="chip-open" data-view="${esc(p.repository)}" title="只看此项目">${esc(p.repository)}</button>` +
-      `<button type="button" class="x" data-remove="${esc(p.repository)}" title="从清单移除">×</button>` +
+      (p.registered ? '' : `<button type="button" class="x" data-remove="${esc(p.repository)}" title="从清单移除">×</button>`) +
       `</span>`),
   ];
   box.innerHTML = chips.join('');
-  box.querySelectorAll('.chip-open').forEach((el) =>
-    el.addEventListener('click', () => { state.view = el.dataset.view; renderAll(); }));
+  box.querySelectorAll('[data-view]').forEach((el) =>
+    el.addEventListener('click', () => { state.view = el.dataset.view; globalThis.workbench?.select(state.view === 'all' ? '' : state.view); renderAll(); }));
   box.querySelectorAll('.x').forEach((el) =>
     el.addEventListener('click', () => removeProject(el.dataset.remove)));
 }
@@ -120,6 +120,7 @@ async function addProject(form) {
     if (!response.ok) throw new Error(body.error || '添加失败');
     form.reset();
     state.view = 'all';
+    globalThis.workbench?.select('');
     await load();
   } catch (error) {
     message.textContent = '添加失败：' + error.message;
@@ -134,7 +135,7 @@ async function removeProject(repository) {
     const response = await fetch(API.projects + '?repo=' + encodeURIComponent(repository), { method: 'DELETE' });
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || '移除失败');
-    if (state.view === repository) state.view = 'all';
+    if (state.view === repository) { state.view = 'all'; globalThis.workbench?.select(''); }
     await load();
   } catch (error) {
     document.getElementById('poll-status').textContent = '移除失败：' + error.message;
@@ -355,10 +356,10 @@ function renderAll() {
   const visible = state.view === 'all' ? projects : projects.filter((p) => p.repository === state.view);
   const container = document.getElementById('projects');
   container.innerHTML = visible.map(renderProject).join('') ||
-    '<div class="notice">清单为空。用上方表单添加第一个 GitHub 仓库。</div>';
+    '<div class="notice">当前项目尚无 CI 记录。请核对清单或刷新。</div>';
   stylePass(container);
   const summary = document.getElementById('summary');
-  summary.textContent = `${projects.length} 个项目 · 共 ${projects.reduce((s, p) => s + (p.totalRuns ?? 0), 0)} 次运行 · 更新于 ${fmtSpan(state.data.fetchedAt)}`;
+  summary.textContent = `${visible.length} 个项目 · 共 ${visible.reduce((s, p) => s + (p.totalRuns ?? 0), 0)} 次运行 · 更新于 ${fmtSpan(state.data.fetchedAt)}`;
 }
 
 async function load(manual = false) {

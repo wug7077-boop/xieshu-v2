@@ -39,7 +39,7 @@ test('collectArchitectureFacts extracts exact real counts from current codebase'
   assert.equal(facts.packages.dshBundles.length, 17);
   assert.equal(facts.packages.sharedLibraries.length, 5);
   assert.ok(facts.packages.sharedLibraries.some(pkg => pkg.name === '@xieshu-v2/quality-runtime'));
-  assert.equal(facts.routes.length, 14);
+  assert.equal(facts.routes.length, 20);
   assert.ok(facts.routes.some(route => route.href === '/xieshu/quality/' && route.label === '测试中心'));
   assert.equal(facts.workbenchCommands.length, 6);
 

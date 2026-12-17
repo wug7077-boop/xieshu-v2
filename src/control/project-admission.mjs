@@ -28,8 +28,7 @@ export async function projectIssueMode(profile, {filename} = {}) {
 /** Reserve an operation before any external start. The reservation survives lost
  * start responses and is allowed to resume while the repository is paused. */
 async function reserveProjectTask(profile, operation, {filename, health = projectHealth, issueMode, intake, existingIntake = false,
-  onboardPlan, legacyIntake = false, run,
-  address = operation.type === 'writer' ? undefined : process.env.TEMPORAL_ADDRESS} = {}) {
+  onboardPlan, legacyIntake = false, run} = {}) {
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return undefined;
   const store = openProjectStore(storePath);
@@ -165,7 +164,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
           throw pathScopeHookUpgradeRequired(repository);
         }
       }
-      const reservation = {...operation, repository, managed, address, profileDigest: expectedDigest,
+      const reservation = {...operation, repository, managed, profileDigest: expectedDigest,
         onboardPlan: current.onboardPlan, state: 'reserved'};
       const pinnedReservation = request ? pinIntake(reservation, request) : reservation;
       store.putOperation(repository, pinnedReservation);
@@ -244,8 +243,8 @@ export async function managedProjectPin(profile, operationId) {
   try {
     const row = store.operation(profile.repository, operationId);
     if (!row) return undefined;
-    if (row.profileDigest !== projectDigest(profile) || row.address !== process.env.TEMPORAL_ADDRESS) {
-      throw new Error('需使用原项目清单及 Temporal 地址续办');
+    if (row.profileDigest !== projectDigest(profile)) {
+      throw new Error('需使用原项目清单续办');
     }
     return row.managed;
   } finally { store.close(); }

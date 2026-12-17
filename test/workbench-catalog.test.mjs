@@ -217,8 +217,11 @@ test('accepts minimal archive manifests and supplies archive run-attempt id', as
   await rm(ctx.roots[0], { recursive: true, force: true });
   const [row] = (await ctx.catalog.list()).runs;
   assert.equal(row.id, '700-3');
+  await git(ctx.repository, 'update-ref', '-d', 'refs/heads/experiment-history');
   const read = await ctx.catalog.read(row.key);
   assert.equal(read.manifest.reason, 'insufficient capture');
+  assert.equal(read.manifest.id, '700-3');
+  assert.deepEqual((await ctx.catalog.list()).runs, []);
   assert.equal(read.rawAvailable, false);
 });
 

@@ -91,8 +91,8 @@ console.log(JSON.stringify({ok: true, result}));
   await ctx.plugin(projectAdmin, config);
   assert.doesNotMatch(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
   const instance = await ctx.plugin(precommit, {...config, projectNavigation:true});
-  // Independent /xieshu/precommit/ sidebar navigation is retired; precommit does not inject a sidebar link.
-  assert.doesNotMatch(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
+  // 仅在门禁插件挂载期间显示业务入口。
+  assert.match(await (await fetch(origin + projects)).text(), /href="\/xieshu\/precommit\/"/);
   assert.match(await (await fetch(origin + mount)).text(), /href="\/xieshu\/projects\/"/);
   assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(), [
     {repository:tunnel, state:'active'}, {repository:pilot, state:'active'},
@@ -119,7 +119,7 @@ console.log(JSON.stringify({ok: true, result}));
     'id="gate-allowlist-paths"', 'id="gate-allowlist-enabled"', 'data-gate-allowlist="save"']) {
     assert.ok(!page.includes(stale), stale);
   }
-  assert.doesNotMatch(page, /href="\/xieshu\/precommit\/"/);
+  assert.match(page, /href="\/xieshu\/precommit\/"/);
   assert.doesNotMatch(page, /gate-diagnostics/);
   assert.doesNotMatch(await (await fetch(origin + mount + 'precommit.js')).text(),
     /api\/precommit-smoke|api\/precommit-worktree|api\/worktree-config|api\/gate-allowlist/);
@@ -327,7 +327,7 @@ test('gate readback works with optional delivery and diagnostic services on the 
   });
   const gate = () => fetch(origin + mount).then(res => res.text());
   assert.match(await gate(), /href="\/xieshu\/gate-diagnostics\/"/);
-  assert.match(await (await fetch(origin + href)).text(), /aria-current="page">.*门禁诊断/);
+  assert.match(await (await fetch(origin + href)).text(), /aria-current="page"[^>]*>.*门禁诊断/);
   await diagnostics.dispose();
   assert.doesNotMatch(await gate(), /gate-diagnostics/);
   assert.equal((await fetch(origin + href)).status, 404);

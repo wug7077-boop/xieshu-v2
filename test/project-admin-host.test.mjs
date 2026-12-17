@@ -28,6 +28,8 @@ const execFileAsync = promisify(execFile);
 
 test('用户级注入清单和仅含 ID 的回执都能显示启动器、授权和通信事件名称', () => {
   assert.equal(itemLabel({id: 'hook-launcher'}), '用户级 Hook 启动器');
+  assert.equal(itemLabel({id: 'skill-claude'}), 'Claude xieshu-flow Skill');
+  assert.equal(itemLabel({id: 'governance-skill-codex'}), 'Codex xieshu-governance Skill');
   assert.equal(itemLabel({id: 'user-codex-hook-trust'}), 'Codex 用户级 Hook 授权');
   assert.equal(itemLabel({id: 'agent-pretool-guard'}), '工具执行前护栏开关');
   assert.equal(itemLabel({id: 'user-pretool-hook-claude'}), 'Claude PreToolUse 护栏');
@@ -116,7 +118,7 @@ test('loads project administration alone and retains both registrations across d
 
   const first = await ctx.plugin(projectAdmin, config);
   const home = await (await fetch(origin + mount)).text();
-  assert.match(home, /项目接入/);
+  assert.match(home, /项目列表/);
   assert.match(home, /<aside class="wb-nav">/);
   assert.match(home, /href="\/xieshu\/projects\/" aria-current="page"/);
   const shellCss = await fetch(origin + mount + 'shell.css');
@@ -129,9 +131,11 @@ test('loads project administration alone and retains both registrations across d
   assert.equal((await fetch(origin + mount + 'projects.js')).status, 200);
   assert.equal((await fetch(origin + mount + 'injection.js')).status, 200);
   assert.equal((await fetch(origin + mount + 'issue-finalization.js')).status, 200);
-  assert.match(home, /id="issue-finalization-card"/);
-  assert.match(home, /id="container-config-note"/);
-  assert.doesNotMatch(home, /id="container-config-link"/);
+  assert.doesNotMatch(home, /id="issue-finalization-card"/);
+  const issues = await (await fetch(origin + mount + 'issues')).text();
+  assert.match(issues, /id="issue-finalization-card"/);
+  assert.match(issues, /id="container-config-note"/);
+  assert.doesNotMatch(issues, /id="container-config-link"/);
   const redirected = await fetch(oldDetail, { redirect: 'manual' });
   assert.equal(redirected.status, 308);
   assert.equal(
@@ -459,6 +463,77 @@ process.stdout.write(JSON.stringify(fixtures[endpoint]));
   return binDir;
 }
 
+test('项目列表淘汰旧巡检项并精简待处理记录，保留其他阻塞和原登记证据', async t => {
+  const {ctx, origin, temp} = await host(t);
+  const statePath = path.join(temp, 'projects.sqlite');
+  seed(statePath);
+  const store = openProjectStore(statePath);
+  t.after(() => store.close());
+  const blocked = {name: '项目接入', status: 'blocked', detail: '目标分支 workflow 内容已变化'};
+  const daemon = {name: 'xieshu-daemon', status: 'unknown', blocking: false};
+  const checkedAt = new Date().toISOString();
+  store.put({...store.get(pilot), temporalAddress: 'legacy', health: {checkedAt, checks: [
+    {name: 'Temporal', status: 'unknown'}, blocked,
+  ]}});
+  store.put({...store.get(tunnel), health: {checkedAt, checks: [daemon]}});
+  const task = {workflowId: 'sample', type: 'issueTaskIntake', state: 'reserved'};
+  store.putOperation(pilot, {...task, id: 'sample', address: 'legacy',
+    intakeRequest: {body: 'x'.repeat(2 * 1024 * 1024)}});
+  await ctx.plugin(projectAdmin, {repository: root, statePath});
+  const response = await fetch(origin + mount + 'api/projects');
+  assert.equal(response.status, 200);
+  const [current, old] = await response.json();
+  assert.equal(current.stale, false);
+  assert.deepEqual(current.project.health.checks, [daemon]);
+  assert.equal(old.stale, true);
+  assert.deepEqual(old.project.health.checks, [blocked]);
+  assert.equal('temporalAddress' in old.project, false);
+  assert.deepEqual(old.outstanding, [task]);
+  assert.deepEqual(old.resourceCheck,{live:0,terminal:0,unmatched:1});
+  assert.deepEqual(old.plans, [{id: planId, kind: 'onboard'}]);
+  assert.equal(store.get(pilot).health.checks.length, 2);
+  assert.equal(store.operation(pilot, 'sample').intakeRequest.body.length, 2 * 1024 * 1024);
+});
+
+test('基础项目可从页面接入和恢复，不允许单 PR 项目绕过凭证或提交半组控制仓参数', async t => {
+  const {ctx, origin, temp} = await host(t);
+  const statePath = path.join(temp, 'projects.sqlite');
+  const fixturePath = path.join(temp, 'gh.json');
+  const binDir = await installFakeGh(temp, fixturePath);
+  const repository = 'example/basic';
+  await writeFile(fixturePath, JSON.stringify({
+    ['repos/' + repository]: {id: 17, full_name: repository},
+    ['repos/' + repository + '/git/ref/heads/main']: {ref: 'refs/heads/main', object: {type: 'commit', sha: 'b'.repeat(40)}},
+  }));
+  const previous = process.env.PATH;
+  process.env.PATH = binDir + ':' + previous;
+  t.after(() => { process.env.PATH = previous; });
+  seed(statePath);
+  await ctx.plugin(projectAdmin, {repository: root, statePath});
+  const post = body => fetch(origin + mount + 'api/projects', {
+    method: 'POST', headers: {Origin: origin, 'Content-Type': 'application/json'},
+    body: JSON.stringify({repository, ...body}),
+  });
+  const draft = {action: 'onboard', baseBranch: 'main'};
+  assert.equal((await post({...draft, controlBranch: 'main'})).status, 400);
+  const plan = await (await post(draft)).json();
+  assert.deepEqual(plan.profile, {repository, baseBranch: 'main'});
+  const apply = await post({action: 'apply', planId: plan.id, confirmed: true});
+  assert.equal((await apply.json()).state, 'active');
+  const store = openProjectStore(statePath);
+  t.after(() => store.close());
+  store.put({...store.get(repository), state: 'paused'});
+  const verify = {action: 'verify', basic: true, confirmed: true};
+  assert.equal((await post({...verify, pr: 1})).status, 400);
+  assert.equal((await post({...verify, confirmed: false})).status, 400);
+  assert.equal((await post({...verify, repository: pilot})).status, 422);
+  assert.equal((await post({...verify, repository: pilot, basic: false})).status, 400);
+  const resumed = await (await post(verify)).json();
+  assert.equal(resumed.state, 'active');
+  assert.equal('profilePath' in resumed, false);
+  assert.equal(store.get(repository).state, 'active');
+});
+
 test('AC1-AC3: 工单定稿只读接口支持未接入预览、三态差异和剥离宿主会话回读', async t => {
   const { ctx, origin, temp } = await host(t);
   const fixturePath = path.join(temp, 'gh-fixtures.json');
@@ -635,17 +710,17 @@ test('AC4: 项目列表返回 issuePolicy 与 admission.requireApprovedRevision 
     requireApprovedRevision: { value: false, source: 'default' },
   });
 
-  const standalonePage = await (await fetch(origin + mount)).text();
+  const standalonePage = await (await fetch(origin + mount + 'issues')).text();
   assert.doesNotMatch(standalonePage, /id="container-config-link"/);
   assert.match(standalonePage, /id="container-config-note"/);
   // 排除项守卫：页面不出现第二个修订准入开关或定稿批准写操作。
   assert.doesNotMatch(standalonePage, /type="checkbox"|issue-approve|issue-policy-save/);
 
   const configFiber = await ctx.plugin(containerConfig, {});
-  const linkedPage = await (await fetch(origin + mount)).text();
+  const linkedPage = await (await fetch(origin + mount + 'issues')).text();
   assert.match(linkedPage, /id="container-config-link"[^>]*href="\/xieshu\/config\/"/);
   await configFiber.dispose();
-  assert.doesNotMatch(await (await fetch(origin + mount)).text(), /id="container-config-link"/);
+  assert.doesNotMatch(await (await fetch(origin + mount + 'issues')).text(), /id="container-config-link"/);
 });
 
 test('AC5: 工单只读查询在工单号非正整数、仓库格式非法或含额外字段时返回 400 且不调用 CLI', async t => {
@@ -683,4 +758,38 @@ test('AC5: 工单只读查询在工单号非正整数、仓库格式非法或含
   assert.equal(ok.status, 200);
   const calls = await readFile(path.join(temp, 'calls'), 'utf8');
   assert.deepEqual(calls.trim().split('\n').map(line => JSON.parse(line)), [['issue-preview', longOwnerRepo, '17']]);
+});
+
+test('工作台按登记项目列出工单，确认决定复用原键，版本变化拒绝旧预览', async t => {
+  const {ctx,origin,temp} = await host(t);
+  const statePath = path.join(temp,'registry.sqlite');
+  seed(statePath);
+  const fixtures = path.join(temp,'github.json');
+  const oldPath = process.env.PATH;
+  process.env.PATH = await installFakeGh(temp,fixtures) + ':' + oldPath;
+  t.after(() => { process.env.PATH = oldPath; });
+  const issue = {number:17,title:'项目页',state:'open',html_url:'https://github.com/' + pilot + '/issues/17',
+    body:'## 目标\n核对业务入口\n## 范围\n项目页面\n## 验收条件\n- 页面通过验收'};
+  const save = () => writeFile(fixtures,JSON.stringify({
+    ['repos/'+pilot+'/issues/17']:issue,
+    ['repos/'+pilot+'/issues?state=all&sort=updated&per_page=50&page=1']:[{number:17,pr:false},{number:18,pr:true}],
+  }));
+  await save();
+  await ctx.plugin(projectAdmin,{repository:root,statePath});
+  const post = data => fetch(origin + mount + 'api/projects',{method:'POST',headers:{origin,'content-type':'application/json'},
+    body:JSON.stringify({repository:pilot,...data})});
+  assert.deepEqual(await (await post({action:'issue-list',page:1})).json(),{issues:[{number:17,pr:false}],more:false});
+  assert.equal((await post({action:'issue-list',page:-1})).status,400);
+  const preview = await (await post({action:'issue-preview',issue:17})).json();
+  assert.equal(preview.status,'ready');
+  const decision = {action:'confirm-revision',issue:17,revision:preview.card.revision,operationKey:crypto.randomUUID()};
+  assert.equal((await post(decision)).status,400);
+  decision.confirmed = true;
+  const receipt = {decisionId:decision.operationKey,revision:decision.revision};
+  assert.deepEqual(await (await post(decision)).json(),receipt);
+  assert.deepEqual(await (await post(decision)).json(),receipt);
+  issue.title = '新的目标';
+  await save();
+  assert.equal((await post({...decision,operationKey:crypto.randomUUID()})).status,422);
+  assert.equal((await post({...decision,repository:'other/demo'})).status,400);
 });

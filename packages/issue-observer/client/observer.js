@@ -187,6 +187,7 @@ async function loadIssues(wantedThread, wantedIssue) {
       window.history.replaceState(null, '', '?' + new URLSearchParams({repo}));
       return feedback('该仓库暂无已绑定主会话的工单。');
     }
+    if ((wantedIssue || wantedThread) && !issue.value) return feedback('没有唯一对应的会话，请选择工单。');
     await loadIssue(ticket);
   } catch (error) {
     if (request === ticket) feedback(error.message, true);
@@ -202,6 +203,12 @@ async function loadRepositories() {
     const params = new URLSearchParams(location.search);
     repository.replaceChildren(...repositories.map(repo => option(repo, repo)));
     if (repositories.includes(params.get('repo'))) repository.value = params.get('repo');
+    else if (params.has('repo') || globalThis.workbench) {
+      repository.add(new Option('请选择项目',''));
+      repository.value = '';
+      repository.disabled = !repositories.length;
+      return feedback(params.has('repo') ? '该项目暂无观察权限。' : '请选择项目和工单。');
+    }
     repository.disabled = !repositories.length;
     if (!repositories.length) return feedback('当前凭据没有可配置的仓库。');
     await loadIssues(params.get('thread'), params.get('issue'));

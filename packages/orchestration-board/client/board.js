@@ -4,6 +4,36 @@ const $ = sel => document.querySelector(sel);
 // query parameters and leave all decisions to the existing action buttons.
 const linkedRun = /^#run=([\w-]{1,128})$/.exec(globalThis.location?.hash ?? '')?.[1];
 let selectedRunId = linkedRun ?? null;
+const workspace = globalThis.workbench;
+const project = workspace?.selected();
+let boardMode = false;
+let visibleRuns = [];
+let revision = 0;
+function message(text) {
+  const node = $('#board-message');
+  if (node) { node.hidden = !text; node.textContent = text; }
+}
+function fail(error) { message('读取失败 · ' + error.message); }
+function choose(run) {
+  if (workspace) history.replaceState(null,'',workspace.href('orchestration',project) + '#run=' + encodeURIComponent(run.runId));
+  $('#detail-view').hidden = true;
+  return loadDetail(run.runId).catch(fail);
+}
+function renderColumns(runs) {
+  const board = $('#kanban');
+  if (!boardMode || !board) return;
+  board.replaceChildren();
+  for (const [title,states] of [['待执行',['queued']],['执行中',['running','cancelling']],['等待处理',['waiting']],
+    ['已完成',['completed']],['失败或取消',['failed','cancelled']]]) {
+    const rows = runs.filter(run => states.includes(run.status));
+    const column = el('section',{className:'card'},[el('h3',{text:title + ' · ' + rows.length})]);
+    for (const run of rows) column.append(el('button',{className:'run-card',onClick:()=>choose(run)},[
+      el('strong',{text:run.context?.title ?? run.externalRef ?? run.flowType}),
+      el('p',{text:run.repository + ' · ' + (run.currentStep || run.flowType)}),
+    ]));
+    board.append(column);
+  }
+}
 
 function el(tag, attrs = {}, children = []) {
   const node = document.createElement(tag);
@@ -110,6 +140,8 @@ async function resolveWaitAction(wait, actionId) {
     reason = window.prompt('请输入风险接受理由：', '')?.trim();
     if (!reason) return;
   }
+  if (workspace && !confirm([wait.card?.title || wait.kind,wait.binding?.repository || $('#detail-title').textContent,
+    wait.binding?.pr && 'PR #' + wait.binding.pr,wait.binding?.sha,'确认执行 ' + actionId + '？'].filter(Boolean).join('\n'))) return;
   const decisionId = `${actionId}-${Date.now()}`;
   const payload = {
     action: actionId,
@@ -152,6 +184,7 @@ async function loadDetail(runId) {
   selectedRunId = runId;
   const view = await apiFetch(`runs/${encodeURIComponent(runId)}`);
   if (selectedRunId !== runId) return;
+  if (project && view.runs.some(run => run.repository !== project)) throw Error('指定任务不属于当前项目。');
   $('#detail-empty').hidden = true;
   $('#detail-view').hidden = false;
 
@@ -159,10 +192,20 @@ async function loadDetail(runId) {
   $('#detail-title').textContent = `${root.context?.title ?? root.flowType} (${root.repository})`;
   $('#detail-meta').textContent = `运行号 ${root.runId} · ${root.flowType} · ${statusLabel(root.status)}`;
 
+  if (workspace) {
+    const related = $('#related');
+    related.replaceChildren();
+    for (const [page,title,params] of [['projects','项目概览'],['issues','工单',{issue:root.context?.issue}],
+        ['communication','任务对话',{thread:root.threadId}],['worktrees','工作树'],['deliveries','交付记录',{delivery:root.context?.delivery?.workflowId}]]) {
+      const href = workspace.href(page,root.repository,params);
+      if (href) related.append(el('a',{href,text:title,className:'btn sm'}));
+    }
+  }
   const cancelBtn = $('#cancel-run-btn');
   const active = !['completed', 'failed', 'cancelled'].includes(root.status);
   cancelBtn.hidden = !active;
   cancelBtn.onclick = () => {
+    if (workspace && !confirm('取消 ' + root.repository + ' 的任务 ' + root.runId + ' 及全部子任务？')) return;
     apiFetch(`runs/${encodeURIComponent(root.runId)}/cancel`, { method: 'POST', body: JSON.stringify({ reason: 'board-cancel' }) })
       .then(() => refreshAll())
       .catch(err => window.alert(err.message));
@@ -194,9 +237,14 @@ async function loadDetail(runId) {
 async function refreshAll() {
   const filter = $('#status-filter').value;
   const query = filter ? `?rootOnly=1&status=${encodeURIComponent(filter)}` : '?rootOnly=1';
-  const data = await apiFetch(`runs${query}`);
+  const version = ++revision;
+  const data = await apiFetch(`runs${query}` + (project ? '&repository=' + encodeURIComponent(project) : ''));
+  if (version !== revision) return;
+  message(data.runs?.length >= 100 ? '仅显示最近 100 个主任务。' : '');
 
-  const runs = data.runs ?? [];
+  const runs = (data.runs ?? []).filter(run => !project || run.repository === project);
+  visibleRuns = runs;
+  renderColumns(runs);
   $('#count-active').textContent = String(runs.filter(r => ['queued', 'running'].includes(r.status)).length);
   $('#count-waiting').textContent = String(runs.filter(r => r.status === 'waiting').length);
   $('#count-completed').textContent = String(runs.filter(r => r.status === 'completed').length);
@@ -204,7 +252,7 @@ async function refreshAll() {
   $('#agent-meter').textContent = `Agents ${data.stats?.activeAgents ?? 0}/${data.stats?.maxConcurrentAgents ?? 4}`;
 
   const lockStrip = $('#lock-strip');
-  lockStrip.replaceChildren(...(data.locks ?? []).map(lock =>
+  lockStrip.replaceChildren(...(data.locks ?? []).filter(lock => !project || runs.some(run=>run.runId===lock.ownerRunId)).map(lock =>
     el('span', { className: 'pill pill-lock', text: `🔒 ${lock.resourceKey}` }),
   ));
 
@@ -215,7 +263,7 @@ async function refreshAll() {
     list.replaceChildren(...runs.map(run => el('button', {
       type: 'button',
       className: `run-card${run.runId === selectedRunId ? ' selected' : ''}`,
-      onClick: () => loadDetail(run.runId),
+      onClick: () => choose(run),
     }, [
       el('div', { className: 'run-card-top' }, [
         el('strong', { text: run.context?.title ?? run.externalRef ?? run.flowType }),
@@ -225,6 +273,12 @@ async function refreshAll() {
     ])));
   }
 
+  if (selectedRunId && filter && !runs.some(run=>run.runId===selectedRunId)) {
+    selectedRunId = null;
+    $('#detail-view').hidden = true;
+    $('#detail-empty').hidden = false;
+    if (workspace) history.replaceState(null,'',workspace.href('orchestration',project));
+  }
   if (selectedRunId && (selectedRunId === linkedRun || runs.some(r => r.runId === selectedRunId))) {
     const target = selectedRunId;
     try { await loadDetail(target); }
@@ -238,7 +292,16 @@ async function refreshAll() {
   }
 }
 
-$('#refresh-btn').addEventListener('click', () => refreshAll().catch(console.error));
-$('#status-filter').addEventListener('change', () => refreshAll().catch(console.error));
-refreshAll().catch(console.error);
-setInterval(() => refreshAll().catch(() => {}), 5_000);
+if ($('#toggle-mode')) $('#toggle-mode').addEventListener('click', () => {
+  boardMode = !boardMode;
+  $('#toggle-mode').textContent = boardMode ? '列表视图' : '看板视图';
+  $('#kanban').hidden = !boardMode;
+  if (boardMode) renderColumns(visibleRuns);
+  $('.board-list-panel').hidden = boardMode;
+  $('.board-layout').classList.toggle('expanded',boardMode);
+  refreshAll().catch(fail);
+});
+$('#refresh-btn').addEventListener('click', () => refreshAll().catch(fail));
+$('#status-filter').addEventListener('change', () => refreshAll().catch(fail));
+refreshAll().catch(fail);
+setInterval(() => refreshAll().catch(fail), 5_000);

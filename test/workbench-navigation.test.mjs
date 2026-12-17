@@ -33,7 +33,8 @@ const optionalPages = [
   ['@xieshu-v2/project-admin', '/xieshu/projects/'],
   ['@xieshu-v2/quality-center', '/xieshu/quality/'],
 ];
-const allPages = [...defaultPages, ...optionalPages.map(([, page]) => page)];
+const hubPages = ['home','issues','approvals','system'].map(key => '/xieshu/projects/' + key);
+const allPages = [...defaultPages, ...optionalPages.map(([, page]) => page), ...hubPages, '/xieshu/config/platform','/xieshu/precommit/'];
 
 async function startHost(t, profile) {
   const host = await startWorkbenchHost(profile);
@@ -42,6 +43,10 @@ async function startHost(t, profile) {
 }
 
 async function assertNavigation(origin, available) {
+  const hub = available.includes('/xieshu/projects/');
+  available = [...available,...(hub ? hubPages : []),...(available.includes('/xieshu/config/') ? ['/xieshu/config/platform'] : [])];
+  const parent = hub ? {'/xieshu/observer/':'/xieshu/projects/issues', '/xieshu/gate-diagnostics/':'/xieshu/projects/system'} : {};
+  const menuPages = available.filter(page => !parent[page]);
   for (const page of allPages) {
     const response = await fetch(origin + page);
     const html = await response.text();
@@ -56,8 +61,8 @@ async function assertNavigation(origin, available) {
       href: /\bhref="([^"]+)"/.exec(attrs)?.[1],
       current: /\baria-current="page"/.test(attrs),
     }));
-    assert.deepEqual(links.map(({ href }) => href).sort(), available.toSorted(), page);
-    assert.deepEqual(links.filter(({ current }) => current).map(({ href }) => href), [page], page);
+    assert.deepEqual(links.map(({ href }) => href).sort(), menuPages.toSorted(), page);
+    assert.deepEqual(links.filter(({ current }) => current).map(({ href }) => href), [parent[page] ?? page], page);
   }
 }
 
@@ -114,15 +119,15 @@ for (const [profile, page] of [
   });
 }
 
-test('precommit standalone profile serves /xieshu/precommit/ without adding an independent sidebar menu item', async t => {
+test('precommit standalone profile serves /xieshu/precommit/ with the gate management menu item', async t => {
   const { origin } = await startHost(t, precommitProfile);
   const res = await fetch(origin + '/xieshu/precommit/');
   assert.equal(res.status, 200);
   const html = await res.text();
   const menu = /<nav\b[^>]*aria-label="工作台导航"[^>]*>([\s\S]*?)<\/nav>/.exec(html);
   assert.ok(menu);
-  assert.doesNotMatch(menu[1], /\/xieshu\/precommit\//);
-  assert.doesNotMatch(menu[1], />门禁管理</);
+  assert.match(menu[1], /\/xieshu\/precommit\//);
+  assert.match(menu[1], />门禁管理</);
 });
 
 test('document-governance and repo-governance share /xieshu/governance/ 308 redirect cleanly across mount/dispose order', async t => {

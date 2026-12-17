@@ -1532,6 +1532,14 @@ function bindEvents() {
     if (state.selectedRepo) void openRepoDetail(state.selectedRepo);
     else void loadOverview();
   });
+  if (globalThis.workbench?.has('system')) {
+    const entry = document.createElement('a');
+    entry.className = 'btn';
+    entry.textContent = '共享环境';
+    entry.href = workbench.href('system');
+    byId('btn-sync-user-injection').hidden = true;
+    byId('btn-sync-user-injection').after(entry);
+  }
   byId('btn-sync-user-injection').addEventListener('click', () =>
     void runAction(state.detail, () => runLocalInjectionSync('user'), true));
   byId('btn-back-overview').addEventListener('click', backToOverview);

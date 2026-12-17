@@ -22,6 +22,18 @@ import { projectInjection } from '../src/control/project-injection.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { hasActiveRepoStopGuard, manageStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
+test('基础项目不把未配置的单 PR 和依赖检查列为注入缺失', async t => {
+  const f = await fixture(t, {acceptanceOnly: true});
+  const report = await f.injection('status', {snapshot: {checks: [
+    {name: '项目接入', status: 'pass'},
+    {name: '项目 CI', status: 'unconfigured'},
+    {name: '项目依赖', status: 'unconfigured'},
+  ]}});
+  assert.equal(item(report, 'onboarding').status, 'pass');
+  assert.equal(item(report, 'ci'), undefined);
+  assert.equal(item(report, 'dependency-ci'), undefined);
+});
+
 test('apply leaves the registry available to independent SQLite writers while external work is pending', async t => {
   const f = await fixture(t);
   const entered = Promise.withResolvers();
@@ -341,6 +353,25 @@ test('用户级启动器与已有文件冲突时保留三端 Hook 配置', async
   }
 });
 
+test('外部管理的 Skill 目录链接标明冲突来源，注入计划不会沿链接写入', async t => {
+  const f = await fixture(t);
+  const dir = path.join(f.home, '.claude/skills');
+  const external = path.join(f.directory, 'external-skill');
+  await mkdir(dir, {recursive: true});
+  await mkdir(external);
+  const link = path.join(dir, 'xieshu-flow');
+  await symlink(external, link);
+  const plan = await f.injection('plan', {user: true});
+  const skill = item(plan, 'skill-claude');
+  assert.equal(skill.status, 'conflict');
+  assert.equal(skill.reason, 'parent-symlink');
+  assert.equal(skill.conflictPath, link);
+  assert.equal(skill.change, 'skip');
+  assert.match(skill.repair, /管理来源/);
+  await f.injection('apply', {user: true, planId: plan.planId});
+  assert.deepEqual(await readdir(external), []);
+});
+
 test('PATH 上的同名 xieshu 是显式冲突：如实报告，不被覆盖，移出 PATH 后可照常安装', async t => {
   const f = await fixture(t);
   const foreign = path.join(f.directory, 'foreign/bin');
@@ -489,7 +520,12 @@ test('project doctor and injection status expose the same manifest through the c
   assert.equal(await readFile(config, 'utf8'), toml);
   assert.deepEqual(doctor.result.project.health.checks
     .filter(check => check.blocking !== false && check.status !== 'pass').map(check => check.name), []);
-  assert.equal(doctor.code, 0, 'removing Temporal clears the last project doctor blocker');
+  assert.equal(doctor.code, 0);
+  const summary = await cli('doctor', repository, '--summary');
+  assert.equal(summary.code, 0);
+  assert.deepEqual(summary.result.injection, status.result);
+  assert.equal('injectionWarnings' in summary.result, false);
+  assert.equal(summary.result.project.health.checks.find(check => check.name === 'xieshu-daemon').blocking, false);
 });
 
 for (const status of ['conflict', 'unknown']) {

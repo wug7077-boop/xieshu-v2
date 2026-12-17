@@ -34,7 +34,6 @@ export function repoGovernanceController(config = {}) {
     origin,
     repository,
     statePath,
-    temporalAddress,
     cacheDir,
     enableBackgroundCacheFetch = false,
   } = config;
@@ -45,7 +44,7 @@ export function repoGovernanceController(config = {}) {
 
   // 严格禁止向工作台子进程透传 GitHub 或操作员写凭据（入口 ② 仅拼装浏览器链接，策略写入一律经 4330 代理）。
   const commands = projectCommands(
-    { repository, statePath, temporalAddress },
+    { repository, statePath },
     {
       timeout: 60_000,
       maxBuffer: 4 * 1024 * 1024,

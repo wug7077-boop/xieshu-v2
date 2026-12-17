@@ -4,15 +4,14 @@ import { promisify } from 'node:util';
 
 const exec = promisify(execFile);
 const runtimeKeys = new Set([
-  'PATH', 'HOME', 'TMPDIR', 'USER', 'LANG', 'SHELL', 'TEMPORAL_ADDRESS',
+  'PATH', 'HOME', 'TMPDIR', 'USER', 'LANG', 'SHELL',
   'SSH_AUTH_SOCK', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_DATA_HOME',
   'XDG_CACHE_HOME', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS',
   'CODEX_HOME', 'CLAUDE_CONFIG_DIR',
   'ORCA_CLI_COMMAND',
   'XIESHU_PROJECT_STATE', 'XIESHU_STATE_DIR', 'XIESHU_GATE_PROVIDER_DIRS',
-  'XIESHU_ORCA_AGENT', 'XIESHU_COMMUNICATION_API', 'XIESHU_DELIVERY_ENGINE',
-  'XIESHU_ISSUE_CONTROLLER_STARTER', 'XIESHU_MANUAL_CONTINUATION',
-  'XIESHU_BASE_SELECTION',
+  'XIESHU_ORCA_AGENT', 'XIESHU_COMMUNICATION_API', 'XIESHU_DAEMON_API',
+  'XIESHU_ISSUE_CONTROLLER_STARTER',
   // Git 配置与身份变量（仅保留明确用途，行内 GIT_CONFIG_* 另经安全成对重编号筛选，拒绝任意 GIT_* 令牌变量）
   'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_SYSTEM',
   'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_AUTHOR_DATE',
@@ -42,10 +41,10 @@ const githubKeys = new Set([
 const githubCommands = new Set([
   'doctor', 'plan', 'apply', 'verify',
   'governance', 'governance-progress', 'governance-dispatch',
-  'issue-preview', 'issue-diff',
+  'workflow-diff', 'issue-list', 'issue-approve', 'issue-preview', 'issue-diff',
 ]);
 const noOrcaCommands = new Set([
-  'issue-preview', 'issue-diff', 'issue-readback',
+  'workflow-diff', 'issue-list', 'issue-approve', 'issue-preview', 'issue-diff', 'issue-readback',
 ]);
 const operatorCredentialCommands = new Set(['doctor', 'apply']);
 
@@ -91,7 +90,6 @@ function isStructuredFailure(args, error) {
 
 export function projectCommandEnv({
   statePath,
-  temporalAddress,
   sourceEnv = process.env,
   allowGitHub = false,
   allowOperatorCredential = false,
@@ -109,12 +107,11 @@ export function projectCommandEnv({
     )),
     ...filterGitInlineConfig(sourceEnv),
     ...(statePath && { XIESHU_PROJECT_STATE: statePath }),
-    ...(temporalAddress && { TEMPORAL_ADDRESS: temporalAddress }),
   };
 }
 
 export function projectCommands(config, options = {}) {
-  const { repository, statePath, temporalAddress } = config ?? {};
+  const { repository, statePath } = config ?? {};
   const {
     timeout = 60_000,
     maxBuffer = 2 * 1024 * 1024,
@@ -138,7 +135,6 @@ export function projectCommands(config, options = {}) {
   let accepting = true;
   const envFor = args => projectCommandEnv({
     statePath,
-    temporalAddress,
     allowGitHub: typeof allowGitHub === 'function'
       ? allowGitHub(args)
       : allowGitHub ?? commandNeedsGitHub(args),

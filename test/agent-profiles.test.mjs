@@ -621,7 +621,7 @@ test('agent profiles DSH bundle serves assets and proxies only allowed routes an
   const page = await fetch(mount);
   assert.equal(page.status, 200);
   const html = await page.text();
-  assert.match(html, /<h1>Agent 配置<\/h1>/);
+  assert.match(html, /<h1>Agent 管理<\/h1>/);
   assert.match(html, /href="\/xieshu\/agents\/" aria-current="page"/);
   assert.match(page.headers.get('content-security-policy'), /default-src 'self'/);
   for (const path of ['agents.js', 'agents.css', 'shell.css']) {

@@ -188,6 +188,7 @@ function createCard(current, entry, agents) {
 
   async function submit(restore) {
     if (busy) return;
+    if (globalThis.workbench && !confirm((restore ? '恢复继承' : '保存配置') + ' · ' + (current.query.repository || '平台全局') + ' · ' + role + '？')) return;
     busy = true;
     syncFields();
     const payload = { scope: current.scope, ...current.query, role,
@@ -266,9 +267,13 @@ async function loadService() {
   reload.disabled = true;
   try {
     const { repositories } = await api('service');
-    const selected = scope.value;
+    const selected = globalThis.workbench?.selected() || scope.value;
     scope.replaceChildren(option('', '全局默认'), ...repositories.map(repo => option(repo, repo)));
-    scope.value = repositories.includes(selected) ? selected : '';
+    if (selected && !repositories.includes(selected)) {
+      grid.replaceChildren();
+      return feedback(status,'该项目未授权，请在导航切换项目。',true);
+    }
+    scope.value = selected;
     scope.disabled = false;
     await loadScope();
   } catch (error) {
@@ -278,6 +283,6 @@ async function loadService() {
   }
 }
 
-scope.addEventListener('change', () => loadScope());
+scope.addEventListener('change', () => { globalThis.workbench?.select(scope.value); return loadScope(); });
 reload.addEventListener('click', loadService);
 void loadService();

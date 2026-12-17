@@ -19,7 +19,6 @@ const { values } = parseArgs({
     profile: { type: 'string', default: 'experiment' },
     port: { type: 'string', default: '4328' },
     reports: { type: 'string', multiple: true, default: [] },
-    'temporal-address': { type: 'string' },
     'project-admin': { type: 'boolean' },
     precommit: { type: 'boolean' },
     'gate-diagnostics': { type: 'boolean' },
@@ -41,8 +40,6 @@ if (values.help) {
   process.exit(0);
 }
 const profileName = values.profile;
-const temporalAddress =
-  values['temporal-address'] ?? process.env.TEMPORAL_ADDRESS;
 if (!['observe', 'experiment', 'orchestration', 'project-admin', 'document-governance', 'repo-governance', 'precommit', 'gate-diagnostics', 'quality', 'communication', 'observer', 'agent-profiles', 'container-config'].includes(profileName))
   throw new Error('工作台 profile 应为 observe、experiment、orchestration、project-admin、document-governance、repo-governance、precommit、gate-diagnostics、quality、communication、observer、agent-profiles 或 container-config');
 const standaloneAdmin = profileName === 'project-admin';
@@ -122,7 +119,6 @@ try {
           config: {
             roots,
             repository: root,
-            ...(temporalAddress ? { temporalAddress } : {}),
             ...(process.env.XIESHU_PROJECT_STATE?.trim()
               ? { statePath: process.env.XIESHU_PROJECT_STATE.trim() }
               : {}),
@@ -140,7 +136,6 @@ try {
       config: {
         ...controlConfig,
         repository: root,
-        ...(temporalAddress && { temporalAddress }),
       },
     });
   }
@@ -150,7 +145,7 @@ try {
   if (enableGateDiagnostics) {
     patch.push({
       id: 'xieshu-v2-gate-diagnostics',
-      config: { repository: root, ...(temporalAddress && { temporalAddress }) },
+      config: { repository: root },
     });
   }
   if (enableQuality) {
@@ -195,7 +190,6 @@ try {
       config: {
         ...controlConfig,
         repository: root,
-        ...(temporalAddress && { temporalAddress }),
         enableBackgroundCacheFetch: true,
       },
     });

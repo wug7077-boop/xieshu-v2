@@ -186,3 +186,57 @@ dialog::backdrop { background: rgba(20, 44, 33, 0.42); }
   .form-grid.full { grid-column: auto; }
   .sheet-head, .sheet-body, .sheet-foot { padding: 14px; }
 }
+
+.hub-grid,.hub-metrics {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.hub-metrics {grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px}
+.hub-metrics:empty {display:none}
+.hub-metric {position:relative;display:grid;gap:4px;padding:16px 20px;color:var(--muted);border-top:3px solid var(--accent-ring)}
+.hub-metric strong {font-size:26px;font-variant-numeric:tabular-nums;color:var(--ink)}
+.hub-metric.attention {border-top-color:#d7b580}
+a.hub-metric:hover,.hub-row[href]:hover {text-decoration:none;background:var(--soft)}
+.hub-more {color:var(--link);font-weight:600;font-size:12px}
+.hub-body {padding:6px 16px}
+.hub-row,.hub-action {display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:64px;padding:12px 0;color:var(--text);overflow-wrap:anywhere}
+.hub-action {flex-wrap:wrap}
+.hub-row+.hub-row,.hub-action+.hub-action {border-top:1px solid var(--line)}
+.hub-row strong {font-size:13px;color:var(--ink)}
+.hub-row[aria-current] {background:var(--accent-soft)}
+.hub-row .pill {flex:none}
+.hub-empty {padding:22px 8px;text-align:center;color:var(--muted)}
+.hub-body > .field,.hub-body > .wb-links,.hub-body > p {margin:8px 0}
+.hub-body > .field {max-width:100%;margin-right:6px}
+.hub #issue-finalization-card,#issue-actions,.hub #warnings p {margin:14px 0}
+.issues-scroll {max-height:420px;overflow:auto}
+#records-note {margin:10px 0}
+.project-tabs {border-bottom:1px solid var(--line);gap:16px}
+.project-tabs .btn {background:none;border:0;box-shadow:none;border-bottom:2px solid transparent;border-radius:0;height:40px;color:var(--muted)}
+.project-tabs .btn[aria-pressed=true] {border-color:var(--accent);color:var(--accent)}
+.layout.directory,.layout.single-project {display:block}
+.directory .list {max-height:none;position:static}
+.directory .scroll {max-height:none}
+.directory .filter {width:min(310px,90%)}
+.directory .chips {display:inline-flex}
+.directory .repo-list {padding:12px;gap:0}
+.directory .repo {display:grid;grid-template-columns:32px minmax(130px,2fr) repeat(4,minmax(90px,1fr)) 62px;padding:16px 10px;border-top:1px solid var(--line);border-radius:0}
+.directory .repo .pill {justify-self:start}
+.directory .repo strong {font-size:14px}
+.directory .list-foot {display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between}
+.directory .list-foot .btn {width:auto}
+@media(max-width:1120px) {
+  .directory .repo {grid-template-columns:32px 1fr 1fr}
+  .directory .repo .pill:first-of-type {grid-column:2}
+}
+@media(max-width:880px) {
+  .hub-grid {grid-template-columns:1fr}
+  .hub-metrics {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+  .project-tabs {gap:0}
+  .project-tabs .btn {padding:0 6px}
+  .directory .repo {grid-template-columns:1fr 1fr;gap:8px}
+  .directory .repo-cube {display:none}
+}
+.detail > .wb-links:first-child {margin-bottom:10px}
+.detail .properties {grid-template-columns:repeat(auto-fit,minmax(165px,1fr))}
+.detail .project-tabs {margin-bottom:12px}
+.next-step .btn,.next-step a {margin-left:10px}
+.next-step a {font-weight:600}
+.next-step pre {max-height:400px;white-space:pre-wrap}

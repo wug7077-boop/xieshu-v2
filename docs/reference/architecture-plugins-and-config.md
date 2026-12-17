@@ -10,13 +10,15 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 16 个固定场景以 `deliveryCoreV2` 为交付核。S01–S10 直接装配 `deliveryCoreActivities`、分离式门禁执行器及临时项目登记库。S11 通过受管工单的默认入口，在一个 Run 中找回原工作树和会话、接入任务对话并核对 PR。S12 执行写入权争用，S13 执行切片候选归集，切片发布父 Workflow 委托 `deliveryCoreV2` 子 Run。试验保存真实 Temporal 事件、分离式门禁意图及本地替身的反馈和传输账本。回执不明时，轨迹关联首次派发与沿原键进行的只读核对。工作台按清单中的交付核显示本轮证据，也可只读打开 `autoSinglePr` 历史归档。
 
-工作台通过独立的 `deliveryRecords` 查询真实交付。该服务持有可选的 Temporal 只读连接，并读取签收索引及 Orca、Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。签收记录可在交付 Worker、Temporal 和 Orca 会话结束后回读。两个记录服务由现有记录 bundle 装配。批准与合并由绑定任务的 Workflow 处理。[真实交付观察入口](../how-to/workbenches.md#试验可视化工作台)
+工作台通过独立的 `deliveryRecords` 查询真实交付。该服务只读查询 `XIESHU_PROJECT_STATE` 指向的 SQLite 登记库，并读取签收索引及 Orca、历史 Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。两个记录服务由现有记录 bundle 装配。批准与合并由绑定任务的 Workflow 处理。[真实交付观察入口](../how-to/workbenches.md#试验可视化工作台)
 
 项目管理、工作树、调查详情、Agent 配置、任务对话、容器配置、观察者情报、门禁管理与门禁诊断均作为可独立装卸的 DSH bundle 挂载在 `/xieshu/*`，通过 `@xieshu-v2/workbench-shell`、`@xieshu-v2/daemon-client` 或 `@xieshu-v2/project-console` 访问控制端，卸载时释放路由与连接而不改变控制端状态。各插件路由、接口与验收清单见[DSH 插件目录](dsh-plugins-catalog.md)。
 
 ### 项目注入与共享底座
 
-项目接入页通过 `project-console` 读取控制端 `project injection` 与 `project doctor` 共用的清单，回读接入、CI、项目级 Git 钩子、仓级开关及用户级触发入口。`injection apply` 通过登记库中的单行 SQLite 租约串行办理项目及共享用户配置注入；卸载预留与任务预留共用短写事务互锁，进程中断后卸载持续阻断准入，直到操作员显式恢复并通过回读。项目卸载只处理该仓。共享底座引用包括可切换的项目开关、容器 Git Hook 需求和写入占用。注入把澄清、Git Hook 和 Stop 的项目开关写入 `project_config`，配置变更与写入同事务投影。PreTool 平台 Floor 为只读条目。
+工作台外壳从地址恢复项目范围。页面沿用 `repo`、`repository` 和测试中心的锚点参数，平台页只以 `context` 保留返回项目。工单、交付和诊断详情沿用各自的对象标识。
+
+项目列表通过 `project-console` 读取控制端 `project injection` 与 `project doctor` 共用的清单，回读接入、CI、项目级 Git 钩子、仓级开关及用户级触发入口。`injection apply` 通过登记库中的单行 SQLite 租约串行办理项目及共享用户配置注入；卸载预留与任务预留共用短写事务互锁，进程中断后卸载持续阻断准入，直到操作员显式恢复并通过回读。项目卸载只处理该仓。共享底座引用包括可切换的项目开关、容器 Git Hook 需求和写入占用。注入把澄清、Git Hook 和 Stop 的项目开关写入 `project_config`，配置变更与写入同事务投影。PreTool 平台 Floor 为只读条目。
 
 用户级澄清、工具执行前护栏、交卷自检和任务通信共享固定的 `~/.local/bin/xieshu-hook` 启动器，绑定控制树和登记库，通过 POSIX `exec` 转发到对应 Node 脚本；换发布目录只更新 CLI 与启动器，三端配置沿用已审阅命令。Codex 授权诊断按配置文件路径、事件、组序号、处理器序号及 `matcher` 只读核对 `[hooks.state]`；安装与卸载保护已停用位置和其他处理器的授权指纹，无法无损改写或存在未核实的第三方启动器依赖时保留原文与启动器（具体词法解析与边界见源码与回归测试）。[项目注入清单](../../src/control/project-injection.mjs) · [启动器](../../src/control/global-trigger.mjs) · [Codex 授权诊断](../../src/control/codex-hook-trust.mjs) · [操作说明](../how-to/project-onboarding.md#受管项目注入)
 
@@ -28,7 +30,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 L0 的角色目录声明可选 Agent、作用域和可用强度。每层配置给出完整的 Agent、模型和强度组合。L1 的 Orca 目录适配器核对源仓库，统一经公开 CLI（`orca agent installed` / `orca agent models --agent <id> [--worktree <selector>] --json --environment local`）读取安装状态与实时模型元数据（仅接受 `probe` / `live-session` 实时源），按 CLI 上下文、仓库/工作树与 Agent 隔离 20 秒成功缓存，强制刷新仅绕过本地缓存；目录发现失败或旧版无此子命令时返回不可用，控制端仍可读取和保存手动配置的模型 ID。[角色契约](../../src/platform/contracts/agent-profiles.mjs) · [Orca 目录适配器](../../src/agents/agent-catalog.mjs)
 
-控制端从 SQLite 的 `agent_profiles` 按作用域和角色查询。在同一角色下依次取观察者事项覆盖、仓库覆盖和全局覆盖，其后取仓库和全局的 `default`，最后检查 `XIESHU_ORCA_AGENT` 并回退内置 Claude。Claude、Codex 与 Antigravity 在全部受管角色（含只读验收与观察者核对）上对称开放，观察者仍按各端 CLI 能力过滤思维强度并拒绝会话专属档位。`agent_profiles` 是 Agent、模型与强度的唯一权威源。审查停损轮次由项目默认和单 PR 容器覆盖中的 `review.maxReviewRounds` 管理，可通过「容器配置」的编排区或配置 CLI/API 写入。`change_stream` 的快照与增量仅向有对应范围授权的 `workbench` 或 `operator` 发布 `agent-profile` 数据。[控制端用例](../../src/control/agent-profiles.mjs) · [登记库](../../src/control/project-store.mjs)
+控制端从 SQLite 的 `agent_profiles` 按作用域和角色查询。在同一角色下依次取观察者事项覆盖、仓库覆盖和全局覆盖，其后取仓库和全局的 `default`，最后检查 `XIESHU_ORCA_AGENT` 并回退内置 Claude。Claude、Codex 与 Antigravity 在全部受管角色（含只读验收与观察者核对）上对称开放，观察者仍按各端 CLI 能力过滤思维强度并拒绝会话专属档位。`agent_profiles` 是 Agent、模型与强度的唯一权威源。审查停损轮次由项目默认和单 PR 容器覆盖中的 `review.maxReviewRounds` 管理，可通过「项目配置」的编排区或配置 CLI/API 写入。`change_stream` 的快照与增量仅向有对应范围授权的 `workbench` 或 `operator` 发布 `agent-profile` 数据。[控制端用例](../../src/control/agent-profiles.mjs) · [登记库](../../src/control/project-store.mjs)
 
 单工单实施与多 Agent 协作在开工 `config_snapshot` 中固定配置，委托、审查和调查使用各自的原委托或批准快照。派审复用预派记录时同时核对 Agent、模型、强度和候选绑定。回执待核对时沿原 `pending_op_key` 回读。[编排守护进程](../../src/control/orchestrator/daemon.mjs) · [委托](../../src/control/issue-delegation.mjs) · [登记准入](../../src/control/project-admission.mjs)
 

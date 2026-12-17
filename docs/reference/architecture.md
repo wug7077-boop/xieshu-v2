@@ -76,12 +76,14 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 |---|---|---|
 | 微编排内核与架构决策 | [ADR-0004](../adr/0004-micro-orchestrator-kernel.md) · [设计说明](../explanation/design/micro-orchestrator-kernel.md) | 6 个内核原语、7 张核心表、RunStore/FlowDefinition 插件边界、6 留 10 删防御审计、统一验收看板协议 |
 | 交付流程与运行时协作 | [交付流程与三层协作边界](architecture-delivery-flow.md) | 单守护进程 `xieshu-daemon`、4 类可插拔 Flow、合并前重测、分离式门禁与天然幂等、外部 IM 连接器、主会话自动续办 |
-| 项目接入、存储与退出 | [项目接入、存储模型与退出边界](architecture-onboarding.md) | 分域 SQLite 存储、DELETE 日志模式、代码治理绑定/豁免、三层配置读写与退役、工作树显示名 |
+| 项目接入、存储与退出 | [项目接入、存储模型与退出边界](architecture-onboarding.md) | 基础与单 PR 接入、分域 SQLite 存储、DELETE 日志模式、代码治理绑定/豁免、三层配置读写与退役、工作树显示名 |
 | DSH 装配、注入与三层配置 | [DSH 装配、注入与三层配置架构](architecture-plugins-and-config.md) | DSH 宿主边界、纯 Node 试验、项目注入与共享底座、观察者调用边界、Agent 角色快照、三层配置 v1 纯契约 |
 | 护栏、Git 钩子与运行时 Hook | [强制护栏、共享 Git 钩子与运行时 Hook](architecture-guards-and-hooks.md) | Floor 与工作树角色、L1 共享 Git 钩子、Claude/Codex/Antigravity 三端对称 Stop 自检、PreTool R1–R4 与门禁诊断 |
 | DSH 插件接口与验收 | [DSH 插件开发架构](dsh-plugins.md) | 工作台请求链路、共享项目 CLI 最小环境底座、装配步骤与宿主验收；各插件细则见[插件目录](dsh-plugins-catalog.md) |
 | 组件拓扑与实时证据图 | [协枢组件架构](../explanation/design/协枢组件架构.html) | 从源码实时抽取包、SQLite、三端能力、4 类 Flow 与 C4 闭包，经 `npm run check:arch-docs` 校验；重生成命令 `npm run docs:arch` |
 | 旧仓 V1 规则对照 | [旧仓仍可复用的业务规则](../history/v1-reusable-rules.md) | V1 业务规则、反例与测试固定提交索引 |
+
+启用项目管理时，工作台将当前项目写入页面地址，插件根据装配情况提供跨页链接。项目登记、运行记录和资源占用分别取证，资源记录不计入在途任务。详见[工作台请求链路](dsh-plugins.md#一个请求怎样走过工作台)。
 
 ## 模块依赖约束
 

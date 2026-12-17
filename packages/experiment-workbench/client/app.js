@@ -1532,6 +1532,7 @@ function scheduleExperimentPoll() {
   experiment.timer = setTimeout(() => checkExperiment(), 2000);
 }
 async function checkExperiment(preservedError = "") {
+  if (document.body?.hasAttribute?.("data-observe-only")) return;
   clearTimeout(experiment.timer);
   const token = ++experiment.request;
   try {

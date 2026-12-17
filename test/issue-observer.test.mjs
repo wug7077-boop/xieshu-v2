@@ -45,7 +45,7 @@ async function fixture(t) {
       if (state.unavailable) throw new Error('Orca 列表暂不可用');
       return state.installed;
     },
-    temporalAddress: 'fixture',
+    statePath: path.join(temporary, 'registry.sqlite'),
     readDelivery: async thread => ({
       workflowId: thread.threadId, runId, repository, issue: thread.issue, status: 'COMPLETED',
       binding: {workspaceFingerprint: '另一棵实施工作树'},
@@ -123,7 +123,7 @@ test('AC1–AC4 AC6–AC9 配置独立，关闭页面后原会话恢复与拟交
   const f = await fixture(t);
   const {id, main, other, store, state} = f;
   let page = await f.mountPage();
-  assert.match(await (await fetch(f.origin + mount)).text(), /<h1>观察者情报<\/h1>/);
+  assert.match(await (await fetch(f.origin + mount)).text(), /<h1>工单观察者<\/h1>/);
   const asked = await main.request(id, {operationKey: 'open', kind: 'clarification', question: '验收环境可用了吗？'});
   const saved = await f.workbench.answer(id, asked.request.requestId, {operationKey: 'answer', answer: {text: '待开放'}});
   await main.confirmRead(id, saved.sequence);

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   closeSync, existsSync, fchmodSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync,
-  renameSync, rmSync, unlinkSync, writeFileSync,
+  readlinkSync, renameSync, rmSync, unlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -103,16 +103,50 @@ function lstat(filename) {
   }
 }
 
+// Magpie owns the directory link. Only recognize an exact, single distribution
+// of the packaged flow skill. Never install or remove a file through this link.
+function distributedFlowSkill(spec, home) {
+  if (!spec.id.startsWith('skill-') || !process.getuid) return;
+  const uid = process.getuid();
+  const library = path.join(home, '.config/magpie/library/skills/xieshu-flow');
+  const locations = [...new Set([spec.path, ...(spec.alternatives ?? [])])];
+  let found;
+  for (const file of locations) {
+    const dir = path.dirname(file);
+    if (!dir.startsWith(home + path.sep)) return;
+    for (let ancestor = path.dirname(dir); ancestor !== home; ancestor = path.dirname(ancestor)) {
+      const info = lstat(ancestor);
+      if (info && (!info.isDirectory() || info.uid !== uid || (info.mode & 0o002))) return;
+    }
+    const link = lstat(dir);
+    if (!link) continue;
+    if (found || !link.isSymbolicLink() || link.uid !== uid || readlinkSync(dir) !== library) return;
+    found = file;
+  }
+  if (!found) return;
+  for (let dir = library; dir !== home; dir = path.dirname(dir)) {
+    const info = lstat(dir);
+    if (!info?.isDirectory() || info.uid !== uid || (info.mode & 0o022)) return;
+  }
+  const file = path.join(library, 'SKILL.md');
+  const stat = lstat(file);
+  if (stat?.isFile() && stat.nlink === 1 && stat.uid === uid && !(stat.mode & 0o022) &&
+      stat.size === Buffer.byteLength(spec.contents) && readFileSync(file, 'utf8') === spec.contents) return found;
+}
+
 function inspect(spec, home, stagedName) {
   const entry = {id: spec.id, scope: 'user', path: spec.path, managed: false};
   const result = (status, reason, fields) => ({...entry, status, reason, ...fields});
   try {
+    const distributed = distributedFlowSkill(spec, home);
+    if (distributed) return result('pass', 'externally-managed', {path: distributed});
     const directories = [];
     for (let dir = path.dirname(spec.path); dir !== home && dir !== path.parse(dir).root; dir = path.dirname(dir)) {
       directories.unshift(dir);
     }
     for (const dir of directories) {
       const stat = lstat(dir);
+      if (stat?.isSymbolicLink()) return result('conflict', 'parent-symlink', {conflictPath: dir});
       if (stat && !stat.isDirectory()) return result('conflict', 'parent-not-directory', {conflictPath: dir});
     }
     const stat = lstat(spec.path);

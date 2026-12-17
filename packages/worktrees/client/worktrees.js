@@ -15,6 +15,8 @@ const namingClasses = {confirmed: 'is-enabled', pending: 'review-pending', missi
   preserved: 'review-stale', 'not-applicable': 'is-disabled'};
 const filters = {
   all: () => true,
+  bound: row => row.bindings.length > 0,
+  unbound: row => row.bindings.length === 0,
   xieshu: row => namedSources.has(row.source),
   unconfirmed: row => row.status === 'unconfirmed',
   'naming-pending': row => ['pending', 'missing'].includes(row.naming.state),
@@ -102,6 +104,11 @@ function renderRow(row, index) {
   if (link) {
     const links = node('div', null, 'worktree-links');
     links.append(link);
+    if (globalThis.workbench?.has('issues') && row.repository && row.issue) {
+      const local = node('a','工单详情');
+      local.href = workbench.href('issues',row.repository,{issue:row.issue});
+      links.append(local);
+    }
     owner.append(links);
   }
   const source = line.insertCell();
@@ -183,6 +190,13 @@ async function load() {
   try {
     inventory = await checkedJson(await fetch('api/worktrees'));
     if (attempt !== loading) return;
+    const repo = globalThis.workbench?.selected();
+    if (repo) {
+      inventory.rows = inventory.rows.filter(row => row.repository === repo);
+      const {rows,summary} = inventory;
+      Object.assign(summary,{total:rows.length,xieshu:rows.filter(filters.xieshu).length,
+        unconfirmed:rows.filter(filters.unconfirmed).length,namingPending:rows.filter(filters['naming-pending']).length,lineageLimited:null});
+    }
     renderSummary();
     render();
     showFeedback();

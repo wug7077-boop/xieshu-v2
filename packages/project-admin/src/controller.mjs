@@ -35,6 +35,19 @@ export function projectAdmin(config) {
     const injection = injectionActions.get(body?.action);
     if (injection) return run(injectionArgs(injection, body));
     const repo = validateRepository(body?.repository);
+    if (body.action === 'workflow-diff') return run(['workflow-diff', repo]);
+    if (body.action === 'issue-list') {
+      if (!Number.isInteger(body.page) || body.page < 1 || body.page > 99999) badRequest('请提供有效页码');
+      return run(['issue-list', repo, String(body.page)]);
+    }
+    if (body.action === 'confirm-revision') {
+      if (body.confirmed !== true || !Number.isSafeInteger(body.issue) || body.issue < 1 ||
+          typeof body.revision !== 'string' || typeof body.operationKey !== 'string' || !/^[a-f0-9]{64}$/.test(body.revision) || !/^[a-f0-9-]{36}$/.test(body.operationKey)) badRequest('请核对项目、工单、完整版本和决定 ID');
+      return run(['repositories']).then(repositories => {
+        if (!repositories.includes(repo)) badRequest('请先登记项目');
+        return run(['issue-approve', repo, String(body.issue), body.revision, body.operationKey]);
+      }).then(({decisionId, revision}) => ({decisionId, revision}));
+    }
     if (issueReadActions.has(body.action)) {
       if (Object.keys(body).some(key => !['action', 'repository', 'issue'].includes(key))) {
         badRequest('工单只读查询只接受仓库和工单编号');
@@ -52,7 +65,7 @@ export function projectAdmin(config) {
         badRequest('请选择本地 Orca 工作树');
       return run(['gate-diagnose', 'health', repo, body.identity, 'agent-stop-guard']);
     }
-    if (body.action === 'doctor') return run(['doctor', repo]);
+    if (body.action === 'doctor') return run(['doctor', repo, '--summary']);
     if (['apply', 'pause', 'verify'].includes(body.action)) {
       if (body.confirmed !== true) badRequest('请确认当前项目操作');
       if (body.action === 'pause') return write.run({ repository: repo, operationKey: body.operationKey }, requestOrigin);
@@ -62,7 +75,12 @@ export function projectAdmin(config) {
           !/^[a-f0-9]{64}$/.test(body.planId)
         )
           badRequest('请确认完整计划 ID');
-        return run(['apply', body.planId, '--repository', repo]);
+        return run(['apply', body.planId, '--repository', repo]).then(({state}) => ({state}));
+      }
+      if (body.basic === true) {
+        if (body.pr !== undefined || body.sha !== undefined || body.workflowBlob !== undefined) badRequest('基础项目验收无需 PR 或候选 SHA');
+        // CLI 依据登记清单复核项目类型，单 PR 项目不能跳过验证。
+        return run(['verify', repo]).then(({state}) => ({state}));
       }
       if (
         !Number.isSafeInteger(body.pr) ||
@@ -72,11 +90,17 @@ export function projectAdmin(config) {
       ) {
         badRequest('请填写 PR 编号和完整候选 SHA');
       }
-      const result = run(['verify', repo, String(body.pr), body.sha]);
-      return result.then(({ profilePath, ...project }) => project);
+      const options = [];
+      if (body.workflowBlob !== undefined) {
+        if (typeof body.workflowBlob !== 'string' || !/^[a-f0-9]{40}$/.test(body.workflowBlob)) badRequest('请确认检查文件的完整 Git blob SHA');
+        options.push('--workflow-blob=' + body.workflowBlob);
+      }
+      return run(['verify', repo, String(body.pr), body.sha, ...options]).then(({state}) => ({state}));
     }
     if (body.action === 'offboard') return run(['plan', 'offboard', repo]);
     if (body.action === 'onboard') {
+      if (Boolean(body.controlRepository) !== Boolean(body.controlBranch))
+        badRequest('控制仓和控制分支需同时填写');
       const draft = {
         repository: repo,
         baseBranch: body.baseBranch,
@@ -99,7 +123,7 @@ export function projectAdmin(config) {
     return badRequest('不支持该项目操作');
   }
   return {
-    list: () => run(['status']),
+    list: () => run(['status', '--summary']),
     listRepositories: () => run(['repositories']),
     execute,
     dispose: () => Promise.all([commands.dispose(), write.dispose()]),

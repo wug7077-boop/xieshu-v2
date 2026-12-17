@@ -3,9 +3,9 @@ import { badRequest, projectCommands, validateRepository } from '@xieshu-v2/proj
 const identityPattern = /^wt2:[a-zA-Z0-9_:-]{1,200}$/;
 const gateIdPattern = /^[a-z0-9][a-z0-9-]{1,63}$/;
 
-export function gateController({repository, statePath, temporalAddress} = {}) {
+export function gateController({repository, statePath} = {}) {
   const commands = projectCommands(
-    {repository, statePath, temporalAddress},
+    {repository, statePath},
     {
       timeout: 120_000,
       maxBuffer: 8 * 1024 * 1024,

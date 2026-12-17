@@ -2,6 +2,20 @@
 
 本页回答：如何启动和使用协枢 V2 的各类工作台页面（门禁管理、试验可视化与真实交付、工作树盘点与补名、门禁诊断、任务对话、容器配置、Agent 配置、观察者情报、多仓治理）。项目总览见[README](../../README.md)，插件装配与验收见[DSH 插件开发架构](../reference/dsh-plugins.md)。
 
+## 项目工作台
+
+在 4328 的组合装配中，打开 <http://127.0.0.1:4328/> 即可查看待办、接入异常和近期交付。未装配的插件不显示入口。全部项目用于汇总，涉及写入时核对具体仓库、对象、版本及确认提示。任务汇总最多读取 500 条运行记录，来源失败或超出范围时页面会提示。
+
+| 分组 | 操作 |
+|---|---|
+| 项目管理 | 从「项目列表」接入、筛选和巡检项目，进入单个项目看检查证据、项目保护和历史计划。「项目配置」查看生效规则和覆盖项。 |
+| 需求与执行 | 从「工单管理」查 GitHub 工单、定稿和关联任务，进入「任务看板」「调查研究」「任务对话」或「工作树」。工单观察者保留详情入口。 |
+| 交付管理 | 从「交付记录」按同一次运行查看门禁。「审批与验收」汇总需答复、审核和确认的事项，链接回原操作页。「CI 运行」按项目查 Actions。 |
+| 质量与治理 | 「测试中心」「治理中心」「门禁管理」分别核对测试证据、策略与交付门禁。 |
+| 系统管理 | 从「平台配置」「Agent 管理」「运行与诊断」「流程试验」管理平台偏好、角色和共享注入，或查看诊断与试验记录。观察模式下不能启动试验。 |
+
+用顶部项目选择器切换仓库，旧工单、对话和交付详情随之清空。「复制链接」保留当前页面地址和筛选。进入平台页面时保留返回项目的上下文，平台设置仍对全局生效。平台偏好需要独立的全局授权，项目授权无法代替。旧的门禁诊断、观察者和交付记录直链仍可访问。
+
 ## 测试中心
 
 总览默认对齐[远程主线](quality-center.md#远程主线与轮次分类)。先核对远端分支、提交和核对时间。开发、PR、试验和未分类报告可以单独查阅。
@@ -16,8 +30,8 @@
 
 「门禁管理」按交付 Run 核对全部七条门禁。页面顶部选择接入项目，下面两个视图共用项目、视图和交付 Run（Workflow 与 Run）的地址参数；刷新、前进后退与深链接按这些参数恢复选择。工作树不写入地址：页面按交付记录里的分支和工作树指纹，在本项目工作树列表里唯一比对原工作树。
 
-- 「交付检查」（默认）：首屏先给出所选 Run 的当前阶段和最先需要处理的门禁，再按提交前、候选推送前、合并前列出全部规则。每条规则用原 Run 的执行证据说明命中路径、候选与基线 SHA、CI 检查名和事件号；证据链接打开「真实交付」中同一 Run 的确切事件。签收记录缺少执行事件时不把任何规则标成通过。
-- 「项目规则」：顶部「项目级 Git 钩子」卡片列出源仓、钩子目录与 `core.hooksPath` 的当前取值，可刷新状态、安装或恢复、卸载。项目级规则平级排列，摘要显示当前配置；展开可核对策略来源与命中处置。路径白名单表单与独立「门禁管理」侧边栏入口已收口退役，敏感路径规则、例外与路径白名单由可信控制端 CLI 管理（L1 钩子与黑名单已收口至治理中心 Tab 1）。
+- 「交付检查」（默认）：首屏先给出所选 Run 的当前阶段和最先需要处理的门禁，再按提交前、候选推送前、合并前列出全部规则。每条规则用原 Run 的执行证据说明命中路径、候选与基线 SHA、CI 检查名和事件号；证据链接打开「交付记录」中同一 Run 的确切事件。签收记录缺少执行事件时不把任何规则标成通过。
+- 「项目规则」：顶部「项目级 Git 钩子」卡片列出源仓、钩子目录与 `core.hooksPath` 的当前取值，可刷新状态、安装或恢复、卸载。项目级规则平级排列，摘要显示当前配置；展开可核对策略来源与命中处置。工作台不提供路径白名单表单，敏感路径规则、例外与路径白名单由可信控制端 CLI 管理（L1 钩子与黑名单已收口至治理中心 Tab 1）。
 
 项目当前设置与已登记工单的固定策略分开显示：编辑白名单只影响之后登记的新工单，已登记 Run 沿用开工时固定的清单与策略。
 
@@ -35,6 +49,8 @@ npm run workbench -- --profile observe --precommit
 
 ## 试验可视化工作台
 
+列表按归档提交分批读取清单，只缓存索引和标题。打开详情时按原 Git 对象读取完整清单。归档分支更新后，刷新列表即可重新建立索引。
+
 在安装了 DSH CLI `0.2.2-rc.5` 的主机上执行以下命令。需要安装宿主时可运行 `npm install -g @deepseek-ai/dsh@0.2.2-rc.5`。
 
 ```bash
@@ -50,7 +66,7 @@ npm run workbench -- --profile observe --port 4329
 
 在 <http://127.0.0.1:4329/xieshu/experiments/> 可以打开相同的轮次、真实任务和事件直链。观察配置仅装配记录和工作台，页面隐藏运行按钮，服务端对 `api/experiment` 的启动和状态请求返回 404。显式选择试验配置可用 `--profile experiment`。
 
-左侧导航的「CI 全景」打开 <http://127.0.0.1:4329/xieshu/ci/>：按仓库观察多个 GitHub 项目的 Actions 运行统计、触发链、时间线、workflow 明细与失败记录。数据由服务端经 `gh` CLI 读取并短缓存，页面按所选间隔轮询实时刷新；项目清单可在页面上添加或移除，保存在仓库根的 `.xieshu/ci-projects.json`，默认预填本仓与验证仓；workflow 职责说明以 profile 配置为准，重新装配即生效。该插件只读取 GitHub，不写入任何仓库。
+左侧导航的「CI 运行」打开 <http://127.0.0.1:4329/xieshu/ci/>：按仓库观察多个 GitHub 项目的 Actions 运行统计、触发链、时间线、workflow 明细与失败记录。数据由服务端经 `gh` CLI 读取并短缓存，页面按所选间隔轮询实时刷新。接入项目自动纳入，额外关注的仓库可在页面上添加或移除，保存在仓库根的 `.xieshu/ci-projects.json`，默认预填本仓与验证仓；workflow 职责说明以 profile 配置为准，重新装配即生效。该插件只读取 GitHub，不写入任何仓库。
 
 打开 <http://127.0.0.1:4328/xieshu/experiments/>。点「运行本版试验」会执行当前候选的微编排场景，基线仅记录版本。清单按场景保存测试名和实际结论，可从 [试验归档](delivery-cli.md#每次迭代的流程试验) 核对运行证据。
 
@@ -60,7 +76,7 @@ npm run workbench -- --profile observe --port 4329
 
 工作台默认读取仓库共享的 Git 试验目录、主工作树的 `.xieshu/reports` 和已获取的 `experiment-history` 分支。运行 `npm run workbench:sync` 后点击刷新，可看到远端新增记录。自定义报告根目录和端口可用 `npm run workbench -- --reports /path/to/reports --port 4329`。agent 可读取相同地址下的 `api/runs` 及 `api/runs/<key>`。
 
-从左侧导航进入「真实交付」，上方保留所选任务的会话绑定、候选、CI 和 GitHub 合并信息。下方左栏在项目下拉框下选择任务，默认是「全部项目」；下拉框合并已接入项目与交付记录里的仓库，已接入但尚无交付的项目也会列出。选择仓库后只显示该项目的任务，没有记录时清空上一任务的摘要、事件轨迹和详情，并提示「该项目暂无交付记录」。选择写入链接的 `repo` 参数；任务、Run、事件直链、复制事件链接、刷新和浏览器前进后退都保留当前项目，旧的只含 `delivery`、`runId` 或 `event` 的链接仍按「全部项目」打开。没有装配项目接入插件时选项来自交付记录，浏览不受影响。中栏默认显示完整交付时间线，右栏展示所选事件详情。轨迹行首是事件号和层次，事件名称下方是说明，状态图标和文字靠右。Temporal 沿用 Workflow 历史编号；外部记录使用带 Orca 或 GitHub 前缀的工作台编号，GitHub 检查步骤沿用作业内步骤号。行间时间表示相邻记录的时间差，缺少时间的记录单列。「只看签收重点」按会话与候选、检查与批准、合并与终态三个环节列出相应事件。[试点 PR #4 的完整时间线](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01)
+从左侧导航进入「交付记录」，上方保留所选任务的会话绑定、候选、CI 和 GitHub 合并信息。下方左栏在项目下拉框下选择任务，默认是「全部项目」；下拉框合并已接入项目与交付记录里的仓库，已接入但尚无交付的项目也会列出。选择仓库后只显示该项目的任务，没有记录时清空上一任务的摘要、事件轨迹和详情，并提示「该项目暂无交付记录」。选择写入链接的 `repo` 参数；任务、Run、事件直链、复制事件链接、刷新和浏览器前进后退都保留当前项目，旧的只含 `delivery`、`runId` 或 `event` 的链接仍按「全部项目」打开。没有装配项目接入插件时选项来自交付记录，浏览不受影响。中栏默认显示完整交付时间线，右栏展示所选事件详情。轨迹行首是事件号和层次，事件名称下方是说明，状态图标和文字靠右。旧版 Temporal 签收记录沿用 Workflow 历史编号；外部记录使用带 Orca 或 GitHub 前缀的工作台编号，GitHub 检查步骤沿用作业内步骤号。行间时间表示相邻记录的时间差，缺少时间的记录单列。「只看签收重点」按会话与候选、检查与批准、合并与终态三个环节列出相应事件。[试点 PR #4 的完整时间线](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01)
 
 普通 PR 的门禁摘要按同一 Run 的门禁清单和候选展示发布、首轮检查、批准、批准后重测与合并证据。若存在匹配当前完整 40 位候选 SHA 的 `gate-report.json` 或控制端权威绑定冲突，门禁摘要同步只读展示分项通过数、跳过数、耗时、可展开 `gateId` 明细、冲突警示与 `/xieshu/repo-governance/` 直链；缺失回执或 SHA 不一致时保持原样，不展示旧绿灯。点击检查链接可直接查看对应的 Actions 轮次。关联信息不匹配时，工作台保留缺项，可回到原始事件查证。
 
@@ -68,13 +84,13 @@ npm run workbench -- --profile observe --port 4329
 
 选择一行后，右栏保留事件的来源、精确时间、类型和全部已公开字段。完整 Temporal 历史还可按输入、判断、输出回看步骤，点击关联事件核对前因后果。展开「查看事件投影 JSON」可核对页面使用的数据，复制事件链接可直达该事件及当前筛选。在窄屏上用「任务」「事件轨迹」「事件详情」切换。[试点 PR #4 的合并回执](http://127.0.0.1:4328/xieshu/experiments/deliveries?delivery=v2-claude-sum-iterable-01&event=46)
 
-观察正在交付的任务时，让工作台连接交付 CLI 使用的 Temporal 服务。例如，在运行 `npm run task` 的机器上启动只读工作台：
+观察正在交付的任务时，用 `XIESHU_PROJECT_STATE` 指向守护进程使用的登记库，组合装配项目接入页。
 
 ```sh
-npm run workbench -- --profile observe --port 4329 --temporal-address 127.0.0.1:7233
+XIESHU_PROJECT_STATE=/path/to/registry.sqlite npm run workbench -- --profile observe --project-admin --port 4329
 ```
 
-启动器也接受 `TEMPORAL_ADDRESS`。打开「真实交付」，刷新后即可看到该服务中的协枢任务。任务详情随运行显示 PR、候选完整 SHA、CI 及当前等待状态。事件直链的 `runId` 和事件号共同标识一次执行中的事件。任务入口可查看最新执行。连接中断时仍可打开本地签收记录。
+打开「交付记录」，刷新后可查看登记库中的协枢任务。任务详情随运行显示 PR、候选完整 SHA、CI 及当前等待状态。事件直链的 `runId` 和事件号共同标识一次执行中的事件。任务入口可查看最新执行。登记库不可读时仍可打开本地签收记录。
 
 已签收的任务来自当前版本的 `docs/history/*-signoff.json`。同一 Workflow 在列表中占一行，同一 Run 已有归档时优先使用签收证据。签收新任务时按现有索引格式记录 Workflow ID、Run ID、会话指纹、候选、重点事件编号及原件的 SHA-256。主工作树的 `.xieshu/signoff/<workflowId>/` 可保留 Temporal 历史 `history-final.json`、Orca 原件 `orca-create.json` 和 `session-candidate.json`、GitHub 原件 `candidate-ci.json` 和 `github-final.json`。工作台核对文件摘要及其与本单的关联。缺少完整历史的机器仍可查看索引留下的签收摘要和本机留存的其他来源。agent 可以读取同一入口下的 `api/deliveries`、`api/deliveries/<workflowId>` 及 `api/deliveries/<workflowId>/events/<key>`。Temporal 使用事件编号，外部来源使用时间线返回的稳定标识，例如 `github-merged`。[签收索引示例](../history/claude-task-signoff.json)
 
@@ -86,7 +102,7 @@ npm run workbench -- --profile observe --port 4329 --temporal-address 127.0.0.1:
 
 ```sh
 npm run workbench                                   # 主工作台，导航含「工作树」
-npm run workbench -- --profile observe              # 观察工作台，含「工作树」与「调查详情」
+npm run workbench -- --profile observe              # 观察工作台，含「工作树」与「调查研究」
 npm run project -- worktree-inventory               # 只读盘点
 npm run project -- worktree-name backfill           # 存量补名试算，不改 Orca
 npm run project -- worktree-name backfill --apply   # 按试算结果补名并记录
@@ -134,17 +150,17 @@ npm run workbench -- --profile communication --port 4329     # 只启动任务�
 
 打开 <http://127.0.0.1:4328/xieshu/communication/>，按仓库选择事项。受管项目的新单工作树工单派发确认后自动接入任务对话，右栏先展示启动事件。原主 Agent 提交首版草稿后，右栏展示版本、已定事项和未决问题。从绑定起，工作台与原主会话并行受理留言和答复。定稿前也可以对草稿条目提议修改或在请求卡里答复。提交答复后状态依次变为「答复已保存」「任务主 Agent 已读」「已回传结果」。交付结果可附合并或部署的原始回执。页面可见时每 3 秒刷新，提交结果不明时沿用原操作键重试，不会重复记录。
 
-工作台与原会话分别取得机器授权。会话 Hook 自动取件，原主会话在实际收到后显式确认已读，再关联原答复回传结果。「容器配置」只读展示多端并行。原会话确认定稿回执时拿到直达该事项的链接。命令行、接口与排障见[操作指南](operator-communication.md)，装配与验收见[任务对话插件](../reference/dsh-plugins-catalog.md#任务对话)。
+工作台与原会话分别取得机器授权。会话 Hook 自动取件，原主会话在实际收到后显式确认已读，再关联原答复回传结果。「项目配置」只读展示多端并行。原会话确认定稿回执时拿到直达该事项的链接。命令行、接口与排障见[操作指南](operator-communication.md)，装配与验收见[任务对话插件](../reference/dsh-plugins-catalog.md#任务对话)。
 
 ## 容器配置
 
 保存后若看到「回执待核对」，保留页面和原修改再次保存。同一目标、修订号和内容会沿用原操作键。收到有效修订号与覆盖内容后，页面才会显示保存成功。遇到修订冲突时重新读取配置再调整。
 
-「容器配置」位于 `/xieshu/config/`，可查看项目与容器编排、护栏、澄清设置及全局偏好。它随 `observe` 和 `experiment` 装配，也可用 `--profile container-config` 单独启动。编辑前让工作台和 4330 使用同一登记库，并配置宿主凭据。[容器配置工作台与本地 CLI](project-onboarding.md#容器配置工作台与本地-cli)
+「项目配置」位于 `/xieshu/config/`，可查看项目与容器编排、护栏和澄清设置。全局偏好位于「平台配置」(`/xieshu/config/platform`)。它随 `observe` 和 `experiment` 装配，也可用 `--profile container-config` 单独启动。编辑前让工作台和 4330 使用同一登记库，并配置宿主凭据。[容器配置工作台与本地 CLI](project-onboarding.md#容器配置工作台与本地-cli)
 
 ## Agent 配置
 
-「Agent 配置」页在 `/xieshu/agents/` 展示全局和已登记仓库的配置。它随 `observe`、`experiment` 装配，也可用 `--profile agent-profiles` 独立启动，或以 `--agent-profiles` 与其他页面组合。先运行 `npm run project -- communication serve`，按授权范围为宿主配置工作台凭据。全局配置要求凭据覆盖全部已登记仓库。[装配与接口](../reference/dsh-plugins-catalog.md#agent-配置)
+「Agent 管理」页在 `/xieshu/agents/` 展示全局和已登记仓库的配置。它随 `observe`、`experiment` 装配，也可用 `--profile agent-profiles` 独立启动，或以 `--agent-profiles` 与其他页面组合。先运行 `npm run project -- communication serve`，按授权范围为宿主配置工作台凭据。全局配置要求凭据覆盖全部已登记仓库。[装配与接口](../reference/dsh-plugins-catalog.md#agent-配置)
 
 ```sh
 npm run project -- agents catalog

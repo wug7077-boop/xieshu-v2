@@ -1837,6 +1837,7 @@
     "feature": "项目管理",
     "title": "管理宿主",
     "selectors": {
+      "reg.dd350f938957": "工作台按登记项目列出工单，确认决定复用原键，版本变化拒绝旧预览",
       "reg.4e2571365ee0": "AC1-AC3: 工单定稿只读接口支持未接入预览、三态差异和剥离宿主会话回读",
       "reg.2d88b0c6f3aa": "AC4: 项目列表返回 issuePolicy 与 admission.requireApprovedRevision 生效值和来源，容器配置链接跟随装配状态",
       "reg.43cb422470cd": "AC5: 工单只读查询在工单号非正整数、仓库格式非法或含额外字段时返回 400 且不调用 CLI",
@@ -1845,8 +1846,10 @@
       "reg.1c2b353ee7e6": "loads project administration alone and retains both registrations across disposal and reassembly",
       "reg.eafde44b92ac": "serves only repository names without creating a registry, and accepts only same-origin reads",
       "reg.e28bb84e46d9": "unloading closes project routes while an accepted command finishes in the controller",
+      "reg.00195ab096f7": "基础项目可从页面接入和恢复，不允许单 PR 项目绕过凭证或提交半组控制仓参数",
       "reg.371318a6dd42": "旧文档治理派发与进度查询前端接口已退役，不触发控制端 CLI",
       "reg.dfa28904a56a": "用户级注入清单和仅含 ID 的回执都能显示启动器、授权和通信事件名称",
+      "reg.717bba8c3f80": "项目列表淘汰旧巡检项并精简待处理记录，保留其他阻塞和原登记证据",
       "reg.dfeacc47521c": "项目暂停在控制端超时或停机时返回 503 和原操作键，零子进程",
       "reg.c1a6a8836de9": "项目暂停通过工作台 HTTP 写入项目登记，重试返回原回执"
     }
@@ -2097,6 +2100,8 @@
       "reg.d041be1c07a9": "external Git hook paths stay in place and paused dependencies remain protected",
       "reg.a263e73d0703": "project doctor and injection status expose the same manifest through the control CLI",
       "reg.742e960f6d15": "uninstall write failure requires recovery and a live owner cannot be replaced",
+      "reg.3bb744e759e7": "基础项目不把未配置的单 PR 和依赖检查列为注入缺失",
+      "reg.227bd884eb7a": "外部管理的 Skill 目录链接标明冲突来源，注入计划不会沿链接写入",
       "reg.caf3ee05df48": "用户级启动器与已有文件冲突时保留三端 Hook 配置",
       "reg.acba22724a7b": "用户级注入升级旧命令，切换发布与登记库只更新两个启动器"
     },
@@ -2136,7 +2141,8 @@
       "reg.15bfd01db71b": "pausing during live readiness validation prevents a new reservation",
       "reg.6e89059a8375": "recent candidate failure is visible while incompatible merge configuration blocks admission",
       "reg.6077386945cb": "recovers a lost PR response without repeating a managed GitHub mutation",
-      "reg.b48743726d99": "已有项目只在显式核对新 workflow blob 与当前真实 PR 回执后更新登记"
+      "reg.b48743726d99": "已有项目只在显式核对新 workflow blob 与当前真实 PR 回执后更新登记",
+      "reg.7805c8544b5a": "新预留不记录旧引擎地址，旧预留按原清单回读"
     }
   },
   "test/project.test.mjs": {
@@ -2729,7 +2735,7 @@
     "title": "已装配入口",
     "selectors": {
       "reg.e666e4578227": "document-governance and repo-governance share /xieshu/governance/ 308 redirect cleanly across mount/dispose order",
-      "reg.2827816ec5e3": "precommit standalone profile serves /xieshu/precommit/ without adding an independent sidebar menu item"
+      "reg.2827816ec5e3": "precommit standalone profile serves /xieshu/precommit/ with the gate management menu item"
     },
     "runtime": {
       "reg.dc2e597cc162": "the default observe profile only links to its mounted pages",
@@ -2763,6 +2769,7 @@
     "feature": "工作台导航",
     "title": "外壳导航",
     "selectors": {
+      "reg.5897513071d5": "工作台按仓库隔离任务和待答卡片，资源预留不会成为运行任务",
       "reg.09e3f31a307c": "可用入口包含未知键名时自动忽略，其余已知入口正常渲染",
       "reg.f34ae1bdc0fe": "未知页面标识且无可用入口时，品牌链接安全回退到根路径不崩溃"
     }
