@@ -12,13 +12,13 @@ export function registerSources(catalog) {
   const agent = (id,names)=>modules(id,'src/agents',names);
   add('dbMain','src/control/store');
   add('imconn','src/adapters/channels');
-  add('ui4328','packages/project-console/http.mjs','packages/workbench-shell/control-page.mjs');
+  add('ui4328','packages/daemon-client/index.mjs','packages/project-console/http.mjs','packages/workbench-shell/control-page.mjs');
   add('cli','bin/product-flows.mjs','.dependency-cruiser.cjs');
-  modules('cli','scripts','generate-architecture-html generate-governance-overview check-static-js-ts check-lockfile-integrity check-no-test-only');
-  modules('ghActions','scripts','check-gates check-code-governance run-integration run-unit-shard');
+  modules('cli','scripts','generate-architecture-html generate-governance-overview check-static-js-ts check-lockfile-integrity check-no-test-only retirement-checks');
+  modules('ghActions','scripts','check-gates check-code-governance run-governance run-integration run-unit-shard');
   modules('experimentTrace','scripts','baseline-4449faf baseline-4449faf-hooks baseline-4449faf-intake');
   add('cli','examples/quality/python/alarms.py','examples/quality/python/decoder.py');
-  modules('experimentTrace','src/lab','trace report kernel-scenarios');
+  modules('experimentTrace','src/lab','report kernel-scenarios');
   modules('hookUser','scripts','hook-closure benchmark-hook-cold-start');
   modules('wfV2','src/github','activities api candidate-check');
   modules('projectAdmin','src/github','project-checks project-remote');
@@ -29,7 +29,7 @@ export function registerSources(catalog) {
   agent('orcaRun','issue-continuation-orca');
   agent('issueObserver','issue-observer');
   agent('hookUser','git-hook-check');
-  agent('projectAdmin','project-registry');
+  agent('projectAdmin','project-registry registry-location');
   agent('worktrees','workspace-writer writer-claims delivery-writer-binding');
   control('bus4330','communication-access communication-drive communication-hook-runtime communication-hook communication-native-turn communication-schedule-guard communication-transcript');
   control('workers','orchestrator/adapters/managed-github orchestrator/adapters/managed-orca');
@@ -37,7 +37,7 @@ export function registerSources(catalog) {
   control('investigations','clarification-evidence clarification-files clarification-hook-runtime clarification-hook clarification-inventory clarification-publication clarification-remote clarification-session investigation-approval investigation-events investigation-release investigation-wake requirement-clarification');
   control('hookUser','codex-hook-file hook-registry-read pretool-guard-hook pretool-guard-runtime session-hook-config session-hook-runtime stop-guard-hook stop-guard-runtime stop-guard-smoke');
   control('containerConfig','config-authority config-inspect config-migration config-read container-config');
-  control('repoGovernance','code-governance-cache code-governance-cli code-governance document-governance repo-governance');
+  control('repoGovernance','code-governance-cache code-governance-cli code-governance document-governance governance-flow repo-governance');
   control('gateDiagnostics','gate-diagnose gate-publication-evidence gate-publication-probe gate-smoke-transport gate-smoke');
   add('gateDiagnostics','src/control/gate-providers');
   control('wfV2','dual-candidate issue-admission issue-approval issue-candidate-count issue-merge-readback run-writer');
@@ -46,7 +46,7 @@ export function registerSources(catalog) {
   control('worktrees','worktree-inventory worktree-naming');
   domain('wfV2','author-feedback candidate-marker initial-publication issue-card issue-task issue-worker-report merge-receipt shadow');
   domain('investigations','clarification-draft clarification-hook clarification-json-stream');
-  domain('repoGovernance','code-governance document-audit document-governance');
+  domain('repoGovernance','code-governance document-audit document-governance gate-plan');
   domain('hookUser','guard-floor path-policy pretool-guard-hook stop-guard-hook');
   domain('bus4330','communication main-agent-drive');
   domain('issueObserver','issue-observer');
