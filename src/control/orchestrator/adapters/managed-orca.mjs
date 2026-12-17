@@ -47,7 +47,7 @@ function deliveryPathPolicy(registry, project, workflowId) {
   const floor = singlePrPathFloor(registry, project);
   return bindPathPolicy(repository, workflowId, {
     rules: [], exceptions: [], ...project.pathPolicy, ...(floor && { floor }),
-  }, project.pathAllowlist?.enabled ? { mode: 'strict', paths: project.pathAllowlist.paths } : { mode: 'open' });
+  }, { mode: 'open' });
 }
 
 async function planDelivery(registry, run, host) {

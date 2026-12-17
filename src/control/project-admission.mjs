@@ -112,7 +112,7 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
     const policy = project.pathPolicy ?? {rules: [], exceptions: []};
     return bindPathPolicy(repository, operation.workflowId.slice(0, -'-intake'.length),
       floor ? {...policy, floor} : policy,
-      project.pathAllowlist?.enabled ? {mode: 'strict', paths: project.pathAllowlist.paths} : {mode: 'open'});
+      {mode: 'open'});
   }
   try {
     const {current, previous} = whileAdmitted((current, previous) => ({current, previous}));

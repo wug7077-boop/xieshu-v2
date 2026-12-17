@@ -33,7 +33,7 @@ export function configStore(db, atomic, hasTable, migration) {
   const global = scope('global_config', ['scope_key']);
   const project = scope('project_config', ['project_id']);
   const container = scope('container_config_overrides', ['project_id', 'container_id']);
-  function validateChildren(projectId, {profile, pathPolicy, pathAllowlist}, projectConfig, proposed) {
+  function validateChildren(projectId, {profile, pathPolicy}, projectConfig, proposed) {
     // Tombstoned children retain their override for history but no longer inherit project settings.
     const activeChildren = !migration && !proposed ? " AND state<>'tombstone'" : '';
     const containers = db.prepare(`SELECT container_id, business_type, config_json FROM containers
@@ -46,7 +46,7 @@ export function configStore(db, atomic, hasTable, migration) {
       })).filter(child => proposed ? child.containerId === proposed.containerId
         : Object.keys(child.overrides).length > 1 || (!migration && child.declared?.guardFloor !== undefined));
     const conflicts = validateParentChangeImpact({
-      containers, projectConfig, projectPathPolicy: pathPolicy, projectPathAllowlist: pathAllowlist,
+      containers, projectConfig, projectPathPolicy: pathPolicy,
     });
     if (conflicts.length) {
       throw Object.assign(configError('config-child-conflict', '配置与容器约束冲突'), {conflicts});

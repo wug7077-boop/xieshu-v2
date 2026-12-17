@@ -1479,7 +1479,7 @@ test('configuration HTTP checks scopes and atomically applies optimistic idempot
   assert.equal(override.body.source['review.dispatchEnabled'], 'container');
   assert.deepEqual(override.body.effectivePathFloor.allow, ['src/a']);
 
-  const incompatible = {...store.get(repository), pathAllowlist: {enabled: true, paths: ['src/b']}};
+  const incompatible = {...store.get(repository), pathPolicy: {rules: [{path: 'src/a'}]}};
   assert.throws(() => store.save(incompatible), {code: 'config-child-conflict'});
   // Reproduce a conflicting path policy left by a writer that did not validate children.
   db.prepare('UPDATE projects SET data=? WHERE repository=?').run(JSON.stringify(incompatible), repository);
@@ -1575,129 +1575,27 @@ test('project pause enforces repository grants and records idempotent changes', 
   assert.deepEqual(changes.map(change => change.entityKind), ['project']);
 });
 
-test('path allowlist writes atomically with receipts and ordered SSE changes', async t => {
-  const {store, db, server, credential, post} = await workbenchControlFixture(t);
-  const workbench = credential('workbench', repository, 'allowed');
-  const operator = credential('operator', repository, 'operator');
-  const highWater = () => db.prepare('SELECT max(change_seq) AS seq FROM change_stream').get().seq;
-  const start = highWater();
-  const route = 'projects/path-allowlist';
-  const paths = {repository, enabled: true, paths: 'test/demo.mjs\nREADME.md\nREADME.md', operationKey: 'allowlist'};
-  const receipt = await post(workbench, route, paths);
-  assert.equal(receipt.status, 200);
-  assert.deepEqual(receipt.body.pathAllowlist, {enabled: true, paths: ['README.md', 'test/demo.mjs']});
-  assert.deepEqual(store.get(repository).pathAllowlist, receipt.body.pathAllowlist);
-
-  // Both actors may use the same operation key in their own scope.
-  const disabled = await post(operator, route, {...paths, enabled: false, paths: ''});
-  assert.equal(disabled.status, 200);
-  assert.deepEqual(disabled.body.pathAllowlist, {enabled: false, paths: []});
-  assert.deepEqual(await post(workbench, route, {...paths, repository: repository.toUpperCase()}), receipt);
-  const conflict = await post(workbench, route, {...paths, paths: '../outside'});
-  assert.deepEqual([conflict.status, conflict.body.code], [409, 'idempotency-payload-mismatch']);
-
-  db.exec(`CREATE TRIGGER reject_receipt BEFORE INSERT ON command_receipts
-    BEGIN SELECT RAISE(ABORT, 'fixture: receipt write failed'); END`);
-  assert.equal((await post(workbench, route, {...paths, operationKey: 'rollback'})).status, 500);
-  assert.deepEqual(store.get(repository).pathAllowlist, disabled.body.pathAllowlist);
-  assert.equal(highWater(), start + 2);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM command_receipts WHERE scope_key='workbench-commands'").get().n, 2);
-
-  const query = new URLSearchParams({repository, afterSeq: start});
-  const stream = await fetch(server.url + '/v1/events?' + query, {
-    headers: {authorization: 'Bearer ' + workbench}, signal: AbortSignal.timeout(5000),
-  });
-  assert.equal(stream.status, 200);
-  const changes = [];
-  let pending = '';
-  for await (const chunk of stream.body) {
-    pending += Buffer.from(chunk).toString();
-    const frames = pending.split('\n\n');
-    pending = frames.pop();
-    for (const frame of frames) {
-      const [id, event, data] = frame.split('\n');
-      if (event !== 'event: change') continue;
-      const change = JSON.parse(data.slice(6));
-      assert.equal(id, 'id: ' + change.changeSeq);
-      changes.push([change.changeSeq, change.entityKind, change.repository]);
-    }
-    if (changes.length >= 2) break;
-  }
-  assert.deepEqual(changes, [
-    [start + 1, 'project', repository],
-    [start + 2, 'project', repository],
-  ]);
-});
-
-test('path allowlist uses one SQLite transaction without savepoints', async t => {
-  const {credential, post} = await workbenchControlFixture(t);
-  const token = credential('workbench', repository, 'allowed');
-  const statements = [];
-  const exec = DatabaseSync.prototype.exec;
-  t.mock.method(DatabaseSync.prototype, 'exec', function (sql) {
-    statements.push(sql);
-    return exec.call(this, sql);
-  });
-
-  const payload = {repository, enabled: true, paths: 'README.md'};
-  const keyed = {...payload, operationKey: 'path-allowlist'};
-  for (const body of [payload, keyed, keyed]) {
-    statements.length = 0;
-    const response = await post(token, 'projects/path-allowlist', body);
-    assert.equal(response.status, 200, JSON.stringify(response.body));
-    assert.deepEqual(statements, ['BEGIN IMMEDIATE', 'COMMIT']);
-  }
-});
-
-test('path allowlist rejects unauthorized and invalid HTTP requests', async t => {
+test('retired project allowlist route cannot change project configuration', async t => {
   const {store, credential, post} = await workbenchControlFixture(t);
-  const workbench = credential('workbench', repository, 'allowed');
-  const operator = credential('operator', repository, 'operator');
-  const issue = 326;
-  const {threadId} = communicationThreadId(repository, {issue});
-  const denied = [
-    [credential('agent', repository, 'agent', {issue, threadId, session}), {'x-xieshu-session': session}],
-    [credential('reader', repository, 'reader')],
-    [credential('source', repository, 'source')],
-    [credential('controller', repository, 'controller', {issue, threadId})],
-    [credential('workbench', 'other/repo', 'other')],
-    [workbench, {'x-xieshu-entry': 'main-agent'}],
-    [operator, {'x-xieshu-entry': ''}],
-  ];
-  const route = 'projects/path-allowlist';
-  const paths = {repository, enabled: true, paths: 'README.md', operationKey: 'invalid-allowlist'};
-  for (const [token, headers] of denied) {
-    const response = await post(token, route, paths, headers);
-    assert.deepEqual([response.status, response.body.code], [403, 'scope-denied']);
-  }
-  assert.equal((await post(workbench, route, {...paths, repository: 'unknown/repo'})).status, 403);
-  for (const invalid of [{repository: undefined}, {repository: 'bad'}, {operationKey: false}, {confirmed: true},
-    {enabled: 'on'}, {paths: ['README.md']}, {paths: undefined}]) {
-    assert.equal((await post(workbench, route, {...paths, ...invalid})).status, 400);
-  }
-  for (const invalid of ['../outside', '  \n']) {
-    const response = await post(workbench, route, {...paths, paths: invalid});
-    assert.deepEqual([response.status, response.body.code], [422, 'invalid-path-allowlist']);
-  }
-  store.put({state: 'installing', profile: {repository}});
-  assert.equal((await post(workbench, route, paths)).status, 422);
-  assert.equal(store.get(repository).pathAllowlist, undefined);
+  const before = store.get(repository);
+  const token = credential('operator', repository, 'operator');
+  const response = await post(token, 'projects/path-allowlist', {
+    repository, enabled: true, paths: 'README.md', operationKey: 'allowlist',
+  });
+  assert.deepEqual([response.status, response.body.code], [404, 'not-found']);
+  assert.deepEqual(store.get(repository), before);
 });
 
 test('removed projects deny workbench writes and receipt replay', async t => {
   const {store, credential, post} = await workbenchControlFixture(t);
   const token = credential('workbench', repository, 'allowed');
   const pause = {repository, operationKey: 'pause'};
-  const allowlist = {repository, enabled: true, paths: 'README.md', operationKey: 'allowlist'};
   assert.equal((await post(token, 'projects/pause', pause)).status, 200);
-  assert.equal((await post(token, 'projects/path-allowlist', allowlist)).status, 200);
 
   store.put({state: 'removed', profile: {repository}});
   for (const [route, body] of [
     ['projects/pause', pause],
     ['projects/pause', {...pause, operationKey: 'new-pause'}],
-    ['projects/path-allowlist', allowlist],
-    ['projects/path-allowlist', {...allowlist, operationKey: 'new-allowlist'}],
   ]) {
     const response = await post(token, route, body);
     assert.deepEqual([response.status, response.body.code], [403, 'scope-denied']);

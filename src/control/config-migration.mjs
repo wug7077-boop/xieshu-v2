@@ -365,7 +365,7 @@ function planMigration(source, inspection, targets) {
       const context = {
         businessType, projectConfig,
         declared: floor.declared === null ? undefined : {guardFloor: floor.declared},
-        projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
+        projectPathPolicy: project.pathPolicy,
       };
       guarded({scope}, () => {
         const values = compareContainerFloor(context, floor, project, containerPlan);
@@ -693,7 +693,7 @@ function verifyEffectiveConfigs(db, targets, records, conflicts) {
       const {project, config} = projects.get(projectId);
       resolveContainerConfig({
         businessType, projectConfig: config, declared: JSON.parse(config_json), overrides: parsedOverride,
-        projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
+        projectPathPolicy: project.pathPolicy,
       });
     });
   }

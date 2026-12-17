@@ -422,7 +422,7 @@ test('父层写入发现既有子容器覆盖与当前路径策略冲突时回�
   const {projectId} = store.save(project(repo));
   store.putContainerConfigOverride(projectId, defaultContainer, {set: {guardFloor: {allow: ['src/a']}}},
     {expectedRevision: 0});
-  const conflicting = {...store.get(repo), pathAllowlist: {enabled: true, paths: ['src/b']}};
+  const conflicting = {...store.get(repo), pathPolicy: {rules: [{path: 'src/a'}]}};
   db.prepare('UPDATE projects SET data=? WHERE repository=?').run(JSON.stringify(conflicting), repo);
   assert.throws(() => store.putProjectConfig(projectId, {set: {'review.dispatchEnabled': false}}, {expectedRevision: 0}),
     {status: 422, code: 'config-child-conflict'});
@@ -468,7 +468,7 @@ test('删除所有者前清配置，外键拒绝时回滚配置与 change_stream
 test('authoritative paths use the explicit override, reject conflicting parent paths, and preserve the override on refresh', t => {
   const filename = registry(t);
   const store = connect(t, openProjectStore(filename));
-  const paths = {enabled: true, paths: ['src/a', 'src/b']};
+  const paths = {enabled: true, paths: ['src/a']};
   const {projectId} = store.save({...project(repo), pathAllowlist: paths});
   store.putConfigMigration({migrationKey: containerConfigMigrationKey, phase: 'cutover-frozen'});
   const {changed, ...override} = store.putContainerConfigOverride(projectId, defaultContainer,
@@ -477,18 +477,13 @@ test('authoritative paths use the explicit override, reject conflicting parent p
   assert.deepEqual(singlePrPathFloor(store, store.get(repo)), {deny: ['.github/workflows/'], allow: ['src/b']});
   const before = store.get(repo);
   const watermark = store.readChanges().watermark;
-  for (const change of [
-    {pathAllowlist: {enabled: true, paths: ['src/a']}},
-    {pathPolicy: {rules: [{path: 'src/b'}]}},
-  ]) {
-    assert.throws(() => store.save({...before, ...change}), error => {
-      assert.equal(error.status, 422);
-      assert.equal(error.code, 'config-child-conflict');
-      assert.deepEqual(error.conflicts.map(({containerId, businessType, code}) => [containerId, businessType, code]),
-        [[defaultContainer, 'single-pr', 'guard-floor-violation']]);
-      return true;
-    });
-  }
+  assert.throws(() => store.save({...before, pathPolicy: {rules: [{path: 'src/b'}]}}), error => {
+    assert.equal(error.status, 422);
+    assert.equal(error.code, 'config-child-conflict');
+    assert.deepEqual(error.conflicts.map(({containerId, businessType, code}) => [containerId, businessType, code]),
+      [[defaultContainer, 'single-pr', 'guard-floor-violation']]);
+    return true;
+  });
   assert.deepEqual(store.get(repo), before);
   assert.equal(store.readChanges().watermark, watermark);
   assert.deepEqual(store.containerConfigOverride(projectId, defaultContainer), override);

@@ -1,13 +1,12 @@
 import { parsePathPolicy } from '../domain/path-policy.mjs';
 import { createHash } from 'node:crypto';
-import { parsePathAllowlist, parseProject, projectDigest, requireSinglePrProfile } from '../domain/project.mjs';
+import { parseProject, projectDigest } from '../domain/project.mjs';
 import { api } from '../github/api.mjs';
 import { inspectWorkflow, observeProject, proveCandidate } from '../github/project-checks.mjs';
 import { readProjectChange, readRepoFile, refTip, repositoryInfo, submitProjectChange, workflowPath } from '../github/project-remote.mjs';
 import { inspectOperations, inspectProjectWriters, inspectWiring, isReadinessBlocker, observeBasicProject,
   projectHealth } from './project-health.mjs';
-import { isProjectGitHooksEnabled, issueRevisionAdmissionSetting } from './config-read.mjs';
-import { pathScopeHookUpgradeRequired, pathScopeNeedsCurrentHooks, requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
+import { issueRevisionAdmissionSetting } from './config-read.mjs';
 
 const fail = message => { throw new Error(message); };
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -123,39 +122,6 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       if (project.issuePolicy !== mode) store.put({...project, issuePolicy: mode});
       return {repository: project.profile.repository, state: project.state, issuePolicy: mode};
     });
-  }
-  /** 只影响之后登记的新普通工单；名单和开关一起保存，无效输入不写入。省略名单时沿用已保存的清单。 */
-  function setPathAllowlist(repository, enabled, text, commit = action => store.transaction(action)) {
-    const reject = message => { throw Object.assign(new Error(message), {status: 422, code: 'invalid-path-allowlist'}); };
-    if (typeof enabled !== 'boolean') reject('路径白名单开关须为 on 或 off');
-    let supplied;
-    let invalidPaths;
-    if (text !== undefined) {
-      try { supplied = [...parsePathAllowlist(text)]; }
-      catch (error) { invalidPaths = error; }
-    }
-    // Parse outside the lock and let the commit check any existing receipt before reporting validation errors.
-    const apply = hooksChecked => commit(() => {
-      if (invalidPaths) reject(invalidPaths.message);
-      const project = store.get(repository);
-      if (!project) reject('项目尚未登记');
-      if (!['active', 'paused'].includes(project.state)) reject('项目接入验收后才可配置路径白名单');
-      const paths = supplied ?? project.pathAllowlist?.paths ?? requireSinglePrProfile(project.profile).allowedPaths;
-      if (enabled && !paths.length) reject('启用路径白名单时清单不能为空');
-      if (enabled && pathScopeNeedsCurrentHooks({allowlist: paths}) && !hooksChecked) {
-        throw pathScopeHookUpgradeRequired(project.profile.repository);
-      }
-      store.put({...project, pathAllowlist: {enabled, paths}}, {inTransaction: true});
-      return {repository: project.profile.repository, state: project.state, pathAllowlist: {enabled, paths}};
-    });
-    const project = enabled && !invalidPaths && store.get(repository);
-    if (!project || !['active', 'paused'].includes(project.state)) return apply(false);
-    const pin = {allowlist: supplied ?? project.pathAllowlist?.paths ?? project.profile.allowedPaths};
-    if (!pathScopeNeedsCurrentHooks(pin)) return apply(false);
-    const canonical = project.profile.repository;
-    return requireCurrentPathScopeHooks(canonical, pin, {
-      installationRequested: () => isProjectGitHooksEnabled(store, canonical, 'single-pr-default'),
-    }).then(() => apply(true), error => commit(() => { throw error; }));
   }
   function setPathPolicy(repository, value) {
     return store.transaction(() => {
@@ -502,5 +468,5 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
     });
   }
   return {planOnboard, planOffboard, apply, verify, pause, doctor, list, discardSlices, updateOperations,
-    setIssuePolicy, setPathAllowlist, setPathPolicy};
+    setIssuePolicy, setPathPolicy};
 }

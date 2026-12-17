@@ -262,7 +262,7 @@ test('gate readback works with optional delivery and diagnostic services on the 
   const context = await json('gate-context', from);
   assert.equal(context.registry, statePath);
   assert.equal(context.pathPolicy, null);
-  assert.deepEqual(context.pathAllowlist, {enabled:false, paths:['README.md']});
+  assert.equal('pathAllowlist' in context, false);
   assert.equal(context.job, 'candidate-test');
   assert.deepEqual(context.tasks, [
     {issue:55, workflowId, policy:{state:'pinned', ...policy}},
@@ -343,7 +343,7 @@ test('the gate page retires path-allowlist form and api/gate-allowlist while pre
     new URLSearchParams({repository}))).json();
 
   for (const repository of [pilot, tunnel]) {
-    assert.deepEqual((await context(repository)).pathAllowlist, {enabled: false, paths: ['README.md']});
+    assert.equal('pathAllowlist' in await context(repository), false);
   }
   const page = await (await fetch(origin + mount)).text();
   assert.doesNotMatch(page, /id="gate-allowlist-paths"/);

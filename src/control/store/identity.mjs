@@ -390,9 +390,8 @@ export function profileContainers(db, profile, {preserveGitHooks = true} = {}) {
 }
 
 export function validateContainerFloor(project, config, inheritProfile = false) {
-  const allow = project.pathAllowlist?.enabled ? project.pathAllowlist.paths : undefined;
   const deny = project.pathPolicy?.rules?.map(rule => rule.path) ?? [];
-  const layers = {platform: {deny: ['.github/workflows/']}, project: {allow, deny}};
+  const layers = {platform: {deny: ['.github/workflows/']}, project: {deny}};
   const declared = inheritProfile && singlePrContainerConfig(project.profile)?.guardFloor;
   if (declared) {
     const base = mergeGuardFloor({...layers, container: declared});
@@ -413,7 +412,7 @@ export function singlePrPathFloor(store, project) {
     businessType: 'single-pr', declared: config,
     overrides,
     projectConfig: store.projectConfig(identity.projectId).document,
-    projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
+    projectPathPolicy: project.pathPolicy,
   }).effectivePathFloor;
 }
 

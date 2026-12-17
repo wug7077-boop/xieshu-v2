@@ -97,15 +97,15 @@ test('规则目录覆盖交付和交卷前规则，各视图只取自己的作�
   assert.deepEqual(Object.values(stages), ['提交前', '交卷前', '候选推送前', '合并前']);
   for (const rule of rules) {
     assert.ok(rule.name && rule.purpose && rule.effect[0] && rule.timing && rule.records && rule.source, rule.id);
-    assert.ok(['worktree', 'project', 'candidate'].includes(rule.scope), rule.id);
+    assert.ok(['worktree', 'project', 'task', 'candidate'].includes(rule.scope), rule.id);
   }
   // 三条本地规则随项目级安装归入项目规则；只有交卷自检仍按工作树核对。
   assert.deepEqual(rules.filter(rule => rule.scope === 'worktree').map(rule => rule.id), ['agent-stop-guard']);
   assert.deepEqual(rules.filter(rule => rule.scope === 'candidate').map(rule => rule.id), ['merge-approval']);
   const projects = projectEntries(rules, stateFor({run: null}));
   assert.deepEqual(projects.map(entry => entry.rule.id),
-    ['staged-diff', 'sensitive-hint', 'block-direct-push', 'sensitive-path', 'allowed-paths', 'required-ci']);
-  assert.deepEqual(projects.map(entry => entry.stage), ['提交前', '提交前', '候选推送前', '候选推送前', '候选推送前', '合并前']);
+    ['staged-diff', 'sensitive-hint', 'block-direct-push', 'sensitive-path', 'required-ci']);
+  assert.deepEqual(projects.map(entry => entry.stage), ['提交前', '提交前', '候选推送前', '候选推送前', '合并前']);
   assert.deepEqual(projects.filter(entry => entry.rule.edit === 'hooks').map(entry => entry.rule.id),
     ['staged-diff', 'sensitive-hint', 'block-direct-push']);
 });
@@ -315,17 +315,16 @@ test('项目规则逐条平级显示，编辑能力决定入口，夹具规则�
   const states = stateFor({run: runFrom('ordinary-checking-ci', {until: 194, candidateSha: ordinary.repaired, phase: 'checking-ci'})});
   const projects = projectEntries(catalog, states);
   assert.deepEqual(projects.map(entry => entry.rule.id),
-    ['staged-diff', 'sensitive-hint', 'block-direct-push', 'sensitive-path', 'allowed-paths', 'required-ci', 'future-gate']);
+    ['staged-diff', 'sensitive-hint', 'block-direct-push', 'sensitive-path', 'required-ci', 'future-gate']);
   for (const entry of projects) {
     const facts = factsOf(entry);
     assert.ok(facts['策略来源'], entry.rule.id);
     assert.ok(facts['已有配置操作'], entry.rule.id);
     assert.equal(entry.summary.length > 0, true);
   }
-  assert.equal(projects.find(entry => entry.rule.id === 'allowed-paths').rule.edit, undefined);
+  assert.equal(projects.some(entry => entry.rule.id === 'allowed-paths'), false);
   assert.equal(projects.find(entry => entry.rule.id === 'required-ci').rule.edit, undefined);
   assert.equal(projects.find(entry => entry.rule.id === 'sensitive-path').rule.edit, undefined);
-  assert.match(factsOf(projects.find(entry => entry.rule.id === 'allowed-paths'))['已有配置操作'], /不提供该规则的编辑入口/);
   assert.match(factsOf(projects.find(entry => entry.rule.id === 'future-gate'))['已有配置操作'], /不提供该规则的编辑入口/);
   // 交付检查同样按目录收录，无专用投影的规则按声明显示且不标通过。
   const summary = deliverySummary(catalog, states);
@@ -346,7 +345,7 @@ test('项目当前设置与已登记工单的固定范围分开显示', () => {
   const state = stateFor({run, project: edited,
     policy: taskPolicy({mode: 'strict', digest: strict.digest, allowlist: strict.allowlist})});
   const projects = projectEntries(rules, state);
-  assert.deepEqual(projects.find(entry => entry.rule.id === 'allowed-paths').summary, ['关闭 · 1 条路径']);
+  assert.equal(projects.some(entry => entry.rule.id === 'allowed-paths'), false);
   assert.match(factsOf(projects.find(entry => entry.rule.id === 'sensitive-path'))['当前设置'], /开启 · 版本/);
   const summary = deliverySummary(rules, state);
   const facts = factsOf(entryOf(summary, 'allowed-paths'));
@@ -441,7 +440,7 @@ test('证据或策略字段缺省时，门禁推导与聚焦均安全降级不�
   const summary = deliverySummary(rules, state);
   assert.equal(summary.kind, 'none');
   const projects = projectEntries(rules, state);
-  assert.deepEqual(projects.find(entry => entry.rule.id === 'allowed-paths').summary, ['关闭 · 0 条路径']);
+  assert.equal(projects.some(entry => entry.rule.id === 'allowed-paths'), false);
 
   // 各规则 focus 在缺 blocks/scopeRejections/gateEvidence 时均安全返回 null，不抛异常。
   const sensitive = rules.find(rule => rule.id === 'sensitive-path');

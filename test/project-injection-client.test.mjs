@@ -34,7 +34,10 @@ test('项目扫描、切换及共享底座窗口分别呈现该作用域的 Code
       scope, repository,
       sharedDependencies: {count: 0, projects: []},
       items: [
-        ...(repository ? [{id: 'stop-hook-codex', scope: 'repository', status: 'missing', advisory: true}] : []),
+        ...(repository ? [
+          {id: 'stop-hook-codex', scope: 'repository', status: 'missing', advisory: true},
+          {id: 'document-governance', scope: 'repository', status: 'missing', advisory: true},
+        ] : []),
         {id: 'hook-launcher', scope: 'user', status: launcherStatus},
         {id: 'user-codex-hook-trust', scope: 'user', status: 'pass'},
         {id: hookId, scope: 'user', event: 'Stop', ...(installed
@@ -58,18 +61,23 @@ test('项目扫描、切换及共享底座窗口分别呈现该作用域的 Code
     selected = repo;
     panel.render(repo);
   }
-  const itemStatus = (list, id) => list.children.find(row => row.dataset.item === id).dataset.status;
+  const itemStatus = (list, id) => list.children.find(row => row.dataset.item === id)?.dataset.status;
   const projectItems = node('shared-injection-items');
+  const alerts = node('shared-injection-alerts');
 
   await panel.scan([enabled, disabled], selected);
   await t.test('扫描后两张项目卡各自采用有效的运行状态', () => {
     assert.deepEqual(requests, [disabled, enabled]);
     assert.equal(itemStatus(projectItems, hookId), 'disabled');
+    assert.equal(alerts.hidden, false);
+    assert.equal(itemStatus(node('document-governance-status'), 'document-governance'), 'missing');
+    assert.equal(itemStatus(node('local-injection-items'), 'document-governance'), undefined);
     assert.equal(node('injection-state').className, 'warn');
     assert.equal(panel.attention(disabled), '注入待补齐（1 项）');
     assert.equal(panel.attention(enabled), '');
     select(enabled);
-    assert.equal(itemStatus(projectItems, hookId), 'pass');
+    assert.equal(itemStatus(projectItems, hookId), undefined);
+    assert.equal(alerts.hidden, true);
     assert.equal(node('injection-state').className, 'pass');
   });
 
@@ -79,10 +87,11 @@ test('项目扫描、切换及共享底座窗口分别呈现该作用域的 Code
     const dialogItems = node('injection-dialog-content').children.at(-1);
     assert.equal(itemStatus(dialogItems, hookId), 'unknown');
     node('close-injection').onclick();
-    for (const [repo, status] of [[disabled, 'disabled'], [enabled, 'pass']]) {
+    for (const [repo, status] of [[disabled, 'disabled'], [enabled, undefined]]) {
       select(repo);
       assert.equal(itemStatus(projectItems, hookId), status);
       assert.equal(itemStatus(projectItems, 'hook-launcher'), 'conflict');
+      assert.equal(alerts.hidden, false);
       assert.equal(panel.attention(repo), '注入存在冲突');
     }
   });

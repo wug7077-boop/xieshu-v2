@@ -63,7 +63,7 @@ function configTarget(store, scope, {repository, containerId}, {writable}) {
     view(document) {
       const {values, sources, guardFloor, effectivePathFloor} = resolveContainerConfig({
         businessType, declared, overrides: document, projectConfig: store.projectConfig(projectId).document,
-        projectPathPolicy: project.pathPolicy, projectPathAllowlist: project.pathAllowlist,
+        projectPathPolicy: project.pathPolicy,
       });
       const effective = {...values, guardFloor: guardFloor.effective};
       const source = {...sources, guardFloor: guardFloor.overrides ? 'container'
