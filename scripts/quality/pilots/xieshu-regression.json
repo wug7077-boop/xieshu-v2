@@ -346,6 +346,7 @@
     "feature": "仓库治理",
     "title": "规则执行",
     "selectors": {
+      "reg.941e623c9e15": "本机计划只启动一次编排器，缺少逐项回执和工作树变化均不能沿用旧绿灯",
       "reg.25d11b847c49": "AC1: 独立于 DSH 宿主跑通 plan-adapt -> init -> apply-manifest -> gate -> run-gates -> verify 与 docs check/apply/verify 闭环",
       "reg.a06ac7c40bdc": "AC2: SQLite DELETE + FK、同键幂等与 409、waiver propose 仅 pending、4330 approve 后 verify 通过、revoke 后报 unapproved-waiver",
       "reg.8bcb6f3bd57b": "AC3: PreToolUse 三端精准拦截直改 docs/code-governance.json（主树/非受管树放行），且 apply-manifest 可覆写含冲突标记的旧清单",
@@ -357,6 +358,7 @@
     "feature": "仓库治理",
     "title": "治理约束",
     "selectors": {
+      "reg.2f010aa2e67f": "执行计划区分 PR 专项与队列，拒绝依赖环、缺证、越界范围和旧基线",
       "reg.739b3e5fe197": "enums, C0 boundary, and universal template registry (AC1 / AC4) code-governance.mjs has zero I/O or cross-layer static imports (C0 boundary)",
       "reg.6266930ef850": "enums, C0 boundary, and universal template registry (AC1 / AC4) exports frozen domain enumerations with expected members",
       "reg.97dcdac67bfc": "enums, C0 boundary, and universal template registry (AC1 / AC4) generic-repo@1 and node-js-ts@1 (with publishable trait) inherit slots cleanly without single-repo hardcoding",
@@ -2509,7 +2511,10 @@
     "feature": "仓库治理",
     "title": "治理交互",
     "selectors": {
-      "reg.1d419dcee3a0": "缺基线、缺采集、只读接口失败及错误仓库回执均不能补成零通过或沿用旧证据"
+      "reg.b4e706786fa5": "门禁执行图分时机显示依赖、告警、上游阻塞与手动专项",
+      "reg.1d419dcee3a0": "缺基线、缺采集、只读接口失败及错误仓库回执均不能补成零通过或沿用旧证据",
+      "reg.c25b02294d98": "全仓门禁执行图能切换入口、回读直链，切仓后不沿用上仓依赖",
+      "reg.4640ac7fed8b": "七个速览卡分别进入本类执行图，保留勾选并区分清单时机、工作流和核验依据"
     }
   },
   "test/repo-governance-host.test.mjs": {
@@ -2517,9 +2522,11 @@
     "feature": "仓库治理",
     "title": "治理宿主",
     "selectors": {
+      "reg.27b814fc05de": "云端计划只合并同一快照的两份回执，最新重测未完成时不回退到旧尝试",
       "reg.af6e83930df6": "AC2: (repository, commitSha) CI gate-report 持久化只读缓存命中零重复拉取且首屏非阻塞补拉",
       "reg.7287b6ad27f2": "治理派工先登记意图，并发与丢失回执只能核对同一请求",
-      "reg.a6ad171eff4a": "丢失治理派工回执后只凭原工作树、会话与带原操作键的首条简报恢复，证据冲突不重发"
+      "reg.a6ad171eff4a": "丢失治理派工回执后只凭原工作树、会话与带原操作键的首条简报恢复，证据冲突不重发",
+      "reg.9a51b5f4d9eb": "门禁执行图只读解析工作流事件、Git 钩子、编排器和各检查直接引用的模块"
     }
   },
   "test/session-hook-json-preservation.test.mjs": {

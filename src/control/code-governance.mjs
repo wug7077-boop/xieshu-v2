@@ -5,7 +5,7 @@
  * - 多仓 matrix 聚合与 4330 HTTP 控制面适配器
  * 所有规则判定统一委托给 src/domain/code-governance.mjs 纯函数，不加载 DSH/Cordis。
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
   closeSync,
@@ -13,15 +13,22 @@ import {
   existsSync,
   fstatSync,
   mkdirSync,
+  mkdtempSync,
+  lstatSync,
+  readlinkSync,
   openSync,
   readdirSync,
   readFileSync,
+  readSync,
   renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
+import { parse as parseYaml } from 'yaml';
+import { assessGatePlan, buildGatePlans, GATE_PLAN_PATH, joinGateReports } from '../domain/gate-plan.mjs';
 import {
   listGovernanceTemplates,
   parseCodeGovernanceManifest,
@@ -170,10 +177,57 @@ export function resolveRepoRoot(dir) {
   return top ? path.resolve(top) : abs;
 }
 
-/**
- * 只读采集仓库静态快照：文件树、package.json#scripts、.github/workflows/*.yml、当前提交 SHA。
- */
-export function collectRepoSnapshot(repoDir, { commitSha } = {}) {
+function worktreeDigest(cwd) {
+  // HEAD 外还要区分暂存、未暂存与新文件。只对变化的文件读取内容。
+  const staged = readGitOutput(cwd, ['diff', '--cached', '--raw', '--no-abbrev', '-z', 'HEAD']);
+  const changed = readGitOutput(cwd, ['ls-files', '--modified', '--others', '--exclude-standard', '-z']);
+  if (staged === null || changed === null) return null;
+  const hash = createHash('sha256').update(staged);
+  for (const rel of changed.split('\0').filter(Boolean).sort()) {
+    const file = path.join(cwd, rel);
+    const stat = lstatSync(file, { throwIfNoEntry: false });
+    hash.update(JSON.stringify([rel, stat?.mode, stat?.size]));
+    if (!stat) continue;
+    if (stat.isSymbolicLink()) hash.update(readlinkSync(file));
+    else if (stat.isFile()) {
+      const fd = openSync(file, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW | fsConstants.O_NONBLOCK);
+      try {
+        const buffer = Buffer.allocUnsafe(Math.min(stat.size || 1, 65536));
+        let size;
+        while ((size = readSync(fd, buffer)) > 0) hash.update(buffer.subarray(0, size));
+      } finally {
+        closeSync(fd);
+      }
+    } else return null;
+  }
+  return hash.digest('hex');
+}
+
+function planSnapshot(cwd, manifestPath) {
+  const raw = readSafeUtf8File(path.join(cwd, GATE_PLAN_PATH));
+  const manifest = readSafeUtf8File(path.join(cwd, manifestPath));
+  if (!raw || !manifest) return {};
+  try {
+    return {
+      gatePlan: JSON.parse(raw),
+      planDigest: createHash('sha256').update(manifest).update('\0').update(raw).digest('hex'),
+      worktreeDigest: worktreeDigest(cwd),
+    };
+  } catch {
+    return {};
+  }
+}
+
+function workflowEvents(raw) {
+  try {
+    const on = parseYaml(raw, { maxAliasCount: 0, logLevel: 'error' })?.on;
+    return typeof on === 'string' ? [on] : Array.isArray(on) ? on : Object.keys(on ?? {});
+  } catch {
+    return [];
+  }
+}
+
+export function collectRepoSnapshot(repoDir, { commitSha, manifestPath = DEFAULT_MANIFEST_PATH } = {}) {
   const cwd = resolveRepoRoot(repoDir);
   let files;
   const gitList = readGitOutput(cwd, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']);
@@ -213,6 +267,7 @@ export function collectRepoSnapshot(repoDir, { commitSha } = {}) {
     try {
       const raw = readFileSync(path.join(cwd, rel), 'utf8');
       workflows[rel] = parseWorkflowSummary(raw);
+      if (fileSet.has(GATE_PLAN_PATH)) workflows[rel].events = workflowEvents(raw);
     } catch {
       workflows[rel] = { jobs: {}, raw: '' };
     }
@@ -226,6 +281,7 @@ export function collectRepoSnapshot(repoDir, { commitSha } = {}) {
 
   return {
     files: [...fileSet].sort(),
+    ...(fileSet.has(GATE_PLAN_PATH) && planSnapshot(cwd, manifestPath)),
     packageScripts,
     workflows,
     ...(resolvedSha !== undefined && { commitSha: resolvedSha }),
@@ -597,6 +653,10 @@ export function applyCodeGovernanceManifest({
     };
   }
 
+  if (validation.manifest.entrypoints.includes(GATE_PLAN_PATH)) {
+    const raw = readSafeUtf8File(path.join(rootDir, GATE_PLAN_PATH));
+    buildGatePlans(validation.manifest, raw && JSON.parse(raw));
+  }
   const serialized = serializeCodeGovernanceManifest(validation.manifest);
   atomicWriteJson(absPath, serialized);
   return {
@@ -770,8 +830,81 @@ function summarizeOutputTail(stdout, stderr, maxChars = 600) {
 }
 
 /**
- * 零入侵外层门禁执行器：按 docs/code-governance.json 逐条执行各门禁命令，统一采集退出码与耗时并输出标准 gate-report.json。
+ * 从已登记的编排器和执行计划计算指定时机应执行的门禁，不触发项目命令。
  */
+export function planCodeGovernanceGates({ cwd, manifestPath = DEFAULT_MANIFEST_PATH, timing = 'local-ci' }) {
+  const root = resolveRepoRoot(cwd);
+  const { manifest } = readRawManifest(root, manifestPath);
+  if (!manifest?.entrypoints.includes(GATE_PLAN_PATH)) throw new Error('清单尚未登记 ' + GATE_PLAN_PATH);
+  const snapshot = collectRepoSnapshot(root, { manifestPath });
+  const plans = buildGatePlans(manifest, snapshot.gatePlan, snapshot.workflows);
+  if (!Object.hasOwn(plans, timing)) throw new Error('无效执行时机 ' + timing);
+  return { ...plans[timing], commitSha: snapshot.commitSha, planDigest: snapshot.planDigest };
+}
+
+export function projectGatePlans(cwd, manifest, snapshot, repository, ciReport) {
+  if (!manifest?.entrypoints.includes(GATE_PLAN_PATH)) return null;
+  try {
+    const plans = buildGatePlans(manifest, snapshot.gatePlan, snapshot.workflows);
+    const local = readSafeUtf8File(path.join(cwd, DEFAULT_GATE_REPORT_PATH));
+    let localReport;
+    try { if (local) localReport = parseGateReport(local); } catch { /* 不采信损坏回执 */ }
+    return Object.values(plans).map(plan => {
+      const report = plan.timing === 'local-ci' ? localReport
+        : ciReport?.execution?.timing === plan.timing ? ciReport : null;
+      const assessed = assessGatePlan(plan, report, { ...snapshot, repository });
+      return { ...assessed, hasReceipt: Boolean(report), generatedAt: report?.generatedAt };
+    });
+  } catch (error) {
+    return { error: error.message };
+  }
+}
+
+function runPlannedGates({ rootDir, manifest, manifestPath, repository, outputPath, timeoutMs, env, resolvedSha }) {
+  const before = collectRepoSnapshot(rootDir, { manifestPath });
+  const plan = buildGatePlans(manifest, before.gatePlan, before.workflows)['local-ci'];
+  if (!before.worktreeDigest) throw new Error('无法固定本机工作树摘要');
+  const runId = randomUUID();
+  const temp = mkdtempSync(path.join(tmpdir(), 'xieshu-gates-'));
+  const file = path.join(temp, 'gate-report.json');
+  const absOut = path.resolve(rootDir, outputPath);
+  try {
+    // 先清除上一轮的通过结论。即使入口中断、超时或不产出报告，也只会看到本轮缺证。
+    atomicWriteJson(absOut, { schemaVersion: 1, mode: 'local', repository, commitSha: resolvedSha, gates: [],
+      execution: { version: 1, timing: 'local-ci', runId, attempt: 1, testedSha: resolvedSha,
+        planDigest: before.planDigest, worktreeDigest: before.worktreeDigest } });
+    const limit = timeoutMs ?? 900_000;
+    const grouped = process.platform === 'linux' && existsSync('/usr/bin/timeout');
+    const args = grouped ? ['--kill-after=5s', String(limit / 1000), '/bin/sh', '-c', plan.command] : ['-c', plan.command];
+    const run = spawnSync(grouped ? '/usr/bin/timeout' : '/bin/sh', args, {
+      cwd: rootDir, timeout: grouped ? limit + 10_000 : limit, stdio: ['ignore', 2, 2],
+      env: { ...env, XIESHU_GATE_REPORT: file, XIESHU_GATE_RUN_ID: runId,
+        XIESHU_REPOSITORY: repository, XIESHU_WORKTREE_DIGEST: before.worktreeDigest },
+    });
+    if (run.error) throw run.error;
+    const raw = readSafeUtf8File(file);
+    if (!raw) throw new Error(`${plan.command} 缺少本轮逐项回执（exit=${run.status}）`);
+    const report = parseGateReport(raw);
+    const after = planSnapshot(rootDir, manifestPath);
+    if (before.worktreeDigest !== after.worktreeDigest || before.planDigest !== after.planDigest
+        || readGitOutput(rootDir, ['rev-parse', 'HEAD'])?.trim() !== resolvedSha) {
+      throw new Error('执行期间工作树、提交或计划发生变化，请按新输入重跑');
+    }
+    const assessment = assessGatePlan(plan, report, { ...before, repository, commitSha: resolvedSha, runId, attempt: 1 });
+    if (report.execution?.runId !== runId || (run.status !== 0 && assessment.ok)) {
+      throw new Error('总入口退出状态或运行标识与回执不一致');
+    }
+    if (readLocalGateReport(rootDir, outputPath).report?.execution?.runId !== runId) {
+      throw new Error('已有新一轮执行，旧回执不能覆盖');
+    }
+    atomicWriteJson(absOut, report);
+    return { ok: assessment.ok && run.status === 0, tier: manifest.tier, mode: 'local',
+      reportPath: absOut, report, problems: assessment.problems };
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+}
+
 export function runCodeGovernanceGates({
   cwd,
   manifestPath = DEFAULT_MANIFEST_PATH,
@@ -781,7 +914,7 @@ export function runCodeGovernanceGates({
   mode = 'local',
   outputPath = DEFAULT_GATE_REPORT_PATH,
   commitSha,
-  timeoutMs = 120_000,
+  timeoutMs,
   env = process.env,
 } = {}) {
   const rootDir = resolveRepoRoot(cwd);
@@ -793,6 +926,13 @@ export function runCodeGovernanceGates({
   const resolvedSha = commitSha ?? readGitOutput(rootDir, ['rev-parse', 'HEAD'])?.trim();
   if (!resolvedSha || !SHA40_RE.test(resolvedSha)) {
     throw new Error('无法解析当前 Git 提交的 40 位 commitSha，请确认工作树已有提交或显式传入 commitSha');
+  }
+
+  if (manifest.entrypoints.includes(GATE_PLAN_PATH)) {
+    if (mode !== 'local' || timings?.some(t => t !== 'local-ci') || gateIds?.length) {
+      throw new Error('计划仓库只通过 run-gates 运行本机总入口。单项诊断请用项目命令，云端请按事件验真');
+    }
+    return runPlannedGates({ rootDir, manifest, manifestPath, repository, outputPath, timeoutMs, env, resolvedSha });
   }
 
   const timingFilter = Array.isArray(timings) && timings.length > 0 ? new Set(timings) : null;
@@ -824,7 +964,7 @@ export function runCodeGovernanceGates({
       cwd: rootDir,
       env,
       encoding: 'utf8',
-      timeout: timeoutMs,
+      timeout: timeoutMs ?? 120_000,
       maxBuffer: 8 * 1024 * 1024,
     });
     const durationMs = Math.max(0, Math.round(performance.now() - start));
@@ -899,6 +1039,9 @@ export function verifyCodeGovernance({
   repository,
   mode = 'local',
   reportPath,
+  qualityReportPath,
+  ciTiming,
+  expectedExecution,
   binding,
   approvedWaivers,
   now = new Date().toISOString(),
@@ -906,15 +1049,20 @@ export function verifyCodeGovernance({
   const rootDir = resolveRepoRoot(cwd);
   const resolved = resolveBindingAndWaivers({ store, repository, binding, approvedWaivers });
   const manifestPath = resolved.binding.manifestPath ?? DEFAULT_MANIFEST_PATH;
-  const repoSnapshot = collectRepoSnapshot(rootDir);
+  const repoSnapshot = collectRepoSnapshot(rootDir, { manifestPath });
   const current = readRawManifest(rootDir, manifestPath);
   const reportInfo = readLocalGateReport(rootDir, reportPath);
+  if (qualityReportPath) {
+    reportInfo.report = joinGateReports(parseGateReport(reportInfo.report),
+      parseGateReport(readLocalGateReport(rootDir, qualityReportPath).report));
+  }
   const result = verifyGovernanceCompliance({
     binding: resolved.binding,
     approvedWaivers: resolved.approvedWaivers,
     manifest: current.raw,
     repoSnapshot,
     report: reportInfo.report,
+    ciTiming, expectedExecution,
     mode,
     now,
   });
@@ -939,11 +1087,11 @@ export function inspectCodeGovernance({
   now = new Date().toISOString(),
 } = {}) {
   const rootDir = resolveRepoRoot(cwd);
-  const snapshot = collectRepoSnapshot(rootDir);
   const binding = store && repository ? store.codeGovernanceBinding(repository) : null;
   const waivers = store && repository ? store.codeGovernanceWaivers(repository) : [];
   const approvedWaivers = store && repository ? store.approvedCodeGovernanceWaivers(repository) : [];
   const manifestPath = binding?.manifestPath ?? DEFAULT_MANIFEST_PATH;
+  const snapshot = collectRepoSnapshot(rootDir, { manifestPath });
   const manifestInfo = readRawManifest(rootDir, manifestPath);
   const reportInfo = readLocalGateReport(rootDir, reportPath);
 
@@ -1158,6 +1306,8 @@ function pickMatchingGateReport(filePaths, candidateSha, repository) {
       continue;
     }
     if (parsed.mode === 'ci') return parsed;
+    // 本机含暂存或未提交修改的结果只在原工作树展示。
+    if (parsed.execution && parsed.execution.worktreeDigest !== createHash('sha256').digest('hex')) continue;
     localMatch ??= parsed;
   }
   return localMatch;

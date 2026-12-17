@@ -275,6 +275,11 @@ function renderOverview() {
           'aria-label': `进入单仓 ${row.repository}`,
           onClick: () => openRepoDetail(row.repository, { fromOverview: true }),
         }, '进入单仓'),
+        el('button', {
+          type: 'button', className: 'btn btn-sm rg-open-flow',
+          'aria-label': `查看 ${row.repository} 门禁执行图`,
+          onClick: () => openRepoDetail(row.repository, { fromOverview: true, flow: true }),
+        }, '门禁执行图'),
       ),
     );
   }));
@@ -628,6 +633,320 @@ function renderPrerequisites() {
   ));
 }
 
+const FLOW_LABELS = new Map([
+  ['check-architecture', '架构边界'], ['check-table-ownership', '数据表归属'],
+  ['check-convergence-baseline', 'A–G 收敛基线'], ['check-dead-modules', '孤儿模块'],
+  ['check-shared-sync', '共享文件同步'], ['check-package-exports', '包导出与语法'],
+  ['check-lockfile-integrity', '依赖锁文件'], ['check-static-js-ts', '语法与导出'],
+  ['check-no-test-only', '独占测试标记'], ['check-code-governance', '代码治理'],
+  ['generate-architecture-html', '架构图同步'], ['hook-closure', 'Hook 闭环'],
+  ['run-ci-gates', '综合检查与测试'], ['run-unit-shard', '单元测试分片'],
+  ['run-integration', '集成回归'], ['check:types', '静态类型检查'],
+  ['source-layers', '识别源码层级'], ['architecture-source', '解析源码依赖'],
+  ['package-verify', '严格锁文件与双包打包校验'], ['package-audit', '生产依赖审计'],
+  ['packed-assembly', '实包装配子集 · 01-packed-assembly'],
+  ['package-and-security', '打包与安全检查'], ['packed-assembly-e2e', '打包后端到端测试'],
+  ['postgres-integration', 'PostgreSQL 集成测试'], ['unit-tests', '单元测试'],
+  ['integration', '集成测试'], ['prepare', '准备检查'], ['delivery-checks', '交付检查'],
+]);
+
+function flowName(file) {
+  return file?.split('/').pop().replace(/\.[cm]?js$/, '');
+}
+
+function flowLabel({ file, id, minio }) {
+  if (id === 'postgres-integration' && minio) return 'PostgreSQL + MinIO 集成测试';
+  const name = flowName(file);
+  return FLOW_LABELS.get(name) ?? FLOW_LABELS.get(id) ?? name ?? id;
+}
+
+function flowItemTitle(item) {
+  if (!/^(gate|extra):/.test(item.id)) return item.title;
+  const id = item.id.slice(item.id.indexOf(':') + 1);
+  return FLOW_LABELS.get(flowName(item.anchor)) ?? FLOW_LABELS.get(id) ??
+    (item.title.includes(' · 仓内检查脚本 ') || item.title.includes(' · 适配模板槽位 ') ? id : item.title);
+}
+
+function flowStage(index, title, ...children) {
+  return el('section', { className: 'rg-flow-stage' },
+    el('h4', {}, el('span', { className: 'rg-flow-index' }, String(index)), title),
+    ...children);
+}
+
+function openPillarFlow(id) {
+  replaceParams({ tab: 'flow', pillar: id });
+  setActiveTab('flow', id);
+  byId('tab-btn-flow').scrollIntoView?.({ block: 'start' });
+}
+
+function hookSummary(hooks) {
+  if (!hooks) return '未能核对 Git 钩子目录';
+  if (!hooks.length) return '未发现可执行的 pre-commit 或 pre-push';
+  return '发现可执行钩子 · ' + hooks.map(name => name === 'pre-commit'
+    ? '提交前（pre-commit）' : '推送前（pre-push）').join('、');
+}
+
+function renderPillarFlow(detail, pillar, mount, fileLink) {
+  const items = detail.items.filter(item => item.pillar === pillar.id);
+  const flow = detail.gateFlow;
+  const manifest = detail.manifest;
+  const body = el('div', { 'aria-live': 'polite' });
+  const selector = el('select', {
+    'aria-label': '选择' + pillar.shortLabel + '治理项',
+    dataset: { flowItems: pillar.id },
+    onChange: event => showItem(items[Number(event.target.value)]),
+  }, items.map((item, index) => el('option', { value: String(index) },
+    (item.isGap ? '缺口 · ' : '') + flowItemTitle(item))));
+  mount.replaceChildren(el('div', { className: 'rg-flow-filter' },
+    el('strong', {}, pillar.label), items.length > 0 && selector,
+    items.length > 0 && el('button', { type: 'button', className: 'rg-flow-link',
+      onClick: () => focusPillar(pillar.id) }, '查看本类清单 →')), body);
+  if (!items.length) {
+    body.append(el('p', { className: 'rg-muted' }, pillar.description,
+      '。当前没有可核对的治理项，请先核对策略绑定和仓内清单。'));
+    return;
+  }
+
+  function showItem(item) {
+    const gate = [...(manifest?.gates ?? []), ...(manifest?.extraGates ?? [])]
+      .find(g => item.id === 'gate:' + g.id || item.id === 'extra:' + g.id);
+    const timings = (detail.timings ?? []).filter(t => item.timings?.includes(t.id));
+    const routes = (flow?.routes ?? []).filter(route => gate && (route.command === gate.command ||
+      route.checks.some(check => check.id === gate.id)));
+    const refs = new Set(gate ? [gate.id] : []);
+    for (const orch of manifest?.orchestrators ?? []) {
+      if (gate && orch.gates?.includes(gate.id)) refs.add(orch.id);
+    }
+    const bindings = (manifest?.ciBindings ?? []).filter(binding => binding.gates.some(id => refs.has(id)));
+    const commands = new Set(routes.map(route => route.command));
+    if (item.command) commands.add(item.command);
+    const workflows = (flow?.workflows ?? []).filter(workflow =>
+      workflow.file === item.anchor
+      || bindings.some(b => b.workflow === workflow.file)
+      || workflow.jobs.some(job => job.commands.some(cmd => commands.has(cmd))));
+    const direct = routes.find(route => route.command === gate?.command);
+    const checks = direct?.checks.filter(check => check.id !== gate.id) ?? [];
+    const modules = new Set(routes.flatMap(route => route.modules
+      .filter(mod => route === direct || mod.users.includes(gate.id)).map(mod => mod.file)));
+    const entries = routes.map(route => el('div', { className: 'rg-flow-module' },
+      el('code', {}, route.command), route.runner && '→', route.runner && fileLink(route.runner),
+      route.tasks.length > 0 && route.command === item.command && route.tasks.join(' · ')));
+    if (item.command && !routes.some(route => route.command === item.command)) {
+      entries.push(el('code', {}, item.command));
+    }
+    for (const binding of bindings) {
+      entries.push(el('div', {}, '清单绑定 · ', fileLink(binding.workflow), ' → ', binding.job));
+    }
+    if (!entries.length) {
+      entries.push(el('span', {}, item.source === 'xieshu-injected' ? '协枢注入 · ' + item.title :
+        item.id === 'ci:gate-report-receipt' ? '按当前提交 SHA 核对云端回执' :
+        item.id.startsWith('manifest:') || item.id.startsWith('policy:') ? '控制端策略与仓内清单核对' :
+        '未找到已登记的检查入口，待核对'));
+    }
+    const results = Array.isArray(detail.gatePlans) && gate ? detail.gatePlans.flatMap(plan => {
+      const step = plan.steps.find(s => s.id === gate.id);
+      if (step) return [el('div', { className: 'rg-flow-module' }, PLAN_LABELS[plan.timing],
+        planStatus(step), step.scope, step.needs.length ? '等待 ' + step.needs.join('、') : '无前置')];
+      const manual = plan.manual.find(s => s.id === gate.id);
+      return manual ? [el('div', {}, '手动专项 · ' + manual.scope)] : [];
+    }) : [];
+    body.replaceChildren(
+      flowStage(1, '什么时候检查？',
+        el('div', {}, '清单时机 · ', timings.map(t => t.label).join(' / ') || '待核对'),
+        item.id === 'injected:l1-git-hooks' && el('div', {}, hookSummary(flow?.hooks)),
+        workflows.map(w => el('div', {}, '工作流事件 · ', fileLink(w.file), ' → ',
+          [w.pr && 'PR', w.queue && '合并队列'].filter(Boolean).join('、')))),
+      flowStage(2, '从哪里进入？', entries),
+      flowStage(3, '检查什么？',
+        el('strong', {}, flowItemTitle(item)),
+        gate?.description && !/^(适配模板槽位|仓内检查脚本)/.test(gate.description)
+          && !flowItemTitle(item).includes(gate.description) && el('p', {}, gate.description),
+        item.anchor && el('div', { className: 'mono rg-muted' }, item.anchor),
+        checks.length > 0 && el('div', {}, '相关检查 · ' + checks.map(flowLabel).join('、')),
+        modules.size > 0 && el('div', { className: 'rg-flow-module' }, '引用模块', [...modules].map(fileLink))),
+      flowStage(4, '核验依据是什么？', results,
+        el('div', { className: 'rg-flow-module' }, pill(item.status), item.detail ?? '暂无核验依据'),
+        gate?.testFiles?.length > 0 && el('div', { className: 'rg-flow-module' }, '自测文件', gate.testFiles.map(fileLink))));
+  }
+  showItem(items[0]);
+}
+
+const PLAN_LABELS = { 'local-ci': '本机验收', 'pr-ci': 'PR 与批准后重测', 'merge-queue': '合并队列' };
+
+function planStatus(step) {
+  const labels = { pass: '通过', fail: '失败', warn: '告警', blocked: '上游阻塞', skipped: '跳过', error: '异常', missing: '待取证' };
+  const kind = { blocked: 'needs-attention', warn: 'needs-attention', skipped: 'needs-attention', missing: 'disabled' };
+  return pill(kind[step.status] ?? step.status, labels[step.status]);
+}
+
+function renderPlan(detail) {
+  const plans = detail.gatePlans;
+  if (plans.error) return el('p', { className: 'rg-warn-text' }, plans.error);
+  const tabs = el('div', { className: 'rg-flow-filter' });
+  const body = el('div', { 'aria-live': 'polite' });
+  function show(plan) {
+    tabs.replaceChildren(...plans.map(p => el('button', {
+      type: 'button', className: 'rg-chip' + (p === plan ? ' is-active' : ''),
+      'aria-pressed': String(p === plan), dataset: { timing: p.timing }, onClick: () => show(p),
+    }, PLAN_LABELS[p.timing] + ' · ' + p.steps.length)));
+    const local = plan.timing === 'local-ci';
+    const orchestrators = detail.manifest?.orchestrators ?? [];
+    const main = orchestrators.find(o => o.command === plan.command);
+    const branches = new Map();
+    const groups = new Map();
+    for (const step of plan.steps) {
+      const separate = !local && main && !main.gates.includes(step.id);
+      const target = separate ? branches : groups;
+      const key = separate ? step.entry : step.level;
+      if (!target.has(key)) target.set(key, []);
+      target.get(key).push(step);
+    }
+    const count = plan.steps.filter(s => s.status === 'pass').length;
+    const warn = plan.steps.filter(s => s.status === 'warn').length;
+    const scope = id => plan.steps.find(s => s.id === id)?.scope ?? id;
+    const verified = plan.ok && (local || detail.ciReceipt?.verified);
+    const grid = steps => el('div', { className: 'rg-plan-grid' }, steps.map(s => {
+      const label = FLOW_LABELS.get(s.id);
+      return el('details', { className: 'rg-plan-step' },
+        el('summary', {}, planStatus(s), ' ', label ?? s.scope, s.advisory && ' · 仅告警',
+          s.needs.length > 0 && el('div', { className: 'rg-muted' }, s.needs.length <= 2
+            ? '等待 ' + s.needs.map(scope).join('、') : '等待 ' + s.needs.length + ' 项前置检查')),
+        label && el('div', {}, '范围 · ' + s.scope),
+        s.diagnostic && s.diagnostic !== s.entry && el('div', {}, '排查命令 · ', el('code', {}, s.diagnostic)),
+        s.counts && el('div', {}, s.counts.files + ' 个文件 · ' + s.counts.pass + ' 通过 · ' + s.counts.fail + ' 失败 · ' + s.counts.skipped + ' 跳过'),
+        el('code', {}, s.id), el('div', {}, '执行入口 · ' + s.entry),
+        el('div', {}, '等待 · ' + (s.needs.join('、') || '无')),
+        s.durationMs !== undefined && el('div', {}, '耗时 ' + (s.durationMs / 1000).toFixed(2) + ' 秒'));
+    }));
+    body.replaceChildren(el('div', { className: 'rg-plan-head' },
+      el('strong', {}, '主流程 · ' + plan.command),
+      pill(verified ? 'pass' : 'pending-verification', plan.hasReceipt
+        ? count + '/' + plan.steps.length + ' 通过' + (warn ? ' · ' + warn + ' 告警' : '') + (verified ? ' · 已核验' : ' · 待核验') : '暂无匹配回执'),
+      el('span', { className: 'rg-muted' }, '只等待列出的前置项，同层可按资源并行。')),
+    ...[...groups].map(([level, steps]) => flowStage(level, level === 1 ? '可直接启动' : level === groups.size ? '完成最后检查' : '按依赖接续', grid(steps))),
+    ...(branches.size ? [el('div', { className: 'rg-plan-branches' },
+      el('strong', {}, '并行专项 · ' + branches.size + ' 个独立作业'),
+      el('p', { className: 'rg-muted' }, '各作业独立准备环境和构建产物。批准后重测须使用本轮合并快照。'),
+      el('div', { className: 'rg-plan-grid' }, [...branches].map(([entry, steps]) =>
+        el('div', {}, el('h4', {}, flowLabel({ id: entry.split('#').pop() })), grid(steps)))))] : []),
+    ...(plan.manual.length ? [el('details', { className: 'rg-plan-manual' },
+      el('summary', {}, '手动专项 · ' + plan.manual.length + ' 项，不随总入口启动'),
+      plan.manual.map(s => el('div', {}, el('code', {}, s.command), ' · ' + s.scope)))] : []),
+    ...(plan.hasReceipt && plan.problems.length ? [el('p', { className: 'rg-warn-text' }, plan.problems.join('；'))] : []));
+  }
+  show(plans[0]);
+  return el('section', { className: 'rg-plan' }, tabs, body);
+}
+
+function renderGateFlow(detail, pillarId) {
+  let mount = byId('gate-flow');
+  const fileLink = file => {
+    const name = file.split('/').pop();
+    const href = githubBlobHref(detail.repository, detail.commitSha, file);
+    return href ? el('a', { className: 'mono', title: '查看 HEAD 中的 ' + file, href, target: '_blank', rel: 'noopener noreferrer' }, name)
+      : el('code', {}, name);
+  };
+  const pillar = detail.pillars?.find(p => p.id === pillarId);
+  const filters = byId('flow-scopes');
+  filters.replaceChildren(...[{ id: null, shortLabel: '全仓' }, ...(detail.pillars ?? [])].map(p => {
+    const active = p.id === (pillar?.id ?? null);
+    return el('button', {
+      type: 'button', className: 'rg-chip' + (active ? ' is-active' : ''),
+      'aria-pressed': String(active), dataset: { flowScope: p.id ?? 'all' },
+      onClick: () => openPillarFlow(p.id),
+    }, p.shortLabel ?? p.label);
+  }));
+  if (pillar) return renderPillarFlow(detail, pillar, mount, fileLink);
+  const flow = detail?.gateFlow;
+  if (!flow) {
+    mount.replaceChildren(el('p', { className: 'rg-muted' }, detail?.repoReachable === false
+      ? '本机源仓不可达，无法核对钩子、命令和工作流。' : '暂无门禁执行图数据，请刷新核验。'));
+    return;
+  }
+  const { hooks, workflows, routes, warnings } = flow;
+  const muted = text => el('span', { className: 'rg-muted' }, text);
+  const trigger = (title, ...children) => el('div', { className: 'rg-flow-trigger' },
+    el('strong', {}, title), el('div', {}, ...children));
+  const local = routes.filter(route => !route.workflow);
+  const cloud = workflows.map(({ file, pr, queue, jobs }) => {
+    const commands = new Set(jobs.flatMap(job => job.commands));
+    const common = local.filter(route => commands.has(route.command));
+    return el('details', {},
+      el('summary', {}, file.split('/').pop(), ' ',
+        pill('pending-verification', [pr && 'PR', queue && '合并队列'].filter(Boolean).join(' · ')),
+        common.length ? el('strong', {}, ' → ' + common.map(route => route.command).join('、')) :
+          ' · ' + jobs.map(flowLabel).join('、')),
+      fileLink(file),
+      jobs.map(job => el('div', { className: 'rg-muted' }, job.id, job.commands.length ? ' → ' + job.commands.join('、') : '')),
+    );
+  });
+  const triggers = flowStage(1, '什么时候跑？',
+    trigger('Git 钩子', hookSummary(hooks),
+      detail.items.some(item => item.id === 'injected:l1-git-hooks') &&
+        el('button', { type: 'button', className: 'rg-flow-link', onClick: () => focusPillar('hook') }, '查看 L1 护栏 →')),
+    trigger('本地 CI', local.length ? '手动运行 ' + local.slice(0, 2).map(route => route.command).join(' 或 ')
+      + (local.length > 2 ? ' 等命令' : '') : '未识别到本地检查入口'),
+    trigger('云端 CI', cloud.length ? cloud : '未识别到 PR 或合并队列工作流'));
+  if (detail.gatePlans) {
+    const wiring = el('div', {});
+    mount.replaceChildren(renderPlan(detail), el('details', { className: 'rg-plan-wiring' },
+      el('summary', {}, '查看实际接入 · Git 钩子、工作流、脚本与公共模块'), wiring));
+    mount = wiring;
+  }
+  mount.replaceChildren(triggers);
+  for (const warning of warnings) mount.append(el('p', { className: 'rg-warn-text' }, warning));
+  if (!routes.length) {
+    mount.append(muted('未找到已登记的编排器或可识别的 npm test / check 脚本。'));
+    return;
+  }
+
+  const steps = el('div', { 'aria-live': 'polite' });
+  const select = el('select', {
+    'aria-label': '选择要追踪的入口',
+    onChange: event => showRoute(routes[Number(event.target.value)]),
+  }, routes.map((route, i) => el('option', { value: String(i) }, route.command)));
+  const runner = el('div', { className: 'rg-flow-runner' });
+  mount.append(flowStage(2, '谁来调度？', el('div', { className: 'rg-flow-entry' }, select, runner)), steps);
+
+  function showRoute(route) {
+    const { checks, modules } = route;
+    const shared = workflows.filter(w => w.jobs.some(job => job.commands.includes(route.command)));
+    runner.replaceChildren(...[
+      route.runner && fileLink(route.runner),
+      route.workflow && fileLink(route.workflow),
+      route.declared && pill('disabled', '清单登记'),
+      shared.length ? pill('pending-verification', '本地与云端共用入口') : null,
+      route.tasks.length ? el('span', {}, '脚本线索 · ' + route.tasks.join(' · ')) : null,
+      route.description ? muted(route.description) : null,
+    ].filter(Boolean));
+    if (!checks.length) {
+      steps.replaceChildren(muted('没有识别到下级门禁。可切换入口，查看其他检查的调用关系。'));
+      return;
+    }
+    const cards = checks.map(check => {
+      const item = detail.items.find(row => row.id === 'gate:' + check.id || row.id === 'extra:' + check.id);
+      const used = modules.filter(mod => mod.users.includes(check.id));
+      return el('details', { className: 'rg-flow-check' },
+        el('summary', {}, el('strong', {}, flowLabel(check)), item?.isGap && pill('missing', '缺口'),
+          el('div', { className: 'rg-muted mono' }, check.file?.split('/').pop() ?? check.id)),
+        check.command && el('code', {}, check.command),
+        check.file && fileLink(check.file),
+        used.length > 0 && muted('引用 ' + used.map(mod => mod.file.split('/').pop()).join('、')),
+        item && el('button', { type: 'button', className: 'rg-flow-link', onClick: () => focusPillar(item.pillar) },
+          '查看机械治理清单 →'));
+    });
+    steps.replaceChildren(flowStage(3, `检查什么？ · ${checks.length} 项`,
+      el('div', { className: 'rg-flow-checks' }, cards)));
+    if (modules.length) steps.append(flowStage(4, `用到哪些底层模块？ · ${modules.length} 个`,
+      modules.map(mod => el('div', { className: 'rg-flow-module' },
+        fileLink(mod.file), muted(FLOW_LABELS.get(flowName(mod.file)) ?? ''),
+        '← ' + checks.filter(check => mod.users.includes(check.id)).map(flowLabel).join('、')))));
+  }
+  showRoute(routes[0]);
+  mount.append(el('p', { className: 'rg-muted' },
+    '按工作流事件、治理清单、npm 脚本与直接导入整理。条件分支和动态调用可能未显示。文件链接指向 HEAD。'));
+}
+
 function renderDetail() {
   const detail = state.detail;
   if (!detail) return;
@@ -658,14 +977,20 @@ function renderDetail() {
   }));
 
   byId('pillar-cards').replaceChildren(...(detail.pillarCards ?? []).map(card =>
-    el('button', {
-      type: 'button',
-      className: 'rg-pillar-card',
-      dataset: { pillar: card.id },
-      onClick: () => focusPillar(card.id),
-    },
-      el('div', { className: 'rg-pillar-card-head' }, el('strong', {}, card.shortLabel), pill(card.status)),
-      el('div', { className: 'rg-muted' }, `通过 ${card.passed}/${card.total} · 缺口 ${card.gaps}`),
+    el('div', { className: 'rg-pillar-card' },
+      el('button', {
+        type: 'button',
+        className: 'rg-pillar-main',
+        dataset: { pillar: card.id },
+        onClick: () => focusPillar(card.id),
+      },
+        el('div', { className: 'rg-pillar-card-head' }, el('strong', {}, card.shortLabel), pill(card.status)),
+        el('div', { className: 'rg-muted' }, `通过 ${card.passed}/${card.total} · 缺口 ${card.gaps}`),
+      ),
+      el('button', {
+        type: 'button', className: 'rg-flow-link', dataset: { openFlow: card.id },
+        'aria-label': card.shortLabel + '执行图', onClick: () => openPillarFlow(card.id),
+      }, '看执行图 →'),
     ),
   ));
 
@@ -1135,7 +1460,7 @@ async function loadQualityReference(detail) {
   showRuleLinks(detail,data,summary);
 }
 
-async function openRepoDetail(repository, { fromOverview = false } = {}) {
+async function openRepoDetail(repository, { fromOverview = false, flow = false } = {}) {
   if (state.submitting || !repository) return;
   const previous = state.detail?.repository === repository ? state.detail : null;
   if (!previous) {
@@ -1155,6 +1480,7 @@ async function openRepoDetail(repository, { fromOverview = false } = {}) {
   const url = new URL(location.href);
   if (fromOverview) {
     url.searchParams.set('repository', repository);
+    if (flow) url.searchParams.set('tab', 'flow');
     history.pushState({ fromOverview: true }, '', url);
   }
   if (!res.ok || res.body?.repository !== repository || !Array.isArray(res.body.items)) {
@@ -1176,12 +1502,12 @@ async function openRepoDetail(repository, { fromOverview = false } = {}) {
   state.sourceFilter = ['gap', ...Object.keys(SOURCE_LABELS)].includes(source) ? source : 'all';
   if (previous && source === 'selected' && state.selectedItemIds.size) state.sourceFilter = 'selected';
   if (source === 'selected' && state.sourceFilter !== source) replaceParams({ source: null });
-  setActiveTab(params.get('tab'));
+  setActiveTab(params.get('tab'), params.get('pillar'));
   syncToggleButtons();
   renderDetail();
   syncActions();
   setStatus(`已载入 ${repository} 治理清单${selectionNote}`);
-  if (params.get('pillar')) focusPillar(params.get('pillar'));
+  if (state.activeTab !== 'flow' && params.get('pillar')) focusPillar(params.get('pillar'));
   else if (!previous) byId('detail-section').scrollIntoView?.({ block: 'start' });
   void loadQualityReference(state.detail);
 }
@@ -1477,16 +1803,16 @@ function decideWaiver(waiverId, action) {
   });
 }
 
-function setActiveTab(target) {
-  const next = target === 'docs' ? 'docs' : 'mechanical';
+function setActiveTab(target, pillar) {
+  const next = ['docs', 'flow'].includes(target) ? target : 'mechanical';
   state.activeTab = next;
   for (const b of document.querySelectorAll('[data-tab]')) {
     const active = b.dataset.tab === next;
     b.classList.toggle('is-active', active);
     b.setAttribute('aria-selected', String(active));
+    byId('tab-panel-' + b.dataset.tab).hidden = !active;
   }
-  byId('tab-panel-mechanical').hidden = next !== 'mechanical';
-  byId('tab-panel-docs').hidden = next !== 'docs';
+  if (next === 'flow') renderGateFlow(state.detail, pillar);
 }
 
 function applyOverviewFilters() {
@@ -1549,7 +1875,7 @@ function bindEvents() {
   for (const tabBtn of document.querySelectorAll('[data-tab]')) {
     tabBtn.addEventListener('click', () => {
       setActiveTab(tabBtn.dataset.tab);
-      replaceParams({ tab: state.activeTab === 'docs' ? 'docs' : null, pillar: null });
+      replaceParams({ tab: state.activeTab === 'mechanical' ? null : state.activeTab, pillar: null });
     });
   }
 

@@ -130,6 +130,7 @@ xieshu governance init
 xieshu governance apply-manifest <draft.json|->
 xieshu governance gate register|update|remove ...
 xieshu governance waiver propose|list|sync ...
+xieshu governance plan-gates [--timing local-ci|pr-ci|merge-queue]
 xieshu governance run-gates [--mode local|ci]
 xieshu governance verify [--ci]
 xieshu governance docs check|apply|verify
@@ -158,6 +159,41 @@ npm run project -- code-governance waiver approve|reject|revoke <waiverId> --ope
 项目卸载在删除文件前按安装指纹核验并记录逐文件摘要，恢复时用原回执与该记录核对剩余文件，包括旧版安装。即使钩子文件和令牌已经全部移除，恢复也会核验并清理残留回执和托管空目录。若安装已部分删除且只剩旧空标记，续卸载要求当前完整清单匹配原安装指纹。否则须从可信的原安装版本恢复完整文件，使安装指纹重新可核验，再运行显式恢复。恢复与回读成功后重新开放准入。
 
 全局卸载用 `xieshu injection plan --user --uninstall` 及 `xieshu injection apply --user --uninstall`，需要 `sharedDependencies.count` 为零。已关闭可切换开关且没有容器 Git Hook 需求、在途任务或 writer claim 的项目可以保留 active 登记。暂停项目仍按上述证据计算引用。
+
+### 按时机规划门禁
+
+在已启用执行计划的仓库中，先用 `plan-gates` 查看应跑项，`run-gates` 只启动一次本机总入口。单项排查可执行 `steps[].diagnostic` 指向的项目命令，避免用专项结果覆盖整轮回执。写场景目录等手动专项需自行准备隔离环境。编写、提交、交卷和推送沿用独立护栏。
+
+```sh
+xieshu governance plan-gates --timing local-ci
+xieshu governance plan-gates --timing pr-ci
+xieshu governance plan-gates --timing merge-queue
+xieshu governance run-gates --timing local-ci
+xieshu governance verify
+```
+
+`dsh-tunnel-view` 的本机和队列各有 10 项。PR 和批准后重测另查严格打包、依赖审计、隔离存储集成和 `01-packed-assembly`。审计仅告警。实包装配子集不能覆盖完整 E2E。工作台展开单测可查通过、失败和跳过数。手动触发的质量工作流不充当 PR 回执。
+
+**接入其他项目**。先实现项目自己的逐项报告，再把 `docs/gate-plan.json` 加入治理清单的 `entrypoints`，通过 `xieshu governance apply-manifest <草稿文件>` 登记。未登记的仓库沿用原有逐项执行方式。v1 配置使用以下字段。
+
+| 字段 | 含义 |
+| --- | --- |
+| `schemaVersion`、`orchestrator` | 版本为 1。指定一个已登记命令和覆盖项的本机总入口。CI 在对应的必选作业中引用同一个编排器 ID |
+| `needs` | 按检查 ID 列出同入口内的直接前置。引用不存在、重复调度、依赖环或作业缺事件时停止规划 |
+| `scopes` | 每个门禁 ID 对应一条检查范围，回执的 `scope` 必须一致 |
+| `manual`、`advisory` | 独立手动专项和仅告警的项目追加项 ID 数组。不可将模板必选槽位或总入口子项降为手动或告警 |
+
+运行器向 `XIESHU_GATE_REPORT` 写入 v1 JSON，保留原有 `repository`、`commitSha`、`mode`、`generatedAt` 和 `gates`。每项包含 `id`、`scope`、`status`、`skipped`、`durationMs`、`violations`。上游阻塞记 `skipped` 和 `skipReason=blocked:<前置 ID>`，审计失败记 `warn`。报告的 `execution` 包含 `version=1`、`timing`、`testedSha`、`planDigest`、`runId` 和 `attempt`。摘要为治理清单原始字节、一个零字节和计划文件原始字节拼接后的 SHA-256。本机使用 `XIESHU_REPOSITORY`、`XIESHU_GATE_RUN_ID` 和 `XIESHU_WORKTREE_DIGEST`，尝试次数为 1。云端记录实际基线 `baseSha` 和 Actions 运行信息。试点将本机报告 `.xieshu/gate-report.json` 加入忽略规则。
+
+**离线核验 CI 产物**。在候选提交的检出中，从交付回执取得本轮基线、受测 SHA、运行号和尝试次数。主流程与专项各上传含 `gate-report.json` 的 `gate-report-main-<运行号>-<次数>` 和 `gate-report-quality-<运行号>-<次数>`。批准后重测用同一轮的合并快照重新跑专项。队列改用 `--timing merge-queue` 并省略 `--quality-report`。
+
+```sh
+xieshu governance verify --ci --timing pr-ci --report main/gate-report.json \
+  --quality-report quality/gate-report.json --base-sha "$BASE_SHA" --tested-sha "$TESTED_SHA" \
+  --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT"
+```
+
+观察档会保留失败记录。核对本轮执行看 `summary.executionVerified`，云端实证看 `summary.ciVerified`。本机验收不能代替托管端 CI 或合并授权。
 
 ### 文档治理检查与补齐
 

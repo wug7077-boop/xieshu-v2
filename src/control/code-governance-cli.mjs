@@ -16,6 +16,7 @@ import {
   inspectCodeGovernance,
   mutateCodeGovernanceGate,
   planAdaptCodeGovernance,
+  planCodeGovernanceGates,
   resolveRepoRoot,
   runCodeGovernanceGates,
   syncCodeGovernanceWaivers,
@@ -47,8 +48,10 @@ export const AGENT_GOVERNANCE_USAGE = `代码与文档治理（受管工作树�
   xieshu governance waiver propose (<waiver.json|-> | --id <id> --gate <gateId> [--rule <rule>] --reason <reason> --expires-at <iso> [--operation-key <key>])
   xieshu governance waiver list [--status <pending|approved|rejected|revoked>]
   xieshu governance waiver sync
+  xieshu governance plan-gates [--timing local-ci|pr-ci|merge-queue]
   xieshu governance run-gates [--timing <timing>]... [--gate <id>]... [--mode local|ci] [--output <path>]
-  xieshu governance verify [--ci] [--report <path>]
+  xieshu governance verify [--ci] [--report <path>] [--quality-report <path>]
+    [--timing pr-ci|merge-queue --base-sha <sha> --tested-sha <sha> --run-id <id> --attempt <n>]
   xieshu governance docs check [--remote]
   xieshu governance docs apply [<planId>] [--remote]
   xieshu governance docs verify`;
@@ -96,6 +99,11 @@ const CLI_OPTIONS = {
   mode: { type: 'string' },
   output: { type: 'string' },
   report: { type: 'string' },
+  'quality-report': { type: 'string' },
+  'base-sha': { type: 'string' },
+  'tested-sha': { type: 'string' },
+  'run-id': { type: 'string' },
+  attempt: { type: 'string' },
   ci: { type: 'boolean' },
   remote: { type: 'boolean' },
   now: { type: 'string' },
@@ -532,7 +540,7 @@ export async function codeGovernanceCommand(argv, { mode = 'control', repository
     throw new Error(usage);
   }
 
-  if (action === 'run-gates') {
+  if (action === 'run-gates' || action === 'plan-gates') {
     if (args.length > 0) throw new Error(usage);
     let binding = null;
     try {
@@ -543,6 +551,10 @@ export async function codeGovernanceCommand(argv, { mode = 'control', repository
       // Fallback to default manifest path and repo name if registry unavailable during local gate run.
     }
     const manifestPath = values['manifest-path'] ?? binding?.manifestPath;
+    if (action === 'plan-gates') {
+      if (values.timing?.length > 1) throw new Error('一次只规划一个执行时机');
+      return planCodeGovernanceGates({ cwd, manifestPath, timing: values.timing?.[0] });
+    }
     const effectiveRepository = binding?.repository ?? repo;
     const result = runCodeGovernanceGates({
       cwd,
@@ -567,9 +579,13 @@ export async function codeGovernanceCommand(argv, { mode = 'control', repository
         repository: repo,
         mode: values.ci ? 'ci' : (values.mode ?? 'local'),
         reportPath: values.report,
+        ciTiming: values.timing?.[0],
+        qualityReportPath: values['quality-report'],
+        expectedExecution: { baseSha: values['base-sha'], testedSha: values['tested-sha'],
+          runId: values['run-id'], attempt: values.attempt ? Number(values.attempt) : undefined },
         now,
       });
-      if (!result.ok) process.exitCode = 1;
+      if (!result.ok || (result.reportPath && result.summary?.executionVerified === false)) process.exitCode = 1;
       return result;
     });
   }

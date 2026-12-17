@@ -81,6 +81,8 @@
 
 ## 多仓治理中心
 
+「门禁执行图」复用单仓详情的 `gateFlow`、治理清单和核验项，支持全仓入口切换与 7 类治理逐项追踪。仅在读取详情时解析工作流的 PR 和合并队列声明、npm 入口、清单编排关系及 JS 直接导入，不向浏览器传递源码和工作流正文，不执行项目代码。启用计划的仓库另从 `gatePlans` 显示三种时机的依赖、手动专项和逐项回执，缺少快照时仍可按类查看已有核验依据。浏览器不接收执行环境和日志正文。
+
 治理页在同宿主可用时读取测试名册与按仓摘要。切仓作废旧详情，筛选隐藏的已选项阻止批量办理。派工接口 `POST /xieshu/repo-governance/api/orca-launch` 需要确认过的完整 `commitSha`，仅在唯一匹配源仓工作树且提交仍一致时发起。已存在同范围会话时先按原会话核对。策略和豁免控制请求按仓库及决策对象保存待核对的原操作键和载荷。
 
 独立的 `@xieshu-v2/repo-governance` bundle 注入本机 `webServer`，在 `/xieshu/repo-governance/` 提供统一「治理中心」工作台（`observe`/`experiment` 默认装配，侧边栏唯一入口「治理中心」，支持 `--profile repo-governance` 或 `--repo-governance`，并自带 `/xieshu/governance/` 308 兼容跳转）。[插件入口](../../packages/repo-governance/src/index.mjs) · [独立 profile](../../profiles/dsh/repo-governance.json) · [缓存模块](../../src/control/code-governance-cache.mjs)

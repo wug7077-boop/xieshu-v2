@@ -7,5 +7,5 @@
     "./project": "./project.mjs",
     "./code-governance": "./code-governance.mjs"
   },
-  "files": ["project.mjs", "code-governance.mjs"]
+  "files": ["project.mjs", "code-governance.mjs", "gate-plan.mjs"]
 }

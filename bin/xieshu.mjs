@@ -26,7 +26,7 @@ const usage = `在已登记项目的 Git 工作树中使用协枢
   xieshu issue-approve <工单号> <预览版本> <决定 ID>
   xieshu issue-readback <工单号>
   xieshu communication show|read|ack|message|ask|answer|close|submit-draft|decision|re-nudge <工单号> [参数]
-  xieshu governance inspect|plan-adapt|init|apply-manifest|gate|waiver|run-gates|verify|docs [参数]
+  xieshu governance inspect|plan-adapt|init|apply-manifest|gate|waiver|plan-gates|run-gates|verify|docs [参数]
   xieshu daemon [--host 127.0.0.1] [--port 4330] [--no-wake]
   xieshu daemon-unit [--print | --install] [--port 4330]
   xieshu run list|start|show|cancel|resolve|locks [参数]

@@ -88,8 +88,18 @@
       <nav class="rg-tabs" role="tablist" aria-label="单仓治理视图">
         <button type="button" role="tab" class="rg-tab is-active" id="tab-btn-mechanical" data-tab="mechanical" aria-selected="true">Tab 1 · 7 大机械治理清单</button>
         <button type="button" role="tab" class="rg-tab" id="tab-btn-docs" data-tab="docs" aria-selected="false">Tab 2 · 文档治理台账</button>
+        <button type="button" role="tab" class="rg-tab" id="tab-btn-flow" data-tab="flow" aria-selected="false" aria-controls="tab-panel-flow">门禁执行图</button>
       </nav>
     </div>
+
+    <section id="tab-panel-flow" class="card rg-section rg-flow" role="tabpanel" aria-labelledby="tab-btn-flow" hidden>
+      <div class="rg-section-head">
+        <h3>门禁执行图</h3>
+        <span class="rg-muted">只读查看 · 本机与云端分别核验</span>
+      </div>
+      <div id="flow-scopes" class="rg-chips" role="group" aria-label="按治理分类查看执行图"></div>
+      <div id="gate-flow"></div>
+    </section>
 
     <!-- Tab 1: 7 大机械治理清单 -->
     <div id="tab-panel-mechanical" class="rg-tab-panel" role="tabpanel">
