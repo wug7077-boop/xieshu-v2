@@ -36,8 +36,10 @@ for (const [flowType, fields] of [
   const wait = { waitId: 'w1', kind: 'approval', status: 'open', binding };
   const view = { runs: [run], rootRunId: run.runId, stepsByRun: {}, waitsByRun: { r1: [wait] } };
   const writes = [];
+  const prompts = [];
   runInNewContext(readFileSync(path.join(root, 'packages/orchestration-board/client/board.js'), 'utf8'), {
     document: { querySelector, createElement: element }, setInterval() {},
+    confirm(text) { prompts.push(text); return prompts.length > 1; },
     async fetch(route, options) {
       if (options.method === 'POST') writes.push({ route, body: JSON.parse(options.body) });
       return { ok: true, json: async () => view };
@@ -45,6 +47,9 @@ for (const [flowType, fields] of [
   });
   await setImmediate();
   await querySelector('#run-list').children[0].click();
+  await querySelector('#detail-waits').children[0].children.at(-1).children[0].click();
+  assert.equal(writes.length, 0);
+  for (const value of Object.values(binding)) assert.ok(prompts[0].includes(String(value)));
   await querySelector('#detail-waits').children[0].children.at(-1).children[0].click();
   assert.equal(writes.length, 1);
   assert.equal(writes[0].route, 'api/orchestrator/waits/w1/resolve');

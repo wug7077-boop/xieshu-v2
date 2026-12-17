@@ -151,7 +151,7 @@ let selectedRepository = null;
 let renderedFilter;
 const rowLinks = new Map();
 const expandedGroups = new Set();
-const repositoryFormat = /^[a-z0-9][a-z0-9-]{0,37}\/[a-z0-9._-]{1,100}$/i;
+const repositoryFormat = /^[a-z0-9](?:[a-z0-9-]{0,37}[a-z0-9])?\/[a-z0-9._-]{1,100}$/i;
 
 // GitHub 仓库身份不区分大小写。
 const repositoryKey = (repository) =>

@@ -119,8 +119,8 @@ async function addProject(form) {
     const body = await response.json();
     if (!response.ok) throw new Error(body.error || '添加失败');
     form.reset();
-    state.view = 'all';
-    globalThis.workbench?.select('');
+    state.view = body.project.repository;
+    globalThis.workbench?.select(state.view);
     await load();
   } catch (error) {
     message.textContent = '添加失败：' + error.message;
@@ -248,7 +248,7 @@ function timeline(p) {
   if (!items.length) return '';
   const kinds = { 'first-run': 'first', failure: 'red', latest: '' };
   return `<div class="tl"><div class="tl-items">${items.map((item) => {
-    const suffix = item.kind === 'failure' ? (item.fixed ? '（已重跑通过）' : '（未见重跑）') : '';
+    const suffix = item.kind === 'failure' ? (item.fixed ? '（同分支后续运行成功）' : '（未见同分支后续成功）') : '';
     const href = safeUrl(item.url);
     const text = item.url && href !== '#' ? `<a href="${esc(href)}" target="_blank" rel="noreferrer">${esc(item.text)}</a>` : esc(item.text);
     return `<div class="tl-item ${kinds[item.kind] ?? ''}"><span class="pt"></span>` +
@@ -294,7 +294,7 @@ function failureTable(p) {
         <td class="mono">${esc(f.branch ?? '—')}</td>
         <td>${esc(f.workflowName ?? '')}</td>
         <td><span class="res bad">✗ 失败</span></td>
-        <td>${f.fixed ? '已重跑通过' : '窗口内未见重跑'}</td>
+        <td>${f.fixed ? '同分支后续运行成功' : '窗口内未见同分支后续成功'}</td>
         <td>${runLink}</td>
       </tr>`;
       }).join('')
@@ -359,7 +359,11 @@ function renderAll() {
     '<div class="notice">当前项目尚无 CI 记录。请核对清单或刷新。</div>';
   stylePass(container);
   const summary = document.getElementById('summary');
-  summary.textContent = `${visible.length} 个项目 · 共 ${visible.reduce((s, p) => s + (p.totalRuns ?? 0), 0)} 次运行 · 更新于 ${fmtSpan(state.data.fetchedAt)}`;
+  const readable = visible.filter(project => !project.error);
+  const failed = visible.length - readable.length;
+  const count = readable.reduce((sum, project) => sum + (project.totalRuns ?? 0), 0);
+  const runs = failed ? `已读取 ${readable.length} 个项目、${count} 次运行 · ${failed} 个读取失败` : `共 ${count} 次运行`;
+  summary.textContent = `${visible.length} 个项目 · ${runs} · 更新于 ${fmtSpan(state.data.fetchedAt)}`;
 }
 
 async function load(manual = false) {

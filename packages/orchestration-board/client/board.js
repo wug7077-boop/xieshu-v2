@@ -134,14 +134,24 @@ function renderArtifactCard(artifact) {
   ]);
 }
 
-async function resolveWaitAction(wait, actionId) {
+function decisionTarget(wait) {
+  const binding = wait.binding ?? {};
+  return [
+    ['任务', wait.runId], ['步骤', wait.stepId], ['仓库', binding.repository],
+    ['PR', binding.pr], ['候选 SHA', binding.sha], ['目标环境', binding.environment],
+    ['调查主题', binding.topic], ['草稿版本', binding.draftVersion], ['范围摘要', binding.scopeDigest],
+  ].filter(([, value]) => value != null).map(([label, value]) => label + ' ' + value);
+}
+
+async function resolveWaitAction(wait, action) {
+  const actionId = action.id;
   let reason;
   if (wait.kind === 'review_risk' && actionId === 'accept') {
     reason = window.prompt('请输入风险接受理由：', '')?.trim();
     if (!reason) return;
   }
-  if (workspace && !confirm([wait.card?.title || wait.kind,wait.binding?.repository || $('#detail-title').textContent,
-    wait.binding?.pr && 'PR #' + wait.binding.pr,wait.binding?.sha,'确认执行 ' + actionId + '？'].filter(Boolean).join('\n'))) return;
+  if (!confirm([wait.card?.title || statusLabel(wait.kind), ...decisionTarget(wait),
+    '确认' + action.label + '？'].join('\n'))) return;
   const decisionId = `${actionId}-${Date.now()}`;
   const payload = {
     action: actionId,
@@ -163,12 +173,12 @@ async function resolveWaitAction(wait, actionId) {
 }
 
 function renderWaitCard(wait) {
-  const card = wait.card ?? { title: `${wait.kind} (${wait.stepId})`, summary: '', actions: [{ id: 'approve', label: '确认', style: 'primary' }] };
+  const card = wait.card ?? { title: `${wait.kind} (${wait.stepId})`, summary: '', actions: wait.kind === 'approval' ? [{ id: 'approve', label: '批准', style: 'primary' }] : [] };
   const buttons = (card.actions ?? []).map(action => el('button', {
     type: 'button',
     className: action.style === 'danger' ? 'btn btn-danger' : action.style === 'primary' ? 'btn btn-primary' : 'btn',
     text: action.label,
-    onClick: () => resolveWaitAction(wait, action.id).catch(err => window.alert(err.message)),
+    onClick: () => resolveWaitAction(wait, action).catch(err => window.alert(err.message)),
   }));
   return el('div', { className: 'wait-card' }, [
     el('div', { className: 'run-card-top' }, [
@@ -176,7 +186,8 @@ function renderWaitCard(wait) {
       el('span', { className: 'pill pill-warn', text: statusLabel(wait.kind) }),
     ]),
     card.summary ? el('div', { className: 'board-subtitle', text: card.summary }) : null,
-    el('div', { className: 'action-row' }, buttons),
+    ...decisionTarget(wait).map(text => el('div', {className:'board-subtitle', text})),
+    buttons.length ? el('div', { className: 'action-row' }, buttons) : el('p', {text:'缺少可办理的裁决动作，请核对原任务。'}),
   ]);
 }
 
@@ -202,10 +213,10 @@ async function loadDetail(runId) {
     }
   }
   const cancelBtn = $('#cancel-run-btn');
-  const active = !['completed', 'failed', 'cancelled'].includes(root.status);
+  const active = ['queued', 'running', 'waiting'].includes(root.status);
   cancelBtn.hidden = !active;
   cancelBtn.onclick = () => {
-    if (workspace && !confirm('取消 ' + root.repository + ' 的任务 ' + root.runId + ' 及全部子任务？')) return;
+    if (!confirm('取消 ' + root.repository + ' 的任务 ' + root.runId + ' 及全部子任务？')) return;
     apiFetch(`runs/${encodeURIComponent(root.runId)}/cancel`, { method: 'POST', body: JSON.stringify({ reason: 'board-cancel' }) })
       .then(() => refreshAll())
       .catch(err => window.alert(err.message));

@@ -270,8 +270,12 @@ async function loadService() {
     const selected = globalThis.workbench?.selected() || scope.value;
     scope.replaceChildren(option('', '全局默认'), ...repositories.map(repo => option(repo, repo)));
     if (selected && !repositories.includes(selected)) {
+      view?.controller.abort();
+      scope.append(option(selected, selected + '（未授权）'));
+      scope.value = selected;
+      scope.disabled = false;
       grid.replaceChildren();
-      return feedback(status,'该项目未授权，请在导航切换项目。',true);
+      return feedback(status,'该项目未授权，请切换配置范围。',true);
     }
     scope.value = selected;
     scope.disabled = false;

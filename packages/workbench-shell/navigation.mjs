@@ -178,9 +178,9 @@ export function withNavigation(html, available) {
     }).join('');
     return links && name ? `<details class="wb-group" open><summary>${name}</summary>${links}</details>` : links;
   }).join('');
-  const scope = integrated ? `<label class="wb-scope">当前项目<select id="wb-project" aria-label="切换项目"><option value="">全部项目</option></select></label>` : '';
+  const scope = integrated ? `<label class="wb-scope">${['system', 'platform', 'experiments'].includes(current) ? '返回项目' : '当前项目'}<select id="wb-project" aria-label="切换项目"><option value="">${current === 'agents' ? '全局默认' : '全部项目'}</option></select></label>` : '';
   const context = integrated ? `<div class="wb-trail"><a href="${home}" id="wb-home">工作台</a><span id="wb-breadcrumb"></span><div id="wb-related" class="wb-links"></div><button class="btn sm" id="wb-copy" type="button">复制链接</button></div><script src="/xieshu/projects/workspace.js"></script>` : '';
   return html.replace(marker,
-    `<div class="wb" data-current="${current}" data-mounted="${[...mounted].join(' ')}"><aside class="wb-nav"><div class="wb-nav-inner"><a class="wb-brand" href="${home}"><span class="wb-mark" aria-hidden="true">枢</span><span><b>协枢</b><small>项目工作台</small></span></a>${scope}<nav class="wb-menu" aria-label="工作台导航">${items}</nav></div></aside><div class="wb-main-shell">${context}`)
+    `<div class="wb" data-current="${current}" data-mounted="${[...mounted].join(' ')}"><aside class="wb-nav"><div class="wb-nav-inner"><a class="wb-brand" href="${home}"><span class="wb-mark" aria-hidden="true">枢</span><span><b>协枢</b><small>项目工作台</small></span></a>${scope}${integrated ? '<button type="button" class="btn sm" id="wb-menu-toggle" aria-controls="wb-menu" aria-expanded="false" hidden>工作台菜单</button>' : ''}<nav id="wb-menu" class="wb-menu" aria-label="工作台导航">${items}</nav></div></aside><div class="wb-main-shell">${context}`)
     .replace('</body>', '</div></div></body>');
 }

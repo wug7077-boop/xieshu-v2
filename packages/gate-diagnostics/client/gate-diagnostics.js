@@ -174,9 +174,16 @@ async function run() {
       repository: el('project').value, identity: el('worktree').value,
     }), () => revision === selectionRevision);
   });
+  let smokeRevision = 0;
+  el('smoke-gate').addEventListener('change', () => {
+    smokeRevision++;
+    el('smoke').textContent = '请执行冒烟以查看所选门禁的结果。';
+  });
   el('run-smoke').addEventListener('click', () => {
+    const revision = smokeRevision;
     const id = el('smoke-gate').value;
-    perform(el('run-smoke'), el('smoke'), '执行中：仅操作隔离夹具…', () => request('api/smoke', id ? {id} : {}));
+    perform(el('run-smoke'), el('smoke'), '执行中：仅操作隔离夹具…', () => request('api/smoke', id ? {id} : {}),
+      () => revision === smokeRevision);
   });
   try {
     const projects = await request('api/projects');

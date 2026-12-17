@@ -1,6 +1,6 @@
 import {add, badge, facts, githubLink, stamp, request} from './ui.js';
 import {issueFinalizationPanel, parseIssueNumber} from './issue-finalization.js';
-import {active, belongs, card, deliveryRow, inspection, issueOf, line, link, repositoryOf, taskRow, tasks, taskUrl} from './overview.js';
+import {active, belongs, card, deliveryRow, inspection, needsInspection, issueOf, line, link, repositoryOf, taskRow, tasks, taskUrl} from './overview.js';
 
 const $ = id => document.getElementById(id);
 const {selected, href, has} = window.workbench;
@@ -59,13 +59,17 @@ async function dashboard(projects, snapshot, deliveries) {
     }
     return conversations && plans;
   }));
-  const incomplete = sources.includes(null) || !snapshot || snapshot.partial;
+  const missing = [['orchestration','任务裁决'], ['investigations','调查审批'], ['communication','对话待答']]
+    .filter(([plugin]) => !has(plugin)).map(([,label]) => label);
+  const incomplete = missing.length > 0 || sources.includes(null) || !snapshot || snapshot.partial;
+  if (missing.length) error('本工作台未装配以下待办来源：' + missing.join('、') + '。');
   const running = snapshot?.runs.filter(run => !run.parentRunId && active(run));
   if (home) {
     metric('受管项目',projects.filter(row => row.project.state !== 'removed').length, href('projects'));
     metric('在途主任务',running?.length,href('orchestration'));
     metric('待处理事项' + (incomplete ? ' · 已读取' : ''),waiting.length,href('approvals'),'attention');
-    metric('检查异常或待复检',projects.filter(row => inspection(row)[1] !== 'pass').length,href('projects'),'attention');
+    metric('需巡检项目',projects.filter(needsInspection).length,
+      href('projects',repo,repo ? {section:'checks'} : {filter:'attention'}),'attention');
   }
   const todo = card(hub, '待处理事项', home && href('approvals'));
   waiting.slice(0,home ? 6 : undefined).forEach(args => line(todo,...args));
@@ -106,7 +110,7 @@ async function dashboard(projects, snapshot, deliveries) {
     warnings.length ? [warnings.length + ' 项需核对','warn'] : ['检查通过','pass']);
 }
 
-function attachDecision(row, panel, entry) {
+function attachDecision(row, panel, entry, snapshot) {
   const root = $('issue-actions');
   root.replaceChildren();
   if (!entry || entry.loading || entry.validationError || entry.issue !== issue) return;
@@ -138,17 +142,43 @@ function attachDecision(row, panel, entry) {
       sessionStorage.removeItem(storage);
       await panel.query(String(issue));
     });
-  } else if (has('orchestration') && row.project.state === 'active' && row.project.profile.workflow &&
-    inspection(row)[1] === 'pass' && row.admission.requireApprovedRevision.value) {
+  } else {
+    const ongoing = snapshot?.runs.filter(run => belongs(repo,run) && issueOf(run) === issue && active(run));
+    if (ongoing?.length) {
+      add(root,'p','此工单已有在途任务，可进入看板核对进度。','wb-note');
+      for (const run of ongoing) link(root,run.context?.title || run.runId,taskUrl(run));
+      return;
+    }
+    const saved = sessionStorage.getItem(storage + ':run');
+    if (saved && has('orchestration')) {
+      const check = add(root,'button','核对上次启动回执','btn');
+      check.onclick = async () => {
+        try {
+          const previous = await request(null,'/xieshu/orchestration/api/orchestrator/runs/' + encodeURIComponent(saved));
+          const existing = previous.runs.find(item => item.runId === saved && item.repository === repo && issueOf(item) === issue);
+          if (!existing) throw Error('未能核实原操作，请先核对任务记录');
+          location.assign(taskUrl(existing));
+        } catch (reason) { error(reason.message); }
+      };
+      return;
+    }
+    const blocked = [
+      [!has('orchestration'), '当前工作台未装配任务看板。'],
+      [row.project.state !== 'active', '项目尚未接单，请到项目列表核对接入状态。'],
+      [!row.project.profile.workflow, '此项目尚未配置单 PR 交付。'],
+      [inspection(row)[1] !== 'pass', '请到项目健康检查完成巡检并处理阻塞项。'],
+      [!row.admission?.requireApprovedRevision?.value, '当前项目未启用定稿准入。'],
+    ].find(([condition]) => condition);
+    if (blocked) {
+      add(root,'p','已定稿。' + blocked[1],'wb-note');
+      return;
+    }
+    if (!snapshot || snapshot.partial) {
+      add(root,'p','任务记录未完整读取，请刷新或进入看板核对。','wb-note');
+      link(root,'核对任务',href('orchestration',repo));
+      return;
+    }
     action('启动单 PR 交付','确认启动真实交付？将创建执行任务并可能写入仓库。',async () => {
-      const saved = sessionStorage.getItem(storage + ':run');
-      if (saved) {
-        const previous = await request(null,'/xieshu/orchestration/api/orchestrator/runs/' + encodeURIComponent(saved));
-        const existing = previous.runs.find(item => item.runId === saved && item.repository === repo && issueOf(item) === issue);
-        if (!existing) throw Error('未能核实原操作，请先核对任务记录');
-        location.assign(taskUrl(existing));
-        return;
-      }
       const runId = crypto.randomUUID();
       const base = '/xieshu/orchestration/api/orchestrator/runs';
       const [snapshot, checked, latest] = await Promise.all([
@@ -168,7 +198,7 @@ function attachDecision(row, panel, entry) {
       if (run.runId !== runId || run.repository !== repo) throw Error('启动回执不匹配');
       location.assign(taskUrl(run));
     });
-  } else add(root,'p','已定稿。启动交付需要已接入单 PR、启用定稿准入且近期巡检通过。','wb-note');
+  }
 }
 async function issues(projects, snapshot, deliveries) {
   $('issue-finalization-card').hidden = true;
@@ -197,7 +227,7 @@ async function issues(projects, snapshot, deliveries) {
   const row = projects.find(row => repositoryOf(row) === repo);
   if (row) {
     $('issue-finalization-card').hidden = false;
-    const panel = issueFinalizationPanel({request, add, badge, facts, githubLink, stamp, onChange:entry => attachDecision(row,panel,entry)});
+    const panel = issueFinalizationPanel({request, add, badge, facts, githubLink, stamp, onChange:entry => attachDecision(row,panel,entry,snapshot)});
     panel.render(row);
     $('issue-query-form').onsubmit = event => {
       event.preventDefault();

@@ -11,6 +11,10 @@ export function inspection(row) {
   return blocked ? ['接入检查异常', 'fail'] : ['接入检查通过', 'pass'];
 }
 
+export function needsInspection(row) {
+  return row.project.state !== 'removed' && inspection(row)[1] !== 'pass';
+}
+
 export function link(parent, label, url, style = 'btn sm') {
   if (!url) return;
   const anchor = add(parent, 'a', label, style);

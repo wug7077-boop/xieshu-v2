@@ -697,7 +697,7 @@ test('调查详情只回读，清单沿同一决定更新原派发回执和调�
     [/^api\/investigations\/review$/, () => ({ body: { ...row(), revision: REVISION,
       binding: { ...preview.investigation, agent: 'claude', scope: preview.investigation }, approvalChannel: 'main-agent',
       waitingReason: receipt.waitingReason, operationKey: receipt.operationKey, delivery: receipt.delivery, findings, markdown: '', previewSequence: 1 } })],
-  ], { search: '?decision=' + DECISION, investigationDetails: true });
+  ], { search: '?decision=' + DECISION, investigationDetails: true, pages: ['/xieshu/communication/'] });
   const readback = page.node('review-receipts');
   assert.match(page.node('review-list').textContent, /已批准等待绑定会话/);
   assert.match(readback.textContent, /正在等待绑定的任务会话在原 Run 派发.*原会话正忙.*操作键 wake-investigation/s);
@@ -790,7 +790,7 @@ test('未绑定对话的调查只提示去主会话批准', async () => {
       [/^api\/investigations\/review$/, () => ({body: {...row, revision: REVISION, markdown: '', findings: [],
         binding: {...preview.investigation, agent: 'claude', scope: preview.investigation}, approvalChannel: 'main-agent'}})],
     ], {search: '?decision=' + DECISION, investigationDetails: true});
-    assert.equal(page.node('review-channel').hidden, channel !== 'parallel');
+    assert.equal(page.node('review-channel').hidden, true);
     assert.match(page.node('review-receipts').textContent, /请在任务主 Agent 会话确认/);
   }
 });
@@ -992,7 +992,7 @@ test('调查详情自动回读主会话批准来源和派发状态', async () =>
     [/^api\/investigations\/review$/, () => ({body: {...row(), revision: REVISION, markdown: '', findings: [],
       binding: {...preview.investigation, agent: 'claude', scope: preview.investigation}, approvalChannel: 'parallel',
       ...(approved && {source: {type: 'operator-main-agent'}, decidedAt: AT})}})],
-  ], {search: '?decision=' + DECISION, investigationDetails: true});
+  ], {search: '?decision=' + DECISION, investigationDetails: true, pages: ['/xieshu/communication/']});
   const receipts = page.node('review-receipts');
   assert.match(receipts.textContent, /尚未批准.*审批卡.*原主会话/s);
   approved = true;
@@ -2523,4 +2523,21 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
   assert.equal(approvedPosts.length, 1);
   assert.equal(approvedPosts[0].pr, 475);
   assert.equal(approvedPosts[0].sha, sha);
+});
+
+test('失效项目直链仍能改选授权项目，失效事项直链不显示其他对话', async () => {
+  const routes = [service(() => ({channel:'parallel'})), listing(thread({}))];
+  const page = await openPage(routes, {search:'?repository=other/repo&thread=missing'});
+  assert.match(page.node('feedback').textContent, /没有对话权限/);
+  assert.equal(page.node('repository-select').disabled, false);
+  assert.equal(page.node('repository-select').value, '');
+  assert.match(page.context.location.search, /other/);
+  page.node('repository-select').value = 'acme/demo';
+  await page.node('repository-select').fire('change');
+  await page.settle();
+  assert.match(page.node('thread-list').textContent, /acme\/demo#7/);
+  const missing = await openPage(routes, {search:'?repository=acme%2Fdemo&thread=missing'});
+  assert.match(missing.node('feedback').textContent, /事项未在该项目/);
+  assert.equal(missing.node('thread').hidden,true);
+  assert.equal(missing.node('send').disabled,true);
 });
