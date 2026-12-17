@@ -611,7 +611,12 @@ test('project CLI installs idempotently in both scopes and preserves pre-existin
       writeFileSync(filename, JSON.stringify(config));
     }
     assert.equal(cli('status', scope).installed, false);
-    assert.equal(cli('install', scope).installed, true);
+    const install = () => {
+      if (scope === '--user') return assert.equal(cli('install', scope).installed, true);
+      assert.throws(() => cli('install', scope), /已停止仓级安装/);
+      assert.equal(manageStopGuardHooks('install', target, {statePath: f.filename}).installed, true);
+    };
+    install();
     const installed = [...files.keys()].map(file => readFileSync(path.join(target, file), 'utf8'));
     if (scope === '--user') {
       for (const [index, file] of [...files.keys()].entries()) {
@@ -622,7 +627,7 @@ test('project CLI installs idempotently in both scopes and preserves pre-existin
     } else {
       for (const config of installed) assert.doesNotMatch(config, /--scope user/);
     }
-    assert.equal(cli('install', scope).installed, true);
+    install();
     assert.deepEqual([...files.keys()].map(file => readFileSync(path.join(target, file), 'utf8')), installed);
     assert.ok(installed.every(text => text.match(/xieshu-stop-guard-hook/g)?.length === 1));
     const agy = JSON.parse(installed[2])['xieshu-stop-guard'].Stop[0];
@@ -636,10 +641,8 @@ test('project CLI installs idempotently in both scopes and preserves pre-existin
     assert.equal(cli('uninstall', scope).installed, false);
   }
   for (const file of ['.claude/settings.json', '.codex/hooks.json', '.agents/hooks.json']) {
-    const config = readFileSync(path.join(root, file), 'utf8');
-    assert.match(config, /xieshu-clarification-hook/);
-    assert.match(config, /xieshu-stop-guard-hook/);
-    assert.ok(!config.includes(root));
+    const config = path.join(root, file);
+    if (existsSync(config)) assert.doesNotMatch(readFileSync(config, 'utf8'), /xieshu-(clarification|stop-guard|communication|pretool-guard)/);
   }
 });
 

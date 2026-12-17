@@ -35,6 +35,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 能力需由 profile 独立选择、替换或启停 | 单独提供 DSH bundle，声明所需服务及公开接口；按独立装配需求拆包 |
 | 向 Orca / GitHub 写入，或等待批准、超时与恢复 | 改对应适配器或微编排流程；插件卸载只释放宿主资源 |
 
+项目接入页展示用户级流程、治理和质量技能。旧仓级 Hook 仅供迁移核对与移除，新增会话入口统一由用户级注入办理。
+
 按插件域查阅路由、profile 与接口细则：[项目接入与注入](dsh-plugins-catalog.md#项目接入与注入健康) · [门禁管理](dsh-plugins-catalog.md#门禁管理) · [工作树与调查详情](dsh-plugins-catalog.md#工作树与调查详情) · [任务对话](dsh-plugins-catalog.md#任务对话) · [Agent 配置](dsh-plugins-catalog.md#agent-配置) · [容器配置](dsh-plugins-catalog.md#容器配置) · [观察者情报](dsh-plugins-catalog.md#观察者情报) · [文档治理](dsh-plugins-catalog.md#文档治理)。
 
 ## 如何装配

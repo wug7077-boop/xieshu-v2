@@ -40,7 +40,7 @@ Linux 上执行 `xieshu task <工单号>` 时，JSON 回执中的 `starterContin
 
    在 `user-codex-hook-trust.records` 查看各事件的状态。首次安装或从旧版迁移后，若显示 `untrusted`、`modified` 或 `disabled`，打开 Codex 的 `/hooks`，核对受管命令、启用并允许对应条目，再运行 `status --user`。以后从新发布目录重跑安装，固定的 `~/.local/bin/xieshu-hook` 会转到新版本。Codex 的授权记录由 Codex 保存。[Codex Hook 授权](https://developers.openai.com/codex/hooks/)
 
-   Claude 和 Codex 共用 `SessionStart`、`UserPromptSubmit`、`Stop`（10 秒）和 `SessionEnd`（3 秒）。Claude 的 `StopFailure` 和 Codex 的 `Interrupt` 均为 3 秒。Antigravity 按原生事件登记通信 Hook。`SessionStart` 和每轮首次 `PreInvocation` 取件，`Stop` 核对待办，`PreToolUse` 只匹配 `schedule`。新工作树直接使用用户级配置；已有仓级安装的同 Agent、同事件 Hook 在可运行时接管该事件。显式仓级装卸仍可用 `C install-hooks <工作树>` 和 `C uninstall-hooks <工作树>`。卸载共享底座用 `xieshu injection plan --user --uninstall`，确认共享引用归零后执行对应的 `apply`。
+   Claude 和 Codex 共用 `SessionStart`、`UserPromptSubmit`、`Stop`（10 秒）和 `SessionEnd`（3 秒）。Claude 的 `StopFailure` 和 Codex 的 `Interrupt` 均为 3 秒。Antigravity 按原生事件登记通信 Hook。`SessionStart` 和每轮首次 `PreInvocation` 取件，`Stop` 核对待办，`PreToolUse` 只匹配 `schedule`。新工作树直接使用用户级配置；已有仓级安装的同 Agent、同事件 Hook 在可运行时接管该事件。旧工作树可用 `C uninstall-hooks <工作树>` 清理历史入口，禁止新增仓级安装。卸载共享底座用 `xieshu injection plan --user --uninstall`，确认共享引用归零后执行对应的 `apply`。
 
    控制端使用独立进程。在后续操作端终端设置同一 API 地址。凭据默认写入 `~/.config/xieshu/communication`，目录权限 0700、文件权限 0600。可用 `XIESHU_COMMUNICATION_HOME` 指向目标 Git 工作树之外的私有绝对目录。将该目录的路径配置给对应的主会话，或使用默认位置。
 

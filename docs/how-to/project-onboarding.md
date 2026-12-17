@@ -22,7 +22,7 @@ npm run project -- watch --interval 300
 
 单 PR 项目的 `plan` 只读 GitHub，显示将提交的文件内容。确认完整计划 ID 后，`apply` 创建或找回同一组管理 PR。维护者在 GitHub 审核合并，合入后可用另一条目标仓内的真实开放 PR 做 `verify`。它核对目标分支的 workflow、PR 的完整候选 SHA、指定 job 的成功结果以及 GitHub 和 Orca 的接入状态。输出的 `profilePath` 可直接传给 `npm run task`。使用 `--dependency-workflow <文件名>` 可额外回读目标分支的依赖检查结果。巡检同时显示最近一条同仓 PR 的指定 job 结论，并报告已知的 GitHub 权限、合并方法和分支保护冲突。
 
-受管仓库每次接新任务前实时核对就绪条件。已登记的任务可用原清单和原命令续办。在途候选仍按当前 workflow 和候选自身的 CI 取证；候选失败沿用原返修流程。状态文件默认为 Git 共享目录下的 `xieshu-v2/projects/registry.sqlite`。同一控制端的管理 CLI、交付 CLI 和工作台应共用该状态，也可统一用 `XIESHU_PROJECT_STATE` 指定可信控制树上的绝对路径。`npm run project -- profile owner/repo` 可重新取得当前登记的清单快照路径。
+受管仓库每次接新任务前实时核对就绪条件。已登记的任务可用原清单和原命令续办。在途候选仍按当前 workflow 和候选自身的 CI 取证；候选失败沿用原返修流程。新安装的登记库默认为 `~/.local/state/xieshu/projects/registry.sqlite`。仅旧库存在时仍使用控制树 Git 共享目录下的 `xieshu-v2/projects/registry.sqlite`，两个不同库并存时拒绝隐式选库。同一控制端的管理 CLI、交付 CLI 和工作台应共用该状态，也可统一用 `XIESHU_PROJECT_STATE` 指定可信控制树上的绝对路径。`npm run project -- profile owner/repo` 可重新取得当前登记的清单快照路径。
 
 协枢 V2 自身作为受管项目时，目标是 `wug7077-boop/xieshu-v2` 的 `main`，必需检查使用 `.github/workflows/check.yml` 中的 `delivery-checks`。从工单开工前，用 `npm run project -- profile wug7077-boop/xieshu-v2` 获取当前登记的产品仓清单，再在「项目接入」中核对本轮允许修改的路径。
 
@@ -98,6 +98,10 @@ npm run --silent project -- config retire --state <登记库路径> --json
 ### 受管项目注入
 
 在「项目接入」选择已验收的仓库，展开「协枢注入健康」核对项目防护、共享底座与只读接入项。缺失、漂移和冲突进入「需关注」，仓库的接单状态继续单独显示。「一键注入」和「一键卸载」先展示变更、跳过原因及等价 CLI，确认后显示执行回执和回读结果。项目卸载保留共享底座。通过页首「管理本机共享底座」可单独注入或卸载，预览列出仍需底座的仓库与原因。
+
+Agent Hook 只通过用户级入口安装。项目注入不会新建或升级仓级 Agent Hook，历史配置仍可诊断和卸载。先核实三端用户级授权，再清理旧入口。Git 的提交与推送检查仍按源仓安装。
+
+迁移登记库时，先核实没有在途任务，暂停全部写入方，备份整个 `projects` 目录并核对 SQLite 完整性。将目录整体移动到尚不存在的用户级目标，旧发布仍在用时以目录软链接指向新位置。同步更新守护进程、工作台、巡检和两个启动器的 `XIESHU_PROJECT_STATE`，核对项目、角色、授权及待办回读后再恢复接单。禁止同时运行两个可写副本。回退时停写并将最新目录移回，保留切换后的记录。
 
 从稳定的协枢控制树操作。若已有自定义登记库，在安装时设置同一个绝对 `XIESHU_PROJECT_STATE`。用户级 Hook 和启动器沿用该登记路径。
 
@@ -215,6 +219,6 @@ npm run project -- governance-local /path/to/worktree
 
 在「项目接入」可以搜索仓库、按状态筛选。项目详情列出当前步骤、目标分支与基线、可信清单摘要、精确路径、管理 PR 与候选 SHA，以及验证和运行依赖证据。「巡检筛选结果」刷新当前筛选中各页仍受管的项目。页面支持逐仓库确认接入、停用接单、生成并提交卸载计划，及输入开放 PR 编号和完整 SHA 验收接入。管理 PR 由维护者在 GitHub 合并，页面随后可核对回执。页面操作与上述 CLI 共用同一份状态。
 
-用户级注入会核对 Magpie 分发的 `xieshu-flow`。每个客户端只能有一个入口，目录链接须直接指向当前用户的 `~/.config/magpie/library/skills/xieshu-flow`，且技能内容与当前版本一致。通过后仍由 Magpie 维护，协枢安装和卸载均保留该链接及文件。内容过期、多个同名入口或其他链接仍需人工核对。
+用户级注入会核对 Magpie 分发的 `xieshu-flow`、`xieshu-governance` 和 `xieshu-quality`。每个客户端每种技能只能有一个入口，目录链接须直接指向当前用户的 `~/.config/magpie/library/skills/<技能名>`，且技能内容与当前版本一致。通过后仍由 Magpie 维护，协枢安装和卸载均保留该链接及文件。内容过期、多个同名入口或其他链接仍需人工核对。
 
 文档治理会保留技能入口、测试夹具和诊断或验证脚本的配套说明，避免迁移后破坏按路径加载的资源。

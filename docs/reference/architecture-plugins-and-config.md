@@ -20,7 +20,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 项目列表通过 `project-console` 读取控制端 `project injection` 与 `project doctor` 共用的清单，回读接入、CI、项目级 Git 钩子、仓级开关及用户级触发入口。`injection apply` 通过登记库中的单行 SQLite 租约串行办理项目及共享用户配置注入；卸载预留与任务预留共用短写事务互锁，进程中断后卸载持续阻断准入，直到操作员显式恢复并通过回读。项目卸载只处理该仓。共享底座引用包括可切换的项目开关、容器 Git Hook 需求和写入占用。注入把澄清、Git Hook 和 Stop 的项目开关写入 `project_config`，配置变更与写入同事务投影。PreTool 平台 Floor 为只读条目。
 
-用户级澄清、工具执行前护栏、交卷自检和任务通信共享固定的 `~/.local/bin/xieshu-hook` 启动器，绑定控制树和登记库，通过 POSIX `exec` 转发到对应 Node 脚本；换发布目录只更新 CLI 与启动器，三端配置沿用已审阅命令。Codex 授权诊断按配置文件路径、事件、组序号、处理器序号及 `matcher` 只读核对 `[hooks.state]`；安装与卸载保护已停用位置和其他处理器的授权指纹，无法无损改写或存在未核实的第三方启动器依赖时保留原文与启动器（具体词法解析与边界见源码与回归测试）。[项目注入清单](../../src/control/project-injection.mjs) · [启动器](../../src/control/global-trigger.mjs) · [Codex 授权诊断](../../src/control/codex-hook-trust.mjs) · [操作说明](../how-to/project-onboarding.md#受管项目注入)
+项目注入只检查或卸载旧仓级会话入口，新增安装统一落在用户级。用户级澄清、工具执行前护栏、交卷自检和任务通信共享固定的 `~/.local/bin/xieshu-hook` 启动器，绑定控制树和登记库，通过 POSIX `exec` 转发到对应 Node 脚本；换发布目录只更新 CLI 与启动器，三端配置沿用已审阅命令。Codex 授权诊断按配置文件路径、事件、组序号、处理器序号及 `matcher` 只读核对 `[hooks.state]`；安装与卸载保护已停用位置和其他处理器的授权指纹，无法无损改写或存在未核实的第三方启动器依赖时保留原文与启动器（具体词法解析与边界见源码与回归测试）。[项目注入清单](../../src/control/project-injection.mjs) · [启动器](../../src/control/global-trigger.mjs) · [Codex 授权诊断](../../src/control/codex-hook-trust.mjs) · [操作说明](../how-to/project-onboarding.md#受管项目注入)
 
 ### 观察者调用边界
 

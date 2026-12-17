@@ -22,11 +22,11 @@ npm run --silent project -- config set --repository owner/repo --expected-revisi
 
 ### 会话 Hook 自动感知与注入（Claude / Codex / Antigravity）
 
-本仓已内置 `.claude/settings.json`（`UserPromptSubmit`）、`.codex/hooks.json`（`UserPromptSubmit`）与 `.agents/hooks.json`（`PreInvocation`），统一调用 `bin/clarification-hook.mjs`。便携入口从当前目录解析 Git 顶层。其他受管仓可通过[统一项目注入](project-onboarding.md#受管项目注入)安装用户级 Hook。三端用户级 Hook 在该仓已启用且入口可用的仓级 Hook 前让位。仓级便携命令从启动它的 shell 所在检出查找脚本。Claude 还可使用有效的 `CLAUDE_PROJECT_DIR`，Codex 则根据实际入口核对登记库与处理器授权。用户级 Hook 核实仓级命令可以从该 shell 定位到对应入口并找到可执行的 Node 后才让位。仓级便携命令找不到检出时，用户级继续处理事件所指的工作树。已有仓库使用旧相对命令时，项目健康检查按登记目录核对其入口，实际让位按会话的当前目录核对。两处都优先使用环境中 `XIESHU_PROJECT_STATE` 指定的绝对路径，未设置时才查入口对应的默认登记库。旧启动器无法确定仓级使用哪个库时，由用户级继续处理。跨仓注入的指引和命令使用可信控制树的绝对路径。
+三端通过[统一项目注入](project-onboarding.md#受管项目注入)安装用户级澄清 Hook。Claude 和 Codex 使用 `UserPromptSubmit`，Antigravity 使用 `PreInvocation`。旧检出已安装同事件的仓级 Hook 时，用户级仅在旧入口可运行时让位。Codex 还核对授权、工作区信任及登记库。无法核实时继续由用户级处理。旧入口只支持检查和卸载，受 Git 跟踪的文件通过代码变更移除。
 
 ```sh
 npm run --silent project -- clarification-hooks status --user
-npm run --silent project -- clarification-hooks install /path/to/target-repo
+npm run --silent project -- clarification-hooks install --user
 npm run --silent project -- clarification-hooks status /path/to/target-repo
 npm run --silent project -- clarification-hooks uninstall /path/to/target-repo
 ```

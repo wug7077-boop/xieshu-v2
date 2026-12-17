@@ -26,7 +26,7 @@
 
 ## Agent 运行时 Stop 自检
 
-Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束前执行。领域模块核对干净度、建树基准和候选末行的任务 ID 与完整 HEAD SHA，按 Claude Code、Codex CLI 或 Antigravity 协议给出放行或续办结果。用户级调用先只读检查同 Agent 仓级配置，发现已启用受管 Stop 条目时让位（Codex 另核对项目/处理器信任与同库一致）。控制端从源仓 `writer-claims.sqlite` 按 Git 管理目录指纹匹配活跃持有者；主树、澄清分支、未绑定树、插件停用或登记库缺失时放行；需要自检但状态库不可读时暂缓交卷。
+Agent 运行时 Stop 自检在受管交付、切片和文档治理会话结束前执行。领域模块核对干净度、建树基准和候选末行的任务 ID 与完整 HEAD SHA，按 Claude Code、Codex CLI 或 Antigravity 协议给出放行或续办结果。新安装只配置用户级入口。迁移期间用户级调用先只读检查同 Agent 的历史仓级配置，发现已启用受管 Stop 条目时让位（Codex 另核对项目/处理器信任与同库一致）。控制端从源仓 `writer-claims.sqlite` 按 Git 管理目录指纹匹配活跃持有者；主树、澄清分支、未绑定树、插件停用或登记库缺失时放行；需要自检但状态库不可读时暂缓交卷。
 
 前提失效时，执行会话可在末行写 `XIESHU_BLOCKED <expectedId> <具体原因>`。自检在 Git 私有目录的 `0600` 会话文件中按 HEAD、porcelain 状态与交卷末行 SHA-256 指纹保存连续阻断次数；累计两次不同指纹阻断后第三次放行并向 stderr 输出结构化告警，合规交卷或报告阻塞清零。性能验收在负载可控的运行器（`CI=true` 或 `XIESHU_STOP_GUARD_LATENCY=1`）执行 5 轮各 10 次调用并取各轮 P95 的中位数：优化目标 200ms（≤200ms 正常，>200ms 且 ≤300ms 输出可见 `[性能告警]` 并通过，严格 >300ms 失败）；单跑命令：`XIESHU_STOP_GUARD_LATENCY=1 node --test --test-name-pattern="Stop 门禁单次调用的 P95 中位数目标 200ms、上限 300ms" test/stop-guard-hook.test.mjs`。[领域判定](../../src/domain/stop-guard-hook.mjs) · [运行时采集和安装](../../src/control/stop-guard-hook.mjs) · [开关与安装](../how-to/project-onboarding.md#受管项目注入)
 

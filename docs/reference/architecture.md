@@ -35,7 +35,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 | 谁能修改工作树，什么算交卷 | [Orca 会话适配器](../../src/control/orchestrator/adapters/orca-session.mjs)与 [Orca 资源层](../../src/agents/)核对原生身份、工作树与 Git HEAD，`resource_locks` 与写入权账本排除并发写者 | 会话句柄与 `candidate_sha` 产物；普通交付要求末行报告与实际 HEAD 一致 |
 | 能否推送、创建 PR、重测和合并 | [GitHub 交付适配器](../../src/control/orchestrator/adapters/github-delivery.mjs)与 [GitHub 活动层](../../src/github/activities.mjs)采用天然幂等回读 + `pending_op_key` | 已核对的 PR、CI 检查、强绑定批准与托管端确认的合并 SHA |
 | 谁需要下一步行动 | [任务对话](../how-to/operator-communication.md)与 [4330 编排 HTTP/SSE 网关](../../src/control/orchestrator/http.mjs)承载统一 `Wait` 裁决，[外部渠道](../../src/adapters/channels/)转发普通留言 | 统一 `POST /api/waits/:waitId/resolve` 裁决回执；角色隔离阻止执行 Agent 自批人工等待 |
-| 工具调用是否越界，何时报告停止 | [Git 和运行时 Hook](architecture-guards-and-hooks.md)只读 `registry.sqlite` / `writer-claims.sqlite` 按工作树角色与事件检查 | 对本次工具调用的决定或可核对的停止事实；Hook 保持零网络与 ≤200ms 延迟 |
+| 工具调用是否越界，何时报告停止 | [项目级 Git 和用户级 Agent Hook](architecture-guards-and-hooks.md)只读 `registry.sqlite` / `writer-claims.sqlite` 按工作树角色与事件检查 | 对本次工具调用的决定或可核对的停止事实；Hook 保持零网络与 ≤200ms 延迟 |
 | 操作员如何看记录、验收、改配置 | [DSH 插件](dsh-plugins-catalog.md)按 profile 组合页面和服务，[编排看板](../../packages/orchestration-board/src/index.mjs)零硬编码渲染 6 类标准产物 | 页面展示逐项 AC 证据矩阵、多 Agent 树与统一审批卡；CLI 和试验可脱离宿主独立运行 |
 | 怎样核对迭代行为 | [试验入口](../../bin/experiment.mjs)按[场景映射](../../src/lab/kernel-scenarios.mjs)归集 Node.js 测试结果，[报告](../../src/lab/report.mjs)和流程表读取同一清单 | 候选提交、轮次与每个场景实际执行的测试及结论 |
 

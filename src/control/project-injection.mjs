@@ -229,7 +229,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
     }};
     const report = await type.plan(mode, directory, options);
     const reports = type === communicationHooks ? report : [report];
-    for (const {agents, mode: hookMode} of reports) {
+    for (const {agents} of reports) {
       for (const [agent, hook] of Object.entries(agents)) {
         const suffix = type === communicationHooks ? '-' + hook.event.toLowerCase() : '';
         const id = (user ? 'user-' : '') + type.id + '-' + agent + suffix;
@@ -245,9 +245,7 @@ async function sessionHookItems({user, directory, settings, uninstall, blocked, 
         if (!user && !reason && hook.change !== 'none') {
           const tracked = await git(checkout, ['ls-files', '--', path.relative(checkout, hook.configPath)]);
           if (tracked) reason = '配置由 Git 跟踪，请经 PR 调整';
-          else if (!uninstall && (!hook.installed || hookMode === 'bound-control-root')) {
-            reason = '使用用户级 Hook，保留仓内便携配置';
-          }
+          else if (!uninstall) reason = '仅安装用户级 Hook，旧入口可单独卸载';
         }
         const change = hook.change === 'none' || reason ? 'skip' : hook.change;
         const positionBlocker = change === 'skip' ? undefined : hook.positionBlocker;

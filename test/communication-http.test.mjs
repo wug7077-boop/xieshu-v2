@@ -127,7 +127,8 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.match(one.reason, new RegExp(`communication ack.*--sequence ${first}`));
   assert.deepEqual(traffic, ['GET /v1/active-thread']);
   assert.equal(mergeReads, previousMergeReads);
-  await command(['bin/project.mjs', 'communication', 'install-hooks', tree], env);
+  await assert.rejects(command(['bin/project.mjs', 'communication', 'install-hooks', tree], env), /已停止仓级安装/);
+  manageCommunicationHooks('install', tree, {env});
   const claudePath = path.join(tree, '.claude/settings.json');
   const repoHooks = await readHooks(claudePath);
   traffic.length = 0;
@@ -135,13 +136,12 @@ test('Stop gates SQLite work, reports distinct and interrupted stops once, and p
   assert.deepEqual(traffic, [], '仓级 Claude Stop 已启用，用户级在访问控制端前让位');
   assert.equal((await fire('Stop', {}, 'claude', session, repoHooks)).decision, 'block');
   assert.deepEqual(traffic, ['GET /v1/active-thread'], '两级 Hook 只查询一次');
-  await command(['bin/project.mjs', 'communication', 'install-hooks', source], env);
+  manageCommunicationHooks('install', source, {env});
   assert.equal((await fire()).decision, 'block', 'Codex 新树尚未允许仓级 Hook，用户级继续守门');
   await command(['bin/project.mjs', 'communication', 'uninstall-hooks', source], env);
   const oldRelease = path.join(home, "previous release's files");
   await symlink(path.resolve('.'), oldRelease);
-  await command(['--preserve-symlinks', '--preserve-symlinks-main', path.join(oldRelease, 'bin/project.mjs'),
-    'communication', 'install-hooks', tree], env);
+  manageCommunicationHooks('install', tree, {env, controlRoot: oldRelease});
   const oldHooks = await readHooks(claudePath);
   assert.match(communicationCommand(oldHooks, 'Stop'), /previous release/);
   assert.deepEqual(await fire('Stop', {}, 'claude'), {}, '旧发布入口仍可运行');
@@ -826,7 +826,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   const answer = await web.answer(id,q.request.requestId,body);
   const {file} = await grant('agent',['--issue','7','--session',session]);
   assert.equal((await readFile(file,'utf8')).includes(token),true);
-  await cli(['install-hooks',home]);
+  manageCommunicationHooks('install', home, {env});
   const hooks = JSON.parse(await readFile(path.join(home,'.codex/hooks.json'))).hooks;
   const native = {...env,ORCA_AGENT_SESSION_ID:session};
   delete native.XIESHU_COMMUNICATION_API;
@@ -1127,7 +1127,7 @@ async function antigravityFixture(t, workbench, {observer} = {}) {
   const env = {HOME: home, PATH: process.env.PATH, XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
   grantAccess(db, {role: 'agent', session, repository, threadId, api: listening.url, env});
   const client = communicationClient(listening.url, {session, token: machineCredential('agent', session, env).token});
-  await command(['bin/project.mjs', 'communication', 'install-hooks', home], env);
+  manageCommunicationHooks('install', home, {env});
   const hooks = JSON.parse(await readFile(path.join(home, '.agents/hooks.json')))['xieshu-communication'];
   const transcriptPath = path.join(home, 'transcript.jsonl');
   const step = row => appendFile(transcriptPath, JSON.stringify(row) + '\n');

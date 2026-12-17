@@ -184,7 +184,7 @@ npm run project -- communication show owner/repo --issue 81 --after 0
 | `native_stop_wakes` 和 `claimWake(eventId)` | 新安装只创建推进阻断表，已删除旧表的创建和写入。旧 SQLite 库原表原样保留，可以直接升级。 |
 | `delivery.pending.at(-1)` 与 `crossEntry` 的 Stop 文案 | 已删除。纠偏命令由推进态的待办类型、序号和原业务键生成。 |
 
-安装或更新 Hook 用 `communication install-hooks <工作树>`。可在独立登记库中通过 `test/communication-http.test.mjs` 回读实际 Stop、暂停和异常回执，观察任务对话页的头部与时间线，另用 `test/integration/issue-continuation.mjs` 从固定工单 Run 启动原 Worker 核对续办。[控制端与状态投影](../reference/architecture-delivery-flow.md#主-agent-的合法交接点)
+安装或更新 Hook 先用 `xieshu injection plan --user` 核对共享底座，确认后执行对应的 `apply`。可在独立登记库中通过 `test/communication-http.test.mjs` 回读实际 Stop、暂停和异常回执，观察任务对话页的头部与时间线，另用 `test/integration/issue-continuation.mjs` 从固定工单 Run 启动原 Worker 核对续办。[控制端与状态投影](../reference/architecture-delivery-flow.md#主-agent-的合法交接点)
 
 当 Orca 设置 `ORCA_STRUCTURED_SESSION=1` 且未提供会话 ID 或终端句柄时，协枢按目标工作树的规范 Git 根目录查询 Orca。仅当本机有唯一匹配的 `working` 聊天会话且其 ID 有效时，才使用该会话。远端宿主、历史会话和文件夹会话不参与匹配。单行路径收到 `ENOENT` 或 `ENOTDIR` 时跳过该行。其他查询错误、列表截断或结果不唯一时，协枢无法确认主会话。
 

@@ -22,7 +22,7 @@ const usage = `沟通事件
   npm run project -- communication grant global --role operator|workbench
   npm run project -- communication grant <owner/repo> --role operator|workbench|reader|source|agent [--issue N | --task ID] [--session UUID]
   npm run project -- communication grant <owner/repo> --role controller --issue N
-  npm run project -- communication install-hooks <工作树>
+  npm run project -- communication uninstall-hooks <旧工作树>
   npm run project -- communication re-nudge <owner/repo> --issue N --wake-key <原唤醒键> --operation-key <操作键>
   npm run project -- communication ack <owner/repo> (--issue N | --task ID) --sequence N
   npm run project -- communication serve [--port 4330]
@@ -257,8 +257,9 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
     values.issue = issue;
   }
 
-  if (['install-hooks','uninstall-hooks'].includes(action)) {
-    const results = manageCommunicationHooks(action === 'install-hooks' ? 'install' : 'uninstall', repository, {env});
+  if (action === 'install-hooks') throw new Error('已停止仓级安装，请使用 injection plan --user 核对用户级 Hook');
+  if (action === 'uninstall-hooks') {
+    const results = manageCommunicationHooks('uninstall', repository, {env});
     if (results.some(r => Object.values(r.agents).some(a => ['unknown','conflict','disabled'].includes(a.status)))) {
       throw Error('Hook 装配失败：' + JSON.stringify(results));
     }

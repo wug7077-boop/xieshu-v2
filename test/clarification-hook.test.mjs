@@ -799,7 +799,8 @@ test('manageClarificationHooks and project CLI install, inspect, and cleanly uni
 
   assert.equal(cli('status', repoDir).installed, false);
 
-  const installed = cli('install', repoDir);
+  assert.throws(() => cli('install', repoDir), /已停止仓级安装/);
+  const installed = manageClarificationHooks('install', repoDir, {controlRoot: root, statePath});
   assert.equal(installed.installed, true);
   assert.equal(installed.mode, 'bound-control-root');
   assert.equal(installed.agents.claude.installed, true);
@@ -861,7 +862,7 @@ test('user clarification hooks resolve the same checkout separately for Antigrav
   mkdirSync(path.join(repoDir, 'bin'));
   symlinkSync(hookCli, path.join(repoDir, 'bin', 'clarification-hook.mjs'));
   mkdirSync(path.join(repoDir, '.agents'));
-  writeFileSync(path.join(repoDir, '.agents', 'hooks.json'), readFileSync(path.join(root, '.agents', 'hooks.json')));
+  writeFileSync(path.join(repoDir, '.agents', 'hooks.json'), readFileSync(path.join(root, 'test/fixtures/legacy-hooks/antigravity.json')));
   const repoCommand = JSON.parse(readFileSync(path.join(repoDir, '.agents', 'hooks.json'), 'utf8'))
     ['xieshu-clarification'].PreInvocation[0].command;
   assert.deepEqual(invoke(repoCommand, agyPayload), {});
@@ -921,12 +922,12 @@ test('three user hook commands cover external repositories and yield only to run
   mkdirSync(path.join(repoDir, 'bin'));
   const script = path.join(repoDir, 'bin/clarification-hook.mjs');
   symlinkSync(hookCli, script);
-  // Use the tracked repository settings to exercise the portable entry and its precedence.
+  // Use frozen pre-migration settings to exercise the portable entry and its precedence.
   for (const [agent, relative] of Object.entries({
     claude: '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
   })) {
     const configPath = path.join(repoDir, relative);
-    const local = readFileSync(path.join(root, relative), 'utf8');
+    const local = readFileSync(path.join(root, 'test/fixtures/legacy-hooks', agent + '.json'), 'utf8');
     const config = JSON.parse(local);
     mkdirSync(path.dirname(configPath));
     writeFileSync(configPath, local);

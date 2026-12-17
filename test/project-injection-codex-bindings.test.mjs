@@ -15,6 +15,7 @@ import test from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
+import { manageCommunicationHooks } from '../src/control/communication-hook.mjs';
 import { manageClarificationHooks, runClarificationHook } from '../src/control/clarification-hook.mjs';
 import { pretoolHookDefinition } from '../src/control/pretool-guard-hook.mjs';
 import { codexHookTrust, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
@@ -537,7 +538,8 @@ test('standalone communication changes preserve approvals from the configured Co
   const hooks = action => exec(process.execPath, [projectCli, 'communication', action, f.target], {
     cwd: f.directory, env: {...f.env, CODEX_HOME: codexHome},
   });
-  await hooks('install-hooks');
+  const legacy = () => manageCommunicationHooks('install', f.target, {env: {...f.env, CODEX_HOME: codexHome}});
+  legacy();
   const file = path.join(f.target, '.codex/hooks.json');
   const config = JSON.parse(await readFile(file, 'utf8'));
   const group = config.hooks.Stop[0];
@@ -553,7 +555,8 @@ test('standalone communication changes preserve approvals from the configured Co
     filename: file, event: 'Stop', group, handler, groupIndex: 0, handlerIndex: 2,
   }), 'trusted');
 
-  const installed = JSON.parse((await hooks('install-hooks')).stdout);
+  await assert.rejects(hooks('install-hooks'), /已停止仓级安装/);
+  const installed = legacy();
   const stop = installed.find(report => report.agents.codex?.event === 'Stop').agents.codex;
   assert.equal(stop.change, 'none');
   assert.match(stop.positionBlocker, /授权位置/);

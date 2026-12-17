@@ -30,7 +30,7 @@ test('测试中心每项实施要求可追到实现与回归文件，新增专�
       '现行设计与实施要求不维护分期计划');
   }
   for (const file of [design,new URL('../README.md',import.meta.url),
-    new URL('../.agents/skills/xieshu-quality/SKILL.md',import.meta.url)]) {
+    new URL('../skills/xieshu-quality/SKILL.md',import.meta.url)]) {
     const links = [...readFileSync(file,'utf8').matchAll(/\]\(([^)#]+)\)/g)];
     assert.ok(links.some(m => new URL(m[1],file).href === spec.href),'缺少实施 Spec 入口');
   }

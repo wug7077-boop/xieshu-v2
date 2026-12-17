@@ -735,3 +735,25 @@ test('workspace writer reconciles a lost receipt using the original Agent after 
   assert.equal(recovered.confirmationSource, 'orca-workspace-session-readback');
   assert.equal(attempts, 1);
 });
+
+test('only equivalent stored role overrides can follow a default without changing the selection', async t => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), 'profile-inheritance-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const filename = path.join(directory, 'registry.sqlite');
+  const store = openProjectStore(filename);
+  store.put({profile: {repository}, state: 'active'});
+  store.close();
+  const selection = {agent: 'codex', model: 'test-model', effort: 'high'};
+  const review = async () => (await listAgentProfiles({filename, repository})).profiles.find(row => row.role === 'review');
+  await setAgentProfile({repository, role: 'default', ...selection}, {filename});
+  await setAgentProfile({repository, role: 'review', ...selection}, {filename});
+  assert.equal((await review()).sameAsInherited, true);
+  await setAgentProfile({role: 'review', ...selection, effort: 'medium'}, {filename});
+  assert.equal((await review()).sameAsInherited, false, 'global role takes precedence over repository default');
+  await resetAgentProfile({role: 'review'}, {filename});
+  await resetAgentProfile({role: 'review', repository}, {filename});
+  const {effective, sameAsInherited} = await review();
+  assert.equal(sameAsInherited, false);
+  assert.equal(effective.source, 'repository-default');
+  for (const [key, value] of Object.entries(selection)) assert.equal(effective[key], value);
+});

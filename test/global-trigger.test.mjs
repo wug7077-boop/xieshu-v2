@@ -34,11 +34,13 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
     ['cli', 'missing'], ['hook-launcher', 'missing'],
     ['skill-claude', 'missing'], ['skill-codex', 'missing'], ['skill-antigravity', 'missing'],
     ['governance-skill-claude', 'missing'], ['governance-skill-codex', 'missing'], ['governance-skill-antigravity', 'missing'],
+    ['quality-skill-claude', 'missing'], ['quality-skill-codex', 'missing'], ['quality-skill-antigravity', 'missing'],
   ]);
   assert.deepEqual(entries.map(entry => path.relative(options.home, entry.path)), [
     '.local/bin/xieshu', '.local/bin/xieshu-hook',
     '.claude/skills/xieshu-flow/SKILL.md', '.agents/skills/xieshu-flow/SKILL.md', '.gemini/config/skills/xieshu-flow/SKILL.md',
     '.claude/skills/xieshu-governance/SKILL.md', '.agents/skills/xieshu-governance/SKILL.md', '.gemini/config/skills/xieshu-governance/SKILL.md',
+    '.claude/skills/xieshu-quality/SKILL.md', '.agents/skills/xieshu-quality/SKILL.md', '.gemini/config/skills/xieshu-quality/SKILL.md',
   ]);
   assert.ok(entries.every(entry => !existsSync(path.dirname(entry.path))));
   for (const entry of entries) {
@@ -47,6 +49,11 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
     if (entry.id.startsWith('governance-skill-')) {
       assert.match(readFileSync(entry.path, 'utf8'), /^---\nname: xieshu-governance\ndescription: .+\n---\n/);
       assert.match(readFileSync(entry.path, 'utf8'), /xieshu governance apply-manifest/);
+    } else if (entry.id.startsWith('quality-skill-')) {
+      const quality = readFileSync(entry.path, 'utf8');
+      assert.match(quality, /name: xieshu-quality/);
+      assert.match(quality, /file:\/\/.*quality-center-spec.md/);
+      assert.doesNotMatch(quality, /\]\(\.\.\//);
     } else if (entry.id.startsWith('skill-')) {
       assert.match(readFileSync(entry.path, 'utf8'), /^---\nname: xieshu-flow\ndescription: .+\n---\n/);
       assert.match(readFileSync(entry.path, 'utf8'), /xieshu issue-preview/);
@@ -261,4 +268,43 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
   const removed = run('status');
   assert.equal(removed.status, 1);
   assert.match(removed.stderr, /已退出/);
+});
+
+test('user registry selection keeps an unmigrated store and refuses split registries', async t => {
+  const {selectRegistryPath} = await import('../src/agents/registry-location.mjs');
+  const {home, root} = fixture(t);
+  const common = path.join(root, 'control.git');
+  const old = path.join(common, 'xieshu-v2/projects/registry.sqlite');
+  const target = path.join(home, '.local/state/xieshu/projects/registry.sqlite');
+  assert.equal(selectRegistryPath(home, common), target);
+  assert.equal(existsSync(target), false);
+  mkdirSync(path.dirname(old), {recursive: true});
+  writeFileSync(old, 'old');
+  assert.equal(selectRegistryPath(home, common), old);
+  mkdirSync(path.dirname(target), {recursive: true});
+  writeFileSync(target, 'new');
+  assert.throws(() => selectRegistryPath(home, common), /不同登记库/);
+  rmSync(path.dirname(old), {recursive: true});
+  symlinkSync(path.dirname(target), path.dirname(old));
+  assert.equal(selectRegistryPath(home, common), target);
+});
+
+test('governance and quality accept a single verified Magpie source without modifying it', t => {
+  const options = fixture(t);
+  for (const kind of ['governance', 'quality']) {
+    const id = kind + '-skill-codex';
+    const {path: file} = applyGlobalTrigger(id, 'install', options);
+    const library = path.join(options.home, '.config/magpie/library/skills/xieshu-' + kind);
+    mkdirSync(library, {recursive: true, mode: 0o700});
+    const contents = readFileSync(file);
+    const source = path.join(library, 'SKILL.md');
+    writeFileSync(source, contents, {mode: 0o600});
+    rmSync(path.dirname(file), {recursive: true});
+    symlinkSync(library, path.dirname(file));
+    assert.equal(status(options, id).reason, 'externally-managed');
+    assert.equal(applyGlobalTrigger(id, 'uninstall', options).changed, false);
+    writeFileSync(source, 'different version');
+    assert.equal(applyGlobalTrigger(id, 'install', options).status, 'conflict');
+    assert.equal(readFileSync(source, 'utf8'), 'different version');
+  }
 });

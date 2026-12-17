@@ -2,22 +2,21 @@ import { statSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
+import { selectRegistryPath } from './registry-location.mjs';
 import { command } from './native-orca.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 
-export async function projectStorePath({required = true} = {}) {
+export async function projectStorePath() {
   if (process.env.XIESHU_PROJECT_STATE) {
     if (!path.isAbsolute(process.env.XIESHU_PROJECT_STATE)) throw new Error('XIESHU_PROJECT_STATE 需为可信控制端的绝对路径');
     return process.env.XIESHU_PROJECT_STATE;
   }
-  try {
-    const git = await command('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], root);
-    return path.join(git.trim(), 'xieshu-v2', 'projects', 'registry.sqlite');
-  } catch (error) {
-    if (required) throw error;
-    return null;
-  }
+  // A packaged release need not be a Git checkout. Only probe the trusted
+  // control tree for an existing pre-migration database.
+  const git = statSync(path.join(root, '.git'), {throwIfNoEntry: false})
+    ? await command('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], root) : '';
+  return selectRegistryPath(undefined, git.trim());
 }
 
 // Enforce the registry role even if another caller omits (or changes) its role label.

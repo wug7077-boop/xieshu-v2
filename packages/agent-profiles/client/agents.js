@@ -147,7 +147,7 @@ function createCard(current, entry, agents) {
     const dirty = value && Object.keys(initial).some(key => value[key] !== initial[key]);
     entry = next;
     const { agent: type, model: id, effort: level, source: origin } = entry.effective;
-    source.textContent = sources[origin] ?? origin;
+    source.textContent = (sources[origin] ?? origin) + (entry.sameAsInherited ? '（与继承值相同）' : '');
     source.dataset.override = String(Boolean(entry.override));
     initial = { agent: type, model: id ?? '', effort: level ?? '' };
     if (!dirty || discard) {
