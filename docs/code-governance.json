@@ -8,6 +8,7 @@
     "bin/delivery.mjs",
     "bin/project.mjs",
     "bin/xieshu.mjs",
+    "docs/gate-plan.json",
     "package.json"
   ],
   "watchGlobs": [
@@ -65,6 +66,29 @@
         "test:integration"
       ],
       "description": "PR 路径选集、批准后重测本地合并与 delivery-verification-* 回执编排"
+    },
+    {
+      "id": "verification",
+      "timings": [
+        "local-ci",
+        "pr-ci",
+        "merge-queue"
+      ],
+      "anchor": "scripts/run-governance.mjs",
+      "command": "node scripts/run-governance.mjs",
+      "gates": [
+        "architecture",
+        "hygiene.lockfile-integrity",
+        "hygiene.no-test-only",
+        "test",
+        "test:integration",
+        "typecheck",
+        "xieshu.arch-docs",
+        "xieshu.code-governance",
+        "xieshu.hook-closure",
+        "xieshu.orchestrator-hardening"
+      ],
+      "description": "静态门禁通过后执行全量单测与集成回归，内核加固用例随单测取证"
     }
   ],
   "gates": [
@@ -74,7 +98,8 @@
       "pillar": "architecture",
       "timings": [
         "local-ci",
-        "pr-ci"
+        "pr-ci",
+        "merge-queue"
       ],
       "kind": "template-slot",
       "custom": false,
@@ -95,7 +120,8 @@
       "pillar": "ci",
       "timings": [
         "local-ci",
-        "pr-ci"
+        "pr-ci",
+        "merge-queue"
       ],
       "kind": "template-slot",
       "custom": false,
@@ -120,7 +146,8 @@
       "timings": [
         "pre-commit",
         "local-ci",
-        "pr-ci"
+        "pr-ci",
+        "merge-queue"
       ],
       "kind": "template-slot",
       "custom": false,
@@ -160,7 +187,8 @@
       "pillar": "typecheck",
       "timings": [
         "local-ci",
-        "pr-ci"
+        "pr-ci",
+        "merge-queue"
       ],
       "kind": "template-slot",
       "custom": false,
@@ -201,7 +229,8 @@
       "pillar": "architecture",
       "timings": [
         "local-ci",
-        "pr-ci"
+        "pr-ci",
+        "merge-queue"
       ],
       "kind": "custom",
       "custom": true,
@@ -257,7 +286,8 @@
       "pillar": "architecture",
       "timings": [
         "local-ci",
-        "pr-ci"
+        "pr-ci",
+        "merge-queue"
       ],
       "kind": "custom",
       "custom": true,
@@ -284,13 +314,13 @@
       "command": "node --test test/orchestrator-kernel.test.mjs test/orchestrator-e2e.test.mjs test/orchestrator-hardening.test.mjs",
       "anchor": "test/orchestrator-hardening.test.mjs",
       "anchors": [
-        "src/domain/orchestrator-kernel.mjs",
-        "src/control/orchestrator/scheduler.mjs"
+        "src/control/orchestrator/scheduler.mjs",
+        "src/domain/orchestrator-kernel.mjs"
       ],
       "testFiles": [
-        "test/orchestrator-kernel.test.mjs",
         "test/orchestrator-e2e.test.mjs",
-        "test/orchestrator-hardening.test.mjs"
+        "test/orchestrator-hardening.test.mjs",
+        "test/orchestrator-kernel.test.mjs"
       ],
       "description": "微编排 6 原语内核、四类可插拔流与冷重启/并发/鉴权加固回归"
     },
@@ -306,12 +336,12 @@
       "command": "node scripts/quality/ci-observe.mjs",
       "anchor": "scripts/quality/ci-observe.mjs",
       "anchors": [
-        "scripts/quality/ci.mjs",
-        "packages/quality-center/src/delivery.mjs"
+        "packages/quality-center/src/delivery.mjs",
+        "scripts/quality/ci.mjs"
       ],
       "testFiles": [
-        "test/quality-delivery-evidence.test.mjs",
-        "test/quality-ci.test.mjs"
+        "test/quality-ci.test.mjs",
+        "test/quality-delivery-evidence.test.mjs"
       ],
       "description": "可选项目质量采集，保留本次交付事件和实测版本，不作为合并批准依据。"
     }
@@ -354,7 +384,13 @@
         "merge-queue"
       ],
       "gates": [
-        "check:gates"
+        "architecture",
+        "hygiene.lockfile-integrity",
+        "hygiene.no-test-only",
+        "typecheck",
+        "xieshu.arch-docs",
+        "xieshu.code-governance",
+        "xieshu.hook-closure"
       ],
       "required": true,
       "reportPath": ".xieshu/reports/gate-report.json"
