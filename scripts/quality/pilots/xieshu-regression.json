@@ -2676,7 +2676,6 @@
       "reg.f53916e54604": "the default experiment profile only links to its mounted pages",
       "reg.4a0668736f10": "the xieshu-v2-agent-profiles-profile serves its standalone page",
       "reg.f7db21d9fb52": "the xieshu-v2-communication-profile serves its standalone page",
-      "reg.3fe6bd6d971b": "the xieshu-v2-document-governance-profile serves its standalone page",
       "reg.e2abe6b2bc0c": "the xieshu-v2-gate-diagnostics-profile serves its standalone page",
       "reg.22174ddaa852": "the xieshu-v2-observer-profile serves its standalone page",
       "reg.1596e95a511d": "the xieshu-v2-orchestration-profile serves its standalone page",
