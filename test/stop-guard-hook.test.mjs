@@ -444,7 +444,7 @@ for (const [agent, configPath] of [
     const home = path.join(f.dir, 'home');
     mkdirSync(home);
     const env = { HOME: home, CODEX_HOME: path.join(home, '.codex'), CLAUDE_CONFIG_DIR: path.join(home, '.claude') };
-    const user = manageStopGuardHooks('install', undefined, {user: true, homeDir: home, statePath: f.filename, agents: [agent], env});
+    const user = manageStopGuardHooks('install', {user: true, homeDir: home, statePath: f.filename, agents: [agent], env});
     const userConfig = JSON.parse(readFileSync(user.agents[agent].configPath, 'utf8'));
     const hook = antigravity ? userConfig['xieshu-stop-guard'].Stop[0] : userConfig.hooks.Stop[0].hooks[0];
     assert.ok(hook.command.includes(path.join(home, '.local/bin/xieshu-hook')));
@@ -575,13 +575,11 @@ test('project CLI installs idempotently at user scope and preserves pre-existing
     const install = () => assert.equal(cli('install', scope).installed, true);
     install();
     const installed = [...files.keys()].map(file => readFileSync(path.join(target, file), 'utf8'));
-    if (scope === '--user') {
-      for (const [index, file] of [...files.keys()].entries()) {
-        assert.match(installed[index], /--scope user/);
-        writeFileSync(path.join(target, file), installed[index].replace(' --scope user', ''));
-      }
-      assert.equal(cli('status', scope).installed, true);
+    for (const [index, file] of [...files.keys()].entries()) {
+      assert.match(installed[index], /--scope user/);
+      writeFileSync(path.join(target, file), installed[index].replace(' --scope user', ''));
     }
+    assert.equal(cli('status', scope).installed, true);
     install();
     assert.deepEqual([...files.keys()].map(file => readFileSync(path.join(target, file), 'utf8')), installed);
     assert.ok(installed.every(text => text.match(/xieshu-stop-guard-hook/g)?.length === 1));
@@ -605,12 +603,12 @@ test('Stop installer plans and applies only the selected adapter', t => {
   const f = fixture(t);
   const options = { user: true, homeDir: f.tree, statePath: f.filename, controlRoot: root, agents: ['claude'] };
 
-  const plan = planStopGuardHooks('install', f.tree, options);
+  const plan = planStopGuardHooks('install', options);
   assert.equal(plan.agents.claude.change, 'install');
   assert.deepEqual(Object.keys(plan.agents), ['claude']);
   assert.equal(existsSync(path.join(f.tree, '.claude', 'settings.json')), false);
 
-  const applied = manageStopGuardHooks('install', f.tree, options);
+  const applied = manageStopGuardHooks('install', options);
   assert.equal(applied.agents.claude.status, 'pass');
   assert.deepEqual(Object.keys(applied.agents), ['claude']);
   assert.equal(existsSync(path.join(f.tree, '.codex', 'hooks.json')), false);
@@ -633,7 +631,7 @@ test('交卷前健康只读区分任务绑定、有效安装、插件停用，�
   const uninstalled = await health();
   assert.equal(uninstalled.evidence.binding.expectedId, workflowId + '/slice1');
   assert.equal(uninstalled.status, 'uninstalled');
-  manageStopGuardHooks('install', f.tree, {...options, user: true, agents: ['claude', 'antigravity', 'codex']});
+  manageStopGuardHooks('install', {...options, user: true, agents: ['claude', 'antigravity', 'codex']});
   const installed = await health();
   assert.equal(installed.status, 'pending');
   assert.equal(installed.evidence.hooks.repository, undefined);

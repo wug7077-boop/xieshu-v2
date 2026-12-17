@@ -11,16 +11,16 @@ export {
   runStopGuardHook,
 };
 
-export function planStopGuardHooks(action, targetDir, options = {}) {
-  return planSessionHooks(action, targetDir, {
+export function planStopGuardHooks(action, options = {}) {
+  return planSessionHooks(action, {
     ...options,
     controlRoot: options.controlRoot ?? stopGuardControlRoot,
     definition: stopHookDefinition,
   });
 }
 
-export function manageStopGuardHooks(action, targetDir, options = {}) {
-  return manageSessionHooks(action, targetDir, {
+export function manageStopGuardHooks(action, options = {}) {
+  return manageSessionHooks(action, {
     ...options,
     controlRoot: options.controlRoot ?? stopGuardControlRoot,
     definition: stopHookDefinition,

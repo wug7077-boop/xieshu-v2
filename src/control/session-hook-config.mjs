@@ -834,7 +834,7 @@ export function codexInlineHooksNeedLauncher(configPath, home, env = process.env
 }
 
 function readAgent(action, target, agent, options) {
-  const { definition, controlRoot, env, runtimeStatePath, trustConfig } = options;
+  const { definition, controlRoot, env, inspectLauncherReferences, trustConfig } = options;
   const event = agent === 'antigravity' ? definition.antigravityEvent ?? definition.event : definition.event;
   const relative = userConfigPaths[agent];
   const override = {claude: env.CLAUDE_CONFIG_DIR, codex: env.CODEX_HOME}[agent];
@@ -858,7 +858,7 @@ function readAgent(action, target, agent, options) {
       if (!lossless) throw new TypeError('Codex 配置原文无法无损改写');
       if (action === 'uninstall' && !validDeclarations) throw new TypeError(formatReason);
     }
-    if (action === 'uninstall' && runtimeStatePath !== undefined) {
+    if (action === 'uninstall' && inspectLauncherReferences) {
       const launcher = hookLauncherPath(options.homeDir);
       row.launcherReferences = {
         total: countLauncherReferences(current.config, launcher, options.env),
@@ -922,9 +922,9 @@ function applyAgent({ row, current, configRoot, next }, agent, definition) {
   }
 }
 
-function sessionHooks(action, targetDir, {
+function sessionHooks(action, {
   user, homeDir = homedir(), definition, controlRoot, statePath,
-  agents: selection = SUPPORTED_HOOK_AGENTS, env = {}, runtimeStatePath, trustConfig,
+  agents: selection = SUPPORTED_HOOK_AGENTS, env = {}, inspectLauncherReferences, trustConfig,
 }, apply) {
   if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('Hook 操作须为 status、install 或 uninstall');
   if (!Array.isArray(selection) || !selection.length || selection.some(agent => !SUPPORTED_HOOK_AGENTS.includes(agent))) {
@@ -939,7 +939,7 @@ function sessionHooks(action, targetDir, {
     : trustConfig;
   const options = {
     homeDir, definition, controlRoot: path.resolve(controlRoot),
-    env, runtimeStatePath, trustConfig: codexTrust,
+    env, inspectLauncherReferences, trustConfig: codexTrust,
   };
   // Standalone --user installers share the same launcher as project injection.
   const launcher = apply && action === 'install'
@@ -967,10 +967,10 @@ function sessionHooks(action, targetDir, {
     installed: Object.values(agents).every(row => row.installed), agents };
 }
 
-export function planSessionHooks(action, targetDir, options) {
-  return sessionHooks(action, targetDir, options, false);
+export function planSessionHooks(action, options) {
+  return sessionHooks(action, options, false);
 }
 
-export function manageSessionHooks(action, targetDir, options) {
-  return sessionHooks(action, targetDir, options, true);
+export function manageSessionHooks(action, options) {
+  return sessionHooks(action, options, true);
 }

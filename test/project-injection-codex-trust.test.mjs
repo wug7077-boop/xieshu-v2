@@ -83,7 +83,7 @@ test('default injection previews, applies and reads back all layers idempotently
   assert.equal(gitHook(tightened.readback).status, 'pass');
   assert.deepEqual([await readFile(token, 'utf8'), (await stat(token)).mode & 0o777], [secret, 0o600]);
   assert.deepEqual((await injection('apply')).results, []);
-  assert.throws(() => manageClarificationHooks('install', main, {statePath: filename}), /仅支持用户级/);
+  assert.throws(() => manageClarificationHooks('install', {statePath: filename}), /仅支持用户级/);
   const blocked = await injection('apply', {user: true, uninstall: true});
   assert.equal(blocked.blockers[0].repository, repository);
   assert.deepEqual(blocked.results, []);
@@ -208,7 +208,7 @@ test('Codex positional declarations retain their handler indices during inspecti
   const file = path.join(f.home, '.codex/hooks.json');
   const config = path.join(f.home, '.codex/config.toml');
   const options = {user: true, homeDir: f.home, agents: ['codex'], statePath: f.filename, env: f.env};
-  await manageClarificationHooks('install', f.main, options);
+  await manageClarificationHooks('install', options);
   const declared = JSON.parse(await readFile(file, 'utf8'));
   const handlers = declared.hooks.UserPromptSubmit[0].hooks;
   handlers.push({type: 'command', command: 'true', timeout: 7});
@@ -221,7 +221,7 @@ test('Codex positional declarations retain their handler indices during inspecti
   const row = item(await f.injection('status'), 'user-clarification-hook-codex');
   assert.equal(row.configurationStatus, 'pass');
   assert.equal(row.runtimeStatus, 'trusted');
-  const result = await manageClarificationHooks('uninstall', f.main, options);
+  const result = await manageClarificationHooks('uninstall', options);
   assert.equal(result.agents.codex.change, 'none');
   assert.equal(await readFile(file, 'utf8'), positional);
 });
@@ -234,24 +234,20 @@ test('Codex rejects an invalid sibling event for the entire user Hook file', asy
     + await codexPromptApproval(userFile);
   await writeFile(path.join(f.home, '.codex/config.toml'), approvals);
   const id = 'user-clarification-hook-codex';
-  const file = userFile;
-  {
-    const original = await readFile(file, 'utf8');
-    const config = JSON.parse(original);
-    config.hooks.Stop = 'invalid';
-    const invalidEvent = JSON.stringify(config);
-    config.hooks.Stop = [{hooks: [{type: 'command', command: 'true', timeout: 72147}]}];
-    const invalidTimeout = JSON.stringify(config).replace('"timeout":72147', '"timeout":1e0');
-    const invalidDescription = JSON.stringify({...JSON.parse(original), description: String.fromCharCode(0xd800)});
-    const invalidBytes = Buffer.concat([
-      Buffer.from(original.trimEnd().slice(0, -1) + ',"description":"'), Buffer.from([0xff]), Buffer.from('"}'),
-    ]);
-    for (const text of [invalidEvent, invalidTimeout, invalidDescription, invalidBytes]) {
-      await writeFile(file, text);
-      const report = await f.injection('status');
-      assert.equal(item(report, id).runtimeStatus, 'unknown', id);
-      assert.notEqual(item(report, id).advisory, true, id + ' file rejection affects project health');
-    }
-    await writeFile(file, original);
+  const original = await readFile(userFile, 'utf8');
+  const config = JSON.parse(original);
+  config.hooks.Stop = 'invalid';
+  const invalidEvent = JSON.stringify(config);
+  config.hooks.Stop = [{hooks: [{type: 'command', command: 'true', timeout: 72147}]}];
+  const invalidTimeout = JSON.stringify(config).replace('"timeout":72147', '"timeout":1e0');
+  const invalidDescription = JSON.stringify({...JSON.parse(original), description: String.fromCharCode(0xd800)});
+  const invalidBytes = Buffer.concat([
+    Buffer.from(original.trimEnd().slice(0, -1) + ',"description":"'), Buffer.from([0xff]), Buffer.from('"}'),
+  ]);
+  for (const text of [invalidEvent, invalidTimeout, invalidDescription, invalidBytes]) {
+    await writeFile(userFile, text);
+    const report = await f.injection('status');
+    assert.equal(item(report, id).runtimeStatus, 'unknown', id);
+    assert.notEqual(item(report, id).advisory, true, id + ' file rejection affects project health');
   }
 });

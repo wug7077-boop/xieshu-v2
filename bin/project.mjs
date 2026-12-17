@@ -474,12 +474,12 @@ try {
     const manage = action === 'clarification-hooks'
       ? (await import('../src/control/clarification-hook.mjs')).manageClarificationHooks
       : (await import('../src/control/stop-guard-hook.mjs')).manageStopGuardHooks;
-    print(manage(target, undefined, {user: true, statePath: await projectStorePath(), env: process.env}));
+    print(manage(target, {user: true, statePath: await projectStorePath(), env: process.env}));
   }
   else if (action === 'pretool-guard-hooks') {
     if (positionals.length !== 2 || !values.user) throw new Error(usage);
     const {managePretoolGuardHooks} = await import('../src/control/pretool-guard-hook.mjs');
-    print(await managePretoolGuardHooks(target, process.cwd(), {
+    print(await managePretoolGuardHooks(target, {
       user: true, statePath: await projectStorePath(), env: process.env,
     }));
   }

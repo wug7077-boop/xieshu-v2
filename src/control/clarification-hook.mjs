@@ -9,16 +9,16 @@ export {
   runClarificationHook,
 };
 
-export function planClarificationHooks(action, targetDir, options = {}) {
-  return planSessionHooks(action, targetDir, {
+export function planClarificationHooks(action, options = {}) {
+  return planSessionHooks(action, {
     controlRoot: clarificationControlRoot,
     ...options,
     definition: clarificationHookDefinition,
   });
 }
 
-export function manageClarificationHooks(action, targetDir, options = {}) {
-  return manageSessionHooks(action, targetDir, {
+export function manageClarificationHooks(action, options = {}) {
+  return manageSessionHooks(action, {
     controlRoot: clarificationControlRoot,
     ...options,
     definition: clarificationHookDefinition,

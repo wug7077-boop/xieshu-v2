@@ -372,8 +372,7 @@ exit 1
   const hook = fileURLToPath(new URL('../bin/communication-hook.mjs', import.meta.url));
   const issue = 8, sessionId = other;
   const options = {user: true, agents: ['codex'], homeDir: home, statePath, env};
-  manageCommunicationHooks('install', undefined, options);
-  t.after(() => manageCommunicationHooks('uninstall', undefined, options));
+  manageCommunicationHooks('install', options);
   const {hooks} = JSON.parse(await readFile(path.join(home, '.codex/hooks.json'), 'utf8'));
   const [handler] = hooks.SessionEnd[0].hooks;
   assert.equal(handler.timeout, 3);
@@ -394,6 +393,7 @@ exit 1
   assert.equal(report.stoppage.reason, 'native-exit');
   assert.equal(code, 0);
   assert.equal(await readFile(gitCalls, 'utf8'), '');
+  manageCommunicationHooks('uninstall', options);
 });
 
 test('workbench native turns finish and keep the Stop guard active', async t => {
@@ -797,7 +797,7 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   const answer = await web.answer(id,q.request.requestId,body);
   const {file} = await grant('agent',['--issue','7','--session',session]);
   assert.equal((await readFile(file,'utf8')).includes(token),true);
-  manageCommunicationHooks('install', undefined, {user: true, homeDir: home, env});
+  manageCommunicationHooks('install', {user: true, homeDir: home, env});
   const hooks = JSON.parse(await readFile(path.join(home,'.codex/hooks.json'))).hooks;
   const native = {...env,ORCA_AGENT_SESSION_ID:session};
   delete native.XIESHU_COMMUNICATION_API;
@@ -1028,7 +1028,7 @@ test('user communication hooks re-read working chat identity at SessionStart, Pr
   for (const [id, threadId] of [[session, agyThread], [other, claudeThread]]) {
     grantAccess(db, {role: 'agent', session: id, repository, threadId, api: listening.url, env});
   }
-  manageCommunicationHooks('install', undefined, {user: true, homeDir: home, statePath, env, agents: ['antigravity', 'claude']});
+  manageCommunicationHooks('install', {user: true, homeDir: home, statePath, env, agents: ['antigravity', 'claude']});
   const agyHooks = JSON.parse(await readFile(path.join(config, 'hooks.json')))['xieshu-communication'];
   const claudeHooks = JSON.parse(await readFile(path.join(home, '.claude', 'settings.json'))).hooks;
   const fire = (event, extra = {}) => command(['-c', agyHooks[event][0].command], env, JSON.stringify({
@@ -1090,7 +1090,7 @@ async function antigravityFixture(t, workbench, {observer} = {}) {
   const env = {HOME: home, PATH: process.env.PATH, XIESHU_COMMUNICATION_HOME: home, ORCA_AGENT_SESSION_ID: session};
   grantAccess(db, {role: 'agent', session, repository, threadId, api: listening.url, env});
   const client = communicationClient(listening.url, {session, token: machineCredential('agent', session, env).token});
-  manageCommunicationHooks('install', undefined, {user: true, homeDir: home, env});
+  manageCommunicationHooks('install', {user: true, homeDir: home, env});
   const hooks = JSON.parse(await readFile(path.join(home, '.gemini/config/hooks.json')))['xieshu-communication'];
   const transcriptPath = path.join(home, 'transcript.jsonl');
   const step = row => appendFile(transcriptPath, JSON.stringify(row) + '\n');

@@ -718,10 +718,10 @@ test('发现 7：混合组安装只迁移本 Hook，卸载不留空组', async t
     mkdirSync(path.dirname(filename), {recursive: true});
     writeFileSync(filename, JSON.stringify({[key]: {PreToolUse: [{matcher: 'Bash', hooks: [custom]}]}, keep: {untouched: true}}));
   }
-  const plan = await planPretoolGuardHooks('install', f.tree, options);
+  const plan = await planPretoolGuardHooks('install', options);
   assert.ok(Object.values(plan.agents).every(row => row.change === 'install'));
-  await managePretoolGuardHooks('install', f.tree, options);
-  const status = await planPretoolGuardHooks('status', f.tree, options);
+  await managePretoolGuardHooks('install', options);
+  const status = await planPretoolGuardHooks('status', options);
   assert.ok(Object.values(status.agents).every(row => row.status === 'pass'));
   for (const [agent, file, key] of files) {
     const config = JSON.parse(readFileSync(path.join(f.home, file), 'utf8'));
@@ -730,7 +730,7 @@ test('发现 7：混合组安装只迁移本 Hook，卸载不留空组', async t
     const managed = config[key].PreToolUse.find(group => group.hooks.some(hook => hook.command.startsWith(': ' + pretoolHookDefinition.tag + '; ')));
     assert.equal(managed.matcher, pretoolHookDefinition.matchers[agent]);
   }
-  await managePretoolGuardHooks('uninstall', f.tree, options);
+  await managePretoolGuardHooks('uninstall', options);
   for (const [, file, key] of files) {
     const config = JSON.parse(readFileSync(path.join(f.home, file), 'utf8'));
     assert.deepEqual(config[key].PreToolUse, [{matcher: 'Bash', hooks: [custom]}]);
@@ -766,11 +766,11 @@ test('设计口径：仓内存在配置文件时用户级入口仍执行单次�
 test('AC4 standalone user installation is idempotent, matcher-aware and preserves unrelated entries', async t => {
   const f = fixture(t);
   const options = {user: true, homeDir: f.home, controlRoot: root};
-  const status = () => planPretoolGuardHooks('status', f.tree, options);
+  const status = () => planPretoolGuardHooks('status', options);
   assert.deepEqual(Object.keys((await status()).agents).sort(), ['antigravity', 'claude', 'codex']);
-  const plan = await planPretoolGuardHooks('install', f.tree, options);
+  const plan = await planPretoolGuardHooks('install', options);
   assert.deepEqual(Object.values(plan.agents).map(row => row.change), ['install', 'install', 'install']);
-  await managePretoolGuardHooks('install', f.tree, options);
+  await managePretoolGuardHooks('install', options);
   assert.ok(Object.values((await status()).agents).every(row => row.status === 'pass'));
   const claude = JSON.parse(readFileSync(path.join(f.home, '.claude/settings.json'), 'utf8'));
   const codex = JSON.parse(readFileSync(path.join(f.home, '.codex/hooks.json'), 'utf8'));
@@ -787,11 +787,11 @@ test('AC4 standalone user installation is idempotent, matcher-aware and preserve
   writeFileSync(path.join(f.home, '.claude/settings.json'), JSON.stringify(claude));
   writeFileSync(path.join(f.home, '.codex/hooks.json'), JSON.stringify(codex));
   writeFileSync(path.join(f.home, '.gemini/config/hooks.json'), JSON.stringify(antigravity));
-  const drifted = await planPretoolGuardHooks('status', f.tree, options);
+  const drifted = await planPretoolGuardHooks('status', options);
   assert.ok(Object.values(drifted.agents).every(row => row.status === 'drifted'));
-  await managePretoolGuardHooks('install', f.tree, options);
+  await managePretoolGuardHooks('install', options);
   assert.ok(Object.values((await status()).agents).every(row => row.status === 'pass'));
-  await managePretoolGuardHooks('uninstall', f.tree, options);
+  await managePretoolGuardHooks('uninstall', options);
   const cleanedClaude = JSON.parse(readFileSync(path.join(f.home, '.claude/settings.json'), 'utf8'));
   const cleanedCodex = JSON.parse(readFileSync(path.join(f.home, '.codex/hooks.json'), 'utf8'));
   const cleanedAgy = JSON.parse(readFileSync(path.join(f.home, '.gemini/config/hooks.json'), 'utf8'));
@@ -813,7 +813,7 @@ test('复审 1：纯受管组与混合组的 matcher 漂移在 install 后回读
   }[agent]);
   const key = agent => agent === 'antigravity' ? pretoolHookDefinition.antigravityKey : 'hooks';
   const groups = agent => JSON.parse(readFileSync(config(agent), 'utf8'))[key(agent)].PreToolUse;
-  const status = async () => Object.values((await planPretoolGuardHooks('status', f.tree, options)).agents);
+  const status = async () => Object.values((await planPretoolGuardHooks('status', options)).agents);
   const custom = {type: 'command', command: 'echo user-owned'};
   const stale = {type: 'command', command: ': ' + pretoolHookDefinition.tag + '; stale'};
   for (const agent of ['claude', 'codex', 'antigravity']) {
@@ -824,7 +824,7 @@ test('复审 1：纯受管组与混合组的 matcher 漂移在 install 后回读
     ]}}));
   }
   assert.ok((await status()).every(row => row.status === 'drifted'));
-  await managePretoolGuardHooks('install', f.tree, options);
+  await managePretoolGuardHooks('install', options);
   assert.ok((await status()).every(row => row.status === 'pass'));
   for (const agent of ['claude', 'codex', 'antigravity']) {
     // 纯受管组变空后删除；混合组保留原 matcher 与无关处理器；协枢处理器另建带目标 matcher 的组。
@@ -833,9 +833,9 @@ test('复审 1：纯受管组与混合组的 matcher 漂移在 install 后回读
     assert.equal(managed.matcher, pretoolHookDefinition.matchers[agent]);
     assert.ok(managed.hooks[0].command.startsWith(': ' + pretoolHookDefinition.tag + '; '));
   }
-  const again = await planPretoolGuardHooks('install', f.tree, options);
+  const again = await planPretoolGuardHooks('install', options);
   assert.ok(Object.values(again.agents).every(row => row.change === 'none'));
-  await managePretoolGuardHooks('uninstall', f.tree, options);
+  await managePretoolGuardHooks('uninstall', options);
   for (const agent of ['claude', 'codex', 'antigravity']) assert.deepEqual(groups(agent), [{matcher: 'Bash', hooks: [custom]}]);
 });
 
@@ -849,7 +849,7 @@ test('AC3 xieshu-hook 实际入口两端只输出规范 deny 或 {}；显式要�
     ? {hookEventName: 'PreToolUse', cwd, workspacePaths: [cwd], toolCall: {name: 'run_command', args: {CommandLine: command}}}
     : {hook_event_name: 'PreToolUse', cwd, tool_name: 'Bash', tool_input: {command}});
   const launch = path.join(f.home, '.local/bin/xieshu-hook');
-  await managePretoolGuardHooks('install', f.tree, {user: true, homeDir: f.home, controlRoot: root});
+  await managePretoolGuardHooks('install', {user: true, homeDir: f.home, controlRoot: root});
   const env = {...process.env, HOME: f.home, XIESHU_PROJECT_STATE: f.registry};
   const run = (cwd, agent = 'claude', command = 'git commit --no-verify') => {
     const started = performance.now();

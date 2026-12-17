@@ -844,7 +844,7 @@ test('user clarification hooks resolve the same checkout separately for Antigrav
     store.putClarificationTopic({repository, topic: 'claude-topic', sessionId: claude});
   } finally { store.close(); }
   await setSetting('clarification.enabled', true, {filename: statePath, repository});
-  const {agents} = manageClarificationHooks('install', undefined, {user: true, homeDir, statePath, env});
+  const {agents} = manageClarificationHooks('install', {user: true, homeDir, statePath, env});
   const config = agent => JSON.parse(readFileSync(agents[agent].configPath, 'utf8'));
   assert.equal(path.dirname(agents.antigravity.configPath), configDir);
   const agyCommand = config('antigravity')['xieshu-clarification'].PreInvocation[0].command;
@@ -885,10 +885,10 @@ test('three user hook commands cover external repositories without repository co
   mkdirSync(cwd, { recursive: true });
   const env = { HOME: homeDir, CODEX_HOME: path.join(homeDir, '.codex'), CLAUDE_CONFIG_DIR: path.join(homeDir, '.claude') };
   const user = { user: true, homeDir, statePath, env };
-  const before = planClarificationHooks('install', undefined, user);
+  const before = planClarificationHooks('install', user);
   assert.ok(Object.values(before.agents).every(row => row.status === 'missing' && row.change === 'install'));
   assert.ok(Object.values(before.agents).every(row => !existsSync(row.configPath)));
-  const installed = manageClarificationHooks('install', undefined, user);
+  const installed = manageClarificationHooks('install', user);
   assert.ok(Object.values(installed.agents).every(row => row.status === 'pass' && row.change === 'install'));
   const managedCommand = (agent, file, event) => {
     const config = JSON.parse(readFileSync(file, 'utf8'));
@@ -928,13 +928,13 @@ test('hook plans isolate malformed configs and symlinks and do not rewrite healt
   writeFileSync(elsewhere, '{}');
   symlinkSync(elsewhere, codex);
   const options = { user: true, homeDir };
-  const installed = manageClarificationHooks('install', undefined, options);
+  const installed = manageClarificationHooks('install', options);
   assert.equal(installed.agents.claude.status, 'conflict');
   assert.equal(installed.agents.codex.status, 'conflict');
   assert.equal(installed.agents.antigravity.status, 'pass');
   assert.equal(readFileSync(claude, 'utf8'), '{broken config');
   assert.equal(readFileSync(elsewhere, 'utf8'), '{}');
-  const second = manageClarificationHooks('install', undefined, options);
+  const second = manageClarificationHooks('install', options);
   assert.ok(Object.values(second.agents).every(row => row.change === 'none'));
 });
 

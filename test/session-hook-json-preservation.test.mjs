@@ -21,7 +21,7 @@ test('安装、修复及卸载保留其他事件的数值原文及 Codex 已授�
   writeFileSync(filename, `{"hooks":{"UserPromptSubmit":[{"hooks":[{"type":"command","command":"true","timeout":${timeout},"extra":[-0,1.50e+2]}]}]}}`);
 
   const read = () => readFileSync(filename, 'utf8');
-  const install = action => managePretoolGuardHooks(action, home, {user: true, homeDir: home, agents: ['codex']});
+  const install = action => managePretoolGuardHooks(action, {user: true, homeDir: home, agents: ['codex']});
   const checkThirdParty = () => {
     const config = JSON.parse(read(), (_key, value, context) => typeof value === 'number' ? JSON.rawJSON(context.source) : value);
     const [third] = config.hooks.UserPromptSubmit[0].hooks;
@@ -59,8 +59,8 @@ test('用户级 Stop 计划与执行保留位置数组中重复事件的原文',
 
   for (const action of ['uninstall', 'install']) {
     writeFileSync(filename, duplicate);
-    const planned = planStopGuardHooks(action, repo, options).agents.codex;
-    const applied = manageStopGuardHooks(action, repo, options).agents.codex;
+    const planned = planStopGuardHooks(action, options).agents.codex;
+    const applied = manageStopGuardHooks(action, options).agents.codex;
     assert.equal(readFileSync(filename, 'utf8'), duplicate, action);
     for (const row of [planned, applied]) {
       assert.equal(row.status, 'conflict');
@@ -70,7 +70,7 @@ test('用户级 Stop 计划与执行保留位置数组中重复事件的原文',
   }
 
   writeFileSync(filename, JSON.stringify([null, {Stop: [third, managed]}]));
-  assert.equal(planStopGuardHooks('uninstall', repo, options).agents.codex.change, 'remove');
-  assert.equal(manageStopGuardHooks('uninstall', repo, options).agents.codex.change, 'remove');
+  assert.equal(planStopGuardHooks('uninstall', options).agents.codex.change, 'remove');
+  assert.equal(manageStopGuardHooks('uninstall', options).agents.codex.change, 'remove');
   assert.deepEqual(JSON.parse(readFileSync(filename, 'utf8')), {description: null, hooks: {Stop: [third]}});
 });

@@ -10,7 +10,7 @@ const hookStates = {pass: 'pending', missing: 'uninstalled', disabled: 'disabled
 async function health({statePath, registration, tree, homeDir, env = process.env}) {
   const {repository} = registration.profile;
   const enabled = await readExecutionConfig(statePath, store => isStopGuardEnabled(store, repository));
-  const hooks = {user: planStopGuardHooks('status', undefined, {statePath, homeDir, env, user: true})};
+  const hooks = {user: planStopGuardHooks('status', {statePath, homeDir, env, user: true})};
   const binding = inspectStopGuardBinding(tree, repository);
   const agents = Object.entries(hooks.user.agents).map(([agent, hook]) => ({agent, status: hookStates[hook.status]}));
   const installation = worstStatus(...agents.map(row => row.status));

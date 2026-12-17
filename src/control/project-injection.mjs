@@ -182,7 +182,6 @@ function sessionHookHealth(agent, hook, hooksEnabled) {
   }
   const health = {
     configurationStatus, runtimeStatus,
-    ...(trust?.filename && trust.filename !== hook.configPath && {runtimePath: trust.filename}),
   };
   if (configurationStatus !== 'pass') return trust ? health : undefined;
   const trustReason = runtimeReason ?? codexTrustDescription[runtimeStatus];
@@ -205,10 +204,10 @@ async function sessionHookItems({settings, uninstall, blocked, codexTrust}) {
   const records = [];
   const options = {
     user: true, homeDir: settings.home, controlRoot: settings.controlRoot, env: settings.env,
-    statePath: settings.filename, runtimeStatePath: settings.filename, trustConfig: codexTrust.config,
+    statePath: settings.filename, inspectLauncherReferences: true, trustConfig: codexTrust.config,
   };
   for (const type of [...hookTypes, pretoolHooks, communicationHooks]) {
-    const report = await type.plan(mode, undefined, options);
+    const report = await type.plan(mode, options);
     const reports = type === communicationHooks ? report : [report];
     for (const {agents} of reports) {
       for (const [agent, hook] of Object.entries(agents)) {
@@ -223,7 +222,7 @@ async function sessionHookItems({settings, uninstall, blocked, codexTrust}) {
         const positionBlocker = change === 'skip' ? undefined : hook.positionBlocker;
         const apply = change === 'skip' || positionBlocker ? undefined : async () => {
           const trustConfig = agent === 'codex' ? readCodexHookTrust(codexTrust.path) : options.trustConfig;
-          const result = await type.apply(mode, undefined, {...options, trustConfig, agents: [agent], event: hook.event});
+          const result = await type.apply(mode, {...options, trustConfig, agents: [agent], event: hook.event});
           return (type === communicationHooks ? result[0] : result).agents[agent];
         };
         results.push({

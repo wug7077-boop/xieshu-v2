@@ -102,7 +102,7 @@ test('standalone communication changes preserve approvals from the configured Co
   const hooks = action => exec(process.execPath, [projectCli, 'communication', action, f.target], {
     cwd: f.directory, env: {...f.env, CODEX_HOME: codexHome},
   });
-  const manage = action => manageCommunicationHooks(action, undefined, {
+  const manage = action => manageCommunicationHooks(action, {
     user: true, homeDir: f.home, env: {...f.env, CODEX_HOME: codexHome},
   });
   manage('install');
