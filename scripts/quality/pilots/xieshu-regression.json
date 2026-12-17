@@ -257,9 +257,8 @@
       "reg.6016e33edb71": "long transcripts deduplicate only real injections and restore context after client compaction",
       "reg.edccc487a3db": "manageClarificationHooks and project CLI install, inspect, and cleanly uninstall hooks across all three agents while preserving existing entries",
       "reg.20f54d925919": "oversized Claude boundaries require a valid complete JSON record",
-      "reg.2ccf413d37d2": "the user Codex launcher yields only to a trusted clarification command using its registry",
       "reg.98b5ae507ef1": "the user-scoped CLI follows the configured Claude and Codex directories while preserving custom handlers",
-      "reg.e45cd52a09db": "three user hook commands cover external repositories and yield only to runnable repository hooks",
+      "reg.e45cd52a09db": "three user hook commands cover external repositories without repository configuration",
       "reg.4e6e11e442b3": "unsupported Antigravity events skip the transcript with the plugin disabled or a current topic",
       "reg.972aa4757bb6": "user clarification hooks resolve the same checkout separately for Antigravity and Claude",
       "reg.d3b218e29883": "原生终端会话沿 Orca 核对当前会话后恢复显式启动的主题，其他终端面板保持静默"
@@ -1116,7 +1115,7 @@
       "reg.56c3a6fbaf58": "AC3 global entries install, refresh managed drift, and remove only owned files",
       "reg.1dc81cf77cce": "AC3 launcher routes from a nested Git directory to the pinned registration",
       "reg.65418bce0a8d": "hook launcher execs only its four packaged scripts, preserving PID, stdin, arguments and registry across releases",
-      "reg.f5c1c432cd3a": "user registry selection keeps an unmigrated store and refuses split registries",
+      "reg.f5c1c432cd3a": "the registry ignores old Git stores and accepts only absolute overrides",
       "reg.67e34887b756": "governance and quality accept a single verified Magpie source without modifying it",
       "reg.a8eb5dee282b": "hook launcher preserves unmanaged files, symlinks and multiply linked managed files"
     }
@@ -1136,9 +1135,8 @@
     "feature": "本机护栏",
     "title": "延迟加载",
     "selectors": {
-      "reg.fa53241a4090": "repoHookConfigMaybePresent 仅在磁盘存在对应仓级配置时返回 true 且对异常路径安全返回 false",
       "reg.c6fb4ddc51e3": "三类运行时 Hook 在无仓级配置的用户态常规路径下不加载 session-hook-config / codex-hook-trust / smol-toml",
-      "reg.062ed3b5fd45": "存在仓级 Hook 配置时运行时按需动态加载 session-hook-config 并正常核验让位"
+      "reg.062ed3b5fd45": "存在仓级 Hook 配置时运行时仍不加载 session-hook-config"
     }
   },
   "test/im-connector.test.mjs": {
@@ -1968,15 +1966,8 @@
     "feature": "项目管理",
     "title": "会话绑定",
     "selectors": {
-      "reg.31c03125f1e9": "a Codex positional disable remains visible after its command changes",
-      "reg.ee387b6b8367": "a JSON-disabled Codex handler keeps its position while TOML controls its runtime state",
       "reg.1f7814645d5d": "a missing user-level Codex definition also reports unknown runtime state",
-      "reg.0fd82d0adab5": "a portable Codex symlink uses the registry of the resolved entry point",
-      "reg.6c8f32c879a8": "a standalone release does not report an implicit Codex Stop binding as usable",
-      "reg.639ceeb00777": "an explicitly installed Codex binding accepts a registry path alias for the same file",
-      "reg.76ab1f751842": "an implicit Codex binding is healthy only if the control checkout uses the same default registry",
       "reg.1c78f8b08567": "injection preserves a disabled Codex position during a matcher migration",
-      "reg.301347a933ea": "portable Codex Stop health follows the registry used by the running linked-worktree hook",
       "reg.45561ff7fd36": "standalone communication changes preserve approvals from the configured Codex home",
       "reg.fc067510f6f2": "uninstall keeps the shared launcher when removal would move a third-party approval"
     }
@@ -1986,18 +1977,11 @@
     "feature": "项目管理",
     "title": "配置可信性",
     "selectors": {
-      "reg.23cf3d0fd978": "Codex feature switch applies to trusted repository and user Hooks without changing the plan",
-      "reg.bee29467bc3a": "Codex health and clarification fallback recognize a trusted legacy relative command in the registered checkout",
-      "reg.1fd9a07d07c1": "Codex health and user Hook fallback agree on the default registry across installation modes",
-      "reg.48ae9016ff2b": "Codex health and user fallback agree when portable clarification commands inherit the registry",
-      "reg.1add080f583e": "Codex health reads legacy feature flags and invalid sibling approvals in both scopes",
-      "reg.9e864f854eb2": "Codex health requires a usable executable and the correct custom registry",
-      "reg.9d444e0a3136": "Codex health uses the main checkout definition when the registered source is a linked worktree",
+      "reg.23cf3d0fd978": "Codex feature switch applies to user Hooks in trusted workspaces without changing the plan",
+      "reg.1add080f583e": "Codex health reads legacy feature flags and invalid sibling approvals for user Hooks",
       "reg.f65c4b114314": "Codex positional declarations retain their handler indices during inspection and uninstall",
-      "reg.2eaa994d6b49": "Codex rejects an invalid sibling event for the entire repository or user Hook file",
+      "reg.2eaa994d6b49": "Codex rejects an invalid sibling event for the entire user Hook file",
       "reg.f4ca327e1e8e": "default injection previews, applies and reads back all layers idempotently; project uninstall releases even an active reference",
-      "reg.6381122f640b": "injection reports repository Hook trust independently of the user Hook and the install plan",
-      "reg.2e45aa084c99": "project injection reads a Codex zero limit from the declaration and rechecks each scope independently",
       "reg.1108fdca26cf": "workspace feature overrides use the real path of an Orca source alias"
     }
   },
@@ -2539,7 +2523,7 @@
     "feature": "本机护栏",
     "title": "会话配置保留",
     "selectors": {
-      "reg.f06c9a763ada": "仓级 Stop 计划与执行保留位置数组中重复事件的原文",
+      "reg.f06c9a763ada": "用户级 Stop 计划与执行保留位置数组中重复事件的原文",
       "reg.12b914ecbf6a": "安装、修复及卸载保留其他事件的数值原文及 Codex 已授权指纹"
     }
   },
@@ -2589,17 +2573,17 @@
       "reg.faf418121abd": "counter deduplicates the last blocked state, caps distinct attempts, and clears on completion",
       "reg.5338eb718849": "counter upgrades a count-only state and counts changed HEAD with the same status and last line",
       "reg.362826a6c42c": "legacy claim without a binding falls back to the role inference and ignores leftover private config",
-      "reg.bd9120f9f593": "project CLI installs idempotently in both scopes and preserves pre-existing Orca and clarification hooks",
+      "reg.bd9120f9f593": "project CLI installs idempotently at user scope and preserves pre-existing Orca and clarification hooks",
       "reg.7fe6b111e8fd": "pure guard reports every gap, caps path output, and respects precisely formatted final lines",
       "reg.c5445292c2c8": "unreadable claims respect Stop opt-out and still block when both databases fail",
-      "reg.8ae1cecdbd56": "交卷前健康只读区分任务绑定、有效安装、插件停用，逐端保留两种作用域"
+      "reg.8ae1cecdbd56": "交卷前健康只读区分任务绑定、有效安装、插件停用，逐端只读用户级配置"
     },
     "runtime": {
       "reg.b56952c2eac9": "Stop waits for a short claims lock and preserves its counter on read failure",
       "reg.1dea0bd35c9b": "Stop waits for a short registry lock and preserves its counter on read failure",
-      "reg.3d4976f04baa": "user Stop scope checks whether the claude repo hook can guard the worktree",
-      "reg.0440ed268d03": "user Stop scope checks whether the codex repo hook can guard the worktree",
-      "reg.8fcc7500df07": "user Stop scope checks whether the antigravity repo hook can guard the worktree"
+      "reg.3d4976f04baa": "user Stop scope ignores claude repository configuration",
+      "reg.0440ed268d03": "user Stop scope ignores codex repository configuration",
+      "reg.8fcc7500df07": "user Stop scope ignores antigravity repository configuration"
     },
     "special": [
       "reg.9bfa123b0e48"

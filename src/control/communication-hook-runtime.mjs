@@ -6,7 +6,6 @@ import { communicationSession, findHookWorktree } from '../agents/communication-
 import { formatHookOutput, hookWorkspaceCandidates } from '../domain/clarification-hook.mjs';
 import { observerDigest } from '../domain/issue-observer.mjs';
 import { machineCredential } from './communication-access.mjs';
-import { hasActiveRepoSessionHookRuntime } from './session-hook-runtime.mjs';
 
 export const communicationControlRoot = fileURLToPath(new URL('../../', import.meta.url));
 const shell = value => "'" + value.replaceAll("'", "'\\''") + "'";
@@ -31,26 +30,6 @@ export const communicationDefinition = ({event, timeout = 10}) => ({
   timeout,
   script: 'bin/communication-hook.mjs',
 });
-
-export function buildCommunicationRepoHookCheck(agent, eventName, options = {}) {
-  const spec = communicationEvents.find(spec => spec.event === eventName && spec.agents.includes(agent));
-  if (!spec) return null;
-  const {env = process.env, payload = {}} = options;
-  const acceptPosition = ({group: {matcher}}) => {
-    if (agent === 'antigravity') return matcher === 'schedule';
-    const matchField = {SessionStart: 'source', SessionEnd: 'reason', StopFailure: 'error'}[eventName];
-    return !matcher || matcher === '*' || matcher === '.*' || !matchField ||
-      (typeof payload[matchField] === 'string' && new RegExp(matcher).test(payload[matchField]));
-  };
-  return {
-    definition: communicationDefinition(spec),
-    options: {
-      controlRoot: communicationControlRoot, statePath: env.XIESHU_PROJECT_STATE, ...options,
-      acceptPreviousRelease: true,
-      acceptPosition: agent === 'antigravity' && eventName !== 'PreToolUse' ? undefined : acceptPosition,
-    },
-  };
-}
 
 async function nativeResumeKey(payload, launchInstance) {
   if (payload.source !== 'resume' || typeof payload.session_id !== 'string' || !payload.session_id) return undefined;
@@ -309,7 +288,7 @@ async function guardStop(client, delivery, eventName, journal, turn, cliContext)
   }
 }
 
-export async function runCommunicationHook({agent,eventName,payload = {},env = process.env,scope = 'directory'} = {}) {
+export async function runCommunicationHook({agent,eventName,payload = {},env = process.env} = {}) {
   const antigravity = agent === 'antigravity';
   const invocation = antigravity && eventName === 'PreInvocation';
   const scheduling = antigravity && eventName === 'PreToolUse';
@@ -334,21 +313,8 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
   let worktreeLookup;
   const resolveWorktree = options => worktreeLookup ??= findHookWorktree(hookWorkspaceCandidates(payload), options);
   const worktreeCwd = workspace => workspace?.failure ? null : workspace?.cwd ?? fallbackCwd;
-  const repositoryHandlesEvent = async () => {
-    if (scope !== 'user') return false;
-    const check = buildCommunicationRepoHookCheck(agent, nativeEvent, {
-      cwd: process.cwd(), env, payload,
-    });
-    if (!check) return false;
-    const workspace = await resolveWorktree({timeout: 1000});
-    if (!workspace?.top) return false;
-    return hasActiveRepoSessionHookRuntime(workspace.top, agent, check.definition, {
-      ...check.options, workspaceCwd: workspace.cwd,
-    });
-  };
   if (scheduling) {
-    if (await repositoryHandlesEvent()) return {output:{}};
-    const cwd = worktreeLookup ? worktreeCwd(await worktreeLookup) : undefined;
+    const cwd = worktreeCwd(await resolveWorktree({timeout: 1000}));
     const { runCommunicationScheduleGuard } = await import('./communication-schedule-guard.mjs');
     return runCommunicationScheduleGuard({payload, env, cwd});
   }
@@ -360,7 +326,7 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     const session = await communicationSession(env, undefined, {cwd, agent});
     if (!session) return {output:{}};
     const credential = machineCredential('agent',session,env);
-    if (!credential || await repositoryHandlesEvent()) return {output:{}};
+    if (!credential) return {output:{}};
     connected = true;
     let turn;
     // PreInvocation repeats before model/tool steps. Only a transcript-backed user boundary may

@@ -1187,7 +1187,6 @@ export function codeGovernanceMatrix(store, { repository, permitsRepository } = 
 }
 
 const GATE_REPORT_READ_LIMIT = 2 * 1024 * 1024;
-const GITHUB_REMOTE_RE = /(?:github\.com[:/])([A-Za-z0-9](?:[A-Za-z0-9-]{0,37}[A-Za-z0-9])?\/[A-Za-z0-9._-]{1,100}?)(?:\.git)?\/?$/i;
 
 function readSafeUtf8File(filePath, limit = GATE_REPORT_READ_LIMIT) {
   let fd;
@@ -1214,27 +1213,7 @@ function safeConfinedPath(rootDir, relativePath) {
   return resolved;
 }
 
-function gitRemoteRepository(cwd) {
-  const remote = readGitOutput(cwd, ['remote', 'get-url', 'origin'])?.trim();
-  if (!remote) return null;
-  return GITHUB_REMOTE_RE.exec(remote)?.[1] ?? null;
-}
-
-function inferRepoDirFromStorePath(storePath, repository) {
-  if (typeof storePath !== 'string' || !path.isAbsolute(storePath)) return null;
-  // 典型路径：<repo>/.git/xieshu-v2/projects/registry.sqlite
-  const projectsDir = path.dirname(storePath);
-  const xieshuDir = path.dirname(projectsDir);
-  const gitDir = path.dirname(xieshuDir);
-  if (path.basename(projectsDir) !== 'projects' || path.basename(xieshuDir) !== 'xieshu-v2') return null;
-  const candidate = path.basename(gitDir) === '.git' ? path.dirname(gitDir) : gitDir;
-  if (!existsSync(candidate)) return null;
-  const remoteRepo = gitRemoteRepository(candidate);
-  if (!remoteRepo || remoteRepo.toLowerCase() !== repository.toLowerCase()) return null;
-  return candidate;
-}
-
-function collectCandidateRepoDirs({ store, storePath, repository, threadId, issue, workspaceIdentity, repoDirs = [] }) {
+function collectCandidateRepoDirs({ store, repository, threadId, issue, workspaceIdentity, repoDirs = [] }) {
   const dirs = [];
   const seen = new Set();
   const addDir = (dir) => {
@@ -1271,8 +1250,6 @@ function collectCandidateRepoDirs({ store, storePath, repository, threadId, issu
     }
   }
 
-  const inferred = inferRepoDirFromStorePath(storePath, repository);
-  if (inferred) addDir(inferred);
   return dirs;
 }
 
@@ -1321,7 +1298,6 @@ function pickMatchingGateReport(filePaths, candidateSha, repository) {
  */
 export function readCandidateCodeGovernanceSummary({
   store,
-  storePath,
   repository,
   candidateSha,
   threadId,
@@ -1350,7 +1326,6 @@ export function readCandidateCodeGovernanceSummary({
 
   const dirs = collectCandidateRepoDirs({
     store,
-    storePath,
     repository,
     threadId,
     issue,
@@ -1407,7 +1382,7 @@ export function readCandidateCodeGovernanceSummary({
 /**
  * 4330 HTTP 控制面适配器（复用 project-store 事务、command_receipts 幂等与 409 冲突保护）。
  */
-export function codeGovernanceControl(store, { storePath } = {}) {
+export function codeGovernanceControl(store) {
   return {
     matrix({ repository, permitsRepository }) {
       return store.readSnapshot(() => codeGovernanceMatrix(store, { repository, permitsRepository }));
@@ -1416,7 +1391,6 @@ export function codeGovernanceControl(store, { storePath } = {}) {
       if (!thread?.repository || typeof candidateSha !== 'string') return null;
       return store.readSnapshot(() => readCandidateCodeGovernanceSummary({
         store,
-        storePath,
         repository: thread.repository,
         candidateSha,
         threadId: thread.threadId,

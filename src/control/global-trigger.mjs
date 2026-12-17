@@ -40,7 +40,7 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
   ].join('\n');
   const hookLauncher = [
     '#!/bin/sh', hookLauncherMarker,
-    'export XIESHU_HOOK_PARENT_PROJECT_STATE="${XIESHU_PROJECT_STATE-}"', ...state,
+    ...state,
     'case "$1" in',
     ...['clarification', 'stop-guard', 'communication', 'pretool-guard'].map(name =>
       `  ${name}) shift; exec ${quote(process.execPath)} ${quote(path.resolve(controlRoot, 'bin', name + '-hook.mjs'))} "$@" ;;`),

@@ -16,7 +16,7 @@
 
 控制端调用 `drainContainer` 或 `drainInstance` 时，登记库在短写事务内将目标置为 `draining` 并提升代际，此后新准入、实例、资源和线程绑定受该作用域约束。引擎在事务外调用只读在途 Run 探针并核对源仓写权库；探针须返回在途 Run 数组，缺少探针、查询失败或源仓写权库不可读均留下 blocker。登记库同时核对未办结操作、子实例、待发唤醒与未释放的绑定。结清后，第二个短写事务复核代际和本地记录，原子保存目标状态及 `pending` 墓碑。受管元数据收尾钩子在事务外按墓碑 ID 幂等执行，完成后记为 `completed`。中断后上层可用同一 ID 调用 `resumeLifecycleTombstone` 接续；共享仓库、队列、会话和数据库均保留。[删前栅栏](../../src/control/lifecycle-drain.mjs)
 
-[登记库选择](../../src/agents/registry-location.mjs)在新安装时使用用户状态目录。旧控制树尚未迁移时沿用原库，同时发现两个不同的库时要求显式指定绝对路径。
+[登记库选择](../../src/agents/registry-location.mjs)默认使用 `~/.local/state/xieshu/projects/registry.sqlite`。可信控制端可用 `XIESHU_PROJECT_STATE` 指定绝对路径。工作台向记录插件显式传入选定的路径，代码治理从登记的工作树和显式检出查找证据。
 
 `openProjectStore` 的每个连接均启用 `PRAGMA foreign_keys = ON`。可写打开先查询目标表、索引和旧记录的回填状态，发现缺项或漂移才取得写事务并复核。已迁移的库在另一连接持有 RESERVED 写锁时仍可按默认模式打开查询。显式运行 `backfillProjectIdentity(filename)` 可在旧进程写入后再次对齐；对同一工作流的所有操作，仅当全部完成才将实例记为关闭。调用 `foreignKeyCheck(filename)` 只读执行 `PRAGMA foreign_key_check`，结果为空数组表示没有外键违例。
 

@@ -2,7 +2,7 @@
 
 协枢 V2 帮助仓库维护者把交给编码 agent 的任务推进到可核验的 PR。执行者在绑定的工作树提交候选，维护者能看到正在等待什么、哪次检查覆盖哪个提交，并决定是否合并这个 SHA。
 
-三端 Agent Hook 与流程、治理、质量技能通过[用户级注入](docs/how-to/project-onboarding.md#受管项目注入)集中管理。项目保留独立策略和 Git 钩子。新安装默认共用 `~/.local/state/xieshu/projects/registry.sqlite`。
+三端 Agent Hook 与流程、治理、质量技能通过[用户级注入](docs/how-to/project-onboarding.md#受管项目注入)集中管理。项目保留独立策略和 Git 钩子。CLI、工作台和守护进程默认共用 `~/.local/state/xieshu/projects/registry.sqlite`。
 
 ## 项目目标与边界
 

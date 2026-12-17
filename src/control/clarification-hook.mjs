@@ -2,14 +2,10 @@ import { manageSessionHooks, planSessionHooks } from './session-hook-config.mjs'
 import {
   clarificationControlRoot,
   clarificationHookDefinition,
-  clarificationHookRegistry,
-  defaultClarificationHookRegistry,
   runClarificationHook,
 } from './clarification-hook-runtime.mjs';
 
 export {
-  clarificationHookRegistry,
-  defaultClarificationHookRegistry,
   runClarificationHook,
 };
 

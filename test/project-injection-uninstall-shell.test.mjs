@@ -1,7 +1,7 @@
 import { putSetting, setSetting } from './fixtures/config-settings.mjs';
 import {
   admit, checkBashLauncherUninstall, codexPromptApproval, exec, fixture, gitHook, injectionLease,
-  interruptedProjectUninstall, issue, item, killedApply, legacyRelativeClarificationCommand, locate,
+  interruptedProjectUninstall, issue, item, killedApply, locate,
   pluginIds, promptEventKey, recoverRepoInjectionCLI, repository, taskId,
 } from './fixtures/project-injection.mjs';
 import assert from 'node:assert/strict';
@@ -20,7 +20,7 @@ import { pretoolHookDefinition } from '../src/control/pretool-guard-hook.mjs';
 import { codexHookTrust, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
 import { projectInjection } from '../src/control/project-injection.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { hasActiveRepoStopGuard, manageStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
+import { manageStopGuardHooks } from '../src/control/stop-guard-hook.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 test('共享卸载遇到重复的 Codex 声明字段时保留原文和启动器', async t => {
   const f = await fixture(t);

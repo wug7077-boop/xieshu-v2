@@ -6,7 +6,7 @@ import { syncBuiltinESMExports } from 'node:module';
 import os, { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { codexHookTrust, codexHooksEnabled, codexRepoHookSource, codexTrustConfigPath, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
+import { codexHookTrust, codexHooksEnabled, codexTrustConfigPath, readCodexHookTrust } from '../src/control/codex-hook-trust.mjs';
 
 test('Codex TOML diagnostics read the selected user config without changing it', t => {
   const root = mkdtempSync(path.join(tmpdir(), 'xieshu-codex-trust-'));
@@ -385,16 +385,13 @@ test('a registered symlink uses the invoking checkout for features and the main 
   const enabled = () => codexHooksEnabled(readCodexHookTrust(global), alias);
   writeFileSync(global, project(main, 'untrusted') + project(linked, 'trusted') + project(alias, 'untrusted'));
   assert.equal(enabled(), false);
-  assert.equal(codexRepoHookSource(alias, env)?.root, main);
   writeFileSync(global, project(main, 'trusted') + project(linked, 'untrusted'));
   assert.equal(enabled(), true);
-  assert.equal(codexRepoHookSource(alias, env), null);
   rmSync(alias);
   symlinkSync(main, alias, 'dir');
   writeFileSync(path.join(main, '.codex/config.toml'), '[features]\nhooks=false');
   writeFileSync(global, project(main, 'trusted'));
   assert.equal(enabled(), false);
-  assert.equal(codexRepoHookSource(alias, env)?.root, alias);
 });
 
 test('a malformed sibling hook state makes the entire approval file unreadable', t => {

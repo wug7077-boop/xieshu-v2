@@ -1,6 +1,5 @@
-import { hasActiveRepoSessionHook, manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
+import { manageSessionHooks, planSessionHooks } from './session-hook-config.mjs';
 import {
-  buildCommunicationRepoHookCheck,
   communicationControlRoot,
   communicationDefinition,
   communicationEvents,
@@ -26,10 +25,4 @@ function manageCommunication(action, targetDir, options, operate) {
       controlRoot: communicationControlRoot, ...options, agents, definition: communicationDefinition(spec),
     })] : [];
   });
-}
-
-export function hasActiveRepoCommunicationHook(top, agent, eventName, options = {}) {
-  const check = buildCommunicationRepoHookCheck(agent, eventName, options);
-  if (!check) return false;
-  return hasActiveRepoSessionHook(top, agent, check.definition, check.options);
 }

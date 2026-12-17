@@ -46,13 +46,13 @@ test('安装、修复及卸载保留其他事件的数值原文及 Codex 已授�
   checkThirdParty();
 });
 
-test('仓级 Stop 计划与执行保留位置数组中重复事件的原文', t => {
+test('用户级 Stop 计划与执行保留位置数组中重复事件的原文', t => {
   const repo = mkdtempSync(path.join(tmpdir(), 'xieshu-repo-hooks-'));
   t.after(() => rmSync(repo, {recursive: true, force: true}));
   const directory = path.join(repo, '.codex');
   mkdirSync(directory);
   const filename = path.join(directory, 'hooks.json');
-  const options = {agents: ['codex'], env: {HOME: repo}};
+  const options = {user: true, homeDir: repo, agents: ['codex'], env: {HOME: repo}};
   const third = {hooks: [{type: 'command', command: 'echo keep'}]};
   const managed = {hooks: [{type: 'command', command: ': xieshu-stop-guard-hook; true'}]};
   const duplicate = '[null,{"Stop":' + JSON.stringify([third]) + ',"Stop":' + JSON.stringify([managed]) + '}]';

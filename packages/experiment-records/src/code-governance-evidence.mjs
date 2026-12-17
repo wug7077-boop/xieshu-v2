@@ -76,18 +76,6 @@ function gitRemoteRepository(cwd) {
   return GITHUB_REMOTE_RE.exec(remote)?.[1] ?? null;
 }
 
-function resolveStatePath(explicitStatePath, repoDir) {
-  if (explicitStatePath === null) return null;
-  if (typeof explicitStatePath === 'string' && explicitStatePath.trim()) {
-    return existsSync(explicitStatePath) ? explicitStatePath : null;
-  }
-  if (!isDirectory(repoDir)) return null;
-  const commonDir = readGitOutput(repoDir, ['rev-parse', '--path-format=absolute', '--git-common-dir'])?.trim();
-  if (!commonDir) return null;
-  const candidate = path.join(commonDir, 'xieshu-v2', 'projects', 'registry.sqlite');
-  return existsSync(candidate) ? candidate : null;
-}
-
 function readAuthorityFromRegistry(statePath, repository) {
   if (!statePath || !existsSync(statePath)) return { binding: null, approvedWaivers: [], worktreePaths: [] };
   let db;
@@ -195,8 +183,7 @@ export function readDeliveryCodeGovernanceSummary({
   if (typeof candidateSha !== 'string' || !SHA40_RE.test(candidateSha)) return null;
   if (typeof repository !== 'string' || !repository) return null;
 
-  const resolvedStatePath = resolveStatePath(statePath, repoDir);
-  const { binding, approvedWaivers, worktreePaths } = readAuthorityFromRegistry(resolvedStatePath, repository);
+  const { binding, approvedWaivers, worktreePaths } = readAuthorityFromRegistry(statePath, repository);
   const manifestPath = binding?.manifestPath ?? DEFAULT_MANIFEST_PATH;
 
   const dirs = [];

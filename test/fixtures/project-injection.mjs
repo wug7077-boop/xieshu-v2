@@ -32,13 +32,13 @@ export async function locate(program) {
   throw new Error('宿主 PATH 上找不到 ' + program);
 }
 
-export async function fixture(t, {linkedSource = false, defaultRegistry = false, sourceAlias = false, acceptanceOnly = false} = {}) {
+export async function fixture(t, {linkedSource = false, sourceAlias = false, acceptanceOnly = false} = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'xieshu-injection-'));
   t.after(() => rm(directory, {recursive: true, force: true}));
   const home = path.join(directory, 'home');
   const main = path.join(directory, 'main');
   const target = path.join(directory, 'target');
-  const filename = defaultRegistry ? path.join(main, '.git/xieshu-v2/projects/registry.sqlite') : path.join(directory, 'registry.sqlite');
+  const filename = path.join(directory, 'registry.sqlite');
   await mkdir(home);
   // PATH 只放夹具目录和 node、git 的符号链接：宿主 PATH 上有没有同名 xieshu，结果都一样。
   const tools = path.join(directory, 'tools');
@@ -148,11 +148,6 @@ export async function codexPromptApproval(file, groupIndex = 0, event = 'UserPro
     event_name: eventKey, hooks: [{async: false, command, timeout, type}],
   })).digest('hex');
   return `[hooks.state."${file}:${eventKey}:${groupIndex}:${handlerIndex}"]\ntrusted_hash = "sha256:${fingerprint}"\n`;
-}
-
-export function legacyRelativeClarificationCommand(entry) {
-  return ': xieshu-clarification-hook; ' +
-    `if [ -f ./${entry} ]; then node ./${entry} --agent codex; elif [ -f ../${entry} ]; then node ../${entry} --agent codex; else printf '{}\\n'; fi`;
 }
 
 export async function checkBashLauncherUninstall(t, configure) {

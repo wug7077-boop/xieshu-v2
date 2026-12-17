@@ -637,7 +637,6 @@ export function communicationService(store, {
               })
             : readCandidateCodeGovernanceSummary({
                 store,
-                storePath,
                 repository: displayRepository,
                 candidateSha: driveState.waiting.sha,
                 threadId: thread.threadId,

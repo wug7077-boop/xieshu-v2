@@ -34,8 +34,7 @@ export function codexTrustConfigPath(home = homedir(), env = process.env) {
 }
 
 // Codex 0.172 loads a trusted worktree's project layer from the main checkout.
-// The configured portable command still runs with the invoking worktree as cwd.
-export function codexRepoHookRoot(top) {
+function codexRepoHookRoot(top) {
   if (!statSync(path.join(top, '.codex'), {throwIfNoEntry: false})?.isDirectory()) return null;
   // Workspace trust uses the physical checkout, while the Hook position key retains
   // the invocation path for ordinary repositories (including directory symlinks).
@@ -51,16 +50,9 @@ export function codexRepoHookRoot(top) {
   return root;
 }
 
-export function codexWorkspaceTrust(config, top, root) {
+function codexWorkspaceTrust(config, top, root) {
   return config?.projects[realpathSync(top)]?.trust_level ??
     config?.projects[top]?.trust_level ?? config?.projects[root]?.trust_level;
-}
-
-export function codexRepoHookSource(top, env) {
-  const root = codexRepoHookRoot(top);
-  if (!root) return null;
-  const config = readCodexHookTrust(codexTrustConfigPath(env.HOME, env));
-  return codexWorkspaceTrust(config, top, root) === 'trusted' ? {root, config} : null;
 }
 
 function projectSettings(projects = {}) {

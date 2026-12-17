@@ -282,23 +282,18 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
   assert.match(removed.stderr, /已退出/);
 });
 
-test('user registry selection keeps an unmigrated store and refuses split registries', async t => {
-  const {selectRegistryPath} = await import('../src/agents/registry-location.mjs');
+test('the registry ignores old Git stores and accepts only absolute overrides', async t => {
+  const {registryPath} = await import('../src/agents/registry-location.mjs');
   const {home, root} = fixture(t);
-  const common = path.join(root, 'control.git');
-  const old = path.join(common, 'xieshu-v2/projects/registry.sqlite');
+  const old = path.join(root, '.git/xieshu-v2/projects/registry.sqlite');
   const target = path.join(home, '.local/state/xieshu/projects/registry.sqlite');
-  assert.equal(selectRegistryPath(home, common), target);
-  assert.equal(existsSync(target), false);
   mkdirSync(path.dirname(old), {recursive: true});
   writeFileSync(old, 'old');
-  assert.equal(selectRegistryPath(home, common), old);
-  mkdirSync(path.dirname(target), {recursive: true});
-  writeFileSync(target, 'new');
-  assert.throws(() => selectRegistryPath(home, common), /不同登记库/);
-  rmSync(path.dirname(old), {recursive: true});
-  symlinkSync(path.dirname(target), path.dirname(old));
-  assert.equal(selectRegistryPath(home, common), target);
+  assert.equal(registryPath(undefined, {HOME: home}), target);
+  assert.equal(existsSync(target), false);
+  assert.equal(registryPath(undefined, {XIESHU_PROJECT_STATE: old}), old);
+  assert.throws(() => registryPath(undefined, {XIESHU_PROJECT_STATE: 'local.sqlite'}), /绝对路径/);
+  assert.throws(() => registryPath('local.sqlite'), /绝对路径/);
 });
 
 test('governance and quality accept a single verified Magpie source without modifying it', t => {

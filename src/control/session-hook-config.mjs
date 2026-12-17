@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   accessSync, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
@@ -7,20 +6,17 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { SUPPORTED_HOOK_AGENTS } from '../domain/clarification-hook.mjs';
-import { codexHookEventFields, codexHookFileFields, codexHookGroupFields, inspectCodexHookFile, validCodexHookFile } from './codex-hook-file.mjs';
+import { codexHookEventFields, codexHookFileFields, codexHookGroupFields, inspectCodexHookFile } from './codex-hook-file.mjs';
 import { applyGlobalTrigger, hookLauncherPath } from './global-trigger.mjs';
-import { pathSelectsRunningNode, shebangInterpreter, shellPathEntry } from './node-runtime.mjs';
+import { shebangInterpreter, shellPathEntry } from './node-runtime.mjs';
 import { timeoutChildIndex } from './timeout-command.mjs';
-import { linkedSessionHookLocation } from './session-hook-runtime.mjs';
 import {
-  codexHookState, codexHookTrust, codexRepoHookRoot, codexRepoHookSource,
-  codexTrustConfigPath, codexWorkspaceTrust, readCodexHookTrust, readCodexToml,
+  codexHookState, codexHookTrust,
+  codexTrustConfigPath, readCodexHookTrust, readCodexToml,
 } from './codex-hook-trust.mjs';
 
-export { linkedSessionHookLocation };
-
-const repoConfigPaths = {
-  claude: '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.agents/hooks.json',
+const userConfigPaths = {
+  claude: '.claude/settings.json', codex: '.codex/hooks.json', antigravity: '.gemini/config/hooks.json',
 };
 const isObject = value => value && typeof value === 'object' && !Array.isArray(value);
 const shellQuote = value => "'" + String(value).replaceAll("'", "'\\''") + "'";
@@ -29,24 +25,10 @@ function isFile(filename) {
   return Boolean(statSync(filename, { throwIfNoEntry: false })?.isFile());
 }
 
-function hookCommand(agent, { definition, portable, controlRoot, boundScript, statePath, user, homeDir }) {
+function hookCommand(agent, { definition, homeDir }) {
   const fallback = `printf '%s\\n' ${shellQuote(JSON.stringify(definition.formatFallback?.(agent) ?? {}))}`;
   const prefix = `: ${definition.tag}; `;
-  if (user) {
-    return `${prefix}${shellQuote(hookLauncherPath(homeDir))} ${definition.key} --agent ${agent} --scope user || ${fallback}`;
-  }
-  const invoke = script => `node ${script} --agent ${agent} || ${fallback}`;
-  if (!portable) {
-    const env = statePath ? `XIESHU_PROJECT_STATE=${shellQuote(statePath)} ` : '';
-    const script = shellQuote(boundScript ?? path.join(controlRoot, definition.script));
-    return `${prefix}if [ -f ${script} ]; then ${env}${invoke(script)}; else ${fallback}; fi`;
-  }
-  const resolveTop = 'git --no-optional-locks rev-parse --show-toplevel 2>/dev/null';
-  const claudeFallback = agent === 'claude'
-    ? 'if [ -z "$root" ] && [ -n "${CLAUDE_PROJECT_DIR-}" ]; then root=$(git --no-optional-locks -C "$CLAUDE_PROJECT_DIR" rev-parse --show-toplevel 2>/dev/null); fi; '
-    : '';
-  const script = '"$root/' + definition.script + '"';
-  return `${prefix}root=$(${resolveTop}); ${claudeFallback}if [ -n "$root" ] && [ -f ${script} ]; then ${invoke(script)}; else ${fallback}; fi`;
+  return `${prefix}${shellQuote(hookLauncherPath(homeDir))} ${definition.key} --agent ${agent} --scope user || ${fallback}`;
 }
 
 function owned(definition, handler) {
@@ -144,64 +126,16 @@ function nextConfig(entries, definition, handler) {
   return updated;
 }
 
-function matchesHookDefinition(entries, matchesCommand, {user, definition}) {
+function matchesHookDefinition(entries, matchesCommand, {definition}) {
   const [handler] = entries.managed;
   return entries.managed.length === 1 && handler.type === 'command' && matchesCommand(handler.command) &&
-    (!user || handler.timeout === (definition.timeout ?? 10)) &&
+    handler.timeout === (definition.timeout ?? 10) &&
     (!entries.matcher || entries.positions[0]?.group.matcher === entries.matcher);
-}
-
-function readHookScript(root, relative) {
-  try {
-    const candidate = path.join(root, relative);
-    if (!isFile(candidate)) return null;
-    const filename = realpathSync(candidate);
-    accessSync(filename, constants.R_OK);
-    const suffix = path.join(path.sep, relative);
-    const directory = filename.endsWith(suffix) ? filename.slice(0, -suffix.length) || path.sep : null;
-    return {filename, directory};
-  } catch {
-    return null;
-  }
 }
 
 function resolvesTo(candidate, filename) {
   if (!candidate || !path.isAbsolute(candidate)) return false;
   try { return realpathSync(candidate) === filename; } catch { return false; }
-}
-
-function repositoryCodexSupport(target, {definition, controlRoot, runtimeStatePath, usesDefaultRegistry, cwd = target, env, portableRoot = target}) {
-  const portableAt = directory => {
-    const script = directory && readHookScript(directory, definition.script);
-    return Boolean(script?.directory && usesDefaultRegistry(script.directory));
-  };
-  const portableAvailable = portableAt(portableRoot);
-  const bound = readHookScript(controlRoot, definition.script);
-  const boundUsesDefaultRegistry = Boolean(bound?.directory && usesDefaultRegistry(bound.directory));
-  const portable = hookCommand('codex', {definition, portable: true});
-  const legacy = definition.legacyCommands?.('codex', {
-    portable: portableAvailable, portableAt, bound: Boolean(bound), allowImplicitBound: boundUsesDefaultRegistry,
-    controlRoot, statePath: runtimeStatePath, cwd, top: target, env,
-  }) ?? [];
-  const registry = realpathSync(runtimeStatePath);
-  const prefix = `: ${definition.tag}; if [ -f `;
-  const matchesCommand = command => {
-    if ((portableAvailable && command === portable) || legacy.includes(command)) return true;
-    if (!bound) return false;
-    if (!command.startsWith(prefix)) return false;
-    const script = /^'((?:[^']|'\\'')*)' \]; then /.exec(command.slice(prefix.length));
-    const boundScript = script?.[1].replaceAll("'\\''", "'");
-    if (!resolvesTo(boundScript, bound.filename)) return false;
-    const remainder = command.slice(prefix.length + script[0].length);
-    const statePrefix = 'XIESHU_PROJECT_STATE=';
-    if (!remainder.startsWith(statePrefix)) {
-      return boundUsesDefaultRegistry && command === hookCommand('codex', {definition, boundScript});
-    }
-    const quoted = /^'((?:[^']|'\\'')*)' /.exec(remainder.slice(statePrefix.length));
-    const statePath = quoted?.[1].replaceAll("'\\''", "'");
-    return resolvesTo(statePath, registry) && command === hookCommand('codex', {definition, boundScript, statePath});
-  };
-  return {portableAvailable, boundAvailable: Boolean(bound), boundUsesDefaultRegistry, matchesCommand};
 }
 
 function codexTrustRecords(entries, filename, trustConfig) {
@@ -242,39 +176,6 @@ function codexPositionBlocker(entries, next, filename, trustConfig, definition, 
         return '此变更会影响其他 Codex 处理器的授权位置';
       }
     }
-  }
-}
-
-function repositoryCodexTrust(target, localFile, matchesCommand, options) {
-  const {definition, trustConfig} = options;
-  let filename;
-  try {
-    const root = codexRepoHookRoot(options.workspace);
-    if (!root) return {status: 'unknown', reason: '项目配置来源未核实'};
-    filename = path.join(root, repoConfigPaths.codex);
-    const file = localFile && realpathSync(root) === target ? localFile : readConfig(root, filename, 'codex');
-    if (!validCodexHookFile(file.contents ?? '{}')) return {filename, status: 'unknown', reason: 'Hook 文件格式与 Codex 不兼容'};
-    const loaded = hookEntries(file.config, 'codex', definition);
-    const status = effectiveCodexTrust(codexTrustRecords(loaded, filename, trustConfig));
-    if (status === 'disabled') {
-      return {filename, status: 'disabled', reason: '实际加载的 Hook 已禁用'};
-    }
-    if (!matchesHookDefinition(loaded, matchesCommand, options)) {
-      return {filename, status: 'unknown', reason: '实际加载的配置缺少匹配的协枢 Hook'};
-    }
-    if (status !== 'trusted') return {filename, status};
-    const trust = codexWorkspaceTrust(trustConfig, options.workspace, root);
-    if (trust === 'trusted') {
-      // Project status accepts partial environment overrides. Actual Hook invocations supply the entire environment.
-      if (!pathSelectsRunningNode(target, options.env.PATH ?? process.env.PATH, options.env.SHELL ?? process.env.SHELL)) {
-        return {filename, status: 'unknown', reason: '仓级命令无法确认会话 PATH 中有可运行的 node'};
-      }
-      return {filename, status};
-    }
-    if (trust === 'untrusted') return {filename, status: 'untrusted', reason: '工作区未获信任'};
-    return {filename, status: 'unknown', reason: '工作区信任未核实'};
-  } catch {
-    return {filename, status: 'unknown', reason: '项目配置来源或内容未核实'};
   }
 }
 
@@ -933,51 +834,31 @@ export function codexInlineHooksNeedLauncher(configPath, home, env = process.env
 }
 
 function readAgent(action, target, agent, options) {
-  const { user, portable, definition, controlRoot, env, runtimeStatePath, trustConfig } = options;
+  const { definition, controlRoot, env, runtimeStatePath, trustConfig } = options;
   const event = agent === 'antigravity' ? definition.antigravityEvent ?? definition.event : definition.event;
-  const relative = user && agent === 'antigravity' ? '.gemini/config/hooks.json' : repoConfigPaths[agent];
-  const override = user ? { claude: env.CLAUDE_CONFIG_DIR, codex: env.CODEX_HOME }[agent] : undefined;
+  const relative = userConfigPaths[agent];
+  const override = {claude: env.CLAUDE_CONFIG_DIR, codex: env.CODEX_HOME}[agent];
   const configPath = path.isAbsolute(override ?? '')
     ? path.resolve(override, path.basename(relative)) : path.join(target, relative);
   const configRoot = configPath.startsWith(target + path.sep) ? target : path.parse(configPath).root;
   const row = { event, configPath, installed: false, change: 'none' };
-  if (user && agent === 'codex') row.runtimeTrust = {status: 'unknown'};
-  const repositoryCodex = !user && agent === 'codex' && runtimeStatePath !== undefined;
-  let localFile;
-  const commands = [];
-  let matchesCommand = command => commands.includes(command);
+  if (agent === 'codex') row.runtimeTrust = {status: 'unknown'};
   try {
-    const support = repositoryCodex ? repositoryCodexSupport(target, options) : null;
-    const binding = support && !portable && !support.boundUsesDefaultRegistry ? {statePath: runtimeStatePath} : {};
-    const command = hookCommand(agent, {...options, ...binding});
-    const scriptAvailable = support ? (portable ? support.portableAvailable : support.boundAvailable) :
-      isFile(path.join(portable ? target : controlRoot, definition.script));
-    if (support) {
-      matchesCommand = support.matchesCommand;
-    } else if (scriptAvailable) {
-      commands.push(command);
-      if (options.acceptDefaultRegistry && !portable) {
-        commands.push(hookCommand(agent, {...options, statePath: undefined}));
-      }
-    }
-    if (!repositoryCodex && !portable && !user && isFile(path.join(target, definition.script))) {
-      commands.push(hookCommand(agent, {...options, portable: true}));
-    }
+    const command = hookCommand(agent, options);
+    const scriptAvailable = isFile(path.join(controlRoot, definition.script));
+    const matchesCommand = value => scriptAvailable && value === command;
     const current = readConfig(configRoot, configPath, agent);
-    localFile = current;
     const entries = hookEntries(current.config, agent, definition);
     if (agent === 'codex') {
       const {compatible, validDeclarations, lossless} = inspectCodexHookFile(current.contents ?? '{}');
       const formatReason = 'Hook 文件格式与 Codex 不兼容';
-      if (user) {
-        row.trust = codexTrustRecords(entries, configPath, trustConfig);
-        row.runtimeTrust = compatible ? {status: effectiveCodexTrust(row.trust)} : {status: 'unknown', reason: formatReason};
-      }
+      row.trust = codexTrustRecords(entries, configPath, trustConfig);
+      row.runtimeTrust = compatible ? {status: effectiveCodexTrust(row.trust)} : {status: 'unknown', reason: formatReason};
       // Every writer uses this parsed copy. Duplicate fields or invalid UTF-8 would be lost.
       if (!lossless) throw new TypeError('Codex 配置原文无法无损改写');
       if (action === 'uninstall' && !validDeclarations) throw new TypeError(formatReason);
     }
-    if (user && action === 'uninstall' && runtimeStatePath !== undefined) {
+    if (action === 'uninstall' && runtimeStatePath !== undefined) {
       const launcher = hookLauncherPath(options.homeDir);
       row.launcherReferences = {
         total: countLauncherReferences(current.config, launcher, options.env),
@@ -1016,8 +897,6 @@ function readAgent(action, target, agent, options) {
   } catch (error) {
     Object.assign(row, {status: error instanceof TypeError ? 'conflict' : 'unknown', reason: error.message});
     return {row};
-  } finally {
-    if (repositoryCodex) row.runtimeTrust = repositoryCodexTrust(target, localFile, matchesCommand, options);
   }
 }
 
@@ -1044,26 +923,26 @@ function applyAgent({ row, current, configRoot, next }, agent, definition) {
 }
 
 function sessionHooks(action, targetDir, {
-  user = false, homeDir = homedir(), definition, controlRoot, statePath, acceptDefaultRegistry = false,
-  agents: selection = SUPPORTED_HOOK_AGENTS, env = {}, runtimeStatePath, usesDefaultRegistry, trustConfig,
+  user, homeDir = homedir(), definition, controlRoot, statePath,
+  agents: selection = SUPPORTED_HOOK_AGENTS, env = {}, runtimeStatePath, trustConfig,
 }, apply) {
   if (!['status', 'install', 'uninstall'].includes(action)) throw new Error('Hook 操作须为 status、install 或 uninstall');
   if (!Array.isArray(selection) || !selection.length || selection.some(agent => !SUPPORTED_HOOK_AGENTS.includes(agent))) {
     throw new Error('Hook Agent 范围无效');
   }
-  const target = realpathSync(user ? homeDir : targetDir);
-  if (!statSync(target).isDirectory()) throw new Error('需要有效的工作树根目录路径');
+  if (user !== true) throw new Error('仅支持用户级 Hook');
+  const target = realpathSync(homeDir);
+  if (!statSync(target).isDirectory()) throw new Error('需要有效的用户主目录');
   if (statePath && !path.isAbsolute(statePath)) throw new Error('XIESHU_PROJECT_STATE 须为绝对路径');
-  const portable = !user && !statePath && isFile(path.join(target, definition.script));
   const codexTrust = trustConfig === undefined && selection.includes('codex')
-    ? readCodexHookTrust(codexTrustConfigPath(user ? homeDir : env.HOME ?? homeDir, env))
+    ? readCodexHookTrust(codexTrustConfigPath(homeDir, env))
     : trustConfig;
   const options = {
-    user, homeDir, portable, definition, controlRoot: path.resolve(controlRoot), statePath, acceptDefaultRegistry,
-    env, runtimeStatePath, usesDefaultRegistry, trustConfig: codexTrust, workspace: targetDir,
+    homeDir, definition, controlRoot: path.resolve(controlRoot),
+    env, runtimeStatePath, trustConfig: codexTrust,
   };
   // Standalone --user installers share the same launcher as project injection.
-  const launcher = apply && user && action === 'install'
+  const launcher = apply && action === 'install'
     ? applyGlobalTrigger('hook-launcher', 'install', {home: homeDir, controlRoot, filename: statePath, env}) : null;
   const agents = Object.fromEntries(selection.map(agent => {
     const operation = readAgent(action, target, agent, options);
@@ -1084,7 +963,7 @@ function sessionHooks(action, targetDir, {
       return [agent, { ...row, status: error instanceof TypeError ? 'conflict' : 'unknown', change: 'none', reason: error.message }];
     }
   }));
-  return { target, scope: user ? 'user' : 'directory', mode: user ? 'user-launcher' : portable ? 'portable-repo-local' : 'bound-control-root',
+  return { target, scope: 'user', mode: 'user-launcher',
     installed: Object.values(agents).every(row => row.installed), agents };
 }
 
@@ -1094,101 +973,4 @@ export function planSessionHooks(action, targetDir, options) {
 
 export function manageSessionHooks(action, targetDir, options) {
   return sessionHooks(action, targetDir, options, true);
-}
-
-// A bound directory install may still point to an executable in an earlier release.
-// Decode only our quoted file operand, then compare the entire generated command.
-function matchesPreviousRelease(command, agent, definition, statePath) {
-  const prefix = ': ' + definition.tag + '; if [ -f ';
-  if (!command.startsWith(prefix)) return false;
-  const quoted = /^'((?:[^']|'\\'')*)' \]; then /.exec(command.slice(prefix.length));
-  const script = quoted?.[1].replaceAll("'\\''", "'");
-  if (!script || !path.isAbsolute(script) || !script.endsWith('/' + definition.script) || !isFile(script)) return false;
-  const controlRoot = script.slice(0, -definition.script.length);
-  return [undefined, statePath].some(state => command === hookCommand(agent, {definition, controlRoot, statePath: state}));
-}
-
-// Git returns the physical top even when the client supplied a directory alias. Preserve
-// the spelling of a confirmed checkout ancestor for Codex's path-based approval key.
-function invocationRoot(top, cwd) {
-  const checkout = realpathSync(top);
-  for (let directory = path.resolve(cwd); ; directory = path.dirname(directory)) {
-    if (realpathSync(directory) === checkout) return directory;
-    if (directory === path.dirname(directory)) return top;
-  }
-}
-
-// A user launcher binds its own registry. Use the original session environment to
-// decide whether an implicit repository command can serve the same registration.
-export function userHookCodexRegistry({runtimeStatePath, filename, env, workspaceGitCommonDir, resolveRegistry}) {
-  const inherited = env.XIESHU_HOOK_PARENT_PROJECT_STATE ?? (filename ? env.XIESHU_PROJECT_STATE : undefined);
-  return {runtimeStatePath, usesDefaultRegistry: controlRoot => {
-    // Older bound launchers did not preserve the original environment.
-    if (inherited === undefined && env.XIESHU_PROJECT_STATE) return false;
-    try {
-      const repositoryStore = resolveRegistry({filename: inherited, controlRoot, workspaceGitCommonDir});
-      return resolvesTo(repositoryStore, realpathSync(runtimeStatePath));
-    } catch {
-      return false;
-    }
-  }};
-}
-
-// Portable commands resolve their Git root in the shell, independently of the payload.
-function portableCommandRoot(cwd, env) {
-  try {
-    return execFileSync('git', ['--no-optional-locks', 'rev-parse', '--show-toplevel'], {
-      cwd, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 1000,
-    }).replace(/\n+$/, '');
-  } catch {
-    return null;
-  }
-}
-
-export function hasActiveRepoSessionHook(top, agent, definition, {
-  controlRoot, statePath, cwd = top, workspaceCwd = cwd, env = process.env, acceptPreviousRelease = false, acceptPosition, codexRegistry,
-}) {
-  try {
-    // The user launcher execs Node; on Linux its parent is the shell that ran the
-    // declaration. A configured Hook shell can differ from the inherited login SHELL.
-    const shell = process.platform === 'linux' ? `/proc/${process.ppid}/exe` : env.SHELL;
-    if (!pathSelectsRunningNode(cwd, env.PATH, shell)) return false;
-    const source = agent === 'codex' && codexRepoHookSource(invocationRoot(top, workspaceCwd), env);
-    if (agent === 'codex' && !source) return false;
-    const configTop = source?.root ?? top;
-    const filename = path.join(configTop, repoConfigPaths[agent]);
-    const { config, contents } = readConfig(configTop, filename, agent);
-    if (source && !validCodexHookFile(contents ?? '{}')) return false;
-    const { managed, positions, disabled } = hookEntries(config, agent, definition);
-    if ((!source && disabled) || !managed.length) return false;
-
-    const portableRoot = portableCommandRoot(cwd, env) ?? (agent === 'claude' && env.CLAUDE_PROJECT_DIR
-      ? portableCommandRoot(path.resolve(cwd, env.CLAUDE_PROJECT_DIR), env) : null);
-    const support = source && codexRegistry && repositoryCodexSupport(top, {
-      definition, controlRoot, cwd, env, ...codexRegistry, portableRoot,
-    });
-    let matchesCommand = support?.matchesCommand;
-    if (!matchesCommand) {
-      const portable = isFile(path.join(top, definition.script));
-      const bound = isFile(path.join(controlRoot, definition.script));
-      const commands = definition.legacyCommands?.(agent, {
-        portable, bound, allowImplicitBound: true, controlRoot, statePath, cwd, top, env,
-      }) ?? [];
-      const options = {definition, controlRoot};
-      if (portable && resolvesTo(portableRoot, realpathSync(top))) {
-        commands.push(hookCommand(agent, {...options, portable: true}));
-      }
-      if (bound) commands.push(hookCommand(agent, options), hookCommand(agent, {...options, statePath}));
-      matchesCommand = command => commands.includes(command) ||
-        (acceptPreviousRelease && matchesPreviousRelease(command, agent, definition, statePath));
-    }
-    // Codex reads enabled from its TOML position, even if hooks.json has enabled:false.
-    const runnable = handler => handler.type === 'command' && (source || handler.enabled !== false) && matchesCommand(handler.command);
-    if (!source && !acceptPosition) return managed.some(runnable);
-    return positions.some(position => runnable(position.handler) &&
-      (!source || codexHookTrust(source.config, {filename, event: definition.event, ...position}) === 'trusted') &&
-      (!acceptPosition || acceptPosition(position)));
-  } catch {
-    return false;
-  }
 }

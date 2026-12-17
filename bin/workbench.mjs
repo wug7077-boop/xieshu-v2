@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs, promisify } from 'node:util';
+import { registryPath } from '../src/agents/registry-location.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const { values } = parseArgs({
@@ -119,9 +120,7 @@ try {
           config: {
             roots,
             repository: root,
-            ...(process.env.XIESHU_PROJECT_STATE?.trim()
-              ? { statePath: process.env.XIESHU_PROJECT_STATE.trim() }
-              : {}),
+            statePath: registryPath(),
             signoffRoot: path.join(path.dirname(common), '.xieshu', 'signoff'),
           },
         },

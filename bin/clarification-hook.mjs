@@ -18,11 +18,11 @@ try {
       scope: { type: 'string' },
     },
   });
+  if (values.scope && values.scope !== 'user') throw new Error('invalid scope');
   const stdinText = await readStdin();
   const { decision, output } = await runClarificationHook({
     stdinText,
     agent: typeof values.agent === 'string' ? values.agent : undefined,
-    scope: values.scope,
   });
   if (decision.reason === 'claims-unreadable' || decision.reason === 'registry-unreadable') {
     process.stderr.write(`clarification-hook: ${decision.reason}\n`);

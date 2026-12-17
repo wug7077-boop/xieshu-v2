@@ -68,11 +68,11 @@ const needsAttention = (item) => !isRemote(item) && !item.advisory && item.statu
 const referenceCount = ({ count }) => count + ' 个受管项目引用';
 
 export function itemLabel(item) {
-  const hook = /^(user-)?(clarification|stop|pretool)-hook-(claude|codex|antigravity)$/.exec(item.id);
+  const hook = /^user-(clarification|stop|pretool)-hook-(claude|codex|antigravity)$/.exec(item.id);
   if (hook) {
-    const [, user, kind, agent] = hook;
+    const [, kind, agent] = hook;
     const name = {clarification: '澄清 Hook', stop: ' Stop Hook', pretool: ' PreToolUse 护栏'}[kind];
-    return (user ? '' : '历史仓级 · ') + agentNames[agent] + name;
+    return agentNames[agent] + name;
   }
   const communication = /^user-communication-hook-(claude|codex|antigravity)-([a-z]+)$/.exec(item.id);
   if (communication) {

@@ -13,7 +13,7 @@ import {
 } from '../domain/communication.mjs';
 import { normalizeReviewConclusion, REVIEW_REPORT_SUBJECT } from '../domain/issue-review.mjs';
 import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationClient } from './communication-http.mjs';
-import { deliverPending, manageCommunicationHooks } from './communication-hook.mjs';
+import { deliverPending } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
 import { startXieshuDaemon, waitForDaemonShutdown } from './orchestrator/daemon.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
@@ -22,7 +22,6 @@ const usage = `沟通事件
   npm run project -- communication grant global --role operator|workbench
   npm run project -- communication grant <owner/repo> --role operator|workbench|reader|source|agent [--issue N | --task ID] [--session UUID]
   npm run project -- communication grant <owner/repo> --role controller --issue N
-  npm run project -- communication uninstall-hooks <旧工作树>
   npm run project -- communication re-nudge <owner/repo> --issue N --wake-key <原唤醒键> --operation-key <操作键>
   npm run project -- communication ack <owner/repo> (--issue N | --task ID) --sequence N
   npm run project -- communication serve [--port 4330]
@@ -257,14 +256,7 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
     values.issue = issue;
   }
 
-  if (action === 'install-hooks') throw new Error('已停止仓级安装，请使用 injection plan --user 核对用户级 Hook');
-  if (action === 'uninstall-hooks') {
-    const results = manageCommunicationHooks('uninstall', repository, {env});
-    if (results.some(r => Object.values(r.agents).some(a => ['unknown','conflict','disabled'].includes(a.status)))) {
-      throw Error('Hook 装配失败：' + JSON.stringify(results));
-    }
-    return results;
-  }
+  if (['install-hooks', 'uninstall-hooks'].includes(action)) throw new Error(usage);
   const api = values.api ?? env.XIESHU_COMMUNICATION_API;
   const target = {repository, issue: values.issue === undefined ? undefined : integer(values.issue, '工单编号'),
     task: values.task, projectId: values['project-id'], containerId: values['container-id'], instanceId: values['instance-id']};

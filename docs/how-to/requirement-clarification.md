@@ -22,7 +22,7 @@ npm run --silent project -- config set --repository owner/repo --expected-revisi
 
 ### 会话 Hook 自动感知与注入（Claude / Codex / Antigravity）
 
-三端通过[统一项目注入](project-onboarding.md#受管项目注入)安装用户级澄清 Hook。Claude 和 Codex 使用 `UserPromptSubmit`，Antigravity 使用 `PreInvocation`。旧检出已安装同事件的仓级 Hook 时，用户级仅在旧入口可运行时让位。Codex 还核对授权、工作区信任及登记库。无法核实时继续由用户级处理。旧入口只支持检查和卸载，受 Git 跟踪的文件通过代码变更移除。
+三端通过[统一项目注入](project-onboarding.md#受管项目注入)安装用户级澄清 Hook。Claude 和 Codex 使用 `UserPromptSubmit`，Antigravity 使用 `PreInvocation`。用户级入口根据工作树匹配登记项目，忽略仓内 Hook 文件。Codex 的用户级处理器需获授权。
 
 ```sh
 npm run --silent project -- clarification-hooks status --user

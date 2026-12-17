@@ -434,12 +434,12 @@ test('counter upgrades a count-only state and counts changed HEAD with the same 
 for (const [agent, configPath] of [
   ['claude', '.claude/settings.json'], ['codex', '.codex/hooks.json'], ['antigravity', '.agents/hooks.json'],
 ]) {
-  test(`user Stop scope checks whether the ${agent} repo hook can guard the worktree`, async t => {
+  test(`user Stop scope ignores ${agent} repository configuration`, async t => {
     const f = fixture(t);
     await f.bind();
     const config = path.join(f.tree, configPath);
-    manageStopGuardHooks('install', f.tree, { statePath: f.filename, agents: [agent] });
-    const localConfig = readFileSync(config, 'utf8');
+    mkdirSync(path.dirname(config), {recursive: true});
+    writeFileSync(config, '{broken');
     const antigravity = agent === 'antigravity';
     const home = path.join(f.dir, 'home');
     mkdirSync(home);
@@ -451,57 +451,16 @@ for (const [agent, configPath] of [
     assert.ok(hook.command.includes(` stop-guard --agent ${agent} --scope user`));
     const cwd = path.dirname(config);
     const transcriptPath = path.join(f.dir, 'transcript.json');
-    const run = (text, scope) => {
+    const run = text => {
       if (antigravity) writeFileSync(transcriptPath, JSON.stringify({ type: 'PLANNER_RESPONSE', content: text }));
       const input = antigravity ? { workspacePaths: [cwd], conversationId: 'session', transcriptPath }
         : payload(f, text, { cwd });
-      if (scope === 'user') return invoke(f, input, '/bin/sh', ['-c', hook.command], env);
-      return cli(f, input, agent, { scope });
+      return invoke(f, input, '/bin/sh', ['-c', hook.command], env);
     };
-    const allowed = { output: antigravity ? { decision: '' } : {}, stderr: '' };
     const blocked = antigravity ? 'continue' : 'block';
-    const states = path.join(f.gitDir, 'xieshu-stop-guard');
-
-    if (agent === 'codex') {
-      const toml = path.join(env.CODEX_HOME, 'config.toml');
-      manageStopGuardHooks('install', f.source, { statePath: f.filename, agents: [agent] });
-      const file = path.join(f.source, configPath);
-      const project = `[projects.${JSON.stringify(f.source)}]\ntrust_level = "trusted"\n`;
-      const disabled = `[hooks.state.${JSON.stringify(file + ':stop:0:0')}]\nenabled = false\n`;
-      for (const [reason, trust] of [['仓级 Hook 尚未授权', project], ['仓级 Hook 已禁用', project + disabled]]) {
-        writeFileSync(toml, trust);
-        assert.equal(run('', 'user').output.decision, blocked, reason + '时由用户级检查交卷');
-        assert.equal(readFileSync(toml, 'utf8'), trust);
-      }
-    } else {
-      assert.deepEqual(run('', 'user'), allowed);
-      assert.equal(existsSync(states), false);
-    }
-    assert.equal(run('', 'directory').output.decision, blocked);
-    const filename = path.join(states, readdirSync(states)[0]);
-    if (agent !== 'codex') {
-      const previous = readFileSync(filename, 'utf8');
-      const mtime = statSync(filename).mtimeMs;
-      assert.deepEqual(run('不同的末行', 'user'), allowed);
-      assert.equal(readFileSync(filename, 'utf8'), previous);
-      assert.equal(statSync(filename).mtimeMs, mtime);
-    }
-
-    if (antigravity) {
-      const disabled = JSON.parse(localConfig);
-      disabled['xieshu-stop-guard'].enabled = false;
-      writeFileSync(config, JSON.stringify(disabled));
-      assert.equal(run('', 'user').output.decision, blocked);
-    }
-    writeFileSync(config, '{malformed');
-    assert.equal(run('', 'user').output.decision, blocked);
-    writeFileSync(config, '{}');
-    assert.equal(run('', 'user').output.decision, blocked);
-    rmSync(config);
-    assert.equal(run('', 'user').output.decision, blocked);
-    const head = f.commit();
-    assert.deepEqual(run(candidate(workflowId, head), 'user'), allowed);
-    assert.equal(existsSync(filename), false);
+    assert.equal(run('').output.decision, blocked);
+    writeFileSync(config, JSON.stringify(userConfig));
+    assert.equal(run('').output.decision, blocked);
   });
 }
 
@@ -590,7 +549,7 @@ test('legacy claim without a binding falls back to the role inference and ignore
   }
 });
 
-test('project CLI installs idempotently in both scopes and preserves pre-existing Orca and clarification hooks', t => {
+test('project CLI installs idempotently at user scope and preserves pre-existing Orca and clarification hooks', t => {
   const f = fixture(t);
   const home = path.join(f.dir, 'isolated-home');
   mkdirSync(home);
@@ -603,7 +562,9 @@ test('project CLI installs idempotently in both scopes and preserves pre-existin
     { cwd: f.tree, encoding: 'utf8', env: { ...process.env, HOME: home,
       CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex'),
       XIESHU_PROJECT_STATE: f.filename } }));
-  for (const [target, scope, agyFile] of [[home, '--user', '.gemini/config/hooks.json'], [f.tree, f.tree, '.agents/hooks.json']]) {
+  for (const action of ['status', 'install', 'uninstall']) assert.throws(() => cli(action, f.tree), /stop-guard-hooks/);
+  {
+    const target = home, scope = '--user', agyFile = '.gemini/config/hooks.json';
     const files = new Map([['.claude/settings.json', grouped], ['.codex/hooks.json', grouped], [agyFile, antigravity]]);
     for (const [file, config] of files) {
       const filename = path.join(target, file);
@@ -611,11 +572,7 @@ test('project CLI installs idempotently in both scopes and preserves pre-existin
       writeFileSync(filename, JSON.stringify(config));
     }
     assert.equal(cli('status', scope).installed, false);
-    const install = () => {
-      if (scope === '--user') return assert.equal(cli('install', scope).installed, true);
-      assert.throws(() => cli('install', scope), /已停止仓级安装/);
-      assert.equal(manageStopGuardHooks('install', target, {statePath: f.filename}).installed, true);
-    };
+    const install = () => assert.equal(cli('install', scope).installed, true);
     install();
     const installed = [...files.keys()].map(file => readFileSync(path.join(target, file), 'utf8'));
     if (scope === '--user') {
@@ -624,8 +581,6 @@ test('project CLI installs idempotently in both scopes and preserves pre-existin
         writeFileSync(path.join(target, file), installed[index].replace(' --scope user', ''));
       }
       assert.equal(cli('status', scope).installed, true);
-    } else {
-      for (const config of installed) assert.doesNotMatch(config, /--scope user/);
     }
     install();
     assert.deepEqual([...files.keys()].map(file => readFileSync(path.join(target, file), 'utf8')), installed);
@@ -648,7 +603,7 @@ test('project CLI installs idempotently in both scopes and preserves pre-existin
 
 test('Stop installer plans and applies only the selected adapter', t => {
   const f = fixture(t);
-  const options = { statePath: f.filename, controlRoot: root, agents: ['claude'] };
+  const options = { user: true, homeDir: f.tree, statePath: f.filename, controlRoot: root, agents: ['claude'] };
 
   const plan = planStopGuardHooks('install', f.tree, options);
   assert.equal(plan.agents.claude.change, 'install');
@@ -662,7 +617,7 @@ test('Stop installer plans and applies only the selected adapter', t => {
   assert.equal(existsSync(path.join(f.tree, '.agents', 'hooks.json')), false);
 });
 
-test('交卷前健康只读区分任务绑定、有效安装、插件停用，逐端保留两种作用域', async t => {
+test('交卷前健康只读区分任务绑定、有效安装、插件停用，逐端只读用户级配置', async t => {
   const {default: provider} = await import('../src/control/gate-providers/agent-stop-guard.mjs');
   const f = fixture(t);
   const homeDir = path.join(f.dir, 'home');
@@ -678,15 +633,14 @@ test('交卷前健康只读区分任务绑定、有效安装、插件停用，�
   const uninstalled = await health();
   assert.equal(uninstalled.evidence.binding.expectedId, workflowId + '/slice1');
   assert.equal(uninstalled.status, 'uninstalled');
-  manageStopGuardHooks('install', f.tree, {...options, agents: ['codex']});
-  manageStopGuardHooks('install', f.tree, {...options, user: true, agents: ['claude', 'antigravity']});
+  manageStopGuardHooks('install', f.tree, {...options, user: true, agents: ['claude', 'antigravity', 'codex']});
   const installed = await health();
   assert.equal(installed.status, 'pending');
+  assert.equal(installed.evidence.hooks.repository, undefined);
   for (const agent of ['codex', 'claude', 'antigravity']) {
-    assert.equal(installed.evidence.hooks.user.agents[agent].status, agent === 'codex' ? 'missing' : 'pass');
-    assert.equal(installed.evidence.hooks.repository.agents[agent].status, agent === 'codex' ? 'pass' : 'missing');
+    assert.equal(installed.evidence.hooks.user.agents[agent].status, 'pass');
   }
-  const antigravityConfig = installed.evidence.hooks.repository.agents.antigravity.configPath;
+  const antigravityConfig = path.join(f.tree, '.agents/hooks.json');
   mkdirSync(path.dirname(antigravityConfig), {recursive: true});
   for (const config of ['{malformed', '{"xieshu-stop-guard":{"enabled":false}}']) {
     writeFileSync(antigravityConfig, config);

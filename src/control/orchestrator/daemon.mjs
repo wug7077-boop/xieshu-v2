@@ -138,7 +138,7 @@ export async function startXieshuDaemon({
       onWakeQueued: triggerWakePoll,
       workbenchCommands: workbenchCommands(store),
       delegations: issueDelegationClient(store),
-      codeGovernance: codeGovernanceControl(store, { storePath }),
+      codeGovernance: codeGovernanceControl(store),
       orchestratorRoute: createOrchestratorRoute({ orchestrator, store: store.orchestrator,
         verifyQuality: async runId => {
           const { verifyDispatch } = await import('../quality-worker.mjs');

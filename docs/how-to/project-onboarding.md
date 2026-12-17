@@ -22,7 +22,7 @@ npm run project -- watch --interval 300
 
 单 PR 项目的 `plan` 只读 GitHub，显示将提交的文件内容。确认完整计划 ID 后，`apply` 创建或找回同一组管理 PR。维护者在 GitHub 审核合并，合入后可用另一条目标仓内的真实开放 PR 做 `verify`。它核对目标分支的 workflow、PR 的完整候选 SHA、指定 job 的成功结果以及 GitHub 和 Orca 的接入状态。输出的 `profilePath` 可直接传给 `npm run task`。使用 `--dependency-workflow <文件名>` 可额外回读目标分支的依赖检查结果。巡检同时显示最近一条同仓 PR 的指定 job 结论，并报告已知的 GitHub 权限、合并方法和分支保护冲突。
 
-受管仓库每次接新任务前实时核对就绪条件。已登记的任务可用原清单和原命令续办。在途候选仍按当前 workflow 和候选自身的 CI 取证；候选失败沿用原返修流程。新安装的登记库默认为 `~/.local/state/xieshu/projects/registry.sqlite`。仅旧库存在时仍使用控制树 Git 共享目录下的 `xieshu-v2/projects/registry.sqlite`，两个不同库并存时拒绝隐式选库。同一控制端的管理 CLI、交付 CLI 和工作台应共用该状态，也可统一用 `XIESHU_PROJECT_STATE` 指定可信控制树上的绝对路径。`npm run project -- profile owner/repo` 可重新取得当前登记的清单快照路径。
+受管仓库每次接新任务前实时核对就绪条件。已登记的任务可用原清单和原命令续办。在途候选仍按当前 workflow 和候选自身的 CI 取证；候选失败沿用原返修流程。登记库默认为 `~/.local/state/xieshu/projects/registry.sqlite`。控制端不扫描 Git 目录选库。同一控制端的管理 CLI、交付 CLI 和工作台应共用该状态，也可统一用 `XIESHU_PROJECT_STATE` 指定可信控制树上的绝对路径。`npm run project -- profile owner/repo` 可重新取得当前登记的清单快照路径。
 
 协枢 V2 自身作为受管项目时，目标是 `wug7077-boop/xieshu-v2` 的 `main`，必需检查使用 `.github/workflows/check.yml` 中的 `delivery-checks`。从工单开工前，用 `npm run project -- profile wug7077-boop/xieshu-v2` 获取当前登记的产品仓清单，再在「项目接入」中核对本轮允许修改的路径。
 
@@ -99,9 +99,9 @@ npm run --silent project -- config retire --state <登记库路径> --json
 
 在「项目接入」选择已验收的仓库，展开「协枢注入健康」核对项目防护、共享底座与只读接入项。缺失、漂移和冲突进入「需关注」，仓库的接单状态继续单独显示。「一键注入」和「一键卸载」先展示变更、跳过原因及等价 CLI，确认后显示执行回执和回读结果。项目卸载保留共享底座。通过页首「管理本机共享底座」可单独注入或卸载，预览列出仍需底座的仓库与原因。
 
-Agent Hook 只通过用户级入口安装。项目注入不会新建或升级仓级 Agent Hook，历史配置仍可诊断和卸载。先核实三端用户级授权，再清理旧入口。Git 的提交与推送检查仍按源仓安装。
+Agent Hook 只通过用户级入口安装。项目注入和运行时均跳过仓内 Agent Hook 配置。升级前核实用户级授权，备份后只移除旧文件中的协枢命令，保留第三方条目。Git 的提交与推送检查仍按源仓安装。
 
-迁移登记库时，先核实没有在途任务，暂停全部写入方，备份整个 `projects` 目录并核对 SQLite 完整性。将目录整体移动到尚不存在的用户级目标，旧发布仍在用时以目录软链接指向新位置。同步更新守护进程、工作台、巡检和两个启动器的 `XIESHU_PROJECT_STATE`，核对项目、角色、授权及待办回读后再恢复接单。禁止同时运行两个可写副本。回退时停写并将最新目录移回，保留切换后的记录。
+迁移登记库时，先核实没有在途任务，暂停全部写入方，备份整个 `projects` 目录并核对 SQLite 完整性。将目录整体移动到尚不存在的用户级目标，停用依赖旧路径的发布，核对旧链接目标后移除链接。同步更新守护进程、工作台、巡检和两个启动器的 `XIESHU_PROJECT_STATE`，核对项目、角色、授权及待办回读后再恢复接单。禁止同时运行两个可写副本。回退时停写并将最新目录移回，保留切换后的记录。
 
 从稳定的协枢控制树操作。若已有自定义登记库，在安装时设置同一个绝对 `XIESHU_PROJECT_STATE`。用户级 Hook 和启动器沿用该登记路径。
 
@@ -111,9 +111,9 @@ npm run --silent project -- injection plan owner/repo
 npm run --silent project -- injection apply owner/repo
 ```
 
-`status` 回读远端接入与 CI、项目配置和开关、项目级 Git 钩子、历史仓级 Hook，以及用户级 Hook、CLI 和 Skill。各项使用 `pass / missing / drifted / conflict / disabled / unknown`。同一清单在 `project doctor` 的 `injection` 字段回读，`injectionWarnings` 给出修复指引。Doctor 的接入检查按原规则决定退出码。`plan` 列出目标作用域、拟执行变更、跳过原因与 `planId`。`apply` 按当前配置重新核对并执行，输出执行结果和 `readback`。网页确认时传入预览的 `planId`，等价 CLI 使用 `--plan-id <完整计划 ID>`；本地计划变化后需重新预览。CI 和文档治理通过 PR 调整。
+`status` 回读远端接入与 CI、项目配置和开关、项目级 Git 钩子，以及用户级 Hook、CLI 和 Skill。各项使用 `pass / missing / drifted / conflict / disabled / unknown`。同一清单在 `project doctor` 的 `injection` 字段回读，`injectionWarnings` 给出修复指引。Doctor 的接入检查按原规则决定退出码。`plan` 列出目标作用域、拟执行变更、跳过原因与 `planId`。`apply` 按当前配置重新核对并执行，输出执行结果和 `readback`。网页确认时传入预览的 `planId`，等价 CLI 使用 `--plan-id <完整计划 ID>`；本地计划变化后需重新预览。CI 和文档治理通过 PR 调整。
 
-已配置的会话 Hook 另有 `configurationStatus` 和 `runtimeStatus`。Codex 仓级和用户级分别核对信任，并按默认会话的配置层读取 `features.hooks` 及旧名 `features.codex_hooks`。存在系统级配置或需客户端校验的启动设置时，Linux 控制端通过 Bubblewrap 隔离运行本机 `codex features list`；无法确认客户端或配置加载失败时显示待核实。Claude Code 和 Antigravity 的会话 Hook 配置通过时显示运行时待核实。安装/卸载保护 Codex 已停用的处理器位置和其他处理器授权指纹，无法无损改写或存在未核清的第三方启动器依赖时保留原文与共享启动器（完整边界见[项目注入与共享底座](../reference/architecture-plugins-and-config.md#项目注入与共享底座)）。
+已配置的会话 Hook 另有 `configurationStatus` 和 `runtimeStatus`。Codex 核对用户级处理器授权及工作区信任，并按默认会话的配置层读取 `features.hooks` 及旧名 `features.codex_hooks`。存在系统级配置或需客户端校验的启动设置时，Linux 控制端通过 Bubblewrap 隔离运行本机 `codex features list`；无法确认客户端或配置加载失败时显示待核实。Claude Code 和 Antigravity 的会话 Hook 配置通过时显示运行时待核实。安装/卸载保护 Codex 已停用的处理器位置和其他处理器授权指纹，无法无损改写或存在未核清的第三方启动器依赖时保留原文与共享启动器（完整边界见[项目注入与共享底座](../reference/architecture-plugins-and-config.md#项目注入与共享底座)）。
 
 注入管理项目配置中的 `clarification.enabled`、`gitHooks.installationRequested` 和 `guards.stop.enabled`，工具执行前护栏显示为不可停用的平台 Floor。R1–R4 对受管写角色生效，只读验收继续使用自己的护栏。
 
