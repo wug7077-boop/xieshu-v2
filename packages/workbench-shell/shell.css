@@ -621,3 +621,18 @@ select.field {
   #wb-related {display:none}
   #wb-copy {margin-left:auto}
 }
+
+@media (max-width:760px) {
+  #wb-menu-toggle:not([hidden]) + .wb-menu {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+    align-items: start;
+    gap: 4px;
+  }
+  #wb-menu-toggle + .wb-menu .wb-group {display:block}
+  #wb-menu-toggle + .wb-menu .wb-group > summary {display:flex}
+  #wb-menu-toggle + .wb-menu .wb-group[open]::details-content {display:block}
+  #wb-menu-toggle + .wb-menu .wb-item[aria-current="page"]::before {
+    inset:6px auto 6px 0;width:3px;height:auto
+  }
+}

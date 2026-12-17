@@ -11,6 +11,7 @@ const channelNotice = byId('review-channel');
 const labels = {pending: '待审批', approved: '已批准', stale: '已失效'};
 const dispatchLabels = {delivered: '已派发', 'awaiting-session': '等待绑定会话', 'pending-reconciliation': '待核对'};
 const approvalLabels = {'operator-workbench': '工作台', 'operator-main-agent': '任务主 Agent 会话'};
+const hasConversation = globalThis.workbench?.has('communication') ?? Boolean(document.querySelector('a[href="/xieshu/communication/"]'));
 let repository = '';
 let filter = 'pending';
 let previews = [];
@@ -91,7 +92,7 @@ function renderList() {
     button.addEventListener('click', () => openPreview(preview.decisionId));
     const actions = row.insertCell();
     actions.append(button);
-    if (preview.threadId) actions.append(link('任务对话', conversationUrl(repository, preview.threadId)));
+    if (hasConversation && preview.threadId) actions.append(link('任务对话', conversationUrl(repository, preview.threadId)));
   }
 }
 
@@ -134,7 +135,7 @@ function renderPreview(preview) {
   const approver = approvalLabels[source?.type] ?? source?.principal ?? source?.type;
   bindingRows(byId('review-receipts'), [
     ['批准回执', status === 'approved' ? lines(['已批准于 ' + timeOf(decidedAt), approver]) + (previewSequence ? ' · 原审批事件 #' + previewSequence : '')
-      : status === 'stale' ? '预览已失效，请回 A 生成新预览。' : '尚未批准。' + (approvalChannel === 'parallel'
+      : status === 'stale' ? '预览已失效，请回 A 生成新预览。' : '尚未批准。' + (approvalChannel === 'parallel' && hasConversation && threadId
         ? '请在所属任务对话的审批卡上点「批准调查」，或在原主会话确认。' : '请在任务主 Agent 会话确认。')],
     ['派发回执', !dispatch ? '' : lines([
       dispatch === 'awaiting-session' ? '正在等待绑定的任务会话在原 Run 派发' : dispatchLabels[dispatch] ?? dispatch,
@@ -148,7 +149,7 @@ function renderPreview(preview) {
   ]);
   byId('review-draft').textContent = markdown;
   // 历史决定仍可回读；只有关联了任务对话的决定能回到原审批事件。
-  conversation.hidden = !threadId;
+  conversation.hidden = !threadId || !hasConversation;
   conversation.href = threadId ? conversationUrl(repository, threadId, previewSequence) : '#';
   details.hidden = false;
 }
@@ -167,7 +168,7 @@ async function openPreview(decisionId) {
     const preview = await request('review', repository, {decisionId});
     if (attempt !== opening) return;
     current = preview;
-    if (globalThis.workbench) history.replaceState(null,'',workbench.href('investigations',repository,{decision:decisionId}));
+    history.replaceState(null,'','?' + new URLSearchParams({repository, decision:decisionId}));
     const row = previews.find(item => item.decisionId === decisionId);
     if (row) Object.assign(row, {status: preview.status, dispatch: preview.dispatch, findingsCount: (preview.findings ?? []).length});
     renderList();
@@ -180,7 +181,7 @@ async function openPreview(decisionId) {
 }
 
 // 从任务对话的审批卡进来时带上 decision：清单读回后直接打开这份决定。
-const requestedDecision = new URLSearchParams(location.search).get('decision');
+
 
 function updateQueue(rows) {
   rows.sort((a, b) => (b.decidedAt ?? b.createdAt ?? '').localeCompare(a.decidedAt ?? a.createdAt ?? ''));
@@ -211,7 +212,6 @@ async function refreshProgress() {
     const preview = await request('review', repository, {decisionId: row.decisionId});
     if (selected !== current) return;
     current = preview;
-    if (globalThis.workbench) history.replaceState(null,'',workbench.href('investigations',repository,{decision:decisionId}));
     renderPreview(preview);
   } catch {
     // 后台回读失败时保留上次的回执，下次可见时继续回读。
@@ -222,7 +222,7 @@ async function refreshProgress() {
 
 async function loadQueue() {
   const attempt = ++loading;
-  const decisionToOpen = current?.decisionId ?? requestedDecision;
+  const decisionToOpen = current?.decisionId ?? new URLSearchParams(location.search).get('decision');
   clearPreview();
   previews = [];
   renderList();
@@ -235,7 +235,7 @@ async function loadQueue() {
       fetch('api/channel').then(checkedJson),
     ]);
     if (attempt !== loading) return;
-    channelNotice.hidden = channel !== 'parallel';
+    channelNotice.hidden = !hasConversation || channel !== 'parallel';
     updateQueue(result);
     showFeedback();
     const target = decisionToOpen && previews.find(item => item.decisionId === decisionToOpen);
@@ -268,6 +268,7 @@ document.addEventListener('visibilitychange', refreshProgress);
 setInterval(refreshProgress, 3000);
 document.querySelectorAll('[data-filter]').forEach(button => button.addEventListener('click', () => {
   filter = button.dataset.filter;
+  history.replaceState(null,'',repository ? '?' + new URLSearchParams({repository}) : location.pathname);
   clearPreview();
   showFeedback();
   renderList();

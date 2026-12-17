@@ -85,10 +85,10 @@ async function collectWorkflow(runner, repository, workflow, workflowNotes) {
 function markRetried(failures, recent) {
   return failures.map((failure) => ({
     ...failure,
-    // 同一分支在失败之后出现过成功运行，视为已重跑通过（窗口指最近 100 条）。
+    // 同一工作流、同一分支在失败之后出现过成功运行（窗口指最近 100 条）。
     fixed: recent.some(
       (run) =>
-        run.conclusion === 'success' &&
+        run.conclusion === 'success' && failure.branch &&
         run.branch === failure.branch &&
         Date.parse(run.createdAt) > Date.parse(failure.createdAt),
     ),
