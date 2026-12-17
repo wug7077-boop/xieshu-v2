@@ -18,6 +18,7 @@
       "reg.31bb96bf9096": "Orca model discovery returns unavailable on invalid inputs, selector errors, legacy CLI, timeout or malformed payloads",
       "reg.309bc0885763": "a custom clock neither reads nor writes the shared Orca cache",
       "reg.77bdaf98de75": "native worker-start sends frozen model and effort and rejects effort without model before invoking Orca",
+      "reg.cafd39a21d33": "only equivalent stored role overrides can follow a default without changing the selection",
       "reg.e11805f552a4": "profile patches validate roles, scopes, IDs and effort and clear dependent fields on change",
       "reg.d95ecaa9f72c": "project agents CLI and its independent 4330 server use the same registry",
       "reg.bb30cb69a023": "resolution takes the most specific allowed complete configuration and falls back to the environment",
@@ -1115,6 +1116,8 @@
       "reg.56c3a6fbaf58": "AC3 global entries install, refresh managed drift, and remove only owned files",
       "reg.1dc81cf77cce": "AC3 launcher routes from a nested Git directory to the pinned registration",
       "reg.65418bce0a8d": "hook launcher execs only its four packaged scripts, preserving PID, stdin, arguments and registry across releases",
+      "reg.f5c1c432cd3a": "user registry selection keeps an unmigrated store and refuses split registries",
+      "reg.67e34887b756": "governance and quality accept a single verified Magpie source without modifying it",
       "reg.a8eb5dee282b": "hook launcher preserves unmanaged files, symlinks and multiply linked managed files"
     }
   },
