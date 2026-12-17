@@ -1662,7 +1662,8 @@
       "reg.05c2176ccbc0": "ordinary issue brief stays the same size as the legacy project list grows to 188 entries",
       "reg.c1c6f8c50f5e": "read-only acceptance brief forbids writes and candidate markers",
       "reg.0b704c4edb12": "strict prefixes cover their root and descendants, with Git and project checks using the same boundaries",
-      "reg.6d838131d6ca": "旧任务简报不再限制可改文件"
+      "reg.6d838131d6ca": "旧任务简报不再限制可改文件",
+      "reg.04de770eb7fe": "普通交付忽略容器允许清单，保留显式拒绝项与平台保护"
     }
   },
   "test/platform-settings.test.mjs": {
@@ -1835,7 +1836,8 @@
       "reg.82471bfe1ebe": "源仓已有外部 hook 或外部 hooksPath 时拒绝安装并说明原因，原配置继续生效",
       "reg.ba6267767668": "状态如实报告目录缺失、内容不符、令牌损坏与 hooksPath 漂移，重新安装恢复",
       "reg.973969a0f9d3": "锁目录已存在时拒绝操作并指出锁目录的完整路径，原有的锁保持不动",
-      "reg.2c9e05bea7d9": "项目级安装把自包含钩子与检查器写入源仓公共目录，hooksPath 为绝对路径"
+      "reg.2c9e05bea7d9": "项目级安装把自包含钩子与检查器写入源仓公共目录，hooksPath 为绝对路径",
+      "reg.c87309f0325c": "旧版钩子升级和卸载仅清理指纹匹配的扩窗读取器"
     }
   },
   "test/project-health.test.mjs": {
