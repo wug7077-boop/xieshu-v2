@@ -102,10 +102,6 @@ function parseStorageFacts(rootDir) {
     ...parseCreateTables(readText(rootDir, 'src/agents/writer-claims.mjs')),
     ...attachedClaimTables,
   ];
-  const scopeExtensionTables = parseCreateTables(
-    readText(rootDir, 'src/control/project-scope-extensions.mjs'),
-    { includeWithoutIfNotExists: true },
-  );
   const imTables = parseCreateTables(readText(rootDir, 'src/adapters/channels/store.mjs'));
   const turnTables = parseCreateTables(readText(rootDir, 'src/control/communication-native-turn.mjs'));
   return {
@@ -124,13 +120,6 @@ function parseStorageFacts(rootDir) {
       journalMode: 'DELETE',
       tables: writerClaimTables,
       count: writerClaimTables.length,
-    },
-    scopeExtensions: {
-      file: 'scope-extensions.sqlite',
-      source: 'src/control/project-scope-extensions.mjs + src/agents/path-scope-extensions.mjs',
-      journalMode: 'DELETE',
-      tables: scopeExtensionTables,
-      count: scopeExtensionTables.length,
     },
     imConnector: {
       file: 'channel-connector.sqlite',
@@ -275,7 +264,7 @@ const CRITICAL_EDGE_CONTRACTS = [
   { id: 'e18', from: 'workers', to: 'wakegw', mechanism: 'direct', evidenceFile: 'src/control/orchestrator/daemon.mjs', requiredTerms: ['wakeGateway'] },
   { id: 'e22', from: 'wfV2', to: 'dbMain', mechanism: 'activity', evidenceFile: 'src/control/store/orchestrator-store.mjs', requiredTerms: ['ORCHESTRATOR_SCHEMA_DDL'] },
   { id: 'e28', from: 'bus4330', to: 'agObs', mechanism: 'lifecycle', evidenceFile: 'src/agents/issue-observer.mjs', requiredTerms: ['xieshu-observer-'] },
-  { id: 'e35', from: 'hookGit', to: 'dbClaims', mechanism: 'data', evidenceFile: 'src/agents/path-scope-extensions.mjs', requiredTerms: ['scope-extensions'] },
+  { id: 'e35', from: 'hookGit', to: 'dbClaims', mechanism: 'data', evidenceFile: 'src/agents/git-hook-check.mjs', requiredTerms: ['writer-claims'] },
   { id: 'e39', from: 'bus4330', to: 'temporal', mechanism: 'direct', evidenceFile: 'src/control/orchestrator/index.mjs', requiredTerms: ['createOrchestratorRoute'] },
   { id: 'e40', from: 'ui4328', to: 'cli', mechanism: 'lifecycle', evidenceFile: 'packages/project-console/commands.mjs', requiredTerms: ['bin/project'] },
   { id: 'e41', from: 'ui4328', to: 'temporal', mechanism: 'data', evidenceFile: 'packages/experiment-records/src/delivery-records.mjs', requiredTerms: ['createLiveDeliverySource'] },
@@ -283,7 +272,6 @@ const CRITICAL_EDGE_CONTRACTS = [
   { id: 'e45', from: 'bus4330', to: 'orcaWt', mechanism: 'data', evidenceFile: 'src/agents/issue-observer.mjs', requiredTerms: ['observerWorktree'] },
   { id: 'e46', from: 'bus4330', to: 'temporal', mechanism: 'data', evidenceFile: 'src/control/issue-observer.mjs', requiredTerms: ['live-delivery-source'] },
   { id: 'e47', from: 'ui4328', to: 'workers', mechanism: 'lifecycle', evidenceFile: 'bin/workbench.mjs', requiredTerms: ['orchestration-board'] },
-  { id: 'e48', from: 'cli', to: 'dbClaims', mechanism: 'data', evidenceFile: 'src/control/project-scope-extensions.mjs', requiredTerms: ['INSERT INTO scope_extensions'] },
   { id: 'e49', from: 'cli', to: 'temporal', mechanism: 'lifecycle', evidenceFile: 'src/control/orchestrator/cli.mjs', requiredTerms: ['submitIssueTaskToDaemon'] },
 ];
 
@@ -399,9 +387,6 @@ export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
   if (!nodeById.get('orcaRun')?.desc?.includes('#415')) {
     errors.push('orcaRun 节点说明必须体现 #415 创建 Run 请求号与启动 Worker 请求号分离核对');
   }
-  if (!facts.storage.scopeExtensions?.tables?.includes('scope_extensions')) {
-    errors.push('存储事实缺少任务级扩窗库 scope-extensions.sqlite (scope_extensions 表)');
-  }
   for (const cadence of facts.refreshCadences ?? []) {
     if (!cadence.verified) {
       errors.push(`刷新/轮询节拍源码锚点未命中: ${cadence.target} (${cadence.source})`);
@@ -409,7 +394,7 @@ export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
   }
   checks.push({
     name: '控制权、写权与只读验收不变量',
-    detail: '校验 19 条关键边强契约（含 e1/e44/e49、e39、e18、e28、e35/e48 扩窗、Activity 机制）、可见标签防误导、只读验收零提交权与 #415 实证',
+    detail: '校验 18 条关键边强契约（含 e1/e44/e49、e39、e18、e28、e35 写权、Activity 机制）、可见标签防误导、只读验收零提交权与 #415 实证',
   });
 
   const engineReferenced = new Set(
@@ -481,7 +466,6 @@ function templateValues(facts) {
     auxEngineFileCount: String(Math.max(0, facts.workflows.files.length - 1)),
     mainTableCount: String(facts.storage.registry.count),
     claimsTableCount: String(facts.storage.writerClaims.count),
-    scopeExtTableCount: String(facts.storage.scopeExtensions.count),
     imTableCount: String(facts.storage.imConnector.count),
     turnsTableCount: String(facts.storage.nativeTurns.count),
     roleCatalogCount: String(facts.agents.roles.length),
@@ -865,7 +849,7 @@ code {
       <span class="badge">${nodes.length} 个实体组件</span>
       <span class="badge">${facts.packages.total} 包（${facts.packages.dshBundles.length} 插件 + ${facts.packages.sharedLibraries.length} 库）</span>
       <span class="badge">${facts.routes.length} 条工作台路由</span>
-      <span class="badge">SQLite 主库 ${facts.storage.registry.count} · 写权 ${facts.storage.writerClaims.count} · 扩窗 ${facts.storage.scopeExtensions.count} · IM ${facts.storage.imConnector.count} · 轮次 ${facts.storage.nativeTurns.count} 表</span>
+      <span class="badge">SQLite 主库 ${facts.storage.registry.count} · 写权 ${facts.storage.writerClaims.count} · IM ${facts.storage.imConnector.count} · 轮次 ${facts.storage.nativeTurns.count} 表</span>
       <span class="badge ok">代码锚点校验 ${verification.checks.length}/${verification.checks.length} 通过</span>
     </div>
   </header>
@@ -1084,7 +1068,6 @@ function renderFacts() {
     const dbCards = [
       FACTS.storage.registry,
       FACTS.storage.writerClaims,
-      FACTS.storage.scopeExtensions,
       FACTS.storage.imConnector,
       FACTS.storage.nativeTurns,
     ].map(db => \`

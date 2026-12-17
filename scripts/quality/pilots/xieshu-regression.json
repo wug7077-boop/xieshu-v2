@@ -834,15 +834,6 @@
       "reg.bc7a1cded313": "真实交付把候选、已批准的重测请求和下一轮实际回执绑定到同一 PR 与 SHA"
     }
   },
-  "test/delivery-readback.test.mjs": {
-    "component": "wfV2",
-    "feature": "交付验证",
-    "title": "交付回读",
-    "selectors": {
-      "reg.42b07993003f": "在线 Run 分开返回 API 状态与实际执行状态，绑定只给分支与指纹",
-      "reg.9e49427bdcad": "签收记录没有执行状态时按最后一条带阶段的事件取阶段"
-    }
-  },
   "test/delivery-source-timeline.test.mjs": {
     "component": "wfV2",
     "feature": "交付验证",
@@ -958,18 +949,6 @@
       "reg.9481d68976ff": "readPublication reads directly from store.orchestrator without Temporal"
     }
   },
-  "test/gate-location.test.mjs": {
-    "component": "gateDiagnostics",
-    "feature": "门禁诊断",
-    "title": "门禁定位",
-    "selectors": {
-      "reg.2ed9c2d16ffb": "切换项目时写出的地址只带新项目，旧 Run 不留在链接里",
-      "reg.f8e19641bc67": "地址里的非法值一律视为未选择，不替换成别的对象",
-      "reg.53e8b04e6068": "深链接一次恢复项目、视图与 Run",
-      "reg.85794784f395": "缺省地址回到交付检查，不选任何对象",
-      "reg.129ad832cf03": "默认视图不写进地址，没有选择时地址只保留路径"
-    }
-  },
   "test/gate-providers.test.mjs": {
     "component": "gateDiagnostics",
     "feature": "门禁诊断",
@@ -983,9 +962,7 @@
     "feature": "门禁诊断",
     "title": "发布探测",
     "selectors": {
-      "reg.21b4368f53a8": "initial push reports an unreadable scope extension ledger before any write",
-      "reg.476883f9dadc": "the publish preflight rechecks the original pin and accepts the same candidate after an audited grant",
-      "reg.fe7b61a72d24": "严格白名单在推送前拒绝清单外的普通改动，清单内的改动和敏感阻断照旧",
+      "reg.fe7b61a72d24": "旧白名单不限制普通改动，平台保护照旧",
       "reg.6260193a5e23": "关闭严格白名单时敏感路径仍在第一次外部推送前阻断",
       "reg.63a355952324": "关闭严格白名单的新工单可以发布清单外的普通改动和新增测试文件",
       "reg.8132b092f049": "发布探针在任何推送之前阻断敏感候选",
@@ -993,30 +970,6 @@
       "reg.a5df8f1656b7": "回报的路径模式与开工登记不符时在推送前拒绝",
       "reg.2142792ab9c7": "替身拒绝未声明的 Git、GitHub 与 Orca 调用，不触达真实服务",
       "reg.4a73a3dfcc75": "模式引入前固定了敏感路径策略的登记沿用原判断，不核对路径清单"
-    }
-  },
-  "test/gate-rules.test.mjs": {
-    "component": "gateDiagnostics",
-    "feature": "门禁诊断",
-    "title": "门禁规则",
-    "selectors": {
-      "reg.c4c47c5800fd": "CI 通过后首屏等待操作员批准",
-      "reg.14d655e8dc17": "Run 读不到或不属于当前项目时如实说明，不猜测结果",
-      "reg.d130089e5f74": "严格白名单的已发布候选在发布后未再被拒时标为通过",
-      "reg.20e6edcadd94": "交付检查定位严格白名单拒绝，原因来自原 Run 的失败事件",
-      "reg.2dc7c3c203e0": "交付检查定位模式引入前登记的清单拒绝",
-      "reg.4d4c7d24e242": "交付检查定位真实 CI 未通过，并把未进入的合并批准排在后面",
-      "reg.ca5174057216": "交付检查按真实历史定位当前等待：候选已发布，检查尚未回读",
-      "reg.1717c52a1d9e": "原工作树只按分支与指纹唯一核对，两个 Run 互不串用",
-      "reg.32a6061c653a": "已合并的 Run 首屏给出通过回执，证据链接指向原 Run 的事件",
-      "reg.5605d92e0544": "并行切片沿用收集时冻结的范围",
-      "reg.515eee39df9e": "签收索引缺少执行事件时不把任何规则标成通过",
-      "reg.23b72711c811": "规则目录覆盖交付和交卷前规则，各视图只取自己的作用域",
-      "reg.88cb2693a3ec": "证据或策略字段缺省时，门禁推导与聚焦均安全降级不崩溃",
-      "reg.416f818cc894": "阶段与执行状态词表沿用真实交付页",
-      "reg.ddb40758fe7e": "项目当前设置与已登记工单的固定范围分开显示",
-      "reg.b968b5065d61": "项目规则逐条平级显示，编辑能力决定入口，夹具规则不需要专用页面",
-      "reg.d2b5702b3cd7": "项目规则里的三条本地规则共用项目级钩子的安装状态"
     }
   },
   "test/github-api-retry.test.mjs": {
@@ -1039,7 +992,7 @@
       "reg.5d6c4915a68e": "PR 创建响应丢失后等待列表出现，再用精确 GET 确认同一绑定",
       "reg.8f649276f622": "PR 详情仍显示原 SHA 时，独立回读远端 ref 能识别分支已移动或删除",
       "reg.4cad9e91ea3d": "slice repair preflight requires the pinned Floor and rejects private paths even when reverted",
-      "reg.ff634a5266bf": "strict publication uses Git tree paths for directory prefixes and symlink entries",
+      "reg.ff634a5266bf": "legacy strict pins allow sibling paths and symlink entries",
       "reg.fd66ff991b91": "两阶段之间远端移动、删除或不可读时禁止补推和建 PR",
       "reg.a8e331f1732c": "主线前移时若远端已有分支、已有同源 PR、列表读取失败、目标历史改写或非单工单，均不返回 BaseBranchDiverged",
       "reg.784ab4cd3380": "关闭的 PR、错误标记和候选 SHA 变化均为冲突",
@@ -1272,7 +1225,7 @@
       "reg.1a1b0f472b9c": "TD-01a B2: legacy v1/v2 Runs dispatch strict-findings brief while v3 Runs dispatch blocking/advisory brief",
       "reg.532a800e48c8": "authoritative B reservation without a native launch rechecks the switch on same-key retry",
       "reg.d966a80e5f95": "authoritative delegation rechecks the selected container before B and resumes after B without the legacy archive",
-      "reg.77b5342c1c1c": "candidate delegation from an open issue verifies the hook closure for its strict prefix pin",
+      "reg.77b5342c1c1c": "candidate delegation treats directory prefixes as guidance only",
       "reg.3a9f06b4efec": "delivery review aligns diffBaseSha to verified synced main (merge/rebase) and rejects unverified bases",
       "reg.4d4455b05911": "v1 review reads the current profile after Git proof, both to adopt a pre-review and to reserve a new one",
       "reg.6ac30f522ebb": "审查简报要求核对活文档防膨胀与可机械判定约束下沉",
@@ -1707,10 +1660,10 @@
       "reg.761b76b9bed2": "a pinned allowlist mode fixes the exact paths of a task and keeps earlier pins unchanged",
       "reg.ddf70a2ec819": "exact-only project and strict Floor pins retain the baseline bytes and digests",
       "reg.05c2176ccbc0": "ordinary issue brief stays the same size as the legacy project list grows to 188 entries",
-      "reg.a304d76dfdb8": "ordinary strict scope extensions are separate from the original SHA-256 pin",
       "reg.c1c6f8c50f5e": "read-only acceptance brief forbids writes and candidate markers",
       "reg.0b704c4edb12": "strict prefixes cover their root and descendants, with Git and project checks using the same boundaries",
-      "reg.6d838131d6ca": "the issue brief lists the pinned allowlist only for a task registered in strict mode"
+      "reg.6d838131d6ca": "旧任务简报不再限制可改文件",
+      "reg.04de770eb7fe": "普通交付忽略容器允许清单，保留显式拒绝项与平台保护"
     }
   },
   "test/platform-settings.test.mjs": {
@@ -1730,16 +1683,6 @@
       "reg.1a7181ee23e4": "decline is event-only and a new plan does not inherit the decline",
       "reg.d5deccb9937f": "handoff binds role, generation and action digest before permitting apply",
       "reg.6e7edcf1ce95": "merge requires the checked and explicitly approved current head of the same PR"
-    }
-  },
-  "test/precommit-workbench-host.test.mjs": {
-    "component": "precommitWorkbench",
-    "feature": "提交前检查",
-    "title": "检查宿主",
-    "selectors": {
-      "reg.b42e40834868": "disposal waits for an accepted Git hooks command to finish",
-      "reg.c08f752c8a78": "the gate page retires path-allowlist form and api/gate-allowlist while preserving read-only gate-context",
-      "reg.cbe2b9735aab": "门禁管理页经可信控制端在已登记项目的源仓安装项目级 Git 钩子，只拦带任务绑定的受管任务树"
     }
   },
   "test/premerge-verification.test.mjs": {
@@ -1872,8 +1815,6 @@
       "reg.9ec8920cb2fc": "Git Hook CLI reports active acceptance instances as retained before idle disablement",
       "reg.ee488b316da0": "Git Hook installation in new authority follows writer declarations and preserves busy acceptance",
       "reg.c22502ac37e3": "installed hook evaluates directory prefixes against Git index entries",
-      "reg.ecce796bd600": "ledger readers see no grants before the first schema transaction commits or in a committed empty table",
-      "reg.4d9347aac116": "operator CLI appends audited grants and the installed hook accepts the same staged changes only after authorization",
       "reg.8240fb798c0b": "writer claims 库读不到时拒绝并提示重试，短暂占用则等待后放行",
       "reg.3a834e33cad2": "不同登记仓库解析到同一 Git 公共目录时共用钩子，停用后仍等在途实例结束",
       "reg.0768c64dac54": "切片任务按切片自己的白名单绑定：清单外的文件提交被阻断",
@@ -1895,7 +1836,8 @@
       "reg.82471bfe1ebe": "源仓已有外部 hook 或外部 hooksPath 时拒绝安装并说明原因，原配置继续生效",
       "reg.ba6267767668": "状态如实报告目录缺失、内容不符、令牌损坏与 hooksPath 漂移，重新安装恢复",
       "reg.973969a0f9d3": "锁目录已存在时拒绝操作并指出锁目录的完整路径，原有的锁保持不动",
-      "reg.2c9e05bea7d9": "项目级安装把自包含钩子与检查器写入源仓公共目录，hooksPath 为绝对路径"
+      "reg.2c9e05bea7d9": "项目级安装把自包含钩子与检查器写入源仓公共目录，hooksPath 为绝对路径",
+      "reg.c87309f0325c": "旧版钩子升级和卸载仅清理指纹匹配的扩窗读取器"
     }
   },
   "test/project-health.test.mjs": {
@@ -2696,7 +2638,6 @@
       "reg.592817b92338": "allows browsing a trusted temporary repository that has no experiment CLI",
       "reg.3059fb398dc7": "disposal drains an accepted CLI and a reloaded service shares it until its manifest is ready",
       "reg.dc9974d4062a": "observe dump-config forwards custom XIESHU_PROJECT_STATE to experiment-records statePath",
-      "reg.3e9b20494ef8": "precommit dump-config passes the control endpoint and credential path to DSH",
       "reg.7f8ad5460c02": "requires an absolute trusted repository path",
       "reg.5a4b350476f0": "unloading during preparation prevents a stale launcher from spawning the CLI",
       "reg.a2406447b582": "uses the configured checkout, serializes one active run, and permits a new run after pass or failure"
@@ -2725,8 +2666,7 @@
     "feature": "工作台导航",
     "title": "已装配入口",
     "selectors": {
-      "reg.e666e4578227": "document-governance and repo-governance share /xieshu/governance/ 308 redirect cleanly across mount/dispose order",
-      "reg.2827816ec5e3": "precommit standalone profile serves /xieshu/precommit/ with the gate management menu item"
+      "reg.e666e4578227": "document-governance and repo-governance share /xieshu/governance/ 308 redirect cleanly across mount/dispose order"
     },
     "runtime": {
       "reg.dc2e597cc162": "the default observe profile only links to its mounted pages",
@@ -2737,7 +2677,6 @@
       "reg.e2abe6b2bc0c": "the xieshu-v2-gate-diagnostics-profile serves its standalone page",
       "reg.22174ddaa852": "the xieshu-v2-observer-profile serves its standalone page",
       "reg.1596e95a511d": "the xieshu-v2-orchestration-profile serves its standalone page",
-      "reg.6349df1b6808": "the xieshu-v2-precommit-profile serves its standalone page",
       "reg.c94db1677b5a": "the xieshu-v2-project-admin-profile serves its standalone page",
       "reg.645e3e22f2ec": "the xieshu-v2-repo-governance-profile serves its standalone page",
       "reg.ecf3853ef968": "the xieshu-v2-quality-profile serves its standalone page"

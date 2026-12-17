@@ -437,6 +437,10 @@ test('single-PR path floors match the legacy contract with either layer present 
       const result = resolveContainerConfig({businessType: 'single-pr', declared: component, projectPathPolicy,
         projectConfig: {...v1, ...hookSetting}, overrides: storedFloor === undefined ? v1 : {...v1, guardFloor: storedFloor}});
       assert.deepEqual(result.effectivePathFloor, singlePrPathFloor(store, registryProject));
+      if (name.startsWith('empty')) {
+        const ordinary = singlePrPathFloor(store, registryProject, {ordinary: true});
+        assert.deepEqual(ordinary.deny, [workflowDeny]);
+      }
       const {mandatoryNodes, ...effective} = validateContainerFloor(registryProject, stored, true);
       assert.deepEqual(result.guardFloor.effective, effective);
       assert.deepEqual(result.guardFloor.mandatoryNodes, mandatoryNodes);

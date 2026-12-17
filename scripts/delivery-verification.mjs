@@ -21,7 +21,6 @@ const isolatedPackages = new Set([
   'investigations',
   'issue-observer',
   'orchestration-board',
-  'precommit-workbench',
   'project-admin',
   'project-console',
   'workbench-shell',

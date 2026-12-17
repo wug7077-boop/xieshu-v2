@@ -12,7 +12,7 @@ const conflictReason = '检测到已有 hook 或 core.hooksPath，无法接管';
 const control = fileURLToPath(new URL('../../', import.meta.url));
 // 检查器与它依赖的领域模块按原目录结构逐字节拷入钩子目录：相对导入原样可用，不引用控制树的路径。
 const scopeReader = 'src/agents/path-scope-extensions.mjs';
-const sources = ['src/agents/git-hook-check.mjs', scopeReader,
+const sources = ['src/agents/git-hook-check.mjs',
   'src/domain/path-policy.mjs', 'src/domain/project.mjs', 'src/domain/issue-task.mjs'];
 const directories = ['src', 'src/agents', 'src/domain'];
 const token = 'push-token';
@@ -64,7 +64,7 @@ async function observe(git, repoPath, common, directory) {
     .filter(name => !name.endsWith('.sample')).sort();
   const foreign = ((await ifPresent(() => readdir(directory, { recursive: true }))) ?? [])
     .map(name => name.split(path.sep).join('/'))
-    .filter(name => !scripts[name] && name !== token && !sources.includes(name) && !directories.includes(name));
+    .filter(name => !scripts[name] && name !== token && name !== scopeReader && !sources.includes(name) && !directories.includes(name));
   const files = [];
   for (const entry of await manifest()) {
     const file = path.join(directory, entry.name);
@@ -73,6 +73,10 @@ async function observe(git, repoPath, common, directory) {
       status: actual === undefined ? 'missing' : !actual.equals(entry.content) ? 'drifted'
         : entry.executable && !await executable(file) ? 'drifted' : 'match' });
   }
+  // 旧版本把扩窗读取器装在检查器之后。仅用于核验原安装回执，升级后不再安装。
+  const legacy = await ifPresent(() => readFile(path.join(directory, scopeReader)));
+  if (legacy) files.splice(files.findIndex(file => file.path === 'src/agents/git-hook-check.mjs') + 1, 0,
+    {path: scopeReader, actualSha256: sha256(legacy), status: 'drifted'});
   const receipt = await ifPresent(() => readFile(path.join(common, 'xieshu-v2', receiptName), 'utf8'));
   let saved;
   try { saved = JSON.parse(receipt); } catch { /* No valid ownership record. */ }
@@ -141,36 +145,9 @@ async function remainingDemand({filename, repository, repoPath, common, run, wit
 const sha256 = data => createHash('sha256').update(data).digest('hex');
 const fingerprint = (hooksPath, files) => ({hooksPath, manifestSha256: sha256(JSON.stringify(files))});
 
-export function pathScopeHookUpgradeRequired(repository) {
-  return Object.assign(new Error('项目级 Git 钩子闭包未核对为当前版本。请先运行 npm run project -- git-hooks install ' +
-    repository + ' 重装，再办理路径范围'), {status: 422, code: 'path-scope-hook-upgrade-required'});
-}
-
-export function pathScopeNeedsCurrentHooks(pin) {
-  const hasPrefix = paths => paths?.some(entry => entry.endsWith('/'));
-  return Boolean(hasPrefix(pin?.allowlist) || hasPrefix(pin?.floor?.allow) || pin?.scopeExtensions?.length);
-}
-
-export async function requireCurrentPathScopeHooks(repository, pin, {run = command, source, common, installationRequested} = {}) {
-  if (!pathScopeNeedsCurrentHooks(pin)) return;
-  const git = gitReader(run);
-  source ??= await sourceRepo(repository, run);
-  common ??= await realpath((await git(source.path, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).trimEnd());
-  const status = await observe(git, source.path, common, path.join(common, 'xieshu-v2', 'git-hooks'));
-  if (status.status !== 'pass' && (status.installation.managed || await installationRequested?.())) {
-    throw pathScopeHookUpgradeRequired(repository);
-  }
-}
-
-function priorLayout(files) {
-  return files.filter(file => file.path !== scopeReader || file.actualSha256 !== undefined);
-}
-
 function verifiedInstalledFiles(directory, files, digest) {
-  for (const layout of [files, priorLayout(files)]) {
-    const observed = layout.map(file => [file.path, file.actualSha256]);
-    if (fingerprint(directory, observed).manifestSha256 === digest) return observed;
-  }
+  const observed = files.map(file => [file.path, file.actualSha256]);
+  if (fingerprint(directory, observed).manifestSha256 === digest) return observed;
 }
 
 function recoverVerifiedFiles(marker, files, saved) {
@@ -188,7 +165,11 @@ function recoverVerifiedFiles(marker, files, saved) {
     }
   } catch { return; }
   if (!Array.isArray(expected)) return;
-  const layout = expected.length === files.length ? files : priorLayout(files);
+  const layout = [...files];
+  // 恢复旧版卸载时，旧读取器可能已删除。仍须逐项核对签收清单及剩余文件。
+  if (expected.length === layout.length + 1 && !layout.some(file => file.path === scopeReader)) {
+    layout.splice(layout.findIndex(file => file.path === 'src/agents/git-hook-check.mjs') + 1, 0, {path: scopeReader});
+  }
   if (expected.length !== layout.length) return;
   const matches = layout.every((file, index) => {
     const entry = expected[index];
@@ -256,12 +237,16 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
       if (info && !info.isDirectory()) throw Object.assign(new Error('协枢钩子目录已被替换'), { reason: 'hook-conflict' });
       await mkdir(path.join(directory, 'src', 'agents'), { recursive: true, mode: 0o700 });
       await mkdir(path.join(directory, 'src', 'domain'), { recursive: true, mode: 0o700 });
+      if (before.files.some(file => file.path === scopeReader)) {
+        if (!before.fingerprint) throw Object.assign(new Error('旧版钩子文件与安装指纹不符'), {reason: 'hook-conflict'});
+        await rm(path.join(directory, scopeReader));
+      }
       for (const entry of await manifest()) await replace(entry.name, entry.content, entry.mode);
       const tokenFile = path.join(directory, token);
       // 令牌只补缺失、只收紧权限：在途的受控发布沿用平台读取的同一个令牌。
       if (!before.token) await replace(token, randomBytes(32).toString('hex') + '\n', 0o600);
       else if ((await lstat(tokenFile)).mode & 0o077) await chmod(tokenFile, 0o600);
-      const receipt = fingerprint(directory, before.files.map(file => [file.path, file.sha256]));
+      const receipt = fingerprint(directory, before.files.filter(file => file.path !== scopeReader).map(file => [file.path, file.sha256]));
       await writeFile(staged, JSON.stringify(receipt), {flag: 'wx', mode: 0o600});
       await rename(staged, receiptPath);
       await git(repoPath, ['config', '--local', '--replace-all', 'core.hooksPath', directory]);
@@ -307,6 +292,7 @@ async function change(action, git, repoPath, common, directory, recoverStaleLock
         if (before.configured.includes(directory)) {
           await git(repoPath, ['config', '--local', '--fixed-value', '--unset-all', 'core.hooksPath', directory]);
         }
+        if (verifiedFiles?.some(([name]) => name === scopeReader)) await remove(path.join(directory, scopeReader));
         for (const entry of [...await manifest(), { name: token }]) await remove(path.join(directory, entry.name));
       }
       // 先里后外：外层目录要等子目录清空后才能移除。

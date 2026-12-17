@@ -37,7 +37,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 项目接入页展示用户级流程、治理和质量技能。会话 Hook 的安装、诊断和卸载统一由用户级注入办理。
 
-按插件域查阅路由、profile 与接口细则：[项目接入与注入](dsh-plugins-catalog.md#项目接入与注入健康) · [门禁管理](dsh-plugins-catalog.md#门禁管理) · [工作树与调查详情](dsh-plugins-catalog.md#工作树与调查详情) · [任务对话](dsh-plugins-catalog.md#任务对话) · [Agent 配置](dsh-plugins-catalog.md#agent-配置) · [容器配置](dsh-plugins-catalog.md#容器配置) · [观察者情报](dsh-plugins-catalog.md#观察者情报) · [文档治理](dsh-plugins-catalog.md#文档治理)。
+按插件域查阅路由、profile 与接口细则：[项目接入与注入](dsh-plugins-catalog.md#项目接入与注入健康) · [工作树与调查详情](dsh-plugins-catalog.md#工作树与调查详情) · [任务对话](dsh-plugins-catalog.md#任务对话) · [Agent 配置](dsh-plugins-catalog.md#agent-配置) · [容器配置](dsh-plugins-catalog.md#容器配置) · [观察者情报](dsh-plugins-catalog.md#观察者情报) · [文档治理](dsh-plugins-catalog.md#文档治理)。
 
 ## 如何装配
 
@@ -52,7 +52,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 容器配置、Agent 配置、项目暂停与多仓代码治理策略/豁免分别调用 4330 的 `POST /v1/config/{global,project,container}`、`POST /v1/agents/profiles`、`POST /v1/projects/pause`和 `POST /v1/code-governance/{bindings,waivers}`。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 与 `credentialFile`，凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码与本次 `operationKey`；回执待核对沿用原键，同键异载荷返回 409。[凭据配置](../how-to/operator-communication.md)
 
-高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。`project-admin`、`repo-governance`、`worktrees`、`investigations`、`gate-diagnostics` 与 `precommit-workbench` 统一复用 `@xieshu-v2/project-console` 执行可信子进程：服务端按精确白名单筛选环境变量并按命令与目标（项目级 vs `--user`）授予最小凭据，滤除推送/会话/发布等无关令牌（`repo-governance` 显式关闭 GitHub 与操作员写凭据，入口 ② 仅在服务端纯函数拼装浏览器预填链接）；诊断保留 120 秒与 8 MiB，`repo-governance` 保留 60 秒与 4 MiB，其余保留 60 秒与 2 MiB，卸载时立即停止接单并排干已受理在途任务；已走 4330 的配置写入绝不静默回退到本地 CLI。
+高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。`project-admin`、`repo-governance`、`worktrees`、`investigations`、`gate-diagnostics` 统一复用 `@xieshu-v2/project-console` 执行可信子进程：服务端按精确白名单筛选环境变量并按命令与目标（项目级 vs `--user`）授予最小凭据，滤除推送/会话/发布等无关令牌（`repo-governance` 显式关闭 GitHub 与操作员写凭据，入口 ② 仅在服务端纯函数拼装浏览器预填链接）；诊断保留 120 秒与 8 MiB，`repo-governance` 保留 60 秒与 4 MiB，其余保留 60 秒与 2 MiB，卸载时立即停止接单并排干已受理在途任务；已走 4330 的配置写入绝不静默回退到本地 CLI。
 
 执行策略在「项目配置」维护，项目编排和单 PR 容器编排均提供审查停损轮次设置。审查模型在「Agent 管理」维护。登记库退役由维护者在本地执行 CLI。[登记库退役](../how-to/project-onboarding.md#配置盘点与退役)
 
@@ -65,7 +65,6 @@ npm ci --ignore-scripts
 npm run workbench -- --profile observe --dump-config
 npm run workbench -- --profile experiment --dump-config
 npm run workbench -- --profile project-admin --dump-config
-npm run workbench -- --profile precommit --dump-config
 npm run workbench -- --profile quality --dump-config
 npm run workbench -- --profile observe --quality --dump-config
 npm run workbench -- --profile repo-governance --quality --dump-config
@@ -83,7 +82,7 @@ node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/r
 node --test test/communication-workbench.test.mjs test/communication-client.test.mjs test/communication.test.mjs test/communication-http.test.mjs
 node --test test/business-acceptance.test.mjs test/sqlite-journal-matrix.test.mjs test/browser-credentials.test.mjs
 node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs test/daemon-client.test.mjs
-node --test test/precommit-workbench-host.test.mjs test/workbench-navigation.test.mjs test/delivery-gates.test.mjs
+node --test test/workbench-navigation.test.mjs test/delivery-gates.test.mjs
 node --test test/repo-governance-host.test.mjs test/project-health.test.mjs
 node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
 ```
@@ -96,8 +95,8 @@ node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-r
 
 ```sh
 npm run workbench -- --profile gate-diagnostics --dump-config
-npm run workbench -- --profile precommit --gate-diagnostics --dump-config
+npm run workbench -- --profile project-admin --gate-diagnostics --dump-config
 node --test test/gate-diagnostics-host.test.mjs test/gate-providers.test.mjs test/gate-health.test.mjs test/gate-publication-probe.test.mjs
 ```
 
-两种配置均应列出 `xieshu-v2-gate-diagnostics`。改页面或装配后，在真实浏览器核对独立与组合装配、两页导航、真实健康与隔离冒烟，并在门禁诊断、门禁管理与项目接入页对同一工作树核对「Agent 交卷自检」状态。[诊断宿主测试](../../test/gate-diagnostics-host.test.mjs)
+两种配置均应列出 `xieshu-v2-gate-diagnostics`。改页面或装配后，在真实浏览器核对独立与组合装配、两页导航、真实健康与隔离冒烟，并在门禁诊断与项目接入页对同一工作树核对「Agent 交卷自检」状态。[诊断宿主测试](../../test/gate-diagnostics-host.test.mjs)

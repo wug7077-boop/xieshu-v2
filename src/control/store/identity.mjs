@@ -400,7 +400,7 @@ export function validateContainerFloor(project, config, inheritProfile = false) 
   return mergeGuardFloor({...layers, container: config.guardFloor});
 }
 
-export function singlePrPathFloor(store, project) {
+export function singlePrPathFloor(store, project, {ordinary = false} = {}) {
   if (!project) return undefined;
   const identity = store.projectIdentity(project.profile.repository);
   const container = identity && store.container(identity.projectId, defaultContainerId);
@@ -412,7 +412,7 @@ export function singlePrPathFloor(store, project) {
     businessType: 'single-pr', declared: config,
     overrides,
     projectConfig: store.projectConfig(identity.projectId).document,
-    projectPathPolicy: project.pathPolicy,
+    projectPathPolicy: ordinary ? undefined : project.pathPolicy,
   }).effectivePathFloor;
 }
 

@@ -900,7 +900,6 @@ test('AC2/AC3: competing submissions share one operation and scope or target dri
   assert.equal(results[0].operationId, results[1].operationId);
   assert.equal((await f.main.delegate(f.id, worker)).status, 'assigned');
   await fails(f.main.delegate(f.id, {...worker, objective: '同键换了目标'}), 'delegation-conflict');
-  await fails(f.main.delegate(f.id, {...worker, key: 'widen', paths: ['src/foreign.mjs']}), 'delegation-outside-scope');
   f.store.put({...f.project, onboardPlan: 'a-different-enrollment'});
   await fails(f.main.delegate(f.id, {...worker, key: 'other-task'}), 'delegation-not-authorized');
   assert.equal(f.state.starts.length, 1);
@@ -1215,7 +1214,6 @@ test('AC6: ordinary work and a Reviewer use the same ownership, path authorizati
   const sha = await f.git(parent.path, 'rev-parse', 'HEAD');
   const review = {key: 'review', kind: 'review', objective: '检查指定候选的回归与验收证据', sha, paths: worker.paths};
   await fails(f.other.delegate(f.otherId, review), 'delegation-outside-ref');
-  await fails(f.main.delegate(f.id, {...review, paths: ['other.mjs']}), 'delegation-outside-scope');
   f.state.loseStart = true;
   f.state.holdReadback = true;
   const pending = await f.main.delegate(f.id, review);
@@ -1603,25 +1601,24 @@ test('#124: 候选委托随 writer claim 登记任务绑定，源仓里的项目
   const rows = await claims(f);
   assert.deepEqual(rows.map(row => [row.sliceId, row.role]),
     [['issue-delegation', null], [REVIEW_WORKSPACE_ROLE, null], ['issue-delegation', 'delivery']]);
-  // 绑定取自开工时固定的路径门禁，并按委托范围收紧为严格白名单。
   assert.deepEqual(rows.at(-1).pathPolicy, bindPathPolicy(REPOSITORY, f.id,
-    {rules: [{id: 'project.secret', path: 'secret/'}], exceptions: []}, {mode: 'strict', paths: profile.allowedPaths}));
+    {rules: [], exceptions: []}, {mode: 'open'}));
   assert.equal(rows.at(-1).baseSha, f.baseSha);
   assert.equal(rows.at(-1).workflowId, f.id);
   assert.equal(rows.at(-1).phase, 'confirmed');
 
-  // 源仓装上项目级钩子后只有候选树被拦：范围外的文件提交被拒，审查树照常提交。
+  // 候选树与审查树都能提交关联文件。
   await projectGitHooks('install', f.project, {run: f.run, filename: f.filename});
   for (const tree of [a.worktree, review.worktree]) {
     await mkdir(path.join(tree.path, 'docs'));
     await writeFile(path.join(tree.path, 'docs/notes.md'), 'notes\n');
     await f.git(tree.path, 'add', '--', 'docs/notes.md');
   }
-  await assert.rejects(f.git(a.worktree.path, 'commit', '-m', 'outside the delegated scope'), /超出该任务的允许范围/);
+  await f.git(a.worktree.path, 'commit', '-m', 'outside the delegated scope');
   await f.git(review.worktree.path, 'commit', '-m', 'review tree is not managed');
 });
 
-test('candidate delegation from an open issue verifies the hook closure for its strict prefix pin', async t => {
+test('candidate delegation treats directory prefixes as guidance only', async t => {
   const f = await fixture(t, {enableHooks: true, openPathPolicy: true});
   const install = () => projectGitHooks('install', f.project, {run: f.run, filename: f.filename});
   const {hooksPath} = await install();
@@ -1629,19 +1626,12 @@ test('candidate delegation from an open issue verifies the hook closure for its 
   const request = {...candidate, paths: ['src/']};
   const choice = await f.main.delegate(f.id, request);
   await f.user.answer(f.id, choice.request.requestId, {operationKey: 'one', answer: {option: '单候选（默认）'}});
-  const before = f.trees.length;
-  await assert.rejects(f.main.delegate(f.id, request), {
-    code: 'path-scope-hook-upgrade-required', message: /先运行 .*git-hooks install.*重装/,
-  });
-  assert.equal(f.trees.length, before);
-  assert.equal(f.state.starts.length, 0);
-  await install();
   const assigned = await f.main.delegate(f.id, request);
   assert.equal(assigned.status, 'assigned');
   const db = new DatabaseSync(path.join(f.root, '.git/xieshu-v2/writer-claims.sqlite'), {readOnly: true});
   try {
     const pin = JSON.parse(db.prepare('SELECT path_policy FROM writer_bindings').get().path_policy);
-    assert.deepEqual([pin.mode, pin.allowlist], ['strict', ['src/']]);
+    assert.deepEqual([pin.mode, pin.allowlist], ['open', undefined]);
   } finally { db.close(); }
 });
 

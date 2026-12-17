@@ -64,7 +64,7 @@
       "w": 1296,
       "h": 114,
       "lbl": "⑤ 本地安全护栏与会话钩子层（零远端网络 · 4 护栏纯本地 / 沟通 Hook 仅走本机 4330 回环）",
-      "sub": "xieshu-hook（C4 共享遍历：实际可达与许可上限分列）· 源仓 Git 钩子（零第三方 npm，只读写权库与扩窗库，对只读验收禁写）"
+      "sub": "xieshu-hook（C4 共享遍历：实际可达与许可上限分列）· 源仓 Git 钩子（零第三方 npm，只读写权库，对只读验收禁写）"
     },
     {
       "id": "z6a",
@@ -82,7 +82,7 @@
       "w": 640,
       "h": 148,
       "lbl": "⑥B 持久化状态与证据存储",
-      "sub": "registry 主库 · 写权与扩窗库 · IM/轮次/切片子库与合成锁"
+      "sub": "registry 主库 · 写权 · IM/轮次/切片子库与合成锁"
     }
   ],
   "nodes": [
@@ -129,7 +129,7 @@
       "sub1": "xieshu daemon / run / task",
       "sub2": "project · delivery · experiment",
       "runtime": "原生 Node.js ESM 短命命令（bin/{xieshu,project,delivery,run-task,experiment}.mjs）；统一通过 xieshu daemon / xieshu run / xieshu task 与本机常驻 xieshu-daemon 交互，彻底告别每工单动态 systemd 单元。",
-      "desc": "受 C2 边界保护、可完全脱离 4328 独立运行。承载独立质量接入与本地诊断、项目接入/核验/退出、任务扩窗授权（scope-extensions.sqlite）、高权 Hook/Git 钩子装卸、单常驻守护进程启停（xieshu daemon / daemon-unit）、多编排任务提交与裁决（xieshu run / xieshu task）以及纯 Node 离线内核试验。",
+      "desc": "受 C2 边界保护、可完全脱离 4328 独立运行。承载独立质量接入与本地诊断、项目接入/核验/退出、高权 Hook/Git 钩子装卸、单常驻守护进程启停（xieshu daemon / daemon-unit）、多编排任务提交与裁决（xieshu run / xieshu task）以及纯 Node 离线内核试验。",
       "codePaths": [
         "bin/xieshu.mjs",
         "scripts/quality/cli.mjs",
@@ -138,8 +138,7 @@
         "bin/delivery.mjs",
         "bin/run-task.mjs",
         "bin/experiment.mjs",
-        "src/control/orchestrator/cli.mjs",
-        "src/control/project-scope-extensions.mjs"
+        "src/control/orchestrator/cli.mjs"
       ],
       "factKind": "cli"
     },
@@ -497,12 +496,11 @@
       "tag": "源仓项目级 Git 钩子 · 零第三方 npm · 零网络",
       "title": "项目级 Git 钩子（pre-commit / pre-push）",
       "sub1": "装于源仓 <git-common-dir>/xieshu-v2/git-hooks/（按需求者集合与 SHA-256 指纹装卸）",
-      "sub2": "只读 writer-claims 与 scope-extensions 扩窗库：拦截白名单越界、只读验收提交与直接 push",
+      "sub2": "只读 writer-claims：拦截切片越界、只读验收提交与直接 push",
       "runtime": "src/agents/git-hook-check.mjs（C4 规则 git-hook-no-npm 强制仅用本地模块与 Node 内建，实际静态可达 {{gitHookLocalCount}} 个本地模块）。",
-      "desc": "直接守住 Git 入口且不信任自报 session；只读源仓 writer-claims.sqlite 与 scope-extensions.sqlite 核对活跃受管树、任务级扩窗授权与只读验收禁写标记（只读验收不能提交 SHA），开发者的普通本地分支零打扰，卸载时保全用户原有钩子。",
+      "desc": "直接守住 Git 入口且不信任自报 session；只读源仓 writer-claims.sqlite 核对活跃受管树、只读验收禁写标记（只读验收不能提交 SHA），开发者的普通本地分支零打扰，卸载时保全用户原有钩子。",
       "codePaths": [
         "src/agents/git-hook-check.mjs",
-        "src/agents/path-scope-extensions.mjs",
         "src/control/project-git-hooks.mjs",
         "src/domain/guard-floor.mjs",
         "src/domain/path-policy.mjs"
@@ -597,16 +595,14 @@
       "w": 194,
       "h": 86,
       "cls": "cn-violet",
-      "tag": "源仓护栏库 · {{claimsTableCount}} + {{scopeExtTableCount}} 表",
-      "title": "writer-claims & 扩窗库",
-      "sub1": "写权({{claimsTableCount}}表) + scope-extensions({{scopeExtTableCount}}表)",
+      "tag": "源仓写权库",
+      "title": "writer-claims",
+      "sub1": "写权({{claimsTableCount}}表)",
       "sub2": "本地护栏与 Git 钩子共同事实源",
-      "runtime": "驻留各源仓 <git-common-dir>/xieshu-v2/：writer-claims.sqlite（DELETE {{claimsTableCount}} 表）与 scope-extensions.sqlite（DELETE {{scopeExtTableCount}} 表）。",
-      "desc": "源仓隔离护栏双库：writer-claims.sqlite 持有物理工作树排他写租约与 readonly_workspaces 只读保护标记；scope-extensions.sqlite 由 CLI 经 project-scope-extensions.mjs 写入任务级扩窗授权，并由 git-hook-check 经 path-scope-extensions.mjs 只读核验。",
+      "runtime": "源仓 Git 公共目录 xieshu-v2/writer-claims.sqlite",
+      "desc": "记录物理工作树排他写租约、任务绑定与只读验收保护标记。",
       "codePaths": [
         "src/agents/writer-claims.mjs",
-        "src/control/project-scope-extensions.mjs",
-        "src/agents/path-scope-extensions.mjs",
         "src/control/project-store.mjs"
       ],
       "factKind": "storage"
@@ -1122,33 +1118,13 @@
       "from": "cli",
       "to": "dbMain",
       "lbl": "CLI 读写主库",
-      "detail": "本地可信 CLI 直接以事务读写主库 registry.sqlite（项目登记、配置与对话绑定）；任务级扩窗授权另由 e48 写入源仓 scope-extensions.sqlite。",
+      "detail": "本地可信 CLI 直接以事务读写主库 registry.sqlite（项目登记、配置与对话绑定）。",
       "d": "M380 114 L380 162 L646 162 L646 376 L432 376 L432 544 L530 544 L530 708 L658 708 L658 850 L715 850 L715 922",
       "lx": 528,
       "ly": 162,
       "evidence": {
         "file": "bin/project.mjs",
         "pattern": "openProjectStore|projectStorePath"
-      }
-    },
-    {
-      "id": "e48",
-      "flows": [
-        "guard",
-        "notify"
-      ],
-      "kind": "data",
-      "mechanism": "data",
-      "from": "cli",
-      "to": "dbClaims",
-      "lbl": "授权写扩窗库",
-      "detail": "CLI（bin/project.mjs authorize-scope-extension）调用 authorizeProjectScopeExtensions 向源仓 scope-extensions.sqlite 原子追加任务级扩窗授权，与 Git 钩子（e35）只读核验在同一源仓护栏库相会。",
-      "d": "M442 114 L442 178 L650 178 L650 374 L873 374 L873 544 L786 544 L786 710 L664 710 L664 876 L925 876 L925 922",
-      "lx": 925,
-      "ly": 876,
-      "evidence": {
-        "file": "src/control/project-scope-extensions.mjs",
-        "pattern": "INSERT INTO scope_extensions"
       }
     },
     {
@@ -1355,7 +1331,7 @@
       "from": "agImpl",
       "to": "hookGit",
       "lbl": "Git 提交/直推拦截",
-      "detail": "源仓项目级 pre-commit / pre-push 钩子拦截受管树白名单越界、只读验收提交与未授权直推。",
+      "detail": "源仓项目级 pre-commit / pre-push 钩子拦截受管树切片越界、只读验收提交与未授权直推。",
       "d": "M470 662 L470 696 L830 696 L830 748",
       "lx": 695,
       "ly": 696,
@@ -1411,14 +1387,14 @@
       "mechanism": "data",
       "from": "hookGit",
       "to": "dbClaims",
-      "lbl": "只读核验写权与扩窗",
-      "detail": "git-hook-check（零第三方 npm）只读核验源仓 writer-claims.sqlite（含只读验收禁写）与 scope-extensions.sqlite 任务级扩窗授权。",
+      "lbl": "只读核验写权",
+      "detail": "git-hook-check（零第三方 npm）只读核验源仓 writer-claims.sqlite（含只读验收禁写）。",
       "d": "M995 824 L995 922",
       "lx": 1030,
       "ly": 850,
       "evidence": {
-        "file": "src/agents/path-scope-extensions.mjs",
-        "pattern": "scope-extensions\\.sqlite"
+        "file": "src/agents/git-hook-check.mjs",
+        "pattern": "writer-claims"
       }
     },
     {
@@ -1591,7 +1567,7 @@
     {
       "id": "notify",
       "label": "② 事件通知、SSE 与自动唤醒",
-      "desc": "工作台（5 类 HTTP 写控、对话 3s 刷新、配置页 SSE，以及受限最小环境 CLI 子进程 e40）、CLI（写主库与扩窗库）、外部 IM、沟通 Hook（仅回环 4330）与 deliveryCoreV2 Activity 跃迁统一落库并推进 change_seq；4330 每 3.5 秒巡检待收委托并经同进程 Wake Gateway 唤醒主协调 Agent。"
+      "desc": "工作台（5 类 HTTP 写控、对话 3s 刷新、配置页 SSE，以及受限最小环境 CLI 子进程 e40）、CLI（写主库）、外部 IM、沟通 Hook（仅回环 4330）与 deliveryCoreV2 Activity 跃迁统一落库并推进 change_seq；4330 每 3.5 秒巡检待收委托并经同进程 Wake Gateway 唤醒主协调 Agent。"
     },
     {
       "id": "clarify",
@@ -1601,7 +1577,7 @@
     {
       "id": "guard",
       "label": "④ 本地护栏与会话钩子（4 护栏零网络 / 沟通仅回环）",
-      "desc": "澄清、PreTool(R1-R4 含只读验收禁写)、Stop 自检与源仓 Git 钩子（零第三方 npm）全程零网络，只读核验 writer-claims.sqlite、scope-extensions.sqlite（扩窗库）与 registry.sqlite；任务通信 Hook 严格仅连本机回环 4330 并写本地 *.turns.sqlite。"
+      "desc": "澄清、PreTool(R1-R4 含只读验收禁写)、Stop 自检与源仓 Git 钩子（零第三方 npm）全程零网络，只读核验 writer-claims.sqlite与 registry.sqlite；任务通信 Hook 严格仅连本机回环 4330 并写本地 *.turns.sqlite。"
     },
     {
       "id": "observe",

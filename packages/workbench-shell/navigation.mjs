@@ -5,7 +5,6 @@ export const entries = {
   home: {href: '/xieshu/projects/home', label: '工作台', path: '<path d="m3 10 9-7 9 7v11h-6v-7H9v7H3Z"/>'},
   issues: {href: '/xieshu/projects/issues', label: '工单管理', path: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h4"/>'},
   approvals: {href: '/xieshu/projects/approvals', label: '审批与验收', path: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>'},
-  precommit: {href: '/xieshu/precommit/', label: '门禁管理', path: '<path d="M4 21V4h16v17M9 21V9h6v12M2 21h20"/>'},
   platform: {href: '/xieshu/config/platform', label: '平台配置', path: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M8 21h8"/>'},
   system: {href: '/xieshu/projects/system', label: '运行与诊断', path: '<path d="M2 12h5l3-8 4 16 3-8h5"/>'},
   experiments: {
@@ -158,7 +157,7 @@ const sections = [
   ['项目管理', ['projects', 'container-config']],
   ['需求与执行', ['issues', 'observer', 'orchestration', 'investigations', 'communication', 'worktrees']],
   ['交付管理', ['deliveries', 'approvals', 'ci']],
-  ['质量与治理', ['quality', 'repo-governance', 'precommit']],
+  ['质量与治理', ['quality', 'repo-governance']],
   ['系统管理', ['platform', 'agents', 'system', 'gate-diagnostics', 'experiments']],
 ];
 

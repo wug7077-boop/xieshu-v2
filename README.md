@@ -6,7 +6,7 @@
 
 ## 项目目标与边界
 
-**首个交付单元是一个任务、一个绑定的 Orca 执行会话和一个 PR。** 从可信项目清单和工作区回执出发，发现候选、发布 PR、回读 CI。普通工单在开工时固定敏感路径策略和生效的容器护栏。红灯时把失败证据送回原会话，绿灯时等待对该候选的人工批准，合并后向 GitHub 回读结果。守护进程[启动恢复与级联取消](docs/reference/architecture-delivery-flow.md#工单控制进程)覆盖列表分页之外的任务。工作流恢复后须能解释最后一个已确认动作。外部写入结果不明时保留原操作供核对。
+**首个交付单元是一个任务、一个绑定的 Orca 执行会话和一个 PR。** 从可信项目清单和工作区回执出发，发现候选、发布 PR、回读 CI。普通工单和候选委托可以跨目录修改关联文件，按实际差异验收。发布前仍检查平台保护路径和容器明确拒绝的路径。红灯时把失败证据送回原会话，绿灯时等待对该候选的人工批准，合并后向 GitHub 回读结果。守护进程[启动恢复与级联取消](docs/reference/architecture-delivery-flow.md#工单控制进程)覆盖列表分页之外的任务。工作流恢复后须能解释最后一个已确认动作。外部写入结果不明时保留原操作供核对。
 
 | 范围 | 验收时要能回答的问题 |
 |---|---|
@@ -63,7 +63,7 @@ GitHub 的直接合并 API 只接收候选 SHA。要在托管端也挡住最后�
 |---|---|
 | 单 PR 自动交付、只读验收、工作树交接、双切片收集/发布与迭代试验 | [交付 CLI 与迭代试验操作指南](docs/how-to/delivery-cli.md) |
 | 基础项目与单 PR 项目接入、巡检、工单准入、暂停/卸载、容器配置、登记库退役、受管注入与文档治理 | [项目接入、注入与文档治理操作指南](docs/how-to/project-onboarding.md) |
-| [治理中心门禁执行图](docs/how-to/workbenches.md#多仓治理中心)、门禁管理、试验可视化与真实交付、工作树盘点、门禁诊断、任务对话、Agent 配置与观察者工作台 | [工作台使用与运维指南](docs/how-to/workbenches.md) |
+| [治理中心门禁执行图](docs/how-to/workbenches.md#多仓治理中心)、试验可视化与真实交付、工作树盘点、门禁诊断、任务对话、Agent 配置与观察者工作台 | [工作台使用与运维指南](docs/how-to/workbenches.md) |
 | 工作台与主会话并行收发、调查审批、委托、Worker 报告与运行告警、独立审查、自动续办、IM 连接器与排障 | [任务对话操作指南](docs/how-to/operator-communication.md) · [派审 Run 创建回执核对](docs/how-to/operator-communication-delegation.md#后台派工的-orca-协调终端) |
 | 需求澄清 A 与 A→B 调查 | [需求澄清操作指南](docs/how-to/requirement-clarification.md) |
 | 资料落点与文档治理总图 | [资料落点与维护规则](docs/document-governance.md) |

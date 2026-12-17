@@ -92,11 +92,9 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 | 场景 | 路径模式 | 范围与检查 |
 | --- | --- | --- |
 | 常规 T2/T3 工单 | `open` + `guardFloor.deny` | 工单写预期模块目录与主要文件。`open` 不逐文件核对允许清单，候选验收时按实际 diff 说明差异。 |
-| 并行切片或具有显式允许路径的容器 | `strict` | 切片按执行计划的 `allowedPaths` 核对，普通工单按容器生效的 `guardFloor.allow` 核对。 |
+| 并行切片 | `strict` | 按执行计划的 `allowedPaths` 核对。 |
 
-两种模式都执行 `guardFloor.deny` 和敏感路径规则。已安装的提交钩子会阻断 `guardFloor.deny` 命中和 `strict` 清单外的路径。其他敏感路径在本地提交时提示，发布前按候选 diff 和引入的提交历史执行阻断。[护栏下界](../reference/architecture-guards-and-hooks.md#强制护栏与工作树角色) · [敏感路径门禁](../explanation/design/precommit-smoke.md#普通工单路径门禁)
-
-新的普通工单在开工时固定敏感路径策略和有效护栏。只有有效 `guardFloor.allow` 指定允许路径时才使用 `strict`，其余使用 `open`。已登记工单按开工时的路径快照续办。工单的「纳入」与「排除」写法见[工单模板](../agents/issue-tracker.md#启用开工检查时的工单写法)。
+普通工单和委托允许跨目录修改，委托的 `paths` 只提供工作提示。提交和发布不再使用项目自定义敏感路径规则或任务允许清单。容器显式拒绝项继续生效，发布前会核对净变更与引入的历史，阻止 GitHub 工作流文件和非法路径。[护栏下界](../reference/architecture-guards-and-hooks.md#强制护栏与工作树角色)
 
 ## 并行收集两个切片的候选
 

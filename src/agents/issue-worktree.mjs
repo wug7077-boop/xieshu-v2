@@ -52,7 +52,7 @@ function issueDeliveryBrief(workflowId, baseSha) {
 
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
 export async function planIssueWorktree({
-  repository, issue, baseBranch, workflowId, allowedPaths, issueTitle, issueCard, pathPolicyDigest, pathMode,
+  repository, issue, baseBranch, workflowId, issueTitle, issueCard,
   displayTitle = issueTitle, enableDisplayName = true, enableGitHooks = false, communicationControlRoot, acceptance, taskConversation,
   resolveConversation = () => taskConversation, containerId, instanceId, projectId, agentProfile,
 }, { run = command } = {}) {
@@ -70,12 +70,8 @@ export async function planIssueWorktree({
     readOnly
       ? `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。本次是只读验收：只读取与核对，不修改工作树文件、不提交、不推送、不创建 PR。`
       : `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
-    ...(!readOnly ? [pathMode === 'strict' ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') +
-        '。超出范围的改动会在发布前被拒绝。提交前提示敏感路径，发布门禁会拦截敏感历史。'
-      : pathPolicyDigest ? '按工单目标与验收条件实施，PR 按实际 diff 审查。提交前提示敏感路径，发布门禁会拦截敏感历史。'
-      : issueCard ? '只在当前工作树的允许路径内实施：' + allowedPaths.join('、') + '。'
-      : `请先阅读该工单需求，只在当前工作树的允许路径内实施：${allowedPaths.join('、')}。`] : []),
-    ...issueCardBrief(issueCard, undefined, pathPolicyDigest && '以下为登记时固定的工单资料。'),
+    ...(!readOnly ? ['按工单目标与验收条件实施，PR 按实际 diff 审查。提交前提示敏感路径，发布门禁会拦截敏感历史。'] : []),
+    ...issueCardBrief(issueCard, undefined, '以下为登记时固定的工单资料。'),
   ];
   const instructions = readOnly
     ? ['可以运行只读核对和既有测试来取证，但不要提交、推送或创建 PR。结论以任务对话消息为准。',

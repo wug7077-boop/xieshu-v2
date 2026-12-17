@@ -25,7 +25,6 @@ const FILE_WEIGHTS = {
   'test/github-publish-recovery.test.mjs': 12,
   'test/config-migration.test.mjs': 11,
   'test/pretool-guard-hook.test.mjs': 10,
-  'test/precommit-workbench-host.test.mjs': 10,
   'test/readonly-pages-host.test.mjs': 10,
   'test/gate-diagnostics-host.test.mjs': 9,
   'test/communication-issue.test.mjs': 8,

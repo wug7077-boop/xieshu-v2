@@ -12,7 +12,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 工作台通过独立的 `deliveryRecords` 查询真实交付。该服务只读查询 `XIESHU_PROJECT_STATE` 指向的 SQLite 登记库，并读取签收索引及 Orca、历史 Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。两个记录服务由现有记录 bundle 装配。批准与合并由绑定任务的 Workflow 处理。[真实交付观察入口](../how-to/workbenches.md#试验可视化工作台)
 
-项目管理、工作树、调查详情、Agent 配置、任务对话、容器配置、观察者情报、门禁管理与门禁诊断均作为可独立装卸的 DSH bundle 挂载在 `/xieshu/*`，通过 `@xieshu-v2/workbench-shell`、`@xieshu-v2/daemon-client` 或 `@xieshu-v2/project-console` 访问控制端，卸载时释放路由与连接而不改变控制端状态。各插件路由、接口与验收清单见[DSH 插件目录](dsh-plugins-catalog.md)。
+项目管理、工作树、调查详情、Agent 配置、任务对话、容器配置、观察者情报与门禁诊断均作为可独立装卸的 DSH bundle 挂载在 `/xieshu/*`，通过 `@xieshu-v2/workbench-shell`、`@xieshu-v2/daemon-client` 或 `@xieshu-v2/project-console` 访问控制端，卸载时释放路由与连接而不改变控制端状态。各插件路由、接口与验收清单见[DSH 插件目录](dsh-plugins-catalog.md)。
 
 ### 项目注入与共享底座
 

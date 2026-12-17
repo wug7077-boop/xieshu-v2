@@ -17,7 +17,7 @@ const checksByPackage = new Map([
   ['container-config',['container-config','platform']], ['document-governance',[]],
   ['experiment-records',[]], ['experiment-runner',[]], ['experiment-workbench',['experiments','deliveries']],
   ['gate-diagnostics',['gate-diagnostics']], ['investigations',['investigations']],
-  ['issue-observer',['observer']], ['orchestration-board',['orchestration']], ['precommit-workbench',['precommit']],
+  ['issue-observer',['observer']], ['orchestration-board',['orchestration']],
   ['project-admin',['projects','home','issues','approvals','system']], ['quality-center',['quality']], ['repo-governance',['repo-governance']], ['worktrees',['worktrees']],
 ]);
 
@@ -56,7 +56,6 @@ function checkServices(ctx, name) {
   if (name === 'experiment-runner') requireService('experimentRunner',['start','status']);
   if (name === 'gate-diagnostics') requireService('gateDiagnostics');
   if (name === 'project-admin') requireService('workbenchProjects', ['repositories']);
-  if (name === 'precommit-workbench') requireService('precommitWorkbench');
   return services;
 }
 

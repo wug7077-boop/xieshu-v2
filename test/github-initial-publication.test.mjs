@@ -483,7 +483,7 @@ test('建 PR 前保留敏感路径门禁的不可重试拒绝', async t => {
       const profile = requireSinglePrProfile({ repository: input.repository, baseBranch: input.baseBranch,
         workflow: 'pilot.yml', job: 'candidate-test', allowedPaths: ['sum.mjs'] });
       const policy = bindPathPolicy(input.repository, workflowId,
-        parsePathPolicy(input.repository, { rules: [{ id: 'project.private', path: 'private.mjs' }] }));
+        {rules: [], exceptions: [], floor: {deny: ['private.mjs']}});
       await git(env.PILOT_WORKTREE, 'branch', '-m', branch);
       env.PILOT_WORKFLOW_ID = workflowId;
       env.PILOT_BRANCH = branch;
@@ -551,7 +551,7 @@ test('slice repair preflight requires the pinned Floor and rejects private paths
   assert.deepEqual((await f.calls()).git, []);
 });
 
-test('strict publication uses Git tree paths for directory prefixes and symlink entries', async t => {
+test('legacy strict pins allow sibling paths and symlink entries', async t => {
   const f = await setup(t, {remoteAtCandidate: false, remoteAtPrevious: false, manage: async ({env, input}) => {
     const issue = 173;
     const workflowId = issueTaskId(input.repository, issue);
@@ -576,13 +576,7 @@ test('strict publication uses Git tree paths for directory prefixes and symlink 
   await git(f.repo, 'add', '--', 'src/foo', 'src/foo/../foobar/private');
   await git(f.repo, 'commit', '-m', 'contains a sibling path');
   const outside = await git(f.repo, 'rev-parse', 'HEAD');
-  await assert.rejects(f.invoke('pushInitialCandidate', f.managed, outside), /超出开工时固定的路径白名单/);
-  assert.deepEqual((await f.calls()).git, []);
-
-  await git(f.repo, 'rm', '--', 'src/foobar/private');
-  await git(f.repo, 'commit', '--amend', '--no-edit');
-  const inside = await git(f.repo, 'rev-parse', 'HEAD');
-  assert.deepEqual(await f.invoke('pushInitialCandidate', f.managed, inside), {head: inside, observedPr: null});
+  assert.deepEqual(await f.invoke('pushInitialCandidate', f.managed, outside), {head: outside, observedPr: null});
 });
 
 test('已有唯一绑定 PR 由列表和精确 GET 复用，两阶段都不写入', async t => {

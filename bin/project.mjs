@@ -20,8 +20,6 @@ import { applyDocumentGovernance, readDocumentGovernance, readLocalDocumentGover
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore, projectStorePath } from '../src/control/project-store.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
-import { projectGates } from '../src/control/project-gates.mjs';
-import { authorizeProjectScopeExtensions, readPathPolicyWithExtensions } from '../src/control/project-scope-extensions.mjs';
 import { agentCatalog, listAgentProfiles, listRoleAgentModels, resetAgentProfile, setAgentProfile } from '../src/control/agent-profiles.mjs';
 
 // 定稿与回读带上当前原生会话：只有该会话绑定的任务对话才随定稿回执切换入口。识别不出会话时定稿照常办理。
@@ -54,8 +52,6 @@ const usage = `项目管理
   npm run project -- code-governance bind|show|matrix|waiver|inspect|plan-adapt|init|apply-manifest|gate|run-gates|verify|docs [参数见 code-governance --help]
   npm run project -- plan offboard <owner/repo>
   npm run project -- profile <owner/repo>
-  npm run project -- path-policy <owner/repo> [<policy.json>|off]
-  npm run project -- gate-context <owner/repo>
   npm run project -- git-hooks status|install|uninstall <owner/repo>
   npm run project -- worktree-inventory
   npm run project -- worktree-name backfill [--apply]
@@ -87,12 +83,12 @@ const usage = `项目管理
 
 const registryCommands = new Set([
   'plan', 'apply', 'verify', 'status', 'doctor', 'watch', 'pause',
-  'path-policy', 'issue-policy', 'discard-slices', 'profile',
+  'issue-policy', 'discard-slices', 'profile',
 ]);
 const projectCommands = new Set([
   ...registryCommands, 'communication', 'config', 'agents', 'gate-diagnose', 'clarification', 'clarification-review',
   'clarification-hooks', 'stop-guard-hooks', 'pretool-guard-hooks', 'injection', 'worktree-inventory', 'worktree-name',
-  'workflow-diff', 'issue-list', 'repositories', 'gate-context', 'git-hooks', 'issue-preview', 'issue-approve', 'issue-readback',
+  'workflow-diff', 'issue-list', 'repositories', 'git-hooks', 'issue-preview', 'issue-approve', 'issue-readback',
   'issue-diff', 'governance-local', 'governance',
   'governance-apply', 'code-governance',
 ]);
@@ -326,23 +322,6 @@ async function start(filename, project, store) {
     case 'pause ':
       if (target) return print(await project.pause(target));
       break;
-    case 'path-policy ':
-      if (isValidRepository(target) && !fourth) {
-        const configFile = third && third !== 'off' ? await realpath(third) : undefined;
-        const config = configFile ? JSON.parse(await readFile(configFile, 'utf8')) : third === 'off' ? null : undefined;
-        if (third && third !== 'off' && config === null) throw new Error('路径门禁文件须为 JSON 对象');
-        if (config && Object.hasOwn(config, 'scopeExtensions')) {
-          return print(await authorizeProjectScopeExtensions(store, target, config, {
-            filename: configFile, cwd: process.env.INIT_CWD || process.cwd(),
-          }));
-        }
-        if (config === undefined) {
-          const policy = project.setPathPolicy(target);
-          return print(await readPathPolicyWithExtensions(store.get(target).profile.repository, policy));
-        }
-        return print(project.setPathPolicy(target, config));
-      }
-      break;
     case 'issue-policy ':
       if (target && third && !fourth) return print(project.setIssuePolicy(target, third));
       break;
@@ -535,13 +514,6 @@ try {
   else if (action === 'repositories') {
     if (positionals.length !== 1) throw new Error(usage);
     print((await readRegistrations()).map(row => row.profile.repository));
-  }
-  else if (action === 'gate-context') {
-    if (!isValidRepository(target) || positionals.length !== 2) throw new Error(usage);
-    const filename = await projectStorePath();
-    const store = openProjectStore(filename, {readOnly:true});
-    try { print(await projectGates(store.get(target), store.operations(target), filename)); }
-    finally { store.close(); }
   }
   else if (action === 'git-hooks') {
     if (!isValidRepository(third) || !['status', 'install', 'uninstall'].includes(target) || positionals.length !== 3) throw new Error(usage);

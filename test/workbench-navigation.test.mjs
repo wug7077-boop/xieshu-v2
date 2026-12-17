@@ -10,7 +10,6 @@ import gateDiagnosticsProfile from '../profiles/dsh/gate-diagnostics.json' with 
 import observe from '../profiles/dsh/observe.json' with { type: 'json' };
 import observerProfile from '../profiles/dsh/observer.json' with { type: 'json' };
 import orchestrationProfile from '../profiles/dsh/orchestration.json' with { type: 'json' };
-import precommitProfile from '../profiles/dsh/precommit.json' with { type: 'json' };
 import projectAdminProfile from '../profiles/dsh/project-admin.json' with { type: 'json' };
 import repoGovernanceProfile from '../profiles/dsh/repo-governance.json' with { type: 'json' };
 import qualityProfile from '../profiles/dsh/quality.json' with { type: 'json' };
@@ -34,7 +33,7 @@ const optionalPages = [
   ['@xieshu-v2/quality-center', '/xieshu/quality/'],
 ];
 const hubPages = ['home','issues','approvals','system'].map(key => '/xieshu/projects/' + key);
-const allPages = [...defaultPages, ...optionalPages.map(([, page]) => page), ...hubPages, '/xieshu/config/platform','/xieshu/precommit/'];
+const allPages = [...defaultPages, ...optionalPages.map(([, page]) => page), ...hubPages, '/xieshu/config/platform'];
 
 async function startHost(t, profile) {
   const host = await startWorkbenchHost(profile);
@@ -103,7 +102,6 @@ for (const [profile, page] of [
   [gateDiagnosticsProfile, '/xieshu/gate-diagnostics/'],
   [observerProfile, '/xieshu/observer/'],
   [orchestrationProfile, '/xieshu/orchestration/'],
-  [precommitProfile, '/xieshu/precommit/'],
   [projectAdminProfile, '/xieshu/projects/'],
   [repoGovernanceProfile, '/xieshu/repo-governance/'],
   [qualityProfile, '/xieshu/quality/'],
@@ -118,17 +116,6 @@ for (const [profile, page] of [
     }
   });
 }
-
-test('precommit standalone profile serves /xieshu/precommit/ with the gate management menu item', async t => {
-  const { origin } = await startHost(t, precommitProfile);
-  const res = await fetch(origin + '/xieshu/precommit/');
-  assert.equal(res.status, 200);
-  const html = await res.text();
-  const menu = /<nav\b[^>]*aria-label="工作台导航"[^>]*>([\s\S]*?)<\/nav>/.exec(html);
-  assert.ok(menu);
-  assert.match(menu[1], /\/xieshu\/precommit\//);
-  assert.match(menu[1], />门禁管理</);
-});
 
 test('document-governance and repo-governance share /xieshu/governance/ 308 redirect cleanly across mount/dispose order', async t => {
   const { origin, mount, fibers } = await startHost(t, observe);

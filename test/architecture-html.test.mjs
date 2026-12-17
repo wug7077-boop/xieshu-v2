@@ -24,8 +24,6 @@ test('collectArchitectureFacts extracts exact real counts from current codebase'
   assert.ok(facts.storage.registry.tables.includes('resource_locks'));
   assert.equal(facts.storage.writerClaims.count, 4);
   assert.ok(facts.storage.writerClaims.tables.includes('readonly_workspaces'));
-  assert.equal(facts.storage.scopeExtensions.count, 1);
-  assert.deepEqual(facts.storage.scopeExtensions.tables, ['scope_extensions']);
   assert.equal(facts.storage.imConnector.count, 5);
   assert.equal(facts.storage.nativeTurns.count, 6);
   assert.ok(facts.storage.nativeTurns.tables.includes('native_launch_instances'));
@@ -35,11 +33,11 @@ test('collectArchitectureFacts extracts exact real counts from current codebase'
   assert.ok(!facts.agents.acceptanceCapabilities.includes('writer-claim'));
   assert.ok(!facts.agents.acceptanceCapabilities.includes('pr-merge'));
 
-  assert.equal(facts.packages.total, 22);
-  assert.equal(facts.packages.dshBundles.length, 17);
+  assert.equal(facts.packages.total, 21);
+  assert.equal(facts.packages.dshBundles.length, 16);
   assert.equal(facts.packages.sharedLibraries.length, 5);
   assert.ok(facts.packages.sharedLibraries.some(pkg => pkg.name === '@xieshu-v2/quality-runtime'));
-  assert.equal(facts.routes.length, 20);
+  assert.equal(facts.routes.length, 19);
   assert.ok(facts.routes.some(route => route.href === '/xieshu/quality/' && route.label === '测试中心'));
   assert.equal(facts.workbenchCommands.length, 5);
 
@@ -125,7 +123,7 @@ test('verifyArchitectureModel enforces control authority invariants, read-only a
   falseEvidenceE39.edges.find(e => e.id === 'e39').evidence = { file: 'README.md', pattern: '协枢' };
   assert.equal(verifyArchitectureModel(falseEvidenceE39, facts, rootDir).ok, false);
 
-  // 3) 错误 e18、e35/e48 指向主库、e41 反向或声称可写入、e12 指向观察者
+  // 3) 错误 e18、e35 指向主库、e41 反向或声称可写入、e12 指向观察者
   const wrongE18 = structuredClone(model);
   const e18 = wrongE18.edges.find(e => e.id === 'e18');
   e18.from = 'wakegw';
@@ -136,9 +134,6 @@ test('verifyArchitectureModel enforces control authority invariants, read-only a
   e35MainDb.edges.find(e => e.id === 'e35').to = 'dbMain';
   assert.equal(verifyArchitectureModel(e35MainDb, facts, rootDir).ok, false);
 
-  const e48MainDb = structuredClone(model);
-  e48MainDb.edges.find(e => e.id === 'e48').to = 'dbMain';
-  assert.equal(verifyArchitectureModel(e48MainDb, facts, rootDir).ok, false);
 
   const e41Write = structuredClone(model);
   e41Write.edges.find(e => e.id === 'e41').lbl = '工作台可批准合并并写入 Temporal';
@@ -166,7 +161,7 @@ test('verifyArchitectureModel enforces control authority invariants, read-only a
   assert.equal(verifyArchitectureModel(nodeReadOnlyCommit, facts, rootDir).ok, false);
 
   // 5) 删除关键证据字段必须失败（不能跳过校验）
-  for (const criticalId of ['e1', 'e11', 'e18', 'e28', 'e39', 'e44', 'e48', 'e49']) {
+  for (const criticalId of ['e1', 'e11', 'e18', 'e28', 'e39', 'e44', 'e49']) {
     const droppedEvidence = structuredClone(model);
     delete droppedEvidence.edges.find(e => e.id === criticalId).evidence;
     const result = verifyArchitectureModel(droppedEvidence, facts, rootDir);
@@ -204,7 +199,7 @@ test('generated 协枢组件架构.html stays byte-identical to model + live cod
   assert.ok(!/\{\{[a-zA-Z0-9_]+\}\}/.test(result.html), 'must not contain unresolved placeholders');
   assert.match(result.html, /AUTO-GENERATED FILE - DO NOT EDIT DIRECTLY/);
   assert.match(result.html, /4330 直启观察者 CLI/);
-  assert.match(result.html, /scope-extensions\.sqlite/);
+  assert.doesNotMatch(result.html, /scope-extensions\.sqlite/);
   assert.match(result.html, /经 Activity 执行/);
 
   // 校验区域标题/副标题防连线遮挡：绘于连线之后、节点与边标签之前，具不透明背景描边（浅深色共用 --zone-bg）且不拦截交互。

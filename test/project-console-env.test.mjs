@@ -7,7 +7,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { projectCommandEnv, projectCommands, validateRepository } from '@xieshu-v2/project-console';
 import { isValidRepository } from '../src/domain/project.mjs';
 import { gateController } from '../packages/gate-diagnostics/src/controller.mjs';
-import { precommitWorkbench } from '../packages/precommit-workbench/src/controller.mjs';
 import { projectAdmin } from '../packages/project-admin/src/controller.mjs';
 
 test('project CLI inherits runtime variables and configured overrides only', async t => {
@@ -149,26 +148,6 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     XIESHU_PROJECT_STATE: statePath,
   });
 
-  // 3) precommit-workbench：沿用统一环境筛选，过滤无关变量、GitHub 凭据、操作员凭据及推送/会话令牌，保留 statePath 覆盖。
-  const precommit = precommitWorkbench({ repository, statePath });
-  t.after(precommit.dispose);
-  assert.deepEqual(await precommit.projects(), {
-    argv: ['gate-diagnose', 'projects'],
-    ORCA_CLI_COMMAND: 'fixture-cli',
-    GIT_AUTHOR_NAME: 'fixture-git',
-    XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
-    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
-    XIESHU_PROJECT_STATE: statePath,
-  });
-  assert.deepEqual(await precommit.context('acme/demo'), {
-    argv: ['gate-context', 'acme/demo'],
-    ORCA_CLI_COMMAND: 'fixture-cli',
-    GIT_AUTHOR_NAME: 'fixture-git',
-    XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
-    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
-    XIESHU_PROJECT_STATE: statePath,
-  });
-
   // 纯环境筛选函数直接校验最小权限默认行为与令牌剥离。
   const filtered = projectCommandEnv({
     statePath,
@@ -289,9 +268,8 @@ test('AC2 三路保持输出上限、stdin、结构化失败回执、卸载排�
   // 非法相对路径均拒绝
   assert.throws(() => projectCommands({ repository: 'relative/path' }), /绝对路径/);
   assert.throws(() => gateController({ repository: 'relative/path' }), /可信/);
-  assert.throws(() => precommitWorkbench({ repository: 'relative/path' }), /可信/);
 
-  // 1) 输出上限差异：gate-diagnostics 8 MiB 允许 3 MiB；project-console 与 precommit 2 MiB 拒绝 3 MiB。
+  // 1) 输出上限差异：gate-diagnostics 8 MiB 允许 3 MiB；project-console 2 MiB 拒绝 3 MiB。
   const gate = gateController({ repository });
   t.after(gate.dispose);
   const large = await gate.catalog();
@@ -301,14 +279,6 @@ test('AC2 三路保持输出上限、stdin、结构化失败回执、卸载排�
   t.after(consoleCommands.dispose);
   await assert.rejects(() => consoleCommands.run(['gate-diagnose', 'catalog']), { status: 422 });
 
-  const precommit = precommitWorkbench({
-    repository,
-    origin: 'http://127.0.0.1:4328',
-    api: 'http://127.0.0.1:1',
-    credentialFile: path.join(repository, 'missing-credential.json'),
-  });
-  t.after(precommit.dispose);
-  await assert.rejects(() => precommit.projects(), { status: 422 });
 
   // 2) project-console 保留 doctor / injection apply(code=1) 的结构化失败回执与 stdin 传递。
   assert.deepEqual(await consoleCommands.run(['doctor', 'acme/demo']), {
@@ -318,8 +288,7 @@ test('AC2 三路保持输出上限、stdin、结构化失败回执、卸载排�
     applied: false, received: { dryRun: true },
   });
 
-  // 3) precommit-workbench 已移除 allowlist；project-admin 的 pause 走 4330，失败时返回 503 并保留原操作键，绝不静默回退到本地 bin/project.mjs。
-  assert.equal(precommit.allowlist, undefined);
+  // 3) project-admin 的 pause 走 4330，失败时返回 503 并保留原操作键，绝不静默回退到本地 bin/project.mjs。
   const admin = projectAdmin({
     repository,
     origin: 'http://127.0.0.1:4328',
@@ -337,14 +306,6 @@ test('AC2 三路保持输出上限、stdin、结构化失败回执、卸载排�
   await assert.rejects(() => readFile(cliMarker, 'utf8'), { code: 'ENOENT' });
 
   // 4) 卸载排干：等待已受理在途任务结束（含同一调用栈立即 dispose 的精确时序），同时立即拒绝新任务。
-  const precommitImmediate = precommitWorkbench({ repository });
-  const accepted = precommitImmediate.context('acme/demo');
-  const immediateDispose = precommitImmediate.dispose();
-  assert.throws(() => precommitImmediate.projects(), { status: 503 });
-  assert.deepEqual(await accepted, { ok: true });
-  await immediateDispose;
-  assert.throws(() => precommitImmediate.projects(), { status: 503 });
-
   const gateDrain = gateController({ repository });
   const inFlight = gateDrain.smoke();
   let disposed = false;

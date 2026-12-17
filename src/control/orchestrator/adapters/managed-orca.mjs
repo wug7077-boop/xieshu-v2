@@ -3,13 +3,12 @@ import { planIssueWorktree, prepareIssueWorktree, recoverFromWorkspace } from '.
 import { issueTaskId } from '../../../domain/issue-task.mjs';
 import { issueCardBrief } from '../../../domain/issue-card.mjs';
 import { normalizeReviewConclusion } from '../../../domain/issue-review.mjs';
-import { bindPathPolicy } from '../../../domain/path-policy.mjs';
+import { deliveryPolicy } from '../../../domain/path-policy.mjs';
 import { projectDigest, requireSinglePrProfile } from '../../../domain/project.mjs';
 import { resolveRoleAgentProfile } from '../../agent-profiles.mjs';
-import { isRequirementClarificationEnabled, isProjectGitHooksEnabled, isIssueRevisionAdmissionEnabled, issueReviewMaxRounds, isIssueReviewEnabled } from '../../config-read.mjs';
+import { isRequirementClarificationEnabled, isIssueRevisionAdmissionEnabled, issueReviewMaxRounds, isIssueReviewEnabled } from '../../config-read.mjs';
 import { readIssueForIntake } from '../../issue-admission.mjs';
 import { assertApprovedIssueCard } from '../../issue-approval.mjs';
-import { requireCurrentPathScopeHooks } from '../../project-git-hooks.mjs';
 import { singlePrPathFloor } from '../../project-store.mjs';
 import { createOrcaSessionAdapter, parseAgentTailMarker } from './orca-session.mjs';
 import { assertQualityRevision } from '../quality-intake.mjs';
@@ -51,10 +50,7 @@ async function cleanInvestigation(exec, cwd, sha) {
 
 function deliveryPathPolicy(registry, project, workflowId) {
   const { repository } = project.profile;
-  const floor = singlePrPathFloor(registry, project);
-  return bindPathPolicy(repository, workflowId, {
-    rules: [], exceptions: [], ...project.pathPolicy, ...(floor && { floor }),
-  }, { mode: 'open' });
+  return deliveryPolicy(repository, workflowId, singlePrPathFloor(registry, project, {ordinary: true}));
 }
 
 async function planDelivery(registry, run, host, profileRole) {
@@ -68,12 +64,8 @@ async function planDelivery(registry, run, host, profileRole) {
       !/^[a-f0-9]{40}$/.test(project.workflowBlob)) stop('project-binding-incomplete', '请核对仓库与 CI 登记');
   const { observed, card } = await host.readIssue(profile, issue, { mode: 'required' });
   const pathPolicy = deliveryPathPolicy(registry, project, workflowId);
-  await requireCurrentPathScopeHooks(repository, pathPolicy, {
-    run: host.command, installationRequested: () => isProjectGitHooksEnabled(registry, repository, 'single-pr-default'),
-  });
   const plan = await planIssueWorktree({
     repository, issue, workflowId, baseBranch, issueTitle: observed.title, issueCard: card,
-    allowedPaths: pathPolicy.allowlist, pathMode: pathPolicy.mode, pathPolicyDigest: pathPolicy.digest,
     agentProfile: resolveRoleAgentProfile(registry, profileRole, { repository }),
   }, { run: host.command });
   assertQualityRevision(run,card,plan);

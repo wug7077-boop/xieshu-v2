@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFile, spawnSync } from 'node:child_process';
 import { chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -7,7 +8,6 @@ import test, { after, before } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
-import { readScopeExtensions, scopeExtensionLedger } from '../src/agents/path-scope-extensions.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
 import { startWorkspaceWriter, writerWorkspace } from '../src/agents/workspace-writer.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
@@ -23,7 +23,7 @@ const task = issueTaskId(repository, 87);
 const release = { id: 'project.release', path: 'release/' };
 const sessionId = '19730531-22be-4b68-9740-61071c7271cc';
 const registration = { state: 'active', profile: { repository } };
-const sources = ['src/agents/git-hook-check.mjs', 'src/agents/path-scope-extensions.mjs', 'src/domain/path-policy.mjs', 'src/domain/project.mjs',
+const sources = ['src/agents/git-hook-check.mjs', 'src/domain/path-policy.mjs', 'src/domain/project.mjs',
   'src/domain/issue-task.mjs'];
 const control = fileURLToPath(new URL('../', import.meta.url));
 // 读取流程插件开关前先隔离项目登记，避免读到控制树自己的登记库。
@@ -149,7 +149,7 @@ test('项目级安装把自包含钩子与检查器写入源仓公共目录，ho
     assert.equal(await readFile(path.join(directory, name), 'utf8'), await readFile(path.join(control, name), 'utf8'), name);
     assert.equal(await mode(path.join(directory, name)), 0o600, name);
   }
-  assert.deepEqual((await readdir(path.join(directory, 'src', 'agents'))).sort(), ['git-hook-check.mjs', 'path-scope-extensions.mjs']);
+  assert.deepEqual((await readdir(path.join(directory, 'src', 'agents'))).sort(), ['git-hook-check.mjs']);
   assert.deepEqual(await Promise.all(['.', 'src', 'src/agents', 'src/domain'].map(name => mode(path.join(directory, name)))),
     [0o700, 0o700, 0o700, 0o700]);
   assert.equal(await mode(path.join(common, 'xieshu-v2')), 0o700);
@@ -383,32 +383,13 @@ test('受管交付树按范围与空白分级拦截，同仓其他检出保持�
   await stage(target.path, 'src/sum.mjs', 'export const sum = 1;\n');
   ok(git(target.path, 'commit', '-m', '范围内放行'));
   await stage(target.path, 'src/other.mjs', 'export const other = 1;\n');
-  const outside = blocked(target.path, 'commit', '-m', '越界提交');
-  assert.equal(outside.out, '');
-  const {scopeExtension, ...originalFields} = firstJson(outside);
-  assert.equal(scopeExtension, 'npm run project -- path-policy ' + repository + ' <扩窗配置.json>');
-  assert.deepEqual(originalFields, { status: 'blocked', taskId: task, version: policy.version,
-    violations: [], outside: ['src/other.mjs'] });
-  assert.match(outside.err, /超出该任务的允许范围/);
-  assert.match(outside.err, /不要用 --no-verify 绕过/);
-  ok(git(target.path, 'rm', '--cached', '--quiet', '--', 'src/other.mjs'));
-  await rm(path.join(target.path, 'src/other.mjs'));
+  ok(git(target.path, 'commit', '-m', '跨目录放行'));
   // 精简后的 L1 钩子不再因行尾空白阻断受管任务树的普通代码提交。
   await stage(target.path, 'src/sum.mjs', 'export const sum = 2; \n');
   ok(git(target.path, 'commit', '-m', '尾随空白放行'));
-  // 部分提交（显式路径）核对的就是本次要提交的内容：未选中的暂存文件不参与检查，选中的越界路径照拦。
-  await stage(target.path, 'src/sum.mjs', 'export const sum = 4;\n');
-  await stage(target.path, 'src/other.mjs', 'changed but not selected\n');
-  assert.match(blocked(target.path, 'commit', '-m', 'whole tree includes an outside path').text, /超出该任务的允许范围/);
-  ok(git(target.path, 'commit', '-m', 'clean explicit path', '--', 'src/sum.mjs'));
-  assert.equal(ok(git(target.path, 'diff', '--cached', '--name-only')), 'src/other.mjs');
   await stage(target.path, 'src/sum.mjs', 'trailing partial \n');
   ok(git(target.path, 'commit', '-m', 'trailing partial allowed', '--', 'src/sum.mjs'));
-  // 显式 --no-verify 才能绕过本地阻断；越界候选在发布前仍被拒绝。
-  await stage(target.path, 'src/other.mjs', 'export const other = 1;\n');
-  ok(git(target.path, 'commit', '--no-verify', '-m', '显式绕过'));
-  // 同仓的主检出与没有受管 claim 的兄弟树不受影响。
-  await stage(sibling.path, 'bad', 'bad in sibling \n');
+  await stage(sibling.path, 'bad', 'bad in sibling ');
   ok(git(sibling.path, 'commit', '-m', 'Sibling still accepts bad staged diff'));
   await stage(main, 'bad', 'bad in main \n');
   ok(git(main, 'commit', '-m', 'Main still accepts bad staged diff'));
@@ -423,8 +404,7 @@ test('敏感路径只输出结构化警告并放行，全历史阻断留给发�
   await stage(target.path, 'release/sibling.yml', 'name: sibling\n');
   const projectRule = git(target.path, 'commit', '-m', 'project rule');
   assert.equal(projectRule.code, 0, projectRule.text);
-  assert.deepEqual(firstJson(projectRule), { status: 'warning', taskId: task, version: policy.version,
-    violations: [{ path: 'release/sibling.yml', rule: release.id }] });
+  assert.doesNotMatch(projectRule.err, /project.release/);
   await stage(target.path, '.github/workflows/ci.yml', 'name: ci\n');
   const platformRule = git(target.path, 'commit', '-m', 'platform rule');
   assert.equal(platformRule.code, 0, platformRule.text);
@@ -433,7 +413,7 @@ test('敏感路径只输出结构化警告并放行，全历史阻断留给发�
   await stage(target.path, 'release/bad.yml', 'name: bad \n');
   const warnedTrailing = git(target.path, 'commit', '-m', 'warned with trailing whitespace');
   assert.equal(warnedTrailing.code, 0, warnedTrailing.text);
-  assert.equal(firstJson(warnedTrailing).status, 'warning');
+  assert.doesNotMatch(warnedTrailing.err, /warning/);
 });
 
 test('切片任务按切片自己的白名单绑定：清单外的文件提交被阻断', async t => {
@@ -472,140 +452,7 @@ test('installed hook evaluates directory prefixes against Git index entries', as
   await stage(target.path, 'src/foobar/payload', 'outside prefix\n');
   // Git reports the canonical sibling path even when add receives a path with "..".
   ok(git(target.path, 'add', '--', 'src/foo/../foobar/payload'));
-  assert.deepEqual(firstJson(blocked(target.path, 'commit', '-m', 'prefix lookalike')).outside, ['src/foobar/payload']);
-});
-
-test('operator CLI appends audited grants and the installed hook accepts the same staged changes only after authorization', async t => {
-  const tree = await fixture(t);
-  const {root, target, sibling, hooks, repos, common} = tree;
-  const pin = scope();
-  const id = task + '-intake';
-  const registry = path.join(root, 'extensions-registry.sqlite');
-  const store = openProjectStore(registry);
-  t.after(() => store.close());
-  store.put({...registration, profile: {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'check',
-    allowedPaths: pin.allowlist}});
-  const reserved = {repository, id, workflowId: id, state: 'reserved', type: 'issueTaskIntake', runId: sessionId,
-    managed: {pathPolicy: pin}, intakeRequest: {repository, issue: 87, workflowId: task, pathMode: 'strict', pathPolicyDigest: pin.digest}};
-  store.putOperation(repository, reserved);
-  const original = JSON.stringify(store.operation(repository, id));
-  const orca = path.join(root, 'orca');
-  await writeFile(orca, '#!/usr/bin/env node\nconsole.log(process.env.TEST_REPOS)\n', {mode: 0o700});
-  const env = {...smokeGitEnv(), XIESHU_PROJECT_STATE: registry, ORCA_CLI_COMMAND: orca,
-    TEST_REPOS: JSON.stringify({ok: true, result: {repos}}), INIT_CWD: root};
-  const cli = (...args) => spawnSync(process.execPath, [path.join(control, 'bin/project.mjs'), ...args],
-    {cwd: control, env, encoding: 'utf8'});
-  const policyCLI = (...args) => cli('path-policy', repository, ...args);
-  const config = path.join(root, 'grants.json');
-  const entry = {repository, taskId: task, version: pin.version, path: 'test/'};
-  const write = (filename, scopeExtensions) => writeFile(filename, JSON.stringify({scopeExtensions}));
-  const append = async (...entries) => {
-    await write(config, entries);
-    return policyCLI(config);
-  };
-  await hooks('install');
-  await claim(tree, target, {binding: bindingOf(pin, head(target))});
-  const otherTask = issueTaskId(repository, 88);
-  await claim(tree, sibling, {workflowId: otherTask, binding: bindingOf(bindWorktreeScope(repository, otherTask, pin.allowlist), head(sibling))});
-  const delegated = {path: path.join(root, 'delegated'), gitDir: path.join(common, 'worktrees', 'delegated')};
-  ok(git(tree.main, 'worktree', 'add', '-b', 'delegated', delegated.path));
-  await claim(tree, delegated, {sliceId: 'issue-delegation', binding: bindingOf(pin, head(delegated))});
-  await stage(target.path, 'test/new.test.mjs', 'new test\n');
-  assert.match(blocked(target.path, 'commit', '-m', 'new test').err, /由操作员.*追加扩窗/);
-  assert.equal(JSON.parse(policyCLI().stdout).version, pin.version);
-
-  const unregistered = await append({...entry, taskId: otherTask});
-  assert.equal(unregistered.status, 1);
-  assert.match(unregistered.stderr, /已登记且在途/);
-  const unsafe = path.join(target.path, 'grant.json');
-  await write(unsafe, [entry]);
-  assert.match(policyCLI(unsafe).stderr, /任务工作树之外/);
-  store.putOperation(repository, {...reserved, managed: {pathPolicy: scope(['other.mjs'])}});
-  assert.match((await append(entry)).stderr, /已登记且在途/);
-  store.putOperation(repository, reserved);
-
-  const installed = await hooks('status');
-  await rm(path.join(installed.hooksPath, 'src/agents/path-scope-extensions.mjs'));
-  const oldFiles = installed.files.filter(file => file.path !== 'src/agents/path-scope-extensions.mjs')
-    .map(file => [file.path, file.sha256]);
-  const {createHash} = await import('node:crypto');
-  await writeFile(path.join(common, 'xieshu-v2', 'git-hooks-fingerprint.json'), JSON.stringify({
-    hooksPath: installed.hooksPath, manifestSha256: createHash('sha256').update(JSON.stringify(oldFiles)).digest('hex'),
-  }));
-  const refused = await append({...entry, path: 'test/new.test.mjs'});
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /先运行 .*git-hooks install.*重装/);
-  const ledger = scopeExtensionLedger(common);
-  await absent(ledger);
-  await hooks('install');
-
-  // Lose the first writer after creating the schema but before committing it.
-  const interrupted = spawnSync(process.execPath, ['--input-type=module', '-e', `
-    import {closeSync, openSync} from 'node:fs';
-    import {DatabaseSync} from 'node:sqlite';
-    const file = process.argv[1];
-    closeSync(openSync(file, 'wx', 0o600));
-    const writer = new DatabaseSync(file);
-    writer.exec('BEGIN IMMEDIATE; CREATE TABLE scope_extensions(path TEXT)');
-    process.kill(process.pid, 'SIGKILL');
-  `, ledger], {encoding: 'utf8'});
-  assert.equal(interrupted.signal, 'SIGKILL', interrupted.stderr);
-  assert.deepEqual(readScopeExtensions(common, repository, pin), []);
-  const grant = await append(entry);
-  assert.equal(grant.status, 0, grant.stderr);
-  const [row] = JSON.parse(grant.stdout).scopeExtensions;
-  assert.equal(row.path, 'test/');
-  assert.equal(row.policyDigest, pin.digest);
-  assert.ok(row.authorizedAt && row.authorizedBy);
-  const disjoint = {...entry, path: 'docs/'};
-  assert.match((await append(disjoint, entry)).stderr, /重复追加/);
-  assert.deepEqual(JSON.parse(policyCLI().stdout).scopeExtensions, [row], 'duplicate rolled back the entire batch');
-  assert.equal(await mode(path.join(common, 'xieshu-v2', 'scope-extensions.sqlite')), 0o600);
-  assert.deepEqual(JSON.parse(cli('gate-context', repository).stdout).tasks[0].scopeExtensions, [row]);
-  assert.equal(JSON.stringify(store.operation(repository, id)), original);
-  const revised = parsePathPolicy(repository, {rules: [{id: 'project.private', path: 'private/'}]});
-  store.put({...store.get(repository), pathPolicy: revised});
-  assert.match((await append(disjoint)).stderr, /当前规则版本/);
-  assert.match((await append({...disjoint, version: revised.version})).stderr, /原 strict 工单绑定不符/);
-  assert.deepEqual(JSON.parse(policyCLI().stdout).scopeExtensions, [row]);
-  ok(git(target.path, 'commit', '-m', 'new test'));
-  await stage(sibling.path, 'test/new.test.mjs', 'other task\n');
-  assert.deepEqual(firstJson(blocked(sibling.path, 'commit', '-m', 'not granted to sibling')).outside, ['test/new.test.mjs']);
-  await stage(delegated.path, 'test/new.test.mjs', 'delegated worktree\n');
-  const delegatedBlock = firstJson(blocked(delegated.path, 'commit', '-m', 'delegation retains its scope'));
-  assert.deepEqual(delegatedBlock.outside, ['test/new.test.mjs']);
-  assert.equal('scopeExtension' in delegatedBlock, false);
-
-  await writeFile(path.join(common, 'xieshu-v2', 'scope-extensions.sqlite'), 'corrupt ledger');
-  await stage(target.path, 'src/sum.mjs', 'inside original pin\n');
-  const corrupt = blocked(target.path, 'commit', '-m', 'requires readable local ledger');
-  assert.equal(corrupt.err.split('\n').find(line => line === '扩窗台账不可读'), '扩窗台账不可读');
-  assert.doesNotMatch(corrupt.err, /writer claims/);
-});
-
-test('ledger readers see no grants before the first schema transaction commits or in a committed empty table', async t => {
-  const {common} = await fixture(t);
-  const pin = scope();
-  const filename = scopeExtensionLedger(common);
-  const assertNoGrants = () => {
-    assert.deepEqual(readScopeExtensions(common, repository), []);
-    assert.deepEqual(readScopeExtensions(common, repository, pin), []);
-  };
-  assertNoGrants();
-  await absent(filename);
-  await mkdir(path.dirname(filename), {mode: 0o700});
-  await writeFile(filename, '', {mode: 0o600});
-  assertNoGrants();
-  const writer = new DatabaseSync(filename);
-  try {
-    writer.exec(`BEGIN IMMEDIATE; CREATE TABLE scope_extensions(
-      repository TEXT, task_id TEXT, version TEXT, path TEXT, policy_digest TEXT, authorized_at TEXT, authorized_by TEXT)`);
-    assertNoGrants();
-    writer.exec('COMMIT');
-    assertNoGrants();
-    writer.exec('DROP TABLE scope_extensions; CREATE TABLE unrelated(id INTEGER)');
-    assert.throws(() => readScopeExtensions(common, repository, pin), /扩窗台账不可读/);
-  } finally { writer.close(); }
+  ok(git(target.path, 'commit', '-m', 'prefix lookalike'));
 });
 
 test('没有任务绑定的存量 claim 与已释放的 claim 不受管', async t => {
@@ -624,7 +471,8 @@ test('没有任务绑定的存量 claim 与已释放的 claim 不受管', async 
   // 带绑定的 claim 在释放前受管，释放后不再受管。
   const active = await claim(tree, sibling, { binding: bindingOf(scope(), head(sibling)) });
   await stage(sibling.path, 'src/other.mjs', 'export const other = 1;\n');
-  assert.equal(firstJson(blocked(sibling.path, 'commit', '-m', 'outside')).status, 'blocked');
+  ok(git(sibling.path, 'commit', '-m', 'ordinary task'));
+  await stage(sibling.path, 'src/other.mjs', 'export const other = 2;');
   // 已登记的 claim 不补写绑定：同一操作再次登记时带上绑定也不生效。
   const claims = await openWriterClaims(tree.main);
   try {
@@ -701,7 +549,7 @@ test('writer claims 库读不到时拒绝并提示重试，短暂占用则等待
   assert.match(refused.err, /无法核对本工作树的 writer claims/);
   assert.match(refused.err, /请稍后重试/);
   await writeFile(claimsFile(tree), saved);
-  assert.deepEqual(firstJson(blocked(target.path, 'commit', '-m', 'outside')).outside, ['src/other.mjs']);
+  ok(git(target.path, 'commit', '-m', 'claims restored'));
 });
 
 test('开关停用或项目暂停时拒绝安装；停用不移除已安装的钩子', async t => {
@@ -728,7 +576,7 @@ test('开关停用或项目暂停时拒绝安装；停用不移除已安装的�
   assert.deepEqual([kept.status, kept.enabled], ['pass', false]);
   const active = await claim(tree, target, { binding: bindingOf(scope(), head(target)) });
   await stage(target.path, 'bad', 'bad \n');
-  assert.match(blocked(target.path, 'commit', '-m', 'still guarded').text, /超出该任务的允许范围/);
+  ok(git(target.path, 'commit', '-m', 'ordinary task'));
   assert.equal((await projectGitHooks('uninstall', paused, { run })).status, 'retained');
   const claims = await openWriterClaims(tree.main);
   try { claims.release(active); } finally { claims.close(); }
@@ -1038,4 +886,29 @@ console.log(JSON.stringify(process.argv[2] === 'repo' ? {ok: true, result: {repo
   assert.equal(idleReport.status, 'disabled');
   assert.doesNotMatch(idleReport.reason, /在途实例/);
   await absent(path.join(tree.common, 'xieshu-v2'));
+});
+
+test('旧版钩子升级和卸载仅清理指纹匹配的扩窗读取器', async t => {
+  const {hooks, common} = await fixture(t);
+  const {hooksPath} = await hooks('install');
+  const legacy = 'src/agents/path-scope-extensions.mjs';
+  const filename = path.join(hooksPath, legacy);
+  const token = path.join(hooksPath, 'push-token');
+  const original = await readFile(token, 'utf8');
+  const hash = data => createHash('sha256').update(data).digest('hex');
+  for (const action of ['install', 'uninstall']) {
+    await writeFile(filename, 'legacy');
+    await assert.rejects(hooks('install'), /安装指纹不符/);
+    assert.equal(await readFile(filename, 'utf8'), 'legacy');
+    const names = ['pre-commit', 'pre-push', sources[0], legacy, ...sources.slice(1)];
+    const files = await Promise.all(names.map(async name => [name, hash(await readFile(path.join(hooksPath, name)))]));
+    await writeFile(path.join(common, 'xieshu-v2/git-hooks-fingerprint.json'),
+      JSON.stringify({hooksPath, manifestSha256: hash(JSON.stringify(files))}));
+    const result = await hooks(action);
+    await absent(filename);
+    if (action === 'install') {
+      assert.equal(result.status, 'pass');
+      assert.equal(await readFile(token, 'utf8'), original);
+    } else await absent(hooksPath);
+  }
 });

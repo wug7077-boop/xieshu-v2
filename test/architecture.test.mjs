@@ -156,13 +156,13 @@ test('allows domain calculation and the workbench fixed-experiment entrypoint', 
 
 test('rejects cross-package private subpath imports via workspace package name', async (t) => {
   const root = await createProject(t, {
-    'packages/precommit-workbench/package.json': JSON.stringify({
-      name: '@xieshu-v2/precommit-workbench',
+    'packages/example-workbench/package.json': JSON.stringify({
+      name: '@xieshu-v2/example-workbench',
       type: 'module',
       exports: { '.': './src/index.mjs', './package.json': './package.json' },
     }),
-    'packages/precommit-workbench/src/index.mjs': 'export const apply = () => undefined;\n',
-    'packages/precommit-workbench/src/controller.mjs': 'export const internal = () => undefined;\n',
+    'packages/example-workbench/src/index.mjs': 'export const apply = () => undefined;\n',
+    'packages/example-workbench/src/controller.mjs': 'export const internal = () => undefined;\n',
     'packages/gate-diagnostics/package.json': JSON.stringify({
       name: '@xieshu-v2/gate-diagnostics',
       type: 'module',
@@ -170,13 +170,13 @@ test('rejects cross-package private subpath imports via workspace package name',
     }),
     'packages/gate-diagnostics/src/index.mjs': [
       '// private subpath counterexample',
-      "import { internal } from '@xieshu-v2/precommit-workbench/src/controller.mjs';",
+      "import { internal } from '@xieshu-v2/example-workbench/src/controller.mjs';",
       'export const probe = internal;',
     ].join('\n') + '\n',
   }, {
     workspaces: true,
     workspaceLinks: {
-      '@xieshu-v2/precommit-workbench': 'packages/precommit-workbench',
+      '@xieshu-v2/example-workbench': 'packages/example-workbench',
       '@xieshu-v2/gate-diagnostics': 'packages/gate-diagnostics',
     },
   });
@@ -185,19 +185,19 @@ test('rejects cross-package private subpath imports via workspace package name',
   assert.notEqual(result.status, 0, result.output);
   assert.match(result.output, /no-unresolved-imports/);
   assert.match(result.output, /packages\/gate-diagnostics\/src\/index\.mjs:2\b/);
-  assert.match(result.output, /@xieshu-v2\/precommit-workbench\/src\/controller\.mjs/);
+  assert.match(result.output, /@xieshu-v2\/example-workbench\/src\/controller\.mjs/);
   assert.match(result.output, /exports/);
 });
 
 test('rejects cross-package relative imports to unexported package files across packages, src, and bin', async (t) => {
   const root = await createProject(t, {
-    'packages/precommit-workbench/package.json': JSON.stringify({
-      name: '@xieshu-v2/precommit-workbench',
+    'packages/example-workbench/package.json': JSON.stringify({
+      name: '@xieshu-v2/example-workbench',
       type: 'module',
       exports: { '.': './src/index.mjs', './package.json': './package.json' },
     }),
-    'packages/precommit-workbench/src/index.mjs': 'export const apply = () => undefined;\n',
-    'packages/precommit-workbench/src/controller.mjs': 'export const internal = () => undefined;\n',
+    'packages/example-workbench/src/index.mjs': 'export const apply = () => undefined;\n',
+    'packages/example-workbench/src/controller.mjs': 'export const internal = () => undefined;\n',
     'packages/gate-diagnostics/package.json': JSON.stringify({
       name: '@xieshu-v2/gate-diagnostics',
       type: 'module',
@@ -205,17 +205,17 @@ test('rejects cross-package relative imports to unexported package files across 
     }),
     'packages/gate-diagnostics/src/index.mjs': [
       '// relative private counterexample',
-      "import { internal } from '../../precommit-workbench/src/controller.mjs';",
+      "import { internal } from '../../example-workbench/src/controller.mjs';",
       'export const probe = internal;',
     ].join('\n') + '\n',
     'src/control/consumer.mjs': [
       '// root src private counterexample',
-      "import { internal } from '../../packages/precommit-workbench/src/controller.mjs';",
+      "import { internal } from '../../packages/example-workbench/src/controller.mjs';",
       'export const use = internal;',
     ].join('\n') + '\n',
     'bin/tool.mjs': [
       '// bin private counterexample',
-      "import { internal } from '../packages/precommit-workbench/src/controller.mjs';",
+      "import { internal } from '../packages/example-workbench/src/controller.mjs';",
       'export const run = internal;',
     ].join('\n') + '\n',
   });
@@ -225,7 +225,7 @@ test('rejects cross-package relative imports to unexported package files across 
   assert.match(result.output, /packages\/gate-diagnostics\/src\/index\.mjs:2 \[workspace-package-exports-only\]/);
   assert.match(result.output, /src\/control\/consumer\.mjs:2 \[workspace-package-exports-only\]/);
   assert.match(result.output, /bin\/tool\.mjs:2 \[workspace-package-exports-only\]/);
-  assert.match(result.output, /packages\/precommit-workbench\/src\/controller\.mjs/);
+  assert.match(result.output, /packages\/example-workbench\/src\/controller\.mjs/);
 });
 
 test('rejects unresolvable imports with source line number and rule name', async (t) => {
