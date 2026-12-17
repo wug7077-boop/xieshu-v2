@@ -55,10 +55,10 @@ test('profile patches validate roles, scopes, IDs and effort and clear dependent
   const patch = (input, options) => normalizeAgentProfilePatch({ role: 'review', ...input }, {
     scope: repoScope, inheritedAgent: 'claude', now: () => at, ...options,
   });
-  assert.equal(AGENT_ROLE_CATALOG.length, 9);
+  assert.deepEqual(AGENT_ROLE_CATALOG.map(r => r.id), ['default', 'lead', 'delivery', 'review', 'investigation', 'observer']);
   assert.equal(managedAgentInfo('antigravity').supportsPreToolGuard, true);
   assert.equal(managedAgentInfo('antigravity').supportsObserverCli, true);
-  assert.deepEqual(AGENT_ROLE_CATALOG.find(role => role.id === 'acceptance').allowedAgents, MANAGED_AGENT_IDS);
+  assert.deepEqual(AGENT_ROLE_CATALOG.find(role => role.id === 'lead').allowedAgents, MANAGED_AGENT_IDS);
   assert.deepEqual(AGENT_ROLE_CATALOG.find(role => role.id === 'observer').allowedAgents, MANAGED_AGENT_IDS);
   const prior = patch({ agent: 'claude', model: ' family/fast[1m] ', effort: ' high ' });
   assert.deepEqual(prior, { role: 'review', scope: repoScope, agent: 'claude', model: desktopModel.id, effort: 'high', updatedAt: at });
@@ -70,7 +70,7 @@ test('profile patches validate roles, scopes, IDs and effort and clear dependent
   assert.deepEqual(patch({ model: null }, { previous: prior }), { ...prior, model: null, effort: null });
   assert.equal(patch({ model: 'inherited-agent' }).agent, 'claude');
   assert.equal(patch({ model: 'chat', effort: 'ultracode' }).effort, 'ultracode');
-  assert.equal(patch({ agent: 'antigravity', role: 'acceptance', model: 'agy-accept', effort: 'medium' }).agent, 'antigravity');
+  assert.equal(patch({ agent: 'antigravity', role: 'lead', model: 'agy-lead', effort: 'medium' }).agent, 'antigravity');
   for (const effort of ['low', 'medium', 'high', 'xhigh', 'max']) {
     assert.equal(patch({ agent: 'antigravity', role: 'observer', model: 'agy-obs', effort }).effort, effort);
   }
@@ -80,7 +80,7 @@ test('profile patches validate roles, scopes, IDs and effort and clear dependent
     [{agent: 'claude'}, {scope: 'repository:'}, 'invalid-agent-scope'],
     [{}, {}, 'invalid-agent-profile'],
     [{agent: 'future'}, {}, 'invalid-agent-type'],
-    [{agent: 'future', role: 'acceptance'}, {}, 'invalid-agent-type'],
+    [{agent: 'future', role: 'lead'}, {}, 'invalid-agent-type'],
     [{agent: 'future', role: 'observer'}, {}, 'invalid-agent-type'],
     [{model: 'only-model'}, {inheritedAgent: null}, 'invalid-agent-type'],
     [{model: '-flag'}, {}, 'invalid-agent-model'],
@@ -98,6 +98,37 @@ test('profile patches validate roles, scopes, IDs and effort and clear dependent
   assert.equal(isAgentEffort('x'.repeat(33)), false);
 });
 
+test('registry retires only obsolete profile keys once and rejects their reuse', async t => {
+  const filename = path.join(await tempDir(t), 'registry.sqlite');
+  const retired = ['worker', 'acceptance', 'slice', 'governance'];
+  const current = AGENT_ROLE_CATALOG.map(({id: role}) => ({scope: repoScope, role, agent: 'codex'}));
+  const original = openProjectStore(filename);
+  for (const record of current) original.putAgentProfile(record);
+  original.close();
+  const db = new DatabaseSync(filename);
+  t.after(() => db.close());
+  const insert = db.prepare('INSERT INTO agent_profiles VALUES (?,?,?)');
+  for (const role of retired) {
+    for (const scope of ['global', repoScope]) {
+      insert.run(scope, role, JSON.stringify({scope, role, agent: 'claude'}));
+    }
+    assert.throws(() => resolveAgentProfile({role}), {code: 'invalid-agent-role'});
+    await assert.rejects(setAgentProfile({role, agent: 'claude'}, {filename}), {code: 'invalid-agent-role'});
+  }
+  const read = openProjectStore(filename, {readOnly: true});
+  assert.equal(read.agentProfiles().length, current.length + 8);
+  read.close();
+  const events = () => db.prepare("SELECT count(*) AS n FROM change_stream WHERE event_type='agent-profile.deleted'").get().n;
+  for (let i = 0; i < 2; i++) {
+    const store = openProjectStore(filename);
+    try {
+      assert.deepEqual(store.agentProfiles(), [...current].sort((a,b) => a.role.localeCompare(b.role)));
+      assert.equal(events(), 8);
+      assert.throws(() => store.putAgentProfile({scope: 'global', role: 'worker', agent: 'claude'}), {code: 'invalid-agent-role'});
+    } finally { store.close(); }
+  }
+});
+
 test('resolution takes the most specific allowed complete configuration and falls back to the environment', () => {
   const threadId = 'observer-thread';
   const threadScope = 'thread:' + threadId;
@@ -112,12 +143,12 @@ test('resolution takes the most specific allowed complete configuration and fall
       records: records.slice(index), envAgent: 'claude'});
     assert.deepEqual([result.source, result.model, result.effort], [source, records[index].model, 'high']);
   }
-  const agyDefault = {role: 'acceptance', repository, records: [row(repoScope, 'default', 'agy-model', 'antigravity')]};
+  const agyDefault = {role: 'lead', repository, records: [row(repoScope, 'default', 'agy-model', 'antigravity')]};
   assert.deepEqual(
     [resolveAgentProfile(agyDefault).source, resolveAgentProfile(agyDefault).agent, resolveAgentProfile(agyDefault).model],
     ['repository-default', 'antigravity', 'agy-model'],
   );
-  const envFallback = {role: 'acceptance', repository, records: []};
+  const envFallback = {role: 'lead', repository, records: []};
   assert.equal(resolveAgentProfile({...envFallback, envAgent: '  antigravity  '}).source, 'env');
   assert.equal(resolveAgentProfile({...envFallback, envAgent: 'antigravity'}).agent, 'antigravity');
   assert.equal(resolveAgentProfile({...envFallback, envAgent: 'codex'}).agent, 'codex');
@@ -240,7 +271,7 @@ test('Orca discovery normalizes installed agents and model metadata, caches succ
 
   const provider = { listInstalledAgents() { throw Error('offline'); }, listModels() { throw Error('offline'); } };
   assert.ok((await agentCatalog({ provider })).agents.every(item => item.installed === null));
-  assert.equal((await listRoleAgentModels({ provider, agent: 'codex', role: 'worker' })).source, 'unavailable');
+  assert.equal((await listRoleAgentModels({ provider, agent: 'codex', role: 'lead' })).source, 'unavailable');
 });
 
 test('an older Orca probe cannot overwrite a forced refresh that finishes first', async () => {
@@ -451,13 +482,14 @@ test('project agents CLI and its independent 4330 server use the same registry',
   for (const effort of ['turbo', 'ultracode']) {
     await assert.rejects(agents('configure', 'observer', ...scoped, '--model', 'local-cli', '--effort', effort), /不支持思维强度/);
   }
-  const draft = await agents('configure', 'worker', ...scoped, '--model', 'custom/model', '--effort', 'high');
+  await assert.rejects(agents('configure', 'worker', ...scoped, '--agent', 'codex'), /未知 Agent 角色/);
+  const draft = await agents('configure', 'lead', ...scoped, '--model', 'custom/model', '--effort', 'high');
   assert.deepEqual([draft.override.agent, draft.override.model, draft.override.effort], ['codex', 'custom/model', 'high']);
   const review = await agents('configure', 'review', ...scoped, '--model', 'reviewer', '--effort', 'medium');
   assert.deepEqual([review.effective.agent, review.effective.model, review.effective.effort], ['codex', 'reviewer', 'medium']);
-  const reset = await agents('reset', 'worker', ...scoped);
+  const reset = await agents('reset', 'lead', ...scoped);
   assert.deepEqual([reset.override, reset.effective.source], [null, 'global-default']);
-  await assert.rejects(agents('reset', 'worker', '--agent', 'claude'), /项目管理/);
+  await assert.rejects(agents('reset', 'lead', '--agent', 'claude'), /项目管理/);
 
   const child = spawn(process.execPath, ['bin/project.mjs', 'communication', 'serve', '--port', '0'], {
     cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'],
@@ -565,7 +597,7 @@ test('4330 authorizes profile reads and commits idempotent scoped writes with ch
   assert.equal((await post(review, reader)).status, 403);
   assert.equal((await post({...review, operationKey: undefined})).status, 400);
   assert.equal((await post({...review, scope: 'global'})).status, 422);
-  assert.equal((await post({role: 'worker', scope: 'global', agent: 'codex', operationKey: 'global'})).status, 403);
+  assert.equal((await post({role: 'lead', scope: 'global', agent: 'codex', operationKey: 'global'})).status, 403);
   const first = await post(review);
   assert.equal(first.status, 200);
   const receipt = await first.json();

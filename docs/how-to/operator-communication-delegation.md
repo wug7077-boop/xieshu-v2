@@ -90,7 +90,7 @@ JSON
 
 受管普通工单的交付会话用 `XIESHU_CANDIDATE` 交卷后，原登记 Run 按交卷的完整 SHA 按仓库设置派发独立审查 Agent。工作流收取原派发邮箱中经核对的完整结论，再发布这个 SHA。返工或整合产生新 SHA 时，沿同一工单重新审查。工作台在「等待独立审查」显示当前候选；暂停派审期间候选继续等待，恢复后自动接续。
 
-在「Agent 配置」选中仓库和审查角色，维护 Agent、模型与强度。页面从 Orca 读取模型目录，也支持手动填入模型 ID。可通过 `POST /v1/agents/profiles` 或 `project agents configure` 保存。每笔委托登记时固定本次配置，修改影响之后的派审。停损轮次在「容器配置」的项目及单 PR 容器编排区设置，字段为 `review.maxReviewRounds`。
+在「Agent 配置」选中仓库和审查角色，维护 Agent、模型与强度。页面从 Orca 读取模型目录，也支持手动填入模型 ID。可通过 `POST /v1/agents/profiles` 或 `project agents configure` 保存。编排在新建审查会话时读取 `review` 配置，修改不影响已经启动的会话。停损轮次在「容器配置」的项目及单 PR 容器编排区设置，字段为 `review.maxReviewRounds`。
 
 ```sh
 npm run project -- agents configure review --repository owner/repo --agent claude --model sonnet

@@ -18,6 +18,13 @@ function stop(code, message) {
   throw Object.assign(new Error(message), { code, retryable: false });
 }
 
+const sessionProfiles = new Map([
+  ['coder', 'delivery'],
+  ['reviewer', 'review'],
+  ['researcher', 'investigation'],
+  ['lead', 'lead'],
+]);
+
 function sameProject(id, repository) {
   return typeof id === 'string' && id.toLowerCase() === 'github:' + repository.toLowerCase();
 }
@@ -50,7 +57,7 @@ function deliveryPathPolicy(registry, project, workflowId) {
   }, { mode: 'open' });
 }
 
-async function planDelivery(registry, run, host) {
+async function planDelivery(registry, run, host, profileRole) {
   const project = activeProject(registry, run.repository);
   const { issue } = run.context;
   if (!Number.isSafeInteger(issue) || issue < 1) stop('issue-required', '单 PR 交付需要已登记项目的工单号');
@@ -67,7 +74,7 @@ async function planDelivery(registry, run, host) {
   const plan = await planIssueWorktree({
     repository, issue, workflowId, baseBranch, issueTitle: observed.title, issueCard: card,
     allowedPaths: pathPolicy.allowlist, pathMode: pathPolicy.mode, pathPolicyDigest: pathPolicy.digest,
-    agentProfile: resolveRoleAgentProfile(registry, 'delivery', { repository }),
+    agentProfile: resolveRoleAgentProfile(registry, profileRole, { repository }),
   }, { run: host.command });
   assertQualityRevision(run,card,plan);
   return registry.transaction(() => {
@@ -172,6 +179,8 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
   }
 
   async function spawnSession({ runId, role, opKey, brief, worktreePath, signal }) {
+    const profileRole = sessionProfiles.get(role);
+    if (!profileRole) stop('unknown-session-role', '未知编排会话角色：' + role);
     const run = store.getRun(runId);
     const step = readStep(store, runId);
     if (role === 'coder') {
@@ -179,7 +188,7 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
       const recover = Boolean(plan);
       if (step.pendingOpKey && (!plan || step.pendingOpKey !== opKey)) stop('missing-launch-plan', '缺少原始建树计划，须核对原回执');
       if (!plan) {
-        try { plan = await planDelivery(registry, run, { command: exec, readIssue }); }
+        try { plan = await planDelivery(registry, run, { command: exec, readIssue }, profileRole); }
         catch (error) { throw Object.assign(error, { retryable: false }); }
       }
       const { pathPolicy } = store.getRun(runId).context;
@@ -203,7 +212,7 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
       }
     };
     if (step.pendingOpKey !== opKey) checkInvestigation();
-    const profile = resolveRoleAgentProfile(registry, role === 'reviewer' ? 'review' : 'investigation', { repository });
+    const profile = resolveRoleAgentProfile(registry, profileRole, { repository });
     const cwd = worktreePath ?? (await sourceRepo(repository, exec)).path;
     const { result: { worktree } } = await orca(exec, ['worktree', 'show', '--worktree', 'path:' + cwd], cwd);
     if (!worktree?.identity?.key || !sameProject(worktree.projectId,repository) || worktree.path !== cwd ||

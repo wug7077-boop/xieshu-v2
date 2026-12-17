@@ -540,7 +540,7 @@ async function delegateOne(ctx, request, scope, slot, selection) {
     }
     const proposed = fullReview && currentIssueReview(records, owner);
     let settings;
-    const assigneeProfile = () => settings ??= resolveRoleAgentProfile(store, scope.review ? 'review' : 'worker', {
+    const assigneeProfile = () => settings ??= resolveRoleAgentProfile(store, scope.review ? 'review' : 'delivery', {
       repository: ctx.binding.repository, strictEnv: !scope.review,
     });
     const existing = prior(records, proposed, assigneeProfile);

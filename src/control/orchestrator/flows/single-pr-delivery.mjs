@@ -99,7 +99,6 @@ export const singlePrDeliveryFlow = {
         store, run, role: 'coder', writable: true,
         worktreePath: ctx.worktreePath,
         brief: ctx.brief,
-        model: run.configSnapshot?.coderModel ?? null,
         pendingOpKey: step.pendingOpKey ?? `open:${run.runId}`,
         signal,
       }));
@@ -185,7 +184,6 @@ export const singlePrDeliveryFlow = {
           store, run, role: 'reviewer', writable: false,
           worktreePath: ctx.worktreePath,
           brief: `独立审查候选 ${ctx.sha}（基线 ${ctx.baseSha}）`,
-          model: run.configSnapshot?.reviewerModel ?? null,
           pendingOpKey: step.pendingOpKey ?? `review:${run.runId}:${ctx.sha}:${ctx.reviewRedispaches}`,
           signal,
         }));

@@ -66,7 +66,7 @@ npm run workbench -- --profile project-admin
 
 ### 容器配置工作台与本地 CLI
 
-用 `npm run workbench -- --profile container-config` 打开 <http://127.0.0.1:4328/xieshu/config/>。随 `observe` 和 `experiment` 装配时也可从左侧导航进入，其他 profile 可加 `--container-config`。在容器页查看编排策略、容器与项目护栏、项目澄清、平台偏好和只读 Floor。在「Agent 管理」维护各角色的 Agent、模型和强度。本地 Hook 与注入使用三层配置和平台 Floor。
+用 `npm run workbench -- --profile container-config` 打开 <http://127.0.0.1:4328/xieshu/config/>。随 `observe` 和 `experiment` 装配时也可从左侧导航进入，其他 profile 可加 `--container-config`。在容器页查看编排策略、容器与项目护栏、项目澄清、平台偏好和只读 Floor。在[「Agent 管理」](workbenches.md#agent-配置)维护各角色的 Agent、模型和强度。升级前先备份用户级登记库并停止旧版写入。新版首次以可写方式初始化时自动移除 `worker`、`acceptance`、`slice`、`governance` 的角色配置，保留工单历史和只读验收护栏。本地 Hook 与注入使用三层配置和平台 Floor。
 
 本地 CLI 直连控制端登记库，在 4328 和 4330 均关闭时仍可用。用 `--state <path>` 指定登记库，`--json` 输出紧凑 JSON。`config show --json` 在原有声明、覆盖、有效值、来源与修订号之外同时返回当前作用域或业务类型适用的字段说明 `fields`；`set` / `unset` 写回执不含 `fields`。
 

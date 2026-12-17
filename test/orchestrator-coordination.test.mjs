@@ -101,7 +101,7 @@ function managedFixture(t) {
   const path = '/fixture';
   const worktree = { id: 'fixture', path, identity: { key: 'wt2:fixture' }, projectId: 'github:' + repository };
   const sessionId = '11111111-1111-4111-8111-111111111111';
-  const host = { prompts, state: 'done', reads: 0 };
+  const host = { prompts, profiles: [], state: 'done', reads: 0 };
   async function command(program, args) {
     if (program === 'git') return 'https://github.com/' + repository + '.git';
     const reply = result => JSON.stringify({ ok: true, result });
@@ -110,6 +110,7 @@ function managedFixture(t) {
         gitRemoteIdentity: { remoteName: 'origin', canonicalKey: 'github.com/' + repository } }] });
       case 'worktree show': return reply({ worktree });
       case 'agent launch':
+        host.profiles.push(args.slice(args.indexOf('--agent'), args.indexOf('--surface')));
         prompts.push(args[args.indexOf('--prompt') + 1]);
         return reply({ worktreeId: worktree.id, outcome: { kind: 'structured', sessionId }, prompt: { outcome: 'journaled' } });
       case 'agent read':
@@ -126,6 +127,26 @@ function managedFixture(t) {
   return Object.assign(f, { host });
 }
 
+test('Lead uses its own profile or default and never inherits investigation', async t => {
+  for (const override of [false, true]) {
+    const f = managedFixture(t);
+    f.host.state = 'working';
+    const scope = 'repository:' + repository;
+    f.registry.putAgentProfile({scope, role: 'default', agent: 'claude', model: 'base'});
+    f.registry.putAgentProfile({scope, role: 'investigation', agent: 'codex', model: 'facts'});
+    if (override) f.registry.putAgentProfile({scope, role: 'lead', agent: 'antigravity', model: 'plan', effort: 'high'});
+    const id = f.start(parentFlow, {title: '拆解任务'});
+    await f.tick();
+    assert.deepEqual(f.host.profiles, [override
+      ? ['--agent', 'antigravity', '--model', 'plan', '--effort', 'high']
+      : ['--agent', 'claude', '--model', 'base']]);
+    await assert.rejects(f.adapters.orca.spawn({
+      store: f.store, run: f.store.getRun(id), role: 'unknown', writable: false,
+    }), {code: 'unknown-session-role'});
+    assert.equal(f.host.profiles.length, 1);
+  }
+});
+
 async function openProposal(f) {
   const id = f.start('clarification', proposal);
   await f.tick();
@@ -136,6 +157,7 @@ async function openProposal(f) {
 
 test('调查卡绑定主题、版本和完整范围，批准后只向独立只读子任务派发所示简报', async t => {
   const f = managedFixture(t);
+  f.registry.putAgentProfile({scope: 'global', role: 'investigation', agent: 'codex', model: 'facts', effort: 'high'});
   const { id, wait, decision } = await openProposal(f);
   assert.equal(wait.binding.draftVersion, 3);
   assert.match(wait.binding.scopeDigest, /^[a-f0-9]{64}$/);
@@ -154,6 +176,7 @@ test('调查卡绑定主题、版本和完整范围，批准后只向独立只�
   assert.equal(kid.status, 'completed');
   assert.equal(f.store.listAgentSessions(kid.runId)[0].role, 'researcher');
   assert.equal(f.store.listAgentSessions(id).length, 0);
+  assert.deepEqual(f.host.profiles, [['--agent', 'codex', '--model', 'facts', '--effort', 'high']]);
   assert.equal(f.host.prompts.length, 1);
   assert.ok(f.host.prompts[0].includes('\n' + proposal.investigationScope.brief + '\n'));
   assert.equal(f.store.latestArtifact(id, 'investigation_findings').payload.items[0].id, 'doc');

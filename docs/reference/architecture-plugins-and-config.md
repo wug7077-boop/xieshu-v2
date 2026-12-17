@@ -30,9 +30,9 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 L0 的角色目录声明可选 Agent、作用域和可用强度。每层配置给出完整的 Agent、模型和强度组合。L1 的 Orca 目录适配器核对源仓库，统一经公开 CLI（`orca agent installed` / `orca agent models --agent <id> [--worktree <selector>] --json --environment local`）读取安装状态与实时模型元数据（仅接受 `probe` / `live-session` 实时源），按 CLI 上下文、仓库/工作树与 Agent 隔离 20 秒成功缓存，强制刷新仅绕过本地缓存；目录发现失败或旧版无此子命令时返回不可用，控制端仍可读取和保存手动配置的模型 ID。[角色契约](../../src/platform/contracts/agent-profiles.mjs) · [Orca 目录适配器](../../src/agents/agent-catalog.mjs)
 
-控制端从 SQLite 的 `agent_profiles` 按作用域和角色查询。在同一角色下依次取观察者事项覆盖、仓库覆盖和全局覆盖，其后取仓库和全局的 `default`，最后检查 `XIESHU_ORCA_AGENT` 并回退内置 Claude。Claude、Codex 与 Antigravity 在全部受管角色（含只读验收与观察者核对）上对称开放，观察者仍按各端 CLI 能力过滤思维强度并拒绝会话专属档位。`agent_profiles` 是 Agent、模型与强度的唯一权威源。审查停损轮次由项目默认和单 PR 容器覆盖中的 `review.maxReviewRounds` 管理，可通过「项目配置」的编排区或配置 CLI/API 写入。`change_stream` 的快照与增量仅向有对应范围授权的 `workbench` 或 `operator` 发布 `agent-profile` 数据。[控制端用例](../../src/control/agent-profiles.mjs) · [登记库](../../src/control/project-store.mjs)
+控制端从 SQLite 的 `agent_profiles` 按作用域和角色查询。在同一角色下依次取观察者事项覆盖、仓库覆盖和全局覆盖，其后取仓库和全局的 `default`，最后检查 `XIESHU_ORCA_AGENT` 并回退内置 Claude。Claude、Codex 与 Antigravity 在全部受管角色上对称开放，观察者仍按各端 CLI 能力过滤思维强度并拒绝会话专属档位。`agent_profiles` 是 Agent、模型与强度的唯一权威源。审查停损轮次由项目默认和单 PR 容器覆盖中的 `review.maxReviewRounds` 管理，可通过「项目配置」的编排区或配置 CLI/API 写入。`change_stream` 的快照与增量仅向有对应范围授权的 `workbench` 或 `operator` 发布 `agent-profile` 数据。[控制端用例](../../src/control/agent-profiles.mjs) · [登记库](../../src/control/project-store.mjs)
 
-单工单实施与多 Agent 协作在开工 `config_snapshot` 中固定配置，委托、审查和调查使用各自的原委托或批准快照。派审复用预派记录时同时核对 Agent、模型、强度和候选绑定。回执待核对时沿原 `pending_op_key` 回读。[编排守护进程](../../src/control/orchestrator/daemon.mjs) · [委托](../../src/control/issue-delegation.mjs) · [登记准入](../../src/control/project-admission.mjs)
+[Orca 会话适配器](../../src/control/orchestrator/adapters/managed-orca.mjs)将 `coder`、`reviewer`、`researcher`、`lead` 分别映射到 `delivery`、`review`、`investigation`、`lead`，未知会话角色在启动前被拒绝。实施会话建树时把选择写入计划，其他会话在启动时读取对应配置。已有会话继续复用，回执待核对时沿原 `pending_op_key` 回读。通信模块在已启用核对的事项上单独读取 `observer`。[编排守护进程](../../src/control/orchestrator/daemon.mjs) · [委托](../../src/control/issue-delegation.mjs) · [登记准入](../../src/control/project-admission.mjs)
 
 ### 配置退役预检
 
