@@ -74,7 +74,7 @@ function renderList() {
   list.replaceChildren();
   const visible = previews.filter(row => filter === 'all' || row.status === filter);
   empty.hidden = Boolean(visible.length);
-  empty.textContent = !repository ? '暂无已登记的仓库。' : '没有符合筛选条件的调查。';
+  empty.textContent = !repository ? '请选择项目以查看调查。' : '没有符合筛选条件的调查。';
   for (const preview of visible) {
     const row = list.insertRow();
     row.insertCell().textContent = preview.objective;
@@ -167,6 +167,7 @@ async function openPreview(decisionId) {
     const preview = await request('review', repository, {decisionId});
     if (attempt !== opening) return;
     current = preview;
+    if (globalThis.workbench) history.replaceState(null,'',workbench.href('investigations',repository,{decision:decisionId}));
     const row = previews.find(item => item.decisionId === decisionId);
     if (row) Object.assign(row, {status: preview.status, dispatch: preview.dispatch, findingsCount: (preview.findings ?? []).length});
     renderList();
@@ -210,6 +211,7 @@ async function refreshProgress() {
     const preview = await request('review', repository, {decisionId: row.decisionId});
     if (selected !== current) return;
     current = preview;
+    if (globalThis.workbench) history.replaceState(null,'',workbench.href('investigations',repository,{decision:decisionId}));
     renderPreview(preview);
   } catch {
     // 后台回读失败时保留上次的回执，下次可见时继续回读。
@@ -252,6 +254,7 @@ async function loadQueue() {
 }
 
 repositoryPicker.addEventListener('change', () => {
+  if (globalThis.workbench) return location.assign(workbench.href('investigations',repositoryPicker.value));
   repository = repositoryPicker.value;
   const url = new URL(location.href);
   url.searchParams.set('repository', repository);
@@ -275,10 +278,11 @@ try {
   const params = new URLSearchParams(location.search);
   const requested = params.get('repository');
   repository = repositories.find(repo => repo === requested) ??
-    repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase()) ?? repositories[0] ?? '';
+    repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase()) ?? (requested || globalThis.workbench ? '' : repositories[0]) ?? '';
+  if (!repository) repositoryPicker.add(new Option(requested ? '该项目暂无调查权限' : '请选择项目', ''));
   for (const repo of repositories) repositoryPicker.add(new Option(repo, repo));
   repositoryPicker.value = repository;
-  repositoryPicker.disabled = !repository;
+  repositoryPicker.disabled = !repositories.length;
   refresh.disabled = !repository;
   await loadQueue();
 } catch (error) {

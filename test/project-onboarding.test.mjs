@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { parse as parseYaml } from 'yaml';
-import { admitProjectTask, projectIssueMode } from '../src/control/project-admission.mjs';
+import { admitProjectTask, managedProjectPin, projectIssueMode } from '../src/control/project-admission.mjs';
 import { inspectWiring, isReadinessBlocker, projectHealth } from '../src/control/project-health.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
@@ -77,6 +77,23 @@ async function fixture(t, {workflow = originalWorkflow} = {}) {
     }});
   return {filename, service, store, files, remote, request, pulls, writes, setWriters: next => { writers = next; }};
 }
+
+test('新预留不记录旧引擎地址，旧预留按原清单回读', async t => {
+  const {filename, store, service} = await fixture(t);
+  const env = process.env;
+  process.env = {...env, XIESHU_PROJECT_STATE: filename, TEMPORAL_ADDRESS: 'obsolete'};
+  t.after(() => { process.env = env; });
+  const plan = await service.planOnboard(profile);
+  await service.apply(plan.id);
+  await service.verify(profile.repository, 4, candidate);
+  const operation = {id: 'sample', workflowId: 'sample', type: 'autoSinglePr'};
+  const pin = await admitProjectTask(profile, operation, {filename, health: async () => health});
+  const row = store.operation(profile.repository, operation.id);
+  assert.equal('address' in row, false);
+  store.putOperation(profile.repository, {...row, address: 'legacy'});
+  assert.deepEqual(await managedProjectPin(profile, operation.id), pin);
+  await assert.rejects(managedProjectPin({...profile, job: 'other'}, operation.id), /原项目清单/);
+});
 
 test('managed admission toggles new Issue work and preserves original reservations through pause and exit', async t => {
   const {filename, store, service, writes} = await fixture(t);
@@ -193,7 +210,7 @@ test('each project keeps its own allowlist and every new Issue task pins the set
   assert.deepEqual(registered(intake(18)), strict);
 
   // 模式引入前的登记：续办读回原快照；原登记没有策略的旧 Run 续办时仍不固定策略。
-  const earlier = {...intake(21), onboardPlan: store.get(repository).onboardPlan, address: undefined, state: 'reserved',
+  const earlier = {...intake(21), onboardPlan: store.get(repository).onboardPlan, state: 'reserved',
     managed: {repositoryId: 17, workflowBlob: 'ci-blob',
       pathPolicy: bindPathPolicy(repository, issueTaskId(repository, 21), configured)}};
   store.putOperation(repository, earlier);
@@ -393,7 +410,7 @@ test('recent candidate failure is visible while incompatible merge configuration
     return f.request(repository, endpoint);
   }
   const inspect = () => projectHealth(registered, {
-    request, address: 'fixture:7233', findOrca: async () => ({}), inspectTemporal: async () => ({name: 'Temporal', status: 'pass'}),
+    request, findOrca: async () => ({}), inspectDaemon: async () => ({name: 'xieshu-daemon', status: 'pass'}),
     inspectSender: async () => ({name: '4330 唤醒发件身份', status: 'unknown', detail: 'sender-unavailable'}),
   });
   const healthy = await inspect();

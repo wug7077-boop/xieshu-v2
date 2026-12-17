@@ -35,15 +35,15 @@ export default defineGate({
 });
 ```
 
-`at` 引用时机表，页面按时机分组；新增时机先在时机表登记。`health(context)` 收到控制端解析好的项目登记、Orca 工作树、只读命令读取器与 Temporal 地址。`smoke({standIns})` 只操作自己的临时夹具，`standIns` 是只含替身脚本的目录。两个探针都没有的条目标为待接入。声明不合规、ID 与文件名不一致或重复时，该条目以不可用留在目录并给出原因。浏览器请求不能提供目录或路径。
+`at` 引用时机表，页面按时机分组；新增时机先在时机表登记。`health(context)` 收到控制端解析好的项目登记、Orca 工作树、只读命令读取器和登记库。`smoke({standIns})` 只操作自己的临时夹具，`standIns` 是只含替身脚本的目录。两个探针都没有的条目标为待接入。声明不合规、ID 与文件名不一致或重复时，该条目以不可用留在目录并给出原因。浏览器请求不能提供目录或路径。
 
 [test/fixtures/gate-provider](../../../test/fixtures/gate-provider) 中的扩展 provider 未改动页面和路由，仅设置目录变量即出现在目录、健康与冒烟结果里；同目录的故障 provider 验证探针异常呈现为探针故障。
 
 ## 真实项目健康
 
-入口选择已登记项目和该仓库的 Orca 工作树。探针只读打开项目登记，经控制端解析 Orca identity，再回读原交付 Workflow 的 Temporal 历史。每条结果带读取时间与来源。
+入口选择已登记项目和该仓库的 Orca 工作树。探针只读打开项目登记，经控制端解析 Orca identity，再回读登记库中的编排 Run 事件。每条结果带读取时间与来源。
 
-发布证据从原工单登记绑定的交付子 Run 读取。核对项目、工作树、工单策略摘要，以及活动调度和结果对应的完整候选 SHA。历史先转成规范 JSON。页面保留 `pushInitialCandidate` 和 `publishCandidate` 的已核对拦截与放行事件，显示执行时间、候选和命中规则。缺少地址或连接失败记为未知，Run 尚不存在或尚无匹配活动记为待验证。[历史投影](../../../src/control/gate-publication-evidence.mjs)
+按工单编号或任务标识匹配原 Run，读取 `publishing` 步骤的完成与失败事件，展示候选 SHA、执行时间与拦截规则。尚未匹配到 Run 或发布事件记为待验证，读取异常记为未知。[历史投影](../../../src/control/gate-publication-evidence.mjs)
 
 ## 隔离冒烟
 
@@ -66,7 +66,7 @@ export default defineGate({
 
 ## 装配、卸载与边界
 
-- bundle `@xieshu-v2/gate-diagnostics` 注入本机 `webServer`，可用 `--profile gate-diagnostics` 独立启动，或加 `--gate-diagnostics` 与其他页面组合。配置为可信协枢控制树的绝对 `repository`，可选 `statePath` 与 `temporalAddress`。
+- bundle `@xieshu-v2/gate-diagnostics` 注入本机 `webServer`，可用 `--profile gate-diagnostics` 独立启动，或加 `--gate-diagnostics` 与其他页面组合。配置为可信协枢控制树的绝对 `repository`，可选 `statePath`。
 - 页面只提交仓库全名、`wt2:` 开头的工作树 identity 和门禁 ID。只读入口拒绝写入；冒烟只接受同源的 JSON POST，请求体上限 4 KB。
 - 探针不安装、启停、提交、推送或合并，不向真实会话发送消息，也不写入项目登记、远程 Git、GitHub 或现有交付 Run。
 - 停用插件关闭路由、撤下导航，并等待已经接收的命令结束。诊断不持有安装状态，卸载不改变工作树；重新装配读回同一登记。
@@ -74,7 +74,7 @@ export default defineGate({
 ## 已知限制
 
 - 发布证据只覆盖普通工单。切片与治理工作树没有独立发布 Run，诊断对它们报告不可用。
-- 发布执行证据需要宿主或原工单登记提供 Temporal 地址。
+- 发布执行证据在同仓最近 50 条 Run 中匹配工单，并读取该 Run 的前 500 条事件。
 - 目录已支持提交前与合并前分组，这两个阶段暂未注册诊断 provider。
 - 发布冒烟只覆盖首次发布。替身只模拟工单读取、空的 PR 列表和一次工作树身份读取，已有 PR、返修与合并不在冒烟范围内。
 - 额外的 provider 目录来自可信控制端的环境变量，页面不提供配置入口。

@@ -155,6 +155,7 @@ async function run() {
   renderCatalog();
   el('mode').textContent = `${catalog.gates.length} 个 provider · ${catalog.gates.filter(gate => gate.status === 'ready').length} 个可诊断`;
   el('project').addEventListener('change', () => {
+    globalThis.workbench?.select(el('project').value);
     const revision = ++selectionRevision;
     el('health').textContent = '请选择工作树后核对健康。';
     loadWorktrees().catch(error => { if (revision === selectionRevision) el('health').textContent = error.message; });
@@ -181,6 +182,11 @@ async function run() {
     const projects = await request('api/projects');
     el('project').replaceChildren(new Option(projects.length ? '请选择项目' : '暂无已登记项目', ''),
       ...projects.map(row => new Option(`${row.repository}（${row.state}）`, row.repository)));
+    const repo = globalThis.workbench?.selected();
+    if (repo && projects.some(row => row.repository === repo)) {
+      el('project').value = repo;
+      await loadWorktrees();
+    }
   } catch (error) {
     el('health').textContent = error.message;
   }

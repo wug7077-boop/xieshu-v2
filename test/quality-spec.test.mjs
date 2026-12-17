@@ -258,7 +258,7 @@ test('门禁诊断与提交前检查的独立装配分别注册、释放本插�
     const html = await response.text();
     if (profile === 'precommit') {
       assert.match(html,/id="precommit"/);
-      assert.doesNotMatch(html,/href="\/xieshu\/precommit\/"/);
+      assert.match(html,/href="\/xieshu\/precommit\/"/);
     } else assert.ok(html.includes('/xieshu/' + profile + '/'));
     await fibers.get(config.dsh.profile.bundles[0]).dispose();
     assert.equal(ctx.get(service),undefined);

@@ -72,7 +72,7 @@ const unexecuted = tag('none', '尚未执行');
 const noRecord = tag('none', '无执行记录');
 const checks = {passed: tag('pass', '已通过', 'ok'), failed: tag('block', '未通过', 'bad'),
   pending: tag('wait', '待通过', 'warn'), stale: tag('wait', '候选已变化', 'warn')};
-const sources = {index: '签收索引', history: '签收的 Temporal 历史', live: 'Temporal 在线历史'};
+const sources = {index: '签收索引', history: '签收的 Temporal 历史', live: '旧版 Temporal 运行记录'};
 
 function policyRules(policy) {
   if (!policy) return '—';

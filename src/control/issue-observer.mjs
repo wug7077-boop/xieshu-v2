@@ -27,7 +27,6 @@ export function issueObserver(store, {
   findWorktree = observerWorktree, listAgents = observerAgents, supports = canRunObserver,
   observe = runObserver, readDelivery = readLiveDelivery,
   statePath = process.env.XIESHU_PROJECT_STATE,
-  temporalAddress = process.env.TEMPORAL_ADDRESS,
   now = () => new Date().toISOString(),
 } = {}) {
   const running = new Set();
@@ -88,16 +87,16 @@ export function issueObserver(store, {
           request.issue === thread.issue && request.workflowId === thread.threadId))) return intake;
   }
 
-  async function execute(check, thread, ledger, address) {
+  async function execute(check, thread, ledger) {
     const {target, listStatus, agents} = await choices(thread);
     const agent = agents.find(item => item.id === check.agent.id);
     const unavailable = listStatus !== 'available' ? listStatus
       : !agent ? 'type-unavailable' : !agent.runnable ? 'runner-unavailable' : null;
-    const delivery = address
-      ? await Promise.resolve().then(() => readDelivery(thread, address)).catch(() => null)
+    const delivery = statePath
+      ? await Promise.resolve().then(() => readDelivery(thread, statePath)).catch(() => null)
       : null;
     if (controller.signal.aborted || Date.parse(now()) >= check.expiresAt) return;
-    const input = observerInput(ledger, check.trigger, delivery, Boolean(address));
+    const input = observerInput(ledger, check.trigger, delivery, Boolean(statePath));
     const evidence = {evidence: input.evidence, receipts: input.receipts, deliveryRead: input.deliveryRead};
     let result;
     if (unavailable) {
@@ -139,17 +138,17 @@ export function issueObserver(store, {
       const reservation = reservationFor(thread);
       const ledger = observerLedger(thread, store.communicationEvents(thread.threadId), reservation?.intakeRequest?.issueCard, proposed);
       store.putObserverCheck(check);
-      return {check, ledger, address: statePath ?? reservation?.address ?? temporalAddress ?? null};
+      return {check, ledger};
     }
     const claimed = inTransaction ? claim() : store.transaction(claim);
     if (!claimed) return null;
     if (claimed.ledger) {
-      const {check, ledger, address} = claimed;
+      const {check, ledger} = claimed;
       // Delivery preparation claims inside the original communication transaction. Start after it commits.
       const pending = Promise.resolve().then(() => {
         if (!controller.signal.aborted &&
             store.observerCheck(check.threadId, check.trigger, check.operationKey)?.id === check.id) {
-          return execute(check, thread, ledger, address);
+          return execute(check, thread, ledger);
         }
       }).catch(() => {
         if (!controller.signal.aborted) {

@@ -60,6 +60,55 @@ function errorMessage(error) {
   return error?.code === 'ENOENT' ? 'missing-file' : 'unreadable-source';
 }
 
+// Resolve only object ids from the pinned tree. Limit both the request count and
+// the total uncompressed response, including a header and newline per blob.
+async function gitBatch(repository, args, ids, limit) {
+  const child = execFile('git', ['-C', repository, 'cat-file', ...args], {encoding: 'buffer', maxBuffer: limit});
+  // An early exit (e.g. missing repository) is reported by execFile.
+  child.child.stdin.on('error', () => {});
+  child.child.stdin.end(ids.join('\n') + '\n');
+  return (await child).stdout;
+}
+
+async function archiveEntries(repository, ref, warnings) {
+  const {stdout} = await execFile('git', ['-C', repository, 'ls-tree', '-rl', ref, '--', 'runs'], {maxBuffer: 8 * 1024 * 1024});
+  const entries = [];
+  let batch = [], bytes = 0;
+  async function flush() {
+    if (!batch.length) return;
+    const response = await gitBatch(repository, ['--batch'], batch.map(row => row.oid), bytes + batch.length * 128);
+    let offset = 0;
+    for (const {oid, size, gitPath} of batch) {
+      const end = response.indexOf(10, offset);
+      if (end < 0 || response.toString('ascii', offset, end) !== `${oid} blob ${size}` ||
+          response[end + 1 + size] !== 10) throw new Error('invalid archive batch');
+      const raw = response.subarray(end + 1, end + 1 + size);
+      offset = end + 2 + size;
+      try {
+        const manifest = parseJson(raw, 'archive manifest', MAX_MANIFEST_BYTES);
+        if (typeof manifest?.status !== 'string') continue;
+        const [, commit, run] = gitPath.match(ARCHIVE_MANIFEST);
+        const record = typeof manifest.id === 'string' ? manifest : {...manifest, id: run};
+        entries.push({key: keyFor(record, manifest.id ? '' : `${commit}/${run}`), ...listSummary(record, run),
+          source: 'archive', oid, full: false});
+      } catch { warnings.push('archive-manifest-invalid'); }
+    }
+    batch = [];
+    bytes = 0;
+  }
+  for (const line of stdout.split('\n')) {
+    const row = line.match(/^100[0-7]{3} blob ([0-9a-f]{40,64}) +(\d+)\t(.+)$/);
+    if (!row || !ARCHIVE_MANIFEST.test(row[3])) continue;
+    const size = Number(row[2]);
+    if (size > MAX_MANIFEST_BYTES) { warnings.push('archive-manifest-invalid'); continue; }
+    if (batch.length >= 128 || bytes + size > 12 * 1024 * 1024) await flush();
+    batch.push({oid: row[1], size, gitPath: row[3]});
+    bytes += size;
+  }
+  await flush();
+  return entries;
+}
+
 export function createCatalog({ roots = [], repository } = {}) {
   if (!Array.isArray(roots) || roots.some(root => typeof root !== 'string' || !path.isAbsolute(root))) {
     throw new TypeError('roots must contain absolute paths');
@@ -68,18 +117,27 @@ export function createCatalog({ roots = [], repository } = {}) {
   let indexByKey;
   let refreshPromise;
   const subjectBySha = new Map();
+  let archiveCache;
 
   // Display names are best-effort: a commit missing from this clone keeps its SHA.
-  async function commitSubject(sha) {
-    if (typeof sha !== 'string' || !SHA.test(sha)) return null;
-    if (subjectBySha.has(sha)) return subjectBySha.get(sha);
-    let subject = null;
-    try {
-      const { stdout } = await execFile('git', ['-C', repository, 'show', '-s', '--format=%s', sha], { maxBuffer: 64 * 1024 });
-      subject = safeSubject(stdout);
-    } catch {}
-    subjectBySha.set(sha, subject);
-    return subject;
+  async function readSubjects(ids) {
+    for (let i = 0; i < ids.length; i += 128) {
+      const group = ids.slice(i, i + 128);
+      try {
+        const types = await gitBatch(repository, ['--batch-check=%(objecttype)'], group, 64 * 1024);
+        const lines = types.toString('utf8').split('\n');
+        const commits = group.filter((_, j) => lines[j] === 'commit');
+        if (commits.length) {
+          const {stdout} = await execFile('git', ['-C', repository, 'log', '--no-walk=unsorted',
+            '--no-show-signature', '--format=%H%x00%s', ...commits, '--'], {maxBuffer: 8 * 1024 * 1024});
+          for (const line of stdout.split('\n')) {
+            const [sha, subject] = line.split('\0');
+            if (commits.includes(sha)) subjectBySha.set(sha, safeSubject(subject));
+          }
+        }
+        for (const sha of group) if (!subjectBySha.has(sha)) subjectBySha.set(sha, null);
+      } catch { /* A later refresh can retry transient Git failures. */ }
+    }
   }
 
   async function snapshot() {
@@ -120,23 +178,15 @@ export function createCatalog({ roots = [], repository } = {}) {
       for (const candidateRef of ['refs/remotes/origin/experiment-history', 'refs/heads/experiment-history']) {
         try {
           const { stdout } = await execFile('git', ['-C', repository, 'rev-parse', '--verify', candidateRef], { maxBuffer: 16 * 1024 });
-          if (/^[0-9a-f]{40,64}\n?$/.test(stdout)) { ref = candidateRef; break; }
+          if (/^[0-9a-f]{40,64}\n?$/.test(stdout)) { ref = stdout.trim(); break; }
         } catch {}
       }
-      if (ref) {
-        const { stdout } = await execFile('git', ['-C', repository, 'ls-tree', '-r', '--name-only', ref], { maxBuffer: 4 * 1024 * 1024 });
-        for (const gitPath of stdout.split('\n').filter(p => ARCHIVE_MANIFEST.test(p))) {
-          try {
-            const { stdout: raw } = await execFile('git', ['-C', repository, 'show', `${ref}:${gitPath}`], { maxBuffer: MAX_MANIFEST_BYTES + 1024 });
-            const manifest = parseJson(Buffer.from(raw), 'archive manifest', MAX_MANIFEST_BYTES);
-            if (!manifest || typeof manifest !== 'object' || typeof manifest.status !== 'string') continue;
-            const [, archiveCommit, archiveRun] = gitPath.match(ARCHIVE_MANIFEST);
-            const archiveIdentity = `${archiveCommit}/${archiveRun}`;
-            const archiveManifest = typeof manifest.id === 'string' ? manifest : { ...manifest, id: archiveRun };
-            const summary = listSummary(archiveManifest, archiveRun);
-            entries.push({ key: keyFor(archiveManifest, manifest.id ? '' : archiveIdentity), ...summary, source: 'archive', manifest: archiveManifest, gitPath, ref, full: false });
-          } catch { warnings.push('archive-manifest-invalid'); }
-        }
+      if (ref && archiveCache?.ref === ref) {
+        entries.push(...archiveCache.entries);
+      } else if (ref) {
+        const archived = await archiveEntries(repository, ref, warnings);
+        entries.push(...archived);
+        if (!warnings.includes('archive-manifest-invalid')) archiveCache = {ref, entries: archived};
       }
     } catch { warnings.push('archive-unavailable'); }
 
@@ -160,11 +210,15 @@ export function createCatalog({ roots = [], repository } = {}) {
 
   async function list() {
     const { entries, warnings } = await refreshIndex();
-    const runs = await Promise.all(entries.map(async ({ key, id, startedAt, status, base, candidate, source }) => ({
+    // A large history must not launch one git process per run at once.
+    const pending = [...new Set(entries.flatMap(entry => [entry.base, entry.candidate]))]
+      .filter(sha => typeof sha === 'string' && SHA.test(sha) && !subjectBySha.has(sha));
+    await readSubjects(pending);
+    const runs = entries.map(({ key, id, startedAt, status, base, candidate, source }) => ({
       key, id, startedAt, status, base, candidate, source,
-      baseSubject: await commitSubject(base),
-      candidateSubject: await commitSubject(candidate),
-    })));
+      baseSubject: subjectBySha.get(base) ?? null,
+      candidateSubject: subjectBySha.get(candidate) ?? null,
+    }));
     return { runs, warnings };
   }
 
@@ -267,6 +321,13 @@ export function createCatalog({ roots = [], repository } = {}) {
       entry = indexByKey?.get(key);
     }
     if (!entry) throw httpError(404, 'run not found');
+    if (entry.source === 'archive') {
+      const {stdout} = await execFile('git', ['-C', repository, 'cat-file', 'blob', entry.oid],
+        {encoding: 'buffer', maxBuffer: MAX_MANIFEST_BYTES + 1024});
+      const manifest = parseJson(stdout, 'archive manifest', MAX_MANIFEST_BYTES);
+      if (typeof manifest.id !== 'string') manifest.id = entry.id;
+      return {...entry, manifest};
+    }
     return entry;
   }
 

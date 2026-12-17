@@ -655,7 +655,7 @@ test('AC3 C2 运行期验证：禁用 DSH 与 Cordis 加载时，控制端观察
     const { openProjectStore } = await import('./src/control/project-store.mjs');
     const { issueObserver } = await import('./src/control/issue-observer.mjs');
     const store = openProjectStore(':memory:');
-    const observer = issueObserver(store, { temporalAddress: '127.0.0.1:7233' });
+    const observer = issueObserver(store);
     await observer.close();
     store.close();
     assert.deepEqual(blocked, []);

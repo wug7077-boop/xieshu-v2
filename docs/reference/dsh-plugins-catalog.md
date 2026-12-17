@@ -22,15 +22,15 @@
 
 ## 项目接入与注入健康
 
-独立的 `@xieshu-v2/project-admin` bundle 注入本机 `webServer`，在 `/xieshu/projects/` 提供页面和路由（独立 profile：`--profile project-admin`，或 `--project-admin` 组合装配）。宿主为 `xieshu-v2-project-admin` 配置可信协枢控制树的绝对 `repository` 路径；可选 `statePath` 须与 `XIESHU_PROJECT_STATE` 指向同一登记，`temporalAddress` 与交付入口共用。
+独立的 `@xieshu-v2/project-admin` bundle 注入本机 `webServer`，在 `/xieshu/projects/` 提供页面和路由（独立 profile：`--profile project-admin`，或 `--project-admin` 组合装配）。宿主为 `xieshu-v2-project-admin` 配置可信协枢控制树的绝对 `repository` 路径；可选 `statePath` 须与 `XIESHU_PROJECT_STATE` 指向同一登记。项目列表与巡检使用 `--summary`，待处理记录只返回任务标识、类型和状态。旧版巡检中已退役的检查项不参与就绪判断，旧快照标为过期。基础项目恢复时使用 `verify` 和 `basic: true`，控制端按登记清单核对项目类型。
 
 - 暂停接单（`action: "pause"`）通过 `@xieshu-v2/daemon-client` 请求 `POST /v1/projects/pause`；接入、验收、巡检、注入与退出经 `project-console` 调用固定 `bin/project.mjs` 命令。写操作须同源确认及目标仓库与完整计划 ID；卸载关闭路由并等待在途命令完成，重装读回原状态。[项目管理插件](../../packages/project-admin/src/index.mjs) · [独立 profile](../../profiles/dsh/project-admin.json) · [控制端入口](../../bin/project.mjs)
-- **工单定稿只读区**：通过 `POST /xieshu/projects/api/projects` 的只读 action `issue-preview` / `issue-diff` / `issue-readback`（仅接受有效 `owner/repo` 与正整数 `issue`，非法输入直接返回 400 且不启动 CLI）经 `project-console` 调用对应 `bin/project.mjs` 命令。三条命令显式剔除全部 `ORCA_*` 环境变量（回读不附带宿主会话 `conversation`）；`issue-preview` 不读取或创建项目登记库，未接入仓库也可使用。页面展示预览结果、逐字段差异、当前定稿决定，以及该项目 `issuePolicy` 与 `admission.requireApprovedRevision` 的生效值和来源；后者只读，与 `@xieshu-v2/container-config` 同宿主装配时链接 `/xieshu/config/`，页面不提供定稿批准或第二处修订准入开关。[定稿面板](../../packages/project-admin/client/issue-finalization.js)
+- **工单定稿只读区**：通过 `POST /xieshu/projects/api/projects` 的只读 action `issue-preview` / `issue-diff` / `issue-readback`（仅接受有效 `owner/repo` 与正整数 `issue`，非法输入直接返回 400 且不启动 CLI）经 `project-console` 调用对应 `bin/project.mjs` 命令。三条命令显式剔除全部 `ORCA_*` 环境变量（回读不附带宿主会话 `conversation`）；`issue-preview` 不读取或创建项目登记库，未接入仓库也可使用。页面展示预览结果、逐字段差异、当前定稿决定，以及该项目 `issuePolicy` 与 `admission.requireApprovedRevision` 的生效值和来源；后者只读，与 `@xieshu-v2/container-config` 同宿主装配时链接 `/xieshu/config/`，修订准入开关只在项目配置修改。「工单管理」另通过 `issue-list` 分页读取已登记仓库的工单，`confirm-revision` 需显式确认并核对具体修订。[定稿面板](../../packages/project-admin/client/issue-finalization.js)
 - **协枢注入健康**：通过 `POST /xieshu/projects/api/projects` 的 `injection-status` / `injection-plan` / `injection-apply` 办理（限定 `project` 或 `user` 作用域、本机回环、同源 JSON、`confirmed: true` 与完整 `planId`）。页面回读三端会话 Hook 配置与运行时授权状态；共享底座可在未选项目时独立管理。保护其他处理器授权与第三方启动器依赖的判定逻辑以源码与单测为准。[路由](../../packages/project-admin/src/http.mjs) · [页面清单](../../packages/project-admin/client/injection.js) · [项目注入架构](architecture-plugins-and-config.md#项目注入与共享底座) · [操作说明](../how-to/project-onboarding.md#受管项目注入)
 
 ## 门禁管理
 
-可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供按交付 Run 回读门禁证据与源仓项目级 Git 钩子的页面（独立 profile：`--profile precommit`，或 `--precommit` 组合装配）；不再注册独立侧边栏菜单，也不再提供工作台路径白名单编辑表单（L1 钩子与黑名单已收口至治理中心 Tab 1，单次 Run 门禁证据归入「真实交付」，路径白名单由控制端 CLI `npm run project -- path-allowlist` 维护）。
+可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供按交付 Run 回读门禁证据与源仓项目级 Git 钩子的页面（独立 profile：`--profile precommit`，或 `--precommit` 组合装配）；在「质量与治理」提供「门禁管理」入口，工作台不提供路径白名单编辑表单（L1 钩子与黑名单已收口至治理中心 Tab 1，单次 Run 门禁证据归入「交付记录」，路径白名单由控制端 CLI `npm run project -- path-allowlist` 维护）。
 
 - 页面以所选交付 Run 为主对象，由同一份规则索引驱动「交付检查」（按提交前/推送前/合并前展示原 Run 执行证据，无证据不标通过）与「项目规则」（只读展示当前项目配置与源仓「项目级 Git 钩子」卡片）。诊断页面由独立 `gate-diagnostics` 插件提供。
 - `api/gate-context` 回读当前配置与固定策略；`api/git-hooks` 的 GET/POST 回读或执行控制端 `git-hooks install|uninstall`；`api/gate-deliveries` / `api/gate-run` / `api/gate-trees` 消费宿主可选 `deliveryRecords` 与工作树指纹比对；旧 `api/gate-allowlist` 已退场。停用插件只撤路由，已安装的源仓 Git 钩子不受影响。[门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [L1 共享 Git 钩子](architecture-guards-and-hooks.md#l1-共享-git-钩子) · [设计与复测](../explanation/design/precommit-smoke.md)
@@ -40,7 +40,7 @@
 `@xieshu-v2/worktrees` 与 `@xieshu-v2/investigations` 各自注入回环 `webServer`（`observe` 和 `experiment` 默认装配，支持独立装卸）。
 
 - 「工作树」的 `GET/HEAD /xieshu/worktrees/api/worktrees` 经 `worktree-inventory` 只读盘点（不接受查询参数，写方法返回 405），显示来源、绑定与命名待补状态；改名由 CLI `worktree-name backfill --apply` / `retry` 办理。
-- 「调查详情」提供 `GET /xieshu/investigations/api/{repositories,channel}` 与同源 JSON `POST /xieshu/investigations/api/investigations/{list,review}` 只读回读；批准接口返回 403，审批沿任务对话或原主会话办理。
+- 「调查研究」提供 `GET /xieshu/investigations/api/{repositories,channel}` 与同源 JSON `POST /xieshu/investigations/api/investigations/{list,review}` 只读回读；批准接口返回 403，审批沿任务对话或原主会话办理。
 
 ## 任务对话
 
@@ -63,7 +63,7 @@
 `@xieshu-v2/container-config` 挂载 `/xieshu/config/` 并登记导航（`observe`/`experiment` 默认装配，支持 `--profile container-config` 或 `--container-config`）。[插件入口](../../packages/container-config/src/index.mjs) · [独立 profile](../../profiles/dsh/container-config.json)
 
 - 通过 `@xieshu-v2/daemon-client` 代理仓库列表、三层配置与 SSE；页面按 4330 读视图随附的 `fields`（名称、`kind`、范围、分组与可编辑标记）通用渲染编排、护栏、项目澄清、平台偏好与只读 Floor，不再在前端硬编码配置路径与范围；4330 未返回 `fields` 时显示明确降级提示且不抛异常；卸载释放路由与代理。4330 暂不可用时 SSE 返回可重试短流，浏览器沿 `Last-Event-ID` 重连并在游标落后时按授权快照重读。
-- 执行配置包括默认启用的 `orca.worktreeDisplayName` 与 `review.dispatchEnabled`、定稿准入 `admission.requireApprovedRevision`、澄清 `clarification.enabled`、项目 Git Hook `gitHooks.installationRequested` 和 Stop `guards.stop.enabled`。审查停损轮次由项目或单 PR 容器的 `review.maxReviewRounds` 管理，审查 Agent 在「Agent 配置」办理。受管写角色的 `pretool-r1-r4` 是只读平台 Floor。[三层配置与本地 CLI](../how-to/project-onboarding.md#容器配置工作台与本地-cli)
+- 执行配置包括默认启用的 `orca.worktreeDisplayName` 与 `review.dispatchEnabled`、定稿准入 `admission.requireApprovedRevision`、澄清 `clarification.enabled`、项目 Git Hook `gitHooks.installationRequested` 和 Stop `guards.stop.enabled`。审查停损轮次由项目或单 PR 容器的 `review.maxReviewRounds` 管理，审查 Agent 在「Agent 管理」办理。受管写角色的 `pretool-r1-r4` 是只读平台 Floor。[三层配置与本地 CLI](../how-to/project-onboarding.md#容器配置工作台与本地-cli)
 - 使用「平台偏好」需先在操作端执行 `npm run project -- communication grant global --role workbench`。[工作台授权步骤](../how-to/operator-communication.md#走通一次往返)
 
 ## 观察者情报

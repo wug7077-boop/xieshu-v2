@@ -1,4 +1,7 @@
 #!/usr/bin/env node
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
@@ -9,6 +12,7 @@ import { parseArgs } from 'node:util';
 import { isValidBranch, isValidRepository, parseProject } from '../src/domain/project.mjs';
 import { isReadinessBlocker } from '../src/control/project-health.mjs';
 import { hookDatabaseMissing } from '../src/control/hook-registry-read.mjs';
+import { api as githubRead } from '../src/github/api.mjs';
 import { previewIssue } from '../src/control/issue-admission.mjs';
 import { communicationSession } from '../src/agents/communication-session.mjs';
 import { approveIssue, diagnoseIssueApproval, readIssueApproval } from '../src/control/issue-approval.mjs';
@@ -31,9 +35,11 @@ const usage = `项目管理
   npm run project -- apply <完整计划 ID> [--repository <owner/repo>]
   npm run project -- verify <owner/repo> <PR 编号> <完整 SHA> [--workflow-blob <已审核的文件 blob SHA>]
   npm run project -- verify <owner/repo>  # 基础项目
-  npm run project -- status [owner/repo]
+  npm run project -- status [owner/repo] [--summary]
   npm run project -- repositories
-  npm run project -- doctor <owner/repo>
+  npm run project -- issue-list <owner/repo> <页码>
+  npm run project -- workflow-diff <owner/repo>
+  npm run project -- doctor <owner/repo> [--summary]
   npm run project -- injection status|plan|apply [<owner/repo> | --user] [--uninstall] [--plan-id <仅 apply，确认完整计划 ID>] [--recover-stale-lease]
   npm run project -- watch [owner/repo] [--interval 300]
   npm run project -- pause <owner/repo>
@@ -87,7 +93,7 @@ const registryCommands = new Set([
 const projectCommands = new Set([
   ...registryCommands, 'communication', 'config', 'agents', 'gate-diagnose', 'clarification', 'clarification-review',
   'clarification-hooks', 'stop-guard-hooks', 'pretool-guard-hooks', 'injection', 'worktree-inventory', 'worktree-name',
-  'repositories', 'gate-context', 'git-hooks', 'issue-preview', 'issue-approve', 'issue-readback',
+  'workflow-diff', 'issue-list', 'repositories', 'gate-context', 'git-hooks', 'issue-preview', 'issue-approve', 'issue-readback',
   'issue-diff', 'governance-local', 'governance',
   'governance-apply', 'code-governance',
 ]);
@@ -105,7 +111,7 @@ const {positionals, values} = communication || config || codeGovernance ? {posit
   help: {type: 'boolean'}, 'node-version': {type: 'string'}, 'control-repo': {type: 'string'},
   'control-branch': {type: 'string'}, 'dependency-workflow': {type: 'string'}, interval: {type: 'string'},
   draft: {type: 'string'}, repository: {type: 'string'}, user: {type: 'boolean'}, uninstall: {type: 'boolean'},
-  'recover-stale-lease': {type: 'boolean'},
+  'recover-stale-lease': {type: 'boolean'}, summary: {type: 'boolean'},
   'plan-id': {type: 'string'}, 'workflow-blob': {type: 'string'}, apply: {type: 'boolean'},
   model: {type: 'string'}, agent: {type: 'string'}, effort: {type: 'string'}, role: {type: 'string'}, refresh: {type: 'boolean'},
 }});
@@ -237,6 +243,24 @@ async function doctor(project, repository, filename) {
   return {...report, injection, injectionWarnings: injection.items.filter(item => item.status !== 'pass')};
 }
 
+// 在子进程输出前缩减工作台结果，避免把工单正文、工作树绑定和历史计划文件带到浏览器。
+function statusView(report, store) {
+  if (!values.summary) return report;
+  const {project: {temporalAddress, writers, ...project}, outstanding, plans, injectionWarnings, ...rest} = report;
+  // 仅按持久化身份核对。未找到运行记录的预留仍需保留，不能推断任务已完成。
+  const resourceCheck = {live:0, terminal:0, unmatched:0};
+  for (const entry of outstanding) {
+    const key = entry.runId ?? entry.workflowId;
+    const run = key && store.orchestrator.getRun(key);
+    if (!run || run.repository !== project.profile.repository) resourceCheck.unmatched++;
+    else if (['failed','completed','cancelled'].includes(run.status)) resourceCheck.terminal++;
+    else resourceCheck.live++;
+  }
+  return {...rest, project, resourceCheck,
+    outstanding: outstanding.map(({workflowId, type, state}) => ({workflowId, type, state})),
+    plans: plans?.map(({id, kind, targetBase}) => ({id, kind, targetBase}))};
+}
+
 async function start(filename, project, store) {
   switch (action + ' ' + (action === 'plan' ? target : '')) {
     case 'plan onboard': {
@@ -266,14 +290,14 @@ async function start(filename, project, store) {
       }
       break;
     case 'status ':
-      return print(project.list(target));
+      return print(project.list(target).map(row => statusView(row,store)));
     case 'doctor ':
       if (target) {
         const report = await doctor(project, target, filename);
         if (report.project.health.checks.some(isReadinessBlocker)) {
           process.exitCode = 1;
         }
-        return print(report);
+        return print(statusView(report,store));
       }
       break;
     case 'watch ': {
@@ -539,6 +563,46 @@ try {
     const store = openProjectStore(await projectStorePath(), {readOnly: true});
     try { print(await projectGitHooks(target, store.get(third))); }
     finally { store.close(); }
+  }
+  else if (action === 'workflow-diff') {
+    if (positionals.length !== 2 || !isValidRepository(target)) throw new Error(usage);
+    const project = (await readRegistrations()).find(row => row.profile.repository === target);
+    const from = project?.workflowBlob;
+    const to = project?.health?.checks.find(check => check.name === '项目接入')?.evidence?.workflowBlob;
+    if (![from,to].every(id => /^[0-9a-f]{40}$/.test(id))) throw new Error('缺少检查文件版本，请重新巡检');
+    // Only use immutable blobs from the same repository as the trusted control checkout.
+    const git = (...args) => promisify(execFile)('git', ['--no-replace-objects', ...args],
+      {encoding:'buffer', maxBuffer:262144, timeout:5000});
+    const origin = await git('remote','get-url','origin').then(({stdout}) => stdout.toString().trim(), () => '');
+    const local = [`https://github.com/${target}.git`, `https://github.com/${target}`, `git@github.com:${target}.git`].includes(origin);
+    const [before,after] = await Promise.all([from,to].map(async id => {
+      if (local) {
+        const buffer = await git('cat-file','blob',id).then(({stdout}) => stdout, () => null);
+        if (buffer && createHash('sha1').update('blob ' + buffer.length + '\0').update(buffer).digest('hex') === id) return buffer;
+      }
+      const file = await githubRead(target,'git/blobs/' + id);
+      if (file.sha !== id || file.encoding !== 'base64' || file.size > 262144) throw new Error('无法核对检查文件内容');
+      return Buffer.from(file.content,'base64');
+    }));
+    const directory = await mkdtemp(path.join(tmpdir(),'xieshu-workflow-'));
+    try {
+      await writeFile(path.join(directory,'registered'),before);
+      await writeFile(path.join(directory,'observed'),after);
+      const {stdout} = await promisify(execFile)('git',['diff','--no-index','--no-ext-diff','--no-textconv','--','registered','observed'],
+        {cwd:directory, maxBuffer:1200000}).catch(error => {
+          if (error.code !== 1) throw error;
+          return error;
+        });
+      print({from,to,diff:stdout || '文件内容一致'});
+    } finally { await rm(directory,{recursive:true,force:true}); }
+  }
+  else if (action === 'issue-list') {
+    if (positionals.length !== 3 || !isValidRepository(target) || !/^[1-9]\d{0,4}$/.test(third)) throw new Error(usage);
+    const registered = (await readRegistrations()).find(row => row.profile.repository === target && row.state !== 'removed');
+    if (!registered) throw new Error('请选择已登记的项目');
+    const rows = await githubRead(target, 'issues?state=all&sort=updated&per_page=50&page=' + third,
+      '--jq', '[.[] | {number,title,state,updated_at,pr:has("pull_request")}]');
+    print({more: rows.length === 50, issues: rows.filter(row => !row.pr)});
   }
   else if (action === 'issue-preview') {
     if (positionals.length !== 3 || !/^[1-9]\d*$/.test(third ?? '')) throw new Error(usage);

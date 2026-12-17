@@ -97,7 +97,7 @@ export function formatFieldValue(value) {
   return JSON.stringify(value);
 }
 
-export function issueFinalizationPanel({ request, add, badge, facts, githubLink, stamp }) {
+export function issueFinalizationPanel({ request, add, badge, facts, githubLink, stamp, onChange }) {
   const form = q('issue-query-form');
   const input = q('issue-number');
   const submit = q('issue-query-submit');
@@ -274,6 +274,7 @@ export function issueFinalizationPanel({ request, add, badge, facts, githubLink,
 
   function paint({ syncInput = false } = {}) {
     const entry = repository ? cache.get(repository) : undefined;
+    onChange?.(entry);
     if (syncInput) input.value = entry?.issueText ?? '';
     submit.disabled = !repository || Boolean(entry?.loading);
     input.disabled = !repository || Boolean(entry?.loading);

@@ -47,13 +47,15 @@ const communicationEvents = {
   stopfailure: '停止失败',
   interrupt: '中断',
 };
-const reasons = {
+export const reasons = {
   'not-installed': '尚未安装',
+  'externally-managed': '由 Magpie 分发，内容一致，仅核对',
   'managed-file-differs': '托管文件内容或权限有变化',
   'unmanaged-file': '目标位置已有非托管文件或链接',
   'other-entry-with-same-name': '其他位置已有同名入口',
   'unmanaged-skill-directory': 'Skill 目录已有非托管内容',
   'parent-not-directory': '上级路径不是普通目录',
+  'parent-symlink': '上级目录为符号链接，协枢不会沿链接写入',
   'launcher-directory-not-on-path': '启动器目录尚未加入 PATH',
   installed: '已安装',
 };
@@ -77,7 +79,8 @@ export function itemLabel(item) {
     const [, agent, event] = communication;
     return agentNames[agent] + ' 任务通信 · ' + (communicationEvents[event] ?? item.event ?? event);
   }
-  if (item.id.startsWith('skill-')) return agentNames[item.id.slice(6)] + ' xieshu-flow Skill';
+  const skill = /^(governance-)?skill-(claude|codex|antigravity)$/.exec(item.id);
+  if (skill) return agentNames[skill[2]] + (skill[1] ? ' xieshu-governance Skill' : ' xieshu-flow Skill');
   return labels[item.id] ?? item.id;
 }
 

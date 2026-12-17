@@ -15,7 +15,7 @@ const hookNames = {status: '刷新状态', install: '安装或恢复项目级 Gi
 const done = {install: '已安装或恢复项目级 Git 钩子', uninstall: '已卸载项目级 Git 钩子'};
 const headings = {projects: '选择项目', tasks: '选择工单或 Run'};
 // 「真实交付」页装配在本宿主时，证据事件才能点过去；没有装配就只显示事件号，不留空链接。
-const deliveriesPage = Boolean(document.querySelector('.wb-menu a[href="/xieshu/experiments/deliveries"]'));
+const deliveriesPage = globalThis.workbench?.has('deliveries') || Boolean(document.querySelector('.wb-menu a[href="/xieshu/experiments/deliveries"]'));
 const state = {};
 let rows = [];
 let tasks = new Map();

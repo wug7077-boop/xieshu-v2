@@ -70,3 +70,8 @@
 .empty-state { color: var(--muted, #64748b); padding: 24px 0; text-align: center; }
 .detail-section { margin-top: 16px; }
 .detail-section h3 { margin: 0 0 8px; font-size: 13px; color: var(--muted, #475569); }
+.kanban {display:grid;grid-template-columns:repeat(5,minmax(155px,1fr));gap:10px;overflow:auto;margin:12px 0}
+.kanban section {padding:12px;min-height:126px}
+.kanban h3 {margin-bottom:12px}
+.kanban button {margin:4px 0;overflow-wrap:anywhere}
+.board-layout.expanded {grid-template-columns:minmax(0,1fr)}

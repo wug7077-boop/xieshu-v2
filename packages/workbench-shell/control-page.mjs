@@ -70,7 +70,7 @@ export function createControlPage({ origin, mount, assets, client, label, naviga
       if (!asset) return json(404, { error: '路径不存在' });
       const [file, type] = asset;
       const content = await readFile(new URL(file, client), 'utf8');
-      return send(200, type, type === 'text/html' ? renderHtml(content, navigation()) : content);
+      return send(200, type, type === 'text/html' ? renderHtml(content, navigation(), route) : content);
     } catch (error) {
       const status = [400, 403, 413, 415, 503].includes(error.status) ? error.status : 500;
       return json(status, { error: status === 500 ? label + '暂不可用' : error.message });

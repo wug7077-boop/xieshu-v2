@@ -99,7 +99,8 @@ export function createHandler(
         );
         return send(
           asset[1],
-          page ? withNavigation(body, navigation()) : body,
+          page ? withNavigation(route === '' && !getExperimentRunner() ?
+            body.replace('<body>', '<body data-observe-only>') : body, navigation()) : body,
         );
       }
       const parts = route.split('/');

@@ -13,7 +13,11 @@ const aliases = new Map([
   ['/xieshu/experiments/api/projects', 'api/projects'],
 ]);
 export const legacyPaths = [...aliases.keys()];
+const hubs = {home: '工作台', issues: '工单管理', approvals: '审批与验收'};
 const files = new Map([
+  ...Object.keys(hubs).map(key => [key, ['hub.html', 'text/html']]),
+  ['system', ['projects.html', 'text/html']],
+  ...['workspace', 'hub', 'ui', 'overview'].map(name => [name + '.js', [name + '.js', 'text/javascript']]),
   ['', ['projects.html', 'text/html']],
   ['projects.js', ['projects.js', 'text/javascript']],
   ['injection.js', ['injection.js', 'text/javascript']],
@@ -104,12 +108,19 @@ export function createHandler(origin, controller, navigation = () => ['projects'
       }
       const asset = files.get(route);
       if (!asset) return json(404, { error: '路径不存在' });
-      const text = await readFile(
+      let text = await readFile(
         new URL('../client/' + asset[0], import.meta.url),
         'utf8',
       );
       if (asset[1] !== 'text/html') return send(asset[1], text);
       const pages = navigation();
+      if (Object.hasOwn(hubs, route)) {
+        text = text.replace('navigation:hub', 'navigation:' + route).replaceAll('<!-- title -->', hubs[route]);
+      }
+      if (route === 'system') text = text.replace('navigation:projects', 'navigation:system').replaceAll('项目列表', '运行与诊断');
+      if (route === 'issues' || (route === '' && !pages.includes('issues'))) {
+        text = text.replace('<!-- issue-query -->', await readFile(new URL('../client/issue-query.html', import.meta.url), 'utf8'));
+      }
       const link = pages.includes('repo-governance')
         ? '<a id="governance-link" href="/xieshu/repo-governance/?tab=docs">治理中心</a>'
         : '';

@@ -71,6 +71,8 @@ const templatePath = /^\.github\/ISSUE_TEMPLATE\/[^/]+\.(?:md|ya?ml)$/i;
 export function isGovernanceInput(path) {
   if (Object.hasOwn(legacyFiles,path) || canonical.has(path) || templatePath.test(path)) return true;
   if (/(?:^|\/)(?:licenses?|vendor|third[_-]party)(?:\/|$)/i.test(path)) return false;
+  // Runtime skill discovery, test fixtures and script-side guides depend on these exact paths.
+  if (/^(?:(?:\.agents\/)?skills\/[^/]+\/SKILL\.md$|tests?\/fixtures\/|scripts\/(?:diagnostics|verify)\/)/.test(path)) return false;
   const basename = posix.basename(path);
   if (/^(?:AGENTS|CLAUDE)\.md$/i.test(basename)) return false;
   if (dedicated.test(basename) && !path.startsWith('docs/') &&

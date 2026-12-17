@@ -89,7 +89,7 @@ async function acquireLease(store, options) {
 function remoteItems(snapshot) {
   return [...remoteChecks].flatMap(([name, id]) => {
     const check = snapshot?.checks.find(value => value.name === name);
-    if (id === 'dependency-ci' && check?.status === 'unconfigured') return [];
+    if ((id === 'ci' || id === 'dependency-ci') && check?.status === 'unconfigured') return [];
     const status = check?.injectionStatus ?? {
       pass: 'pass', failed: 'drifted', stale: 'drifted', blocked: 'conflict', unconfigured: 'missing',
     }[check?.status] ?? 'unknown';
@@ -284,8 +284,10 @@ function retainedLauncherSource(hooks, trustPath, settings, beforeRemoval) {
 
 function globalFiles(settings, uninstall, blocked) {
   return globalTriggerItems(settings).map(file => {
-    const item = {...file, repair: file.reason === 'launcher-directory-not-on-path'
-      ? '将启动器所在目录加入 PATH，或使用所列绝对路径' : '运行 injection plan / apply --user'};
+    const item = {...file, repair: file.status === 'conflict'
+      ? '请核对所列路径的管理来源。协枢会跳过冲突项，请在原管理工具中处理。'
+      : file.reason === 'launcher-directory-not-on-path'
+        ? '将启动器所在目录加入 PATH，或使用所列绝对路径' : '运行 injection plan / apply --user'};
     const change = uninstall ? file.managed && file.status !== 'unknown' ? 'remove' : null
       : {missing: 'install', drifted: 'update'}[file.status];
     return change && !blocked

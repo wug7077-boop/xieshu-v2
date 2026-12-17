@@ -15,3 +15,15 @@ test('可用入口包含未知键名时自动忽略，其余已知入口正常�
   assert.match(rendered, /href="\/xieshu\/projects\/" aria-current="page"/);
   assert.ok(!rendered.includes('nonexistent'));
 });
+
+test('工作台按仓库隔离任务和待答卡片，资源预留不会成为运行任务', async () => {
+  const {projection, resourceSummary, inspection} = await import('../packages/project-admin/client/overview.js');
+  const runs = ['a/x','b/x'].map((repository,index) => ({runId:'r'+index,repository,status:'waiting'}));
+  const openWaits = ['r0','r1','absent'].map(runId => ({runId,status:'open',kind:'approval'}));
+  const result = projection({runs,openWaits},'b/x');
+  assert.deepEqual(result.runs,[runs[1]]);
+  assert.deepEqual(result.waits.map(row => row.runId),['r1']);
+  assert.match(resourceSummary([{type:'writer',state:'reserved'},{type:'issueTaskIntake'}]),/写入预留 1 · 工单启动预留 1/);
+  assert.deepEqual(inspection({project:{health:{checks:[{status:'blocked',blocking:false}]}}}),['接入检查通过','pass']);
+  assert.deepEqual(inspection({stale:true,project:{health:{checks:[{status:'blocked'}]}}}),['上次异常 · 待复检','warn']);
+});

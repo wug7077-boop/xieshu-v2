@@ -161,6 +161,29 @@ test('AC3 conflicting named files and symlinks are visible and preserved', t => 
   assert.equal(readFileSync(cli, 'utf8'), 'user data');
   assert.equal(readFileSync(skill, 'utf8'), 'user skill');
 
+  const managed = applyGlobalTrigger('skill-codex', 'install', options);
+  const contents = readFileSync(managed.path);
+  applyGlobalTrigger('skill-codex', 'uninstall', options);
+  rmSync(path.dirname(managed.path), {recursive: true, force: true});
+  const library = path.join(options.home, '.config/magpie/library/skills/xieshu-flow');
+  const linked = path.join(options.home, '.codex/skills/xieshu-flow');
+  mkdirSync(library, {recursive: true, mode: 0o700});
+  mkdirSync(path.dirname(linked), {recursive: true});
+  const file = path.join(library, 'SKILL.md');
+  writeFileSync(file, contents, {mode: 0o600});
+  symlinkSync(library, linked);
+  for (const action of ['install', 'uninstall']) {
+    const result = applyGlobalTrigger('skill-codex', action, options);
+    assert.deepEqual([result.status, result.managed, result.changed], ['pass', false, false]);
+    assert.deepEqual(readFileSync(path.join(linked, 'SKILL.md')), contents);
+  }
+  chmodSync(file, 0o666);
+  assert.equal(status(options, 'skill-codex').status, 'conflict');
+  chmodSync(file, 0o600);
+  writeFileSync(file, 'changed');
+  assert.equal(status(options, 'skill-codex').status, 'conflict');
+  assert.equal(applyGlobalTrigger('skill-codex', 'install', options).changed, false);
+
   const alternateSkill = path.join(options.home, '.gemini/antigravity/skills/xieshu-flow/SKILL.md');
   mkdirSync(path.dirname(alternateSkill), {recursive: true});
   writeFileSync(alternateSkill, 'user antigravity skill');

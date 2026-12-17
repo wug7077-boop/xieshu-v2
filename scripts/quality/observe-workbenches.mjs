@@ -14,22 +14,19 @@ const root = path.resolve(import.meta.dirname,'../..');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const checksByPackage = new Map([
   ['agent-profiles',['agents']], ['ci-panorama',['ci']], ['communication',['communication']],
-  ['container-config',['container-config']], ['document-governance',[]],
+  ['container-config',['container-config','platform']], ['document-governance',[]],
   ['experiment-records',[]], ['experiment-runner',[]], ['experiment-workbench',['experiments','deliveries']],
   ['gate-diagnostics',['gate-diagnostics']], ['investigations',['investigations']],
   ['issue-observer',['observer']], ['orchestration-board',['orchestration']], ['precommit-workbench',['precommit']],
-  ['project-admin',['projects']], ['quality-center',['quality']], ['repo-governance',['repo-governance']], ['worktrees',['worktrees']],
+  ['project-admin',['projects','home','issues','approvals','system']], ['quality-center',['quality']], ['repo-governance',['repo-governance']], ['worktrees',['worktrees']],
 ]);
 
 async function checkPage(origin, key) {
-  const route = key === 'precommit' ? '/xieshu/precommit/' : entries[key].href;
+  const route = entries[key].href;
   const response = await fetch(origin + route, {redirect:'error',signal:AbortSignal.timeout(5000)});
   const html = await response.text();
-  // Gate management is still a page, but only governance owns its sidebar entry.
   const menu = /<nav\b[^>]*aria-label="工作台导航"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1];
-  const mounted = key === 'precommit'
-    ? html.includes('id="precommit"') && !menu?.includes('href="' + route + '"')
-    : menu?.includes('href="' + route + '" aria-current="page"');
+  const mounted = menu?.includes('href="' + route + '" aria-current="page"');
   if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('text/html') ||
       menu === undefined || !mounted) throw new Error('工作台首页未正确加载 ' + route);
   return {path:route,status:response.status,digest:digest(html)};
@@ -58,6 +55,7 @@ function checkServices(ctx, name) {
   }
   if (name === 'experiment-runner') requireService('experimentRunner',['start','status']);
   if (name === 'gate-diagnostics') requireService('gateDiagnostics');
+  if (name === 'project-admin') requireService('workbenchProjects', ['repositories']);
   if (name === 'precommit-workbench') requireService('precommitWorkbench');
   return services;
 }

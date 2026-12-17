@@ -482,16 +482,21 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
 
   function list(repository) {
     const rows = repository ? [requireProject(repository)] : store.projects();
-    return rows.map(project => {
+    return rows.map(({temporalAddress, ...project}) => {
       const repo = project.profile.repository;
       const health = project.health;
+      // 历史巡检不能证明当前守护进程可用。保留其他检查的原始结论，等下次巡检更新。
+      const legacy = health?.checks.some(check => check.name === 'Temporal');
+      if (legacy) {
+        project.health = {...health, checks: health.checks.filter(check => check.name !== 'Temporal')};
+      }
       const issuePolicy = project.issuePolicy !== undefined
         ? {value: project.issuePolicy, source: 'project'}
         : project.profile.issueAdmission !== undefined
           ? {value: project.profile.issueAdmission, source: 'profile'}
           : {value: 'off', source: 'default'};
       const requireApprovedRevision = issueRevisionAdmissionSetting(store, repo);
-      return {project, profileDigest: projectDigest(project.profile), stale: !health || Date.now() - Date.parse(health.checkedAt) > maxAgeMs,
+      return {project, profileDigest: projectDigest(project.profile), stale: !health || legacy || Date.now() - Date.parse(health.checkedAt) > maxAgeMs,
         outstanding: [...store.operations(repo).filter(held), ...(project.writers ?? [])], plans: store.plans(repo),
         admission: {issuePolicy, requireApprovedRevision}};
     });

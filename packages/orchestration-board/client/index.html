@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>协枢 · 编排与验收看板</title>
+  <title>协枢 · 任务看板</title>
   <link rel="stylesheet" href="shell.css">
   <link rel="stylesheet" href="board.css">
 </head>
@@ -12,31 +12,34 @@
 <main class="wb-main board-page">
   <header class="board-header">
     <div>
-      <h1>编排与验收看板</h1>
+      <h1>任务看板</h1>
       <p class="board-subtitle">选择任务，核对执行进度、待批准事项和验收证据。</p>
     </div>
     <div class="board-toolbar">
       <div id="lock-strip" class="lock-strip" aria-label="活跃资源锁"></div>
       <span id="agent-meter" class="pill pill-info">Agents 0/0</span>
+      <button id="toggle-mode" class="btn" type="button">看板视图</button>
       <button id="refresh-btn" type="button" class="btn">刷新</button>
     </div>
   </header>
 
   <section class="board-lanes" aria-label="状态泳道">
     <div class="lane-card"><span class="lane-label">运行 / 排队</span><strong id="count-active">0</strong></div>
-    <div class="lane-card"><span class="lane-label">待人工裁决</span><strong id="count-waiting">0</strong></div>
+    <div class="lane-card"><span class="lane-label">等待中</span><strong id="count-waiting">0</strong></div>
     <div class="lane-card"><span class="lane-label">已完成</span><strong id="count-completed">0</strong></div>
     <div class="lane-card"><span class="lane-label">失败 / 取消</span><strong id="count-failed">0</strong></div>
   </section>
 
+  <p class="wb-note" role="status" id="board-message" hidden></p>
+  <div class="kanban" id="kanban" hidden></div>
   <section class="board-layout">
     <aside class="board-list-panel">
       <div class="panel-head">
-        <h2>编排任务</h2>
+        <h2>主任务</h2>
         <select id="status-filter" aria-label="按状态筛选">
           <option value="">全部状态</option>
           <option value="queued,running,waiting">仅活跃</option>
-          <option value="waiting">仅待裁决</option>
+          <option value="waiting">仅等待中</option>
           <option value="completed">已完成</option>
           <option value="failed,cancelled">失败/取消</option>
         </select>
@@ -55,6 +58,7 @@
           <button id="cancel-run-btn" type="button" class="btn btn-danger" hidden>级联取消整棵树</button>
         </div>
 
+        <div class="wb-links" id="related"></div>
         <div class="detail-section">
           <h3>任务与步骤进度</h3>
           <div id="detail-tree" class="tree-list"></div>

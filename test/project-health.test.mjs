@@ -96,9 +96,8 @@ test('accessCheck allows GitHub merge_queue branch rules while still blocking re
   };
   const inspect = () => projectHealth(registered, {
     request,
-    address: 'fixture:7233',
     findOrca: async () => ({id: 'repo-1', path: '/tmp/repo'}),
-    inspectTemporal: async () => ({name: 'Temporal', status: 'pass', detail: 'ok'}),
+    inspectDaemon: async () => ({name: 'xieshu-daemon', status: 'pass', detail: 'ok'}),
     inspectSender: async () => ({name: '4330 唤醒发件身份', status: 'pass', detail: 'ready'}),
   });
 

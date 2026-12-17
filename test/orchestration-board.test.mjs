@@ -198,7 +198,7 @@ test('orchestration-board renders arbitrary custom flows via daemon proxy and en
   const shell=await fetch(new URL('shell.css',htmlRes.url));
   assert.equal(shell.status,200);
   assert.match(await shell.text(),/\.wb-item svg/);
-  assert.match(html, /编排与验收看板/);
+  assert.match(html, /任务看板/);
   const jsRes = await fetch(`${origin}/xieshu/orchestration/board.js`);
   assert.equal(jsRes.status, 200);
 

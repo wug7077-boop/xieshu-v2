@@ -11,7 +11,7 @@ export function apply(ctx, config) {
   if (!isLoopbackHost(host.host)) throw new Error('容器配置需要本机回环地址');
   const origin = host.getOrigin();
   const controller = containerConfigController({ ...config, origin });
-  const handler = createHandler(origin, controller, registerNavigation(ctx, key));
+  const handler = createHandler(origin, controller, registerNavigation(ctx, key, 'platform'));
   ctx.effect(() => {
     const unregister = host.register({ kind: 'prefix', path: mount, handler });
     return () => {

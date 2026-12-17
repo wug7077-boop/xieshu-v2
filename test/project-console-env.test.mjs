@@ -23,7 +23,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       ORCA_AGENT_SESSION_ID, ORCA_WORKTREE_ID, ORCA_STRUCTURED_SESSION,
       NODE_AUTH_TOKEN, GIT_SERVICE_TOKEN, GH_UPLOAD_TOKEN, NODE_UNRELATED_VALUE,
       UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
-      TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE,
+      TEMPORAL_ADDRESS, XIESHU_DAEMON_API, XIESHU_PROJECT_STATE,
     } = process.env;
     console.log(JSON.stringify({
       argv: process.argv.slice(2),
@@ -34,7 +34,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       ORCA_AGENT_SESSION_ID, ORCA_WORKTREE_ID, ORCA_STRUCTURED_SESSION,
       NODE_AUTH_TOKEN, GIT_SERVICE_TOKEN, GH_UPLOAD_TOKEN, NODE_UNRELATED_VALUE,
       UNRELATED_SERVICE_TOKEN, AWS_SECRET_ACCESS_KEY,
-      TEMPORAL_ADDRESS, XIESHU_PROJECT_STATE,
+      TEMPORAL_ADDRESS, XIESHU_DAEMON_API, XIESHU_PROJECT_STATE,
     }));
   `);
   const previous = { ...process.env };
@@ -64,13 +64,14 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     UNRELATED_SERVICE_TOKEN: 'fixture-secret',
     AWS_SECRET_ACCESS_KEY: 'fixture-aws-secret',
     TEMPORAL_ADDRESS: 'inherited',
+    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
     XIESHU_PROJECT_STATE: 'inherited',
   };
   const statePath = path.join(repository, 'store');
 
   // 1) project-console：doctor 需要 GitHub 与操作员沟通凭据，但推送/会话/工作台令牌及无关变量均被滤除；
   //    gate-diagnose 等本机命令既不透传 GitHub 凭据，也不透传操作员沟通凭据和任何敏感令牌。
-  const consoleCommands = projectCommands({ repository, statePath, temporalAddress: 'configured' });
+  const consoleCommands = projectCommands({ repository, statePath });
   t.after(consoleCommands.dispose);
   assert.deepEqual(await consoleCommands.run(['doctor', 'test/repo']), {
     argv: ['doctor', 'test/repo'],
@@ -82,7 +83,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     GH_HOST: 'github.com',
     XIESHU_OPERATOR_CREDENTIAL: '/tmp/fixture-operator.json',
     XIESHU_COMMUNICATION_HOME: '/tmp/fixture-comm-home',
-    TEMPORAL_ADDRESS: 'configured',
+    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
     XIESHU_PROJECT_STATE: statePath,
   });
   assert.deepEqual(await consoleCommands.run(['injection', 'status', 'test/repo']), {
@@ -95,7 +96,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     GH_HOST: 'github.com',
     XIESHU_OPERATOR_CREDENTIAL: '/tmp/fixture-operator.json',
     XIESHU_COMMUNICATION_HOME: '/tmp/fixture-comm-home',
-    TEMPORAL_ADDRESS: 'configured',
+    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
     XIESHU_PROJECT_STATE: statePath,
   });
   assert.deepEqual(await consoleCommands.run(['injection', 'status', '--user']), {
@@ -103,7 +104,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     ORCA_CLI_COMMAND: 'fixture-cli',
     GIT_AUTHOR_NAME: 'fixture-git',
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
-    TEMPORAL_ADDRESS: 'configured',
+    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
     XIESHU_PROJECT_STATE: statePath,
   });
   assert.deepEqual(await consoleCommands.run(['gate-diagnose', 'projects']), {
@@ -111,7 +112,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     ORCA_CLI_COMMAND: 'fixture-cli',
     GIT_AUTHOR_NAME: 'fixture-git',
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
-    TEMPORAL_ADDRESS: 'configured',
+    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
     XIESHU_PROJECT_STATE: statePath,
   });
   // 工单定稿只读命令显式剔除全部 ORCA_* 变量（含 ORCA_AGENT_SESSION_ID / ORCA_CLI_COMMAND），
@@ -124,7 +125,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
       GITHUB_TOKEN: 'fixture-github-token',
       GH_TOKEN: 'fixture-gh-token',
       GH_HOST: 'github.com',
-      TEMPORAL_ADDRESS: 'configured',
+      XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
       XIESHU_PROJECT_STATE: statePath,
     });
   }
@@ -132,19 +133,19 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     argv: ['issue-readback', 'test/repo', '419'],
     GIT_AUTHOR_NAME: 'fixture-git',
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
-    TEMPORAL_ADDRESS: 'configured',
+    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
     XIESHU_PROJECT_STATE: statePath,
   });
 
   // 2) gate-diagnostics：沿用统一环境筛选，过滤无关变量、GitHub 凭据、操作员凭据及推送/会话令牌，保留配置覆盖。
-  const gate = gateController({ repository, statePath, temporalAddress: 'configured' });
+  const gate = gateController({ repository, statePath });
   t.after(gate.dispose);
   assert.deepEqual(await gate.projects(), {
     argv: ['gate-diagnose', 'projects'],
     ORCA_CLI_COMMAND: 'fixture-cli',
     GIT_AUTHOR_NAME: 'fixture-git',
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
-    TEMPORAL_ADDRESS: 'configured',
+    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
     XIESHU_PROJECT_STATE: statePath,
   });
 
@@ -156,7 +157,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     ORCA_CLI_COMMAND: 'fixture-cli',
     GIT_AUTHOR_NAME: 'fixture-git',
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
-    TEMPORAL_ADDRESS: 'inherited',
+    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
     XIESHU_PROJECT_STATE: statePath,
   });
   assert.deepEqual(await precommit.context('acme/demo'), {
@@ -164,7 +165,7 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     ORCA_CLI_COMMAND: 'fixture-cli',
     GIT_AUTHOR_NAME: 'fixture-git',
     XIESHU_GATE_PROVIDER_DIRS: '/tmp/fixture-gates',
-    TEMPORAL_ADDRESS: 'inherited',
+    XIESHU_DAEMON_API: 'http://127.0.0.1:4399',
     XIESHU_PROJECT_STATE: statePath,
   });
 
@@ -206,7 +207,6 @@ test('project CLI inherits runtime variables and configured overrides only', asy
     GIT_CONFIG_KEY_0: 'safe.directory',
     GIT_CONFIG_VALUE_0: '/tmp/safe-repo',
     XIESHU_PROJECT_STATE: statePath,
-    TEMPORAL_ADDRESS: 'explicit',
   });
 
   // 全部行内 Git 参数均被滤除时，不输出空 GIT_CONFIG_COUNT。

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { readDocumentGovernance, applyDocumentGovernance, readLocalDocumentGovernance, readRecentGovernanceCommits } from '../src/control/document-governance.mjs';
-import { projectDocumentInjectionStatus } from '../src/domain/document-governance.mjs';
+import { isGovernanceInput, projectDocumentInjectionStatus } from '../src/domain/document-governance.mjs';
 import { issueCard } from '../src/domain/issue-card.mjs';
 
 const repository = 'example/delivery';
@@ -14,6 +14,11 @@ const project = {repositoryId:17,state:'active',
 const git = (cwd,...args) => execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trimEnd();
 
 test('the rules document maintains the shared governance block and legacy rules asset is removed', async () => {
+  for (const filename of ['skills/flow/SKILL.md', '.agents/skills/quality/SKILL.md',
+    'test/fixtures/provenance.md', 'scripts/verify/check.md', 'scripts/diagnostics/guide.md']) {
+    assert.equal(isGovernanceInput(filename), false, filename);
+  }
+  assert.equal(isGovernanceInput('docs/how-to/features.md'), true);
   const source = await readFile(new URL('../docs/document-governance.md', import.meta.url), 'utf8');
   assert.match(source, /^<!-- xieshu:governance:start -->$[\s\S]+^<!-- xieshu:governance:end -->$/m);
   await assert.rejects(

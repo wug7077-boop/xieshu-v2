@@ -14,7 +14,7 @@ const panels = [
   ['global-preferences', 'global', '平台偏好', 'preferences'],
 ];
 const authority = {
-  legacy: '旧权威', shadow: '影子迁移', 'cutover-frozen': '切权冻结', retired: '旧权威退役',
+  legacy: '沿用旧版配置', shadow: '配置迁移中', 'cutover-frozen': '切换期间暂停修改', retired: '统一配置已生效',
 };
 const sourceNames = { explicit: '本层配置', container: '容器覆盖', project: '项目配置', default: '平台默认' };
 const dirty = new Map();
@@ -22,6 +22,17 @@ const pending = new Map();
 let readId = 0;
 let saving = false;
 let refreshTimer;
+const workspace = globalThis.workbench;
+const platform = globalThis.location?.pathname?.endsWith('/platform');
+if (workspace || platform) {
+  for (const [id,scope] of panels) byId(id).closest('section').hidden = (scope === 'global') !== platform;
+  byId('floor').closest('section').hidden = platform;
+  repository.parentElement.hidden = container.parentElement.hidden = platform;
+  const note = element('p',platform ? '全局设置 · 修改后影响继承这些偏好的所有项目。' : '项目默认值可由业务容器覆盖，强制规则始终生效。','wb-note');
+  status.before(note);
+  const agents = document.querySelector('.agents-note a');
+  if (agents && workspace) agents.href = workspace.href('agents');
+}
 
 function element(tag, text, className) {
   const node = document.createElement(tag);
@@ -239,11 +250,33 @@ async function load({ refresh = false } = {}) {
     }
   }
 
-  const [service] = await Promise.allSettled([api('service'), loadView('global', {})]);
+  if (platform) {
+    await loadView('global', {});
+    if (id !== readId) return;
+    if (views.global) listenToChanges();
+    else {
+      events?.close();
+      events = undefined;
+      clearTimeout(refreshTimer);
+    }
+    renderPanel('global-preferences','global','平台偏好','preferences',views.global,unavailable.global,{});
+    status.textContent = views.global ? (views.global.writable ? '全局可编辑' : '全局只读') : unavailable.global;
+    reload.disabled = false;
+    return;
+  }
+  const [service] = await Promise.allSettled([api('service'), workspace ? null : loadView('global', {})]);
   if (id !== readId) return;
   if (service.status === 'fulfilled') {
     const { repositories } = service.value;
     choices(repository, repositories.map(name => [name, name]), '无授权仓库');
+    if (workspace) {
+      const repo = workspace.selected();
+      if (!repositories.includes(repo)) {
+        repository.add(new Option(repo ? '项目未授权' : '请选择项目', ''));
+        repository.value = '';
+        unavailable.project = repo ? '该项目没有配置权限，请切换项目。' : '请先选择项目。';
+      } else repository.value = repo;
+    }
   } else {
     choices(repository, [], '仓库不可用');
     unavailable.project = service.reason.message;
@@ -252,6 +285,11 @@ async function load({ refresh = false } = {}) {
   if (id !== readId) return;
   choices(container, (views.project?.containers ?? []).map(({ containerId, businessType, name }) =>
     [containerId, (name || containerId) + ' · ' + businessType]), '无可选容器');
+  if (workspace && !container.value) container.replaceChildren();
+  if (workspace && !dirty.size) {
+    const saved = new URLSearchParams(location.search).get('container');
+    if (saved && views.project?.containers?.some(v => v.containerId === saved)) container.value = saved;
+  }
   const projectTarget = { repository: repository.value };
   const containerTarget = { ...projectTarget, containerId: container.value };
   if (container.value) await loadView('container', containerTarget);
@@ -264,10 +302,11 @@ async function load({ refresh = false } = {}) {
   if (Object.values(views).some(item => item && !Array.isArray(item.fields))) {
     setNotice('控制端未返回配置字段说明，页面已降级为只读提示，请升级控制端。');
   }
-  const view = views.container ?? views.project ?? views.global;
+  const view = views.container ?? views.project ?? (workspace ? null : views.global);
   status.textContent = view ? (authority[view.authorityPhase] ?? view.authorityPhase) +
-    (view.writable ? ' · 可编辑' : ' · 只读。切权后可在此修改配置。') : unavailable.project;
+    (view.writable ? ' · 可编辑' : ' · 只读') : unavailable.project;
   enableTargetPickers(true);
+  if (workspace && !repository.value) repository.disabled = false;
 }
 
 async function save(scope, view, fields, target, button) {
@@ -292,6 +331,9 @@ async function save(scope, view, fields, target, button) {
     return;
   }
 
+  if (workspace && !confirm(['确认修改 ' + (target.repository || '全局平台') + (target.containerId ? ' / ' + target.containerId : ''),
+    ...Object.entries(set).map(([key,value]) => key + ' → ' + display(value)),
+    ...unset.map(key => key + ' → 恢复继承')].join('\n'))) return;
   const form = button.form;
   const submittedEdit = dirty.get(form);
   const payload = { ...target, expectedRevision: view.revision, set, unset };
@@ -338,11 +380,13 @@ async function save(scope, view, fields, target, button) {
 }
 
 repository.addEventListener('change', () => {
+  if (workspace) return location.assign(workspace.href('container-config',repository.value));
   container.replaceChildren();
   setNotice('');
   void load();
 });
 container.addEventListener('change', () => {
+  if (workspace) history.replaceState(null,'',workspace.href('container-config',repository.value,{container:container.value}));
   setNotice('');
   void load();
 });
@@ -356,12 +400,26 @@ function invalidate() {
   clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => { void load({ refresh: true }); }, 120);
 }
-const events = new EventSource('./api/events');
-events.addEventListener('snapshot', invalidate);
-events.addEventListener('change', event => {
-  const change = JSON.parse(event.data);
-  if (relevantEvents.has(change.entityKind) &&
-      (change.repository === 'global' || change.repository === repository.value.toLowerCase() || change.entityKind === 'project')) invalidate();
-});
-events.addEventListener('open', invalidate);
+let events;
+function listenToChanges() {
+  if (events) return;
+  events = new EventSource('./api/events');
+  let watermark;
+  events.addEventListener('snapshot', event => {
+    if (event.lastEventId && event.lastEventId === watermark) return;
+    watermark = event.lastEventId;
+    invalidate();
+  });
+  events.addEventListener('change', event => {
+    const change = JSON.parse(event.data);
+    if (platform) {
+      if (change.entityKind === 'global-config') invalidate();
+      return;
+    }
+    if (relevantEvents.has(change.entityKind) &&
+        (change.repository === 'global' || change.repository === repository.value.toLowerCase() || change.entityKind === 'project')) invalidate();
+  });
+  events.addEventListener('open', () => { if (!platform) invalidate(); });
+}
+if (!platform) listenToChanges();
 void load();

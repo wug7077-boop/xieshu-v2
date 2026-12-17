@@ -39,7 +39,7 @@ function errorMessage(error) {
   return error?.message ?? String(error);
 }
 
-export function createPanorama(config) {
+export function createPanorama(config, registrations = async () => []) {
   const runner = config.ghRunner ?? createGhRunner();
   const ttlMs = config.cacheTtlSeconds * 1000;
   const stateFile = config.stateFile ? path.resolve(config.stateFile) : null;
@@ -48,7 +48,7 @@ export function createPanorama(config) {
   let pending = null;
   let persistSeq = 0;
 
-  const fingerprint = () => projects.map((item) => item.repository).join('|');
+  const fingerprint = items => items.map(item => [item.repository, Boolean(item.registered)].join(':')).join('|');
 
   function seedFor(repository) {
     const key = repository.toLowerCase();
@@ -103,20 +103,21 @@ export function createPanorama(config) {
     }));
   }
 
-  async function refresh() {
+  async function refresh(items, key) {
     const fetchedAt = new Date().toISOString();
     const collected = await Promise.all(
-      projects.map(async (item) => {
+      items.map(async (item) => {
         try {
           const data = await collectRepository(runner, item.repository, {
             role: item.role,
             description: item.description,
             workflowNotes: item.workflowNotes,
           });
-          return { ...data, error: null };
+          return { ...data, ...(item.registered && {registered:true}), error: null };
         } catch (error) {
           return {
             repository: item.repository,
+            ...(item.registered && {registered:true}),
             role: item.role ?? null,
             description: item.description ?? null,
             workflowNotes: item.workflowNotes ?? null,
@@ -126,19 +127,28 @@ export function createPanorama(config) {
       }),
     );
     const value = { fetchedAt, projects: collected };
-    cache = { fetchedAt: Date.now(), key: fingerprint(), value };
+    cache = { fetchedAt: Date.now(), key, value };
     return value;
   }
 
   async function overview() {
-    if (cache && Date.now() - cache.fetchedAt < ttlMs && cache.key === fingerprint())
+    const items = new Map(projects.map(item => [item.repository.toLowerCase(),item]));
+    for (const repository of await registrations()) {
+      if (!REPOSITORY_PATTERN.test(repository)) continue;
+      const id = repository.toLowerCase();
+      items.set(id,{...items.get(id),repository,registered:true});
+    }
+    const snapshot = [...items.values()];
+    const key = fingerprint(snapshot);
+    if (cache && Date.now() - cache.fetchedAt < ttlMs && cache.key === key)
       return cache.value;
-    if (pending) return pending;
-    pending = refresh();
+    if (pending?.key === key) return pending.promise;
+    const work = {key,promise:refresh(snapshot,key)};
+    pending = work;
     try {
-      return await pending;
+      return await work.promise;
     } finally {
-      pending = null;
+      if (work === pending) pending = null;
     }
   }
 
@@ -179,7 +189,7 @@ export function createPanorama(config) {
 export async function apply(ctx, config) {
   const host = ctx.webServer;
   if (!isLoopbackHost(host.host)) throw new Error('CI 全景需要本机回环地址');
-  const panorama = createPanorama(config);
+  const panorama = createPanorama(config, () => ctx.get('workbenchProjects')?.repositories() ?? []);
   await panorama.start();
   ctx.effect(() => host.register({
     kind: 'prefix',

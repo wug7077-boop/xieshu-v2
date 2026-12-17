@@ -19,7 +19,7 @@ const referenceKinds = {'investigation-decision': '调查决定', 'issue-approva
 const investigationStates = {pending: '待批准', approved: '已批准', stale: '已失效'};
 const dispatchStates = {delivered: '已派发', 'awaiting-session': '等待绑定会话', 'pending-reconciliation': '派发待核对'};
 // 宿主装配 investigations 后，卡片从工作台导航识别「调查详情」入口。
-const detailsPage = document.querySelector('a[href="/xieshu/investigations/"]')
+const detailsPage = globalThis.workbench?.has('investigations') || document.querySelector('a[href="/xieshu/investigations/"]')
   ? '/xieshu/investigations/' : '';
 const workerStates = {checkpoint: '阶段进展', needs_input: '待输入', stuck: '受阻', done: 'Worker 已交卷'};
 const noticeLabels = {'user-decision': '需要用户决定', 'commitment-at-risk': '原交付承诺受影响', 'issue-ready': '整单可交付'};
@@ -1446,7 +1446,7 @@ function renderThreads() {
       ?.querySelector('button').focus({preventScroll: true});
   }
   threadEmpty.hidden = Boolean(threads.length);
-  threadEmpty.textContent = !repository ? '尚未登记仓库。' : '该仓库的事项尚未绑定任务主会话。';
+  threadEmpty.textContent = !repository ? (service?.repositories?.length ? '请选择项目以查看事项。' : '尚未登记仓库。') : '该仓库的事项尚未绑定任务主会话。';
 }
 
 function runRefresh({report = false, reason = 'manual', uncertainSlot = null} = {}) {
@@ -1464,7 +1464,8 @@ function runRefresh({report = false, reason = 'manual', uncertainSlot = null} = 
       const requested = params.get('repository');
       const nextRepo = status.repositories.includes(targetRepo)
         ? targetRepo
-        : (status.repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase()) ?? status.repositories[0] ?? '');
+        : (status.repositories.find(repo => repo.toLowerCase() === requested?.toLowerCase()) ?? (globalThis.workbench || requested ? '' : status.repositories[0]) ?? '');
+      if (requested && !nextRepo) throw new Error('目标项目没有对话权限，请切换项目。');
       const listed = nextRepo ? await readApi('threads?repository=' + encodeURIComponent(nextRepo)) : {threads: []};
       if (!isCurrent()) return;
       const detail = listed.threads.some(thread => thread.threadId === targetThread)
@@ -1473,8 +1474,9 @@ function runRefresh({report = false, reason = 'manual', uncertainSlot = null} = 
 
       repository = nextRepo;
       repositoryPicker.replaceChildren(...status.repositories.map(repo => new Option(repo, repo)));
+      if (!repository) repositoryPicker.add(new Option('请选择项目', ''));
       repositoryPicker.value = repository;
-      repositoryPicker.disabled = !repository;
+      repositoryPicker.disabled = !status.repositories.length;
       service = status;
       threads = listed.threads;
       view = detail?.thread.threadId === targetThread ? detail : null;
@@ -1724,6 +1726,7 @@ cancelProposal.addEventListener('click', () => {
 repositoryPicker.addEventListener('change', () => {
   viewEpoch++;
   invalidateStaleReads();
+  if (globalThis.workbench) return location.assign(workbench.href('communication',repositoryPicker.value));
   repository = repositoryPicker.value;
   threadId = '';
   drafts.clear();

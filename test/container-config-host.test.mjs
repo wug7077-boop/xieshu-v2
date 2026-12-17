@@ -46,7 +46,7 @@ test('container config DSH bundle reads, writes and streams via its same-origin 
   assert.equal(response.status, 200);
   assert.match(response.headers.get('content-security-policy'), /default-src 'self'/);
   const html = await response.text();
-  for (const heading of ['容器编排策略', '容器与项目护栏', '项目澄清与平台偏好', '强制 Floor']) {
+  for (const heading of ['业务编排策略', '项目与容器保护', '项目澄清', '平台偏好', '强制规则（不可覆盖）']) {
     assert.ok(html.includes('<h2>' + heading + '</h2>'));
   }
   assert.doesNotMatch(html, /reviewModelForm|href="\/xieshu\/agents\/"/);

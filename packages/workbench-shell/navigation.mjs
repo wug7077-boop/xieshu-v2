@@ -2,25 +2,31 @@ import { readFile } from 'node:fs/promises';
 
 // 工作台的页面入口。各插件只列出同一宿主里已装配的入口，避免指向不存在的页面。
 export const entries = {
+  home: {href: '/xieshu/projects/home', label: '工作台', path: '<path d="m3 10 9-7 9 7v11h-6v-7H9v7H3Z"/>'},
+  issues: {href: '/xieshu/projects/issues', label: '工单管理', path: '<rect x="4" y="3" width="16" height="18" rx="3"/><path d="M8 8h8M8 12h8M8 16h4"/>'},
+  approvals: {href: '/xieshu/projects/approvals', label: '审批与验收', path: '<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>'},
+  precommit: {href: '/xieshu/precommit/', label: '门禁管理', path: '<path d="M4 21V4h16v17M9 21V9h6v12M2 21h20"/>'},
+  platform: {href: '/xieshu/config/platform', label: '平台配置', path: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M12 17v4M8 21h8"/>'},
+  system: {href: '/xieshu/projects/system', label: '运行与诊断', path: '<path d="M2 12h5l3-8 4 16 3-8h5"/>'},
   experiments: {
     href: '/xieshu/experiments/',
-    label: '固定试验',
+    label: '流程试验',
     path:
       '<path d="M10 2v7.3L4.7 18.6a2 2 0 0 0 1.7 3h11.2a2 2 0 0 0 1.7-3L14 9.3V2"/><path d="M8.5 2h7"/><path d="M7.5 15h9"/>',
   },
   deliveries: {
     href: '/xieshu/experiments/deliveries',
-    label: '真实交付',
+    label: '交付记录',
     path: '<path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/>',
   },
   orchestration: {
     href: '/xieshu/orchestration/',
-    label: '编排看板',
+    label: '任务看板',
     path: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><path d="M10 6.5h4M17.5 10v4"/>',
   },
   projects: {
     href: '/xieshu/projects/',
-    label: '项目接入',
+    label: '项目列表',
     path:
       '<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
   },
@@ -36,17 +42,17 @@ export const entries = {
   },
   agents: {
     href: '/xieshu/agents/',
-    label: 'Agent 配置',
+    label: 'Agent 管理',
     path: '<path d="M4 6h4m4 0h8M4 12h10m4 0h2M4 18h2m4 0h10"/><circle cx="10" cy="6" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="18" r="2"/>',
   },
   'container-config': {
     href: '/xieshu/config/',
-    label: '容器配置',
+    label: '项目配置',
     path: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16m6-11h3m-3 6h3"/>',
   },
   investigations: {
     href: '/xieshu/investigations/',
-    label: '调查详情',
+    label: '调查研究',
     path: '<path d="M5 3h14v18H5zM8 8h8M8 12h8m-8 5 2 2 4-4"/>',
   },
   worktrees: {
@@ -67,7 +73,7 @@ export const entries = {
   },
   ci: {
     href: '/xieshu/ci/',
-    label: 'CI 全景',
+    label: 'CI 运行',
     path:
       '<path d="M3 3v16a2 2 0 0 0 2 2h16"/><path d="M18 17V9"/><path d="M13 17V5"/><path d="M8 17v-3"/>',
   },
@@ -147,25 +153,34 @@ export function readShellCss() {
   return readFile(new URL('./shell.css', import.meta.url));
 }
 
-// 页面用 HTML 注释标明自己；在这里打开外壳并插入左侧导航，关闭标签放到文档末尾。
+const sections = [
+  ['', ['home']],
+  ['项目管理', ['projects', 'container-config']],
+  ['需求与执行', ['issues', 'observer', 'orchestration', 'investigations', 'communication', 'worktrees']],
+  ['交付管理', ['deliveries', 'approvals', 'ci']],
+  ['质量与治理', ['quality', 'repo-governance', 'precommit']],
+  ['系统管理', ['platform', 'agents', 'system', 'gate-diagnostics', 'experiments']],
+];
+
 export function withNavigation(html, available) {
   const marker = /<!-- workbench-navigation:([\w-]+) -->/;
   const current = marker.exec(html)?.[1];
   if (!current) return html;
-  const home = entries[current]?.href ?? entries[available[0]]?.href ?? '/';
-  const items = available
-    .filter((key) => Object.hasOwn(entries, key))
-    .map((key) => {
-      const { href, label, path } = entries[key];
-      const currentAttribute =
-        key === current ? ' aria-current="page"' : '';
-      return `<a class="wb-item" href="${href}"${currentAttribute}><svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>${label}</a>`;
-    })
-    .join('');
-  return html
-    .replace(
-      marker,
-      `<div class="wb"><aside class="wb-nav"><div class="wb-nav-inner"><a class="wb-brand" href="${home}"><span class="wb-mark" aria-hidden="true">枢</span><span><b>协枢</b><small>工作台</small></span></a><nav class="wb-menu" aria-label="工作台导航">${items}</nav></div></aside><div class="wb-main-shell">`,
-    )
+  const mounted = new Set(available.filter(key => Object.hasOwn(entries, key)));
+  const integrated = mounted.has('home');
+  const home = integrated ? entries.home.href : entries[current]?.href ?? entries[available[0]]?.href ?? '/';
+  const parent = {observer: 'issues', 'gate-diagnostics': 'system'};
+  const active = mounted.has(parent[current]) ? parent[current] : current;
+  const items = sections.map(([name, keys]) => {
+    const links = keys.filter(key => mounted.has(key) && !mounted.has(parent[key])).map(key => {
+      const {href, label, path} = entries[key];
+      return `<a class="wb-item" href="${href}"${active === key ? ' aria-current="page"' : ''} data-page="${key}"><svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>${label}</a>`;
+    }).join('');
+    return links && name ? `<details class="wb-group" open><summary>${name}</summary>${links}</details>` : links;
+  }).join('');
+  const scope = integrated ? `<label class="wb-scope">当前项目<select id="wb-project" aria-label="切换项目"><option value="">全部项目</option></select></label>` : '';
+  const context = integrated ? `<div class="wb-trail"><a href="${home}" id="wb-home">工作台</a><span id="wb-breadcrumb"></span><div id="wb-related" class="wb-links"></div><button class="btn sm" id="wb-copy" type="button">复制链接</button></div><script src="/xieshu/projects/workspace.js"></script>` : '';
+  return html.replace(marker,
+    `<div class="wb" data-current="${current}" data-mounted="${[...mounted].join(' ')}"><aside class="wb-nav"><div class="wb-nav-inner"><a class="wb-brand" href="${home}"><span class="wb-mark" aria-hidden="true">枢</span><span><b>协枢</b><small>项目工作台</small></span></a>${scope}<nav class="wb-menu" aria-label="工作台导航">${items}</nav></div></aside><div class="wb-main-shell">${context}`)
     .replace('</body>', '</div></div></body>');
 }

@@ -3,7 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>真实交付 · 协枢</title>
+    <title>交付记录 · 协枢</title>
     <link rel="stylesheet" href="shell.css" />
     <link rel="stylesheet" href="styles.css" />
     <script src="deliveries.js" defer></script>
@@ -13,7 +13,7 @@
     <div class="wb-main delivery-shell">
       <header class="page-heading wb-head">
         <div>
-          <h1>真实交付</h1>
+          <h1>交付记录</h1>
           <p>查看任务的会话绑定、候选检查、人工批准和合并回执。</p>
         </div>
         <div class="wb-actions">
@@ -28,7 +28,7 @@
         hidden
       >
         <div class="delivery-title">
-          <h2 id="task-heading"></h2>
+          <h2 id="task-heading"></h2><div id="delivery-links" class="wb-links"></div>
           <span id="delivery-phase" class="pill"></span>
           <label id="run-selector" class="runsel" hidden>运行
             <select id="delivery-run" class="field" aria-label="选择运行"></select>

@@ -6,6 +6,8 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 ## 一个请求怎样走过工作台
 
+`project-admin` 装配时将根入口引向 `/xieshu/projects/home`，并提供项目列表、工单管理、审批与验收、运行与诊断。外壳按宿主登记的入口分组，观察者和门禁诊断分别作为工单管理和运行与诊断的详情页。各插件独立装配时保留原路径和必要入口。
+
 记录服务通过 `@xieshu-v2/domain/project` 复用项目接入的仓库和分支规则，并通过 `@xieshu-v2/domain/code-governance` 复用代码治理门禁摘要与绑定对账纯规则。这两个公开入口位于 `src/domain` workspace，只导出对应纯领域模块。更新后在根目录安装锁定依赖，保留符号链接启动的旧版命令也能解析该包。记录服务仍需独立核对 Run、工作流类型、任务队列及证据身份。
 
 | 路由 / 链路 | 职责与主入口 |
@@ -13,11 +15,11 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 浏览器 → `orchestration-board` → 4330 | [编排看板](../../packages/orchestration-board/client/board.js)从等待项读取裁决绑定。生产审批提交仓库、SHA 与环境。调查审批回传仓库、主题、草稿版本和范围摘要。控制端拒绝不匹配的裁决并保留等待项。 |
 | 「测试中心」→ `quality-center` → 本地测试快照 | 总览只读显示[接入范围和巡检历史](../how-to/quality-center.md#核对项目是否持续接入)，浏览器不读取登记库和本机配置。[整改任务](../how-to/quality-remediation.md)只展示分组、进度和验收，允许导出本地草案。`api/patrol` 只读服务心跳、最近执行与上轮摘要时间。装卸插件不启停后台巡检。技术回归独立标注，工单复核按所选规则的用例范围展示。`/xieshu/quality/` 按[远程主线](../how-to/quality-center.md#远程主线与轮次分类)向同宿主治理中心提供只读名册、缺证原因和单仓摘要，核实映射后按规则与原工单追溯，页面展示项目总览、留存评估与当前重评、业务保护与退化、历史缺陷与回归用例、功能树、组件树、依赖树、组件矩阵、巡检整改、登记规划与跨轮变化、接口与装配、跨项目影响、复测建议、用例差异、基线试验和独立的断言与响应验证。[路由与数据边界](dsh-plugins-catalog.md#测试中心) |
 | 浏览器 → `experiment-workbench` → `ctx.experimentRecords` / `ctx.deliveryRecords` / `experimentRunner` | `/xieshu/experiments/` 回读固定试验（微编排轮次记录逐场景测试，旧轮次保留原有轨迹）与真实交付时间线；可选 `experimentRunner` 复用 `bin/experiment.mjs` 运行固定场景，进程成功退出且清单标记为 `passed` 才显示通过。同宿主重复点击复用运行中轮次。[路由](../../packages/experiment-workbench/src/index.mjs) · [记录服务](../../packages/experiment-records/src/index.mjs) · [真实交付](../../packages/experiment-records/src/delivery-records.mjs) · [投影库](../../packages/experiment-trace/layers.mjs) |
-| 「真实交付」项目筛选 → `project-admin` | 同源 `GET /xieshu/projects/api/repositories` 合并已登记仓库与历史交付记录，`repo` 查询参数贯穿列表、直链与前进后退。[HTTP 入口](../../packages/project-admin/src/http.mjs) |
-| 「CI 全景」→ `ci-panorama` → `gh` CLI | `/xieshu/ci/` 只读聚合多仓库 Actions 状态与重跑链，拒绝跨站刷新，项目清单存 `.xieshu/ci-projects.json`。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
+| 「交付记录」项目筛选 → `project-admin` | 同源 `GET /xieshu/projects/api/repositories` 合并已登记仓库与历史交付记录，`repo` 查询参数贯穿列表、直链与前进后退。[HTTP 入口](../../packages/project-admin/src/http.mjs) |
+| 「CI 运行」→ `ci-panorama` → `gh` CLI | `/xieshu/ci/` 只读聚合多仓库 Actions 状态与重跑链，拒绝跨站刷新，通过可选的 `workbenchProjects.repositories` 合并登记项目和 `.xieshu/ci-projects.json` 中的额外仓库。[聚合投影](../../packages/ci-panorama/src/collect.mjs) · [HTTP 入口](../../packages/ci-panorama/src/http.mjs) |
 | 「门禁诊断」→ `gate-diagnostics` → `project-console` → `gate-diagnose` | `/xieshu/gate-diagnostics/` 由 provider 目录生成路由，经共享 `@xieshu-v2/project-console` 最小环境子进程（120s / 8 MiB，不透传 GitHub 或操作员凭据）只读查健康或在临时夹具跑隔离冒烟。[路由](../../packages/gate-diagnostics/src/index.mjs) · [控制端](../../bin/project.mjs) |
-| 「工作树」/「调查详情」→ `worktrees` / `investigations` | `/xieshu/worktrees/` 与 `/xieshu/investigations/` 经 `project-console` 执行只读盘点与预览。[详述](dsh-plugins-catalog.md#工作树与调查详情) |
-| 「Agent 配置」/「容器配置」/「观察者情报」/「任务对话」→ 4330 | 分别挂载 `/xieshu/{agents,config,observer,communication}/`，经 `@xieshu-v2/daemon-client` 同源代理访问 4330，凭据留在宿主服务端；Claude、Codex 与 Antigravity 三端角色与本机无工具观察者对称接入。[详述](dsh-plugins-catalog.md#任务对话) |
+| 「工作树」/「调查研究」→ `worktrees` / `investigations` | `/xieshu/worktrees/` 与 `/xieshu/investigations/` 经 `project-console` 执行只读盘点与预览。[详述](dsh-plugins-catalog.md#工作树与调查详情) |
+| 「Agent 管理」/「项目配置」/「观察者情报」/「任务对话」→ 4330 | 分别挂载 `/xieshu/{agents,config,observer,communication}/`，经 `@xieshu-v2/daemon-client` 同源代理访问 4330，凭据留在宿主服务端；Claude、Codex 与 Antigravity 三端角色与本机无工具观察者对称接入。[详述](dsh-plugins-catalog.md#任务对话) |
 | 「文档治理（兼容跳转）」→ `document-governance` | 旧 `/xieshu/governance/` 已收口为 308 跳转至 `/xieshu/repo-governance/`，不注册独立侧边栏且与 `governance-worker` 解绑。[详述](dsh-plugins-catalog.md#文档治理) |
 | 「治理中心」→ `repo-governance` → `project-console` + `daemon-client` | `/xieshu/repo-governance/` 提供已接入仓 4 维接管健康总览、单仓 Tab 1「7 大机械治理清单」（来源筛选与 6 时机泳道切换）、Tab 2「文档治理台账」（文档类注入状态条、最近治理提交、5 分区台账、预算进度与断链直定位）、经 4330 代理的策略与豁免操作，以及 3+1 分类处理入口（入口 ② 仅拼装 GitHub `/issues/new?...` 预填链接，零后端写凭据）。[详述](dsh-plugins-catalog.md#多仓治理中心) |
 
@@ -31,7 +33,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 现有插件已拥有相关事实，例如扩展试验步骤查询 | 扩展该服务接口，源码投影与旧归档兼容留在记录和投影模块 |
 | 多个入口共用的计算，例如候选准入或事件投影 | 单一业务规则放对应领域模块，共享投影提为普通 npm 包（纯函数接受显式事实） |
 | 能力需由 profile 独立选择、替换或启停 | 单独提供 DSH bundle，声明所需服务及公开接口；按独立装配需求拆包 |
-| 向 Orca / GitHub 写入，或等待批准、超时与恢复 | 改对应 Activity、适配器或 Temporal Workflow；插件卸载只释放宿主资源 |
+| 向 Orca / GitHub 写入，或等待批准、超时与恢复 | 改对应适配器或微编排流程；插件卸载只释放宿主资源 |
 
 按插件域查阅路由、profile 与接口细则：[项目接入与注入](dsh-plugins-catalog.md#项目接入与注入健康) · [门禁管理](dsh-plugins-catalog.md#门禁管理) · [工作树与调查详情](dsh-plugins-catalog.md#工作树与调查详情) · [任务对话](dsh-plugins-catalog.md#任务对话) · [Agent 配置](dsh-plugins-catalog.md#agent-配置) · [容器配置](dsh-plugins-catalog.md#容器配置) · [观察者情报](dsh-plugins-catalog.md#观察者情报) · [文档治理](dsh-plugins-catalog.md#文档治理)。
 
@@ -48,9 +50,9 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 容器配置、Agent 配置、项目暂停、路径白名单与多仓代码治理策略/豁免分别调用 4330 的 `POST /v1/config/{global,project,container}`、`POST /v1/agents/profiles`、`POST /v1/projects/pause`、`POST /v1/projects/path-allowlist` 和 `POST /v1/code-governance/{bindings,waivers}`。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 与 `credentialFile`，凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码与本次 `operationKey`；回执待核对沿用原键，同键异载荷返回 409。[凭据配置](../how-to/operator-communication.md)
 
-高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 或 Temporal 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。`project-admin`、`repo-governance`、`worktrees`、`investigations`、`gate-diagnostics` 与 `precommit-workbench` 统一复用 `@xieshu-v2/project-console` 执行可信子进程：服务端按精确白名单筛选环境变量并按命令与目标（项目级 vs `--user`）授予最小凭据，滤除推送/会话/发布等无关令牌（`repo-governance` 显式关闭 GitHub 与操作员写凭据，入口 ② 仅在服务端纯函数拼装浏览器预填链接）；诊断保留 120 秒与 8 MiB，`repo-governance` 保留 60 秒与 4 MiB，其余保留 60 秒与 2 MiB，卸载时立即停止接单并排干已受理在途任务；已走 4330 的配置写入绝不静默回退到本地 CLI。
+高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。`project-admin`、`repo-governance`、`worktrees`、`investigations`、`gate-diagnostics` 与 `precommit-workbench` 统一复用 `@xieshu-v2/project-console` 执行可信子进程：服务端按精确白名单筛选环境变量并按命令与目标（项目级 vs `--user`）授予最小凭据，滤除推送/会话/发布等无关令牌（`repo-governance` 显式关闭 GitHub 与操作员写凭据，入口 ② 仅在服务端纯函数拼装浏览器预填链接）；诊断保留 120 秒与 8 MiB，`repo-governance` 保留 60 秒与 4 MiB，其余保留 60 秒与 2 MiB，卸载时立即停止接单并排干已受理在途任务；已走 4330 的配置写入绝不静默回退到本地 CLI。
 
-执行策略在「容器配置」维护，项目编排和单 PR 容器编排均提供审查停损轮次设置。审查模型在「Agent 配置」维护。登记库退役由维护者在本地执行 CLI。[登记库退役](../how-to/project-onboarding.md#配置盘点与退役)
+执行策略在「项目配置」维护，项目编排和单 PR 容器编排均提供审查停损轮次设置。审查模型在「Agent 管理」维护。登记库退役由维护者在本地执行 CLI。[登记库退役](../how-to/project-onboarding.md#配置盘点与退役)
 
 ## 如何验收
 
