@@ -144,7 +144,9 @@ test('rejects the communication page importing the control-end implementation di
 test('allows domain calculation and the workbench fixed-experiment entrypoint', async (t) => {
   const root = await createProject(t, {
     'src/domain/decision.mjs': 'export const decide = (candidate) => candidate.valid;\n',
-    'bin/experiment.mjs': 'export const runExperiment = async () => undefined;\n',
+    'bin/experiment.mjs': "import '../src/domain/decision.mjs'; export const runExperiment = async () => undefined;\n",
+    'packages/experiment-runner/src/index.mjs': "export * from './launcher.mjs';",
+    'packages/experiment-workbench/src/index.mjs': "export * from './view.mjs';",
     'packages/experiment-workbench/src/view.mjs': 'export const run = ctx => ctx.experimentRunner.start();\n',
     'packages/experiment-runner/src/launcher.mjs': "export { runExperiment } from '../../../bin/experiment.mjs';\n",
   });
@@ -427,7 +429,7 @@ test('C0–C3 allow contracts with explicit inputs, pure kernel modules and brow
     'src/domain/decision.mjs': "export { valid } from '../platform/contracts/input.mjs';",
     'src/business/a/service.mjs': "import './private.mjs';\nimport '../../platform/contracts/input.mjs';",
     'src/business/a/private.mjs': 'export {};',
-    'src/control/controller.mjs': "import '../business/a/service.mjs';",
+    'src/control/controller.mjs': "import '../business/a/service.mjs'; import '../domain/decision.mjs';",
     'bin/project.mjs': "import '../src/control/controller.mjs';",
     'bin/workbench.mjs': "import 'cordis';",
     'packages/communication/client/communication.js': "import './render.js';",
@@ -591,6 +593,7 @@ test('AC3 C2: 限制后端、受限控制命令与共享库直接进入 DSH 包�
 
   // 1) 正例：观察者经公开子入口 live-delivery-source 读取，其内部再引用包内模块不产生误报。
   const allowedRoot = await createProject(t, {
+    'bin/observe.mjs': "import '../src/control/issue-observer.mjs';",
     ...baseFiles,
     'packages/experiment-trace/index.mjs': 'export const project = x => x;\n',
     'src/control/issue-observer.mjs': "import { createLiveDeliverySource } from '@xieshu-v2/experiment-records/live-delivery-source';\nexport const make = () => createLiveDeliverySource();\n",
@@ -663,4 +666,17 @@ test('AC3 C2 运行期验证：禁用 DSH 与 Cordis 加载时，控制端观察
     encoding: 'utf8',
   });
   assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+test('架构检查识别仅测试引用的模块、失效操作指南和过时运行提示', async t => {
+  const root = await createProject(t, {
+    'src/control/unused.mjs': 'export const old = true;',
+    'test/old.test.mjs': "import '../src/control/unused.mjs';",
+    'docs/how-to/cli.md': 'node test/integration/missing.mjs\nnpm run task -- --slices plan.json',
+    'bin/start.mjs': "throw Error('请安装 Temporal CLI');",
+  });
+  const result = check(root);
+  assert.equal(result.status, 1);
+  for (const rule of ['unused-module','missing-command','retired-command','retired-runtime'])
+    assert.ok(result.output.includes('[' + rule + ']'), result.output);
 });

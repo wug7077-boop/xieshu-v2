@@ -46,13 +46,9 @@ async function drain(store, scope, options, begin, complete) {
   }
 
   const context = {...scope, entity, repository: store.repositoryForProject(scope.projectId), repoPath: options.repoPath};
-  const [runs, writers] = await Promise.all([
-    probeBlockers('temporal', options.probeTemporal, context),
-    probeBlockers('writer_claims', options.checkWriterClaims ?? options.probeWriterClaims ?? activeWriterClaims, {
-      ...context, run: options.run,
-    }),
-  ]);
-  const blockers = [...runs, ...writers, ...store.lifecycleBlockers(scope)];
+  const writers = await probeBlockers('writer_claims',
+    options.checkWriterClaims ?? options.probeWriterClaims ?? activeWriterClaims, {...context, run: options.run});
+  const blockers = [...writers, ...store.lifecycleBlockers(scope)];
   if (blockers.length) return {state: 'draining', blockers};
 
   const result = complete(scope, entity.generation, {requiresCleanup: options.cleanup !== undefined});

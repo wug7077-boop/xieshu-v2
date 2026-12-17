@@ -20,7 +20,6 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「门禁诊断」→ `gate-diagnostics` → `project-console` → `gate-diagnose` | `/xieshu/gate-diagnostics/` 由 provider 目录生成路由，经共享 `@xieshu-v2/project-console` 最小环境子进程（120s / 8 MiB，不透传 GitHub 或操作员凭据）只读查健康或在临时夹具跑隔离冒烟。[路由](../../packages/gate-diagnostics/src/index.mjs) · [控制端](../../bin/project.mjs) |
 | 「工作树」/「调查研究」→ `worktrees` / `investigations` | `/xieshu/worktrees/` 与 `/xieshu/investigations/` 经 `project-console` 执行只读盘点与预览。[详述](dsh-plugins-catalog.md#工作树与调查详情) |
 | 「Agent 管理」/「项目配置」/「观察者情报」/「任务对话」→ 4330 | 分别挂载 `/xieshu/{agents,config,observer,communication}/`，经 `@xieshu-v2/daemon-client` 同源代理访问 4330，凭据留在宿主服务端；Claude、Codex 与 Antigravity 三端均支持[六项角色配置](../how-to/workbenches.md#agent-配置)，页面使用控制端下发的目录。[详述](dsh-plugins-catalog.md#任务对话) |
-| 「文档治理（兼容跳转）」→ `document-governance` | 旧 `/xieshu/governance/` 已收口为 308 跳转至 `/xieshu/repo-governance/`，不注册独立侧边栏且与 `governance-worker` 解绑。[详述](dsh-plugins-catalog.md#文档治理) |
 | 「治理中心」→ `repo-governance` → `project-console` + `daemon-client` | `/xieshu/repo-governance/` 提供项目生命周期、接入结构目录和已接入仓 4 维接管健康总览、单仓 Tab 1「7 大机械治理清单」（来源筛选与 6 时机泳道切换）、[分时机执行计划与七类门禁执行图](../how-to/workbenches.md#多仓治理中心)、Tab 2「文档治理台账」（文档类注入状态条、最近治理提交、5 分区台账、预算进度与断链直定位）、经 4330 代理的策略与豁免操作，以及 3+1 分类处理入口（入口 ② 仅拼装 GitHub `/issues/new?...` 预填链接，零后端写凭据）。[详述](dsh-plugins-catalog.md#多仓治理中心) |
 
 工作台页面共用 `@xieshu-v2/workbench-shell`，各插件装配时登记导航、卸载时释放。工作台只监听本机回环地址，只呈现三层步骤、差异和取证范围；真实交付是否合入仍以托管端对应 PR 与 SHA 为准。
@@ -80,11 +79,11 @@ npm run workbench -- --profile repo-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
 node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/readonly-pages-host.test.mjs test/live-delivery-http.test.mjs
 node --test test/communication-workbench.test.mjs test/communication-client.test.mjs test/communication.test.mjs test/communication-http.test.mjs
-node --test test/business-acceptance.test.mjs test/sqlite-journal-matrix.test.mjs test/browser-credentials.test.mjs
+node --test test/orchestrator-e2e.test.mjs test/sqlite-journal-matrix.test.mjs test/browser-credentials.test.mjs
 node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs test/daemon-client.test.mjs
 node --test test/workbench-navigation.test.mjs test/delivery-gates.test.mjs
 node --test test/repo-governance-host.test.mjs test/project-health.test.mjs
-node --test test/gate-rules.test.mjs test/gate-location.test.mjs test/delivery-readback.test.mjs
+node --test test/gate-providers.test.mjs test/gate-health.test.mjs test/known-pr-readback-presentation.test.mjs
 ```
 
 仅试验配置应列出 `xieshu-v2-experiment-runner`。`observe` 与 `experiment` 均应包含 `xieshu-v2-container-config`、`xieshu-v2-worktrees`、`xieshu-v2-investigations`、`xieshu-v2-agent-profiles`、`xieshu-v2-communication` 与 `xieshu-v2-repo-governance`。宿主测试核对独立装卸与重装、导航去重、退役页面的请求拒绝、冷库预览及任务对话审批回执。

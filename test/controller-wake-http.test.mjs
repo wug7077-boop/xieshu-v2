@@ -8,7 +8,6 @@ import { communicationClient, listenCommunication } from '../src/control/communi
 import { communicationService } from '../src/control/communication.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { communicationCommand } from '../src/control/communication-cli.mjs';
-import { controllerWakeClient, issueCoordinatorSettings } from '../src/control/controller-wake-client.mjs';
 import { inspectWakeSender } from '../src/control/project-health.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
@@ -52,21 +51,15 @@ test('controller token requires issue and original Run, has only gateway operati
     {token: machineCredential(role, key, env).token, ...(role === 'agent' && {session: key})});
   const scoped = client('controller', threadId);
   const workbench = client('workbench');
-  const controller = controllerWakeClient(threadId, env);
-  const foreground = issueCoordinatorSettings(threadId, {...env, ORCA_AGENT_SESSION_ID: session});
-  const background = issueCoordinatorSettings(threadId,
-    {...env, ORCA_AGENT_SESSION_ID: session, XIESHU_ISSUE_CONTROLLER_STARTER: 'null'});
-  assert.equal(foreground.orcaCallerSessionId, session);
-  assert.equal(background.orcaCallerSessionId, undefined);
   const intakeRunId = 'original';
   const body = {intakeRunId, operationKey: 'attempt-1', itemIds: ['delivery:example']};
   const denied = promise => assert.rejects(promise, {status: 403});
   service.bind({repository, issue: 31, session});
   grant('agent', {threadId, issue: 31, session});
-  await denied(controller.submit(body));
+  await denied(scoped.submitWake(threadId, body));
   db.putOperation(repository, reservation);
   await denied(client('controller', other).submitWake(threadId, body));
-  await denied(controller.submit({...body, intakeRunId: 'stale-run'}));
+  await denied(scoped.submitWake(threadId, {...body, intakeRunId: 'stale-run'}));
   await denied(workbench.submitWake(threadId, body));
   await denied(scoped.message(threadId, {operationKey: 'write', text: 'untrusted'}));
   await denied(scoped.bind({repository, issue: 32}));
@@ -76,13 +69,13 @@ test('controller token requires issue and original Run, has only gateway operati
   await denied(scoped.threads({repository}));
   assert.deepEqual(calls, []);
   db.putCommunicationThread({...service.binding(threadId), continuation: {intakeRunId, workspaceIdentity: 'original-workspace'}});
-  assert.equal((await controller.submit(body)).status, 'deferred');
-  assert.equal((await controller.submit(body)).status, 'deferred');
-  const wake = () => controller.get({intakeRunId, operationKey: body.operationKey});
-  assert.deepEqual(await wake(), await controller.submit(body));
+  assert.equal((await scoped.submitWake(threadId, body)).status, 'deferred');
+  assert.equal((await scoped.submitWake(threadId, body)).status, 'deferred');
+  const wake = () => scoped.getWake(threadId, {intakeRunId, operationKey: body.operationKey});
+  assert.deepEqual(await wake(), await scoped.submitWake(threadId, body));
   const observed = {intakeRunId, operationKey: 'observation-original', delivery: {phase: 'checking', sha: 'a'.repeat(40)}};
-  const first = await controller.sync(observed);
-  assert.equal((await controller.sync(observed)).eventId, first.eventId);
+  const first = await scoped.syncDelivery(threadId, observed);
+  assert.equal((await scoped.syncDelivery(threadId, observed)).eventId, first.eventId);
   assert.equal(db.communicationEvents(threadId).at(-1).type, 'delivery.changed');
   assert.equal(db.pendingWakeOutbox(threadId).length, 2);
   for (const [next, delay] of [['sender-unavailable', 0], ['session-unavailable', 15_000],
@@ -92,7 +85,7 @@ test('controller token requires issue and original Run, has only gateway operati
     await gateway.poll();
     assert.equal(calls.length, state === 'ready' ? 1 : 0);
     const expected = state === 'sender-unavailable' ? null : terminal;
-    for (const authorized of [controller, client('operator')]) {
+    for (const authorized of [scoped, client('operator')]) {
       const info = await authorized.service();
       assert.equal(info.senderHealth.state, state);
       assert.equal(Object.hasOwn(info.senderHealth, 'coordinatorHandle'), expected !== null);
@@ -102,11 +95,10 @@ test('controller token requires issue and original Run, has only gateway operati
     for (const restricted of [workbench, client('reader'), client('source'), client('agent', session)]) {
       assert.equal((await restricted.service()).senderHealth, undefined);
     }
-    assert.equal(await background.resolveCoordinatorHandle(), expected);
     assert.equal((await inspectWakeSender(repository, env)).detail, state);
   }
   assert.equal((await wake()).messageId, 'msg_1');
-  assert.equal((await controller.submit(body)).messageId, 'msg_1');
+  assert.equal((await scoped.submitWake(threadId, body)).messageId, 'msg_1');
   clock += 300_001;
   await gateway.poll();
   assert.equal(calls.length, 1);

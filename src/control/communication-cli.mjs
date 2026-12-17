@@ -6,25 +6,22 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { digest, grantAccess, machineCredential } from './communication-access.mjs';
+import { grantAccess, machineCredential } from './communication-access.mjs';
 import { parseArgs } from 'node:util';
 import {
-  COMMUNICATION_SCHEMA_VERSION, communicationError, communicationTargetArgs, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
+  communicationError, communicationTargetArgs, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
 } from '../domain/communication.mjs';
 import { normalizeReviewConclusion, REVIEW_REPORT_SUBJECT } from '../domain/issue-review.mjs';
-import { DEFAULT_COMMUNICATION_API, DEFAULT_COMMUNICATION_PORT, communicationClient } from './communication-http.mjs';
+import { DEFAULT_COMMUNICATION_API, communicationClient } from './communication-http.mjs';
 import { deliverPending } from './communication-hook.mjs';
 import { communicationService } from './communication.mjs';
-import { startXieshuDaemon, waitForDaemonShutdown } from './orchestrator/daemon.mjs';
 import { openProjectStore, projectStorePath } from './project-store.mjs';
 
 const usage = `沟通事件
   npm run project -- communication grant global --role operator|workbench
   npm run project -- communication grant <owner/repo> --role operator|workbench|reader|source|agent [--issue N | --task ID] [--session UUID]
-  npm run project -- communication grant <owner/repo> --role controller --issue N
   npm run project -- communication re-nudge <owner/repo> --issue N --wake-key <原唤醒键> --operation-key <操作键>
   npm run project -- communication ack <owner/repo> (--issue N | --task ID) --sequence N
-  npm run project -- communication serve [--port 4330]
   npm run project -- communication bind <owner/repo> (--issue <编号> | --task <任务 ID>) [--session <任务主会话 ID>]
   npm run project -- communication submit-draft <owner/repo> --issue <编号> [--operation-key <操作键>] < draft.json
                                  JSON 包含 expectedVersion（首版为 null）、draft 和可选的 replyTo
@@ -77,7 +74,7 @@ const options = {
   replacement: { type: 'string' }, detail: { type: 'string' }, 'operation-key': { type: 'string' }, 'command-key': { type: 'string' },
   receipt: { type: 'string', multiple: true }, 'decision-key': { type: 'string' },
   role: { type:'string' }, sequence: { type:'string' }, 'observer-receipt': { type:'string' },
-  after: { type: 'string' }, port: { type: 'string' }, api: { type: 'string' },
+  after: { type: 'string' }, api: { type: 'string' },
   mode: { type: 'string' }, item: { type: 'string' }, outcome: { type: 'string' },
   sha: { type: 'string' }, to: { type: 'string' }, from: { type: 'string' },
   'task-id': { type: 'string' }, 'dispatch-id': { type: 'string' },
@@ -194,33 +191,6 @@ async function submitReview(values, { env, cwd, run, readStdinText }) {
   }
 }
 
-async function serve(values) {
-  const storePath = await projectStorePath();
-  const port = values.port === undefined ? DEFAULT_COMMUNICATION_PORT : integer(values.port, '端口', { zero: true });
-  let daemon;
-  try {
-    daemon = await startXieshuDaemon({
-      filename: storePath, port, startWakeLoop: true, claimTimeoutMs: process.env.XIESHU_WAKE_CLAIM_TIMEOUT_MS,
-    });
-  } catch (error) {
-    // 端口已占用：同一登记库已有控制端在运行时直接沿用，否则交由操作员处理。
-    if (error.code !== 'EADDRINUSE') throw error;
-    const url = `http://127.0.0.1:${port}`;
-    try {
-      const credential = process.env.XIESHU_OPERATOR_CREDENTIAL && JSON.parse(readFileSync(process.env.XIESHU_OPERATOR_CREDENTIAL,'utf8'));
-      if (credential?.api !== url) throw Error('操作端未授权');
-      const running = await communicationClient(url, { timeout: 1000, token:credential.token }).service();
-      if (running.service === 'xieshu-communication' && running.storeId === digest(storePath)) return { alreadyRunning: true, url };
-    } catch { /* 下方按占用报告 */ }
-    throw new Error(`端口 ${port} 已被其他进程占用，请用 --port 指定其他本机回环端口`);
-  }
-  process.stdout.write(JSON.stringify({ service: 'xieshu-communication', version: COMMUNICATION_SCHEMA_VERSION,
-    url: daemon.url, store: storePath, pid: process.pid }) + '\n');
-  await waitForDaemonShutdown(daemon);
-  return undefined;
-}
-
-// 沟通命令行是控制端 HTTP 接口的客户端；serve 启动该接口，其余子命令经同一版本接口收发。
 export async function communicationCommand(argv, { env = process.env, issue, cwd = env.INIT_CWD || process.cwd(), run = command, readStdinText } = {}) {
   let positionals;
   let values;
@@ -235,10 +205,6 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
     return undefined;
   }
   if (!action) throw new Error(usage);
-  if (action === 'serve') {
-    if (positionals.length !== 1) throw new Error(usage);
-    return serve(values);
-  }
   if (action === 'submit-review') {
     if (positionals.length !== 1) throw new Error(usage);
     return submitReview(values, { env, cwd, run, readStdinText });
@@ -261,6 +227,7 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
   const target = {repository, issue: values.issue === undefined ? undefined : integer(values.issue, '工单编号'),
     task: values.task, projectId: values['project-id'], containerId: values['container-id'], instanceId: values['instance-id']};
   if (action === 'grant') {
+    if (values.role === 'controller') throw new Error('旧工单控制进程已退场，不再签发 controller 凭据');
     const store = openProjectStore(await projectStorePath());
     try {
       const hasTarget = Object.entries(target).some(([key, value]) => key !== 'repository' && value !== undefined);

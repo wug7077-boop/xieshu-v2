@@ -17,6 +17,7 @@ if (args[0] === 'writer' && ['start', 'status', 'release'].includes(args[1])) {
   console.log(JSON.stringify(result));
   if (!['confirmed', 'released', 'already-released', 'held', 'free'].includes(result.status)) process.exitCode = 1;
 } else if (args[0] === '--issue') {
+  if (args.length > 3 || args[2]?.startsWith('-')) throw new Error('工单只接受工单号和可选的项目清单');
   const issue = issueNumber(args[1]);
   let repository = process.env.XIESHU_REPOSITORY;
   if (args[2] && !args[2].startsWith('-')) {
@@ -26,10 +27,6 @@ if (args[0] === 'writer' && ['start', 'status', 'release'].includes(args[1])) {
   if (!repository) throw new Error('请指定项目清单文件或运行 xieshu task <工单号>');
   const receipt = await submitIssueTaskToDaemon({ repository, issue, cwd: process.cwd() });
   console.log(JSON.stringify(receipt, null, 2));
-} else if (['--slices', '--publish-slices'].includes(args[0])) {
-  throw new Error('并行双切片流程已按 ADR-0004 退场，请使用 xieshu run start parent-multi-agent');
-} else if (args[0] === '--coordinate') {
-  throw new Error('旧协调模式已合并至 parent-multi-agent，请使用 xieshu run start parent-multi-agent');
 } else {
   throw new Error('用法：npm run task -- writer <start|status|release> | --issue <工单号> <项目清单>（推荐使用 xieshu task <工单号>）');
 }

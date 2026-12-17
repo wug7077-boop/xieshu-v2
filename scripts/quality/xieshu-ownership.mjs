@@ -23,9 +23,8 @@ export function registerSources(catalog) {
   modules('wfV2','src/github','activities api candidate-check');
   modules('projectAdmin','src/github','project-checks project-remote');
   modules('workers','src/platform/contracts','capability-catalog orchestration');
-  modules('gateDiagnostics','src/platform/contracts','delivery-gates');
   modules('containerConfig','src/platform/contracts','platform-settings');
-  agent('agentProfilesPage','agent-catalog orca-model-catalog');
+  agent('agentProfilesPage','agent-catalog');
   agent('bus4330','communication-session');
   agent('orcaRun','issue-continuation-orca');
   agent('issueObserver','issue-observer');
@@ -45,7 +44,7 @@ export function registerSources(catalog) {
   control('orcaRun','issue-delegation-client');
   control('projectAdmin','project-admission project-git-hooks project-health project-injection project-lifecycle read-project');
   control('worktrees','worktree-inventory worktree-naming');
-  domain('wfV2','author-feedback candidate-marker delivery-core initial-publication issue-card issue-task issue-worker-report merge-receipt shadow');
+  domain('wfV2','author-feedback candidate-marker initial-publication issue-card issue-task issue-worker-report merge-receipt shadow');
   domain('investigations','clarification-draft clarification-hook clarification-json-stream');
   domain('repoGovernance','code-governance document-audit document-governance');
   domain('hookUser','guard-floor path-policy pretool-guard-hook stop-guard-hook');

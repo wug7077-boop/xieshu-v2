@@ -25,8 +25,8 @@ test('临时回环宿主逐项核对真实页面与服务，区分观察和试�
   const revision = {repository:catalog.repository,headSha:catalog.sourceSha,dirty:false};
   const {observations,checks} = await probeWorkbenches(catalog,revision,'reports/evidence.json');
   assert.deepEqual(governanceOf({observations},catalog,revision.headSha).observations,observations);
-  assert.equal(observations.length,34);
-  assert.equal(new Set(observations.map(row => row.assemblyId)).size,12);
+  assert.equal(observations.length,32);
+  assert.equal(new Set(observations.map(row => row.assemblyId)).size,11);
   assert.ok(observations.every(o => o.source === 'local-cordis' && o.status === 'loaded'));
   const records = checks.filter(row => row.plugin === '@xieshu-v2/experiment-records');
   assert.equal(records.length,2);
@@ -35,13 +35,14 @@ test('临时回环宿主逐项核对真实页面与服务，区分观察和试�
   assert.deepEqual(runner.map(row => row.assemblyId),['experiment']);
   assert.deepEqual(runner[0].services,['experimentRunner']);
   const pages = checks.flatMap(row => row.pages);
-  assert.equal(pages.length,39);
+  assert.equal(pages.length,38);
   const profiles = componentId => checks.filter(row => row.componentId === componentId).map(row => row.assemblyId);
   assert.deepEqual(profiles('orchestrationBoard'),['experiment','observe','orchestration']);
-  assert.deepEqual(profiles('repoGovernance'),['document-governance','experiment','observe','repo-governance']);
+  assert.deepEqual(profiles('repoGovernance'),['experiment','observe','repo-governance']);
   const redirects = checks.filter(row => row.redirect);
-  assert.deepEqual(redirects.map(row => [row.componentId,row.pages,row.redirect]),[['documentGovernance',[],
-    {path:'/xieshu/governance/',status:308,location:'/xieshu/repo-governance/'}]]);
+  assert.deepEqual(redirects.map(row => row.assemblyId), profiles('repoGovernance'));
+  for (const row of redirects) assert.deepEqual(row.redirect,
+    {path:'/xieshu/governance/',status:308,location:'/xieshu/repo-governance/'});
   for (const route of ['repo-governance','orchestration','quality']) {
     assert.ok(pages.some(p => p.path === '/xieshu/' + route + '/'));
   }

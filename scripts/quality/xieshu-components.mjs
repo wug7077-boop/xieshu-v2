@@ -10,7 +10,6 @@ const plugins = [
   ['ci-panorama','ciPanorama','CI 全景插件','按仓库汇总流水线、重跑链和读取异常。'],
   ['communication','communicationPage','任务对话插件','通过工作台用户入口读取和发送任务消息，隔离会话凭据。'],
   ['container-config','containerConfig','容器配置插件','读取、提交配置并从控制端订阅修订变化。'],
-  ['document-governance','documentGovernance','文档治理兼容入口','将旧文档治理地址重定向至治理中心，拒绝旧接口写入。'],
   ['experiment-records','experimentRecords','试验与交付记录插件','读取试验归档，挂载交付记录查询并管理可选的实时连接。'],
   ['experiment-runner','experimentRunner','试验执行插件','在配置的工作树启动本机试验并维护执行状态。'],
   ['experiment-workbench','experimentWorkbench','试验工作台插件','展示试验、交付记录及分层证据，按装配提供启动入口。'],
@@ -122,7 +121,7 @@ export function registerWorkspace(catalog,register) {
     ['communicationPage'],['webServer'],'communication-workbench',
     'the task dialog page reaches the control end only as the workbench user entry');
   register('workbench.governance-redirect','治理中心','boundary','旧文档治理首页跳转至治理中心，拒绝原接口写入。',
-    ['documentGovernance'],['webServer'],'project-admin-host',
+    ['repoGovernance'],['webServer'],'project-admin-host',
     '旧 /xieshu/governance/ 路由 308 跳转至治理中心，项目接入与治理中心组合时链接至 Tab 2');
   alsoProtects('workbench.governance-redirect','workbench.governance-link','recovery','项目接入页仅在治理中心装配时显示对应文档治理入口。',
     ['projectAdmin','repoGovernance'],['webServer']);

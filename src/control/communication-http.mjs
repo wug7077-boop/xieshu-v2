@@ -690,7 +690,7 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
       }, body === undefined ? undefined : JSON.stringify(body));
     } catch {
       throw communicationError(503, 'control-end-unavailable',
-        `控制端沟通接口未启动或不可达（${base}）。请在可信控制树运行：npm run project -- communication serve`);
+        `控制端沟通接口未启动或不可达（${base}）。请在可信控制树运行：xieshu daemon`);
     }
     let json;
     try { json = JSON.parse(response.text); } catch { /* A transport error may have no JSON body. */ }

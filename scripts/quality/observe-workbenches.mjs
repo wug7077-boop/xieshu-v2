@@ -14,7 +14,7 @@ const root = path.resolve(import.meta.dirname,'../..');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const checksByPackage = new Map([
   ['agent-profiles',['agents']], ['ci-panorama',['ci']], ['communication',['communication']],
-  ['container-config',['container-config','platform']], ['document-governance',[]],
+  ['container-config',['container-config','platform']],
   ['experiment-records',[]], ['experiment-runner',[]], ['experiment-workbench',['experiments','deliveries']],
   ['gate-diagnostics',['gate-diagnostics']], ['investigations',['investigations']],
   ['issue-observer',['observer']], ['orchestration-board',['orchestration']],
@@ -83,18 +83,12 @@ export async function probeWorkbenches(catalog, revision, evidence) {
         const services = checkServices(instance.ctx,name);
         const pages = [];
         for (const key of checksByPackage.get(name)) pages.push(await checkPage(instance.origin,key));
-        const redirect = name === 'document-governance' ? await checkRedirect(instance.origin) : undefined;
+        const redirect = name === 'repo-governance' ? await checkRedirect(instance.origin) : undefined;
         const observedAt = new Date().toISOString();
         if (!services.length && !pages.length && !redirect) throw new Error('插件缺少可核实的服务或页面 ' + plugin);
         checks.push({assemblyId,componentId,plugin,observedAt,services,pages,...(redirect && {redirect}),profileDigest:digest(profileBytes)});
         observations.push({repository,headSha,assemblyId,host,profile,componentId,observedAt,
           source:'local-cordis',status:'loaded',evidence});
-      }
-      // Both bundles can own the same prefix. Check the legacy bundle alone
-      // before crediting it with the redirect observed in the shared host.
-      if (instance.fibers.has('@xieshu-v2/document-governance')) {
-        await instance.fibers.get('@xieshu-v2/repo-governance')?.dispose();
-        await checkRedirect(instance.origin);
       }
     } finally {
       await instance.dispose();

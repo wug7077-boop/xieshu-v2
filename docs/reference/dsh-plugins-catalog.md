@@ -68,7 +68,7 @@
 
 ## 文档治理
 
-独立的 `@xieshu-v2/document-governance` bundle 已收口为旧路由 `/xieshu/governance/` → `/xieshu/repo-governance/` 的 308 永久跳转适配层（支持 `--profile document-governance` 或 `--document-governance`），不注册独立「文档治理」侧边栏，彻底清除旧前端 8 项冗余（ASCII 全景树、6 KB 提示词与复制钮、手工 `governance-apply` 命令框、复制只读体检提示词、独立侧边栏、派 Agent 改造按钮/弹窗/轮询进度与计划外改动 diff），且工作台启动器不再拉起 `governance-worker`。[跳转插件](../../packages/document-governance/src/index.mjs) · [治理全景图来源](../document-governance.md#固定目录) · [治理命令](../how-to/project-onboarding.md#文档治理检查与补齐)
+治理中心 `@xieshu-v2/repo-governance` 负责文档治理和旧地址 `/xieshu/governance/` 到 `/xieshu/repo-governance/` 的 308 跳转。旧启动参数只作为别名，不装配独立插件。
 
 - **后端体检与兼容边界**：`src/domain/document-audit.mjs`、`src/domain/document-governance.mjs` 与 `src/control/document-governance.mjs` 排除冻结 `docs/history/` 出 160 份待核对硬上限，跨仓读取优先复用本机 Orca 源仓对象库，补齐 `docs/explanation/` 45 KB 预算与 `docs/other/` 积压统计，接通 `forbiddenLinks`（引用已停用文档触发 `forbidden-target`），并提供 5 分区只读台账与文档类注入状态投影。纯 Node 微编排试验入口见[试验入口](../../bin/experiment.mjs)。
 

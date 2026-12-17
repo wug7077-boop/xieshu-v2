@@ -16,7 +16,7 @@ export function combineDeliverySources(archive, live) {
       active = await live.list();
     } catch (error) {
       if (error.status !== 503) throw error;
-      return { deliveries: signed, liveStatus: { status: 'offline', message: '暂时无法读取 Temporal，当前列表仅含签收归档。' } };
+      return { deliveries: signed, liveStatus: { status: 'offline', message: '暂时无法读取本机编排记录，当前列表仅含签收归档。' } };
     }
     const tasks = new Map(active.map(row => [row.workflowId, row]));
     for (const row of signed) {
