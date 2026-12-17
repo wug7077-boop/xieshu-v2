@@ -191,6 +191,8 @@ xieshu governance verify
 - `conditional` 仅适用于按路径选取的非必选专项。PR 首轮交付选集明确排除的作业记录在 `execution.unselected`，不计通过。重测、队列、本机均要求完整取证。独立的 `supplemental` 作业单列，不能替代必选检查。
 - 同工作流只上传主报告。单独运行 `npm run check:gates` 生成快速静态报告，完整本机回执由 `xieshu governance run-gates --timing local-ci` 生成。
 
+核对协枢自身的报告时，先用交付回执里的 `suites` 对照执行计划。纯文档 PR 首轮可以只收到 9 项结果，此时 `execution.unselected` 应明确列出 `test:integration`。没有选集说明的缺项需要补证。重测和队列都应核对完整 10 项，独立试验或质量观测不计入这个数字。多作业汇聚模式核验时只传主报告，省略下例中的 `--quality-report`。
+
 **离线核验 CI 产物**。在候选提交的检出中，从交付回执取得本轮基线、受测 SHA、运行号和尝试次数。主流程与专项各上传含 `gate-report.json` 的 `gate-report-main-<运行号>-<次数>` 和 `gate-report-quality-<运行号>-<次数>`。批准后重测用同一轮的合并快照重新跑专项。队列改用 `--timing merge-queue` 并省略 `--quality-report`。
 
 ```sh
