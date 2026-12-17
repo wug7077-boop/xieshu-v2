@@ -189,6 +189,12 @@ xieshu governance verify
 
 运行器向 `XIESHU_GATE_REPORT` 写入 v1 JSON，保留原有 `repository`、`commitSha`、`mode`、`generatedAt` 和 `gates`。每项包含 `id`、`scope`、`status`、`skipped`、`durationMs`、`violations`。上游阻塞记 `skipped` 和 `skipReason=blocked:<前置 ID>`，审计失败记 `warn`。报告的 `execution` 包含 `version=1`、`timing`、`testedSha`、`planDigest`、`runId` 和 `attempt`。摘要为治理清单原始字节、一个零字节和计划文件原始字节拼接后的 SHA-256。本机使用 `XIESHU_REPOSITORY`、`XIESHU_GATE_RUN_ID` 和 `XIESHU_WORKTREE_DIGEST`，尝试次数为 1。云端记录实际基线 `baseSha` 和 Actions 运行信息。试点将本机报告 `.xieshu/gate-report.json` 加入忽略规则。
 
+**单入口与多作业**。轻量仓库可用一次 Node 测试取证。例如 `xieshu-v2-pilot` 同时核对全量测试和三个具名治理断言，子项缺失、跳过或重复都不通过。协枢自身的[执行计划](../../docs/gate-plan.json)包含以下多作业扩展。
+
+- `aggregateWorkflow` 指定同一工作流，`finalizer` 指定最终必选作业。各上游作业的检查项合起来应与本机总入口完全一致。汇聚作业只核对已调度项。协枢先跑七项静态检查，再并行执行四路单测和集成回归。内核加固用例已包含在单测内。
+- `conditional` 仅适用于按路径选取的非必选专项。PR 首轮交付选集明确排除的作业记录在 `execution.unselected`，不计通过。重测、队列、本机均要求完整取证。独立的 `supplemental` 作业单列，不能替代必选检查。
+- 同工作流只上传主报告。单独运行 `npm run check:gates` 生成快速静态报告，完整本机回执由 `xieshu governance run-gates --timing local-ci` 生成。
+
 **离线核验 CI 产物**。在候选提交的检出中，从交付回执取得本轮基线、受测 SHA、运行号和尝试次数。主流程与专项各上传含 `gate-report.json` 的 `gate-report-main-<运行号>-<次数>` 和 `gate-report-quality-<运行号>-<次数>`。批准后重测用同一轮的合并快照重新跑专项。队列改用 `--timing merge-queue` 并省略 `--quality-report`。
 
 ```sh

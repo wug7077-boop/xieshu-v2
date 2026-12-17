@@ -853,7 +853,7 @@ export function projectGatePlans(cwd, manifest, snapshot, repository, ciReport) 
       const report = plan.timing === 'local-ci' ? localReport
         : ciReport?.execution?.timing === plan.timing ? ciReport : null;
       const assessed = assessGatePlan(plan, report, { ...snapshot, repository });
-      return { ...assessed, hasReceipt: Boolean(report), generatedAt: report?.generatedAt };
+      return { ...assessed, hasReceipt: Boolean(report), attempt: report?.execution?.attempt, generatedAt: report?.generatedAt };
     });
   } catch (error) {
     return { error: error.message };

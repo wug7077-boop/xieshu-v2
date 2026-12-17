@@ -11,9 +11,9 @@ import {
 } from '../scripts/check-code-governance.mjs';
 import { checkLockfileIntegrity } from '../scripts/check-lockfile-integrity.mjs';
 import { checkStaticJsTs } from '../scripts/check-static-js-ts.mjs';
-import { verifyCodeGovernance } from '../src/control/code-governance.mjs';
+import { collectRepoSnapshot } from '../src/control/code-governance.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { parseCodeGovernanceManifest, parseGateReport, summarizeCandidateCodeGovernance } from '../src/domain/code-governance.mjs';
+import { verifyGovernanceCompliance, parseCodeGovernanceManifest, parseGateReport, summarizeCandidateCodeGovernance } from '../src/domain/code-governance.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const SHA40_RE = /^[a-f0-9]{40}$/;
@@ -59,10 +59,11 @@ test('本仓 docs/code-governance.json 通过零依赖静态验真与控制端�
       protectedPaths: ['docs/code-governance.json'],
     }, { operationKey: 'self-gov-test-1', actorScope: 'test', boundBy: 'test' });
 
-    const controlRes = verifyCodeGovernance({
-      cwd: repoRoot,
-      store,
-      repository: 'wug7077-boop/xieshu-v2',
+    // 本轮回执在全量单测结束时才发布，静态对账只使用登记策略和当前工作树。
+    const controlRes = verifyGovernanceCompliance({
+      binding: store.codeGovernanceBinding('wug7077-boop/xieshu-v2'),
+      repoSnapshot: collectRepoSnapshot(repoRoot),
+      manifest: readFileSync(manifestPath, 'utf8'),
       mode: 'local',
     });
     assert.equal(controlRes.ok, true, JSON.stringify(controlRes.violations, null, 2));
@@ -165,6 +166,12 @@ test('AC3: finalizeCiCodeGovernance 在 PR 首轮、重测与 merge_group 均产
       };
     });
 
+  const revision = (runId, attempt, event = 'pull_request') => ({
+    GITHUB_EVENT_NAME: event,
+    RECEIPT_JSON: JSON.stringify({repository: 'wug7077-boop/xieshu-v2', runId, attempt, event,
+      baseSha: 'b'.repeat(40), headSha, testedSha: headSha,
+      mode: attempt === 1 ? 'unit-only' : 'full', suites: attempt === 1 ? [] : ['npm run test:integration']}),
+  });
   // 1) pull_request attempt 1 (integration skipped by path selector)
   const out1 = path.join(dir, 'pr1-gate-report.json');
   const ghOut1 = path.join(dir, 'pr1-gh-output');
@@ -174,6 +181,7 @@ test('AC3: finalizeCiCodeGovernance 在 PR 首轮、重测与 merge_group 均产
     outputPath: out1,
     env: {
       GITHUB_REPOSITORY: 'wug7077-boop/xieshu-v2',
+      ...revision('9001', 1),
       GITHUB_RUN_ID: '9001',
       GITHUB_RUN_ATTEMPT: '1',
       GITHUB_OUTPUT: ghOut1,
@@ -188,13 +196,13 @@ test('AC3: finalizeCiCodeGovernance 在 PR 首轮、重测与 merge_group 均产
   });
   assert.equal(pr1.ok, true, JSON.stringify(pr1.verification.violations, null, 2));
   assert.equal(pr1.verification.summary.ciVerified, true);
-  assert.equal(pr1.artifact, `gate-report-9001-1-${headSha}`);
+  assert.equal(pr1.artifact, `gate-report-main-9001-1`);
   const parsed1 = parseGateReport(readFileSync(out1, 'utf8'));
   assert.equal(parsed1.commitSha, headSha);
   assert.equal(parsed1.mode, 'ci');
   assert.equal(parsed1.gates.some(g => g.skipped), false);
   assert.equal(parsed1.gates.some(g => g.id === 'test:integration'), false);
-  assert.match(readFileSync(ghOut1, 'utf8'), new RegExp(`artifact=gate-report-9001-1-${headSha}`));
+  assert.match(readFileSync(ghOut1, 'utf8'), new RegExp(`artifact=gate-report-main-9001-1`));
 
   // 2) pull_request rerun (attempt 2) & merge_group with full integration
   const out2 = path.join(dir, 'mg-gate-report.json');
@@ -203,6 +211,7 @@ test('AC3: finalizeCiCodeGovernance 在 PR 首轮、重测与 merge_group 均产
     outputPath: out2,
     env: {
       GITHUB_REPOSITORY: 'wug7077-boop/xieshu-v2',
+      ...revision('9002', 2),
       GITHUB_RUN_ID: '9002',
       GITHUB_RUN_ATTEMPT: '2',
       HEAD_SHA: headSha,
@@ -213,9 +222,24 @@ test('AC3: finalizeCiCodeGovernance 在 PR 首轮、重测与 merge_group 均产
       STATIC_GATES_JSON: JSON.stringify(staticGates),
     },
   });
+  assert.deepEqual(parsed1.execution.unselected, ['test:integration']);
+  const queue = finalizeCiCodeGovernance({ rootDir: repoRoot, outputPath: path.join(dir,'queue.json'),
+    env: { ...revision('9004', 2, 'merge_group'), GITHUB_RUN_ID: '9004', GITHUB_RUN_ATTEMPT: '2',
+      HEAD_SHA: headSha, PREPARE_RESULT: 'success', UNIT_RESULT: 'success', HAS_INTEGRATION: 'true',
+      INTEGRATION_RESULT: 'success', STATIC_GATES_JSON: JSON.stringify(staticGates) } });
+  assert.equal(queue.ok, true, JSON.stringify(queue.verification.violations));
+  assert.equal(queue.report.execution.timing, 'merge-queue');
   assert.equal(mg.ok, true, JSON.stringify(mg.verification.violations, null, 2));
   assert.equal(mg.verification.summary.ciVerified, true);
   assert.equal(mg.report.gates.some(g => g.id === 'test:integration' && g.status === 'pass'), true);
+
+  const check = (extra = {}) => finalizeCiCodeGovernance({ rootDir: repoRoot, outputPath: path.join(dir,'missing.json'),
+    env: { ...revision('9005', 1), GITHUB_RUN_ID: '9005', GITHUB_RUN_ATTEMPT: '1',
+      HEAD_SHA: headSha, PREPARE_RESULT: 'success', UNIT_RESULT: 'success', HAS_INTEGRATION: 'false',
+      INTEGRATION_RESULT: 'skipped', STATIC_GATES_JSON: JSON.stringify(staticGates), ...extra } });
+  assert.throws(() => check({ GITHUB_RUN_ATTEMPT: '2' }), /不一致/);
+  assert.throws(() => check({ ...revision('9005', 1, 'merge_group'), GITHUB_EVENT_NAME: 'merge_group' }), /不一致/);
+  assert.equal(check({ STATIC_GATES_JSON: JSON.stringify(staticGates.slice(1)) }).ok, false);
 
   // 3) Negative: unit-tests failure must fail finalizeCiCodeGovernance even if STATIC_GATES_JSON attempts to spoof test=pass
   const outFail = path.join(dir, 'fail-gate-report.json');
@@ -224,6 +248,7 @@ test('AC3: finalizeCiCodeGovernance 在 PR 首轮、重测与 merge_group 均产
     outputPath: outFail,
     env: {
       GITHUB_REPOSITORY: 'wug7077-boop/xieshu-v2',
+      ...revision('9003', 1),
       GITHUB_RUN_ID: '9003',
       GITHUB_RUN_ATTEMPT: '1',
       HEAD_SHA: headSha,
@@ -251,6 +276,8 @@ test('AC3: finalizeCiCodeGovernance 在 PR 首轮、重测与 merge_group 均产
   // 5) Zero-dep CLI invocation exits 0
   const cli = spawnSync(process.execPath, [path.join(repoRoot, 'scripts/check-code-governance.mjs'), '--ci', '--report', out2], {
     cwd: repoRoot,
+    env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_RUN_ID: '9002',
+      GITHUB_RUN_ATTEMPT: '2', BASE_SHA: 'b'.repeat(40), TESTED_SHA: headSha },
     encoding: 'utf8',
   });
   assert.equal(cli.status, 0, cli.stderr + cli.stdout);
