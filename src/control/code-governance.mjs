@@ -227,6 +227,25 @@ function workflowEvents(raw) {
   }
 }
 
+function resolveCleanMergeProof(cwd, commitSha) {
+  if (!commitSha || !SHA40_RE.test(commitSha)) return undefined;
+  const revList = readGitOutput(cwd, ['rev-list', '--parents', '-n', '1', commitSha])?.trim();
+  if (!revList) return undefined;
+  const parts = revList.split(/\s+/);
+  if (parts.length !== 3) return undefined;
+  const [mergeSha, baseSha, headSha] = parts;
+  if (mergeSha !== commitSha || !SHA40_RE.test(baseSha) || !SHA40_RE.test(headSha) || baseSha === headSha) {
+    return undefined;
+  }
+  const headTree = readGitOutput(cwd, ['rev-parse', `${mergeSha}^{tree}`])?.trim();
+  const mergedTree = readGitOutput(cwd, ['merge-tree', '--write-tree', '--no-messages', baseSha, headSha])
+    ?.split('\n')[0]?.trim();
+  if (!headTree || !mergedTree || !SHA40_RE.test(headTree) || headTree !== mergedTree) {
+    return undefined;
+  }
+  return { mergeSha, baseSha, headSha };
+}
+
 export function collectRepoSnapshot(repoDir, { commitSha, manifestPath = DEFAULT_MANIFEST_PATH } = {}) {
   const cwd = resolveRepoRoot(repoDir);
   let files;
@@ -278,6 +297,7 @@ export function collectRepoSnapshot(repoDir, { commitSha, manifestPath = DEFAULT
     const head = readGitOutput(cwd, ['rev-parse', 'HEAD'])?.trim();
     if (head && SHA40_RE.test(head)) resolvedSha = head;
   }
+  const mergeProof = resolvedSha !== undefined ? resolveCleanMergeProof(cwd, resolvedSha) : undefined;
 
   return {
     files: [...fileSet].sort(),
@@ -285,6 +305,7 @@ export function collectRepoSnapshot(repoDir, { commitSha, manifestPath = DEFAULT
     packageScripts,
     workflows,
     ...(resolvedSha !== undefined && { commitSha: resolvedSha }),
+    ...(mergeProof !== undefined && { mergeProof }),
   };
 }
 

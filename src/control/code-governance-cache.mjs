@@ -192,6 +192,15 @@ async function fetchPlannedReport(repository, commitSha, runs, sources, runGh, s
   };
 }
 
+function normalizeMergeProof(raw, expectedSha) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const { mergeSha, baseSha, headSha } = raw;
+  if (typeof mergeSha !== 'string' || !SHA40_RE.test(mergeSha) || mergeSha !== expectedSha) return null;
+  if (typeof baseSha !== 'string' || !SHA40_RE.test(baseSha)) return null;
+  if (typeof headSha !== 'string' || !SHA40_RE.test(headSha) || headSha === baseSha) return null;
+  return { mergeSha, baseSha, headSha };
+}
+
 /**
  * 只读拉取指定 (repository, commitSha) 的云端 CI gate-report.json Artifact。
  * 仅调用 GitHub Actions 只读接口；找不到或未完成时返回 { found: false }。
@@ -200,7 +209,26 @@ export async function fetchCiGateReportArtifact(repository, commitSha, { signal,
   const { repoKey } = normalizeKey(repository, commitSha);
   const runsResp = await runGh([`repos/${repository}/actions/runs?head_sha=${commitSha}&per_page=20`], { signal });
   const runs = Array.isArray(runsResp?.workflow_runs) ? runsResp.workflow_runs : [];
-  if (sources) return fetchPlannedReport(repository, commitSha, runs, sources, runGh, signal);
+  if (sources) {
+    const direct = await fetchPlannedReport(repository, commitSha, runs, sources, runGh, signal);
+    if (direct.found) return direct;
+    const mp = normalizeMergeProof(sources.mergeProof, commitSha);
+    if (!mp) return direct;
+    const prRunsResp = await runGh([`repos/${repository}/actions/runs?head_sha=${mp.headSha}&per_page=20`], { signal });
+    const prRuns = Array.isArray(prRunsResp?.workflow_runs) ? prRunsResp.workflow_runs : [];
+    const prResult = await fetchPlannedReport(repository, mp.headSha, prRuns, sources, runGh, signal);
+    if (!prResult.found) return prResult;
+    if (!prResult.source?.startsWith('planned-')) {
+      return { found: false, reason: '合并前 PR 回执未通过完整交付核验' };
+    }
+    if (prResult.report.execution?.baseSha !== mp.baseSha) {
+      return { found: false, reason: '合并前基线已漂移且未在当前第一父提交上重测' };
+    }
+    if (Array.isArray(prResult.report.execution?.unselected) && prResult.report.execution.unselected.length > 0) {
+      return { found: false, reason: '合并前 PR 回执存在未选中的条件门禁，缺少主线全量实证' };
+    }
+    return { ...prResult, mergeProof: mp };
+  }
   const completedRuns = runs
     .filter(run => run && run.head_sha === commitSha && run.status === 'completed')
     .sort((a, b) => Date.parse(b.updated_at || b.created_at || 0) - Date.parse(a.updated_at || a.created_at || 0));
@@ -238,9 +266,17 @@ function validateCacheEntry(raw, expectedRepoKey, expectedSha) {
   if (typeof raw.repository !== 'string' || repositoryKey(raw.repository) !== expectedRepoKey) return null;
   if (raw.commitSha !== expectedSha) return null;
   if (!raw.report || typeof raw.report !== 'object') return null;
+  const mergeProof = raw.mergeProof !== undefined ? normalizeMergeProof(raw.mergeProof, expectedSha) : null;
+  if (raw.mergeProof !== undefined && !mergeProof) return null;
   try {
     const parsedReport = parseGateReport(raw.report);
-    if (parsedReport.commitSha !== expectedSha) return null;
+    if (mergeProof) {
+      if (parsedReport.commitSha !== mergeProof.headSha) return null;
+      if (parsedReport.execution?.baseSha !== mergeProof.baseSha) return null;
+      if (Array.isArray(parsedReport.execution?.unselected) && parsedReport.execution.unselected.length > 0) return null;
+    } else if (parsedReport.commitSha !== expectedSha) {
+      return null;
+    }
     if (parsedReport.repository && repositoryKey(parsedReport.repository) !== expectedRepoKey) return null;
     return {
       schemaVersion: SCHEMA_VERSION,
@@ -251,6 +287,7 @@ function validateCacheEntry(raw, expectedRepoKey, expectedSha) {
       artifactName: typeof raw.artifactName === 'string' ? raw.artifactName : null,
       runId: Number.isSafeInteger(raw.runId) ? raw.runId : null,
       runUrl: typeof raw.runUrl === 'string' ? raw.runUrl : null,
+      ...(mergeProof && { mergeProof }),
       report: parsedReport,
     };
   } catch {
@@ -320,7 +357,21 @@ export function createCodeGovernanceReportCache({
   function writeCached(repository, commitSha, payload) {
     const { repoKey, cacheKey } = normalizeKey(repository, commitSha);
     const parsedReport = parseGateReport(payload.report);
-    if (parsedReport.commitSha !== commitSha) {
+    const mergeProof = payload.mergeProof !== undefined ? normalizeMergeProof(payload.mergeProof, commitSha) : null;
+    if (payload.mergeProof !== undefined && !mergeProof) {
+      throw new Error('无效的合并提交实证 mergeProof');
+    }
+    if (mergeProof) {
+      if (parsedReport.commitSha !== mergeProof.headSha) {
+        throw new Error(`合并提交回执的 commitSha (${parsedReport.commitSha}) 与第二父提交 (${mergeProof.headSha}) 不一致`);
+      }
+      if (parsedReport.execution?.baseSha !== mergeProof.baseSha) {
+        throw new Error(`合并提交回执的 baseSha (${parsedReport.execution?.baseSha ?? '缺失'}) 与第一父提交 (${mergeProof.baseSha}) 不一致`);
+      }
+      if (Array.isArray(parsedReport.execution?.unselected) && parsedReport.execution.unselected.length > 0) {
+        throw new Error('合并主线实证缓存拒绝含未选中条件门禁的 PR 回执');
+      }
+    } else if (parsedReport.commitSha !== commitSha) {
       throw new Error(`gate-report.json 的 commitSha (${parsedReport.commitSha}) 与缓存键 (${commitSha}) 不一致`);
     }
     if (parsedReport.repository && repositoryKey(parsedReport.repository) !== repoKey) {
@@ -335,6 +386,7 @@ export function createCodeGovernanceReportCache({
       artifactName: payload.artifactName ?? null,
       runId: Number.isSafeInteger(payload.runId) ? payload.runId : null,
       runUrl: typeof payload.runUrl === 'string' ? payload.runUrl : null,
+      ...(mergeProof && { mergeProof }),
       report: parsedReport,
     };
     atomicWriteJson(cacheFilePath(repository, commitSha), entry);
@@ -376,9 +428,15 @@ export function createCodeGovernanceReportCache({
    */
   function peekOrSchedule(repository, commitSha, { schedule = true, sources } = {}) {
     const cached = readCached(repository, commitSha);
-    // 同一候选也可能在新基线上重测。计划仓库的缓存是短期快照。
-    const fresh = !sources || (sources.planDigest && cached.entry?.report.execution?.planDigest === sources.planDigest
-      && Date.now() - Date.parse(cached.entry.fetchedAt) < 60_000);
+    // 同一候选也可能在新基线上重测。计划仓库的缓存是短期快照；合并提交实证还须与当前工作树干净合并证明一致。
+    const entryMerge = cached.entry?.mergeProof;
+    const sourceMerge = sources ? normalizeMergeProof(sources.mergeProof, commitSha) : null;
+    const mergeProofOk = !entryMerge || (Boolean(sourceMerge)
+      && entryMerge.mergeSha === sourceMerge.mergeSha
+      && entryMerge.baseSha === sourceMerge.baseSha
+      && entryMerge.headSha === sourceMerge.headSha);
+    const fresh = mergeProofOk && (!sources || (sources.planDigest && cached.entry?.report.execution?.planDigest === sources.planDigest
+      && Date.now() - Date.parse(cached.entry.fetchedAt) < 60_000));
     if (cached.hit && fresh) {
       return {
         status: 'hit',
