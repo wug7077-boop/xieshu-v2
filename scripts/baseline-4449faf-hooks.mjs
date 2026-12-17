@@ -62,8 +62,8 @@ async function prepareFixture(scratch, product) {
       repository, gitDir: git(tree, 'rev-parse', '--absolute-git-dir'), workspaceIdentity: 'wt2:hook-baseline',
       workflowId, sliceId: 'delivery', operationId: 'fixture-writer', scopeDigest: 'a'.repeat(64),
       binding: {
-        role: 'delivery', baseSha: git(tree, 'rev-parse', 'HEAD'),
-        pathPolicy: bindWorktreeScope(repository, workflowId, ['allowed.txt']),
+        role: 'slice', baseSha: git(tree, 'rev-parse', 'HEAD'),
+        pathPolicy: bindWorktreeScope(repository, workflowId + '/delivery', ['allowed.txt']),
       },
     };
     assert.equal(claims.acquire(claim).status, 'acquired');
