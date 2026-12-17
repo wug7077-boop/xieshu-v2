@@ -654,10 +654,8 @@ test('CLI resolves a legacy task in its repository and selects the requested ins
   const checks = await cli('bind', [...scoped, '--session', other]);
   assert.equal(main.threadId, issueTaskId(repository, 7));
   assert.notEqual(checks.threadId, main.threadId);
-  // 前台父单通过 CLI 获取事项级唤醒凭据，不能借用同一编号的验收实例。
-  const controller = await cli('grant', [...issue, '--role', 'controller']);
-  assert.equal(controller.threadId, main.threadId);
-  assert.equal(machineCredential('controller', main.threadId, env).api, server.url);
+  await assert.rejects(cli('grant', [...issue, '--role', 'controller']), /不再签发 controller/);
+  assert.equal(machineCredential('controller', main.threadId, env), null);
   assert.equal(machineCredential('controller', checks.threadId, env), null);
   for (const [args, sessionId, text] of [[issue, session, 'delivery'], [scoped, other, 'acceptance']]) {
     await cli('grant', [...args, '--role', 'agent', '--session', sessionId]);
@@ -709,9 +707,9 @@ test('trusted CLI bindings, principal-scoped API, installed native hooks, restar
   db.putCommunicationThread({threadId: issueTaskId(repository, 7), repository, issue: 7, task: null,
     sessionId: session, boundAt: '2026-11-28T00:00:00.000Z', readSequence: 0,
     finalization: {decisionId: 'launch', revision: 'a'.repeat(64), at: '2026-11-28T00:00:00.000Z'}});
-  server = spawn(process.execPath,['bin/project.mjs','communication','serve','--port','0'],{env,stdio:['ignore','pipe','inherit']});
+  server = spawn(process.execPath,['bin/xieshu.mjs', 'daemon','--port','0'],{env,stdio:['ignore','pipe','inherit']});
   ended = once(server,'exit');
-  const ready = await Promise.race([once(server.stdout,'data'),ended.then(([code]) => {throw Error('serve 提前退出 ' + code);})]);
+  const ready = await Promise.race([once(server.stdout,'data'),ended.then(([code]) => {throw Error('daemon 提前退出 ' + code);})]);
   const {url} = JSON.parse(ready[0]);
   env.XIESHU_COMMUNICATION_API = url;
   const cli = (args,native=env) => command(['bin/project.mjs','communication',...args],native);
@@ -1250,10 +1248,10 @@ test('command receipts replay normalized HTTP writes and serialize answers from 
   const ask = {operationKey: 'request', kind: 'choice', question: '选择一项', options: ['甲', '乙']};
   const asked = await agent.request(threadId, ask);
   await assert.rejects(agent.message(threadId, {operationKey: ask.operationKey, text: '另一命令'}), mismatch);
-  second = spawn(process.execPath, ['bin/project.mjs', 'communication', 'serve', '--port', '0'],
+  second = spawn(process.execPath, ['bin/xieshu.mjs', 'daemon', '--port', '0'],
     {env, stdio: ['ignore', 'pipe', 'inherit']});
   exited = once(second, 'exit');
-  const [ready] = await Promise.race([once(second.stdout, 'data'), exited.then(([code]) => { throw Error('serve 提前退出 ' + code); })]);
+  const [ready] = await Promise.race([once(second.stdout, 'data'), exited.then(([code]) => { throw Error('daemon 提前退出 ' + code); })]);
   const otherUser = client('agent', 'second-agent', JSON.parse(ready).url);
   const compete = (sender, option) => sender.answer(threadId, asked.request.requestId,
     {operationKey: 'answer', answer: {option}}, sender === otherUser ? {entry: 'main-agent'} : undefined);

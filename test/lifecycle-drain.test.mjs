@@ -12,7 +12,7 @@ import { admitProjectTask, reserveIssueIntake } from '../src/control/project-adm
 import { openProjectStore } from '../src/control/project-store.mjs';
 
 const profile = {repository: 'acme/drain', baseBranch: 'main', workflow: 'ci.yml', job: 'check', allowedPaths: ['src']};
-const clear = {probeTemporal: async () => [], probeWriterClaims: async () => []};
+const clear = {probeWriterClaims: async () => []};
 const conflict = {status: 409};
 
 function registeredSourceRun(sourcePath) {
@@ -62,7 +62,7 @@ test('draining container rejects fresh and late reservations and scoped writes w
   await healthEntered.promise;
   const probing = Promise.withResolvers();
   const releaseProbe = Promise.withResolvers();
-  const drain = drainContainer(store, container, {...clear, probeTemporal: () => {
+  const drain = drainContainer(store, container, {...clear, probeWriterClaims: () => {
     probing.resolve();
     return releaseProbe.promise;
   }});
@@ -131,8 +131,8 @@ test('instance drain fences bindings and thread creation through draining and to
   const {store, instance, thread, binding} = registry(t);
   store.putInstance(instance);
   for (const state of ['draining', 'tombstone']) {
-    const runs = state === 'draining' ? ['run'] : [];
-    const result = await drainInstance(store, instance, {...clear, probeTemporal: async () => runs});
+    const writers = state === 'draining' ? ['run'] : [];
+    const result = await drainInstance(store, instance, {...clear, probeWriterClaims: async () => writers});
     assert.equal(result.state, state);
     assert.throws(() => store.putResourceBinding(binding), conflict);
     assert.throws(() => store.putCommunicationThread(thread), conflict);
@@ -162,20 +162,31 @@ test('late writer reservation resolves the draining instance by workflow after a
   } finally { release.resolve({checks: []}); }
 });
 
-test('in-flight Temporal runs, a failed query and missing probe each keep container draining', async t => {
-  const {store, container} = registry(t);
-  for (const probeTemporal of [async () => [{runId: 'in-flight'}], async () => { throw Error('unreachable'); }, undefined]) {
-    verifyBlocked(await drainContainer(store, container, {...clear, probeTemporal}), 'temporal');
-    assert.equal(store.container(container.projectId, container.containerId).state, 'draining');
-    assert.deepEqual(store.lifecycleTombstones(container.projectId), []);
+test('排空在最终事务复查全仓 Run，查询失败时保持封闭', async t => {
+  const {store, container, filename} = registry(t);
+  const run = {repository: profile.repository, flowType: 'single-pr-delivery'};
+  const {runId} = store.orchestrator.createRun(run);
+  store.orchestrator.createRun({...run, repository: 'elsewhere/repo'});
+  for (const status of ['queued', 'waiting', 'running', 'cancelling']) {
+    store.orchestrator.updateRun(runId, {status});
+    verifyBlocked(await drainContainer(store, container, clear), 'run');
   }
+  store.orchestrator.updateRun(runId, {status:'completed'});
+  assert.deepEqual(store.lifecycleBlockers(container), []);
+  store.orchestrator.createRun(run);
+  const {generation} = store.container(container.projectId, container.containerId);
+  assert.equal(store.completeContainerTombstone(container, generation).blockers[0].kind, 'run');
+  const db = new DatabaseSync(filename);
+  try { db.exec('ALTER TABLE runs RENAME TO unavailable_runs'); } finally { db.close(); }
+  verifyBlocked(await drainContainer(store, container, clear), 'registry');
+  assert.deepEqual(store.lifecycleTombstones(container.projectId), []);
 });
 
 test('source Git writer claims block in each active phase and an unreadable claims DB fails closed', async t => {
   const {root, store, container} = registry(t);
   const repoPath = path.join(root, 'source');
   execFileSync('git', ['init', '-q', repoPath]);
-  const options = {repoPath, probeTemporal: clear.probeTemporal, run: registeredSourceRun(repoPath)};
+  const options = {repoPath, run: registeredSourceRun(repoPath)};
   const claimsFile = path.join(repoPath, '.git', 'xieshu-v2', 'writer-claims.sqlite');
   verifyBlocked(await drainContainer(store, container, options), 'writer_claims');
   assert.equal(existsSync(claimsFile), false);
@@ -213,12 +224,12 @@ test('writer claims use the registered source repo and reject a conflicting expl
     sliceId: 'A', operationId: 'launch', scopeDigest: 'b'.repeat(64), gitDir: path.join(sourcePath, '.git')};
   try {
     assert.equal(claims.acquire(claim).status, 'acquired');
-    const conflicting = await drainContainer(store, container, {probeTemporal: clear.probeTemporal,
+    const conflicting = await drainContainer(store, container, {
       repoPath: clonePath, run});
     verifyBlocked(conflicting, 'writer_claims');
     assert.ok(conflicting.blockers.some(blocker => blocker.kind === 'writer_claims' &&
       blocker.error?.includes('显式源仓路径与 Orca 登记源仓不一致')));
-    const registeredResult = await drainContainer(store, container, {probeTemporal: clear.probeTemporal, run});
+    const registeredResult = await drainContainer(store, container, {run});
     verifyBlocked(registeredResult, 'writer_claims');
     assert.ok(registeredResult.blockers.some(blocker => blocker.kind === 'writer_claims' &&
       blocker.record?.workflowId === claim.workflowId));
@@ -266,7 +277,7 @@ test('same-generation final transaction rechecks local evidence and rejects a ch
     assert.equal(tombstone, null);
     other.putOperation(profile.repository, {...operation, state: 'done'});
 
-    await assert.rejects(drainContainer(store, container, {...clear, probeTemporal: async () => {
+    await assert.rejects(drainContainer(store, container, {...clear, probeWriterClaims: async () => {
       const db = new DatabaseSync(filename);
       try { db.prepare('UPDATE containers SET generation=generation+1 WHERE project_id=? AND container_id=?')
         .run(container.projectId, container.containerId); }
@@ -309,12 +320,12 @@ test('pending tombstone survives a cleanup failure and writable reopen, preservi
   (await openWriterClaims(repoPath)).close();
   const head = path.join(repoPath, '.git', 'HEAD');
   const claims = path.join(repoPath, '.git', 'xieshu-v2', 'writer-claims.sqlite');
-  const queue = path.join(root, 'temporal-queue');
+  const queue = path.join(root, 'run-queue');
   const session = path.join(root, 'orca-session');
   for (const filename of [queue, session]) writeFileSync(filename, 'shared');
   const snapshots = [head, claims, queue, session].map(filename => [filename, readFileSync(filename)]);
   store.putInstance({...instance, state: 'closed'});
-  const options = {repoPath, probeTemporal: clear.probeTemporal, run: registeredSourceRun(repoPath)};
+  const options = {repoPath, run: registeredSourceRun(repoPath)};
   const metadata = path.join(root, 'managed-metadata');
   writeFileSync(metadata, 'owned');
   const attempted = [];

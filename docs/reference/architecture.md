@@ -15,7 +15,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 | 层 | 谁持有事实 | 协枢的职责 |
 |---|---|---|
 | 模式 | Orca 持有工作树、结构化会话及消息投递回执 | 通过 `Agent Session` 原语绑定工作树与会话。从原会话读取候选，打回返修时精准向同一会话投递结构化反馈 |
-| 领域 | Git、GitHub Actions、人工决定和可信检查分别持有外部事实 | C0 纯领域模块（`orchestrator-kernel.mjs`、`delivery-core.mjs` 等）根据显式输入计算状态迁移与准入裁决。合并授权强绑定仓库、PR 与完整 40 位 SHA，候选变化后自动作废旧等待并重查 |
+| 领域 | Git、GitHub Actions、人工决定和可信检查分别持有外部事实 | C0 纯领域模块（`orchestrator-kernel.mjs`、`merge-receipt.mjs` 等）根据显式输入计算状态迁移与准入裁决。合并授权强绑定仓库、PR 与完整 40 位 SHA，候选变化后自动作废旧等待并重查 |
 | 内核与控制 | `registry.sqlite` 的 7 张内核表持有 Run、Step、Wait、Artifact、Session、Lock 与 Event 事实 | `xieshu-daemon` 调度器通过 6 个正交原语并发推进可插拔 Flow，以 `pending_op_key` 和天然幂等回读保证崩溃重启后不重发外部不可逆写入 |
 
 - 当前复用 Orca，首个实际任务确需脱离 Orca 运行时再评估 ACP；每个任务由唯一活跃 Run 控制写入。
@@ -23,7 +23,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 
 ## 组件职责与编排路径
 
-`xieshu daemon` 和兼容入口 `communication serve` 共用同一个守护进程启动函数，将[本机 Orca 适配器](../../src/control/orchestrator/adapters/managed-orca.mjs)和[受管 GitHub 适配器](../../src/control/orchestrator/adapters/managed-github.mjs)接入单 PR 流程，复用工作树写入权、路径检查、CI 实证和合并回读。普通工单和候选委托仅固定平台保护和容器显式拒绝项。委托路径作为工作提示。嵌入调用方显式传入 `adapters` 时使用提供的整套依赖，隔离试验不会静默转向真实服务。部署执行器由部署环境提供。
+`xieshu daemon` 启动常驻守护进程，将[本机 Orca 适配器](../../src/control/orchestrator/adapters/managed-orca.mjs)和[受管 GitHub 适配器](../../src/control/orchestrator/adapters/managed-github.mjs)接入单 PR 流程，复用工作树写入权、路径检查、CI 实证和合并回读。普通工单和候选委托仅固定平台保护和容器显式拒绝项。委托路径作为工作提示。嵌入调用方显式传入 `adapters` 时使用提供的整套依赖，隔离试验不会静默转向真实服务。部署执行器由部署环境提供。
 
 排查一次交付或编排任务时，通过 `xieshu run show <runId>`、4330 `/api/runs/:runId` 或 4328「编排与验收看板」查看 Run 树、步骤进度、活跃 Wait、`run_artifacts`、`resource_locks` 与 `run_events` 时间线。[编排仓储](../../src/control/store/orchestrator-store.mjs)按中断状态执行启动恢复，按完整任务树规划级联取消。列表分页只限制展示范围。等待外部写入时，按 `run_steps.pending_op_key` 核对原操作回执。
 
@@ -103,3 +103,9 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 - **机械强制范围**：每个 PR 运行 `npm run check:architecture`，按 ESM 运行时 `exports` 解析静态导入，强制校验全部层级隔离（C0 领域/契约零 I/O、`no-temporal-dependency`、C2 后端无工作台、禁止后端/受限控制命令/共享库直接引用 DSH 包且仅放行 `src/control/issue-observer.mjs` 经公开子入口 `@xieshu-v2/experiment-records/live-delivery-source` 访问、C3 浏览器无服务端/IO、C4 五类 Hook 轻依赖与共享闭包遍历审计、跨包 `exports` 与未解析导入）。架构全景 HTML 与控制权不变量另由 `npm run check:arch-docs` 校验。[依赖规则](../../.dependency-cruiser.cjs) · [检查入口](../../scripts/check-architecture.mjs) · [共享闭包遍历](../../scripts/hook-closure.mjs) · [Hook 闭包基线](../../scripts/hook-closure-baseline.json) · [越界反例](../../test/architecture.test.mjs) · [浏览器凭据检查](../../test/browser-credentials.test.mjs)
 - **人工评审与行为测试覆盖**：运行时动态拼接的模块名、全局状态调用、模块内部行为及包间循环依赖仍由评审和行为测试核对。
 - **可信清单隔离**：控制端读取器解析配置与目标工作树真实路径并验证隔离，再把内容交给纯领域函数 `parseProject`。[控制端读取器](../../src/control/read-project.mjs) · [领域规则](../../src/domain/project.mjs)
+
+## 兼容范围与退出条件
+
+- 新部署使用 `xieshu daemon` 和 `repo-governance`。旧工作台参数 `--document-governance` 和同名 profile 别名保留到存量服务配置全部迁移，旧书签由治理中心跳转。
+- CLI 已停止签发控制进程凭据。现存 `controller` 凭据只授权原事项的唤醒操作与受限服务状态。待旧调用方停用、未结回执核销且完成凭据撤销后，方可移除对应 HTTP 授权与回归测试。不得转换成操作员凭据。
+- Temporal 事件只用于已签收历史的校验和展示，保留到归档可无损迁移并通过回放核对。旧登记库和 Git Hook 指纹只用于升级、回读和安全卸载，待存量安装迁移完毕再清理。

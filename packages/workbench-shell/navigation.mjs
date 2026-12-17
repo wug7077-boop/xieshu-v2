@@ -84,7 +84,6 @@ export const entries = {
 };
 
 const mounted = new WeakMap();
-const legacyRedirects = new WeakMap();
 
 // Scope entries to the Cordis host and remove them when the owning plugin unloads.
 export function registerNavigation(ctx, ...keys) {
@@ -120,32 +119,6 @@ export function createLegacyRedirectHandler(origin, legacyMount, targetHref) {
     }
     return json(404, { error: '路径不存在' });
   };
-}
-
-// Ref-counted legacy redirect so co-mounted bundles share one prefix route without colliding.
-export function registerLegacyRedirect(ctx, host, legacyMount, targetHref) {
-  let table = legacyRedirects.get(ctx.root);
-  if (!table) {
-    table = new Map();
-    legacyRedirects.set(ctx.root, table);
-  }
-  ctx.effect(() => {
-    let slot = table.get(legacyMount);
-    if (!slot) {
-      const handler = createLegacyRedirectHandler(host.getOrigin(), legacyMount, targetHref);
-      const unregister = host.register({ kind: 'prefix', path: legacyMount, handler });
-      slot = { count: 0, unregister };
-      table.set(legacyMount, slot);
-    }
-    slot.count += 1;
-    return () => {
-      slot.count -= 1;
-      if (slot.count <= 0) {
-        table.delete(legacyMount);
-        return slot.unregister();
-      }
-    };
-  });
 }
 
 export function readShellCss() {

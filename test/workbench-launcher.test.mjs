@@ -58,7 +58,7 @@ console.log(readFileSync(join(process.env.DSH_HOME, 'profiles', profile, 'cordis
     env: { ...process.env, PATH: bin + path.delimiter + process.env.PATH },
   });
   const patch = JSON.parse(stdout);
-  assert.ok(patch.some(entry => entry.id === 'xieshu-v2-document-governance'));
+  assert.ok(!patch.some(entry => entry.id === 'xieshu-v2-document-governance'));
   assert.ok(patch.some(entry => entry.id === 'xieshu-v2-repo-governance'));
 });
 

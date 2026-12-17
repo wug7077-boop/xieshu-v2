@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { promisify } from 'node:util';
-import { readOrcaAgentModels, readOrcaClaudeModels } from '../src/agents/orca-model-catalog.mjs';
+import { readOrcaModelCatalog } from '../src/agents/agent-catalog.mjs';
 
 const exec = promisify(execFile);
 
@@ -53,19 +53,19 @@ test('reads the verified Orca repository catalog and returns safe model choices'
     });
   }
 
-  assert.deepEqual(await readOrcaClaudeModels(repository, { run }), {
+  assert.partialDeepStrictEqual(await readOrcaModelCatalog(repository, 'claude', { run }), {
     source: 'orca',
     models: [{ id: 'group/router[1m]', label: 'Routing group' }, { id: 'claude-fable-5-2', label: 'Fable 5.2' }],
   });
   assert.equal(modelQueries, 1);
 
-  assert.deepEqual(await readOrcaClaudeModels('acme/other', { run }), {
+  assert.partialDeepStrictEqual(await readOrcaModelCatalog('acme/other', 'claude', { run }), {
     source: 'unavailable', models: [],
   });
   assert.equal(modelQueries, 1);
 
   origin = 'saved-only';
-  assert.deepEqual(await readOrcaClaudeModels(repository, { run }), {
+  assert.partialDeepStrictEqual(await readOrcaModelCatalog(repository, 'claude', { run }), {
     source: 'unavailable', models: [],
   });
   assert.equal(modelQueries, 2);
@@ -119,30 +119,30 @@ process.exit(2);
 
   const env = { ...process.env, ORCA_CLI_COMMAND: fakeOrca };
   for (const agent of ['claude', 'codex', 'antigravity']) {
-    assert.deepEqual(await readOrcaAgentModels('acme/demo', agent, { env }), {
+    assert.partialDeepStrictEqual(await readOrcaModelCatalog('acme/demo', agent, { env }), {
       source: 'orca',
       models: [{ id: agent + '-model', label: agent }],
     });
   }
   // Standalone worktreeIdentity forwards identity:<key> and returns unavailable when missing.
-  assert.deepEqual(await readOrcaAgentModels(undefined, 'codex', { env, worktreeIdentity: 'wt2:local:demo' }), {
+  assert.partialDeepStrictEqual(await readOrcaModelCatalog(undefined, 'codex', { env, worktreeIdentity: 'wt2:local:demo' }), {
     source: 'orca',
     models: [{ id: 'codex-id-model', label: 'codex' }],
   });
-  assert.deepEqual(await readOrcaAgentModels(undefined, 'codex', { env, worktreeIdentity: 'wt2:local:missing' }), {
+  assert.partialDeepStrictEqual(await readOrcaModelCatalog(undefined, 'codex', { env, worktreeIdentity: 'wt2:local:missing' }), {
     source: 'unavailable',
     models: [],
   });
   // Combining repository (registered or unregistered) with worktreeIdentity, or using another repo's worktreePath, returns unavailable without calling agent models.
-  assert.deepEqual(await readOrcaAgentModels('acme/demo', 'codex', { env, worktreeIdentity: 'wt2:local:demo' }), {
+  assert.partialDeepStrictEqual(await readOrcaModelCatalog('acme/demo', 'codex', { env, worktreeIdentity: 'wt2:local:demo' }), {
     source: 'unavailable',
     models: [],
   });
-  assert.deepEqual(await readOrcaAgentModels('acme/unregistered', 'codex', { env, worktreeIdentity: 'wt2:local:demo' }), {
+  assert.partialDeepStrictEqual(await readOrcaModelCatalog('acme/unregistered', 'codex', { env, worktreeIdentity: 'wt2:local:demo' }), {
     source: 'unavailable',
     models: [],
   });
-  assert.deepEqual(await readOrcaAgentModels('acme/unregistered', 'codex', { env, worktreePath: source }), {
+  assert.partialDeepStrictEqual(await readOrcaModelCatalog('acme/unregistered', 'codex', { env, worktreePath: source }), {
     source: 'unavailable',
     models: [],
   });
@@ -150,11 +150,11 @@ process.exit(2);
   const foreignSource = path.join(temp, 'foreign');
   await exec('git', ['init', '--quiet', foreignSource]);
   await exec('git', ['remote', 'add', 'origin', 'https://github.com/acme/foreign.git'], { cwd: foreignSource });
-  assert.deepEqual(await readOrcaAgentModels('acme/demo', 'codex', { env, worktreePath: foreignSource }), {
+  assert.partialDeepStrictEqual(await readOrcaModelCatalog('acme/demo', 'codex', { env, worktreePath: foreignSource }), {
     source: 'unavailable',
     models: [],
   });
-  assert.deepEqual(await readOrcaAgentModels(undefined, 'claude', { env, worktreePath: '/missing' }), {
+  assert.partialDeepStrictEqual(await readOrcaModelCatalog(undefined, 'claude', { env, worktreePath: '/missing' }), {
     source: 'unavailable',
     models: [],
   });

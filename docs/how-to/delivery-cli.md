@@ -1,6 +1,6 @@
 # 交付 CLI 与迭代试验操作指南
 
-本页回答：如何从已有 GitHub Issue 发起单 PR 自动交付、只读验收、工作树交接、双切片收集与发布，以及如何运行本地迭代试验与平台化隔离基线。项目总览与交付验证见[README](../../README.md)。
+本页回答：如何从已有 GitHub Issue 发起单 PR 自动交付、只读验收、工作树交接、多任务协作，以及如何运行本地迭代试验与平台化隔离基线。项目总览与交付验证见[README](../../README.md)。
 
 ## 单 PR 自动交付
 
@@ -96,49 +96,9 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 普通工单和委托允许跨目录修改，委托的 `paths` 只提供工作提示。提交和发布不再使用项目自定义敏感路径规则或任务允许清单。容器显式拒绝项继续生效，发布前会核对净变更与引入的历史，阻止 GitHub 工作流文件和非法路径。[护栏下界](../reference/architecture-guards-and-hooks.md#强制护栏与工作树角色)
 
-## 并行收集两个切片的候选
+## 多任务协作
 
-在 Orca 准备两棵独立工作树和分支，取得各树的原生 `identity.key` 和准备开工时的完整 HEAD。操作员在可信控制树保存项目清单和任务计划。两份文件都放在候选树之外。用相同的计划启动或恢复同一父任务。
-
-```sh
-npm run task -- --slices <父任务ID> <计划.json> <项目清单.json>
-```
-
-计划的 `slices` 包含两条记录。每条记录填写 `id`、`workspaceIdentity`、`baseSha`、`allowedPaths` 和 `brief`。切片路径必须在项目清单的范围内。项目清单中的 `src/foo/` 可授权切片使用 `src/foo/test/` 或 `src/foo/index.mjs`。操作员确认工作树位于各自的基线，且工作区干净，再启动收集。会话按派发简报在末行回报 `XIESHU_CANDIDATE <父任务ID>/<切片ID> <完整SHA>`。
-
-目录前缀切片的拆分 PR 返修依赖源收集 Run 的本地登记和原 writer 策略。两份证据核对一致后，返修观察和推送前均按原严格白名单及 Floor 检查。Floor 缺失或与源 Run 失配时拒绝继续。
-
-父 Workflow 等待两个切片的候选。在各自的工作树、执行会话和写入权均已确认后，协枢才接受归属正确、与当前 Git HEAD 一致、继承原基线且变更在该切片范围内的提交。同一会话中的错归属与重复回报保留 Temporal 事件。候选收齐后，状态为 `ready-for-integration`（待整合），操作员可在「真实交付」查看父任务及两个切片的回读证据。
-
-### 从一张 GitHub Issue 开工两个切片
-
-GitHub 上登记一张 Issue，两条切片写在同一份执行计划里，各有工作树和执行会话。用同一项目清单和上述计划格式。操作员先确认两块可以并行，允许路径互不重叠。`src/foo/` 与 `src/foo/test/` 或 `src/foo/index.mjs` 均有重叠。`src/foobar/` 则可以独立派发。每条 `brief` 写清本切片承担的工单验收项和验证方式。
-
-```sh
-npm run task -- --issue 17 --slices <计划.json> <项目清单.json>
-```
-
-协枢核对目标仓的开放 Issue，固定工单标题与正文的摘要、两条切片计划及工作树绑定。单 PR 和双切片共用仓库与工单号的登记键，首次登记后沿原入口和原计划续办。两条执行简报都链接同一张父工单，执行以各自已确认的切片简报和范围为准。
-
-启用开工检查后，父工单可以把验收项写成 `- AC1：…`、`- AC2：…`。每条切片计划加 `"acceptanceIds": ["AC1"]` 这类引用。两张简报各带所负责的验收项，共同指向父工单和同一份方案版本。
-
-收齐后，用命令返回的父任务 ID 和 Run ID 发布。父工单会显示在「真实交付」，生成的切片 PR 正文也会以普通引用关联该工单。待所选发布方式的合并回执齐全、整体验收通过后，由操作员关闭工单。
-
-### 发布已收齐的两个切片
-
-取父任务的 ID 和已经进入「待整合」的收集 Run ID。保持原项目清单，并由操作员在命令里指定交付方式。
-
-```sh
-npm run task -- --publish-slices <父任务ID> <收集RunID> split <项目清单.json>
-npm run task -- --publish-slices <父任务ID> <收集RunID> combined <项目清单.json> <整合树identity> <整合基线完整SHA>
-```
-
-- `split` 用原来的切片分支和已验收 SHA 各发一个 PR。两条交付分别等待各自的 CI 和人工决定。
-- `combined` 在一棵独立、干净且没有执行会话的 Orca 工作树整合两个候选。这棵树从要交付的目标分支基线开出。整合保留两个原候选作为 Git 祖先，PR 正文记录两份来源。若 Git 给出冲突，父任务显示冲突路径。目标分支仍受 GitHub 交付门禁保护。
-
-同一个收集 Run 的发布方式和初始候选在首次启动后固定。新 V2 发布进程中断时可以用原命令接回。旧 V1（`autoSinglePr`）切片发布已停止接回，历史可在工作台只读回看。启动结果列出发布父 Workflow `slicePrDelivery` 和各 `deliveryCoreV2` 子交付的 ID。用 `npm run delivery -- get <Workflow ID>` 查父发布或子交付。每个子 Run 在自己的状态目录保存门禁意图、跃迁及人工决定，可以在 4330 未运行时独立推进。批准前写入该目录的 `approval.json`，文件的 `workflowId` 填子交付 ID。用 `approve <子交付 ID> '<决定 JSON>' --approval-file <路径>` 提交批准，CLI 按[单 PR 批准](#查看与批准单-pr-交付)所述核对原件。收到 `accepted` 后，子 Run 先请求并核对合并前重测，再执行合并。所有子 Run 合并后，父 Run 才返回合并完成。
-
-分开发布时，如果原收集回执保存了切片允许路径，子 Run 支持一次 CI 返修。失败反馈发回原 Orca 会话，候选回报继续使用原切片标记。修复提交须包含失败 SHA 和当前目标分支的历史，并且相对目标分支只改该切片允许的路径。子 Run 更新原 PR，检查通过后等待对新 SHA 的批准。第二次 CI 失败、合成候选的 CI 失败，以及缺少切片路径证据时的 CI 失败，均保留失败证据并转人工处理。工作台同时提供历史 V1 切片交付的只读回读。
+在可信控制树准备计划 JSON。填写 `title`、汇聚策略 `policy` 和同仓的 `children`，或通过 `leadBrief` 让主会话拆解。用 `xieshu run start parent-multi-agent plan.json --repository <owner/repo>` 提交，保存返回的 Run ID。用 `xieshu run show <runId>` 跟踪子任务、锁和汇聚结果。旧双切片计划不能直接作为输入。汇聚完成后仍需逐项核对 PR 和合并证据。
 
 ## 每次迭代的流程试验
 

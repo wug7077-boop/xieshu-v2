@@ -13,7 +13,7 @@ C worker-reports "$REPO" --issue "$ISSUE" --delegation "$DELEGATION_ID"
 
 ### 后台派工的 Orca 协调终端
 
-使用 Orca 1.4.290 或更高版本时，后台控制端用事项级 `controller` 凭据读取 4330 的 `GET /v1/service`，并校验 `senderHealth.coordinatorHandle` 对应的专属发件终端仍连接且可写。首次启动控制服务时可设置 `XIESHU_ORCA_COORDINATOR_HANDLE=term_…` 指定另一个在线终端。指定的终端优先，Orca 前台聊天则可沿用当前会话身份。终端派发用 `run-create` 为每条委托创建独立 Run，回执核对和 Worker 收件都沿原 `run:<Run ID>` 办理。
+已有事项级 `controller` 凭据可读取本单唤醒网关的发件状态。新任务由守护进程管理。首次启动控制服务时可设置 `XIESHU_ORCA_COORDINATOR_HANDLE=term_…` 指定另一个在线终端。指定的终端优先，Orca 前台聊天则可沿用当前会话身份。终端派发用 `run-create` 为每条委托创建独立 Run，回执核对和 Worker 收件都沿原 `run:<Run ID>` 办理。
 
 4330 启动时先核对专属发件终端，再开放 HTTP 监听并执行收件和调查回读。没有待投递唤醒且发件状态为 `ready` 时，默认每隔至少 15 秒重新核对终端。实际发送前仍会复查发件端，发现失联后下一轮就会重新探测。接口沿用最近一次确认的状态，最多保留 25 秒。单个线程的邮箱读取、目标会话查询或回执核对挂起满 8 秒时，接口撤回句柄，直到完成新的核对。逐线程收件有进展时，8 秒从下一次邮箱读取重新计时。
 
@@ -112,28 +112,23 @@ Reviewer 须通过协枢本地强校验命令 `communication submit-review`（`-
 
 ```sh
 node --test test/issue-delegation.test.mjs test/agent-profiles.test.mjs
-XIESHU_ISSUE_CORE_V2_TRIAL=1 TEMPORAL_CLI=/path/to/temporal \
-  node test/integration/issue-intake.mjs /path/to/new-evidence-dir
+npm run test:integration
 ```
 
-试验运行真实的工单登记、交付 Workflow 和 SQLite 门禁意图。Orca 和 GitHub 使用隔离夹具，Git 发布到临时 bare 仓库。试验核对派审预留遇到 SQLite 竞争后重用原意图、只建一次 PR，以及 Worker 重启后沿原 Run 恢复。`delivery-history.json` 保存原 Run 历史，`transport.json` 保存模拟的外部响应。
+集成回归在本机临时登记库运行守护进程，外部系统使用替身。
 
 ## 工单主会话自动续办
 
-在可信控制树启动任务 Worker 和沟通接口。受管项目用 `xieshu task <工单号>` 普通开工时，原派发回执确认后接入任务对话。控制端复用已绑定的主会话，或为新线程绑定原发起的本仓 Orca 结构化主会话并授予事项凭据。线程已绑定原主会话时，交付 Worker 不是该会话，不会获得沟通授权；开工提示不要求它访问任务对话，进展、阻塞和结果写进收尾报告，由原主会话或控制端转述。授权不可用时提示与错误只允许一次补核对，不连续重试。可核对的独立主会话在交付启动前自动登记候选完整 SHA 的只读核对及任务对话答复续办。没有可接续的独立主会话时，新线程仍可绑定获派发的会话，交付状态会注明续办未登记的原因。接入受阻时，从原登记的「等待接入任务对话」读原因，恢复后沿原命令和 Temporal 地址续办。
+在可信控制树启动 `xieshu daemon`。受管项目用 `xieshu task <工单号>` 普通开工时，原派发回执确认后接入任务对话。控制端复用已绑定的主会话，或为新线程绑定原发起的本仓 Orca 结构化主会话并授予事项凭据。线程已绑定原主会话时，交付 Worker 不是该会话，不会获得沟通授权；开工提示不要求它访问任务对话，进展、阻塞和结果写进收尾报告，由原主会话或控制端转述。授权不可用时提示与错误只允许一次补核对，不连续重试。可核对的独立主会话在交付启动前自动登记候选完整 SHA 的只读核对及任务对话答复续办。没有可接续的独立主会话时，新线程仍可绑定获派发的会话，交付状态会注明续办未登记的原因。接入受阻时，从原登记的「等待接入任务对话」读原因，恢复后核对原登记库与 Run。
 
-绑定的主 Agent 用 `communication message` 发送进展、阻塞和结果，用 `communication ask` 提出待答问题，再核对返回的事件序号。普通工单的待办由交付跃迁生成。只有协调职责的父单使用 `npm run task -- --coordinate <父单编号> <项目清单>`，操作端用 `XIESHU_OPERATOR_CREDENTIAL` 登记协调计划。
-
-父单用独立的本仓 Orca 主会话。前台 `--coordinate` 不经过普通工单的服务安装步骤，操作端需先绑定该会话，并给父单控制进程授予事项级唤醒凭据。以下命令在可信控制树执行，`SESSION` 是父单会话的实际 UUID，`PROFILE` 是已登记项目清单路径。沿用该项目的登记库、状态目录和 Temporal 地址。
+绑定的主 Agent 用 `communication message` 发送进展、阻塞和结果，用 `communication ask` 提出待答问题，再核对返回的事件序号。普通工单的待办由交付跃迁生成。父单使用[多任务协作](delivery-cli.md#多任务协作)。在可信控制树将父单绑定到独立的原主会话，`SESSION` 填写该会话的 UUID。
 
 ```sh
 npm run project -- communication bind "$REPO" --issue "$PARENT" --session "$SESSION"
 npm run project -- communication grant "$REPO" --role agent --issue "$PARENT" --session "$SESSION"
-npm run project -- communication grant "$REPO" --role controller --issue "$PARENT"
-npm run task -- --coordinate "$PARENT" "$PROFILE"
 ```
 
-保持父单进程运行。在另一操作终端取得子单原 Run ID 后，执行 `npm run project -- communication continuation-register "$REPO" --issue "$PARENT" < plan.json`。父单只核对计划指定的 Run。子单合入后，等父单认领并回传结果，再由操作端结项。
+在另一操作终端取得子单原 Run ID 后，执行 `npm run project -- communication continuation-register "$REPO" --issue "$PARENT" < plan.json`。父单只核对计划指定的 Run。子单合入后，等父单认领并回传结果，再由操作端结项。
 
 父单的每项计划填写 `when: "child-terminal"`、`childIssue`、原单 PR 交付的 `childRunId`、`phase`、`action` 及具体 `next`。终点可选 `merged`、`repair-budget-exhausted` 或 `reconciliation-required`。一般只读核对用 `action: "verify"`，按 `next` 逐项核实。部署用 `deployment`，后续开工用 `start-issue` 并填写 `targetIssue`。两者各需 `authorization: {"requestId":"<父单原选择请求 ID>","option":"<准确选项>"}`。操作端把明确针对该动作的原请求写入计划，答复匹配后才可接手，实际部署或开工仍在原授权入口办理。缺少这项授权的待办显示为待决定。计划按原 Run 固定，登记回执不明时提交同一计划核对。
 
@@ -153,15 +148,15 @@ npm run project -- communication continuation-verify "$REPO" --issue "$PARENT" -
 
 主会话收到唤醒后，按邮件中的命令读 `continuation`，核对本单 Run、待办、原证据和等待原因。逐项用 `continuation-claim --item <待办 ID>` 认领。返回已认领时，按原 `operationKey` 查实际业务回执，再决定是否还有动作待办。处理答复时先按任务对话 `read`，用 `ack --sequence <原答复序号>` 确认已读。随后用 `message --operation-key <认领键> --text <实际结果或具体阻塞>` 回传，处理答复时加 `--reply-to <原答复序号>`。将返回的结果事件序号交给 `continuation-result --item <待办 ID> --operation-key <认领键> --sequence <结果事件序号> --outcome completed|blocked`。投递、认领与业务结果分开回读。
 
-父单操作端用 `continuation-mode --mode paused|active|closed` 暂停、恢复或结项。会话不可达时保留原绑定，原 Orca 会话恢复后继续观察。Worker 重启沿原命令、登记库与 Temporal 地址办理。投递回执不明时沿原唤醒键核对。[职责及边界](../reference/architecture-delivery-flow.md#工单主会话自动续办)
+父单操作端用 `continuation-mode --mode paused|active|closed` 暂停、恢复或结项。会话不可达时保留原绑定，原 Orca 会话恢复后继续观察。守护进程重启时沿用原登记库。投递回执不明时沿原唤醒键核对。[职责及边界](../reference/architecture-delivery-flow.md#工单主会话自动续办)
 
 ### 受管项目的 V2 工单
 
-普通工单的续办待办由原 `deliveryCoreV2` Run 的跃迁生成。用 `continuation`、`continuation-claim` 和 `continuation-result` 回读、认领和回传。认领后用原认领键发送结果消息，随后传回该消息的实际序号。即使旧线程已释放主会话，原主会话仍可在原 Run 的回传窗口内用该键提交尚未结清的结果，并在 Run 退出后回读裁决。网络中断时以相同参数重发。若原 Run 已拒绝某条命令，修正结果序号后用新的 `--command-key` 提交，`--operation-key` 仍传原认领键。
+普通工单的续办待办按原 Run 核对。用 `continuation`、`continuation-claim` 和 `continuation-result` 回读、认领和回传。认领后用原认领键发送结果消息，随后传回该消息的实际序号。即使旧线程已释放主会话，原主会话仍可在原 Run 的回传窗口内用该键提交尚未结清的结果，并在 Run 退出后回读裁决。网络中断时以相同参数重发。若原 Run 已拒绝某条命令，修正结果序号后用新的 `--command-key` 提交，`--operation-key` 仍传原认领键。
 
 任务对话时间线记录交付关键里程碑：已发现候选进入门禁评估、PR 已就绪正在检查 CI、候选已打回等待返修、需同步最新主线、审查停损等待人工裁决、等待人工合并批准、已合入主线，以及交付已取消、交付已结项和交付执行失败，可查看 PR、完整候选 SHA 和合并提交。门禁评估、CI 检查、返修与同步主线固定只写时间线，不产生唤醒或待办。只有续办已登记且可核对为独立主协调会话时，待批准、审查停损、合入与终态通知才发送一次；线程绑定交付执行会话、缺少续办登记或执行会话身份无法核对时，仅保留时间线记录。主协调会话收到待批准或审查停损通知后用 `communication read` 回读。收到合入、取消、结项或失败通知后用 `communication show` 指定原事项回读，即使原会话席位已释放也可办理。回读后用 `communication ack --sequence <事件序号>` 确认已读，推进态收敛到等待人工办理或终态。
 
-4330 停机时交付 Run 继续写本地登记库。恢复后 4330 依序投影已保存的跃迁和唤醒。原 Run 取消后，同键重试回读已保存的回执或终态裁决。操作端可用原开工回执的 `registration` 查询 Workflow 状态和 `publishedSequence`。[分离式门禁与原 Run 裁决](../reference/architecture-delivery-flow.md#分离式门禁-spi)
+守护进程停机时编排暂停，重启后从登记库恢复。原 Run 取消后，同键重试回读已保存的回执或终态裁决。操作端可用原开工回执的 `registration` 查询 Workflow 状态和 `publishedSequence`。[分离式门禁与原 Run 裁决](../reference/architecture-delivery-flow.md#分离式门禁-spi)
 
 ## 主 Agent 停靠与异常报告
 
@@ -192,7 +187,7 @@ npm run project -- communication show owner/repo --issue 81 --after 0
 
 ## 观察者核对
 
-在「观察者情报」选择已绑定原主会话的仓库与 Issue，保存 Orca 返回的类型。原主会话可从工单工作树或同仓主树承接。一次性核对用本机的 Codex、Claude 或 Antigravity 登录运行，只输入本单任务卡或草稿、未结事项和原业务回执。页面在 4328 的 `/xieshu/observer/`，单独启动用 `npm run workbench -- --profile observer`。工作台与 `communication serve` 使用同一 `XIESHU_COMMUNICATION_API` 和已有工作台凭据。
+在「观察者情报」选择已绑定原主会话的仓库与 Issue，保存 Orca 返回的类型。原主会话可从工单工作树或同仓主树承接。一次性核对用本机的 Codex、Claude 或 Antigravity 登录运行，只输入本单任务卡或草稿、未结事项和原业务回执。页面在 4328 的 `/xieshu/observer/`，单独启动用 `npm run workbench -- --profile observer`。工作台与 `xieshu daemon` 使用同一 `XIESHU_COMMUNICATION_API` 和已有工作台凭据。
 
 可先在「Agent 配置」为 `observer` 角色设定仓级或全局默认值。没有事项覆盖时，可在页面以「继承配置」启用观察者。也可通过 `PUT /v1/threads/<事项 ID>/observer/config` 发送 `{"enabled":true}` 以当前配置启用。提供 `agentId`、`model` 或 `effort` 会保存事项级执行配置。停用时提交 `{"enabled":false}`，保留已有选择。控制端在每次核对登记时固定本次的 Agent、模型与强度。[Agent 配置](workbenches.md#agent-配置)
 

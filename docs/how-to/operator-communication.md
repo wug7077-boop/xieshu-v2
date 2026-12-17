@@ -11,7 +11,7 @@
 
 | 位置 | 入口 | 负责什么 |
 |---|---|---|
-| 控制端沟通接口 | `npm run project -- communication serve`，独立进程，默认 `http://127.0.0.1:4330` | 按事项保存事件序列，核对绑定、凭据与操作键，供各入口按游标补读。它与工作台宿主各自运行，宿主停用不影响它 |
+| 控制端沟通接口 | `xieshu daemon`，独立进程，默认 `http://127.0.0.1:4330` | 按事项保存事件序列，核对绑定、凭据与操作键，供各入口按游标补读。它与工作台宿主各自运行，宿主停用不影响它 |
 | 任务主会话 | 会话 Hook（[`bin/communication-hook.mjs`](../../bin/communication-hook.mjs)）和 `communication` 命令行 | 提交工单草稿、发消息、提出或撤回待答问题、读回答复和交付 |
 | 用户 | 工作台「任务对话」页与原主会话 | 在任一端查看进展、留言、答复待答问题和批准已绑定的调查，定稿前也可办理；受管单 PR 待合并批准或待审查裁决时可在工作台「任务对话」页直接办理合并批准与按风险放行 |
 
@@ -35,7 +35,7 @@ Linux 上执行 `xieshu task <工单号>` 时，JSON 回执中的 `starterContin
    npm run --silent project -- injection apply --user
    ~/.local/bin/xieshu injection status --user
    export XIESHU_COMMUNICATION_API=http://127.0.0.1:44330
-   C serve --port 44330
+   xieshu daemon --port 44330
    ```
 
    在 `user-codex-hook-trust.records` 查看各事件的状态。首次安装或从旧版迁移后，若显示 `untrusted`、`modified` 或 `disabled`，打开 Codex 的 `/hooks`，核对受管命令、启用并允许对应条目，再运行 `status --user`。以后从新发布目录重跑安装，固定的 `~/.local/bin/xieshu-hook` 会转到新版本。Codex 的授权记录由 Codex 保存。[Codex Hook 授权](https://developers.openai.com/codex/hooks/)

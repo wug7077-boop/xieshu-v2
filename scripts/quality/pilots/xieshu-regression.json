@@ -51,6 +51,7 @@
     "feature": "工程门禁",
     "title": "依赖边界",
     "selectors": {
+      "reg.f59ed6acc47c": "架构检查识别仅测试引用的模块、失效操作指南和过时运行提示",
       "reg.bb35e9ed7700": "AC3 C2 运行期验证：禁用 DSH 与 Cordis 加载时，控制端观察者仍可导入、创建并关闭",
       "reg.8b79d2865797": "AC3 C2: 限制后端、受限控制命令与共享库直接进入 DSH 包，仅放行观察者读取 live-delivery-source 且不误杀内部传递依赖",
       "reg.353ea5c9e6c9": "AC3 C4: PreTool 复引 config-authority 与沟通 Hook 复引已删许可必须失败，本仓五入口实际可达与上限完全对齐",
@@ -748,7 +749,7 @@
     "feature": "配置管理",
     "title": "配置契约",
     "selectors": {
-      "reg.9dd5447df651": "AC3: review.maxReviewRounds descriptor bounds match platform-settings and delivery-core constants",
+      "reg.9dd5447df651": "AC3: review.maxReviewRounds descriptor bounds match platform-settings and kernel default",
       "reg.1792710bca61": "AC4: every global, project and container registry field has a descriptor and missing descriptors fail",
       "reg.3cf12ba72ce0": "a bindable stored override preserves raw members across migration and parent edits",
       "reg.c687b3095291": "a legacy floor can bind through each slice without binding the whole floor",
@@ -858,7 +859,7 @@
     }
   },
   "test/docs-links.test.mjs": {
-    "component": "documentGovernance",
+    "component": "repoGovernance",
     "feature": "文档治理",
     "title": "文档可达",
     "selectors": {
@@ -867,7 +868,7 @@
     }
   },
   "test/document-audit.test.mjs": {
-    "component": "documentGovernance",
+    "component": "repoGovernance",
     "feature": "文档治理",
     "title": "文档巡检",
     "selectors": {
@@ -878,7 +879,7 @@
     }
   },
   "test/document-governance.test.mjs": {
-    "component": "documentGovernance",
+    "component": "repoGovernance",
     "feature": "文档治理",
     "title": "文档规则",
     "selectors": {
@@ -1380,7 +1381,7 @@
     "selectors": {
       "reg.b8e9822be3a4": "a late intake still fences writers when draining postpones merging two legacy instances",
       "reg.e71dff86302d": "draining scope allows read receipts, fences a new session binding and sees wakes from a legacy connection",
-      "reg.3ad26f96e9f7": "in-flight Temporal runs, a failed query and missing probe each keep container draining",
+      "reg.3ad26f96e9f7": "排空在最终事务复查全仓 Run，查询失败时保持封闭",
       "reg.0d7984f623cb": "instance drain fences bindings and thread creation through draining and tombstone",
       "reg.9bacb0aa9ce8": "late writer reservation resolves the draining instance by workflow after a writable reopen",
       "reg.23e91669fd0f": "legacy wakes on a late bare workflow thread keep its instance draining",
@@ -1636,6 +1637,7 @@
     "feature": "编排执行",
     "title": "守护进程入口与回执校验",
     "selectors": {
+      "reg.3c1bb2e40215": "退役切片参数不能降级为普通工单",
       "reg.7c775c2ffdee": "rerun readback and polling require the original Actions run and exact next attempt",
       "reg.8ea5cfcfcabc": "merge readback requires the approved PR and full head SHA, not just a merge SHA"
     },
@@ -1644,7 +1646,6 @@
       "reg.207649ae1f7b": "invalid step result ends the run without unlocking downstream actions: null",
       "reg.1aecfe606084": "invalid step result ends the run without unlocking downstream actions: {}",
       "reg.87679ac9cd02": "invalid step result ends the run without unlocking downstream actions: {\"status\":\"unknown\"}",
-      "reg.05446e4aedc3": "bin/project.mjs communication serve loads managed adapters and closes cleanly",
       "reg.4725f411e285": "bin/xieshu.mjs daemon loads managed adapters and closes cleanly",
       "reg.1b1112c54107": "rechecking retries a failed preflight, persists the key before sending and only reads back afterwards",
       "reg.2e762b8f663d": "merging retries a failed preflight, persists the key before sending and only reads back afterwards",
@@ -2666,7 +2667,7 @@
     "feature": "工作台导航",
     "title": "已装配入口",
     "selectors": {
-      "reg.e666e4578227": "document-governance and repo-governance share /xieshu/governance/ 308 redirect cleanly across mount/dispose order"
+      "reg.e666e4578227": "repo-governance owns the legacy redirect across reloads"
     },
     "runtime": {
       "reg.dc2e597cc162": "the default observe profile only links to its mounted pages",

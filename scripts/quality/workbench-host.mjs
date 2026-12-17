@@ -8,7 +8,6 @@ import * as ci from '@xieshu-v2/ci-panorama';
 import * as communication from '@xieshu-v2/communication';
 import * as containerConfig from '@xieshu-v2/container-config';
 import * as diagnostics from '@xieshu-v2/gate-diagnostics';
-import * as governance from '@xieshu-v2/document-governance';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import ExperimentRunner from '@xieshu-v2/experiment-runner';
 import * as workbench from '@xieshu-v2/experiment-workbench';
@@ -37,7 +36,6 @@ export async function startWorkbenchHost(profile) {
     ['@xieshu-v2/ci-panorama', [ci, { projects: [] }]],
     ['@xieshu-v2/communication', [communication, {}]],
     ['@xieshu-v2/container-config', [containerConfig, {}]],
-    ['@xieshu-v2/document-governance', [governance, projectConfig]],
     ['@xieshu-v2/gate-diagnostics', [diagnostics, projectConfig]],
     ['@xieshu-v2/experiment-records', [ExperimentRecords, { repository, roots: [repository] }]],
     ['@xieshu-v2/experiment-runner', [ExperimentRunner, { repository }]],

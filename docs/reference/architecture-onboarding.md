@@ -14,7 +14,7 @@
 
 容器声明支持按 `businessType` 与能力集合区分单 PR 交付、多 Agent 协作与只读调查等场景（旧 `src/business/acceptance/` Temporal 只读验收 Workflow 已按 [ADR-0004](../adr/0004-micro-orchestrator-kernel.md) 退场，由微编排内核的只读子 Run 统一承接）。通信读模型和工作台按实例与容器的能力选择页面内容。[容器配置契约](../../src/platform/contracts/container-config.mjs)
 
-控制端调用 `drainContainer` 或 `drainInstance` 时，登记库在短写事务内将目标置为 `draining` 并提升代际，此后新准入、实例、资源和线程绑定受该作用域约束。引擎在事务外调用只读在途 Run 探针并核对源仓写权库；探针须返回在途 Run 数组，缺少探针、查询失败或源仓写权库不可读均留下 blocker。登记库同时核对未办结操作、子实例、待发唤醒与未释放的绑定。结清后，第二个短写事务复核代际和本地记录，原子保存目标状态及 `pending` 墓碑。受管元数据收尾钩子在事务外按墓碑 ID 幂等执行，完成后记为 `completed`。中断后上层可用同一 ID 调用 `resumeLifecycleTombstone` 接续；共享仓库、队列、会话和数据库均保留。[删前栅栏](../../src/control/lifecycle-drain.mjs)
+控制端调用 `drainContainer` 或 `drainInstance` 时，登记库在短写事务内将目标置为 `draining` 并提升代际，此后新准入、实例、资源和线程绑定受该作用域约束。控制端在事务外核对源仓写权库。因 Run 不必绑定容器或实例，登记库保守地检查同仓全部未终结 Run，最终写事务内再次核对。查询失败或写权库不可读时保持排空状态。登记库同时核对未办结操作、子实例、待发唤醒与未释放的绑定。结清后，第二个短写事务复核代际和本地记录，原子保存目标状态及 `pending` 墓碑。受管元数据收尾钩子在事务外按墓碑 ID 幂等执行，完成后记为 `completed`。中断后上层可用同一 ID 调用 `resumeLifecycleTombstone` 接续；共享仓库、队列、会话和数据库均保留。[删前栅栏](../../src/control/lifecycle-drain.mjs)
 
 [登记库选择](../../src/agents/registry-location.mjs)默认使用 `~/.local/state/xieshu/projects/registry.sqlite`。可信控制端可用 `XIESHU_PROJECT_STATE` 指定绝对路径。工作台向记录插件显式传入选定的路径，代码治理从登记的工作树和显式检出查找证据。
 
@@ -40,7 +40,7 @@
 
 执行入口解析三层配置和 `agent_profiles`。退役保留 `change_stream` 的历史增量及其原授权维度。旧游标落在裁剪范围时按当前授权快照恢复，快照只包含现行订阅读模型。容器既无声明 Floor 也无显式 Floor 覆盖时，路径绑定保持原项目策略。项目路径编辑在提交前检查子容器的有效 Floor。
 
-文档治理台账已收口至 `@xieshu-v2/repo-governance` 的单仓 Tab 2（`/xieshu/repo-governance/`），旧 `@xieshu-v2/document-governance` 仅保留 `/xieshu/governance/` → `/xieshu/repo-governance/` 的 308 跳转，工作台启动器不再托管 `governance-worker`。文档体检核心将只读冻结的 `docs/history/` 排除出 160 份待核对硬上限，跨仓读取优先复用本机 Orca 源仓对象库，补齐 `docs/explanation/` 体积预算与 `docs/other/` 积压统计，并接通 `forbiddenLinks`（引用已停用文档触发 `forbidden-target`）。独立 CLI 派发（`governance-worker` / `governance-dispatch` / `governance-progress`）与历史 `documentGovernance` Temporal Workflow 重放定义保持兼容：计划标识包含控制仓治理规范共用段，脚本暂存无冲突变更，回执丢失时按原分支、操作标记和基线核对独立 Orca 工作树，计划外文档改动与差异随本地候选记录供审阅。
+治理中心 `@xieshu-v2/repo-governance` 负责文档治理和旧地址 `/xieshu/governance/` 到 `/xieshu/repo-governance/` 的 308 跳转。旧启动参数只作为别名，不装配独立插件。文档体检排除冻结的 `docs/history/`，检查活文档数量、体积预算、积压与已停用链接。跨仓读取优先复用本机 Orca 源仓对象库。
 
 代码治理的权威策略绑定与豁免审批持久化在 `registry.sqlite` 的 `code_governance_bindings` 与 `code_governance_waivers` 两张表（外键级联至 `projects(repository)`，保持 `journal_mode=delete` 与 `PRAGMA foreign_keys = ON`）。写入经 `command_receipts` 实现同键幂等与 409 冲突保护，并在同一事务经触发器向 `change_stream` 投影 `code-governance-binding` 与 `code-governance-waiver` 变更。控制端通过 `npm run project -- code-governance` 与 4330 `/v1/code-governance/*` 管理绑定和审批（`approve`/`reject`/`revoke` 仅限 `workbench`/`operator`）；受管仓 Agent 通过 `xieshu governance` CLI 操作本分支 `docs/code-governance.json`、运行零入侵 `run-gates` 输出 `gate-report.json` 并提交 `pending` 豁免申请，所有合规判定复用 [代码治理领域模块](../../src/domain/code-governance.mjs)。待合并批准的「任务对话」线程与「真实交付」只读透传按完整 40 位候选 SHA 精确匹配的 `codeGovernanceSummary`（分项门禁统计、可展开 `gateId` 明细与直链 `/xieshu/repo-governance/`），并对照本机 `registry.sqlite` 权威绑定和已批豁免核对候选提交的 `docs/code-governance.json`，发现 `binding-mismatch` 或 `unapproved-waiver` 时在审批卡顶部红框警示；缺失回执或未绑定仓库平滑降级、不阻塞原有审批与合并合同。[代码治理控制端](../../src/control/code-governance.mjs) · [治理技能](../../skills/xieshu-governance/SKILL.md)
 

@@ -62,7 +62,7 @@
 
 ### 分离式门禁 SPI
 
-纯领域门禁契约位于 [delivery-gates.mjs](../../src/platform/contracts/delivery-gates.mjs) 与 [delivery-core.mjs](../../src/domain/delivery-core.mjs)，负责无副作用地判定候选范围、敏感路径、审查严重度、CI 检查与合并回执。
+纯领域门禁契约位于 [orchestrator-kernel.mjs](../../src/domain/orchestrator-kernel.mjs) 与 [merge-receipt.mjs](../../src/domain/merge-receipt.mjs)，负责无副作用地判定候选范围、敏感路径、审查严重度、CI 检查与合并回执。
 
 在 ADR-0004 切入纯 Node.js 微编排内核后，原跨进程 `gate_intents` 多态表与 Temporal 桥接执行器已整体退场，外部不可逆写操作收敛为**天然幂等写前查 + `run_steps.pending_op_key`**：
 

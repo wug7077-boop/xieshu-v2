@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { compareScenarios, projectScenario } from '../src/lab/trace.mjs';
+import { compareScenarios, projectScenario } from '@xieshu-v2/experiment-trace';
 
 const sha = letter => letter.repeat(40);
 const build = hash => `@temporalio/worker@1.26.0+${hash.repeat(64).slice(0, 64)}`;

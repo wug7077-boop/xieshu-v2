@@ -121,7 +121,7 @@ A 准备好整版草稿后，创建 `preview.json`：
 
 已关联任务对话的审批需要固定原生 Orca Run。在绑定会话中省略 `runId` 时，预览读取该会话当前的 Run。从另一会话指定 `thread` 时，同时填写已绑定会话的原生 `runId`。旧预览若未固定 Run，请在绑定会话以新决定 ID 重新预览，原版本保持不变。尚未绑定对话的独立调查可省略 `runId`，在主 Agent 会话批准并派发。若计划稍后关联任务对话，请在首次预览时显式填写原生 `runId`。
 
-普通工单的 Temporal 登记与原生 Orca Run 各有自己的 ID。首次从工单发起调查时，在绑定的任务会话内执行 `"$ORCA_CLI_COMMAND" orchestration run-current --full --json`。已有 Run 就沿用。如果 `result.run` 为 `null`，由该会话创建自己的首个 Run。
+普通工单的内核 Run与原生 Orca Run 各有自己的 ID。首次从工单发起调查时，在绑定的任务会话内执行 `"$ORCA_CLI_COMMAND" orchestration run-current --full --json`。已有 Run 就沿用。如果 `result.run` 为 `null`，由该会话创建自己的首个 Run。
 
 ```sh
 "$ORCA_CLI_COMMAND" orchestration run-create --objective "<工单号与调查目的>" --full --json

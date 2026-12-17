@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, realpathSync } from 'node:fs';
 import path from 'node:path';
+import { TERMINAL_RUN_STATUSES } from '../../platform/contracts/orchestration.mjs';
 import { mergeGuardFloor } from '../../domain/guard-floor.mjs';
 import { singlePrContainerConfig } from '../../domain/project.mjs';
 import { containerConfigContract, resolveContainerConfig } from '../../platform/contracts/container-config.mjs';
@@ -84,6 +85,11 @@ export function lifecycleBlockers(db, {projectId, containerId, instanceId = null
           AND ($instanceId IS NULL OR coalesce(json_extract(t.data,'$.instanceId'),i.instance_id,w.instance_id)=$instanceId)
     )
     SELECT 'instance' AS kind, instance_id AS id FROM children WHERE $instanceId IS NULL AND state IN ('active','draining')
+    -- Runs do not require a container or instance binding. Fence the whole repository
+    -- until every run has ended, including children and runs outside the UI page.
+    UNION ALL SELECT 'run', run_id FROM runs
+      WHERE repository=(SELECT repository FROM project_identities WHERE project_id=$projectId)
+        AND status NOT IN (SELECT value FROM json_each($terminalStatuses))
     UNION ALL SELECT 'resource_binding', binding_id FROM resource_bindings
       WHERE project_id=$projectId AND container_id=$containerId AND ($instanceId IS NULL OR instance_id=$instanceId)
         AND state <> 'released'
@@ -94,7 +100,8 @@ export function lifecycleBlockers(db, {projectId, containerId, instanceId = null
     UNION ALL SELECT 'communication_message_wakes', event_id FROM communication_message_wakes
       WHERE done=0 AND json_extract(data,'$.threadId') IN threads`;
   try {
-    return db.prepare(query).all({projectId, containerId, instanceId, defaultContainerId, taskContainerId})
+    return db.prepare(query).all({projectId, containerId, instanceId, defaultContainerId, taskContainerId,
+      terminalStatuses: JSON.stringify([...TERMINAL_RUN_STATUSES])})
       .map(({kind, id}) => ({kind, id}));
   } catch (error) {
     return [{kind: 'registry', error: error.message}];

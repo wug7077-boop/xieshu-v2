@@ -68,7 +68,7 @@ export function createDaemonProxy({
         error: '控制端响应超时，请核对原操作回执', code: 'control-end-timeout',
       } };
       return { status: 503, body: {
-        error: '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve',
+        error: '控制端沟通接口未启动或不可达。请在可信控制树运行：xieshu daemon',
         code: 'control-end-unavailable',
       } };
     }

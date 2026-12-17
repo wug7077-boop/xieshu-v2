@@ -1,3 +1,4 @@
+import { retirementViolations } from './retirement-checks.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { cruise } from 'dependency-cruiser';
@@ -85,6 +86,10 @@ for (const violation of summary.violations) {
 
 // The ceiling is the reviewed Hook closure baseline. Removing imports remains allowed and reports trimmable entries.
 let violations = summary.violations.length;
+for (const message of retirementViolations(modules)) {
+  console.error(message);
+  violations++;
+}
 
 // 观察者的唯一 DSH 例外不仅要按实际 exports 解析到 ./live-delivery-source 物理文件，
 // 原始模块名也必须严格为 @xieshu-v2/experiment-records/live-delivery-source，禁止物理路径或同文件别名绕过。

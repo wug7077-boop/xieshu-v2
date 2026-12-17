@@ -491,7 +491,7 @@ test('project agents CLI and its independent 4330 server use the same registry',
   assert.deepEqual([reset.override, reset.effective.source], [null, 'global-default']);
   await assert.rejects(agents('reset', 'lead', '--agent', 'claude'), /项目管理/);
 
-  const child = spawn(process.execPath, ['bin/project.mjs', 'communication', 'serve', '--port', '0'], {
+  const child = spawn(process.execPath, ['bin/xieshu.mjs', 'daemon', '--port', '0'], {
     cwd: root, env, stdio: ['ignore', 'pipe', 'pipe'],
   });
   child.stderr.resume();
