@@ -674,7 +674,7 @@ function flowStage(index, title, ...children) {
 }
 
 function openPillarFlow(id) {
-  replaceParams({ tab: 'flow', pillar: id });
+  replaceParams({ tab: 'flow', pillar: id, flowView: null, timing: null });
   setActiveTab('flow', id);
   byId('tab-btn-flow').scrollIntoView?.({ block: 'start' });
 }
@@ -774,8 +774,8 @@ function renderPillarFlow(detail, pillar, mount, fileLink) {
 const PLAN_LABELS = { 'local-ci': '本机验收', 'pr-ci': 'PR 与批准后重测', 'merge-queue': '合并队列' };
 
 function planStatus(step) {
-  const labels = { pass: '通过', fail: '失败', warn: '告警', blocked: '上游阻塞', skipped: '跳过', error: '异常', missing: '待取证' };
-  const kind = { blocked: 'needs-attention', warn: 'needs-attention', skipped: 'needs-attention', missing: 'disabled' };
+  const labels = { unselected: '本轮未选中', pass: '通过', fail: '失败', warn: '告警', blocked: '上游阻塞', skipped: '跳过', error: '异常', missing: '待取证' };
+  const kind = { unselected: 'disabled', blocked: 'needs-attention', warn: 'needs-attention', skipped: 'needs-attention', missing: 'disabled' };
   return pill(kind[step.status] ?? step.status, labels[step.status]);
 }
 
@@ -787,7 +787,7 @@ function renderPlan(detail) {
   function show(plan) {
     tabs.replaceChildren(...plans.map(p => el('button', {
       type: 'button', className: 'rg-chip' + (p === plan ? ' is-active' : ''),
-      'aria-pressed': String(p === plan), dataset: { timing: p.timing }, onClick: () => show(p),
+      'aria-pressed': String(p === plan), dataset: { timing: p.timing }, onClick: () => { replaceParams({ timing: p.timing }); show(p); },
     }, PLAN_LABELS[p.timing] + ' · ' + p.steps.length)));
     const local = plan.timing === 'local-ci';
     const orchestrators = detail.manifest?.orchestrators ?? [];
@@ -802,13 +802,14 @@ function renderPlan(detail) {
       target.get(key).push(step);
     }
     const count = plan.steps.filter(s => s.status === 'pass').length;
+    const unselected = plan.steps.filter(s => s.status === 'unselected').length;
     const warn = plan.steps.filter(s => s.status === 'warn').length;
     const scope = id => plan.steps.find(s => s.id === id)?.scope ?? id;
     const verified = plan.ok && (local || detail.ciReceipt?.verified);
     const grid = steps => el('div', { className: 'rg-plan-grid' }, steps.map(s => {
       const label = FLOW_LABELS.get(s.id);
       return el('details', { className: 'rg-plan-step' },
-        el('summary', {}, planStatus(s), ' ', label ?? s.scope, s.advisory && ' · 仅告警',
+        el('summary', {}, planStatus(s), ' ', label ?? s.scope, s.advisory && ' · 仅告警', s.conditional && ' · 首轮按路径',
           s.needs.length > 0 && el('div', { className: 'rg-muted' }, s.needs.length <= 2
             ? '等待 ' + s.needs.map(scope).join('、') : '等待 ' + s.needs.length + ' 项前置检查')),
         label && el('div', {}, '范围 · ' + s.scope),
@@ -819,23 +820,94 @@ function renderPlan(detail) {
         s.durationMs !== undefined && el('div', {}, '耗时 ' + (s.durationMs / 1000).toFixed(2) + ' 秒'));
     }));
     body.replaceChildren(el('div', { className: 'rg-plan-head' },
-      el('strong', {}, '主流程 · ' + plan.command),
+      el('strong', {}, '主流程 · ' + (plan.workflow ?? plan.command)),
       pill(verified ? 'pass' : 'pending-verification', plan.hasReceipt
-        ? count + '/' + plan.steps.length + ' 通过' + (warn ? ' · ' + warn + ' 告警' : '') + (verified ? ' · 已核验' : ' · 待核验') : '暂无匹配回执'),
+        ? count + '/' + (plan.steps.length - unselected) + ' 通过' + (unselected ? ' · ' + unselected + ' 项未选中' : '') + (warn ? ' · ' + warn + ' 告警' : '') + (verified ? ' · 已核验' : ' · 待核验') : '暂无匹配回执'),
       el('span', { className: 'rg-muted' }, '只等待列出的前置项，同层可按资源并行。')),
-    ...[...groups].map(([level, steps]) => flowStage(level, level === 1 ? '可直接启动' : level === groups.size ? '完成最后检查' : '按依赖接续', grid(steps))),
+    ...[...groups].map(([level, steps]) => flowStage(level, level === 1 ? '可直接启动' : level === groups.size && !plan.finalizer ? '完成最后检查' : '按依赖接续', grid(steps))),
+    ...(plan.finalizer ? [flowStage(groups.size + 1, '汇总与验真', el('code', {}, plan.finalizer))] : []),
     ...(branches.size ? [el('div', { className: 'rg-plan-branches' },
       el('strong', {}, '并行专项 · ' + branches.size + ' 个独立作业'),
       el('p', { className: 'rg-muted' }, '各作业独立准备环境和构建产物。批准后重测须使用本轮合并快照。'),
       el('div', { className: 'rg-plan-grid' }, [...branches].map(([entry, steps]) =>
         el('div', {}, el('h4', {}, flowLabel({ id: entry.split('#').pop() })), grid(steps)))))] : []),
+    ...(plan.supplemental?.length ? [el('div', { className: 'rg-plan-manual' },
+      el('strong', {}, '独立作业 · 不计入主流程通过数'),
+      plan.supplemental.map(s => el('div', {}, s.scope, ' · ', el('code', {}, s.id))))] : []),
     ...(plan.manual.length ? [el('details', { className: 'rg-plan-manual' },
       el('summary', {}, '手动专项 · ' + plan.manual.length + ' 项，不随总入口启动'),
       plan.manual.map(s => el('div', {}, el('code', {}, s.command), ' · ' + s.scope)))] : []),
     ...(plan.hasReceipt && plan.problems.length ? [el('p', { className: 'rg-warn-text' }, plan.problems.join('；'))] : []));
   }
-  show(plans[0]);
+  const timing = new URL(location.href).searchParams.get('timing');
+  show(plans.find(p => p.timing === timing) ?? plans[0]);
   return el('section', { className: 'rg-plan' }, tabs, body);
+}
+
+function openFlowView(flowView, timing) {
+  replaceParams({ tab: 'flow', pillar: null, flowView, timing });
+  setActiveTab('flow');
+}
+
+function lifecycle(detail) {
+  const { hooks, workflows } = detail.gateFlow;
+  const plans = Array.isArray(detail.gatePlans) ? detail.gatePlans : [];
+  const plan = timing => plans.find(p => p.timing === timing);
+  const guard = detail.items.find(i => i.id === 'injected:pretool-guard');
+  const hook = name => hooks == null ? '钩子状态未知' : hooks.includes(name) ? '已发现 ' + name : '未发现 ' + name;
+  const cloud = key => workflows.filter(w => w[key]).map(w => w.file.split('/').pop()).join('、');
+  const local = plan('local-ci');
+  const pr = plan('pr-ci');
+  const queue = plan('merge-queue');
+  const stages = [
+    ['编码', '工具调用前检查受保护路径与操作权限', guard ? pill(guard.status) : '未核对 Agent 护栏'],
+    ['本地提交', 'Git 提交前检查', hook('pre-commit')],
+    ['本机验收', local?.command ?? '按仓库入口运行检查', local?.ok ? '本机已核验' : local ? '待本机核验' : '未取得执行计划', local],
+    ['交卷与推送', '交卷自检与推送权限', hook('pre-push')],
+    ['创建 PR', cloud('pr') || '未识别 pull_request 工作流',
+      pr?.ok && detail.ciReceipt?.verified && pr.attempt === 1 ? '首轮已核验' : '暂无首轮实证', pr],
+    ['批准后重测', '按最新基线生成合并快照，重新核对候选与本轮回执',
+      pr?.ok && detail.ciReceipt?.verified && pr.attempt > 1 ? '第 ' + pr.attempt + ' 次已核验' : '暂无重测实证', pr],
+    ['合并队列', cloud('queue') || '未识别 merge_group 工作流',
+      queue?.ok && detail.ciReceipt?.verified ? '队列已核验' : '暂无队列实证', queue],
+    ['部署验收', '核对目标环境版本、服务健康和核心功能', '需独立的环境验收记录'],
+  ];
+  return el('section', { className: 'rg-life' },
+    el('p', { className: 'rg-muted' }, '按当前仓库展示触发条件。云端只显示当前候选最近一次匹配的回执。'),
+    el('ol', {}, stages.map(([title, description, status, target], i) =>
+      el('li', { className: 'rg-life-stage' },
+        el('span', { className: 'rg-life-index' }, String(i + 1).padStart(2, '0')),
+        el('strong', {}, title), el('span', { className: 'rg-life-desc' }, description),
+        el('span', { className: 'rg-muted' }, status),
+        target && el('button', { type: 'button', className: 'rg-flow-link', dataset: { stagePlan: target.timing },
+          onClick: () => openFlowView(null, target.timing) }, '查看 ' + target.steps.length + ' 项 →')))));
+}
+
+function entryTree(detail, fileLink) {
+  const tree = { dirs: new Map(), files: [] };
+  const files = detail.gateFlow.entryFiles ?? [];
+  const local = Array.isArray(detail.gatePlans) && detail.gatePlans.find(p => p.timing === 'local-ci');
+  const entries = [...files];
+  if (local) entries.push({ file: '.xieshu/gate-report.json', local: true,
+    roles: ['本机回执', local.ok ? '已核验' : local.hasReceipt ? '待核验' : '尚未生成'] });
+  for (const entry of entries) {
+    let parent = tree;
+    for (const dir of entry.file.split('/').slice(0, -1)) {
+      if (!parent.dirs.has(dir)) parent.dirs.set(dir, { dirs: new Map(), files: [] });
+      parent = parent.dirs.get(dir);
+    }
+    parent.files.push(entry);
+  }
+  function branch(node) {
+    return el('ul', {}, [...node.dirs].map(([dir, folder]) =>
+      el('li', {}, el('details', { open: true }, el('summary', {}, dir + '/'), branch(folder)))),
+    node.files.map(f => el('li', { className: 'rg-tree-leaf' },
+      f.exists ? fileLink(f.file) : el('code', {}, f.file.split('/').pop()),
+      el('span', { className: 'rg-muted' }, f.roles.join(' · ')), !f.exists && !f.local && pill('missing', '本机缺失'))));
+  }
+  return el('section', { className: 'rg-tree' },
+    el('p', { className: 'rg-muted' }, '仅列治理相关路径。文件链接指向当前提交，本机生成的回执不上传。'),
+    el('strong', {}, detail.repository + '/'), branch(tree));
 }
 
 function renderGateFlow(detail, pillarId) {
@@ -848,6 +920,12 @@ function renderGateFlow(detail, pillarId) {
   };
   const pillar = detail.pillars?.find(p => p.id === pillarId);
   const filters = byId('flow-scopes');
+  const view = new URL(location.href).searchParams.get('flowView');
+  const activeView = !pillar && ['lifecycle', 'tree'].includes(view) ? view : 'plan';
+  byId('flow-views').replaceChildren(...[['plan', '执行计划'], ['lifecycle', '项目生命周期'], ['tree', '接入结构目录']]
+    .map(([id, title]) => el('button', { type: 'button', dataset: { flowView: id },
+      'aria-pressed': String(activeView === id), onClick: () => openFlowView(id === 'plan' ? null : id) }, title)));
+  filters.hidden = activeView !== 'plan';
   filters.replaceChildren(...[{ id: null, shortLabel: '全仓' }, ...(detail.pillars ?? [])].map(p => {
     const active = p.id === (pillar?.id ?? null);
     return el('button', {
@@ -863,6 +941,8 @@ function renderGateFlow(detail, pillarId) {
       ? '本机源仓不可达，无法核对钩子、命令和工作流。' : '暂无门禁执行图数据，请刷新核验。'));
     return;
   }
+  if (activeView === 'lifecycle') return mount.replaceChildren(lifecycle(detail));
+  if (activeView === 'tree') return mount.replaceChildren(entryTree(detail, fileLink));
   const { hooks, workflows, routes, warnings } = flow;
   const muted = text => el('span', { className: 'rg-muted' }, text);
   const trigger = (title, ...children) => el('div', { className: 'rg-flow-trigger' },

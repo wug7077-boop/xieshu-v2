@@ -6,7 +6,7 @@
  * 2. CI delivery-checks 汇聚并验证：`node scripts/check-code-governance.mjs finalize-ci --output <path>`
  */
 import { execFileSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   existsSync,
@@ -134,7 +134,8 @@ export function parseWorkflowSummaryZeroDep(yamlText) {
     }
   }
 
-  return { jobs, raw: yamlText };
+  const events = [...yamlText.matchAll(/^  (pull_request|merge_group):/gm)].map(m => m[1]);
+  return { jobs, raw: yamlText, events };
 }
 
 export function collectZeroDepRepoSnapshot(rootDir = DEFAULT_ROOT, { commitSha } = {}) {
@@ -188,7 +189,16 @@ export function collectZeroDepRepoSnapshot(rootDir = DEFAULT_ROOT, { commitSha }
     if (head && SHA40_RE.test(head)) resolvedSha = head;
   }
 
+  const planFile = path.join(cwd, 'docs/gate-plan.json');
+  const config = {};
+  if (existsSync(planFile) && fileSet.has(DEFAULT_MANIFEST_PATH)) {
+    const raw = readFileSync(planFile);
+    config.gatePlan = JSON.parse(raw);
+    config.planDigest = createHash('sha256').update(readFileSync(path.join(cwd, DEFAULT_MANIFEST_PATH)))
+      .update('\0').update(raw).digest('hex');
+  }
   return {
+    ...config,
     files: [...fileSet].sort(),
     packageScripts,
     workflows,
@@ -236,6 +246,7 @@ export function verifyRepoCodeGovernance({
   manifestPath = DEFAULT_MANIFEST_PATH,
   reportPath,
   report,
+  expectedExecution, ciTiming,
   mode = 'local',
   commitSha,
   now = new Date().toISOString(),
@@ -266,7 +277,7 @@ export function verifyRepoCodeGovernance({
     approvedWaivers: [],
     manifest: manifestRaw,
     repoSnapshot,
-    report: reportInput,
+    report: reportInput, expectedExecution, ciTiming,
     mode,
     now,
   });
@@ -314,9 +325,26 @@ export function finalizeCiCodeGovernance({
   }
 
   const unitOk = env.UNIT_RESULT === 'success';
-  const prepareOk = env.PREPARE_RESULT === undefined || env.PREPARE_RESULT === 'success';
+  const prepareOk = env.PREPARE_RESULT === 'success';
   const hasIntegration = env.HAS_INTEGRATION === 'true';
   const integrationOk = env.INTEGRATION_RESULT === 'success';
+
+  const receipt = JSON.parse(env.RECEIPT_JSON || 'null');
+  const { gatePlan, planDigest } = collectZeroDepRepoSnapshot(cwd);
+  const ciTiming = env.GITHUB_EVENT_NAME === 'merge_group' ? 'merge-queue' : 'pr-ci';
+  const attempt = Number(env.GITHUB_RUN_ATTEMPT);
+  const testedSha = readGitOutput(cwd, ['rev-parse', 'HEAD'])?.trim();
+  if (!receipt || !['pull_request', 'merge_group'].includes(env.GITHUB_EVENT_NAME)
+      || receipt.event !== env.GITHUB_EVENT_NAME || receipt.repository !== repository
+      || receipt.headSha !== headSha || receipt.testedSha !== testedSha
+      || receipt.runId !== env.GITHUB_RUN_ID || receipt.attempt !== attempt
+      || !['true', 'false'].includes(env.HAS_INTEGRATION)
+      || (ciTiming === 'merge-queue' || attempt > 1) && receipt.mode !== 'full'
+      || !Array.isArray(receipt.suites) || (receipt.suites.length > 0) !== hasIntegration
+      || (!hasIntegration && (ciTiming !== 'pr-ci' || attempt !== 1 || !['docs', 'unit-only'].includes(receipt.mode)
+        || env.INTEGRATION_RESULT !== 'skipped'))) throw new Error('门禁回执与交付计划、作业选集或实际检出不一致');
+  const execution = { version: 1, timing: ciTiming, planDigest, baseSha: receipt.baseSha, testedSha,
+    runId: env.GITHUB_RUN_ID, attempt, ...(!hasIntegration && { unselected: ['test:integration'] }) };
 
   const authoritativeCiGates = new Set(['test', 'xieshu.orchestrator-hardening', 'test:integration', 'xieshu.code-governance']);
   const assembledGates = [];
@@ -391,6 +419,8 @@ export function finalizeCiCodeGovernance({
     ],
   };
 
+  probeReport.execution = execution;
+  for (const gate of probeReport.gates) gate.scope = gatePlan.scopes[gate.id];
   const preliminary = verifyRepoCodeGovernance({
     rootDir: cwd,
     repository,
@@ -401,6 +431,7 @@ export function finalizeCiCodeGovernance({
     manifestPath,
     report: probeReport,
     mode: 'ci',
+    expectedExecution: execution, ciTiming,
     commitSha: headSha,
     now,
   });
@@ -432,6 +463,8 @@ export function finalizeCiCodeGovernance({
     ],
   };
 
+  finalReport.execution = execution;
+  for (const gate of finalReport.gates) gate.scope = gatePlan.scopes[gate.id];
   const parsedReport = parseGateReport(finalReport);
   const resolvedOut = outputPath
     ? path.resolve(cwd, outputPath)
@@ -450,15 +483,13 @@ export function finalizeCiCodeGovernance({
     manifestPath,
     report: parsedReport,
     mode: 'ci',
+    expectedExecution: execution, ciTiming,
     commitSha: headSha,
     now,
   });
 
   const runId = env.GITHUB_RUN_ID;
-  const attempt = env.GITHUB_RUN_ATTEMPT;
-  const artifact = runId && attempt
-    ? `gate-report-${runId}-${attempt}-${headSha}`
-    : `gate-report-${headSha}`;
+  const artifact = `gate-report-main-${runId}-${attempt}`;
 
   if (env.GITHUB_OUTPUT) {
     appendFileSync(env.GITHUB_OUTPUT, `artifact=${artifact}\nreport_path=${resolvedOut}\n`);
@@ -537,6 +568,10 @@ function main() {
     tier: values.tier,
     manifestPath: values['manifest-path'],
     reportPath: values.report,
+    ciTiming: process.env.GITHUB_EVENT_NAME === 'merge_group' ? 'merge-queue' : 'pr-ci',
+    expectedExecution: mode === 'ci' ? { runId: process.env.GITHUB_RUN_ID,
+      attempt: Number(process.env.GITHUB_RUN_ATTEMPT), baseSha: process.env.BASE_SHA,
+      testedSha: process.env.TESTED_SHA } : undefined,
     mode,
     commitSha: values['commit-sha'],
   });

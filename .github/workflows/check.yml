@@ -171,6 +171,7 @@ jobs:
           INTEGRATION_RESULT: ${{ needs.integration.result }}
           HAS_INTEGRATION: ${{ needs.prepare.outputs.has_integration }}
           HEAD_SHA: ${{ needs.prepare.outputs.head_sha }}
+          RECEIPT_JSON: ${{ needs.prepare.outputs.receipt_json }}
           STATIC_GATES_JSON: ${{ needs.prepare.outputs.static_gates_json }}
         run: node scripts/check-code-governance.mjs finalize-ci --repository wug7077-boop/xieshu-v2 --template node-js-ts@1 --tier strict --output "${{ runner.temp }}/gate-report.json"
       - name: Save verification receipt

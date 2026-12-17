@@ -35,6 +35,8 @@ Node.js 24（零 Temporal 外部依赖）。运行 `npm ci --ignore-scripts`、`
 
 真实试点的原始运行、工作区绑定和人工决定保存在操作员本机。首版基线源自[旧仓固定提交](https://github.com/wug7077-boop/dsh-xieshu/commit/31836ad6eb2e7748b49bf1ecd151aaa3bc68d595)，试点候选审批后由 GitHub 按完整 SHA 合并（[试点 PR](https://github.com/wug7077-boop/xieshu-v2-pilot/pull/1)）。
 
+在已登记的协枢仓库运行 `xieshu governance run-gates --timing local-ci` 可按[执行计划](docs/gate-plan.json)一次完成静态检查、全量单测与集成回归，用 `xieshu governance verify` 核验本轮回执。在[治理中心](docs/how-to/workbenches.md#多仓治理中心)查看项目生命周期和接入结构目录。
+
 ### 交付验证
 
 `xieshu daemon` 默认通过本机 Orca 与 GitHub 办理已登记项目的单 PR 工单。首轮 CI 与合并前重测都必须明确通过。审查回执异常会触发有限补派，未安排恢复的步骤失败会终止 Run。重测和合并回执不明时，只回读原操作。[开工与查看结果](docs/how-to/delivery-cli.md#从已有-github-issue-开工)

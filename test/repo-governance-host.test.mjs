@@ -1377,6 +1377,8 @@ test('门禁执行图只读解析工作流事件、Git 钩子、编排器和各�
   const snapshot = collectRepoSnapshot(root);
   const flow = governanceFlow(root, snapshot, null);
   assert.deepEqual(flow.hooks, ['pre-push']);
+  assert.ok(flow.entryFiles.some(row => row.file === 'scripts/shared.mjs' && row.exists && row.roles.includes('公共模块')));
+  assert.ok(flow.entryFiles.some(row => row.file === 'docs/code-governance.json' && !row.exists));
   assert.deepEqual(flow.workflows.map(w => [w.pr, w.queue, w.jobs[0].commands]),
     [[true, true, ['npm test']], [true, false, ['打包校验']]]);
   assert.match(flow.warnings[0], /bad.yml/);
