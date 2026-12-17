@@ -83,7 +83,6 @@ async function dashboard(projects, snapshot, deliveries) {
       const links = add(section,'div','','wb-links');
       link(links,'核对工单版本', href('issues',repository));
       link(links,'验收证据', href('deliveries',repository));
-      link(links,'交付门禁', href('precommit',repository));
     }
     empty(actions,'暂无项目。');
     return;

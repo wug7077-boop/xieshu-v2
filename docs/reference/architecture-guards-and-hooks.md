@@ -4,7 +4,7 @@
 
 ## 强制护栏与工作树角色
 
-平台和项目分别给出护栏下界（Floor）。拒绝集取并，严格允许集取交。容器的 `guardFloor` 可省略 `deny`、`allow`、`nodes` 继承下界；显式给出的拒绝清单必须包含所有继承项，严格允许清单必须是非空子集。交付、切片和治理在工具调用、提交、推送、交付验证阶段分别固定 `pretool-r1-r4`、`path-policy`、`block-direct-push`、`delivery-verification`。放宽覆盖或关闭适用的强制节点返回 HTTP 422，错误码为 `guard-floor-violation`。普通工单、切片收集和文档治理在准入时固定同一容器的有效路径下界。切片绑定再与本切片的允许路径取交，治理绑定也受固定下界约束。已识别受管绑定的策略缺失或摘要损坏时，Git 提交、推送与工具调用拒绝执行。[领域规则](../../src/domain/guard-floor.mjs)
+平台和项目分别给出护栏下界（Floor）。拒绝集取并，严格允许集取交。容器的 `guardFloor` 可省略 `deny`、`allow`、`nodes` 继承下界；显式给出的拒绝清单必须包含所有继承项，严格允许清单必须是非空子集。交付、切片和治理在工具调用、提交、推送、交付验证阶段分别固定 `pretool-r1-r4`、`path-policy`、`block-direct-push`、`delivery-verification`。放宽覆盖或关闭适用的强制节点返回 HTTP 422，错误码为 `guard-floor-violation`。普通任务和候选委托使用开放模式，仅保留显式拒绝项及平台保护。旧任务仍校验原快照摘要，执行时忽略旧允许清单和项目自定义敏感规则。切片绑定再与本切片的允许路径取交，治理绑定也受固定下界约束。已识别受管绑定的策略缺失或摘要损坏时，Git 提交、推送与工具调用拒绝执行。[领域规则](../../src/domain/guard-floor.mjs)
 
 | 工作树 | 身份与权限 |
 |---|---|
@@ -12,17 +12,13 @@
 | 只读验收 | 启动会话前在 `registry.sqlite` 的 `resource_bindings` 登记 `readonly-workspace`，同一事务在源仓 `readonly_workspaces` 写入 Git 私有目录摘要。Claude、Codex 和 Antigravity 三端均具备 PreToolUse 护栏，均可启动只读验收。Git Hook 拒绝提交和推送，PreTool 拒绝文件写入/编辑工具、写 Shell、`git diff/log/show --output` 及 Antigravity 的 `send_command_input`/`run_workflow`/`notebook_execution`，writer 申请在资源侧被拒绝。调用 Orca 前先持久化 `awaitingReceipt` 和稳定操作键，结案或取消后确认 Orca 工作树无附着会话再释放两端登记。 |
 | 澄清 | 保存草稿、固定调查版本和记录调查事实均按独立传入的主题校验提交路径，仅能提交 `.scratch/<topic>/` 内的文件。PreTool 和 Stop 继续跳过澄清分支。 |
 
-严格白名单接受精确仓内相对路径和以单个 `/` 结尾的目录前缀。`src/foo/` 覆盖 `src/foo` 及其后代。`src/foobar/` 是独立范围。路径须按规范形式书写，拒绝空段、`.`、`..`、反斜杠、`.git` 段和从仓根开始的 `.github/workflows`。Floor 取交保留较窄的范围，拒绝项覆盖整个允许范围时返回 `guard-floor-violation`。部分拒绝的前缀仍可使用，实际改动继续逐路径核对拒绝项。PreTool 按同一规则校验固定范围与摘要，工具调用继续按 R1–R4 判定。
-
-操作员可为在途 strict 普通工单追加任务级扩窗。可信控制树 CLI 核对登记状态、规则版本、原策略摘要以及固定和当前 Floor，再将授权追加到源仓 Git 公共目录。台账处于 PreTool R2 保护的控制状态目录内。钩子和发布端只读合并原绑定下的授权，扩窗生效时间与原发布历史分别回读。[操作与证据](../explanation/design/precommit-smoke.md#在途-strict-工单扩窗)
-
-扩窗台账与 `writer-claims.sqlite`、`push-token` 采用同一信任模型。执行者与操作员共享 Unix 用户和对应的文件访问权限。扩窗用于防止误越界，其效力不构成对同 UID 执行者的对抗性安全边界。平台发布检查仍是推送前的权威判定。候选验收表的「实际改动与预期范围差异」须列出使用的扩窗条目，供审查核对。
+切片和治理的严格白名单接受精确仓内相对路径和以单个 `/` 结尾的目录前缀。`src/foo/` 覆盖 `src/foo` 及其后代。`src/foobar/` 是独立范围。路径须按规范形式书写，拒绝空段、`.`、`..`、反斜杠、`.git` 段和从仓根开始的 `.github/workflows`。Floor 取交保留较窄的范围，拒绝项覆盖整个允许范围时返回 `guard-floor-violation`。部分拒绝的前缀仍可使用，实际改动继续逐路径核对拒绝项。PreTool 按同一规则校验固定范围与摘要，工具调用继续按 R1–R4 判定。
 
 ## L1 共享 Git 钩子
 
 安装面按源仓实际的 Git 公共目录归并。活跃项目中支持 `gitHooks.installationRequested` 的活跃可写容器按覆盖、容器声明、项目有效值的顺序计算需求。只读 `acceptance` 容器的在途实例仍阻止卸载。无容器的活跃项目使用项目有效值。卸载预览可撤销项目默认，同时保留显式仍启用的容器需求。卸载计划按登记库重算需求者，实际卸载在公共目录锁内再次核对；从取得卸载租约到物理卸载结束，仓级或容器级写入若会重新启用 Git Hook 需求则返回 `409 uninstall-active`。其余需求者、在途实例或活跃 writer 仍在时返回 `retained`、需求者清单和阻断原因。最后一个需求方退出后，按安装时记录的 manifest SHA-256 与托管路径核对文件，只撤销对应的本地 Git 配置值；用户的外部路径及默认 hooks 目录中的文件保留。卸载在删除前按安装回执核验并保存逐文件摘要。恢复时再次核对回执和剩余文件，核验或回读完成前保持准入阻断。[安装与卸载](../../src/control/project-git-hooks.mjs)
 
-控制端在源仓 Git 公共目录安装自包含的 `pre-commit` 与 `pre-push`、检查器闭包与 `0600` 放行令牌，`core.hooksPath` 取该目录的绝对路径；源仓已有外部 hook 或外部 `core.hooksPath` 时拒绝安装。钩子只读源仓公共目录的 `writer-claims.sqlite`，按 Git 管理目录指纹找活跃且带任务绑定的 claim（`delivery` / `slice` / `governance`），其余检出直接放行。`pre-commit` 核对只读验收树禁提交、严格白名单/固定 Floor 与敏感路径提示（已移除 `git diff --cached --check`，不再因行尾空白阻断 Agent 普通提交）；`pre-push` 拒绝受管树直推，只认平台经环境变量传入的与 `push-token` 一致的值。claims 库只读打开，忙时等 10 秒，仍不可读时拒绝并提示重试。两条规则均为客户端尽早拦截（可用 `--no-verify` 跳过），平台发布阻断与合并门禁不依赖它们。[钩子检查器](../../src/agents/git-hook-check.mjs) · [设计与复测](../explanation/design/precommit-smoke.md) · [门禁管理装配](dsh-plugins-catalog.md#门禁管理)
+控制端在源仓 Git 公共目录安装自包含的 `pre-commit` 与 `pre-push`、检查器闭包与 `0600` 放行令牌，`core.hooksPath` 取该目录的绝对路径；源仓已有外部 hook 或外部 `core.hooksPath` 时拒绝安装。钩子只读源仓公共目录的 `writer-claims.sqlite`，按 Git 管理目录指纹找活跃且带任务绑定的 claim（`delivery` / `slice` / `governance`），其余检出直接放行。`pre-commit` 核对只读验收树禁提交、切片与治理范围、显式拒绝项和平台保护路径提示（已移除 `git diff --cached --check`，不再因行尾空白阻断 Agent 普通提交）；`pre-push` 拒绝受管树直推，只认平台经环境变量传入的与 `push-token` 一致的值。claims 库只读打开，忙时等 10 秒，仍不可读时拒绝并提示重试。两条规则均为客户端尽早拦截（可用 `--no-verify` 跳过），平台发布阻断与合并门禁不依赖它们。[钩子检查器](../../src/agents/git-hook-check.mjs) · [设计与复测](../explanation/design/precommit-smoke.md)
 
 ## Agent 运行时 Stop 自检
 
@@ -53,4 +49,4 @@ Codex 的下一条消息预测仅按已知完整模板的摘要识别。提交�
 
 ## 门禁诊断
 
-门禁诊断插件通过固定的只读控制端命令 `gate-diagnose` 读取同一份项目登记、Orca 工作树和原交付 Run 事件。诊断不持有安装状态，卸载不改变工作树。内置 provider 覆盖交卷自检（`agent-stop-guard`）、敏感路径（`sensitive-path`）、路径范围（`allowed-paths`）与代码治理护栏（`code-governance`）四个门禁。未启用严格白名单的工单把路径范围检查报告为按本单配置关闭，未绑定代码治理策略的项目把 `code-governance` 报告为按未启用关闭，均不计入总状态。发布阶段证据只来自原交付 Run 的 `publishing` 步骤。隔离冒烟在子进程中复用生产入口与替身，`code-governance` 冒烟在临时夹具中实测 PreTool 拦截直改 `docs/code-governance.json`、CLI 拒绝私降档位/未批豁免与精简 L1 钩子行为。交卷前的 `agent-stop-guard` provider 在可信控制端只读核对项目开关、三端两作用域 Hook 安装与当前树任务身份，诊断、门禁管理和项目接入页共用该判定。[诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)
+门禁诊断插件通过固定的只读控制端命令 `gate-diagnose` 读取同一份项目登记、Orca 工作树和原交付 Run 事件。诊断不持有安装状态，卸载不改变工作树。内置 provider 覆盖交卷自检（`agent-stop-guard`）、敏感路径（`sensitive-path`）与代码治理护栏（`code-governance`）三个门禁。未绑定代码治理策略的项目把 `code-governance` 报告为按未启用关闭，均不计入总状态。发布阶段证据只来自原交付 Run 的 `publishing` 步骤。隔离冒烟在子进程中复用生产入口与替身，`code-governance` 冒烟在临时夹具中实测 PreTool 拦截直改 `docs/code-governance.json`、CLI 拒绝私降档位/未批豁免与精简 L1 钩子行为。交卷前的 `agent-stop-guard` provider 在可信控制端只读核对项目开关、三端两作用域 Hook 安装与当前树任务身份，诊断和项目接入页共用该判定。[诊断插件](../../packages/gate-diagnostics/src/index.mjs) · [诊断设计与复测](../explanation/design/gate-diagnostics.md)

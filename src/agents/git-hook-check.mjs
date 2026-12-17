@@ -1,12 +1,11 @@
-// 检查器随钩子目录逐字节安装，只读本仓 writer claims 和扩窗台账。
+// 检查器随钩子目录逐字节安装，只读本仓 writer claims。
 // 新增相对导入时同步 src/control/project-git-hooks.mjs 的闭包清单。
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { canExtendScope, evaluateCommitPaths, evaluateManagedWrite, nulPaths } from '../domain/path-policy.mjs';
-import { readScopeExtensions, ScopeExtensionLedgerUnreadable } from './path-scope-extensions.mjs';
+import { deliveryPolicy, evaluateCommitPaths, evaluateManagedWrite, nulPaths } from '../domain/path-policy.mjs';
 
 const active = "('reserved','attempted','confirmed')";
 const diff = ['--no-ext-diff', '--no-textconv', '--'];
@@ -63,19 +62,15 @@ try {
       // 保留 Git 的 GIT_INDEX_FILE。按索引中的仓内路径核对前缀，符号链接只按链接条目本身核对。
       const paths = nulPaths(git(['--no-replace-objects', 'diff', '--cached', '--name-only', '-z', '--no-renames',
         '--ignore-submodules=none', ...diff]));
-      const extensible = claim.role === 'delivery' && claim.sliceId === 'delivery' && canExtendScope(policy);
-      const extensions = extensible ? readScopeExtensions(common, policy.repository, policy) : [];
-      const { sensitive, outside } = evaluateCommitPaths(paths, policy, extensions);
-      const scopeExtension = extensible && 'npm run project -- path-policy ' + policy.repository + ' <扩窗配置.json>';
+      const effectivePolicy = claim.role === 'delivery' ? deliveryPolicy(policy.repository, policy.taskId, policy.floor) : policy;
+      const { sensitive, outside } = evaluateCommitPaths(paths, effectivePolicy);
       // 敏感路径的警告形态保持不变；另有越界路径时才报告 blocked。
       if (sensitive.length || outside.length) {
         console.error(JSON.stringify({ status: outside.length ? 'blocked' : 'warning', taskId: policy.taskId,
-          version: policy.version, violations: sensitive, ...(outside.length && { outside }),
-          ...(outside.length && scopeExtension && {scopeExtension}) }));
+          version: policy.version, violations: sensitive, ...(outside.length && { outside }) }));
       }
       if (outside.length) {
         console.error('xieshu path policy: 以下路径超出该任务的允许范围，提交已阻断：\n' + outside.map(file => '  ' + file).join('\n') +
-          (scopeExtension ? '\n若任务确需这些普通路径，请由操作员在可信控制树追加扩窗：' + scopeExtension : '') +
           '\n只提交任务范围内的改动；不要用 --no-verify 绕过，超出范围的候选在发布前仍会被拒绝。');
       }
       process.exitCode = outside.length ? 1 : 0;
@@ -84,6 +79,5 @@ try {
 } catch (error) {
   // claims 库忙等 10 秒后仍不可读，或绑定损坏：拒绝本次操作并提示重试，不放行。
   blocked(process.argv[2] === 'pre-push' ? 'block-direct-push' : 'staged-diff',
-    error instanceof ScopeExtensionLedgerUnreadable ? error.message
-      : 'xieshu git hooks: 无法核对本工作树的 writer claims（' + error.message + '），本次操作被拒绝。请稍后重试；不要用 --no-verify 绕过。');
+    'xieshu git hooks: 无法核对本工作树的 writer claims（' + error.message + '），本次操作被拒绝。请稍后重试；不要用 --no-verify 绕过。');
 }

@@ -29,7 +29,7 @@ export function registerSources(catalog) {
   agent('bus4330','communication-session');
   agent('orcaRun','issue-continuation-orca');
   agent('issueObserver','issue-observer');
-  agent('hookUser','git-hook-check path-scope-extensions');
+  agent('hookUser','git-hook-check');
   agent('projectAdmin','project-registry');
   agent('worktrees','workspace-writer writer-claims delivery-writer-binding');
   control('bus4330','communication-access communication-drive communication-hook-runtime communication-hook communication-native-turn communication-schedule-guard communication-transcript');
@@ -43,7 +43,7 @@ export function registerSources(catalog) {
   add('gateDiagnostics','src/control/gate-providers');
   control('wfV2','dual-candidate issue-admission issue-approval issue-candidate-count issue-merge-readback run-writer');
   control('orcaRun','issue-delegation-client');
-  control('projectAdmin','project-admission project-gates project-git-hooks project-health project-injection project-lifecycle read-project');
+  control('projectAdmin','project-admission project-git-hooks project-health project-injection project-lifecycle read-project');
   control('worktrees','worktree-inventory worktree-naming');
   domain('wfV2','author-feedback candidate-marker delivery-core initial-publication issue-card issue-task issue-worker-report merge-receipt shadow');
   domain('investigations','clarification-draft clarification-hook clarification-json-stream');

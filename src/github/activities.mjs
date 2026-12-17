@@ -25,8 +25,7 @@ import path from 'node:path';
 import { candidateMergeGate } from '../domain/shadow.mjs';
 import { classifyInitialPublicationDetail, classifyInitialPublicationList, matchCreatedPublication, matchInitialPublicationRemote, observeInitialPush } from '../domain/initial-publication.mjs';
 import { observeMergeReceipt, pullRequestMarker as marker } from '../domain/merge-receipt.mjs';
-import { effectiveAllowedPaths, evaluateCommitPaths, matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
-import { readScopeExtensions, ScopeExtensionLedgerUnreadable } from '../agents/path-scope-extensions.mjs';
+import { evaluateCommitPaths, matchesPathPolicyBinding, nulPaths, sensitivePaths } from '../domain/path-policy.mjs';
 import { issueTaskId } from '../domain/issue-task.mjs';
 import { allowsChangedPaths, isValidBranch, requireSinglePrProfile, projectDigest } from '../domain/project.mjs';
 
@@ -287,13 +286,6 @@ async function verifyCandidateScope(context, input, sha, baseHead) {
       });
     }
     check(paths.length !== 0, '候选净变更为空');
-    if (pathPolicy.mode === 'strict') {
-      // trustedContext already checked the original pin and Git worktree binding.
-      const common = await git('rev-parse', '--path-format=absolute', '--git-common-dir');
-      const extensions = readScopeExtensions(common, project.repository, pathPolicy);
-      check(allowsChangedPaths({...project, allowedPaths: effectiveAllowedPaths(pathPolicy, extensions)}, paths),
-        '变更路径为空、非法或超出开工时固定的路径白名单');
-    }
     return;
   }
   const paths = splitNulPaths(await gitRaw('diff', '--no-renames', '--name-only', '-z', baseHead, sha));
@@ -429,7 +421,7 @@ export async function pushInitialCandidate(input, sha) {
   } catch (error) {
     // 写入前的这些步骤只读远端。同源 PR 占用、绑定不符、路径门禁和基线前进是确定结论，
     // 照原样抛出；其余读取失败时远端尚无写入，由 Workflow 退避后沿原工单重试。
-    if (error.conflictReason || error instanceof ApplicationFailure || error instanceof ScopeExtensionLedgerUnreadable) throw error;
+    if (error.conflictReason || error instanceof ApplicationFailure) throw error;
     throw new InitialReadUnavailable('首次推送前未能读到目标分支、同源 PR 或远端分支', { cause: error });
   }
   const { push, url, branch } = context;
@@ -559,7 +551,7 @@ export async function publishCandidate(input, sha, repair, prepared) {
 }
 
 function publicationReadFailure(error) {
-  if (error.conflictReason || error instanceof ApplicationFailure || error instanceof ScopeExtensionLedgerUnreadable) return error;
+  if (error.conflictReason || error instanceof ApplicationFailure) return error;
   return new InitialReadUnavailable('发布候选前未能读取工单、目标分支、PR 或远端候选分支', { cause: error });
 }
 

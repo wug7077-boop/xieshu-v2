@@ -1,12 +1,11 @@
 import { existsSync } from 'node:fs';
-import { bindPathPolicy } from '../domain/path-policy.mjs';
+import { deliveryPolicy } from '../domain/path-policy.mjs';
 import { parseProject, projectDigest, requireSinglePrProfile } from '../domain/project.mjs';
 import { isReadinessBlocker, projectHealth } from './project-health.mjs';
-import { isIssueRevisionAdmissionEnabled, isProjectGitHooksEnabled } from './config-read.mjs';
+import { isIssueRevisionAdmissionEnabled } from './config-read.mjs';
 import { assertApprovedIssueCard, incompleteIssueMessage } from './issue-approval.mjs';
 import { readIssueForIntake } from './issue-admission.mjs';
 import { openProjectStore, projectStorePath, singlePrPathFloor } from './project-store.mjs';
-import { pathScopeHookUpgradeRequired, pathScopeNeedsCurrentHooks, requireCurrentPathScopeHooks } from './project-git-hooks.mjs';
 
 function pinned(project) {
   return {repositoryId: project.repositoryId, workflowBlob: project.workflowBlob};
@@ -27,7 +26,7 @@ export async function projectIssueMode(profile, {filename} = {}) {
 /** Reserve an operation before any external start. The reservation survives lost
  * start responses and is allowed to resume while the repository is paused. */
 async function reserveProjectTask(profile, operation, {filename, health = projectHealth, issueMode, intake, existingIntake = false,
-  onboardPlan, legacyIntake = false, run} = {}) {
+  onboardPlan, legacyIntake = false} = {}) {
   const storePath = filename ?? await projectStorePath({required: false});
   if (!storePath || !existsSync(storePath)) return undefined;
   const store = openProjectStore(storePath);
@@ -107,11 +106,8 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
   }
   const canStart = current => current.state === 'active';
   const ordinaryIssuePin = operation.type === 'issueTaskIntake' && !legacyIntake;
-  function issuePathPin(project, floor) {
-    const policy = project.pathPolicy ?? {rules: [], exceptions: []};
-    return bindPathPolicy(repository, operation.workflowId.slice(0, -'-intake'.length),
-      floor ? {...policy, floor} : policy,
-      {mode: 'open'});
+  function issuePathPin(floor) {
+    return deliveryPolicy(repository, operation.workflowId.slice(0, -'-intake'.length), floor);
   }
   try {
     const {current, previous} = whileAdmitted((current, previous) => ({current, previous}));
@@ -131,13 +127,6 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       const approval = store.issueApproval(repository, error.issueObservation.issue);
       throw new Error(incompleteIssueMessage(approval, error.issueObservation), {cause: error});
     }
-    const previewPin = ordinaryIssuePin ? issuePathPin(current, singlePrPathFloor(store, current)) : undefined;
-    const hooksChecked = pathScopeNeedsCurrentHooks(previewPin);
-    if (hooksChecked) {
-      await requireCurrentPathScopeHooks(repository, previewPin, {run,
-        installationRequested: () => isProjectGitHooksEnabled(store, repository, operation.containerId ?? 'single-pr-default'),
-      });
-    }
     const snapshot = await health(current);
     const result = whileAdmitted((updated, previous) => {
       if (updated?.onboardPlan !== current.onboardPlan || updated.workflowBlob !== current.workflowBlob) {
@@ -156,12 +145,8 @@ async function reserveProjectTask(profile, operation, {filename, health = projec
       if (!canStart(updated)) return {blocked: '项目已暂停接单'};
       if (blocked) return {blocked: blocked.name + '：' + blocked.detail};
       const managed = pinned(updated);
-      const floor = singlePrPathFloor(store, updated);
       if (ordinaryIssuePin) {
-        managed.pathPolicy = issuePathPin(updated, floor);
-        if (!hooksChecked && pathScopeNeedsCurrentHooks(managed.pathPolicy)) {
-          throw pathScopeHookUpgradeRequired(repository);
-        }
+        managed.pathPolicy = issuePathPin(singlePrPathFloor(store, updated, {ordinary: true}));
       }
       const reservation = {...operation, repository, managed, profileDigest: expectedDigest,
         onboardPlan: current.onboardPlan, state: 'reserved'};

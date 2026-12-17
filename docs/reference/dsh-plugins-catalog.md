@@ -28,13 +28,6 @@
 - **工单定稿只读区**：通过 `POST /xieshu/projects/api/projects` 的只读 action `issue-preview` / `issue-diff` / `issue-readback`（仅接受有效 `owner/repo` 与正整数 `issue`，非法输入直接返回 400 且不启动 CLI）经 `project-console` 调用对应 `bin/project.mjs` 命令。三条命令显式剔除全部 `ORCA_*` 环境变量（回读不附带宿主会话 `conversation`）；`issue-preview` 不读取或创建项目登记库，未接入仓库也可使用。页面展示预览结果、逐字段差异、当前定稿决定，以及该项目 `issuePolicy` 与 `admission.requireApprovedRevision` 的生效值和来源；后者只读，与 `@xieshu-v2/container-config` 同宿主装配时链接 `/xieshu/config/`，修订准入开关只在项目配置修改。「工单管理」另通过 `issue-list` 分页读取已登记仓库的工单，`confirm-revision` 需显式确认并核对具体修订。[定稿面板](../../packages/project-admin/client/issue-finalization.js)
 - **协枢注入健康**：通过 `POST /xieshu/projects/api/projects` 的 `injection-status` / `injection-plan` / `injection-apply` 办理（限定 `project` 或 `user` 作用域、本机回环、同源 JSON、`confirmed: true` 与完整 `planId`）。页面回读三端会话 Hook 配置与运行时授权状态；共享底座可在未选项目时独立管理。保护其他处理器授权与第三方启动器依赖的判定逻辑以源码与单测为准。[路由](../../packages/project-admin/src/http.mjs) · [页面清单](../../packages/project-admin/client/injection.js) · [项目注入架构](architecture-plugins-and-config.md#项目注入与共享底座) · [操作说明](../how-to/project-onboarding.md#受管项目注入)
 
-## 门禁管理
-
-可选的 `@xieshu-v2/precommit-workbench` bundle 注入本机 `webServer`，在 `/xieshu/precommit/` 提供按交付 Run 回读门禁证据与源仓项目级 Git 钩子的页面（独立 profile：`--profile precommit`，或 `--precommit` 组合装配）；在「质量与治理」提供「门禁管理」入口。L1 钩子与黑名单在治理中心 Tab 1 查看，单次 Run 的路径范围和门禁证据在「交付记录」查看。
-
-- 页面以所选交付 Run 为主对象，由同一份规则索引驱动「交付检查」（按提交前/推送前/合并前展示原 Run 执行证据，无证据不标通过）与「项目规则」（只读展示当前项目配置与源仓「项目级 Git 钩子」卡片）。诊断页面由独立 `gate-diagnostics` 插件提供。
-- `api/gate-context` 回读当前配置与固定策略；`api/git-hooks` 的 GET/POST 回读或执行控制端 `git-hooks install|uninstall`；`api/gate-deliveries` / `api/gate-run` / `api/gate-trees` 消费宿主可选 `deliveryRecords` 与工作树指纹比对；旧 `api/gate-allowlist` 已退场。停用插件只撤路由，已安装的源仓 Git 钩子不受影响。[门禁插件](../../packages/precommit-workbench/src/index.mjs) · [独立 profile](../../profiles/dsh/precommit.json) · [L1 共享 Git 钩子](architecture-guards-and-hooks.md#l1-共享-git-钩子) · [设计与复测](../explanation/design/precommit-smoke.md)
-
 ## 工作树与调查详情
 
 `@xieshu-v2/worktrees` 与 `@xieshu-v2/investigations` 各自注入回环 `webServer`（`observe` 和 `experiment` 默认装配，支持独立装卸）。

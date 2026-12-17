@@ -8,7 +8,6 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
-import * as precommit from '@xieshu-v2/precommit-workbench';
 import * as projectAdmin from '@xieshu-v2/project-admin';
 import * as diagnostics from '@xieshu-v2/gate-diagnostics';
 import { gateController } from '../packages/gate-diagnostics/src/controller.mjs';
@@ -16,7 +15,6 @@ import { bindPathPolicy, parsePathPolicy } from '../src/domain/path-policy.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { smokeFixture } from '../src/control/gate-smoke.mjs';
-import { stages } from '../packages/precommit-workbench/client/gate-rules.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mount = '/xieshu/gate-diagnostics/';
@@ -120,19 +118,10 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   const catalog = await (await fetch(origin + mount + 'api/catalog')).json();
   const ids = catalog.gates.map(gate => gate.id);
   // 提交与直推两条规则改由项目级 Git 钩子承担：诊断只收窄为交卷自检与发布前门禁。
-  assert.deepEqual(ids.toSorted(), ['agent-stop-guard', 'allowed-paths', 'code-governance', 'failing-gate', 'fixture-gate', 'sensitive-path']);
+  assert.deepEqual(ids.toSorted(), ['agent-stop-guard', 'code-governance', 'failing-gate', 'fixture-gate', 'sensitive-path']);
   assert.equal(catalog.gates.find(gate => gate.id === 'fixture-gate').status, 'ready');
   assert.deepEqual(catalog.timings, {commit: '提交前', submit: '交卷前', publish: '候选推送前', merge: '合并前'});
-  // 门禁管理页的规则索引与诊断目录使用同一组时机名称。
-  const management = await readFile(new URL('../packages/precommit-workbench/client/index.html', import.meta.url), 'utf8');
-  assert.match(management, /role="tablist"[^>]*aria-label="门禁管理视图"/);
-  assert.deepEqual(stages, catalog.timings);
-  const allowed = catalog.gates.find(gate => gate.id === 'allowed-paths');
-  assert.equal(allowed.name, 'Allowed Paths · 路径范围检查');
-  assert.equal(allowed.status, 'ready');
-  assert.deepEqual(allowed.timings.map(use => use.label), ['候选推送前']);
-  assert.deepEqual(allowed.capabilities, {health: true, smoke: true});
-  assert.deepEqual(catalog.gates.map(gate => gate.timings.map(use => use.at)), [['submit'], ['publish'], ['commit'], ['publish'], ['commit'], ['commit']]);
+  assert.deepEqual(catalog.gates.map(gate => gate.timings.map(use => use.at)), [['submit'], ['commit'], ['publish'], ['commit'], ['commit']]);
 
   assert.deepEqual(await (await fetch(origin + mount + 'api/projects')).json(),
     [{repository, state: 'active', onboardPlan: 'plan-gate'}]);
@@ -149,9 +138,6 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   // 发布前门禁只读原交付 Run 的发布证据：历史读不到时为未知，不再附带本地 Hook 的安装状态。
   assert.equal(health.gates['sensitive-path'].status, 'pending');
   assert.equal(health.gates['sensitive-path'].stages, undefined);
-  assert.equal(health.gates['allowed-paths'].status, 'pending');
-  assert.equal(health.gates['allowed-paths'].evidence.mode, 'legacy');
-  await ctx.plugin(precommit, config);
   await ctx.plugin(projectAdmin, config);
   const projectHealth = await (await fetch(origin + '/xieshu/projects/api/projects', {
     method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin},
@@ -179,13 +165,6 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   assert.equal(await digest(statePath), stateBefore);
   assert.equal(await digest(path.join(fixture.main, '.git/config')), configBefore);
   assert.deepEqual((await readdir(fixture.target)).sort(), filesBefore);
-  // 开工时固定为一般路径模式的工单：路径范围检查明确报告关闭，并标明不计入总状态。
-  seed(temp, fixture, bindPathPolicy(repository, taskId, parsePathPolicy(repository, {rules: []}), {mode: 'open'}));
-  const open = await (await fetch(origin + mount + 'api/health?repository=' + repository +
-    '&identity=' + encodeURIComponent(identity))).json();
-  assert.deepEqual([open.gates['allowed-paths'].status, open.gates['allowed-paths'].inactive,
-    open.gates['allowed-paths'].stages], ['disabled', true, undefined]);
-  assert.equal(open.status, health.status);
 
   const smokeOne = async id => (await fetch(origin + mount + 'api/smoke', {
     method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin}, body: JSON.stringify(id ? {id} : {}),
@@ -199,10 +178,8 @@ test('诊断页面、真实健康与隔离冒烟都经插件自己的路由提�
   assert.equal(all.verdict, 'error');
   assert.equal(all.gates['sensitive-path'].verdict, 'passed');
   assert.equal(all.gates['failing-gate'].verdict, 'error');
-  assert.equal(all.gates['allowed-paths'].verdict, 'passed');
   assert.equal(all.gates['agent-stop-guard'].verdict, 'passed');
   assert.equal(all.gates['code-governance'].verdict, 'passed');
-  assert.equal((await smokeOne('allowed-paths')).verdict, 'passed');
 
   assert.equal((await fetch(origin + mount + 'api/catalog', {
     method: 'POST', headers: {'Content-Type': 'application/json', Origin: origin}, body: '{}',

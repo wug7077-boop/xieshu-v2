@@ -23,7 +23,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 
 ## 组件职责与编排路径
 
-`xieshu daemon` 和兼容入口 `communication serve` 共用同一个守护进程启动函数，将[本机 Orca 适配器](../../src/control/orchestrator/adapters/managed-orca.mjs)和[受管 GitHub 适配器](../../src/control/orchestrator/adapters/managed-github.mjs)接入单 PR 流程，复用工作树写入权、路径检查、CI 实证和合并回读。新普通工单的路径范围由生效的容器护栏决定，敏感路径规则在开工时固定。嵌入调用方显式传入 `adapters` 时使用提供的整套依赖，隔离试验不会静默转向真实服务。部署执行器由部署环境提供。
+`xieshu daemon` 和兼容入口 `communication serve` 共用同一个守护进程启动函数，将[本机 Orca 适配器](../../src/control/orchestrator/adapters/managed-orca.mjs)和[受管 GitHub 适配器](../../src/control/orchestrator/adapters/managed-github.mjs)接入单 PR 流程，复用工作树写入权、路径检查、CI 实证和合并回读。普通工单和候选委托仅固定平台保护和容器显式拒绝项。委托路径作为工作提示。嵌入调用方显式传入 `adapters` 时使用提供的整套依赖，隔离试验不会静默转向真实服务。部署执行器由部署环境提供。
 
 排查一次交付或编排任务时，通过 `xieshu run show <runId>`、4330 `/api/runs/:runId` 或 4328「编排与验收看板」查看 Run 树、步骤进度、活跃 Wait、`run_artifacts`、`resource_locks` 与 `run_events` 时间线。[编排仓储](../../src/control/store/orchestrator-store.mjs)按中断状态执行启动恢复，按完整任务树规划级联取消。列表分页只限制展示范围。等待外部写入时，按 `run_steps.pending_op_key` 核对原操作回执。
 
@@ -53,7 +53,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 | 观察到的事实 | 当前操作如何结束 | 恢复条件 |
 |---|---|---|
 | 写入前读取失败或网络抖动 | 步骤写入 `next_retry_at` 指数退避（调度器统一退避） | 退避到期后重新读取并核对目标与授权 |
-| `git push` 重试 | 同 `branch + sha` 天然幂等，推送前复核敏感路径与白名单 | 直接重推或回读远端分支 HEAD |
+| `git push` 重试 | 同 `branch + sha` 天然幂等，推送前复核平台保护、容器拒绝项和独立切片范围 | 直接重推或回读远端分支 HEAD |
 | `create PR` 超时或回执不明 | 步骤保留 `pending_op_key`，重试先查 `head=<branch>` 开放 PR | 找到同分支开放 PR 直接复用，绝不重复创建 |
 | `merge PR` 超时或进程崩溃 | GitHub Merge 必传精确 40 位 `sha`，重启先回读 PR 是否已 `merged` | 已合并直接复用 `merge_commit_sha`，未合并复核批准与最新 `baseSha` |
 | `Orca` 建树 / 派审 / 反馈回执不明 | 步骤保留 `pending_op_key` 与原生 `requestId`/`runId` | 按原 `requestId`/`runId` 回读确认未发出后才重发 |

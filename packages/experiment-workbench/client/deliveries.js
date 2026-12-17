@@ -402,7 +402,7 @@ function renderRecord() {
     const bar = byId('delivery-links');
     bar.replaceChildren();
     for (const [page,label,query] of [
-      ['projects','项目概览'],['issues','关联工单',{issue:record.issue}],['precommit','交付门禁',{workflowId,runId}],
+      ['projects','项目概览'],['issues','关联工单',{issue:record.issue}],
       ['ci','CI 运行'],['approvals','审批与验收'],
     ]) {
       if (page === 'issues' && !record.issue) continue;

@@ -38,11 +38,10 @@ test('内置与追加目录中的 provider 都能被发现，无需改动路由'
   assert.deepEqual(providerDirectories('/one' + path.delimiter + '/two'), ['/one', '/two']);
   const gates = await loadGateProviders([directory]);
   const ids = gates.map(gate => gate.id);
-  assert.deepEqual(ids.toSorted(), ['agent-stop-guard', 'allowed-paths', 'code-governance', 'failing-gate', 'fixture-gate', 'sensitive-path']);
-  // 内置门禁都能诊断：一般路径模式由 allowed-paths 的探针自行报告关闭，未绑定代码治理时 code-governance 报告关闭。
+  assert.deepEqual(ids.toSorted(), ['agent-stop-guard', 'code-governance', 'failing-gate', 'fixture-gate', 'sensitive-path']);
   assert.deepEqual((await loadGateProviders([])).map(gate => [gate.id, gate.status,
     gateCatalogEntry(gate).timings.map(use => use.at)]), [
-    ['agent-stop-guard', 'ready', ['submit']], ['allowed-paths', 'ready', ['publish']],
+    ['agent-stop-guard', 'ready', ['submit']],
     ['code-governance', 'ready', ['commit']], ['sensitive-path', 'ready', ['publish']]]);
   const fixture = gates.find(gate => gate.id === 'fixture-gate');
   assert.equal(fixture.status, 'ready');

@@ -180,7 +180,7 @@ test('ordinary issue admission ignores retired project allowlists and recovers f
   const paths = ['src/main.mjs'];
   store.put({...registration, pathAllowlist: {enabled: true, paths}});
   const sensitive = {rules: [{id: 'project.private', path: 'private/'}]};
-  service.setPathPolicy(repository, sensitive);
+  store.put({...store.get(repository), pathPolicy: sensitive});
   const configured = parsePathPolicy(repository, sensitive);
 
   const previous = intake(18);
@@ -190,7 +190,7 @@ test('ordinary issue admission ignores retired project allowlists and recovers f
   const guarded = await admit(intake(20));
   assert.equal(guarded.pathPolicy.mode, 'open');
   assert.equal('allowlist' in guarded.pathPolicy, false);
-  assert.deepEqual(guarded.pathPolicy.rules, configured.rules);
+  assert.deepEqual(guarded.pathPolicy.rules, []);
   assert.deepEqual(await admit(previous), strict);
   assert.deepEqual(registered(previous), strict);
 

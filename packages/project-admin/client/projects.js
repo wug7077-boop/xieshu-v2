@@ -104,7 +104,7 @@ function business(row) {
   line(capabilities,'工单管理', (row.admission?.issuePolicy?.value === 'required' ? '要求工单格式' : '未要求工单格式') +
     (row.admission?.requireApprovedRevision?.value ? ' · 开工需定稿' : ' · 未强制定稿'),wb?.href('issues',repo));
   line(capabilities,'单 PR 交付',project.profile.workflow ? project.profile.workflow + ' · ' + project.profile.job : '未配置交付检查',
-    wb?.href('precommit',repo,{view:'project'}),project.profile.workflow ? ['已配置','info'] : ['未配置','neutral']);
+    wb?.href('deliveries',repo),project.profile.workflow ? ['已配置','info'] : ['未配置','neutral']);
   if (wb?.has('repo-governance')) line(capabilities,'代码与文档治理','检查策略、整改和豁免',wb.href('repo-governance',repo));
   if (wb?.has('quality')) line(capabilities,'测试中心','查看本项目测试快照与覆盖缺口',wb.href('quality',repo));
   const progress = card(area,'在途任务',wb?.href('orchestration',repo));

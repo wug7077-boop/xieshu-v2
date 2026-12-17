@@ -3,56 +3,12 @@ import test from 'node:test';
 import { planIssueWorktree } from '../src/agents/issue-worktree.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { bindPathPolicy, bindWorktreeScope, evaluateCommitPaths, matchesPathPolicyBinding, parsePathPolicy,
-  parseScopeExtensions, sensitivePaths, validateScopeExtension } from '../src/domain/path-policy.mjs';
+  deliveryPolicy, sensitivePaths } from '../src/domain/path-policy.mjs';
 import { allowsChangedPaths, parsePathAllowlist, parseProject, projectDigest } from '../src/domain/project.mjs';
 
 const repository = 'example/path-policy';
 const taskId = issueTaskId(repository, 17);
 const rules = [{id: 'project.release', path: 'release/'}, {id: 'project.config', path: '.github/'}];
-
-test('ordinary strict scope extensions are separate from the original SHA-256 pin', () => {
-  const repo = 'acme/demo';
-  const task = issueTaskId(repo, 87);
-  const policy = bindWorktreeScope(repo, task, ['src/sum.mjs']);
-  const digest = '0fb7e6c9c344cedc367c67c65cd9a4aab521f2640c7476487f42f2f4e164826b';
-  assert.equal(policy.digest, digest);
-  const before = JSON.stringify(policy);
-  const paths = ['test/new.test.mjs'];
-  const outside = {status: 'blocked', sensitive: [], outside: paths};
-  assert.deepEqual(evaluateCommitPaths(paths, policy), outside);
-  assert.deepEqual(evaluateCommitPaths(paths, policy, []), outside);
-  const grant = {repository: repo, taskId: task, version: policy.version, path: 'test/'};
-  const entries = parseScopeExtensions(repo, policy.version, {scopeExtensions: [grant]});
-  validateScopeExtension(policy, entries[0]);
-  assert.deepEqual(evaluateCommitPaths(paths, policy, entries), {status: 'allowed', sensitive: [], outside: []});
-  assert.equal(JSON.stringify(policy), before);
-  assert.equal(matchesPathPolicyBinding(policy, repo, task, digest), true);
-  assert.equal(matchesPathPolicyBinding({...policy, allowlist: [...policy.allowlist, grant.path]}, repo, task, digest), false);
-});
-
-test('scope extensions require the exact binding and may never overlap forbidden paths', () => {
-  const policy = bindPathPolicy(repository, taskId, {rules, exceptions: [],
-    floor: {deny: ['src/private/', 'src/exact'], allow: ['src/', '.github/']}},
-    {mode: 'strict', paths: ['src/initial']});
-  const entry = {repository, taskId, version: policy.version, path: 'src/new/'};
-  const parse = (...scopeExtensions) => parseScopeExtensions(repository, policy.version, {scopeExtensions});
-  assert.deepEqual(parse(entry), [entry]);
-  assert.throws(() => parse(entry, entry), /重复/);
-  assert.throws(() => parseScopeExtensions(repository, policy.version, {rules: [], scopeExtensions: [entry]}), /单独/);
-  for (const changes of [{version: 'f'.repeat(64)}, {repository: 'other/repo'}, {taskId: taskId + '-intake'},
-    {path: 'src/../other/'}, {path: 'src/./new/'}, {path: 'src/new//'}, {path: 'src/.git/'},
-    {path: '.GitHub/Workflows/'}, {path: 'src\\new/'}]) {
-    assert.throws(() => parse({...entry, ...changes}), /须匹配/);
-  }
-  const other = parse({...entry, taskId: issueTaskId(repository, 18)})[0];
-  assert.throws(() => validateScopeExtension(policy, other), /绑定不符/);
-  for (const path of ['src/', 'src/private/sub/', 'src/exact/', 'docs/new/', '.GitHub/']) {
-    assert.throws(() => validateScopeExtension(policy, {...entry, path}), {code: 'guard-floor-violation'});
-  }
-  assert.throws(() => validateScopeExtension(policy, entry, {allow: ['src/initial'], deny: []}), {code: 'guard-floor-violation'});
-  assert.throws(() => validateScopeExtension(bindPathPolicy(repository, taskId, {rules, exceptions: []},
-    {mode: 'strict', paths: ['src/initial']}), {...entry, path: 'release/notes/'}), /敏感路径/);
-});
 
 test('exact-only project and strict Floor pins retain the baseline bytes and digests', () => {
   const repository = 'example/target';
@@ -97,10 +53,9 @@ test('path exceptions apply to one repository, task, rule version and exact path
   const paths = ['release/approved.yml', 'release/sibling.yml', 'release.json', '.GitHub/Workflows/pilot.yml'];
   assert.deepEqual(sensitivePaths(ordinary, paths), [
     {path: '.GitHub/Workflows/pilot.yml', rule: 'platform.github-workflows'},
-    {path: 'release/sibling.yml', rule: 'project.release'},
   ]);
   const otherTask = bindPathPolicy(repository, issueTaskId(repository, 18), configured);
-  assert.deepEqual(sensitivePaths(otherTask, [exception.path]), [{path: exception.path, rule: exception.rule}]);
+  assert.deepEqual(sensitivePaths(otherTask, [exception.path]), []);
   for (const change of [{repository: 'other/repo'}, {version: '0'.repeat(64)}, {path: 'unrelated.yml'},
     {rule: 'platform.github-workflows'}, {rule: 'project.config', path: '.github/workflows/pilot.yml'}]) {
     assert.throws(() => parsePathPolicy(repository, {rules, exceptions: [{...exception, ...change}]}), /例外须匹配/);
@@ -145,17 +100,14 @@ test('提交前路径判定：敏感路径只告警，strict 白名单之外阻�
   // open：敏感路径进入告警，其余路径不拦。
   assert.deepEqual(evaluateCommitPaths(['docs/guide.md', 'release/sibling.yml', '.github/workflows/ci.yml', 'release/sibling.yml'], open), {
     status: 'allowed', outside: [],
-    sensitive: [{path: '.github/workflows/ci.yml', rule: 'platform.github-workflows'},
-      {path: 'release/sibling.yml', rule: 'project.release'}],
+    sensitive: [{path: '.github/workflows/ci.yml', rule: 'platform.github-workflows'}],
   });
-  // strict：白名单之外的路径提交即阻断，同时命中的敏感路径一并报告。
   assert.deepEqual(evaluateCommitPaths(['release/sibling.yml', 'src/new.mjs', 'docs/guide.md', 'release/approved.yml'], strict), {
     status: 'blocked', outside: ['release/sibling.yml', 'docs/guide.md'],
-    sensitive: [{path: 'release/approved.yml', rule: 'project.release'}, {path: 'release/sibling.yml', rule: 'project.release'}],
+    sensitive: [],
   });
-  // 在白名单内但命中敏感规则的路径只告警，不阻断。
   assert.deepEqual(evaluateCommitPaths(['src/new.mjs', 'release/approved.yml'], strict), {
-    status: 'allowed', outside: [], sensitive: [{path: 'release/approved.yml', rule: 'project.release'}],
+    status: 'allowed', outside: [], sensitive: [],
   });
   assert.deepEqual(evaluateCommitPaths(['src/new.mjs', 'src/new.mjs'], strict),
     {status: 'allowed', sensitive: [], outside: []});
@@ -220,20 +172,23 @@ test('read-only acceptance brief forbids writes and candidate markers', async ()
   assert.doesNotMatch(ordinary.prompt, /只读验收/);
 });
 
-test('the issue brief lists the pinned allowlist only for a task registered in strict mode', async () => {
+test('旧任务简报不再限制可改文件', async () => {
   const config = parsePathPolicy(repository, {rules});
   const strict = bindPathPolicy(repository, taskId, config, {mode: 'strict', paths: ['src/new.mjs']});
   const input = {repository, workflowId: taskId, issue: 17, baseBranch: 'main', issueTitle: 'Add a feature',
     issueCard: {revision: 'original', goal: 'Feature goal'}};
   const pinned = await planIssueWorktree({...input, pathPolicyDigest: strict.digest, pathMode: 'strict',
     allowedPaths: strict.allowlist}, {run: briefRun});
-  assert.match(pinned.prompt, /只在当前工作树的允许路径内实施：src\/new\.mjs。超出范围的改动会在发布前被拒绝。/);
-  assert.match(pinned.prompt, /提交前提示敏感路径，发布门禁会拦截敏感历史。/);
-  // 既有 Run 的简报沿用原判断：未固定路径模式的工单仍按项目清单提示。
-  const {issueCard, ...unpinned} = input;
-  const legacy = await planIssueWorktree({...unpinned, allowedPaths: ['old.mjs']}, {run: briefRun});
-  assert.match(legacy.prompt, /请先阅读该工单需求，只在当前工作树的允许路径内实施：old\.mjs。/);
-  assert.match((await planIssueWorktree({...input, allowedPaths: ['old.mjs']}, {run: briefRun})).prompt,
-    /只在当前工作树的允许路径内实施：old\.mjs。/);
-  assert.doesNotMatch(legacy.prompt, /敏感路径/);
+  assert.doesNotMatch(pinned.prompt, /允许路径|src\/new/);
+  const legacy = await planIssueWorktree({...input, allowedPaths: ['old.mjs']}, {run: briefRun});
+  assert.doesNotMatch(legacy.prompt, /允许路径|old\.mjs/);
+});
+
+test('普通交付忽略容器允许清单，保留显式拒绝项与平台保护', () => {
+  const policy = deliveryPolicy(repository, taskId, {allow: ['src/'], deny: ['secrets/']});
+  assert.equal(policy.mode, 'open');
+  assert.equal(matchesPathPolicyBinding(policy, repository, taskId, policy.digest), true);
+  assert.equal(evaluateCommitPaths(['test/new.mjs', 'docs/new.md'], policy).status, 'allowed');
+  assert.deepEqual(evaluateCommitPaths(['secrets/key'], policy).outside, ['secrets/key']);
+  assert.equal(sensitivePaths(policy, ['.github/workflows/ci.yml'])[0].rule, 'platform.github-workflows');
 });

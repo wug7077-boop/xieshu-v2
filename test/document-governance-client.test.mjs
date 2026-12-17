@@ -311,8 +311,6 @@ test('AC2: 治理中心 Tab 2 渲染文档类注入状态条、最近治理提�
 test('AC2: 旧文档治理前端 8 项冗余与路径白名单表单均已彻底移除', async () => {
   const html = await readFile(new URL('../packages/repo-governance/client/index.html', import.meta.url), 'utf8');
   const js = await readFile(new URL('../packages/repo-governance/client/repo-governance.js', import.meta.url), 'utf8');
-  const precommitHtml = await readFile(new URL('../packages/precommit-workbench/client/index.html', import.meta.url), 'utf8');
-  const precommitJs = await readFile(new URL('../packages/precommit-workbench/client/precommit.js', import.meta.url), 'utf8');
 
   for (const forbidden of [
     'governance-overview-tree',
@@ -335,8 +333,6 @@ test('AC2: 旧文档治理前端 8 项冗余与路径白名单表单均已彻底
   ]) {
     assert.ok(!html.includes(forbidden), `repo-governance index.html 不得包含旧冗余: ${forbidden}`);
     assert.ok(!js.includes(forbidden), `repo-governance.js 不得包含旧冗余: ${forbidden}`);
-    assert.ok(!precommitHtml.includes(forbidden), `precommit index.html 不得包含旧冗余: ${forbidden}`);
-    assert.ok(!precommitJs.includes(forbidden), `precommit.js 不得包含旧冗余: ${forbidden}`);
   }
 
   for (const removed of [

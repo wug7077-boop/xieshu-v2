@@ -18,7 +18,6 @@ const plugins = [
   ['investigations','investigations','调查详情插件','从控制端只读查询调查列表、通道和待确认草稿。'],
   ['issue-observer','issueObserver','观察者情报插件','代理观察者配置、工单情报和历史记录查询。'],
   ['orchestration-board','orchestrationBoard','编排看板插件','展示编排运行、等待项和资源锁，通过受限代理办理操作。'],
-  ['precommit-workbench','precommitWorkbench','门禁管理插件','管理项目级检查配置并按可用的交付记录回读门禁证据。'],
   ['project-admin','projectAdmin','项目接入插件','通过可信控制端管理项目登记并检查注入健康。'],
   ['quality-center','qualityCenter','测试中心插件','只读呈现项目质量快照、接口关系与复测范围。'],
   ['repo-governance','repoGovernance','治理中心插件','管理接入仓的代码治理、文档治理和门禁策略，读取接管证据。'],
@@ -92,13 +91,11 @@ export function registerWorkspace(catalog,register) {
       paths:['packages/experiment-records/src/index.mjs'],consumers:[{componentId:'experimentWorkbench'}]},
     {id:'deliveryRecords',title:'交付记录服务',providerId:'experimentRecords',
       paths:['packages/experiment-records/src/delivery-records.mjs'],
-      consumers:[{componentId:'experimentWorkbench'},{componentId:'precommitWorkbench',optional:true}]},
+      consumers:[{componentId:'experimentWorkbench'}]},
     {id:'experimentRunner',title:'试验执行服务',providerId:'experimentRunner',
       paths:['packages/experiment-runner/src/index.mjs'],consumers:[{componentId:'experimentWorkbench',optional:true}]},
     {id:'gateDiagnostics',title:'门禁诊断装配标记',providerId:'gateDiagnostics',
       paths:['packages/gate-diagnostics/src/index.mjs'],consumers:[]},
-    {id:'precommitWorkbench',title:'门禁管理装配标记',providerId:'precommitWorkbench',
-      paths:['packages/precommit-workbench/src/index.mjs'],consumers:[]},
   ];
   // Keep a shared test's assertions separate when their participants differ.
   function alsoProtects(original,id,variant,expect,componentIds,interfaces) {
@@ -144,14 +141,9 @@ export function registerWorkspace(catalog,register) {
   register('workbench.sidebar','观察者情报','recovery','装卸观察者页面时本宿主的导航同步更新，不改变另一宿主。',
     ['issueObserver'],['webServer'],'workbench-navigation',
     'sidebar links follow plugin mounts and disposals on their own host');
-  register('workbench.gates','门禁管理','recovery','门禁诊断页面的宿主标记随装配提供，卸载后同路由一并释放。',
+  register('workbench.gates','门禁诊断','recovery','门禁诊断页面的宿主标记随装配提供，卸载后同路由一并释放。',
     ['gateDiagnostics'],['webServer','gateDiagnostics'],'quality-spec',
-    '门禁诊断与提交前检查的独立装配分别注册、释放本插件的宿主标记');
-  alsoProtects('workbench.gates','workbench.precommit','recovery','提交前检查页面的宿主标记随装配提供，卸载后同路由一并释放。',
-    ['precommitWorkbench'],['webServer','precommitWorkbench']);
-  register('workbench.delivery','门禁管理','boundary','交付记录可选，缺席或卸载后查询返回不可用。',
-    ['precommitWorkbench'],['deliveryRecords','webServer'],'precommit-workbench-host',
-    'gate readback works with optional delivery and diagnostic services on the same host');
+    '门禁诊断独立装配注册、释放宿主标记');
   register('trace.protobuf','试验分层证据','boundary','识别数字及驼峰形式的事件，未知事件保留为未知。',
     ['experimentTrace'],['projectLayerTrace'],'lab-layers',
     'supports protobuf numeric and camelCase event type representations and preserves unknown events','L0');

@@ -163,7 +163,7 @@ test('协枢日常清单把实际插件映射到各自的装配和测试，观�
   assert.equal(contracts.find(k => k.id === 'workbenchProjects').providerId,'projectAdmin');
   assert.deepEqual(consumers('workbenchProjects'),[{componentId:'ciPanorama',optional:true}]);
   assert.equal(contracts.find(k => k.id === 'deliveryRecords').providerId,'experimentRecords');
-  assert.deepEqual(consumers('deliveryRecords'),[{componentId:'experimentWorkbench'},{componentId:'precommitWorkbench',optional:true}]);
+  assert.deepEqual(consumers('deliveryRecords'),[{componentId:'experimentWorkbench'}]);
   assert.deepEqual(consumers('experimentRunner'),[{componentId:'experimentWorkbench',optional:true}]);
   for (const id of ['quality.summary','quality.projects']) {
     assert.equal(contracts.find(k => k.id === id).providerId,'qualityCenter');
@@ -247,9 +247,9 @@ test('受测依赖按真实声明分开登记，微编排合并回读不冒充�
   }
 });
 
-test('门禁诊断与提交前检查的独立装配分别注册、释放本插件的宿主标记', async t => {
+test('门禁诊断独立装配注册、释放宿主标记', async t => {
   const {startWorkbenchHost} = await import('../scripts/quality/workbench-host.mjs');
-  for (const [service,profile] of [['gateDiagnostics','gate-diagnostics'],['precommitWorkbench','precommit']]) {
+  for (const [service,profile] of [['gateDiagnostics','gate-diagnostics']]) {
     const config = readJson('profiles/dsh/' + profile + '.json');
     const {origin,ctx,dispose,fibers} = await startWorkbenchHost(config);
     t.after(dispose);
@@ -258,10 +258,7 @@ test('门禁诊断与提交前检查的独立装配分别注册、释放本插�
     const response = await fetch(url);
     assert.equal(response.status,200);
     const html = await response.text();
-    if (profile === 'precommit') {
-      assert.match(html,/id="precommit"/);
-      assert.match(html,/href="\/xieshu\/precommit\/"/);
-    } else assert.ok(html.includes('/xieshu/' + profile + '/'));
+    assert.ok(html.includes('/xieshu/' + profile + '/'));
     await fibers.get(config.dsh.profile.bundles[0]).dispose();
     assert.equal(ctx.get(service),undefined);
     assert.equal((await fetch(url)).status,404);

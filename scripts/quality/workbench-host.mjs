@@ -15,7 +15,6 @@ import * as workbench from '@xieshu-v2/experiment-workbench';
 import * as investigations from '@xieshu-v2/investigations';
 import * as observer from '@xieshu-v2/issue-observer';
 import * as orchestration from '@xieshu-v2/orchestration-board';
-import * as precommit from '@xieshu-v2/precommit-workbench';
 import * as projectAdmin from '@xieshu-v2/project-admin';
 import * as quality from '@xieshu-v2/quality-center';
 import * as repoGovernance from '@xieshu-v2/repo-governance';
@@ -46,7 +45,6 @@ export async function startWorkbenchHost(profile) {
     ['@xieshu-v2/investigations', [investigations, projectConfig]],
     ['@xieshu-v2/issue-observer', [observer, {}]],
     ['@xieshu-v2/orchestration-board', [orchestration, {}]],
-    ['@xieshu-v2/precommit-workbench', [precommit, projectConfig]],
     ['@xieshu-v2/project-admin', [projectAdmin, projectConfig]],
     ['@xieshu-v2/quality-center', [quality, { directory: path.join(repository, 'center') }]],
     ['@xieshu-v2/repo-governance', [repoGovernance, projectConfig]],

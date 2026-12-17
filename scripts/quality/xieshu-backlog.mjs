@@ -76,14 +76,6 @@ export function registerBacklog(suite) {
     'delivery.gates.run','门禁证据绑定运行','normal','将发布、CI、批准、合并和此前的路径失败关联到对应运行，不串用另一运行的结论。',
     'gate evidence binds CI, approval, merge and earlier path failures to one Run');
 
-  const readback = suite('test/delivery-readback.test.mjs',['deliveryReadback'],['precommitWorkbench'],'交付记录');
-  readback(
-    'delivery.readback.missing','交付凭据不完整','boundary','缺少候选凭据或运行属于其他项目时显示缺失，不返回部分门禁证据。',
-    '缺少候选证据或不属于此项目的 Run 返回缺失，不返回半份结果');
-  readback(
-    'delivery.readback.offline','交付记录服务不可达','error','记录服务未装配或读取失败时显示不可用及原因。',
-    '记录服务不可用时如实说明，不把读取失败当成通过');
-
   suite('test/delivery-verification.test.mjs',['selectIntegration'],['ghActions'],'交付验证')(
     'delivery.selection.full','集成回归范围','normal','普通 PR 根据变更选择适用套件，重跑与合并队列执行适用的完整集成。',
     '验证选集按变更匹配，合并队列与重跑总是执行适用的完整集成');
@@ -169,9 +161,6 @@ export function registerBacklog(suite) {
     'kernel.candidate.invalidate','候选更新撤销旧决定','recovery','候选提交变化时撤销开放的合并批准与审查风险等待。',
     'evaluateCandidateDrift invalidates open approval and review_risk waits on new SHA');
 
-  suite('test/path-policy.test.mjs',['validateScopeExtension'],['hookUser'],'提交路径约束')(
-    'paths.scope.extension','路径范围扩展','boundary','范围扩展须匹配原绑定且不可与禁止路径重叠。',
-    'scope extensions require the exact binding and may never overlap forbidden paths');
   suite('test/path-policy.test.mjs',['matchesPathPolicyBinding'],['hookUser'],'提交路径约束')(
     'paths.exception.binding','路径例外适用范围','boundary','路径例外仅适用于已绑定的仓库、任务、规则版本和具体路径。',
     'path exceptions apply to one repository, task, rule version and exact path');

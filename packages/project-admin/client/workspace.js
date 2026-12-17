@@ -10,7 +10,7 @@
   destinations.set('gate-diagnostics', '/xieshu/gate-diagnostics/');
   const globalPages = ['system', 'platform', 'experiments'];
   const key = page => globalPages.includes(page) ? 'context' :
-    ['communication', 'investigations', 'repo-governance', 'precommit', 'quality'].includes(page) ? 'repository' : 'repo';
+    ['communication', 'investigations', 'repo-governance', 'quality'].includes(page) ? 'repository' : 'repo';
   const valid = value => /^[\w.-]+\/[\w.-]+$/.test(value ?? '');
   function selected() {
     const params = new URLSearchParams(location.search);
@@ -32,10 +32,10 @@
   const related = {
     issues: ['orchestration','deliveries'], orchestration:['issues','approvals','worktrees'],
     investigations:['issues','communication'], communication:['issues','investigations'],
-    observer:['issues','communication'], worktrees:['orchestration','precommit'],
-    approvals:['orchestration','deliveries'], deliveries:['ci','precommit'], ci:['deliveries','quality'],
-    quality:['repo-governance','ci'], 'repo-governance':['quality','precommit'],
-    precommit:['deliveries','gate-diagnostics'], 'gate-diagnostics':['system','precommit'],
+    observer:['issues','communication'], worktrees:['orchestration','gate-diagnostics'],
+    approvals:['orchestration','deliveries'], deliveries:['ci','gate-diagnostics'], ci:['deliveries','quality'],
+    quality:['repo-governance','ci'], 'repo-governance':['quality','gate-diagnostics'],
+    'gate-diagnostics':['system','deliveries'],
     'container-config':['projects','agents'], agents:['container-config','platform'],
     experiments:['system'], system:['platform'], platform:['system'],
   };

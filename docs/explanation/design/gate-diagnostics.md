@@ -4,7 +4,8 @@
 
 ## 证据与取舍
 
-内置三个 provider。`agent-stop-guard` 在提交后、候选推送前的「交卷前」（`submit`）分组核对 Agent 的 Stop；`sensitive-path` 与 `allowed-paths` 在「候选推送前」（`publish`）分组，按原交付 Workflow 的发布活动判定是否已验证生效。诊断独立装配，与门禁管理同宿主时经导航互相进入。
+
+内置检查包括交卷自检、代码治理和发布前平台保护路径检查。
 
 真实状态与隔离冒烟是两类证据，页面、CLI 与测试共用同一份[状态词表](../../../src/control/gate-providers/index.mjs)。
 
@@ -12,13 +13,11 @@
 |---|---|
 | 交付 Run 有与工单锁定策略、工作树和候选一致的发布活动 | `healthy` 已验证生效 |
 | 尚无匹配的发布活动；原交付 Run 尚不存在 | `pending` 待验证 |
-| 未启用严格白名单的工单：路径范围检查按本单配置关闭 | `disabled` 且标为不计入总状态 |
 | 工作树不是带路径快照的普通工单；provider 没有对应能力或加载失败 | `unavailable` 不可用 |
 | 交付 Run 与登记、工作树或路径策略绑定不一致 | `invalid` 证据无效 |
 | 发布历史当前无法读取 | `unknown` 未知 |
 | 探针抛错 | `error` 探针故障 |
 
-按本单配置关闭的 provider（未启用严格白名单的路径范围检查）保留在报告里，但不拉低总状态。路径范围检查与敏感路径共用原交付 Run 的发布活动：严格白名单工单按 `pushInitialCandidate` 的阻断或放行判定；一般路径模式下路径范围检查按本单配置关闭，敏感路径仍按发布活动判定。
 
 ## Provider 注册
 
@@ -52,7 +51,6 @@ export default defineGate({
 | 门禁 | 用例 | 复用的生产实现 |
 |---|---|---|
 | `sensitive-path` | 敏感候选和已还原的敏感历史均阻断推送；干净候选推送到隔离裸仓 | 发布在子进程中调用生产 `pushInitialCandidate` |
-| `allowed-paths` | 清单外的普通改动在候选推送前被阻断，远端零写入 | 发布在子进程中调用生产 `pushInitialCandidate` |
 | `agent-stop-guard` | 脏树、错误候选末行、SHA 漂移均阻断；合规候选、带原因的 `XIESHU_BLOCKED` 和非受管树放行 | 临时 Git 工作树、隔离登记和用户目录，实际执行 `bin/stop-guard-hook.mjs` |
 
 发布探针的外部调用经过[替身](../../../src/control/gate-smoke-transport.mjs)。探针进程的 PATH 最前是只含 `git`、`gh`、`orca` 三个脚本的目录。
