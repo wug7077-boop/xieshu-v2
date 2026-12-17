@@ -75,7 +75,7 @@ npm run project -- communication show <owner/repo> --issue <工单编号> --afte
 
 | 返回 | 原因与处理 |
 |---|---|
-| `control-end-unavailable`（503） | 控制端未启动或地址不对。在可信控制树运行 `communication serve`，核对 `XIESHU_COMMUNICATION_API` |
+| `control-end-unavailable`（503） | 控制端未启动或地址不对。在可信控制树运行 `xieshu daemon`，核对 `XIESHU_COMMUNICATION_API` |
 | `repository-not-registered`（403） | 仓库未登记或已退出，先完成项目接入 |
 | `thread-not-found`（404） | 事项尚未绑定任务主会话，先完成绑定 |
 | `thread-bound`、`session-bound`（409） | 绑定冲突。响应里带已有线程，核对归属后再决定是否改绑 |

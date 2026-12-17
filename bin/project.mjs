@@ -78,7 +78,6 @@ const usage = `项目管理
   npm run project -- clarification-hooks status|install|uninstall --user
   npm run project -- stop-guard-hooks status|install|uninstall --user
   npm run project -- pretool-guard-hooks status|install|uninstall --user
-  npm run project -- communication serve [--port 4330]
   npm run project -- communication submit-draft|bind|show|read|message|ask|decision|answer|close|deliver|re-nudge <owner/repo> (--issue <编号> | --task <任务 ID>) [参数见 communication --help]`;
 
 const registryCommands = new Set([

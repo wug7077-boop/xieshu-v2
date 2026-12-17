@@ -154,7 +154,7 @@
       "title": "4330 事件总线 (HTTP + SSE)",
       "sub1": "零框架纯 ESM · {{workbenchCmdCount}} 类写控 · 3.5s 巡检",
       "sub2": "change_seq 游标 · /api/runs 路由 · 直启观察者",
-      "runtime": "常驻纯 ESM 服务（xieshu daemon / bin/project.mjs communication serve），与微编排内核同进程同 SQLite 连接运行；每 3.5 秒巡检唤醒出箱。",
+      "runtime": "常驻纯 ESM 服务（xieshu daemon），与微编排内核同进程同 SQLite 连接运行；每 3.5 秒巡检唤醒出箱。",
       "desc": "承载任务对话投影、{{workbenchCmdCount}} 类工作台配置写控与载荷幂等校验（command_receipts），同时挂载微编排内核 /api/runs、/api/waits/:id/resolve、/api/locks、/api/events（SSE）路由；直接启动无工具只读观察者，并只读核对 Orca 工作树与 SQLite 运行记录。",
       "codePaths": [
         "src/control/communication-cli.mjs",
@@ -184,7 +184,7 @@
       "codePaths": [
         "src/control/wake-gateway.mjs",
         "src/control/wake-outbox.mjs",
-        "src/control/controller-wake-client.mjs"
+        "src/control/communication-http.mjs"
       ]
     },
     {

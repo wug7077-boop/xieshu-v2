@@ -4,11 +4,7 @@ import { singlePrPathFloor, validateContainerFloor } from '../src/control/projec
 import { bindPathPolicy, bindWorktreeScope } from '../src/domain/path-policy.mjs';
 
 const acceptanceCapabilities = ['read-only-workspace', 'communication-thread', 'acceptance-report'];
-import {
-  DEFAULT_MAX_REVIEW_ROUNDS as DELIVERY_DEFAULT_MAX_REVIEW_ROUNDS,
-  MAX_MAX_REVIEW_ROUNDS as DELIVERY_MAX_MAX_REVIEW_ROUNDS,
-  MIN_MAX_REVIEW_ROUNDS as DELIVERY_MIN_MAX_REVIEW_ROUNDS,
-} from '../src/domain/delivery-core.mjs';
+import { DEFAULT_MAX_REVIEW_ROUNDS as DELIVERY_DEFAULT_MAX_REVIEW_ROUNDS } from '../src/domain/orchestrator-kernel.mjs';
 import {
   CONTAINER_CONFIG_REGISTRY, CONTAINER_CONFIG_SCHEMA_VERSION, applyContainerOverridePatch,
   containerConfigContract, containerConfigField, containerConfigFields, containerConfigFieldsFor,
@@ -493,10 +489,8 @@ test('a parent edit returns each conflicting child without modifying declaration
   assert.match(nodeConflict.message, /extra/);
 });
 
-test('AC3: review.maxReviewRounds descriptor bounds match platform-settings and delivery-core constants', () => {
+test('AC3: review.maxReviewRounds descriptor bounds match platform-settings and kernel default', () => {
   assert.equal(DEFAULT_MAX_REVIEW_ROUNDS, DELIVERY_DEFAULT_MAX_REVIEW_ROUNDS);
-  assert.equal(MIN_MAX_REVIEW_ROUNDS, DELIVERY_MIN_MAX_REVIEW_ROUNDS);
-  assert.equal(MAX_MAX_REVIEW_ROUNDS, DELIVERY_MAX_MAX_REVIEW_ROUNDS);
   for (const descriptor of [
     platformSettingField('review.maxReviewRounds'),
     containerConfigField('review.maxReviewRounds'),

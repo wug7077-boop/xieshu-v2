@@ -126,7 +126,7 @@ node bin/project.mjs gate-diagnose smoke [<门禁 ID>]
 每个已绑定的工单或独立任务有一位任务主 Agent。用户与它在同一条对话里留言、提问和答复，并能分辨答复是「已保存」「任务主 Agent 已读」还是「已回传结果」。沟通事件由独立的控制端进程保存，工作台只是入口之一：停用工作台宿主后，任务主会话仍可经命令行和会话 Hook 往返。
 
 ```sh
-npm run project -- communication serve                      # 控制端沟通接口，默认 127.0.0.1:4330
+xieshu daemon                      # 控制端沟通接口，默认 127.0.0.1:4330
 npm run workbench                                           # 主工作台，导航含「任务对话」
 npm run workbench -- --profile communication --port 4329     # 只启动任务对话页
 ```
@@ -143,7 +143,7 @@ npm run workbench -- --profile communication --port 4329     # 只启动任务�
 
 ## Agent 配置
 
-「Agent 管理」页在 `/xieshu/agents/` 展示全局和已登记仓库的配置。它随 `observe`、`experiment` 装配，也可用 `--profile agent-profiles` 独立启动，或以 `--agent-profiles` 与其他页面组合。先运行 `npm run project -- communication serve`，按授权范围为宿主配置工作台凭据。全局配置要求凭据覆盖全部已登记仓库。[装配与接口](../reference/dsh-plugins-catalog.md#agent-配置)
+「Agent 管理」页在 `/xieshu/agents/` 展示全局和已登记仓库的配置。它随 `observe`、`experiment` 装配，也可用 `--profile agent-profiles` 独立启动，或以 `--agent-profiles` 与其他页面组合。先运行 `xieshu daemon`，按授权范围为宿主配置工作台凭据。全局配置要求凭据覆盖全部已登记仓库。[装配与接口](../reference/dsh-plugins-catalog.md#agent-配置)
 
 ```sh
 npm run project -- agents catalog

@@ -9,7 +9,6 @@ import { readWorktreeWriter } from '../src/agents/writer-claims.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { grantAccess } from '../src/control/communication-access.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
-import { issueCoordinatorSettings } from '../src/control/controller-wake-client.mjs';
 import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
 import { advanceDeliveryCandidateReview, dispatchIssueDelegation, reconcileDeliveryCandidateReview } from '../src/control/issue-delegation.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
@@ -292,8 +291,11 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
   if (background) {
     for (const registration of contexts.values()) {
       const {issue, workflowId: threadId} = registration.intake;
-      grantAccess(store, {role: 'controller', repository: REPOSITORY, issue, threadId, api: url, env});
-      Object.assign(registration, issueCoordinatorSettings(threadId, env));
+      const scoped = await client('controller', {issue, threadId});
+      registration.resolveCoordinatorHandle = async () => {
+        try { return (await scoped.service()).senderHealth?.coordinatorHandle ?? null; }
+        catch { return null; }
+      };
     }
     await gateway.poll();
   }

@@ -77,7 +77,7 @@ export function createLocalExperiment(repository) {
       let manifest = null;
       try { manifest = await readRunManifest(outputDir); } catch {}
       if (spawnFailed) {
-        run.result = { state: 'failed', ...(manifest?.id ? { runId: manifest.id } : {}), message: '本地试验无法启动。请确认当前 V2 仓包含试验入口，并已配置可用的 Temporal CLI。' };
+        run.result = { state: 'failed', ...(manifest?.id ? { runId: manifest.id } : {}), message: '本地试验无法启动。请确认当前 V2 仓包含试验入口，并检查 Node.js 版本和启动日志。' };
       } else if (code === 0 && !signal && manifest?.status === 'passed') {
         run.result = { state: 'passed', runId: manifest.id };
       } else if (!manifest) {
@@ -119,7 +119,7 @@ export function createLocalExperiment(repository) {
         cwd: repoPath,
         shell: false,
         stdio: 'ignore',
-        env: { ...process.env }, // Preserve an operator-configured TEMPORAL_CLI.
+        env: { ...process.env },
       });
       let spawnFailed = false;
       child.once('error', () => { spawnFailed = true; });

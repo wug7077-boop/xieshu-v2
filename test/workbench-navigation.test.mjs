@@ -4,7 +4,6 @@ import { startWorkbenchHost } from '../scripts/quality/workbench-host.mjs';
 import agentProfilesProfile from '../profiles/dsh/agent-profiles.json' with { type: 'json' };
 import communicationProfile from '../profiles/dsh/communication.json' with { type: 'json' };
 import containerConfigProfile from '../profiles/dsh/container-config.json' with { type: 'json' };
-import documentGovernanceProfile from '../profiles/dsh/document-governance.json' with { type: 'json' };
 import experiment from '../profiles/dsh/experiment.json' with { type: 'json' };
 import gateDiagnosticsProfile from '../profiles/dsh/gate-diagnostics.json' with { type: 'json' };
 import observe from '../profiles/dsh/observe.json' with { type: 'json' };
@@ -98,7 +97,6 @@ for (const [name, profile] of Object.entries({ observe, experiment })) {
 for (const [profile, page] of [
   [agentProfilesProfile, '/xieshu/agents/'],
   [communicationProfile, '/xieshu/communication/'],
-  [documentGovernanceProfile, '/xieshu/repo-governance/'],
   [gateDiagnosticsProfile, '/xieshu/gate-diagnostics/'],
   [observerProfile, '/xieshu/observer/'],
   [orchestrationProfile, '/xieshu/orchestration/'],
@@ -109,7 +107,7 @@ for (const [profile, page] of [
   test(`the ${profile.name} serves its standalone page`, async t => {
     const {origin} = await startHost(t, profile);
     await assertNavigation(origin, [page]);
-    if (profile === documentGovernanceProfile || profile === repoGovernanceProfile) {
+    if (profile === repoGovernanceProfile) {
       const res = await fetch(origin + '/xieshu/governance/', { redirect: 'manual' });
       assert.equal(res.status, 308);
       assert.equal(res.headers.get('location'), '/xieshu/repo-governance/');
@@ -117,17 +115,14 @@ for (const [profile, page] of [
   });
 }
 
-test('document-governance and repo-governance share /xieshu/governance/ 308 redirect cleanly across mount/dispose order', async t => {
+test('repo-governance owns the legacy redirect across reloads', async t => {
   const { origin, mount, fibers } = await startHost(t, observe);
-  await mount('@xieshu-v2/document-governance');
-  await assertNavigation(origin, defaultPages);
-  assert.equal((await fetch(origin + '/xieshu/governance/', { redirect: 'manual' })).status, 308);
-
+  const status = async () => (await fetch(origin + '/xieshu/governance/', {redirect:'manual'})).status;
+  assert.equal(await status(), 308);
   await fibers.get('@xieshu-v2/repo-governance').dispose();
-  assert.equal((await fetch(origin + '/xieshu/governance/', { redirect: 'manual' })).status, 308);
-
-  await fibers.get('@xieshu-v2/document-governance').dispose();
-  assert.equal((await fetch(origin + '/xieshu/governance/', { redirect: 'manual' })).status, 404);
+  assert.equal(await status(), 404);
+  await mount('@xieshu-v2/repo-governance');
+  assert.equal(await status(), 308);
 });
 
 test('the container-config profile links to Agent config only while it is mounted', async t => {

@@ -610,7 +610,7 @@ function renderPrerequisites() {
       id: 'prereq:4330-offline',
       title: '4330 控制端服务未启动或不可达',
       reason: state.daemonStatusText,
-      guidance: '策略绑定与豁免审批必须经 4330 办理。请在可信控制树运行：npm run project -- communication serve',
+      guidance: '策略绑定与豁免审批必须经 4330 办理。请在可信控制树运行：xieshu daemon',
       forceOverwriteBlocked: true,
     });
   }

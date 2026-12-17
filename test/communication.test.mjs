@@ -16,7 +16,6 @@ import {
   requestStage,
 } from '../src/domain/communication.mjs';
 import { issueTaskId } from '../src/domain/issue-task.mjs';
-import { claimContinuation, finishContinuation } from '../src/domain/delivery-core.mjs';
 import { digest, grantAccess, machineCredential, permits } from '../src/control/communication-access.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { recordDriveTerminal } from '../src/control/communication-drive.mjs';

@@ -35,16 +35,16 @@ const { values } = parseArgs({
 });
 if (values.help) {
   console.log(
-    'npm run workbench -- [--profile observe|experiment|orchestration|project-admin|document-governance|repo-governance|gate-diagnostics|quality|communication|observer|agent-profiles|container-config] [--port 4328] [--reports <试验父目录>] [--orchestration] [--project-admin] [--document-governance] [--repo-governance] [--gate-diagnostics] [--quality] [--communication] [--agent-profiles] [--container-config] [--dump-config]',
+    'npm run workbench -- [--profile observe|experiment|orchestration|project-admin|repo-governance|gate-diagnostics|quality|communication|observer|agent-profiles|container-config] [--port 4328] [--reports <试验父目录>] [--orchestration] [--project-admin] [--repo-governance] [--gate-diagnostics] [--quality] [--communication] [--agent-profiles] [--container-config] [--dump-config]',
   );
   process.exit(0);
 }
-const profileName = values.profile;
-if (!['observe', 'experiment', 'orchestration', 'project-admin', 'document-governance', 'repo-governance', 'gate-diagnostics', 'quality', 'communication', 'observer', 'agent-profiles', 'container-config'].includes(profileName))
-  throw new Error('工作台 profile 应为 observe、experiment、orchestration、project-admin、document-governance、repo-governance、gate-diagnostics、quality、communication、observer、agent-profiles 或 container-config');
+// Existing service units still pass the old profile or flag.
+const profileName = values.profile === 'document-governance' ? 'repo-governance' : values.profile;
+if (!['observe', 'experiment', 'orchestration', 'project-admin', 'repo-governance', 'gate-diagnostics', 'quality', 'communication', 'observer', 'agent-profiles', 'container-config'].includes(profileName))
+  throw new Error('工作台 profile 应为 observe、experiment、orchestration、project-admin、repo-governance、gate-diagnostics、quality、communication、observer、agent-profiles 或 container-config');
 const standaloneAdmin = profileName === 'project-admin';
 const enableProjectAdmin = standaloneAdmin || values['project-admin'];
-const enableGovernance = profileName === 'document-governance' || values['document-governance'];
 const enableGateDiagnostics = profileName === 'gate-diagnostics' || values['gate-diagnostics'];
 const enableQuality = profileName === 'quality' || values.quality;
 const standalone = !['observe', 'experiment'].includes(profileName);
@@ -54,7 +54,7 @@ const enableCommunication =
 const enableObserver = !standalone || profileName === 'observer';
 const enableAgentProfiles = !standalone || profileName === 'agent-profiles' || values['agent-profiles'];
 const enableContainerConfig = !standalone || profileName === 'container-config' || values['container-config'];
-const enableRepoGovernance = !standalone || profileName === 'repo-governance' || profileName === 'document-governance' || values['repo-governance'];
+const enableRepoGovernance = !standalone || profileName === 'repo-governance' || values['document-governance'] || values['repo-governance'];
 const port = Number(values.port);
 if (!Number.isInteger(port) || port < 1 || port > 65535)
   throw new Error('端口应在 1 到 65535 之间');
@@ -83,7 +83,6 @@ try {
   );
   for (const [enabled, bundle] of [
     [enableProjectAdmin, '@xieshu-v2/project-admin'],
-    [enableGovernance, '@xieshu-v2/document-governance'],
     [enableGateDiagnostics, '@xieshu-v2/gate-diagnostics'],
     [enableQuality, '@xieshu-v2/quality-center'],
     [enableAgentProfiles, '@xieshu-v2/agent-profiles'],
@@ -171,12 +170,6 @@ try {
   if (enableAgentProfiles) patch.push({ id: 'xieshu-v2-agent-profiles', config: controlConfig });
   if (enableContainerConfig) patch.push({ id: 'xieshu-v2-container-config', config: controlConfig });
   if (enableOrchestration) patch.push({ id: 'xieshu-v2-orchestration-board', config: controlConfig });
-  if (enableGovernance) {
-    patch.push({
-      id: 'xieshu-v2-document-governance',
-      config: {},
-    });
-  }
   if (enableRepoGovernance) {
     patch.push({
       id: 'xieshu-v2-repo-governance',

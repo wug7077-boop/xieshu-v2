@@ -1403,7 +1403,7 @@ function renderService() {
   channelNotice.hidden = Boolean(service && !merged && !released);
   channelNotice.textContent = merged ? '本事项已合并，历史仍可查看，留言已关闭。'
     : released ? '本事项已释放主会话，历史仍可查看，留言已关闭。'
-    : service ? '' : '控制端沟通接口未启动或不可达。请在可信控制树运行：npm run project -- communication serve';
+    : service ? '' : '控制端沟通接口未启动或不可达。请在可信控制树运行：xieshu daemon';
   renderComposer();
 }
 

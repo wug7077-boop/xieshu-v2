@@ -165,7 +165,7 @@ test('the task dialog page reaches the control end only as the workbench user en
   await listening.close();
   const offline = await fetch(api + 'service');
   assert.equal(offline.status, 503);
-  assert.match((await offline.json()).error, /communication serve/);
+  assert.match((await offline.json()).error, /xieshu daemon/);
   assert.equal((await write(answer, 'PUT', { operationKey: 'answer-3', answer: { option: '复用原结果' } })).status, 503);
 
   await mounted.dispose();

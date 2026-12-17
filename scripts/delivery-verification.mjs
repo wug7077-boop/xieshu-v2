@@ -14,7 +14,6 @@ const isolatedPackages = new Set([
   'communication',
   'container-config',
   'daemon-client',
-  'document-governance',
   'experiment-runner',
   'experiment-workbench',
   'gate-diagnostics',
@@ -48,7 +47,6 @@ const nonIntegrationExact = new Set([
   'scripts/generate-governance-overview.mjs',
   'scripts/hook-closure-baseline.json',
   'scripts/hook-closure.mjs',
-  'src/agents/orca-model-catalog.mjs',
   'src/control/gate-diagnostics.mjs',
   'src/control/gate-publication-evidence.mjs',
   'src/control/requirement-clarification.mjs',
@@ -66,10 +64,6 @@ const nonIntegrationExact = new Set([
   'test/fixtures/workbench-control.mjs',
   'test/integration/baseline-4449faf-hooks.test.mjs',
   'test/integration/baseline-4449faf-independence.test.mjs',
-  'test/integration/delivery-core-v2-experiment-fixture.mjs',
-  'test/integration/delivery-core-v2-experiment.mjs',
-  'test/integration/writer-contention-transport.mjs',
-  'test/integration/writer-contention.mjs',
 ]);
 
 function isDocPath(file) {

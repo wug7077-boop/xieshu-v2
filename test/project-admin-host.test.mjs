@@ -11,7 +11,6 @@ import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import ExperimentRecords from '@xieshu-v2/experiment-records';
 import * as workbench from '@xieshu-v2/experiment-workbench';
-import * as governancePlugin from '@xieshu-v2/document-governance';
 import * as repoGovernancePlugin from '@xieshu-v2/repo-governance';
 import * as projectAdmin from '@xieshu-v2/project-admin';
 import * as containerConfig from '@xieshu-v2/container-config';
@@ -303,8 +302,9 @@ test('旧 /xieshu/governance/ 路由 308 跳转至治理中心，项目接入与
   seed(config.statePath);
   const url = origin + '/xieshu/governance/';
   const projectPage = origin + mount;
-  const instance = await ctx.plugin(governancePlugin, config);
-  assert.equal((await fetch(projectPage)).status, 404);
+  await ctx.plugin(projectAdmin, config);
+  assert.doesNotMatch(await (await fetch(projectPage)).text(), /id="governance-link"/);
+  const rgInstance = await ctx.plugin(repoGovernancePlugin, config);
   const redirectRoot = await fetch(url, { redirect: 'manual' });
   assert.equal(redirectRoot.status, 308);
   assert.equal(redirectRoot.headers.get('location'), '/xieshu/repo-governance/');
@@ -312,11 +312,6 @@ test('旧 /xieshu/governance/ 路由 308 跳转至治理中心，项目接入与
   assert.equal((await fetch(url + 'governance.js')).status, 404);
   assert.equal((await fetch(url, { headers: { Origin: 'http://example.invalid' } })).status, 403);
 
-  await ctx.plugin(projectAdmin, config);
-  assert.doesNotMatch(await (await fetch(projectPage)).text(), /href="\/xieshu\/governance\/"/);
-  assert.doesNotMatch(await (await fetch(projectPage)).text(), /id="governance-link"/);
-
-  const rgInstance = await ctx.plugin(repoGovernancePlugin, config);
   const projectHtml = await (await fetch(projectPage)).text();
   assert.match(projectHtml, /id="governance-link" href="\/xieshu\/repo-governance\/\?tab=docs"/);
   const oldUrl = projectPage + '?tab=governance&repo=test%2Fdsh-tunnel-view';
@@ -324,9 +319,6 @@ test('旧 /xieshu/governance/ 路由 308 跳转至治理中心，项目接入与
   assert.equal(redirect.status, 308);
   assert.equal(redirect.headers.get('location'), '/xieshu/repo-governance/?tab=docs&repository=test%2Fdsh-tunnel-view');
 
-  await instance.dispose();
-  // repoGovernance still mounted -> /xieshu/governance/ stays 308
-  assert.equal((await fetch(url, { redirect: 'manual' })).status, 308);
   await rgInstance.dispose();
   assert.equal((await fetch(url, { redirect: 'manual' })).status, 404);
   assert.doesNotMatch(await (await fetch(projectPage)).text(), /id="governance-link"/);
@@ -402,7 +394,7 @@ test('旧文档治理派发与进度查询前端接口已退役，不触发控�
     console.log('{}');
   `);
   await ctx.plugin(projectAdmin, { repository: temp });
-  await ctx.plugin(governancePlugin, { repository: temp });
+  await ctx.plugin(repoGovernancePlugin, { repository: temp });
   const repo = 'example/project';
   assert.equal((await fetch(origin + mount + 'api/governance-dispatch?repository=' + repo)).status, 404);
   assert.equal((await fetch(origin + '/xieshu/governance/api/governance-dispatch?repository=' + repo)).status, 404);

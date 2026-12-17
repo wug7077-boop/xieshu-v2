@@ -8,7 +8,7 @@ DSH 负责装配宿主能力。profile 选择 bundle，Cordis 注入服务。插
 
 交付 CLI（`xieshu run` / `npm run task`）和试验 CLI（`npm run experiment`）必须能在 DSH 宿主未启动时独立运行。交付 CLI 连接 `xieshu-daemon`（4330），试验 CLI 在纯 Node.js 24 下运行微编排内核固定场景，无需 Temporal。工作台通过 `experimentRecords` 回读试验归档，通过 `@xieshu-v2/orchestration-board` 订阅 4330 `/api/runs` 与 SSE 实时呈现编排与验收证据。[编排守护进程](../../src/control/orchestrator/daemon.mjs) · [试验入口](../../bin/experiment.mjs) · [工作台启动试验](../../packages/experiment-runner/package.json)
 
-16 个固定场景以 `deliveryCoreV2` 为交付核。S01–S10 直接装配 `deliveryCoreActivities`、分离式门禁执行器及临时项目登记库。S11 通过受管工单的默认入口，在一个 Run 中找回原工作树和会话、接入任务对话并核对 PR。S12 执行写入权争用，S13 执行切片候选归集，切片发布父 Workflow 委托 `deliveryCoreV2` 子 Run。试验保存真实 Temporal 事件、分离式门禁意图及本地替身的反馈和传输账本。回执不明时，轨迹关联首次派发与沿原键进行的只读核对。工作台按清单中的交付核显示本轮证据，也可只读打开 `autoSinglePr` 历史归档。
+当前试验执行[内核场景清单](../../src/lab/kernel-scenarios.mjs)，基线 SHA 仅供追溯。以下为历史试验的回读说明。旧版 16 个固定场景以 `deliveryCoreV2` 为交付核。S01–S10 直接装配 `deliveryCoreActivities`、分离式门禁执行器及临时项目登记库。S11 通过受管工单的默认入口，在一个 Run 中找回原工作树和会话、接入任务对话并核对 PR。S12 执行写入权争用，S13 执行切片候选归集，切片发布父 Workflow 委托 `deliveryCoreV2` 子 Run。试验保存真实 Temporal 事件、分离式门禁意图及本地替身的反馈和传输账本。回执不明时，轨迹关联首次派发与沿原键进行的只读核对。工作台按清单中的交付核显示本轮证据，也可只读打开 `autoSinglePr` 历史归档。
 
 工作台通过独立的 `deliveryRecords` 查询真实交付。该服务只读查询 `XIESHU_PROJECT_STATE` 指向的 SQLite 登记库，并读取签收索引及 Orca、历史 Temporal、GitHub 留存的原件，在时间线上标明每条记录的来源。两个记录服务由现有记录 bundle 装配。批准与合并由绑定任务的 Workflow 处理。[真实交付观察入口](../how-to/workbenches.md#试验可视化工作台)
 

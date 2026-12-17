@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -46,7 +46,8 @@ for (const result of [undefined, null, {}, { status: 'unknown' }]) {
   });
 }
 
-for (const args of [['bin/project.mjs', 'communication', 'serve'], ['bin/xieshu.mjs', 'daemon']]) {
+{
+  const args = ['bin/xieshu.mjs', 'daemon'];
   test(args.join(' ') + ' loads managed adapters and closes cleanly', { timeout: 30_000 }, async t => {
     const dir = await mkdtemp(path.join(tmpdir(), 'xieshu-entry-'));
     const filename = path.join(dir, 'registry.sqlite');
@@ -74,6 +75,16 @@ for (const args of [['bin/project.mjs', 'communication', 'serve'], ['bin/xieshu.
     assert.equal(store.getStep(runId, 'opening').error?.code, 'project-not-active');
   });
 }
+
+test('退役切片参数不能降级为普通工单', () => {
+  for (const args of [['--slices'], ['--publish-slices'], ['--coordinate'], ['--issue','17','--slices','plan.json']]) {
+    const result = spawnSync(process.execPath, ['bin/run-task.mjs', ...args], {
+      encoding: 'utf8', env: { XIESHU_REPOSITORY: 'test/repo', XIESHU_COMMUNICATION_API: 'http://127.0.0.1:1' },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /用法：npm run task|工单只接受/);
+  }
+});
 
 const target = { repository, pr: 7, sha, baseBranch: 'main', baseSha, ciRunId: 91, ciAttempt: 1, expectedAttempt: 2,
   approval: { action: 'approve', repository, pr: 7, sha, decisionId: 'fixture' } };

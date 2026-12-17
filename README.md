@@ -20,6 +20,8 @@
 
 同一封唤醒邮件里的待办可分时告警。[手动补发](docs/how-to/operator-communication-operations.md)只处理所选告警中尚未认领的待办，并按各项原有时限重新计时。工作区绑定不一致时，可通过待办状态查看暂停投递的原因。
 
+使用 `xieshu daemon` 启动统一控制端，使用[多任务协作](docs/how-to/delivery-cli.md#多任务协作)拆分父任务。文档治理位于仓库治理中心。[兼容范围与退出条件](docs/reference/architecture.md#兼容范围与退出条件)
+
 ## 方案与进度
 
 - [按时机规划门禁](docs/how-to/project-onboarding.md#按时机规划门禁)在 `dsh-tunnel-view` 观察档试点。治理中心可切换本机验收、PR 与批准后重测、合并队列，逐项核对范围、前置和实际回执。

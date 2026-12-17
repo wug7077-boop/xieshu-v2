@@ -337,7 +337,7 @@ test('答复只提交一次，状态依次显示已保存、已读与已回传�
   channel = undefined;
   await page.context.refresh();
   assert.equal(page.node('channel-pill').textContent, '控制端未启动');
-  assert.match(page.node('channel-notice').textContent, /npm run project -- communication serve/);
+  assert.match(page.node('channel-notice').textContent, /xieshu daemon/);
   assert.equal(page.node('send').disabled, true);
 });
 
