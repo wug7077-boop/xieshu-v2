@@ -135,10 +135,21 @@ export async function refreshTasks({directory,registry},projects=[]) {
             const waits=store.orchestrator.listOpenWaits({runId:run.runId});
             const artifacts=store.orchestrator.listArtifacts(run.rootRunId??run.runId)
               .filter(a=>a.runId===run.runId);
+            const events=[];
+            if (run.context?.repairHistory?.some(entry=>entry.sha===run.context.sha &&
+                ['ci-failed','rerun-failed'].includes(entry.reason))) {
+              let cursor=0;
+              while (true) {
+                const page=store.orchestrator.readEventsAfter(cursor,{runId:run.runId},500);
+                events.push(...page.filter(event=>event.eventType==='step.completed'));
+                if (page.length<500) break;
+                cursor=page.at(-1).eventSeq;
+              }
+            }
             const row=deliveryFromRun(run,{
               repository:canonical??run.repository,
               openingStep,checkingCiStep,recheckingStep,mergeStep,decision,
-              sessions,waits,artifacts,deployRuns,
+              sessions,waits,artifacts,events,deployRuns,
             });
             deliveryRows.push(row);
           } catch {

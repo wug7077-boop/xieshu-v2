@@ -5,11 +5,13 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {test} from 'node:test';
 import {openProjectStore} from '../src/control/project-store.mjs';
+import {deployVerifyFlow} from '../src/control/orchestrator/flows/deploy-verify.mjs';
+import {singlePrDeliveryFlow} from '../src/control/orchestrator/flows/single-pr-delivery.mjs';
 import {deliveryFromRun,readCheckouts,readWork,writeCheckouts,writeWork} from '@xieshu-v2/quality-runtime/work';
 import {bindDelivery,deliveryKey,qualityRecordFile,readQualityRecords,writeMainline} from '@xieshu-v2/quality-center/records';
 import {renderOffline} from '@xieshu-v2/quality-center/offline';
-import {candidateDiff,evaluateTaskCandidate,governanceTrackingSummary,issueTrackingPortfolio,localMainlineList,verifyMergedDelivery} from '@xieshu-v2/quality-center/issue-tracking';
-import {candidateDiffPanel,developingView,freshnessBanner,historyIssuesPanel,issueContextBar,localMainlinePanel,postMergeReviewPanel,triagePanel,viewModeBar} from '../packages/quality-center/client/issue-tracking-ui.js';
+import {candidateDiff,dataFreshness,describeRunCandidateMatch,evaluateTaskCandidate,governanceTrackingSummary,issueTrackingPortfolio,localMainlineList,verifyMergedDelivery} from '@xieshu-v2/quality-center/issue-tracking';
+import {candidateDiffPanel,contextLinks,developingView,freshnessBanner,historyIssuesPanel,issueContextBar,localMainlinePanel,postMergeReviewPanel,triagePanel,viewModeBar} from '../packages/quality-center/client/issue-tracking-ui.js';
 import {inspectLocalMainline} from '../scripts/quality/checkout.mjs';
 import {refreshCheckouts,refreshTasks} from '../scripts/quality/task-progress.mjs';
 import qualityProfile from '../profiles/dsh/quality.json' with {type:'json'};
@@ -237,13 +239,14 @@ test('AC1/AC2/AC7: 主线失败不隐藏且缺证单列，四项下钻、跨仓�
 
   const portfolio = issueTrackingPortfolio(records);
 
-  // AC1: Mainline alerts include both failing repo (not hidden) and missing-evidence repo.
-  assert.equal(portfolio.triage.mainlineAlerts.length, 2);
+  // AC1 & R06: Mainline alerts include failing repo (not hidden), missing-evidence repo, AND enrolled-only repo (acme/beta).
+  assert.equal(portfolio.triage.mainlineAlerts.length, 3);
   const alphaAlert = portfolio.triage.mainlineAlerts.find(a => a.repository === 'acme/alpha');
   assert.equal(alphaAlert.kind, 'failed');
   assert.deepEqual(alphaAlert.failedCases.map(c => c.id), ['c.edge']);
   assert.deepEqual(alphaAlert.failedCases[0].componentIds, ['core']);
   assert.equal(portfolio.triage.mainlineAlerts.find(a => a.repository === 'acme/missing')?.kind, 'missing');
+  assert.equal(portfolio.triage.mainlineAlerts.find(a => a.repository === 'acme/beta')?.kind, 'missing');
 
   // AC1: Dev failures drill-down points straight to acme/alpha #518 dev-a failing c.ok.
   assert.equal(portfolio.triage.devFailures.length, 1);
@@ -1139,4 +1142,604 @@ test('AC7: 治理中心名册与详情同步展示开发与主线复核口径，
   const govScript = await (await fetch(host.origin + '/xieshu/repo-governance/repo-governance.js')).text();
   assert.match(govScript, /正式结论以远程主线为准/);
   assert.match(govScript, /正式质量结论仍仅采信当前远程主线/);
+});
+
+test('R02: CI 失败与批准后重测失败打回返修后（含清空 pendingFeedback）禁止旧绿灯复活，换新 SHA 后恢复正常', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'xieshu-r02-ci-reset-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const centerDir = join(dir, 'center');
+  const registryPath = join(dir, 'registry.sqlite');
+  await mkdir(centerDir, {recursive: true});
+
+  const store = openProjectStore(registryPath);
+  const seedRun = (runId, {ciRunId = null, ciAttempt = null, sha = SHA_B}) => {
+    store.orchestrator.createRun({
+      runId,
+      flowType: 'single-pr-delivery',
+      repository: 'acme/alpha',
+      externalRef: 'issue:518',
+      context: {
+        issue: 518, title: 'R02 返修验证', branch: 'xieshu/issue-518', baseBranch: 'main',
+        pr: 101, sha, publishedSha: sha, baseSha: SHA_A, ciRunId, ciAttempt,
+        delivery: {workflowId: 'wf-r02'},
+      },
+    });
+    for (const [stepId, status] of [['opening', 'completed'], ['coding', 'completed'], ['reviewing', 'completed'], ['publishing', 'completed'], ['checking_ci', ciRunId ? 'completed' : 'running'], ['awaiting_approval', ciRunId ? 'completed' : 'pending'], ['rechecking', ciRunId ? 'running' : 'pending'], ['merging', 'pending']]) {
+      store.orchestrator.upsertStep({runId, stepId, label: stepId, stageGroup: 'ci', kind: 'action', status});
+    }
+    store.orchestrator.appendEvent({runId, stepId: 'coding', eventType: 'step.completed', summary: 'coding done', data: {output: {sha}}});
+  };
+
+  const applyTransition = (runId, stepId, output) => {
+    const run = store.orchestrator.getRun(runId);
+    const trans = singlePrDeliveryFlow.onTransition(run, [], [], {type: 'step.completed', stepId, output});
+    store.orchestrator.updateRun(runId, {
+      currentStep: 'coding',
+      context: {...run.context, ...(trans.setContext ?? {})},
+    });
+    for (const s of trans.addSteps ?? []) {
+      store.orchestrator.upsertStep({runId, ...s, output: null, pendingOpKey: null, pendingOpMeta: null});
+    }
+  };
+
+  try {
+    store.save({profile: {repository: 'acme/alpha', localPath: dir, baseBranch: 'main', defaultBranch: 'main'}, state: 'active'});
+
+    // Case A: approved retest (rechecking) fails -> singlePrDeliveryFlow.onTransition resets steps to coding,
+    // AND pendingFeedback has already been delivered & cleared.
+    seedRun('run-rerun-fail', {ciRunId: 777, ciAttempt: 1, sha: SHA_B});
+    // The failing receipt may follow more than one page of earlier events.
+    store.orchestrator.transaction(() => {
+      for (let i = 0; i < 500; i++) {
+        store.orchestrator.appendEvent({runId: 'run-rerun-fail', stepId: 'rechecking', eventType: 'step.waiting', summary: 'waiting'});
+      }
+    });
+    const recheckOut = {verdict: 'reject-to-author', reason: 'rerun-failed', checks: {runId: 777, attempt: 2, status: 'failed', failureSummary: 'c.edge failed', checks: []}};
+    store.orchestrator.appendEvent({runId: 'run-rerun-fail', stepId: 'rechecking', eventType: 'step.completed', summary: 'rerun failed', data: {output: recheckOut}});
+    applyTransition('run-rerun-fail', 'rechecking', recheckOut);
+    // Simulate coder receiving feedback so pendingFeedback is cleared.
+    const afterRerun = store.orchestrator.getRun('run-rerun-fail');
+    store.orchestrator.updateRun('run-rerun-fail', {context: {...afterRerun.context, pendingFeedback: null}});
+
+    // Case B: first-round checking_ci fails -> reset to coding without ctx.ciRunId/ctx.ciAttempt.
+    seedRun('run-first-ci-fail', {ciRunId: null, ciAttempt: null, sha: SHA_C});
+    const firstFailOut = {verdict: 'reject-to-author', reason: 'ci-failed', checks: {runId: 888, attempt: 1, status: 'failed', failureSummary: 'c.ok failed', checks: []}};
+    store.orchestrator.appendEvent({runId: 'run-first-ci-fail', stepId: 'checking_ci', eventType: 'step.completed', summary: 'ci failed', data: {output: firstFailOut}});
+    applyTransition('run-first-ci-fail', 'checking_ci', firstFailOut);
+    const afterFirstFail = store.orchestrator.getRun('run-first-ci-fail');
+    store.orchestrator.updateRun('run-first-ci-fail', {context: {...afterFirstFail.context, pendingFeedback: null}});
+  } finally {
+    store.close();
+  }
+
+  await refreshTasks({directory: centerDir, registry: registryPath}, []);
+  const work = await readWork(centerDir);
+  const rerunTask = work.deliveries.find(d => d.runId === 'run-rerun-fail');
+  const firstFailTask = work.deliveries.find(d => d.runId === 'run-first-ci-fail');
+  assert.equal(rerunTask.ciRunId, 777);
+  assert.equal(rerunTask.ciAttempt, 2);
+  assert.equal(rerunTask.ciFailure, 'rerun-failed');
+  assert.equal(firstFailTask.ciRunId, 888);
+  assert.equal(firstFailTask.ciAttempt, 1);
+  assert.equal(firstFailTask.ciFailure, 'ci-failed');
+
+  // Old attempt-1 green receipt MUST NOT pass for rerunTask (even before attempt-2 report arrives).
+  const att1Green = makeSnapshot({
+    repository: 'acme/alpha', runId: 'r-att1-green', headSha: SHA_M,
+    startedAt: '2026-12-10T02:00:00.000Z',
+    ci: {trigger: 'pull_request', shards: 1, delivery: {repository: 'acme/alpha', event: 'pull_request', pr: 101, runId: '777', attempt: 1, headSha: SHA_B, baseSha: SHA_A, testedSha: SHA_M}},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  const baseRecords = {snapshots: [att1Green], deliveries: [bindDelivery(att1Green, ARTIFACT_DIGEST)], mainlines: [], issues: [], work: {...work, deliveries: [rerunTask]}};
+  assert.equal(evaluateTaskCandidate(firstFailTask, [], {...baseRecords, work: {...work, deliveries: [firstFailTask]}}, {defaultBranch: 'main'}).validationStatus, 'failed');
+  const staleEval = evaluateTaskCandidate(rerunTask, [att1Green], baseRecords, {defaultBranch: 'main'});
+  assert.equal(staleEval.validationStatus, 'failed');
+  assert.equal(staleEval.matched, null);
+  assert.equal(governanceTrackingSummary(baseRecords, 'acme/alpha').failedDevCount, 1);
+
+  // Once attempt-2 failing report arrives, rerunTask binds as failed and enters devFailures & governance summary.
+  const att2Fail = makeSnapshot({
+    repository: 'acme/alpha', runId: 'r-att2-fail', headSha: SHA_M,
+    startedAt: '2026-12-10T02:10:00.000Z',
+    ci: {trigger: 'approved_retest', shards: 1, delivery: {repository: 'acme/alpha', event: 'pull_request', pr: 101, runId: '777', attempt: 2, headSha: SHA_B, baseSha: SHA_A, testedSha: SHA_M}},
+    statuses: {'c.ok': 'pass', 'c.edge': 'fail'},
+  });
+  const withAtt2 = {
+    snapshots: [att1Green, att2Fail],
+    deliveries: [bindDelivery(att1Green, ARTIFACT_DIGEST), bindDelivery(att2Fail, ARTIFACT_DIGEST)],
+    mainlines: [], issues: [], work: {...work, deliveries: [rerunTask]},
+  };
+  const failEval = evaluateTaskCandidate(rerunTask, withAtt2.snapshots, withAtt2, {defaultBranch: 'main'});
+  assert.equal(failEval.validationStatus, 'failed');
+  assert.equal(failEval.matched?.snapshot.runId, 'r-att2-fail');
+  assert.equal(issueTrackingPortfolio(withAtt2).triage.devFailures.length, 1);
+  assert.equal(governanceTrackingSummary(withAtt2, 'acme/alpha').failedDevCount, 1);
+
+  // In-memory projection WITHOUT events still blocks attempt-1 green on rerun-failed without guessing the failed attempt.
+  const noEventRerun = deliveryFromRun({
+    runId: 'mem-rerun', repository: 'acme/alpha', flowType: 'single-pr-delivery', status: 'running', currentStep: 'coding',
+    externalRef: 'issue:518', createdAt: '2026-12-10T01:00:00.000Z', updatedAt: '2026-12-10T02:00:00.000Z',
+    context: {issue: 518, pr: 101, sha: SHA_B, ciRunId: 777, ciAttempt: 1, repairHistory: [{sha: SHA_B, reason: 'rerun-failed'}]},
+  }, {checkingCiStep: {status: 'pending'}, recheckingStep: {status: 'pending'}});
+  assert.equal(noEventRerun.ciAttempt, null);
+  assert.equal(noEventRerun.ciFailure, 'rerun-failed');
+  assert.equal(evaluateTaskCandidate(noEventRerun, [att1Green], {...baseRecords, work: {...work, deliveries: [noEventRerun]}}, {defaultBranch: 'main'}).validationStatus, 'unverified');
+
+  const noEventFirstFail = deliveryFromRun({
+    runId: 'mem-ci-fail', repository: 'acme/alpha', flowType: 'single-pr-delivery', status: 'running', currentStep: 'coding',
+    externalRef: 'issue:518', createdAt: '2026-12-10T01:00:00.000Z', updatedAt: '2026-12-10T02:00:00.000Z',
+    context: {issue: 518, pr: 101, sha: SHA_C, ciRunId: null, ciAttempt: null, repairHistory: [{sha: SHA_C, reason: 'ci-failed'}]},
+  }, {checkingCiStep: {status: 'pending'}, recheckingStep: {status: 'pending'}});
+  const firstFailSnap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'r-first-fail', headSha: SHA_D,
+    startedAt: '2026-12-10T02:15:00.000Z',
+    ci: {trigger: 'pull_request', shards: 1, delivery: {repository: 'acme/alpha', event: 'pull_request', pr: 101, runId: '888', attempt: 1, headSha: SHA_C, baseSha: SHA_A, testedSha: SHA_D}},
+    statuses: {'c.ok': 'fail', 'c.edge': 'pass'},
+  });
+  const firstFailRecords = {snapshots: [firstFailSnap], deliveries: [bindDelivery(firstFailSnap, ARTIFACT_DIGEST)], mainlines: [], issues: []};
+  assert.equal(evaluateTaskCandidate(noEventFirstFail, [firstFailSnap], firstFailRecords, {defaultBranch: 'main'}).validationStatus, 'unverified');
+
+  // After moving to a NEW SHA (SHA_D), old failure and old CI runId/attempt do NOT carry over.
+  const newShaRun = deliveryFromRun({
+    runId: 'mem-rerun', repository: 'acme/alpha', flowType: 'single-pr-delivery', status: 'running', currentStep: 'checking_ci',
+    externalRef: 'issue:518', createdAt: '2026-12-10T01:00:00.000Z', updatedAt: '2026-12-10T03:00:00.000Z',
+    context: {issue: 518, pr: 101, sha: SHA_D, publishedSha: SHA_D, ciRunId: 777, ciAttempt: 1, repairHistory: [{sha: SHA_B, reason: 'rerun-failed'}]},
+  }, {checkingCiStep: {status: 'running'}, recheckingStep: {status: 'pending'}});
+  assert.equal(newShaRun.ciFailure, undefined);
+  assert.equal(newShaRun.ciRunId, null);
+  assert.equal(newShaRun.ciAttempt, null);
+});
+
+test('R03: deploy-verify 补偿回滚（compensated）准确呈现已回滚/回滚未核实，不残留在已部署/验收通过', () => {
+  const baseRun = {
+    runId: 'del-r03', repository: 'acme/alpha', flowType: 'single-pr-delivery', status: 'completed', currentStep: 'merging',
+    externalRef: 'issue:518', createdAt: '2026-12-10T01:00:00.000Z', updatedAt: '2026-12-10T02:00:00.000Z', finishedAt: '2026-12-10T02:00:00.000Z',
+    context: {issue: 518, pr: 101, sha: SHA_B, mergeSha: SHA_M, branch: 'feat/r03', baseBranch: 'main'},
+  };
+  const mergeStep = {status: 'completed', output: {mergeSha: SHA_M}};
+
+  const context = {targetSha: SHA_M, previousSha: SHA_A, stagingEnv: 'staging', prodEnv: 'prod'};
+  const rejection = deployVerifyFlow.onTransition({...baseRun, context}, [], [], {
+    type: 'wait.resolved', stepId: 'approve_prod', wait: {resolution: {action: 'reject'}},
+  });
+  assert.equal(rejection.triggerCompensate.failedStepId, 'deploy_staging');
+
+  // 1. Confirmed rollback: scheduler saves compensate step with status === 'compensated' & output.restoredSha === previousSha.
+  const compensatedDelivery = deliveryFromRun(baseRun, {
+    mergeStep,
+    deployRuns: [{
+      run: {
+        runId: 'dep-r03-ok', status: 'failed', updatedAt: '2026-12-10T02:30:00.000Z',
+        context: {...context, ...rejection.setContext},
+      },
+      steps: [
+        {stepId: 'deploy_staging', status: 'completed', output: {deployedSha: SHA_M}},
+        {stepId: 'verify_staging', status: 'completed', output: {passed: true}},
+        {stepId: 'rollback_staging', status: 'compensated', output: {environment: 'staging', restoredSha: SHA_A}},
+      ],
+    }],
+  });
+  assert.equal(compensatedDelivery.deploy.length, 2);
+  assert.equal(compensatedDelivery.deploy[0].rollbackReason, 'prod-approval-rejected');
+  assert.equal(compensatedDelivery.deploy[0].deployStatus, 'rolled-back');
+  assert.equal(compensatedDelivery.deploy[0].verifyStatus, 'rolled-back');
+  assert.equal(compensatedDelivery.deploy[0].restoredSha, SHA_A);
+  assert.equal(compensatedDelivery.deploy[0].priorVerifyStatus, 'passed');
+
+  const html = postMergeReviewPanel({
+    pendingReviewByRepo: new Map([['acme/alpha', [{
+      key: 'issue:acme/alpha#518', repository: 'acme/alpha', issue: 518, title: '#518 回滚验收',
+      status: 'waiting', verifiedCount: 0, totalPrs: 1, multiPrPending: false, hasActiveBranches: false,
+      items: [{task: compensatedDelivery, verification: {status: 'waiting', reason: '等待主线报告', checks: []}}],
+    }]]]),
+  });
+  assert.match(html, /已回滚/);
+  assert.match(html, /回滚后恢复/);
+  assert.match(html, /恢复至 aaaaaaaaa/);
+  assert.doesNotMatch(html, /已部署/);
+
+  // 2. Unverified / failed rollback must NEVER show deployed/passed.
+  const unverifiedRollback = deliveryFromRun(baseRun, {
+    mergeStep,
+    deployRuns: [{
+      run: {
+        runId: 'dep-r03-bad', status: 'failed', updatedAt: '2026-12-10T02:35:00.000Z',
+        context: {targetSha: SHA_M, previousSha: SHA_A, stagingEnv: 'staging'},
+      },
+      steps: [
+        {stepId: 'deploy_staging', status: 'completed', output: {deployedSha: SHA_M}},
+        {stepId: 'verify_staging', status: 'completed', output: {passed: true}},
+        {stepId: 'rollback_staging', status: 'failed', output: {error: 'timeout'}},
+      ],
+    }],
+  });
+  assert.equal(unverifiedRollback.deploy[0].deployStatus, 'rollback-unverified');
+  assert.equal(unverifiedRollback.deploy[0].verifyStatus, 'unknown');
+});
+
+test('R05: 工单归属冲突（linkStatus=unverified）即使 PR/SHA/CI 全命中也不得显示当前通过，失败不隐藏', () => {
+  const conflictedTask = deliveryFromRun({
+    runId: 'conflict-518', repository: 'acme/alpha', flowType: 'single-pr-delivery', status: 'running', currentStep: 'checking_ci',
+    externalRef: 'issue:518', createdAt: '2026-12-10T01:00:00.000Z', updatedAt: '2026-12-10T02:00:00.000Z',
+    context: {issue: 519, pr: 101, sha: SHA_B, branch: 'feat/conflict', ciRunId: 501, ciAttempt: 1},
+  });
+  assert.equal(conflictedTask.linkStatus, 'unverified');
+  assert.equal(conflictedTask.issue, null);
+
+  const delivery = {repository: 'acme/alpha', event: 'pull_request', pr: 101, runId: '501', attempt: 1, headSha: SHA_B, baseSha: SHA_A, testedSha: SHA_M};
+  const greenSnap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'r-green', headSha: SHA_M,
+    startedAt: '2026-12-10T02:10:00.000Z',
+    ci: {trigger: 'pull_request', shards: 1, delivery},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  const greenRecords = {snapshots: [greenSnap], deliveries: [bindDelivery(greenSnap, ARTIFACT_DIGEST)], mainlines: [], issues: []};
+  const greenEval = evaluateTaskCandidate(conflictedTask, [greenSnap], greenRecords, {defaultBranch: 'main'});
+  assert.equal(greenEval.validationStatus, 'unverified');
+  assert.equal(greenEval.matched, null);
+  assert.equal(greenEval.latest?.snapshot.runId, 'r-green');
+
+  // Failing report on conflicted task is STILL reported as failed (never hidden).
+  const failSnap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'r-fail', headSha: SHA_M,
+    startedAt: '2026-12-10T02:15:00.000Z',
+    ci: {trigger: 'pull_request', shards: 1, delivery},
+    statuses: {'c.ok': 'pass', 'c.edge': 'fail'},
+  });
+  const failRecords = {snapshots: [failSnap], deliveries: [bindDelivery(failSnap, ARTIFACT_DIGEST)], mainlines: [], issues: []};
+  assert.equal(evaluateTaskCandidate(conflictedTask, [failSnap], failRecords, {defaultBranch: 'main'}).validationStatus, 'failed');
+});
+
+test('R08/R09/R10: 整改任务核实真实候选与新增用例保护、仅 findingIds 验收要求整文件证据、多仓异常按仓隔离', () => {
+  // --- R08: Remediation task must verify real pre-merge candidate & protectionChanged(candidate, current) ---
+  const remTaskId = 'qc-' + 'a'.repeat(64);
+  const srcMain = makeSnapshot({
+    repository: 'acme/alpha', runId: 'rem-src', headSha: SHA_A,
+    startedAt: '2026-12-10T01:00:00.000Z',
+    statuses: {'c.ok': 'pass', 'c.edge': 'fail'},
+  });
+  const extraCase = {id: 'c.added', name: 'added remediation case', level: 'L1', file: 'test/core.test.mjs', behaviorIds: ['b.edge']};
+  const candDelivery = {repository: 'acme/alpha', event: 'pull_request', pr: 120, runId: '901', attempt: 1, headSha: SHA_B, baseSha: SHA_A, testedSha: SHA_C};
+  const remCand = makeSnapshot({
+    repository: 'acme/alpha', runId: 'rem-cand', headSha: SHA_C,
+    startedAt: '2026-12-10T02:00:00.000Z',
+    ci: {trigger: 'pull_request', shards: 1, delivery: candDelivery},
+    catalogOpts: {extraCases: [extraCase]},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass', 'c.added': 'pass'},
+  });
+  // Mainline dropped the candidate-added case c.added, even though original c.edge passed!
+  const mainDropped = makeSnapshot({
+    repository: 'acme/alpha', runId: 'rem-main-drop', headSha: SHA_M,
+    startedAt: '2026-12-10T04:00:00.000Z',
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  const mainComplete = makeSnapshot({
+    repository: 'acme/alpha', runId: 'rem-main-ok', headSha: SHA_M,
+    startedAt: '2026-12-10T04:00:00.000Z',
+    catalogOpts: {extraCases: [extraCase]},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass', 'c.added': 'pass'},
+  });
+  const remEntry = {
+    taskId: remTaskId, repository: 'acme/alpha', action: 'deliver', status: 'completed',
+    groupId: 'test.c_dedge', findingIds: ['test.c_dedge'], sourceRunId: 'rem-src',
+    headSha: SHA_A, catalogDigest: srcMain.catalogDigest, branch: 'main',
+    issue: 518, pr: 120, sha: SHA_B, mergeSha: SHA_M,
+    updatedAt: '2026-12-10T03:00:00.000Z', finishedAt: '2026-12-10T03:00:00.000Z',
+  };
+  const remWorkTask = makeDelivery({
+    runId: remTaskId, kind: 'remediation', remediationTaskId: remTaskId, status: 'completed',
+    issue: 518, pr: 120, sha: SHA_B, ciRunId: 901, ciAttempt: 1,
+    mergeSha: SHA_M, mergeState: 'merged', finishedAt: '2026-12-10T03:00:00.000Z',
+  });
+
+  // R08-a: Missing pre-merge candidate -> review (NOT archived).
+  const remNoCand = verifyMergedDelivery(remWorkTask, {
+    snapshots: [srcMain, mainComplete], deliveries: [],
+    mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: '2026-12-10T04:05:00.000Z', status: 'verified'}],
+    remediation: {tasks: [remEntry]}, issues: [],
+  });
+  assert.equal(remNoCand.status, 'review');
+  assert.equal(remNoCand.archived, false);
+
+  for (const receipts of [[], [bindDelivery(remCand, ARTIFACT_DIGEST)]]) {
+    const main = structuredClone(mainComplete);
+    if (receipts.length) main.files[0].wholeFile = false;
+    const result = verifyMergedDelivery(remWorkTask, {
+      snapshots: [srcMain, remCand, main], deliveries: receipts,
+      mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: '2026-12-10T04:05:00.000Z', status: 'verified'}],
+      remediation: {tasks: [remEntry]}, issues: [],
+    });
+    assert.equal(result.archived, false);
+  }
+
+  // R08-b: Candidate-added case dropped before mainline -> review (NOT archived).
+  const remDrop = verifyMergedDelivery(remWorkTask, {
+    snapshots: [srcMain, remCand, mainDropped], deliveries: [bindDelivery(remCand, ARTIFACT_DIGEST)],
+    mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: '2026-12-10T04:05:00.000Z', status: 'verified'}],
+    remediation: {tasks: [remEntry]}, issues: [],
+  });
+  assert.equal(remDrop.status, 'review');
+  assert.equal(remDrop.archived, false);
+
+  // R08-c: Valid clean candidate + all cases preserved -> verified & archived!
+  const remOk = verifyMergedDelivery(remWorkTask, {
+    snapshots: [srcMain, remCand, mainComplete], deliveries: [bindDelivery(remCand, ARTIFACT_DIGEST)],
+    mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: '2026-12-10T04:05:00.000Z', status: 'verified'}],
+    remediation: {tasks: [remEntry]}, issues: [],
+  });
+  assert.equal(remOk.status, 'verified');
+  assert.equal(remOk.archived, true);
+  assert.equal(remOk.candidateRunId, 'rem-cand');
+
+  // --- R09: Ordinary delivery with ONLY scope.findingIds = ['test.c_dedge'] requires wholeFile === true ---
+  const findingOnlyTask = makeDelivery({
+    runId: 'find-only-518', status: 'completed', issue: 518, pr: 120, sha: SHA_B, ciRunId: 901, ciAttempt: 1,
+    mergeSha: SHA_M, mergeState: 'merged', finishedAt: '2026-12-10T03:00:00.000Z',
+    scope: {findingIds: ['test.c_dedge'], sourceRunId: 'rem-src'},
+  });
+  const ordCand = makeSnapshot({
+    repository: 'acme/alpha', runId: 'ord-cand', headSha: SHA_C,
+    startedAt: '2026-12-10T02:00:00.000Z',
+    ci: {trigger: 'pull_request', shards: 1, delivery: candDelivery},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  const mainPartialFile = makeSnapshot({
+    repository: 'acme/alpha', runId: 'main-partial', headSha: SHA_M,
+    startedAt: '2026-12-10T04:00:00.000Z',
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'}, wholeFile: false,
+  });
+  const mainWholeFile = makeSnapshot({
+    repository: 'acme/alpha', runId: 'main-whole', headSha: SHA_M,
+    startedAt: '2026-12-10T04:00:00.000Z',
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'}, wholeFile: true,
+  });
+  const r09Partial = verifyMergedDelivery(findingOnlyTask, {
+    snapshots: [srcMain, ordCand, mainPartialFile], deliveries: [bindDelivery(ordCand, ARTIFACT_DIGEST)],
+    mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: '2026-12-10T04:05:00.000Z', status: 'verified'}],
+    issues: [],
+  });
+  assert.equal(r09Partial.status, 'review');
+  assert.equal(r09Partial.archived, false);
+  assert.match(r09Partial.checks[0].detail, /wholeFile/);
+
+  const r09Whole = verifyMergedDelivery(findingOnlyTask, {
+    snapshots: [srcMain, ordCand, mainWholeFile], deliveries: [bindDelivery(ordCand, ARTIFACT_DIGEST)],
+    mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: '2026-12-10T04:05:00.000Z', status: 'verified'}],
+    issues: [],
+  });
+  assert.equal(r09Whole.status, 'verified');
+  assert.equal(r09Whole.archived, true);
+
+  // --- R10: Attributable corrupt record in Repo A must NOT block Repo B archive or degrade Repo B summary ---
+  const betaSrc = makeSnapshot({repository: 'acme/beta', runId: 'b-src', headSha: SHA_A, startedAt: '2026-12-10T01:00:00.000Z', catalogOpts: {defect: '#518'}, statuses: {'c.ok': 'pass', 'c.edge': 'fail'}});
+  const betaDel = {repository: 'acme/beta', event: 'pull_request', pr: 9, runId: '950', attempt: 1, headSha: SHA_B, baseSha: SHA_A, testedSha: SHA_C};
+  const betaCand = makeSnapshot({repository: 'acme/beta', runId: 'b-cand', headSha: SHA_C, startedAt: '2026-12-10T02:00:00.000Z', catalogOpts: {defect: '#518'}, ci: {trigger: 'pull_request', shards: 1, delivery: betaDel}, statuses: {'c.ok': 'pass', 'c.edge': 'pass'}});
+  const betaMain = makeSnapshot({repository: 'acme/beta', runId: 'b-main', headSha: SHA_M, startedAt: '2026-12-10T04:00:00.000Z', catalogOpts: {defect: '#518'}, statuses: {'c.ok': 'pass', 'c.edge': 'pass'}});
+  const betaTask = makeDelivery({
+    runId: 'beta-518', repository: 'acme/beta', status: 'completed', issue: 518, pr: 9, sha: SHA_B, ciRunId: 950, ciAttempt: 1,
+    mergeSha: SHA_M, mergeState: 'merged', finishedAt: '2026-12-10T03:00:00.000Z',
+  });
+  const isolatedRecords = {
+    snapshots: [betaSrc, betaCand, betaMain],
+    deliveries: [bindDelivery(betaCand, ARTIFACT_DIGEST)],
+    mainlines: [{repository: 'acme/beta', branch: 'main', headSha: SHA_M, observedAt: '2026-12-10T04:05:00.000Z', status: 'verified'}],
+    issues: ['corrupt-alpha.json'],
+    issueRepositories: ['acme/alpha'],
+    work: {schemaVersion: 1, checkedAt: '2026-12-10T04:10:00.000Z', truncated: false, projects: [{repository: 'acme/beta', baseBranch: 'main', state: 'active'}], deliveries: [betaTask]},
+  };
+  assert.equal(dataFreshness(isolatedRecords).degraded, true);
+  assert.equal(dataFreshness(isolatedRecords, 'acme/alpha').degraded, true);
+  assert.equal(dataFreshness(isolatedRecords, 'acme/beta').degraded, false);
+  assert.equal(verifyMergedDelivery(betaTask, isolatedRecords).archived, true);
+  const betaGov = governanceTrackingSummary(isolatedRecords, 'acme/beta');
+  assert.equal(betaGov, null); // no active/pending/local/degraded -> clean!
+
+  // Unknown-owner fault (issueRepositories[0] == null) stays conservatively degraded for every repo.
+  const globalFaultRecords = {...isolatedRecords, issueRepositories: [null]};
+  assert.equal(dataFreshness(globalFaultRecords, 'acme/beta').degraded, true);
+  assert.equal(verifyMergedDelivery(betaTask, globalFaultRecords).archived, false);
+  assert.equal(governanceTrackingSummary(globalFaultRecords, 'acme/beta').degraded, true);
+});
+
+test('R11/R12: 治理中心不借用任务工作树脏状态；部分装配时 contextLinks 保留未链接完整任务与交付标识', () => {
+  // --- R11 ---
+  const baseWork = {schemaVersion: 1, checkedAt: '2026-12-10T03:00:00.000Z', truncated: false, projects: [], deliveries: []};
+  const taskWorktreeRecords = {
+    snapshots: [], mainlines: [], issues: [], work: baseWork,
+    checkouts: {
+      schemaVersion: 1, checkedAt: '2026-12-10T03:00:00.000Z', truncated: false,
+      checkouts: [
+        {repository: 'acme/wt-dirty', defaultBranch: 'main', branch: 'feat/task', headSha: SHA_B, remoteHeadSha: SHA_A, dirty: true, dirtyCount: 4, isLinkedWorktree: true, checkoutRole: 'task-worktree', syncStatus: 'unknown', ahead: null, behind: null, observedAt: '2026-12-10T03:00:00.000Z'},
+        {repository: 'acme/main-dirty', defaultBranch: 'main', branch: 'main', headSha: SHA_A, remoteHeadSha: SHA_A, dirty: true, dirtyCount: 2, isLinkedWorktree: false, checkoutRole: 'mainline-checkout', syncStatus: 'synced', ahead: 0, behind: 0, observedAt: '2026-12-10T03:00:00.000Z'},
+      ],
+    },
+  };
+  const wtSummary = governanceTrackingSummary(taskWorktreeRecords, 'acme/wt-dirty');
+  assert.equal(wtSummary.localRole, 'task-worktree');
+  assert.equal(wtSummary.localStatus, 'unknown');
+  assert.equal(wtSummary.localBranch, null);
+  assert.equal(wtSummary.localDirty, null);
+
+  const mainDirtySummary = governanceTrackingSummary(taskWorktreeRecords, 'acme/main-dirty');
+  assert.equal(mainDirtySummary.localRole, 'mainline-checkout');
+  assert.equal(mainDirtySummary.localStatus, 'synced');
+  assert.equal(mainDirtySummary.localBranch, 'main');
+  assert.equal(mainDirtySummary.localDirty, true);
+
+  // --- R12 ---
+  const partialNone = contextLinks({
+    repository: 'acme/alpha', issue: 518, pr: 12, runId: 'run-518-full-id', deliveryWorkflowId: 'wf-518-full-id',
+    links: {issues: '/xieshu/projects/issues'}, offline: false,
+  });
+  assert.match(partialNone, /GitHub #518/);
+  assert.match(partialNone, /可核对标识 · 任务 run-518-full-id · 交付 wf-518-full-id/);
+
+  const partialOnlyOrch = contextLinks({
+    repository: 'acme/alpha', issue: 518, pr: 12, runId: 'run-518-full-id', deliveryWorkflowId: 'wf-518-full-id',
+    links: {orchestration: '/xieshu/orchestration/'}, offline: false,
+  });
+  assert.match(partialOnlyOrch, /编排看板/);
+  assert.match(partialOnlyOrch, /可核对标识 · 交付 wf-518-full-id/);
+  assert.doesNotMatch(partialOnlyOrch, /可核对标识 · .*任务 run-518-full-id/);
+
+  const partialOnlyDel = contextLinks({
+    repository: 'acme/alpha', issue: 518, pr: 12, runId: 'run-518-full-id', deliveryWorkflowId: 'wf-518-full-id',
+    links: {deliveries: '/xieshu/experiments/deliveries'}, offline: false,
+  });
+  assert.match(partialOnlyDel, /交付记录/);
+  assert.match(partialOnlyDel, /可核对标识 · 任务 run-518-full-id/);
+
+  const fullMount = contextLinks({
+    repository: 'acme/alpha', issue: 518, pr: 12, runId: 'run-518-full-id', deliveryWorkflowId: 'wf-518-full-id',
+    links: {issues: '/xieshu/projects/issues', orchestration: '/xieshu/orchestration/', approvals: '/xieshu/projects/approvals', deliveries: '/xieshu/experiments/deliveries'},
+    offline: false,
+  });
+  assert.doesNotMatch(fullMount, /可核对标识/);
+
+  const offlineLinks = contextLinks({
+    repository: 'acme/alpha', issue: 518, pr: 12, runId: 'run-518-full-id', deliveryWorkflowId: 'wf-518-full-id',
+    links: {orchestration: '/xieshu/orchestration/', deliveries: '/xieshu/experiments/deliveries'},
+    offline: true,
+  });
+  assert.doesNotMatch(offlineLinks, /\/xieshu\//);
+  assert.match(offlineLinks, /可核对标识 · 工单 #518 · PR #12 · 任务 run-518-full-id · 交付 wf-518-full-id/);
+});
+
+test('R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹窗与候选横幅一致、仅接入缺证单列、跨页签不隐式锁定历史基准', async t => {
+  const panel = {innerHTML: '', addEventListener() {}, querySelector: () => null, querySelectorAll: () => []};
+  const notices = {innerHTML: ''};
+  const scope = {textContent: ''};
+  const reload = {hidden: false, disabled: false, addEventListener() {}};
+  const dialog = {innerHTML: '', open: false, addEventListener() {}, showModal() { this.open = true; }, close() { this.open = false; }};
+  const listeners = {};
+  const root = {dataset: {}, addEventListener(type, fn) { listeners[type] = fn; }};
+  const doc = {
+    querySelector(sel) {
+      if (sel === '#panel') return panel;
+      if (sel === '#notices') return notices;
+      if (sel === '#scope') return scope;
+      if (sel === '#reload') return reload;
+      if (sel === '#evidence') return dialog;
+      if (sel === '#quality' || sel === 'main#quality') return root;
+      return null;
+    },
+  };
+  const location = {hash: '', search: '', href: 'http://127.0.0.1/xieshu/quality/'};
+  const win = {
+    addEventListener(type, fn) { listeners[type] = fn; },
+    scrollTo() {},
+    history: {replaceState(_s, _t, url) { if (String(url).startsWith('#')) location.hash = String(url); }},
+  };
+  const mainSnap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'm-1', headSha: SHA_A,
+    startedAt: '2026-12-10T01:00:00.000Z',
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  // Earlier PR run (attempt 1) + newer PR run (attempt 1 on same SHA_B while task expects attempt 2!) + local dev run.
+  const delAtt1 = {repository: 'acme/alpha', event: 'pull_request', pr: 101, runId: '777', attempt: 1, headSha: SHA_B, baseSha: SHA_A, testedSha: SHA_M};
+  const prOldSnap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'd-0', headSha: SHA_M,
+    startedAt: '2026-12-10T01:30:00.000Z',
+    ci: {trigger: 'pull_request', shards: 1, delivery: {...delAtt1, runId: '770'}},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  const prAtt1Snap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'd-att1', headSha: SHA_M,
+    startedAt: '2026-12-10T02:00:00.000Z',
+    ci: {trigger: 'pull_request', shards: 1, delivery: delAtt1},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  const localDevSnap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'd-local', headSha: SHA_B,
+    startedAt: '2026-12-10T02:10:00.000Z',
+    round: {kind: 'development', branch: 'xieshu/issue-518-r04'},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  const payload = {
+    snapshots: [mainSnap, prOldSnap, prAtt1Snap, localDevSnap],
+    deliveries: [bindDelivery(prOldSnap, ARTIFACT_DIGEST), bindDelivery(prAtt1Snap, ARTIFACT_DIGEST)],
+    mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_A, observedAt: '2026-12-10T01:00:00.000Z', status: 'verified'}],
+    businessBaselines: [makeBaseline('acme/alpha')],
+    issues: [],
+    work: {
+      schemaVersion: 1,
+      checkedAt: '2026-12-10T03:00:00.000Z',
+      truncated: false,
+      projects: [
+        {repository: 'acme/alpha', baseBranch: 'main', state: 'active'},
+        {repository: 'acme/enrolled-only', baseBranch: 'main', state: 'active'},
+      ],
+      deliveries: [
+        makeDelivery({runId: 'task-r04', issue: 518, pr: 101, branch: 'xieshu/issue-518-r04', sha: SHA_B, ciRunId: 777, ciAttempt: 2}),
+      ],
+    },
+  };
+  const fetchMock = async () => ({ok: true, json: async () => payload});
+  for (const [k, v] of Object.entries({document: doc, location, window: win, fetch: fetchMock})) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, k);
+    Object.defineProperty(globalThis, k, {value: v, configurable: true});
+    t.after(() => before ? Object.defineProperty(globalThis, k, before) : delete globalThis[k]);
+  }
+  await import('../packages/quality-center/client/quality.js?r01467=' + Date.now());
+  const route = hash => { location.hash = hash.startsWith('#') ? hash : '#' + hash; listeners.hashchange(); };
+  const click = (action, value = '') => {
+    listeners.click({target: {closest: () => ({dataset: {action, value}})}});
+    route(location.hash);
+  };
+
+  // R06: Overview shows enrolled-only repo in missing section & triage count without polluting pass-rate denominator.
+  assert.match(panel.innerHTML, /缺少主线证据 · 1 个项目.*acme\/enrolled-only/s);
+  assert.match(panel.innerHTML, /已取得主线回执<\/span><strong>1 \/ 2<\/strong>/);
+
+  // R01: Direct mainline project detail & switching back from developing succeed with zero ReferenceError.
+  route('#repo=acme%2Falpha&kind=mainline');
+  assert.match(panel.innerHTML, /<dt>运行号<\/dt><dd>m-1<\/dd>/);
+  click('viewMode', 'developing');
+  click('viewMode', 'mainline');
+  assert.match(panel.innerHTML, /<dt>运行号<\/dt><dd>m-1<\/dd>/);
+
+  // R04 & R07: Open Issue #518 (attempt-1 report while task expects attempt-2).
+  click('openIssue', JSON.stringify({repo: 'acme/alpha', ticket: 518, workTask: 'task-r04', branch: 'xieshu/issue-518-r04', run: 'd-att1'}));
+  assert.match(panel.innerHTML, /data-candidate-mismatch="true"/);
+  assert.match(panel.innerHTML, /对照同仓已核实远程主线/);
+  assert.equal(new URLSearchParams(location.hash.slice(1)).has('base'), false);
+
+  // R07: Switch tab to features -> MUST NOT inject base=d-0 into hash, MUST stay comparing against remote mainline!
+  click('tab', 'features');
+  assert.equal(new URLSearchParams(location.hash.slice(1)).has('base'), false);
+  assert.match(panel.innerHTML, /对照同仓已核实远程主线/);
+
+  // R04: Open case dialog on stale attempt-1 report -> MUST NOT claim "与当前候选一致", and MUST show report CI #777 / #1 + task CI #777 / #2!
+  click('case', 'c.ok');
+  assert.equal(dialog.open, true);
+  assert.equal(new URLSearchParams(location.hash.slice(1)).has('base'), false);
+  assert.doesNotMatch(dialog.innerHTML, /与当前候选一致/);
+  assert.match(dialog.innerHTML, /未绑定为当前候选权威依据/);
+  assert.match(dialog.innerHTML, /报告 CI 运行 \/ 尝试<\/dt><dd>#777 \/ #1<\/dd>/);
+  assert.match(dialog.innerHTML, /任务预期 CI<\/dt><dd>#777 \/ #2<\/dd>/);
+
+  // R04: Same-SHA local development snapshot dialog ALSO refuses to claim matched!
+  route('#repo=acme%2Falpha&view=developing&ticket=518&workTask=task-r04&branch=xieshu%2Fissue-518-r04&run=d-local&kind=development&case=c.ok');
+  assert.equal(dialog.open, true);
+  assert.doesNotMatch(dialog.innerHTML, /与当前候选一致/);
+  assert.match(dialog.innerHTML, /未绑定为当前候选权威依据/);
+
+  // R07: Explicit manual base=d-0 IS preserved across tab switches and cleared by defaultBase.
+  route('#repo=acme%2Falpha&view=developing&ticket=518&workTask=task-r04&run=d-att1&kind=pr&base=d-0');
+  assert.match(panel.innerHTML, /手动对照同仓更早轮次/);
+  click('tab', 'components');
+  assert.equal(new URLSearchParams(location.hash.slice(1)).get('base'), 'd-0');
+  assert.match(panel.innerHTML, /手动对照同仓更早轮次/);
+  click('defaultBase', '');
+  assert.equal(new URLSearchParams(location.hash.slice(1)).has('base'), false);
+  assert.match(panel.innerHTML, /对照同仓已核实远程主线/);
+
+  // A prior PR run is still available when the verified pointer disappears.
+  payload.mainlines.length = 0;
+  route('#repo=acme%2Falpha&view=developing&ticket=518&workTask=task-r04&run=d-att1&kind=pr');
+  for (const [action, value] of [['tab', 'features'], ['case', 'c.ok']]) {
+    click(action, value);
+    assert.equal(new URLSearchParams(location.hash.slice(1)).has('base'), false);
+    assert.match(panel.innerHTML, /远程主线尚未核对/);
+  }
 });

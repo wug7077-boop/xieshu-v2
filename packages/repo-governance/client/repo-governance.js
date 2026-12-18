@@ -158,7 +158,11 @@ function trackingSummaryText(tracking) {
     parts.push(`开发中 ${tracking.developingCount}` + (tracking.failedDevCount ? `（失败 ${tracking.failedDevCount}）` : ''));
   }
   if (tracking.pendingReviewCount) parts.push(`待主线复核 ${tracking.pendingReviewCount}`);
-  if (tracking.localBranch || tracking.localStatus !== 'unknown') {
+  if (tracking.localRole === 'task-worktree') {
+    parts.push('本地主线 未知（独立任务工作树）');
+  } else if (tracking.localRole === 'other-branch') {
+    parts.push('本地主线 未知（当前非默认分支）');
+  } else if (tracking.localBranch || tracking.localStatus !== 'unknown') {
     const syncText = LOCAL_SYNC_LABELS[tracking.localStatus] ?? '未知';
     const dirtyText = tracking.localDirty === true ? ' · 有未提交修改' : '';
     parts.push(`本地主线${tracking.localBranch ? ' ' + tracking.localBranch : ''} ${syncText}${dirtyText}`);

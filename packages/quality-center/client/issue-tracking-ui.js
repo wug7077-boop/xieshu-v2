@@ -4,6 +4,7 @@ import {badge,button,empty,esc,runLabel,select,short,stat,table,toolbar,when} fr
 import {roundKind,roundLabels} from './projection.js';
 import {
   candidateStateLabels,
+  describeRunCandidateMatch,
   syncStatusLabels,
   taskStageLabel,
   verificationLabels,
@@ -14,6 +15,7 @@ const deployLabels = {
   deployed: ['已部署', 'good'],
   failed: ['部署失败', 'bad'],
   'rolled-back': ['已回滚', 'warn'],
+  'rollback-unverified': ['回滚未核实', 'warn'],
   unknown: ['状态未知', 'warn'],
 };
 
@@ -31,6 +33,8 @@ const safeRunId = id => typeof id === 'string' && /^[\w][\w.-]{0,127}$/.test(id)
 export function contextLinks({repository, issue, runId, pr, deliveryWorkflowId, links = {}, offline = false}) {
   const parts = [];
   const validRepo = safeRepo(repository);
+  let linkedOrchestration = false;
+  let linkedDeliveries = false;
   if (!offline && validRepo) {
     if (issue && links.issues === '/xieshu/projects/issues') {
       const q = new URLSearchParams({repo: repository, issue: String(issue)});
@@ -39,6 +43,7 @@ export function contextLinks({repository, issue, runId, pr, deliveryWorkflowId, 
     if (runId && safeRunId(runId) && links.orchestration === '/xieshu/orchestration/') {
       const q = new URLSearchParams({repo: repository});
       parts.push('<a class="chip" href="' + esc(links.orchestration + '?' + q + '#run=' + encodeURIComponent(runId)) + '">编排看板 ↗</a>');
+      linkedOrchestration = true;
     }
     if (links.approvals === '/xieshu/projects/approvals') {
       const q = new URLSearchParams({repo: repository});
@@ -47,6 +52,7 @@ export function contextLinks({repository, issue, runId, pr, deliveryWorkflowId, 
     if (links.deliveries === '/xieshu/experiments/deliveries') {
       const q = new URLSearchParams({repo: repository, ...(deliveryWorkflowId ? {delivery: deliveryWorkflowId} : {})});
       parts.push('<a class="chip" href="' + esc(links.deliveries + '?' + q) + '">交付记录 ↗</a>');
+      linkedDeliveries = true;
     }
   }
   if (validRepo && issue) {
@@ -57,16 +63,23 @@ export function contextLinks({repository, issue, runId, pr, deliveryWorkflowId, 
     parts.push('<a class="chip" href="' + esc('https://github.com/' + repository + '/pull/' + pr) +
       '" target="_blank" rel="noreferrer">PR #' + esc(pr) + ' ↗</a>');
   }
-  const ids = [
+  const allIds = [
     issue ? '工单 #' + issue : null,
     pr ? 'PR #' + pr : null,
     runId ? '任务 ' + runId : null,
     deliveryWorkflowId ? '交付 ' + deliveryWorkflowId : null,
   ].filter(Boolean);
-  const offlineHint = offline || !parts.length
-    ? '<span class="sub">可核对标识 · ' + esc(ids.join(' · ') || repository) + '</span>'
+  const missingIds = [
+    runId && !linkedOrchestration ? '任务 ' + runId : null,
+    deliveryWorkflowId && !linkedDeliveries ? '交付 ' + deliveryWorkflowId : null,
+  ].filter(Boolean);
+  const idText = (offline || !parts.length)
+    ? (allIds.join(' · ') || repository)
+    : missingIds.length ? missingIds.join(' · ') : '';
+  const idHint = idText
+    ? '<span class="sub">可核对标识 · ' + esc(idText) + '</span>'
     : '';
-  return '<div class="flex context-links">' + parts.join('') + offlineHint + '</div>';
+  return '<div class="flex context-links">' + parts.join('') + idHint + '</div>';
 }
 
 export function viewModeBar(activeView, {mainline = 0, developing = 0, localMainline = 0, history = 0} = {}) {
@@ -339,11 +352,19 @@ function renderDeployStage(deploys) {
   }
   const depHtml = deploys.map(d => {
     const [lbl, tone] = deployLabels[d.deployStatus] ?? ['未知', 'warn'];
-    return '<div>' + esc(d.environment) + ' · ' + badge(lbl, tone) + ' <small>' + esc(short(d.targetSha)) + '</small></div>';
+    const extra = [
+      short(d.targetSha),
+      d.restoredSha ? '恢复至 ' + short(d.restoredSha) : null,
+      d.rollbackReason ? '原因：' + d.rollbackReason : null,
+    ].filter(Boolean).join(' · ');
+    return '<div>' + esc(d.environment) + ' · ' + badge(lbl, tone) + ' <small>' + esc(extra) + '</small></div>';
   }).join('');
   const verHtml = deploys.map(d => {
     const [lbl, tone] = envVerifyLabels[d.verifyStatus] ?? ['未知', 'warn'];
-    return '<div>' + esc(d.environment) + ' · ' + badge(lbl, tone) + ' <small>' + esc(when(d.updatedAt)) + '</small></div>';
+    const priorNote = d.priorVerifyStatus && (d.deployStatus === 'rolled-back' || d.deployStatus === 'rollback-unverified')
+      ? ' · 回滚前' + (envVerifyLabels[d.priorVerifyStatus]?.[0] ?? d.priorVerifyStatus)
+      : '';
+    return '<div>' + esc(d.environment) + ' · ' + badge(lbl, tone) + ' <small>' + esc(when(d.updatedAt) + priorNote) + '</small></div>';
   }).join('');
   return '<div class="stage-box"><small>部署</small>' + depHtml + '</div>' +
     '<div class="stage-box"><small>环境验收</small>' + verHtml + '</div>';
@@ -508,47 +529,21 @@ export function historyIssuesPanel(tracking, {repository = null, records, links 
   return issueSection + legacySection;
 }
 
-export function issueContextBar({repository, group, selectedItem, current, links = {}, offline = false}) {
+export function issueContextBar({repository, group, selectedItem, current, records = {}, links = {}, offline = false}) {
   if (!group && !selectedItem) return '';
   const item = selectedItem ?? group?.primary ?? null;
   const task = item?.task ?? null;
   const title = group?.title ?? (task?.issue ? '#' + task.issue + (task.title ? ' ' + task.title : '') : (task?.prTitle ?? item?.branch ?? '开发上下文'));
-  const candidate = item?.candidate;
   const currentKind = current ? roundLabels[roundKind(current)] : '暂无测试';
+  const matchInfo = describeRunCandidateMatch(item, current, records);
 
   let matchBanner = '';
-  if (task) {
-    if (!task.sha) {
-      matchBanner = '<div class="note warn" data-candidate-mismatch="true"><strong>当前候选提交未知：</strong>' +
-        esc(candidate?.matchNote ?? '任务缺少当前候选完整 SHA，历史轮次仅供参考。') + '</div>';
-    } else if (!current) {
-      matchBanner = '<div class="note warn">当前候选 <code>' + esc(task.sha) + '</code> 尚无匹配的测试快照。</div>';
-    } else if (candidate?.matched && candidate.matched.snapshot.runId === current.runId) {
-      if (current.dirty || current.checkoutChanged) {
-        matchBanner = '<div class="note warn" data-candidate-mismatch="true">当前轮次检出存在本地修改或变化，不能代表干净的当前候选 <code>' + esc(short(task.sha)) + '</code>。</div>';
-      } else if (candidate.validationStatus === 'failed') {
-        matchBanner = '<div class="note warn" data-candidate-matched="true"><strong>受测版本与当前候选一致，但测试失败：</strong>' +
-          esc(candidate.matchNote) + '</div>';
-      } else if (candidate.validationStatus === 'passed') {
-        matchBanner = '<div class="note good-note" data-candidate-matched="true">受测版本、候选 SHA 与 CI 运行/尝试均与当前任务一致 · <code>' + esc(task.sha) + '</code></div>';
-      } else {
-        matchBanner = '<div class="note warn" data-candidate-mismatch="true">' + esc(candidate.matchNote) + '</div>';
-      }
-    } else {
-      const snapInfo = candidate?.snapshots?.find(s => s.snapshot.runId === current.runId)
-        ?? candidate?.unverifiedSnapshots?.find(s => s.snapshot.runId === current.runId);
-      const testedCandidateSha = snapInfo?.candidateSha ?? current.headSha;
-      if (testedCandidateSha !== task.sha) {
-        matchBanner = '<div class="note warn" data-candidate-mismatch="true"><strong>候选已变化 · 旧绿灯不能代表新候选：</strong>' +
-          '当前查看轮次受测候选为 <code>' + esc(short(testedCandidateSha)) + '</code>，与当前任务最新候选 <code>' +
-          esc(short(task.sha)) + '</code> 不一致。</div>';
-      } else {
-        matchBanner = '<div class="note warn" data-candidate-mismatch="true"><strong>当前查看轮次未绑定为权威通过依据：</strong>' +
-          esc(candidate?.matchNote ?? '非当前候选对应的已核对 CI 运行/尝试，保留历史供核对。') + '</div>';
-      }
-    }
-  } else if (item?.unverifiedLink) {
-    matchBanner = '<div class="note warn" data-candidate-mismatch="true">该轮次未关联受管任务或关联待核对，仅按分支/PR 呈现历史，不能代表当前候选通过。</div>';
+  if (matchInfo) {
+    const cls = matchInfo.tone === 'good' ? 'note good-note' : 'note warn';
+    const attr = matchInfo.matched ? ' data-candidate-matched="true"' : ' data-candidate-mismatch="true"';
+    matchBanner = '<div class="' + cls + '"' + attr + '>' +
+      (matchInfo.bannerTitle ? '<strong>' + esc(matchInfo.bannerTitle) + '</strong>' : '') +
+      esc(matchInfo.bannerBody) + '</div>';
   }
 
   const branchSwitch = group && group.items.length > 1
@@ -565,13 +560,17 @@ export function issueContextBar({repository, group, selectedItem, current, links
       }).join(' ') + '</div>'
     : '';
 
+  const reportCiLabel = matchInfo?.reportCiRunId
+    ? '#' + matchInfo.reportCiRunId + (matchInfo.reportCiAttempt ? ' / #' + matchInfo.reportCiAttempt : '')
+    : null;
   const facts = [
     ['Issue / 上下文', title],
     ['来源', currentKind],
     ['受测提交', current?.headSha ?? '暂无'],
     ['测试运行号', current?.runId ?? '暂无'],
+    ...(reportCiLabel ? [['报告 CI / 尝试', reportCiLabel]] : []),
     ...(task?.sha ? [['当前候选', task.sha]] : []),
-    ...(task?.ciRunId ? [['CI 运行 / 尝试', '#' + task.ciRunId + (task.ciAttempt ? ' / #' + task.ciAttempt : '')]] : []),
+    ...(task?.ciRunId ? [['任务 CI / 尝试', '#' + task.ciRunId + (task.ciAttempt ? ' / #' + task.ciAttempt : '')]] : []),
     ...(task ? [['任务阶段', taskStageLabel(task)]] : []),
   ];
 

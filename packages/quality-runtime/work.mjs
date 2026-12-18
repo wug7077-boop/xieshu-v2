@@ -85,12 +85,24 @@ function normalizeScope(value) {
 
 function normalizeDeploy(row) {
   check(row && typeof row === 'object' && !Array.isArray(row));
-  const {runId, environment, targetSha, deployStatus, verifyStatus, updatedAt} = row;
+  const {
+    runId, environment, targetSha, deployStatus, verifyStatus,
+    restoredSha = null, priorVerifyStatus = null, rollbackReason = null, updatedAt,
+  } = row;
   check(id(runId) && text(environment, 64) && sha(targetSha) &&
-    ['pending', 'deployed', 'failed', 'rolled-back', 'unknown'].includes(deployStatus) &&
+    ['pending', 'deployed', 'failed', 'rolled-back', 'rollback-unverified', 'unknown'].includes(deployStatus) &&
     ['pending', 'passed', 'failed', 'rolled-back', 'unknown'].includes(verifyStatus) &&
+    (restoredSha === null || sha(restoredSha)) &&
+    (priorVerifyStatus === null || ['pending', 'passed', 'failed'].includes(priorVerifyStatus)) &&
+    (rollbackReason === null || text(rollbackReason, 160)) &&
     time(updatedAt));
-  return {runId, environment, targetSha, deployStatus, verifyStatus, updatedAt};
+  return {
+    runId, environment, targetSha, deployStatus, verifyStatus,
+    ...(restoredSha && {restoredSha}),
+    ...(priorVerifyStatus && {priorVerifyStatus}),
+    ...(rollbackReason && {rollbackReason}),
+    updatedAt,
+  };
 }
 
 function normalizeProject(row) {
@@ -107,7 +119,7 @@ export function normalizeDeliveryWork(row) {
     runId, rootRunId, parentRunId = null, repository, flowType, kind = 'delivery',
     status, step = null, issue = null, title = null, pr = null, prTitle = null,
     branch = null, baseBranch = null, sha: candidate = null, baseSha = null,
-    ciRunId = null, ciAttempt = null,
+    ciRunId = null, ciAttempt = null, ciFailure = null,
     mergeSha = null, mergeState = 'none', linkStatus = 'verified', ancestorOf = null,
     deliveryWorkflowId = null, waitKind = null, remediationTaskId = null,
     scope = null, deploy = [], createdAt, updatedAt, finishedAt = null,
@@ -120,6 +132,7 @@ export function normalizeDeliveryWork(row) {
     (branch === null || branchName(branch)) && (baseBranch === null || branchName(baseBranch)) &&
     (candidate === null || sha(candidate)) && (baseSha === null || sha(baseSha)) &&
     (ciRunId === null || positive(ciRunId)) && (ciAttempt === null || positive(ciAttempt)) &&
+    (ciFailure === null || ['ci-failed', 'rerun-failed'].includes(ciFailure)) &&
     mergeStates.includes(mergeState) && linkStatuses.includes(linkStatus) &&
     (mergeSha === null || (pr && candidate && sha(mergeSha) && mergeState === 'merged' && status === 'completed')) &&
     (mergeState !== 'merged' || (pr && candidate && sha(mergeSha) && status === 'completed')) &&
@@ -133,7 +146,7 @@ export function normalizeDeliveryWork(row) {
   return {
     runId, rootRunId, parentRunId, repository, flowType, kind, status, step,
     issue, title, pr, prTitle, branch, baseBranch, sha: candidate, baseSha,
-    ciRunId, ciAttempt,
+    ciRunId, ciAttempt, ...(ciFailure && {ciFailure}),
     mergeSha, mergeState, linkStatus, ancestorOf, deliveryWorkflowId, waitKind,
     remediationTaskId, ...(cleanScope && {scope: cleanScope}),
     deploy: deploy.map(normalizeDeploy),
@@ -201,17 +214,36 @@ function deployReceiptFromRun(run, stepsList) {
     const rb = stepMap.get(rollbackId);
     let deployStatus = 'pending';
     let verifyStatus = 'pending';
-    if (rb?.status === 'completed') {
-      deployStatus = 'rolled-back';
-      verifyStatus = 'rolled-back';
+    let restoredSha = null;
+    let priorVerifyStatus = null;
+    const rollbackReason = sanitizeLabel(ctx.rollbackReason, 160);
+    const rawVerify = ver?.status === 'completed' ? 'passed' : ver?.status === 'failed' ? 'failed' : 'pending';
+    // Compensate steps succeed with status 'compensated' (scheduler.mjs:624). Never leave
+    // an environment showing deployed/passed once compensation has been scheduled or executed.
+    if (rb) {
+      if (dep?.status === 'completed') priorVerifyStatus = rawVerify;
+      if (rb.status === 'compensated' || rb.status === 'completed') {
+        const expectedPrev = sha(ctx.previousSha) ? ctx.previousSha : null;
+        const observedRestored = sha(rb.output?.restoredSha) ? rb.output.restoredSha : null;
+        const confirmed = Boolean(expectedPrev && observedRestored === expectedPrev && rb.output.environment === envName);
+        if (confirmed) {
+          deployStatus = 'rolled-back';
+          verifyStatus = 'rolled-back';
+          restoredSha = observedRestored;
+        } else {
+          deployStatus = 'rollback-unverified';
+          verifyStatus = 'unknown';
+        }
+      } else {
+        deployStatus = 'rollback-unverified';
+        verifyStatus = 'unknown';
+      }
     } else if (dep?.status === 'failed') {
       deployStatus = 'failed';
       verifyStatus = 'unknown';
     } else if (dep?.status === 'completed') {
       deployStatus = dep.output?.deployedSha === ctx.targetSha ? 'deployed' : 'unknown';
-      if (ver?.status === 'completed') verifyStatus = 'passed';
-      else if (ver?.status === 'failed') verifyStatus = 'failed';
-      else verifyStatus = 'pending';
+      verifyStatus = rawVerify;
     }
     envs.push(normalizeDeploy({
       runId: run.runId,
@@ -219,12 +251,51 @@ function deployReceiptFromRun(run, stepsList) {
       targetSha: ctx.targetSha,
       deployStatus,
       verifyStatus,
+      restoredSha,
+      priorVerifyStatus,
+      ...(rb && rollbackReason && {rollbackReason}),
       updatedAt: run.updatedAt,
     }));
   };
   checkEnv(ctx.stagingEnv ?? 'staging', 'deploy_staging', 'verify_staging', 'rollback_staging');
   if (ctx.prodEnv) checkEnv(ctx.prodEnv, 'deploy_prod', 'verify_prod', 'rollback_prod');
   return envs;
+}
+
+function latestCiFailureFromEvents(events, candidateSha) {
+  if (!Array.isArray(events) || !events.length) return null;
+  let sinceIndex = -1;
+  let trackedSha = null;
+  for (let i = 0; i < events.length; i++) {
+    const ev = events[i];
+    if (ev?.eventType !== 'step.completed') continue;
+    const out = ev.data?.output;
+    if (ev.stepId === 'coding' && sha(out?.sha)) {
+      if (out.sha !== trackedSha) {
+        sinceIndex = i;
+        trackedSha = out.sha;
+      }
+    } else if ((ev.stepId === 'checking_ci' || ev.stepId === 'rechecking') && out?.verdict === 'drifted' && sha(out?.nextSha)) {
+      if (out.nextSha !== trackedSha) {
+        sinceIndex = i;
+        trackedSha = out.nextSha;
+      }
+    }
+  }
+  if (!trackedSha || trackedSha !== candidateSha) return null;
+  for (let i = events.length - 1; i > sinceIndex; i--) {
+    const ev = events[i];
+    if (ev?.eventType !== 'step.completed') continue;
+    if (ev.stepId !== 'checking_ci' && ev.stepId !== 'rechecking') continue;
+    const out = ev.data?.output;
+    if (out?.verdict !== 'reject-to-author' || !['ci-failed', 'rerun-failed'].includes(out?.reason)) continue;
+    return {
+      reason: out.reason,
+      runId: positive(out.checks?.runId) ? out.checks.runId : null,
+      attempt: positive(out.checks?.attempt) ? out.checks.attempt : null,
+    };
+  }
+  return null;
 }
 
 export function deliveryFromRun(run, {
@@ -237,6 +308,7 @@ export function deliveryFromRun(run, {
   sessions = [],
   waits = [],
   artifacts = [],
+  events = [],
   deployRuns = [],
 } = {}) {
   const repo = repository ?? run.configSnapshot?.qualityTask?.repository ?? run.repository;
@@ -281,17 +353,45 @@ export function deliveryFromRun(run, {
   const candidateSha = sha(ctx.sha) ? ctx.sha : (sha(prArtifact?.sha) ? prArtifact.sha : null);
   const baseSha = sha(ctx.baseSha) ? ctx.baseSha : null;
 
-  // Sync authoritative CI runId and exact attempt, including pre-merge rechecking rerun receipts.
+  // Sync authoritative CI runId, exact attempt, and post-reset CI failure markers.
+  // When checking_ci or rechecking fails, single-pr-delivery resets those steps to pending
+  // without bumping ctx.ciAttempt; repairHistory and run_events preserve the failure so old
+  // attempt-1 green receipts can never reappear as current passed.
   const recheckChecks = recheckingStep?.output?.checks ?? recheckingStep?.pendingOpMeta ?? null;
   const firstChecks = checkingCiStep?.status === 'completed' ? checkingCiStep.output?.checks ?? null : null;
-  const ciRunId = positive(recheckChecks?.runId) ? recheckChecks.runId
-    : positive(ctx.ciRunId) ? ctx.ciRunId
-      : positive(firstChecks?.runId) ? firstChecks.runId : null;
-  const ciAttempt = ciRunId && positive(recheckChecks?.attempt) && (!recheckChecks?.runId || recheckChecks.runId === ciRunId)
-    ? recheckChecks.attempt
-    : ciRunId && positive(firstChecks?.attempt) && (!firstChecks?.runId || firstChecks.runId === ciRunId)
-      ? firstChecks.attempt
-      : positive(ctx.ciAttempt) ? ctx.ciAttempt : null;
+  const currentShaCiRepairs = candidateSha
+    ? (ctx.repairHistory ?? []).filter(entry => entry?.sha === candidateSha && ['ci-failed', 'rerun-failed'].includes(entry?.reason))
+    : [];
+  const latestCiRepair = currentShaCiRepairs.at(-1) ?? null;
+  const stepsResetAfterCiFailure = Boolean(latestCiRepair) &&
+    !recheckChecks &&
+    checkingCiStep?.status !== 'completed' &&
+    recheckingStep?.status !== 'completed';
+  const eventFailure = stepsResetAfterCiFailure ? latestCiFailureFromEvents(events, candidateSha) : null;
+
+  let ciRunId = null;
+  let ciAttempt = null;
+  let ciFailure = null;
+  if (recheckChecks && (positive(recheckChecks.runId) || positive(recheckChecks.attempt))) {
+    ciRunId = positive(recheckChecks.runId) ? recheckChecks.runId : (positive(ctx.ciRunId) ? ctx.ciRunId : null);
+    ciAttempt = positive(recheckChecks.attempt) ? recheckChecks.attempt : (positive(ctx.ciAttempt) ? ctx.ciAttempt : null);
+  } else if (firstChecks) {
+    ciRunId = positive(firstChecks.runId) ? firstChecks.runId : (positive(ctx.ciRunId) ? ctx.ciRunId : null);
+    ciAttempt = positive(firstChecks.attempt) ? firstChecks.attempt : (positive(ctx.ciAttempt) ? ctx.ciAttempt : null);
+  } else if (stepsResetAfterCiFailure) {
+    ciFailure = latestCiRepair.reason;
+    if (eventFailure?.reason === ciFailure) {
+      ciRunId = eventFailure.runId;
+      ciAttempt = eventFailure.attempt;
+    }
+  } else if (checkingCiStep && checkingCiStep.status !== 'completed') {
+    // checking_ci has not completed in the current coding cycle; do not inherit prior cycle's CI identity.
+    ciRunId = null;
+    ciAttempt = null;
+  } else {
+    ciRunId = positive(ctx.ciRunId) ? ctx.ciRunId : null;
+    ciAttempt = positive(ctx.ciAttempt) ? ctx.ciAttempt : null;
+  }
 
   let mergeSha = null;
   let mergeState = 'none';
@@ -339,6 +439,7 @@ export function deliveryFromRun(run, {
     baseSha,
     ciRunId,
     ciAttempt,
+    ciFailure,
     mergeSha,
     mergeState,
     linkStatus,

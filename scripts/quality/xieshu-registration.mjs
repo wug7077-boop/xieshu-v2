@@ -466,6 +466,25 @@ export async function registerReviewed(catalog) {
     'quality.issue.governance','治理中心同步口径','boundary',
     '治理中心名册与详情同步展示开发与复核口径，正式质量结论仍只采信当前远程主线。',
     'AC7: 治理中心名册与详情同步展示开发与主线复核口径，正式质量结论仍只采信远程主线');
+  issueTrack('quality.issue.cireset','CI 失败打回后禁止旧绿灯复活','error',
+    'CI 失败或批准后重测失败经 resetForStage 回到编码阶段且清空反馈后，旧尝试绿灯不得复活，新失败归属为开发测试失败，换新 SHA 后正常恢复。',
+    'R02: CI 失败与批准后重测失败打回返修后（含清空 pendingFeedback）禁止旧绿灯复活，换新 SHA 后恢复正常');
+  issueTrack('quality.issue.rollback','部署回滚补偿状态呈现','boundary',
+    'deploy-verify 补偿回滚（compensated）准确呈现已回滚与恢复提交，未核实回滚标回滚未核实，不残留已部署或验收通过。',
+    'R03: deploy-verify 补偿回滚（compensated）准确呈现已回滚/回滚未核实，不残留在已部署/验收通过');
+  issueTrack('quality.issue.conflictlink','冲突归属任务不展示当前通过','error',
+    '任务工单归属存在冲突（linkStatus=unverified）时即使 PR/SHA/CI 命中也不得显示当前通过，失败不隐藏。',
+    'R05: 工单归属冲突（linkStatus=unverified）即使 PR/SHA/CI 全命中也不得显示当前通过，失败不隐藏');
+  issueTrack('quality.issue.remediationverify','整改候选校验与按仓异常隔离','boundary',
+    '整改任务合入复核同步核实真实候选与新增用例保护；仅 findingIds 验收要求整文件证据；多仓可归属坏记录按仓隔离且未知归属保守降级。',
+    'R08/R09/R10: 整改任务核实真实候选与新增用例保护、仅 findingIds 验收要求整文件证据、多仓异常按仓隔离');
+  suite('test/quality-issue-tracking.test.mjs',['governanceTrackingSummary'],['qualityCenter','repoGovernance'],'Issue 跟踪与主线复核')(
+    'quality.issue.partialmount','工作树脏状态隔离与部分装配可核对标识','boundary',
+    '治理中心不把独立任务工作树脏状态算作本地主线，部分装配时保留未链接的完整任务与交付标识。',
+    'R11/R12: 治理中心不借用任务工作树脏状态；部分装配时 contextLinks 保留未链接完整任务与交付标识');
+  issueTrack('quality.issue.pageparity','主线直达、弹窗一致、仅接入缺证与基准保持','normal',
+    '直达或切回远程主线无报错，用例弹窗与候选横幅共用绑定判定并显示报告 CI 尝试，仅接入无快照项目单列缺证，跨页签不隐式锁定历史基准。',
+    'R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹窗与候选横幅一致、仅接入缺证单列、跨页签不隐式锁定历史基准');
 
   const connector = 'test/im-connector.test.mjs';
   const store = suite(connector,['recordConsumedEvents'],['imconn'],'外部 IM 通知');

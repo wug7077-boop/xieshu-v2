@@ -253,6 +253,10 @@ export function evaluateTaskCandidate(task, repoSnapshots, records, {defaultBran
       validationStatus = 'unverified';
       matchState = 'unverified';
       matchNote = '多个任务共用同一分支，本地开发报告无法自动归属，请核对已验真的 PR 报告';
+    } else if (task.ciFailure) {
+      validationStatus = 'unverified';
+      matchState = 'unverified';
+      matchNote = '控制端记录当前候选 CI 失败返修，尚未导入对应失败报告，留待核对';
     }
   } else {
     const shaMatched = trusted.filter(item => item.candidateSha === taskSha);
@@ -286,9 +290,10 @@ export function evaluateTaskCandidate(task, repoSnapshots, records, {defaultBran
         matchState = 'unverified';
         matchNote = '同一 CI 运行与尝试存在多份冲突报告，不能按时间代选，留待核对';
       } else {
-        matched = attemptMatched[0];
+        const candidateItem = attemptMatched[0];
         const sourceDegraded = Boolean(records.work?.invalid || records.work?.truncated || recordIssues(records, task.repository).length);
-        if (matched.summary.hasFailure) {
+        if (candidateItem.summary.hasFailure) {
+          matched = candidateItem;
           validationStatus = 'failed';
           matchState = 'matched';
           matchNote = matched.summary.failedCount > 0 && matched.summary.failedFiles > 0
@@ -296,27 +301,49 @@ export function evaluateTaskCandidate(task, repoSnapshots, records, {defaultBran
             : matched.summary.failedCount > 0
               ? `当前候选匹配，存在 ${matched.summary.failedCount} 条失败用例`
               : `当前候选匹配，测试文件运行失败（${matched.summary.failedFileList.join('、')}）`;
-        } else if (matched.snapshot.dirty || matched.snapshot.checkoutChanged) {
+        } else if (task.linkStatus === 'unverified') {
+          validationStatus = 'unverified';
+          matchState = 'unverified';
+          matchNote = '任务工单归属存在冲突或待核对，不能显示当前通过，已保留历史供核对';
+        } else if (task.ciFailure) {
+          validationStatus = 'unverified';
+          matchState = 'unverified';
+          matchNote = '控制端记录当前候选 CI 失败返修，该绿灯报告与返修状态冲突，不能显示当前通过';
+        } else if (candidateItem.snapshot.dirty || candidateItem.snapshot.checkoutChanged) {
+          matched = candidateItem;
           validationStatus = 'unstable';
           matchState = 'unstable';
           matchNote = '采集时检出有本地修改或版本变化，不能代表当前候选';
         } else if (sourceDegraded) {
+          matched = candidateItem;
           validationStatus = 'unverified';
           matchState = 'unverified';
           matchNote = '任务或测试来源存在异常或截断，无法确认同仓唯一绑定，暂不显示当前通过';
-        } else if (matched.summary.total === 0 || matched.summary.passed < matched.summary.total) {
+        } else if (candidateItem.summary.total === 0 || candidateItem.summary.passed < candidateItem.summary.total) {
+          matched = candidateItem;
           validationStatus = 'review';
           matchState = 'matched';
           matchNote = matched.summary.total === 0
             ? '当前候选匹配，但清单缺少已登记用例，需核实'
             : `当前候选匹配，但仍有 ${matched.summary.total - matched.summary.passed} 条未取得通过证据`;
         } else {
+          matched = candidateItem;
           validationStatus = 'passed';
           matchState = 'matched';
           matchNote = '受测提交、候选 SHA 与 CI 运行/尝试均与当前任务一致，已登记用例全部通过';
         }
       }
     }
+  }
+
+  // The controller can report a failure before its test artifact arrives.
+  if (task.ciFailure && !matched && !duplicatePr && taskSha && task.linkStatus !== 'unverified') {
+    const confirmed = taskCiRunId && taskCiAttempt;
+    validationStatus = confirmed ? 'failed' : 'unverified';
+    matchState = 'unverified';
+    matchNote = confirmed
+      ? '控制端已确认当前候选 CI 失败，尚无一致的失败报告，历史轮次仅供核对'
+      : '控制端记录 CI 失败返修，运行号或尝试号缺失，报告归属待核对';
   }
 
   const latest = matched ?? trusted[0] ?? null;
@@ -329,6 +356,146 @@ export function evaluateTaskCandidate(task, repoSnapshots, records, {defaultBran
     matched,
     snapshots: trusted,
     unverifiedSnapshots: unverified,
+  };
+}
+
+// Unified candidate-match description shared by the issue context banner and the case evidence dialog,
+// ensuring both always agree on authoritative CI run/attempt/source binding (R04).
+export function describeRunCandidateMatch(item, currentRun, records = {}) {
+  const reportDelivery = currentRun ? deliveryFor(currentRun, records) : null;
+  const reportCiRunId = reportDelivery?.runId ?? currentRun?.ci?.delivery?.runId ?? null;
+  const reportCiAttempt = reportDelivery?.attempt ?? currentRun?.ci?.delivery?.attempt ?? null;
+  const reportDeliverySource = !currentRun ? null
+    : reportDelivery?.source === 'pinned' ? '已核对交付摘要'
+      : reportDelivery?.source === 'project' ? '项目自报（未核对）'
+        : '本地开发 / 非 PR 交付';
+  const task = item?.task ?? null;
+  const candidate = item?.candidate ?? null;
+  const snapInfo = currentRun
+    ? (candidate?.snapshots?.find(s => s.snapshot.runId === currentRun.runId)
+      ?? candidate?.unverifiedSnapshots?.find(s => s.snapshot.runId === currentRun.runId)
+      ?? null)
+    : null;
+  const testedCandidateSha = snapInfo?.candidateSha
+    ?? (reportDelivery?.source === 'pinned' && reportDelivery.headSha ? reportDelivery.headSha
+      : currentRun?.ci?.delivery?.headSha ?? currentRun?.headSha ?? null);
+
+  const meta = {
+    reportDeliverySource,
+    reportCiRunId: reportCiRunId != null ? String(reportCiRunId) : null,
+    reportCiAttempt: reportCiAttempt ?? null,
+    testedCandidateSha,
+  };
+
+  if (!task) {
+    if (item?.unverifiedLink) {
+      return {
+        ...meta,
+        matched: false,
+        tone: 'warn',
+        status: 'unverified',
+        bannerTitle: '',
+        bannerBody: '该轮次未关联受管任务或关联待核对，仅按分支/PR 呈现历史，不能代表当前候选通过。',
+        shortText: '未关联受管任务或关联待核对，不能代表当前候选通过',
+      };
+    }
+    return null;
+  }
+
+  if (!task.sha) {
+    const note = candidate?.matchNote ?? '任务缺少当前候选完整 SHA，历史轮次仅供参考。';
+    return {
+      ...meta,
+      matched: false,
+      tone: 'warn',
+      status: 'no-sha',
+      bannerTitle: '当前候选提交未知：',
+      bannerBody: note,
+      shortText: '当前候选提交未知（' + note + '）',
+    };
+  }
+
+  if (!currentRun) {
+    return {
+      ...meta,
+      matched: false,
+      tone: 'warn',
+      status: 'no-run',
+      bannerTitle: '',
+      bannerBody: `当前候选 ${task.sha} 尚无匹配的测试快照。`,
+      shortText: `当前候选 ${task.sha.slice(0, 9)} 尚无匹配的测试快照`,
+    };
+  }
+
+  if (candidate?.matched && candidate.matched.snapshot.runId === currentRun.runId) {
+    if (currentRun.dirty || currentRun.checkoutChanged) {
+      return {
+        ...meta,
+        matched: false,
+        tone: 'warn',
+        status: 'unstable',
+        bannerTitle: '',
+        bannerBody: `当前轮次检出存在本地修改或变化，不能代表干净的当前候选 ${task.sha.slice(0, 9)}。`,
+        shortText: `采集时检出有本地修改或变化，不能代表当前候选 (${task.sha.slice(0, 9)})`,
+      };
+    }
+    if (candidate.validationStatus === 'failed') {
+      return {
+        ...meta,
+        matched: true,
+        tone: 'warn',
+        status: 'failed',
+        bannerTitle: '受测版本与当前候选一致，但测试失败：',
+        bannerBody: candidate.matchNote,
+        shortText: `与当前候选一致，但测试失败（${candidate.matchNote}）`,
+      };
+    }
+    if (candidate.validationStatus === 'passed') {
+      const ciTag = meta.reportCiRunId
+        ? ` · CI #${meta.reportCiRunId}${meta.reportCiAttempt ? ' / #' + meta.reportCiAttempt : ''}`
+        : '';
+      return {
+        ...meta,
+        matched: true,
+        tone: 'good',
+        status: 'passed',
+        bannerTitle: '',
+        bannerBody: `受测版本、候选 SHA 与 CI 运行/尝试均与当前任务一致 · ${task.sha}`,
+        shortText: `与当前候选一致 (${task.sha.slice(0, 9)}${ciTag})`,
+      };
+    }
+    return {
+      ...meta,
+      matched: false,
+      tone: 'warn',
+      status: candidate.validationStatus,
+      bannerTitle: '',
+      bannerBody: candidate.matchNote,
+      shortText: candidate.matchNote,
+    };
+  }
+
+  if (testedCandidateSha && testedCandidateSha !== task.sha) {
+    return {
+      ...meta,
+      matched: false,
+      tone: 'warn',
+      status: 'stale-sha',
+      bannerTitle: '候选已变化 · 旧绿灯不能代表新候选：',
+      bannerBody: `当前查看轮次受测候选为 ${testedCandidateSha.slice(0, 9)}，与当前任务最新候选 ${task.sha.slice(0, 9)} 不一致。`,
+      shortText: `与当前候选不符（受测 ${testedCandidateSha.slice(0, 9)} ≠ 当前 ${task.sha.slice(0, 9)}，旧轮次不代表新候选）`,
+    };
+  }
+
+  const note = candidate?.matchNote ?? '非当前候选对应的已核对 CI 运行/尝试，保留历史供核对。';
+  return {
+    ...meta,
+    matched: false,
+    tone: 'warn',
+    status: 'unverified-run',
+    bannerTitle: '当前查看轮次未绑定为权威通过依据：',
+    bannerBody: note,
+    shortText: `未绑定为当前候选权威依据（${note}）`,
   };
 }
 
@@ -379,7 +546,7 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
     checks: [],
   };
 
-  const degraded = dataFreshness(records).degraded;
+  const degraded = dataFreshness(records, repo).degraded;
 
   if (task.remediationTaskId || task.kind === 'remediation') {
     if (!boardCache.has(repo)) boardCache.set(repo, remediationBoard(records, repo));
@@ -403,15 +570,67 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
         : rem.verification.status === 'reopened' ? 'failed' : 'pending',
       detail: rem.verification.reason,
     }));
-    const downgraded = rem.verification.status === 'verified' && degraded;
+    if (rem.verification.status !== 'verified') {
+      return {
+        ...base,
+        status: rem.verification.status,
+        reason: rem.verification.reason,
+        runId: rem.verification.runId ?? base.runId,
+        headSha: rem.verification.headSha ?? base.headSha,
+        sourceRunId: rem.sourceRunId,
+        archived: false,
+        checks,
+      };
+    }
+    // Remediation verification must also validate the real pre-merge candidate and ensure
+    // candidate-added cases, assertions, scan scope, and business protection did not regress (R08).
+    const snapshotsForRepo = repoSnapshots ?? runs;
+    const resolvedCandidate = candidateSnapshot !== undefined
+      ? candidateSnapshot
+      : evaluateTaskCandidate(task, snapshotsForRepo, records, {
+          defaultBranch: defaultBranchFor(records, repo),
+          repoTasks,
+        }).matched?.snapshot ?? null;
+    const reviewReasons = [];
+    if (degraded) reviewReasons.push('数据来源存在异常或截断，保留待核实');
+    if (!resolvedCandidate || !task.finishedAt || resolvedCandidate.startedAt >= task.finishedAt ||
+        resolvedCandidate.dirty || resolvedCandidate.checkoutChanged) {
+      reviewReasons.push('缺少合入前已核对的干净候选测试报告，无法核实整改候选保护，保留待核实');
+    } else {
+      base.candidateRunId = resolvedCandidate.runId;
+      if (resolvedCandidate.catalog.cases.some(item => !hasWholeFilePass(current, item.file))) {
+        reviewReasons.push('整改候选覆盖的测试文件缺少主线整文件通过证据，保留待核实');
+      }
+      if (scanIncomplete(resolvedCandidate) || scanIncomplete(current)) {
+        reviewReasons.push('整改候选或当前主线缺少完整选择器扫描或扫描已截断，保留待核实');
+      }
+      if (protectionChanged(resolvedCandidate, current) || auditProject(current, resolvedCandidate).scope.warnings.length) {
+        reviewReasons.push('整改候选到当前主线存在保护减弱、用例移除或扫描范围缩小，保留待核实');
+      }
+      if (businessProtection(current, records.businessBaselines ?? [], resolvedCandidate, {shadows: records.shadows}).summary.regressed > 0) {
+        reviewReasons.push('当前主线业务保护相对整改候选存在退化，保留待核实');
+      }
+    }
+    if (reviewReasons.length) {
+      return {
+        ...base,
+        status: 'review',
+        reason: reviewReasons.join('；'),
+        runId: rem.verification.runId ?? base.runId,
+        headSha: rem.verification.headSha ?? base.headSha,
+        sourceRunId: rem.sourceRunId,
+        archived: false,
+        checks,
+      };
+    }
     return {
       ...base,
-      status: downgraded ? 'review' : rem.verification.status,
-      reason: downgraded ? '数据来源不完整或截断，保留待核实' : rem.verification.reason,
+      status: 'verified',
+      reason: rem.verification.reason,
       runId: rem.verification.runId ?? base.runId,
       headSha: rem.verification.headSha ?? base.headSha,
       sourceRunId: rem.sourceRunId,
-      archived: !downgraded && rem.verification.status === 'verified',
+      archived: true,
       checks,
     };
   }
@@ -593,9 +812,49 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
   const findingById = byId(findingSourceAudit.findings);
   for (const fid of task.scope?.findingIds ?? []) {
     const item = findingById.get(fid);
-    if (item && item.state !== 'resolved') pushCheck('finding', fid, 'failed', `原问题仍在或重现：${item.message}`);
-    else if (item?.state === 'resolved') pushCheck('finding', fid, 'passed', '原巡检问题未再发现');
-    else pushCheck('finding', fid, 'incomplete', '缺少对照历史，无法确认原问题已解决');
+    if (item && item.state !== 'resolved') {
+      pushCheck('finding', fid, 'failed', `原问题仍在或重现：${item.message}`);
+    } else if (/^(test|ambiguous|unconfirmed)\./.test(fid)) {
+      const prefix = fid.split('.')[0];
+      const origCase = originalView.cases.find(c => keyOf(prefix, c.id) === fid)
+        ?? baseView?.cases.find(c => keyOf(prefix, c.id) === fid)
+        ?? null;
+      const curCase = origCase
+        ? caseById.get(origCase.id) ?? null
+        : currentView.cases.find(c => keyOf(prefix, c.id) === fid) ?? null;
+      if (!curCase) {
+        pushCheck('finding', fid, 'missing', '当前主线清单中缺少该发现对应的原用例（可能被移除）');
+      } else if (curCase.status === 'fail' && (!origCase || sameCaseIdentity(origCase, curCase))) {
+        pushCheck('finding', fid, 'failed', '原发现关联用例在当前主线复测失败');
+      } else if (curCase.fileFailed || curCase.status !== 'pass') {
+        pushCheck('finding', fid, 'incomplete', `原发现关联用例未取得通过证据（${curCase.fileFailed ? '文件失败' : curCase.status}）`);
+      } else if (!hasWholeFilePass(current, curCase.file)) {
+        pushCheck('finding', fid, 'incomplete', `原发现关联用例缺少 ${curCase.file} 的整文件通过证据（wholeFile）`);
+      } else if (origCase && !sameCaseIdentity(origCase, curCase)) {
+        pushCheck('finding', fid, 'incomplete', '原发现关联用例身份相对原候选已变化，需人工核实');
+      } else if (item?.state === 'resolved') {
+        pushCheck('finding', fid, 'passed', '原巡检问题未再发现且对应测试文件整文件通过');
+      } else {
+        pushCheck('finding', fid, 'incomplete', '缺少对照历史，无法确认原巡检问题已解决');
+      }
+    } else if (fid.startsWith('unmapped.')) {
+      const behavior = currentView.behaviors.find(b => keyOf('unmapped', b.id) === fid) ?? null;
+      if (item?.state !== 'resolved') {
+        pushCheck('finding', fid, 'incomplete', '缺少对照历史，无法确认原未映射问题已解决');
+      } else if (!behavior || !behavior.cases.length) {
+        pushCheck('finding', fid, 'missing', '当前主线缺少该行为或未映射有效用例');
+      } else if (behavior.cases.some(c => c.status === 'fail')) {
+        pushCheck('finding', fid, 'failed', '新映射用例在当前主线复测失败');
+      } else if (behavior.cases.some(c => c.fileFailed || c.status !== 'pass' || !hasWholeFilePass(current, c.file))) {
+        pushCheck('finding', fid, 'incomplete', '新映射用例缺少整文件通过证据（wholeFile）');
+      } else {
+        pushCheck('finding', fid, 'passed', '原未映射问题已补齐映射且关联测试整文件通过');
+      }
+    } else if (item?.state === 'resolved') {
+      pushCheck('finding', fid, 'passed', '原巡检问题未再发现');
+    } else {
+      pushCheck('finding', fid, 'incomplete', '缺少对照历史，无法确认原问题已解决');
+    }
   }
 
   // Only scoped original-problem failures reopen this issue; unrelated mainline failures
@@ -997,9 +1256,14 @@ function summarizePostMergeGroup(group, hasActiveBranches) {
   };
 }
 
-export function dataFreshness(records) {
+export function dataFreshness(records, repository = null) {
   const warnings = [];
-  if (records.issues?.length) warnings.push(`有 ${records.issues.length} 份测试记录损坏、重复或未加载`);
+  const issues = repository ? recordIssues(records, repository) : (records.issues ?? []);
+  if (issues.length) {
+    warnings.push(repository
+      ? `本仓有 ${issues.length} 份测试记录损坏、重复或未加载`
+      : `有 ${issues.length} 份测试记录损坏、重复或未加载`);
+  }
   if (records.work?.invalid) warnings.push('开发任务投影存在损坏行，部分任务状态待核对');
   if (records.work?.truncated) warnings.push('开发任务投影已截断，仅展示最近部分任务');
   if (records.checkouts?.invalid) warnings.push('本地主线检出投影异常，部分仓库状态未知');
@@ -1232,6 +1496,10 @@ export function issueTrackingPortfolio(records) {
       });
     }
   }
+  const seenMainlineRepos = new Set([
+    ...mainlinePortfolio.projects.map(p => p.snapshot.catalog.repository.toLowerCase()),
+    ...mainlinePortfolio.missing.map(g => g.repository.toLowerCase()),
+  ]);
   for (const gap of mainlinePortfolio.missing) {
     mainlineAlerts.push({
       repository: gap.repository,
@@ -1241,6 +1509,22 @@ export function issueTrackingPortfolio(records) {
       failedCases: [],
       businessFailed: 0,
       message: `缺少有效远程主线报告（${gap.status}）`,
+    });
+  }
+  for (const project of records.work?.projects ?? []) {
+    if (!project?.repository || (project.state && project.state !== 'active')) continue;
+    if (project.repository.startsWith('local/')) continue;
+    const key = project.repository.toLowerCase();
+    if (seenMainlineRepos.has(key)) continue;
+    seenMainlineRepos.add(key);
+    mainlineAlerts.push({
+      repository: project.repository,
+      kind: 'missing',
+      status: 'unverified',
+      failedCount: 0,
+      failedCases: [],
+      businessFailed: 0,
+      message: '已接入项目尚无远程主线核对与测试报告（缺证）',
     });
   }
 
@@ -1333,17 +1617,20 @@ export function governanceTrackingSummary(records, repository, sharedPortfolio) 
   const failedDevCount = devGroups.filter(g => g.validationStatus === 'failed').length;
   const pendingReviewCount = (portfolio.pendingReviewByRepo.get(repository) ?? []).length;
   const local = portfolio.localMainlines.find(row => sameKey(row.repository, repository)) ?? null;
+  const isMainlineCheckout = Boolean(local && local.checkoutRole === 'mainline-checkout' && !local.isLinkedWorktree);
+  const localRole = local?.checkoutRole ?? 'unknown';
   const checkedAt = records.work?.checkedAt ?? records.checkouts?.checkedAt ?? records.remediation?.checkedAt ?? null;
-  const degraded = portfolio.freshness.degraded;
+  const degraded = dataFreshness(records, repository).degraded;
   if (!devGroups.length && !pendingReviewCount && (!local || local.observedAt === null) && !degraded) return null;
   return {
     mainlineVerdict,
     developingCount: devGroups.length,
     failedDevCount,
     pendingReviewCount,
-    localStatus: local?.syncStatus ?? 'unknown',
-    localBranch: local?.defaultBranch ?? null,
-    localDirty: local?.dirty ?? null,
+    localRole,
+    localStatus: isMainlineCheckout ? (local.syncStatus ?? 'unknown') : 'unknown',
+    localBranch: isMainlineCheckout ? (local.defaultBranch ?? null) : null,
+    localDirty: isMainlineCheckout ? (local.dirty ?? null) : null,
     checkedAt,
     degraded,
   };

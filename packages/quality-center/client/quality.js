@@ -4,7 +4,7 @@ import { esc, when, badge, button, select, empty, table, short, runLabel, toolba
 import { qualityTree } from './tree.js';
 import { remediationBoard, remediationSummary, taskDraft } from './remediation.js';
 import { remediationPanel, previewCommand } from './remediation-ui.js';
-import { allRepositories, candidateDiff, issueTrackingPortfolio, taskStageLabel } from './issue-tracking.js';
+import { allRepositories, candidateDiff, dataFreshness, describeRunCandidateMatch, issueTrackingPortfolio, taskStageLabel } from './issue-tracking.js';
 import { candidateDiffPanel, developingView, freshnessBanner, historyIssuesPanel, issueContextBar, localMainlinePanel, postMergeReviewPanel, triagePanel, viewModeBar } from './issue-tracking-ui.js';
 import { businessProtection, businessSummary, regressionPlan } from './impact.js';
 import { deliveryFor, recordIssues, roundKind, roundLabels, selectQualityRuns, scopedSnapshots, projectSnapshot, featureRows, dependencyInventory, matrixCell, matrixInterfaces, versionLabel, historyEvidence } from './projection.js';
@@ -647,19 +647,24 @@ function showCase(id,defects) {
     [['执行来源','本地测试'],['本地运行号',packed.localRunId],['本地开始',when(packed.localStartedAt)],['本地报告摘要',packed.localDigest]];
   const ctxTask = activeIssueContext?.item?.task ?? null;
   const ctxTitle = activeIssueContext?.group?.title ?? (ctxTask?.issue ? '#' + ctxTask.issue + (ctxTask.title ? ' ' + ctxTask.title : '') : null);
-  const ctxSnapInfo = activeIssueContext?.item?.candidate?.snapshots?.find(s => s.snapshot.runId === current.runId);
-  const ctxCandidateSha = ctxSnapInfo?.candidateSha ?? current.headSha;
-  const ctxMatch = ctxTask?.sha
-    ? (ctxCandidateSha === ctxTask.sha && !current.dirty && !current.checkoutChanged
-      ? '与当前候选一致 (' + short(ctxTask.sha) + ')'
-      : '与当前候选不符（受测 ' + short(ctxCandidateSha) + ' ≠ 当前 ' + short(ctxTask.sha) + '，旧轮次不代表新候选）')
+  const matchInfo = activeIssueContext ? describeRunCandidateMatch(activeIssueContext.item, current, records) : null;
+  const currentDelivery = deliveryFor(current, records);
+  const reportCiRunId = matchInfo?.reportCiRunId ?? (currentDelivery?.runId ?? current.ci?.delivery?.runId ?? null);
+  const reportCiAttempt = matchInfo?.reportCiAttempt ?? (currentDelivery?.attempt ?? current.ci?.delivery?.attempt ?? null);
+  const reportDeliverySource = currentDelivery?.source === 'pinned' ? '已核对交付摘要'
+    : currentDelivery?.source === 'project' ? '项目自报（未核对）' : null;
+  const taskCiExpected = ctxTask && (ctxTask.ciRunId || ctxTask.ciAttempt)
+    ? (ctxTask.ciRunId ? '#' + ctxTask.ciRunId : '待确认') + (ctxTask.ciAttempt ? ' / #' + ctxTask.ciAttempt : '')
     : null;
   dialog.innerHTML = '<article><div class="topline"><h2 id="detail-title">用例证据</h2>' +
     button('close','','关闭','toggle') + '</div>' + caseState(item) + '<h3>' + esc(item.name) + '</h3>' +
     fields([['用例 ID', item.id],['层级',item.level],['仓库',repo],['轮次类别',roundName(current)],
       ...(ctxTitle ? [['Issue / 上下文', ctxTitle]] : []),
       ...(ctxTask ? [['任务阶段', taskStageLabel(ctxTask)], ['编排任务', ctxTask.runId]] : []),
-      ...(ctxMatch ? [['候选匹配', ctxMatch]] : []),
+      ...(matchInfo ? [['候选匹配', matchInfo.shortText]] : []),
+      ...(reportDeliverySource ? [['交付来源', reportDeliverySource]] : []),
+      ...(reportCiRunId != null ? [['报告 CI 运行 / 尝试', '#' + reportCiRunId + (reportCiAttempt != null ? ' / #' + reportCiAttempt : '')]] : []),
+      ...(taskCiExpected ? [['任务预期 CI', taskCiExpected]] : []),
       ...(current.catalog.version ? [['产品版本', current.catalog.version]] : []), ['检出提交',current.headSha],
       [packed ? '汇总运行号' : '运行号',current.runId],[packed ? '汇总时间' : '开始时间',when(current.startedAt)],...proof,['运行环境',current.runtime ?? current.node],
       ...(current.ci ? [['CI 触发',current.ci.trigger],['汇总分片',current.ci.shards]] : []),
@@ -769,6 +774,24 @@ function overview() {
   }
   const kind = selection.kind;
   const portfolio = qualityPortfolio(records,kind);
+  if (kind === 'mainline') {
+    const seen = new Set([
+      ...portfolio.projects.map(p => p.snapshot.catalog.repository.toLowerCase()),
+      ...portfolio.missing.map(m => m.repository.toLowerCase()),
+    ]);
+    for (const p of records.work?.projects ?? []) {
+      if (!p?.repository || (p.state && p.state !== 'active') || p.repository.startsWith('local/')) continue;
+      const key = p.repository.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      portfolio.missing.push({
+        repository: p.repository,
+        status: 'unverified',
+        mainline: null,
+        counts: {mainline: 0, development: 0, pr: 0, experiment: 0, legacy: 0},
+      });
+    }
+  }
   for (const project of portfolio.projects) {
     project.business = businessSummary(project.snapshot,records);
     if (kind==='mainline') project.remediation=remediationSummary(project.snapshot,project.audit,records.remediation);
@@ -927,9 +950,9 @@ function render() {
       activeIssueContext = provisional;
       const message = provisional ? '暂无测试，请等待该任务的测试报告。' : '未找到匹配的任务，请核对工单与任务编号。';
       panel.innerHTML = navigation(requested ?? 'business') +
-        viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(tracking.freshness, {offline: Boolean(offline)}) +
+        viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(dataFreshness(records, repo), {offline: Boolean(offline)}) +
         (provisional ? issueContextBar({repository: repo, group: provisional.group,
-          selectedItem: provisional.item, current, links: hostLinks, offline: Boolean(offline)}) : '') +
+          selectedItem: provisional.item, current, records, links: hostLinks, offline: Boolean(offline)}) : '') +
         empty(message) + button('viewMode', 'developing', '返回开发中');
       renderNotices();
       return;
@@ -937,7 +960,7 @@ function render() {
   }
   selection = selectQualityRuns(records,repo,effectiveParams);
   ({filtered:runs,current,prior} = selection);
-  const {alternatives,invalidBase,kind,status} = selection;
+  const {alternatives,invalidBase,status} = selection;
   if (invalidBase) messages.push('对照轮次须早于本轮且属于同一仓库。链接中的对照不可用，已取消对比。');
   isOverview = status !== 'invalid' && (requested === 'overview' || (!requested && !target && !params.has('run')));
   noteIssues(isOverview ? records.issues : recordIssues(records,repo));
@@ -947,15 +970,16 @@ function render() {
     return;
   }
 
-  activeIssueContext = viewMode === 'mainline' && kind === 'mainline' ? null : resolveIssueContext(repo, current);
+  activeIssueContext = viewMode === 'mainline' && selection.kind === 'mainline' ? null : resolveIssueContext(repo, current);
   const controls = roundControls(repos);
-  const repoModeBar = viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(tracking.freshness, {offline: Boolean(offline)});
+  const repoModeBar = viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(dataFreshness(records, repo), {offline: Boolean(offline)});
   const issueBanner = activeIssueContext
     ? issueContextBar({
         repository: repo,
         group: activeIssueContext.group,
         selectedItem: activeIssueContext.item,
         current,
+        records,
         links: hostLinks,
         offline: Boolean(offline),
       })
@@ -1045,7 +1069,7 @@ function navigate(changes, clear = [], replace = false) {
     next.set('kind',selection.kind);
     next.set('repo', repo);
     next.set('run', current.runId);
-    next.set('base', prior?.runId ?? '');
+    if (params.has('base')) next.set('base', params.get('base'));
   }
   for (const name of clear) next.delete(name);
   for (const [key, value] of Object.entries(changes)) {
