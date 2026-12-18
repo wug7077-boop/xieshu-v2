@@ -1,6 +1,6 @@
 import {add, request, stamp} from './ui.js';
 import {link, tasks} from './overview.js';
-import {category, combine, destinations, filterEvents, labels, seenAfter, taskKey, titleOf, mergeHead} from './activity-model.js';
+import {category, combine, destinations, filterEvents, labels, seenAfter, taskKey, titleOf, mergeHead, pickEvent} from './activity-model.js';
 import {changeNotifications, follow, notifyEnabled, pageOfEvents, updateBadge} from './activity-live.js';
 import {replyPanel} from './activity-answer.js';
 import {offerNewTask} from './new-task.js';
@@ -172,8 +172,12 @@ function draw() {
   visible = filterEvents(pendingOnly ? combine([],open) : all,{
     repository, task:$('task').value, group:$('kind').value, text:$('query').value, unread:unreadOnly, seen,
   });
-  const picked = visible.find(r=>r.id === current) ||
-    (unreadOnly && all.find(r=>r.id === current && seen.has(r.id))) || visible[0];
+  const linked = new URL(location.href).searchParams.get('event');
+  const picked = pickEvent(visible,all,{linked,current,unreadOnly,seen});
+  message('missing-event', available && linked !== null && !picked
+    ? pendingOnly ? '原事项已处理或不在当前待办中。请从列表选择其他事项。'
+      : '当前已加载的事件中没有这条记录。请核对项目或加载更早的事件。'
+    : '');
   current = picked?.id;
   $('rows').replaceChildren();
   $('total').textContent = available ? visible.length+' 项 · '+(repository||'全部项目') : '暂不可用';
@@ -218,11 +222,8 @@ function receive(data) {
   }
   if (pendingOnly && current && open.some(row=>row.id===current) && !data.open.some(row=>row.id===current)) {
     $('layout').classList.remove('focused');
-    if ($('feedback').hidden) notify('上一条待办已关闭，最新状态已同步。');
+    if ($('feedback').hidden && !new URL(location.href).searchParams.has('event')) notify('上一条待办已关闭，最新状态已同步。');
     current = null;
-    const url = new URL(location.href);
-    url.searchParams.delete('event');
-    history.replaceState(null,'',url);
   }
   open = data.open;
   draw();
@@ -248,6 +249,11 @@ $('more').onclick = async () => {
 };
 $('seen').onclick = () => {mark(visible.map(e=>e.id));draw();notify('已更新本机阅读记录，未办理任何待办。');};
 $('query').oninput = $('task').onchange = $('kind').onchange = () => {
+  const url = new URL(location.href);
+  if (url.searchParams.has('event')) {
+    url.searchParams.delete('event');
+    history.replaceState(null,'',url);
+  }
   current = null; $('layout').classList.remove('focused');draw();
 };
 window.addEventListener('storage',e=>{

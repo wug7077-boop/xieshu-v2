@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {mergeHead, combine, destinations, filterEvents, seenAfter, taskKey} from '../packages/project-admin/client/activity-model.js';
+import {mergeHead, combine, destinations, filterEvents, seenAfter, taskKey, pickEvent} from '../packages/project-admin/client/activity-model.js';
 import {definitiveRefusal, confirmed, questionOf} from '../packages/project-admin/client/activity-answer.js';
 import {draftIssue} from '../packages/project-admin/client/new-task.js';
 import {issueCard} from '../src/domain/issue-card.mjs';
@@ -25,6 +25,14 @@ test('跨仓同号工单和多次执行按任务过滤，历史与待办重叠�
   assert.deepEqual(filterEvents(rows,{unread:true,seen}),[second,other]);
   assert.equal(rows[1].status,'open');
   assert.equal(seenAfter(seen,Array.from({length:3000},(_,i)=>i)).size,2500);
+});
+test('旧通知已在其他端处理、越权或未加载时，不自动展示另一条待办的操作',()=>{
+  const pinned = {linked:item.id,current:other.id,unreadOnly:false,seen:new Set([item.id])};
+  assert.equal(pickEvent([other],[item,other],pinned),undefined);
+  assert.equal(pickEvent([other],[other],{...pinned,unreadOnly:true}),undefined);
+  assert.equal(pickEvent([other],[item,other],{...pinned,unreadOnly:true}),item);
+  assert.equal(pickEvent([other,item],[other,item],pinned),item);
+  assert.equal(pickEvent([other],[other],{linked:null}),other);
 });
 test('事件深链绑定仓库、执行与等待号，原始消息指向对应会话与序号，不生成写动作',()=>{
   const href=(key,repo,params={})=>'/'+key+'/'+repo+'?'+new URLSearchParams(params);

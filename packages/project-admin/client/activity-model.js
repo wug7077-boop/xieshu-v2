@@ -38,6 +38,16 @@ export function combine(history, active) {
   return [...byId.values()].sort((a,b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 }
 
+// A link from a notification can outlive the decision on another device.
+// Only an unpinned list may select its first row automatically.
+export function pickEvent(visible, all, {linked, current, unreadOnly, seen}) {
+  const id = linked ?? current;
+  const match = visible.find(row => row.id === id);
+  if (match) return match;
+  if (unreadOnly && seen.has(id)) return all.find(row => row.id === id);
+  return linked == null ? visible[0] : undefined;
+}
+
 export function destinations(row, href) {
   const repo = row.repository;
   const run = row.runId ?? row.rootRunId;
