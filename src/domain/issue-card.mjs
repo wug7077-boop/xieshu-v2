@@ -18,22 +18,42 @@ export function issueTemplateField(label) {
   return headings.get(normalized) ?? (excludedHeading.test(normalized) ? 'excluded' : undefined);
 }
 
+// Ignore Issue template comments in prose. Inside an example even an unclosed
+// HTML comment is literal input, not a reason to drop the rest of the card.
+function withoutTemplateComments(line, lines) {
+  let text = '';
+  for (let start = line.indexOf('<!--'); start >= 0; start = line.indexOf('<!--')) {
+    text += line.slice(0, start);
+    line = line.slice(start + 4);
+    while (!line.includes('-->')) {
+      const next = lines.next();
+      if (next.done) return text;
+      line = next.value;
+    }
+    line = line.slice(line.indexOf('-->') + 3);
+  }
+  return text + line;
+}
+
 function issueSections(body) {
   const sections = new Map();
   let current;
   let fence;
   const markdown = typeof body === 'string' ? body : '';
-  for (const line of markdown.replace(/<!--[\s\S]*?(?:-->|$)/g, '').split(/\r?\n/)) {
+  const lines = markdown.split(/\r?\n/).values();
+  for (const raw of lines) {
+    const line = fence ? raw : withoutTemplateComments(raw, lines);
     const delimiter = /^ {0,3}(~{3,}|\x60{3,})(.*)$/.exec(line);
-    if (fence) {
-      const closing = delimiter?.[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim();
+    const opening = !fence && delimiter && (delimiter[1][0] === '~' || !delimiter[2].includes('`'));
+    if (fence || opening) {
+      const closing = fence && delimiter?.[1][0] === fence[0] && delimiter[1].length >= fence.length && !delimiter[2].trim();
+      if (opening) fence = delimiter[1];
       if (closing) fence = undefined;
-      if (current?.key === 'excluded') sections.get('excluded').push({line, fencedDelimiter: closing});
-      continue;
-    }
-    if (delimiter && (delimiter[1][0] === '~' || !delimiter[2].includes('`'))) {
-      fence = delimiter[1];
-      if (current?.key === 'excluded') sections.get('excluded').push({line, fencedDelimiter: true});
+      // Examples belong to the frozen card, but cannot declare a heading or AC.
+      // An independent plan still accepts only its permanent link outside fences.
+      if (current && current.key !== 'document') {
+        sections.get(current.key).push({line, fenced: true, delimiter: opening || closing});
+      }
       continue;
     }
     const heading = /^ {0,3}(#{1,6})[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*$/.exec(line);
@@ -48,17 +68,20 @@ function issueSections(body) {
         continue;
       }
     }
-    if (current) sections.get(current.key).push({line, fencedDelimiter: false});
+    if (current) sections.get(current.key).push({line});
   }
-  return Object.fromEntries([...sections].map(([key, entries]) => {
-    const meaningful = entries.some(({line, fencedDelimiter}) =>
-      !fencedDelimiter && !/^\s*(?:_No response_|(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?)?\s*$/i.test(line));
-    return [key, meaningful ? entries.map(({line}) => line).join('\n').trim() : ''];
-  }));
+  return sections;
+}
+
+function sectionText(key, entries) {
+  const meaningful = entries.some(({line, fenced, delimiter}) =>
+    (!fenced || (key === 'excluded' && !delimiter)) &&
+    !/^\s*(?:_No response_|(?:[-*+]|\d+[.)])\s*(?:\[[ xX]\]\s*)?)?\s*$/i.test(line));
+  return meaningful ? entries.map(({line}) => line).join('\n').trim() : '';
 }
 
 export function issueTemplateFields(body) {
-  return Object.keys(issueSections(body));
+  return [...issueSections(body).keys()];
 }
 
 function parsePlanLink(repository, text) {
@@ -78,9 +101,10 @@ export function issueRevision(issue) {
   return createHash('sha256').update(JSON.stringify(issue)).digest('hex');
 }
 
-function acceptanceItems(text) {
+function acceptanceItems(entries) {
   const acceptance = {};
-  for (const line of text.split('\n')) {
+  for (const {line, fenced} of entries) {
+    if (fenced) continue;
     const item = /^\s*(?:(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?)?(AC[1-9]\d*)(?:[：:]|\s+-)\s*(\S.*)$/.exec(line);
     if (!item) continue;
     if (Object.hasOwn(acceptance, item[1])) throw new Error('工单包含重复验收项：' + item[1]);
@@ -89,16 +113,24 @@ function acceptanceItems(text) {
   return acceptance;
 }
 
+// Keep legacy unnumbered cards unchanged. AC1 names the whole acceptance text
+// only in delivery reports, never in the approved Issue snapshot.
+export function reviewAcceptanceIds(card) {
+  const ids = Object.keys(card?.acceptanceItems ?? {});
+  return ids.length || !card?.acceptance?.trim() ? ids : ['AC1'];
+}
+
 export function issueCard(repository, number, issue) {
   const fields = {url: 'https://github.com/' + repository + '/issues/' + number, title: issue.title, revision: issueRevision(issue)};
   try {
-    const sections = issueSections(issue.body);
+    const parsed = issueSections(issue.body);
+    const sections = Object.fromEntries([...parsed].map(([key, entries]) => [key, sectionText(key, entries)]));
     for (const [key] of required) fields[key] = sections[key] || null;
     fields.solution = sections.solution || null;
     if (sections.excluded) fields.excluded = sections.excluded;
     if (!Object.hasOwn(sections, 'document')) fields.document = null;
     const missing = required.filter(([key]) => !sections[key]).map(([, label]) => label);
-    fields.acceptanceItems = acceptanceItems(sections.acceptance ?? '');
+    fields.acceptanceItems = acceptanceItems(parsed.get('acceptance') ?? []);
     if (missing.length) throw new Error('工单缺少：' + missing.join('、'));
     if (Object.hasOwn(sections, 'document')) fields.document = parsePlanLink(repository, sections.document);
     if (!fields.solution) delete fields.solution;
@@ -110,7 +142,7 @@ export function issueCard(repository, number, issue) {
   }
 }
 
-export function issueCardBrief(card, acceptanceIds, introduction = '以下为登记时固定的工单资料，执行范围以操作员确认的简报和允许路径为准。') {
+export function issueCardBrief(card, acceptanceIds, introduction = '以下为登记时固定的工单资料。执行范围以授权边界和生效的路径策略为准。') {
   if (!card) return [];
   const items = acceptanceIds?.map(id => id + '：' + card.acceptanceItems[id]).join('\n') ?? card.acceptance;
   return [
@@ -122,5 +154,7 @@ export function issueCardBrief(card, acceptanceIds, introduction = '以下为登
     ...(card.excluded ? ['排除\n' + card.excluded] : []),
     ...(acceptanceIds || !card.solution ? [] : ['方案\n' + card.solution]),
     '验收条件\n' + items,
+    ...(!acceptanceIds && card.acceptanceItems && !Object.keys(card.acceptanceItems).length
+      ? ['以上未编号的验收条件全文按 AC1 核对。'] : []),
   ];
 }

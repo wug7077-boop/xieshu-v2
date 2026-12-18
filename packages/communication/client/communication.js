@@ -793,7 +793,13 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
       element('p', 'text', `委托 ${delegationId} · 候选 ${sha} · ${findings} 项发现${breakdown}`));
   } else if (event.type === 'delivery.changed') {
     const {phase, pr, sha, mergeSha} = event.delivery;
-    const labels = {'evaluating-gates': '已发现候选，进入门禁评估', 'checking-ci': 'PR 已就绪，正在检查 CI',
+    const labels = {
+      'review_risk-opened': '审查风险待裁决', 'review_risk-rejected': '审查风险已打回返修',
+      'review_risk-resolved': '审查风险已裁决，详情见任务看板',
+      'approval-opened': '等待人工批准', 'approval-approved': '已获人工批准', 'approval-rejected': '人工批准已驳回',
+      'user_input-opened': '等待人工答复', 'user_input-resolved': '人工答复已处理',
+      'agent-escalated': '任务受阻，已通知上级会话',
+      'evaluating-gates': '已发现候选，进入门禁评估', 'checking-ci': 'PR 已就绪，正在检查 CI',
       'awaiting-repair-candidate': '候选已打回，等待返修', 'awaiting-base-sync': '需同步最新主线',
       'awaiting-review-risk-decision': '审查停损，等待人工裁决', 'awaiting-approval': '等待人工合并批准',
       merged: '已合入主线', cancelled: '交付已取消', closed: '交付已结项', failed: '交付执行失败'};

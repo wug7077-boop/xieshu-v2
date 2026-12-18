@@ -7,21 +7,13 @@ export const HOST_PERMISSIONS_NOTICE = '使用 Worker 在当前宿主上的现�
 const validInvestigationMode = mode => mode === undefined || mode === 'read-only' || mode === HOST_PERMISSIONS_MODE;
 const invalidInvestigationMode = `investigation.executionMode 必须为 read-only 或 ${HOST_PERMISSIONS_MODE}`;
 
-export const DEFAULT_GRILLING_GUIDE = `## A 阶段 grilling 会话指引
+export const CLARIFICATION_GUIDE = `## 需求澄清与调查授权
 
-按设计树分轮访谈：把前提已明确的问题放在同一轮，依赖未决答案的问题留到后续轮。每个问题给出建议，并写成用户回答“是”即可接受建议的形式。清晰输入直接整理回读；说法冲突时说明差异与影响，提出区分性追问和建议。用例子与反例核对理解，仓库可查事实由 Agent 查证。
+明确目标、范围、排除项和可验证的验收条件。信息充分时可直接成稿。主 Agent 可在权限内只读查证，自主选择提问方式、工具和探索顺序。保留会改变判断的例子、反例和证据。
 
-❓ **Q1** - **调查边界**：这个未决点是否会改变本次调查的目标或权限？
+影响边界的产品取舍由用户决定。需要调查才能判断时，说明调查目标、权限、问题、可能结果及留给用户的决定。调查默认只读，宿主权限实跑须在整版预览中明确列出并获批。
 
-➡️ 建议：影响边界的纯产品取舍留在 A 由用户决定。主 Agent 可在 A 按权限有限只读查证。若需要限范围 B，先写明目标、权限、问题、结果分叉和留给用户的具体决定，再按 Q2 放行。
-
----
-
-❓ **Q2** - **整版明确放行**：我已回读目标、边界、关键例子和调查问题；你是否同意按这版进入调查？
-
-➡️ 建议：只有明确同意才放行本版。“这条确定”只更新原条目并简短回读。逐条记录与整轮汇总可随时切换；整轮汇总时保留未选方案。保存草稿不构成放行。
-
-主 Agent 是主题草稿的唯一协调写入者；其他调查者只读固定草稿并回报证据。`;
+只有用户明确同意回读的整版预览才可放行调查。单条确认和保存草稿都不构成放行。主题草稿由主 Agent 统一写入，调查者按固定版本和批准范围回报证据。`;
 
 // Draft shape: {title, context, goal, boundaries, examples, items, investigation, recordingMode}.
 // Each item: {id, status, kind, scopeAffecting, text, branches?, userDecision?}.
@@ -97,8 +89,7 @@ export function createClarificationDraft(input = {}) {
   };
 }
 
-// Checks Q1 scope choices and the Q2 readback fields. `allowed` means the draft
-// is complete enough for review; it does not represent user approval.
+// A complete draft can be reviewed. Only a separate decision authorizes investigation.
 export function validateInvestigationScope(draft) {
   const blockers = [];
   const block = (path, reason) => blockers.push({path, reason});

@@ -64,7 +64,7 @@ export async function previewInvestigation(ctx, input) {
   return transaction(ctx, () => {
     const {record, markdown} = reviewedDraft(ctx);
     const scope = validateInvestigationScope(record.draft);
-    if (!scope.allowed) throw new Error('请回 A 继续 grilling：' + scope.blockers.map(block => block.reason).join('；'));
+    if (!scope.allowed) throw new Error('请回 A 补全调查草稿。' + scope.blockers.map(block => block.reason).join('。'));
     if (target.identity === record.tree.identity || target.path === record.tree.path) {
       throw new Error('请为调查选择独立于主 Agent 主题树的工作树');
     }

@@ -96,15 +96,17 @@ JSON
 npm run project -- agents configure review --repository owner/repo --agent claude --model sonnet
 ```
 
-Reviewer 只读核对指定 SHA 的改动、调用者、保护条件和测试，遵守任务范围与排除项。涉及外部用法或职责变更时，核对活文档是否同步。整改审查按简报中的验收编号逐项填写，说明阻断缺陷的触发条件、影响、证据和反证核对结果。
+Reviewer 只读核对指定 SHA 的改动、调用者、保护条件和测试，遵守任务范围与排除项。涉及外部用法或职责变更时，核对活文档是否同步。普通交付和巡检整改都按冻结卡的验收编号逐项核对，说明阻断缺陷的触发条件、影响、证据和反证核对结果。
 
 在原审查会话中一次回复一个 JSON 对象，正文不加代码围栏。填写 `sha`、`checks` 和 `findings`。每项检查含 `criterion`、`result`、`evidence`。无发现时用空数组，有发现时逐项填写 `path`、`line`、`side`（`base` 或 `candidate`）、`severity`（`blocking` 或 `advisory`）、`trigger`、`impact`、`evidence` 和 `counterevidence`。控制端沿原会话核对 SHA 和结论。
 
-检查项 1 至 30 条，`findings` 与可选的 `dismissed` 各至多 30 条。`criterion` 最长 300 字符，其余结论文本字段最长 1000 字符。建议项保留在报告中，阻断项触发返修。无效报告或会话异常退出最多自动补派一次。超过补派或返修上限时，维护者从编排看板核对 `review_risk` 等待并裁决。
+`criterion` 只填简报中的编号，每项恰好一次，顺序自选。未编号时用 AC1 覆盖全文。`result` 取 `pass`、`fail` 或 `unknown`，后两种需要阻塞发现。证据会显示在工作台，只写可公开复核的依据。缺失项或矛盾结论按无效报告处理，不能靠空的 `findings` 放行。
+
+检查项上限为 30 或冻结验收项数中的较大值。`findings` 与可选的 `dismissed` 各至多 30 条。`criterion` 最长 300 字符，其余结论文本字段最长 1000 字符。建议项保留在报告中，阻断项触发返修。无效报告或会话异常退出最多自动补派一次。超过补派或返修上限时，维护者从编排看板核对 `review_risk` 等待并裁决。
 
 仅历史邮箱委托使用 `communication submit-review`，沿原委托、派发 ID 和候选 SHA 交卷。用 `delegations` 和 `worker-reports` 回查历史回执。
 
-已有 PR 时，CI 和等待批准阶段继续核对该 PR 的当前候选 SHA。暂停派审时，当前必审候选进入待审并保留 PR 与 SHA。恢复后，原 Run 对同一 PR 复核 CI，再开放人工批准。
+首轮 CI 或合并前重测发现候选变化时，新 SHA 回到审查。等待批准时要改代码，可打回原会话。风险接受只对原候选生效，审批卡和交付清单保留豁免标记。[按候选验收](../reference/architecture-delivery-flow.md#按候选验收)
 
 ### 隔离验收
 

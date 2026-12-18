@@ -215,7 +215,9 @@ export function createOrcaSessionAdapter({ transport }) {
       return {
         state: 'review-done',
         reportId: obs.reportId,
+        ...(obs.sha !== undefined && { sha: obs.sha }),
         findings: obs.findings,
+        ...(obs.checks !== undefined && { checks: obs.checks }),
         summary: obs.summary ?? '',
       };
     }
@@ -236,6 +238,7 @@ export function createOrcaSessionAdapter({ transport }) {
         return {
           state: 'candidate',
           sha: marker.sha,
+          ...(obs.candidateEvidence && { candidateEvidence: obs.candidateEvidence }),
           baseSha: obs.baseSha?.toLowerCase() ?? null,
           branch: obs.branch ?? session.branch,
           reportId: obs.reportId ?? `${session.sessionId}#${marker.sha}`,

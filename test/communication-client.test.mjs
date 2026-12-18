@@ -151,7 +151,7 @@ test('任务对话高亮异常停止，展示待办与恢复后的消息和当�
 const approvalWait = (pr, sha) => ({state: 'WAITING_HUMAN', phase: 'awaiting-approval',
   reason: '等待当前候选的人工合并批准', waiting: {kind: 'merge-approval', pr, sha}});
 const reviewRiskWait = sha => ({state: 'WAITING_HUMAN', phase: 'awaiting-review-risk-decision',
-  reason: '等待维护者对审查停损候选做风险接受放行或取消拆单', waiting: {kind: 'review-risk-decision', sha}});
+  reason: '审查停损候选等待维护者裁决，可接受风险、打回返修或取消交付', waiting: {kind: 'review-risk-decision', sha}});
 
 test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
   const sha = 'a'.repeat(40);
@@ -167,6 +167,10 @@ test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
     ['cancelled', '交付已取消', {}],
     ['closed', '交付已结项', {}],
     ['failed', '交付执行失败', {}],
+    ['review_risk-opened', '审查风险待裁决', {}],
+    ['review_risk-rejected', '审查风险已打回返修', {}],
+    ['review_risk-resolved', '审查风险已裁决，详情见任务看板', {}],
+    ['approval-opened', '等待人工批准', {}],
   ];
   const events = phases.map(([phase, , delivery], index) => ({sequence: index + 1,
     type: 'delivery.changed', at: AT, actor: {role: 'control'}, delivery: {phase, ...delivery}}));
@@ -257,7 +261,7 @@ test('审查停损头部显示候选和裁决原因，恢复外部等待后清�
   ], {search: `?thread=${THREAD}`});
   const header = page.node('thread-drive');
   assert.equal(header.hidden, false);
-  assert.match(header.textContent, /待审查裁决.*审查停损候选.*风险接受放行或取消拆单/s);
+  assert.match(header.textContent, /待审查裁决.*审查停损候选.*接受风险、打回返修或取消交付/s);
   assert.equal(header.querySelector('code').textContent, sha);
   assert.equal(header.querySelector('a'), null);
 

@@ -218,14 +218,14 @@
     "feature": "需求澄清",
     "title": "草案管理",
     "selectors": {
-      "reg.b82c668824b3": "Q1 允许事实依赖型未决仅在目标、权限、问题、分叉和具体用户决定齐全时通过",
-      "reg.235d887c799c": "Q1 阻断影响边界的纯产品未决",
+      "reg.b82c668824b3": "事实依赖型未决仅在目标、权限、问题、分叉和具体用户决定齐全时通过",
+      "reg.235d887c799c": "影响调查边界的纯产品取舍未定时禁止放行",
       "reg.70699c7385b1": "创建时校验存储形状，但允许目标、边界和例子暂空",
       "reg.7cc21851928e": "最小草稿仅用标题和一条目即可创建、格式化和回读",
       "reg.1dd9b8319087": "未决问题提取同时返回澄清条目和 B 待查问题",
       "reg.2d6d0c980b73": "记录方式可随时切换并反映在 Markdown 草稿中",
       "reg.a246c13e9937": "调查范围校验要求 B 简报独立字段完整",
-      "reg.21ddfcebce0c": "默认会话指引携带 grilling 的分轮提问、依赖、建议、冲突追问及整版回读规则"
+      "reg.21ddfcebce0c": "澄清指引保留用户决定、证据与整版授权边界，允许直接成稿"
     }
   },
   "test/clarification-evidence.test.mjs": {
@@ -253,7 +253,7 @@
       "reg.27cb474b17aa": "#180 AC3/AC4 Hook 按主题状态提醒未落盘、未提交资料与收口：状态变化更新指纹，同状态去重，全程只读",
       "reg.9347e68e20e1": "Clarification ignores legacy channel settings while keeping its session topic after legacy table removal",
       "reg.b095dd3378a6": "hook excludes delivery worker branches, active writer-claim worktrees, smoke/investigation trees, and dispatched workers while allowing topic clarification trees",
-      "reg.6906d8a9374a": "hook injects grilling context across Claude, Codex, and Antigravity, deduplicates via transcript, and emits one-shot deactivation",
+      "reg.6906d8a9374a": "hook injects clarification context across Claude, Codex, and Antigravity, deduplicates via transcript, and emits one-shot deactivation",
       "reg.83d74b258ce3": "hook plans isolate malformed configs and symlinks and do not rewrite healthy custom settings",
       "reg.c6b4e82529a2": "hook stays silent without creating SQLite when registry is absent or plugin is disabled",
       "reg.6016e33edb71": "long transcripts deduplicate only real injections and restore context after client compaction",
@@ -1169,7 +1169,9 @@
     "selectors": {
       "reg.b0b85dfa9470": "#392 AC1: issueCard parses optional excluded headings and keeps legacy card keys unchanged when absent",
       "reg.a8c965572ecc": "Issue preview and required intake share the task card contract",
-      "reg.7f3e6bafb919": "authoritative Issue admission uses the container override before readback and rechecks it at reservation"
+      "reg.7f3e6bafb919": "authoritative Issue admission uses the container override before readback and rechecks it at reservation",
+      "reg.633e23008059": "工单保留围栏内样例、反例和嵌套禁区，不把样例当成段落或验收编号",
+      "reg.6f4618dc3110": "无编号验收正文整体以 AC1 核对，保留原卡片字段及历史运行语义"
     }
   },
   "test/issue-approval.test.mjs": {
@@ -1495,7 +1497,10 @@
     "feature": "编排看板",
     "title": "编排展示",
     "selectors": {
-      "reg.ded535c17241": "renderDaemonSystemdUnit emits a single static xieshu-daemon.service unit"
+      "reg.ded535c17241": "renderDaemonSystemdUnit emits a single static xieshu-daemon.service unit",
+      "reg.e42704db5433": "看板按运行号与完整候选匹配逐项审查，历史版本和其他任务不能替代当次证据",
+      "reg.3d6804a61332": "看板区分风险豁免、未审、失败和缺证，保留原结论与裁决归属",
+      "reg.f4ee30b89e5e": "旧清单和未绑定候选的历史审查不显示为通过，派审暂停与人工豁免在步骤中区分"
     },
     "runtime": {
       "reg.d01f4e27ec2d": "deploy-verify approval button submits the fields bound to the selected wait",
@@ -1559,7 +1564,8 @@
       "reg.a0fb0bd1ec31": "E2E: deploy-verify a failed production release cannot overwrite a newer staging deployment",
       "reg.88f9d389fd96": "E2E: deploy-verify rejection preserves a later release of the same SHA by another run",
       "reg.28c683bb8cf9": "E2E: deploy-verify rollback stops when the staging owner or version cannot be confirmed",
-      "reg.ecc7fe051e3a": "E2E: deploy-verify a conditional rollback preserves a release changed after readback"
+      "reg.ecc7fe051e3a": "E2E: deploy-verify a conditional rollback preserves a release changed after readback",
+      "reg.f4ecaa12c163": "E2E: review skips, incomplete third-party evidence and candidate changes cannot assert a verified pass"
     }
   },
   "test/orchestrator-hardening.test.mjs": {
@@ -1595,7 +1601,9 @@
       "reg.43d337ba6acc": "approval for an earlier candidate cannot be assigned to a new SHA",
       "reg.49b81197fc96": "daemon default single PR path checks registration before any host writes",
       "reg.6ccdbac891c2": "default daemon drives a registered issue via host boundaries and reconciles lost receipts",
-      "reg.2cc95e0968ac": "managed delivery rejects crossed rerun proofs and reconciles pending writes without resending"
+      "reg.2cc95e0968ac": "managed delivery rejects crossed rerun proofs and reconciles pending writes without resending",
+      "reg.f36655908295": "受管普通工单按冻结验收项核对，遗漏、重复、伪造或隐瞒失败沿原补派和风险等待收口",
+      "reg.17a8a6d61fbc": "审查不沿用旧 SHA 的作者回报，启动回执不明时用原简报回读旧会话"
     },
     "runtime": {
       "reg.28d52b44b53f": "checking_ci only accepts explicit CI success",

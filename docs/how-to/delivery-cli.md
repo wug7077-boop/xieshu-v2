@@ -18,7 +18,7 @@
 
 若维护者需要在开工前固定已审阅的版本，可为已登记仓库设置 `admission.requireApprovedRevision`。该字段默认关闭，可在项目或单 PR 容器配置。单 PR 开工始终核对工单内容。启用后还要核对维护者批准的修订。控制端 CLI 可独立于 DSH 宿主运行。
 
-`requirement-clarification` 是另一项默认关闭的能力，用于 A 草稿澄清和经操作员批准的 A→B 调查。通过项目配置 `clarification.enabled` 启用，绑定对话后工作台和原主会话均可批准同一版调查。调查默认只读，整版批准可授权 Worker 使用当前宿主权限实跑。A 由用户经 `xieshu-flow` 显式启动，会话 Hook 只为有当前主题的会话注入引导。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](requirement-clarification.md)。既有 A→D/EF/O 流程不变。
+`requirement-clarification` 是另一项默认关闭的能力，用于 A 草稿澄清和经操作员批准的 A→B 调查。通过项目配置 `clarification.enabled` 启用，绑定对话后工作台和原主会话均可批准同一版调查。调查默认只读，整版批准可授权 Worker 使用当前宿主权限实跑。A 由用户经 `xieshu-flow` 显式启动，会话 Hook 只为有当前主题的会话注入引导。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](requirement-clarification.md)。
 
 ```sh
 npm run project -- config show --repository owner/repo --json
@@ -53,7 +53,7 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 ### 查看与批准单 PR 交付
 
-用 `xieshu run show <runId>` 查看任务、步骤和等待项。独立审查回执格式错误或会话异常退出时，系统最多补派一次，再次异常进入 `review_risk` 等待。维护者可以在编排看板裁决，或使用 `xieshu run resolve <waitId> <裁决.json>`。接受风险须提供原因和对应候选 SHA。
+用 `xieshu run show <runId>` 查看任务、步骤和等待项。核对[同一候选的逐项证据](../reference/architecture-delivery-flow.md#按候选验收)，区分审查通过、缺证和风险豁免。独立审查回执格式错误或会话异常退出时，系统最多补派一次，再次异常进入 `review_risk` 等待。维护者可以在编排看板裁决，或使用 `xieshu run resolve <waitId> <裁决.json>`。接受风险须提供原因和对应候选 SHA。
 
 在 `approval` 等待项核对仓库、PR 和完整候选 SHA。获得明确合并授权后，使用上述裁决命令提交含 `action`（值为 `approve`）、`repository`、`pr`、`sha` 和唯一 `decisionId` 的 JSON。控制端从 SQLite 回读已裁决的等待项，重测原 Actions 运行并在合并前核对最新目标分支。候选变化后原批准失效。
 
@@ -85,7 +85,7 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 | 场景 | 路径模式 | 范围与检查 |
 | --- | --- | --- |
-| 常规 T2/T3 工单 | `open` + `guardFloor.deny` | 工单写预期模块目录与主要文件。`open` 不逐文件核对允许清单，候选验收时按实际 diff 说明差异。 |
+| 普通单 PR 工单 | `open` + `guardFloor.deny` | 工单写交付范围，按需列出相关模块。`open` 不逐文件核对允许清单，候选验收时按实际 diff 说明差异。 |
 | 历史切片回查 | `strict` | 按执行计划的 `allowedPaths` 核对。 |
 
 普通工单和委托允许跨目录修改，委托的 `paths` 只提供工作提示。提交和发布不再使用项目自定义敏感路径规则或任务允许清单。容器显式拒绝项继续生效，发布前会核对净变更与引入的历史，阻止 GitHub 工作流文件和非法路径。[护栏下界](../reference/architecture-guards-and-hooks.md#强制护栏与工作树角色)

@@ -96,7 +96,7 @@ test('TD-01b AC4: awaiting-review-risk-decision 在无更优先待办时投影�
   const view = drive({snapshot: {observedAt: now, engineVersion: 'v2', delivery: {state: 'active', phase: 'awaiting-review-risk-decision', sha}}});
   assert.equal(view.state, 'WAITING_HUMAN');
   assert.equal(view.phase, 'awaiting-review-risk-decision');
-  assert.equal(view.reason, '等待维护者对审查停损候选做风险接受放行或取消拆单');
+  assert.equal(view.reason, '审查停损候选等待维护者裁决，可接受风险、打回返修或取消交付');
   assert.deepEqual(view.waiting, {kind: 'review-risk-decision', sha});
 
   // 就绪续办待办仍优先于 WAITING_HUMAN 停靠。

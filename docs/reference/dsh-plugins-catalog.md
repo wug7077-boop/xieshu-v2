@@ -4,9 +4,9 @@
 
 ## 编排与验收看板
 
-独立的 `@xieshu-v2/orchestration-board` bundle 注入本机 `webServer`，在 `/xieshu/orchestration/` 提供零流程硬编码的编排与验收可视化看板（`observe`/`experiment` 默认装配，独立 profile：`--profile orchestration` 或 `--orchestration`；默认代理 `http://127.0.0.1:4330`）。[看板插件](../../packages/orchestration-board/src/index.mjs) · [独立 profile](../../profiles/dsh/orchestration.json) · [4330 编排接口](../../src/control/orchestrator/http.mjs)
+独立的 `@xieshu-v2/orchestration-board` bundle 注入本机 `webServer`，在 `/xieshu/orchestration/` 提供编排与验收看板（`observe`/`experiment` 默认装配，独立 profile：`--profile orchestration` 或 `--orchestration`；默认代理 `http://127.0.0.1:4330`）。[看板插件](../../packages/orchestration-board/src/index.mjs) · [独立 profile](../../profiles/dsh/orchestration.json) · [4330 编排接口](../../src/control/orchestrator/http.mjs)
 
-- **通用接口与零特判渲染**：页面仅消费 `GET /api/runs`、`GET /api/runs/:runId`、`GET /api/events`（SSE）与同源 JSON `POST /api/waits/:waitId/resolve` / `POST /api/runs/:runId/cancel`，按 `run_artifacts.kind` 自动渲染 6 种标准视图（`checklist` 逐项 AC 证据矩阵、`pr`、`review`、`deploy`、`media`/`log`、`decision_card` 统一裁决卡），并实时呈现多 Agent 运行树与 `resource_locks` 占用。新增任意编排 Flow 无需修改看板前端。
+- **通用接口与产物渲染** 页面仅消费 `GET /api/runs`、`GET /api/runs/:runId`、`GET /api/events`（SSE）与同源 JSON `POST /api/waits/:waitId/resolve` / `POST /api/runs/:runId/cancel`，按 `run_artifacts.kind` 自动渲染 6 种标准视图（`checklist` 逐项 AC 证据矩阵、`pr`、`review`、`deploy`、`media`/`log`、`decision_card` 统一裁决卡），并实时呈现多 Agent 运行树与 `resource_locks` 占用。同一运行和完整候选 SHA 的最新审查展示逐项证据与风险决定，旧记录只供追溯。通用清单沿用自身条目状态。
 - **鉴权与卸载边界**：通过 `@xieshu-v2/daemon-client` 附加工作台凭据转发，不向浏览器暴露凭据或本地文件系统绝对路径；卸载只关闭路由、SSE 代理与导航，不中断 `xieshu-daemon` 在途运行。验收命令：`npm run workbench -- --profile orchestration --dump-config`、`node --test test/orchestration-board.test.mjs`。
 
 ## 测试中心

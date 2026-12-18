@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { previewIssue, readIssueForIntake } from '../src/control/issue-admission.mjs';
 import { reserveIssueIntake } from '../src/control/project-admission.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { issueCard, issueCardBrief, issueTemplateField } from '../src/domain/issue-card.mjs';
+import { issueCard, issueCardBrief, issueTemplateField, reviewAcceptanceIds } from '../src/domain/issue-card.mjs';
 
 const repository = 'example/target';
 const number = 17;
@@ -33,6 +33,32 @@ function issueRequest(t, {state = 'open', documentError, documentPath = path} = 
 function intake(request) {
   return readIssueForIntake({repository}, number, {mode: 'required', request});
 }
+
+test('工单保留围栏内样例、反例和嵌套禁区，不把样例当成段落或验收编号', () => {
+  const example = ['~~~~markdown', '## 目标', '~~~', 'AC8: 演示', '~~~~'].join('\n');
+  const counterexample = ['```text', '## 范围', 'AC3: 仅作示例', '- AC9: 不得新增', '<!--', '```'].join('\n');
+  const card = issueCard(repository, number, {title: '实例', body: [
+    '## 目标', '保持行为', example,
+    '## 范围', '### 纳入', 'src/', '### 排除', '```', 'src/private/**', '```',
+    '## 验收条件', '- AC3: 正常输入有效', counterexample, '<!--', 'AC8: 注释', '-->AC7：错误输入可见',
+  ].join('\n')});
+  assert.ok(card.goal.includes(example));
+  assert.ok(card.scope.includes('### 排除\n```\nsrc/private/**\n```'));
+  assert.ok(card.acceptance.includes(counterexample));
+  assert.deepEqual(card.acceptanceItems, {AC3: '正常输入有效', AC7: '错误输入可见'});
+  assert.deepEqual(reviewAcceptanceIds(card), ['AC3', 'AC7']);
+  assert.ok(issueCardBrief(card).join('\n').includes(counterexample));
+  assert.throws(() => issueCard(repository, number, {title: '缺少条件',
+    body: '## 目标\n修复\n## 范围\nsrc/\n## 验收条件\n' + counterexample}), /缺少：验收条件/);
+});
+
+test('无编号验收正文整体以 AC1 核对，保留原卡片字段及历史运行语义', () => {
+  const card = issueCard(repository, number, {title: '无编号',
+    body: '## 目标\n修复\n## 范围\nsrc/\n## 验收条件\n导出文件应有表头\n~~~text\nAC99: 示例\n~~~'});
+  assert.deepEqual(card.acceptanceItems, {});
+  assert.deepEqual(reviewAcceptanceIds(card), ['AC1']);
+  assert.deepEqual(reviewAcceptanceIds(undefined), []);
+});
 
 test('Issue preview and required intake share the task card contract', async t => {
   await t.test('both read and pin the same independent plan', async t => {

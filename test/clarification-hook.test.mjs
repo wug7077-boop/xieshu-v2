@@ -13,6 +13,7 @@ import { manageClarificationHooks, planClarificationHooks, runClarificationHook 
 import { setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { createOversizedClarificationScanner } from '../src/domain/clarification-hook.mjs';
+import { CLARIFICATION_GUIDE } from '../src/domain/clarification-draft.mjs';
 import { withExclusiveLock } from './fixtures/hook-db-lock.mjs';
 import { structuredSessionFixture, workingChat } from './fixtures/structured-session.mjs';
 
@@ -125,7 +126,7 @@ test('unsupported Antigravity events skip the transcript with the plugin disable
   }
 });
 
-test('hook injects grilling context across Claude, Codex, and Antigravity, deduplicates via transcript, and emits one-shot deactivation', async t => {
+test('hook injects clarification context across Claude, Codex, and Antigravity, deduplicates via transcript, and emits one-shot deactivation', async t => {
   const { repoDir, statePath, transcriptPath, repository } = setupRepoFixture(t);
   const store = openProjectStore(statePath);
   try {
@@ -157,7 +158,8 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   });
   assert.equal(claudeRes.decision.action, 'inject');
   assert.equal(claudeRes.output.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
-  assert.match(claudeRes.output.hookSpecificOutput.additionalContext, /A 阶段 grilling 会话指引/);
+  assert.ok(claudeRes.output.hookSpecificOutput.additionalContext.includes(CLARIFICATION_GUIDE));
+  assert.doesNotMatch(claudeRes.output.hookSpecificOutput.additionalContext, /开场时先|设计树分轮|回答“是”即可/);
   assert.match(claudeRes.output.hookSpecificOutput.additionalContext, /协枢主 Agent · 需求澄清 · 主题 export-report/);
   assert.match(claudeRes.output.hookSpecificOutput.additionalContext, /本会话已显式启动未结项主题 `export-report`/);
   assert.match(claudeRes.output.hookSpecificOutput.additionalContext, /export-report/);
@@ -192,6 +194,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   const codexParsed = JSON.parse(codexStdout);
   assert.equal(codexParsed.hookSpecificOutput.hookEventName, 'UserPromptSubmit');
   assert.match(codexParsed.hookSpecificOutput.additionalContext, /requirement-clarification/);
+  assert.ok(codexParsed.hookSpecificOutput.additionalContext.includes(CLARIFICATION_GUIDE));
 
   // 3. Antigravity PreInvocation wire format + transcript deduplication across tool steps.
   const agyFirst = await runClarificationHook({
@@ -208,7 +211,7 @@ test('hook injects grilling context across Claude, Codex, and Antigravity, dedup
   });
   assert.equal(agyFirst.decision.action, 'inject');
   const injectedText = agyFirst.output.injectSteps[0].systemMessage.systemMessage;
-  assert.match(injectedText, /A 阶段 grilling 会话指引/);
+  assert.ok(injectedText.includes(CLARIFICATION_GUIDE));
 
   // Persist injected step into transcript; subsequent tool-loop PreInvocation skips duplicate injection.
   writeFileSync(transcriptPath, JSON.stringify({ step: agyFirst.output }) + '\n');
