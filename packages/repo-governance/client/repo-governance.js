@@ -153,6 +153,7 @@ const LOCAL_SYNC_LABELS = {
 function trackingSummaryText(tracking) {
   if (!tracking) return '';
   const parts = [];
+  if (tracking.mainlineVerdict) parts.push(`远程主线 ${tracking.mainlineVerdict}`);
   if (tracking.developingCount) {
     parts.push(`开发中 ${tracking.developingCount}` + (tracking.failedDevCount ? `（失败 ${tracking.failedDevCount}）` : ''));
   }

@@ -47,6 +47,7 @@ export async function refreshTasks({directory,registry},projects=[]) {
 
     let invalid=false;
     let workInvalid=false;
+    let workTruncated=false;
     const {tasks,workProjects,deliveries}=inspectRegistry(registry,store=>{
       const registered=[];
       try {
@@ -87,17 +88,27 @@ export async function refreshTasks({directory,registry},projects=[]) {
       }
 
       // Sync regular deliveries and deploy-verify receipts for all enrolled & observed repositories.
+      // Query active runs before ended runs so bounded history never crowds out live work.
       const workRepos=new Set([...repositories,...registered.map(p=>p.repository.toLowerCase()),...mainlines.keys()]);
       const deliveryRows=[];
+      const endedStatuses=new Set(['completed','failed','cancelled']);
       for (const repository of workRepos) {
-        let runs;
+        const seenRuns=new Map();
         try {
-          runs=store.orchestrator.listRuns({repository,limit:workLimit+1});
+          for (const status of [['queued','running','waiting','cancelling'],['completed','failed','cancelled']]) {
+            const batch=store.orchestrator.listRuns({repository,status,limit:workLimit+1});
+            if (batch.length>workLimit) workTruncated=true;
+            for (const run of batch) {
+              if (seenRuns.has(run.runId)) workInvalid=true;
+              seenRuns.set(run.runId,run);
+            }
+          }
         } catch (error) {
           if (!(error instanceof SyntaxError) && !/malformed JSON/i.test(error.message)) throw error;
           workInvalid=true;
           continue;
         }
+        const runs=[...seenRuns.values()];
         const deployRuns=[];
         for (const run of runs) {
           if (run.flowType!=='deploy-verify') continue;
@@ -111,23 +122,35 @@ export async function refreshTasks({directory,registry},projects=[]) {
         for (const run of runs) {
           if (!['single-pr-delivery','parent-multi-agent'].includes(run.flowType)) continue;
           try {
-            const mergeStep=run.flowType==='single-pr-delivery'
-              ? store.orchestrator.getStep(run.runId,'merging') : null;
+            const step=id=>store.orchestrator.getStep(run.runId,id);
+            const isSinglePr=run.flowType==='single-pr-delivery';
+            const openingStep=isSinglePr ? step('opening') : null;
+            const checkingCiStep=isSinglePr ? step('checking_ci') : null;
+            const recheckingStep=isSinglePr ? step('rechecking') : null;
+            const mergeStep=isSinglePr ? step('merging') : null;
+            const issue=run.context?.issue;
+            const decision=Number.isSafeInteger(issue) && issue>0 && typeof store.issueApproval==='function'
+              ? store.issueApproval(canonical??run.repository,issue) : null;
             const sessions=store.orchestrator.listAgentSessions(run.runId);
             const waits=store.orchestrator.listOpenWaits({runId:run.runId});
             const artifacts=store.orchestrator.listArtifacts(run.rootRunId??run.runId)
               .filter(a=>a.runId===run.runId);
             const row=deliveryFromRun(run,{
               repository:canonical??run.repository,
-              mergeStep,sessions,waits,artifacts,deployRuns,
+              openingStep,checkingCiStep,recheckingStep,mergeStep,decision,
+              sessions,waits,artifacts,deployRuns,
             });
             deliveryRows.push(row);
           } catch {
             workInvalid=true;
           }
         }
-        deliveryRows.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt) || a.runId.localeCompare(b.runId));
-        deliveryRows.splice(workLimit+1);
+        deliveryRows.sort((a,b)=>Number(endedStatuses.has(a.status))-Number(endedStatuses.has(b.status)) ||
+          b.updatedAt.localeCompare(a.updatedAt) || a.runId.localeCompare(b.runId));
+        if (deliveryRows.length>workLimit) {
+          workTruncated=true;
+          deliveryRows.splice(workLimit);
+        }
       }
 
       return {tasks:taskRows,workProjects:registered,deliveries:deliveryRows};
@@ -145,7 +168,7 @@ export async function refreshTasks({directory,registry},projects=[]) {
       await writeTasks(directory,tasks,{invalid});
     }
 
-    if (workProjects.length || deliveries.length || records.work || workInvalid) {
+    if (workProjects.length || deliveries.length || records.work || workInvalid || workTruncated) {
       for (const item of deliveries) {
         if (!item.mergeSha) continue;
         const source=sources.get(item.repository.toLowerCase());
@@ -155,7 +178,7 @@ export async function refreshTasks({directory,registry},projects=[]) {
           item.ancestorOf=headSha;
         }
       }
-      await writeWork(directory,{projects:workProjects,deliveries,invalid:workInvalid});
+      await writeWork(directory,{projects:workProjects,deliveries,invalid:workInvalid,truncated:workTruncated});
     }
   },{retries:50});
 }

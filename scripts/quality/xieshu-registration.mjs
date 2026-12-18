@@ -442,8 +442,8 @@ export async function registerReviewed(catalog) {
     '候选换版后旧绿灯不代表新候选，默认对照同仓已核实远程主线，缺证不计为零差异，在线离线保留可核对标识。',
     'AC3/AC4: 候选换版旧绿灯失效、上下文链接在线/离线分离、默认对照主线差异与缺证不计零差异');
   issueTrack('quality.issue.postmerge','合入后主线逐项复核','boundary',
-    'PR 合入后按原问题或可追溯验收范围逐项复核，范围缩小、用例移除、无映射或历史不足保留待核实，多 PR 不提前整单归档且四阶段独立呈现。',
-    'AC5: 合入后待主线复核逐项校验、范围缩小/移除/无映射/缺历史保留待核实、多 PR 不提前整单归档与四阶段分离');
+    'PR 合入后对照真实候选与原问题映射逐项整文件复核，范围缩小、用例移除、缺整文件、截断或无映射保留待核实，无关失败不误判原问题重现，多 PR 不提前整单归档且四阶段独立呈现。',
+    'AC5: 合入后待主线复核逐项校验、范围缩小/移除/缺整文件/截断/无映射保留待核实、无关失败不误判重现、多 PR 不提前整单归档与四阶段分离');
   issueTrack('quality.issue.localmainline','本地主线与工作树隔离','boundary',
     '本地主线依据可信检出与非 main 默认分支只读展示同步状态与本地测试，独立任务工作树绝不冒充本地主线。',
     'AC6: 本地主线真实 Git 检出支持非 main 默认分支、同步/领先/落后/分叉/脏状态，独立任务工作树绝不冒充本地主线');
@@ -456,6 +456,12 @@ export async function registerReviewed(catalog) {
   issueTrack('quality.issue.ux','Issue 详情交互一致性','normal',
     '从 Issue 进入项目详情默认定位当前候选，切页签与用例详情一致展示 Issue、来源、受测提交、运行号与候选匹配。',
     'AC3/AC7: 页面端到端交互——从顶部四项下钻、切开发中、进入 Issue 定位当前候选、切页签与用例详情保持一致');
+  issueTrack('quality.issue.binding','候选绑定反例矩阵','error',
+    '按同仓唯一任务+PR、候选 SHA、受测 SHA、已知 CI 运行与准确尝试绑定，重跑旧绿灯、错运行、未来尝试、本地分支、缺提交、文件失败、同 PR 冲突与同尝试多份回执均不得误报通过。',
+    'AC2/AC3: 候选绑定反例矩阵——control/retry/wrong-run/local-only/missing-head/failed-file/duplicate-pr/future-attempt 与冲突回执');
+  issueTrack('quality.issue.recheck','重测回执与尝试号同步','boundary',
+    '同步 rechecking 重测回执中的 ciRunId/ciAttempt 与工单标题，拦截重跑前的旧尝试绿灯。',
+    'AC2/AC5: refreshTasks 同步 rechecking 重测回执 ciRunId/ciAttempt 与工单标题，并拦截旧尝试绿灯');
   suite('test/quality-issue-tracking.test.mjs',['governanceTrackingSummary'],['qualityCenter','repoGovernance'],'Issue 跟踪与主线复核')(
     'quality.issue.governance','治理中心同步口径','boundary',
     '治理中心名册与详情同步展示开发与复核口径，正式质量结论仍只采信当前远程主线。',

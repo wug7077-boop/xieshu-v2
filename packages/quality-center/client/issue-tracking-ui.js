@@ -38,7 +38,7 @@ export function contextLinks({repository, issue, runId, pr, deliveryWorkflowId, 
     }
     if (runId && safeRunId(runId) && links.orchestration === '/xieshu/orchestration/') {
       const q = new URLSearchParams({repo: repository});
-      parts.push('<a class="chip" href="' + esc(links.orchestration + '?' + q + '#run=' + encodeURIComponent(runId)) + '">编排任务 ↗</a>');
+      parts.push('<a class="chip" href="' + esc(links.orchestration + '?' + q + '#run=' + encodeURIComponent(runId)) + '">编排看板 ↗</a>');
     }
     if (links.approvals === '/xieshu/projects/approvals') {
       const q = new URLSearchParams({repo: repository});
@@ -182,9 +182,13 @@ export function triagePanel(tracking, activeTriage = '') {
               branch: item.branch, run: item.runId, component: cid,
             }), cid, 'chip')
           ).join(' ');
+          const failBadge = item.failedCount > 0
+            ? item.failedCount + ' 条失败'
+            : (item.failedFiles > 0 ? item.failedFiles + ' 个文件失败' : '失败');
           return '<div class="detail"><div class="topline"><strong>' + esc(item.repository + ' · ' + item.title) + '</strong>' +
-            badge(item.failedCount + ' 条失败', 'bad') + '</div>' +
-            '<p>' + esc([item.pr ? 'PR #' + item.pr : null, item.branch, short(item.headSha), '轮次 ' + item.runId].filter(Boolean).join(' · ')) + '</p>' +
+            badge(failBadge, 'bad') + '</div>' +
+            '<p>' + esc([item.pr ? 'PR #' + item.pr : null, item.branch, short(item.headSha), '轮次 ' + item.runId,
+              item.failedFileList?.length ? '失败文件 ' + item.failedFileList.join('、') : null].filter(Boolean).join(' · ')) + '</p>' +
             (cases ? '<div class="flex"><small>失败用例</small>' + cases + '</div>' : '') +
             (comps ? '<div class="flex"><small>关联组件</small>' + comps + '</div>' : '') +
             '<div class="flex">' + button('openIssue', target, '查看候选详情与差异 →') + '</div></div>';
@@ -223,28 +227,32 @@ export function triagePanel(tracking, activeTriage = '') {
 function developingRow(group, {links, offline}) {
   const [stateLabel, stateTone] = candidateStateLabels[group.validationStatus] ?? ['未知', 'warn'];
   const primary = group.primary;
+  const openSnap = primary.candidate.latest?.snapshot ?? primary.candidate.unverifiedSnapshots?.[0]?.snapshot ?? null;
   const openTarget = JSON.stringify({
     repo: group.repository,
     ticket: group.issue,
     workTask: primary.task?.runId ?? null,
     branch: primary.branch,
-    run: primary.candidate.latest?.snapshot.runId ?? null,
+    run: openSnap?.runId ?? null,
   });
   const prSummary = group.prs.length ? group.prs.map(n => 'PR #' + n).join('、') : '尚无 PR';
   const latestSnap = primary.candidate.latest?.snapshot;
   const roundInfo = latestSnap
     ? [roundLabels[roundKind(latestSnap)], short(latestSnap.headSha), latestSnap.runId.slice(0, 8), when(latestSnap.startedAt)].join(' · ')
-    : '暂无测试';
+    : openSnap
+      ? '待核对历史 · ' + roundLabels[roundKind(openSnap)] + ' · ' + openSnap.runId.slice(0, 8)
+      : '暂无测试';
 
   const branchDetails = group.items.map(item => {
     const [itemLabel, itemTone] = candidateStateLabels[item.candidate.validationStatus] ?? ['未知', 'warn'];
-    const snap = item.candidate.latest?.snapshot;
+    const snap = item.candidate.latest?.snapshot ?? null;
+    const inspectSnap = snap ?? item.candidate.unverifiedSnapshots?.[0]?.snapshot ?? null;
     const itemTarget = JSON.stringify({
       repo: group.repository,
       ticket: group.issue,
       workTask: item.task?.runId ?? null,
       branch: item.branch,
-      run: snap?.runId ?? null,
+      run: inspectSnap?.runId ?? null,
     });
     const failedChips = (item.candidate.latest?.summary.failedCases ?? []).slice(0, 4).map(c =>
       button('openIssueCase', JSON.stringify({
@@ -252,6 +260,10 @@ function developingRow(group, {links, offline}) {
         branch: item.branch, run: snap?.runId ?? null, caseId: c.id,
       }), c.id, 'chip bad')
     ).join(' ');
+    const ciMeta = item.task?.ciRunId
+      ? 'CI #' + item.task.ciRunId + (item.task.ciAttempt ? ' / 尝试 #' + item.task.ciAttempt : '')
+      : item.task?.ciAttempt ? 'CI 尝试 #' + item.task.ciAttempt : null;
+    const unverifiedCount = item.candidate.unverifiedSnapshots?.length ?? 0;
     return '<div class="branch-item">' +
       '<div class="topline"><strong>' + esc(item.branch ?? (item.pr ? 'PR #' + item.pr : '未命名分支')) + '</strong>' +
       '<div class="flex">' +
@@ -262,12 +274,14 @@ function developingRow(group, {links, offline}) {
       '<p class="sub">' + esc([
         item.pr ? 'PR #' + item.pr : '未建 PR',
         item.task?.sha ? '当前候选 ' + short(item.task.sha) : null,
-        snap ? '最新轮次 ' + snap.runId + ' (' + short(snap.headSha) + ') · ' + when(snap.startedAt) : '暂无测试',
+        ciMeta,
+        snap ? '最新 PR 轮次 ' + snap.runId + ' (' + short(snap.headSha) + ') · ' + when(snap.startedAt)
+          : unverifiedCount ? `保留 ${unverifiedCount} 份待核对历史快照` : '暂无测试',
         item.task?.updatedAt ? '任务更新 ' + when(item.task.updatedAt) : null,
       ].filter(Boolean).join(' · ')) + '</p>' +
       '<p>' + esc(item.candidate.matchNote) + '</p>' +
       (failedChips ? '<div class="flex"><small>失败用例</small>' + failedChips + '</div>' : '') +
-      '<div class="flex">' + button('openIssue', itemTarget, '进入该分支候选详情 →', 'toggle') + '</div>' +
+      '<div class="flex">' + button('openIssue', itemTarget, snap ? '进入该分支候选详情 →' : '查看待核对历史详情 →', 'toggle') + '</div>' +
       contextLinks({
         repository: group.repository,
         issue: group.issue,
@@ -503,24 +517,38 @@ export function issueContextBar({repository, group, selectedItem, current, links
   const currentKind = current ? roundLabels[roundKind(current)] : '暂无测试';
 
   let matchBanner = '';
-  if (task?.sha) {
-    if (!current) {
+  if (task) {
+    if (!task.sha) {
+      matchBanner = '<div class="note warn" data-candidate-mismatch="true"><strong>当前候选提交未知：</strong>' +
+        esc(candidate?.matchNote ?? '任务缺少当前候选完整 SHA，历史轮次仅供参考。') + '</div>';
+    } else if (!current) {
       matchBanner = '<div class="note warn">当前候选 <code>' + esc(task.sha) + '</code> 尚无匹配的测试快照。</div>';
+    } else if (candidate?.matched && candidate.matched.snapshot.runId === current.runId) {
+      if (current.dirty || current.checkoutChanged) {
+        matchBanner = '<div class="note warn" data-candidate-mismatch="true">当前轮次检出存在本地修改或变化，不能代表干净的当前候选 <code>' + esc(short(task.sha)) + '</code>。</div>';
+      } else if (candidate.validationStatus === 'failed') {
+        matchBanner = '<div class="note warn" data-candidate-matched="true"><strong>受测版本与当前候选一致，但测试失败：</strong>' +
+          esc(candidate.matchNote) + '</div>';
+      } else if (candidate.validationStatus === 'passed') {
+        matchBanner = '<div class="note good-note" data-candidate-matched="true">受测版本、候选 SHA 与 CI 运行/尝试均与当前任务一致 · <code>' + esc(task.sha) + '</code></div>';
+      } else {
+        matchBanner = '<div class="note warn" data-candidate-mismatch="true">' + esc(candidate.matchNote) + '</div>';
+      }
     } else {
-      const snapInfo = candidate?.snapshots?.find(s => s.snapshot.runId === current.runId);
+      const snapInfo = candidate?.snapshots?.find(s => s.snapshot.runId === current.runId)
+        ?? candidate?.unverifiedSnapshots?.find(s => s.snapshot.runId === current.runId);
       const testedCandidateSha = snapInfo?.candidateSha ?? current.headSha;
       if (testedCandidateSha !== task.sha) {
         matchBanner = '<div class="note warn" data-candidate-mismatch="true"><strong>候选已变化 · 旧绿灯不能代表新候选：</strong>' +
           '当前查看轮次受测候选为 <code>' + esc(short(testedCandidateSha)) + '</code>，与当前任务最新候选 <code>' +
           esc(short(task.sha)) + '</code> 不一致。</div>';
-      } else if (current.dirty || current.checkoutChanged) {
-        matchBanner = '<div class="note warn">当前轮次检出存在本地修改或变化，不能代表干净的当前候选 <code>' + esc(short(task.sha)) + '</code>。</div>';
       } else {
-        matchBanner = '<div class="note good-note" data-candidate-matched="true">受测版本与当前候选一致 · <code>' + esc(task.sha) + '</code></div>';
+        matchBanner = '<div class="note warn" data-candidate-mismatch="true"><strong>当前查看轮次未绑定为权威通过依据：</strong>' +
+          esc(candidate?.matchNote ?? '非当前候选对应的已核对 CI 运行/尝试，保留历史供核对。') + '</div>';
       }
     }
   } else if (item?.unverifiedLink) {
-    matchBanner = '<div class="note warn">该轮次未关联受管任务或关联待核对，仅按分支/PR 呈现。</div>';
+    matchBanner = '<div class="note warn" data-candidate-mismatch="true">该轮次未关联受管任务或关联待核对，仅按分支/PR 呈现历史，不能代表当前候选通过。</div>';
   }
 
   const branchSwitch = group && group.items.length > 1
@@ -532,7 +560,7 @@ export function issueContextBar({repository, group, selectedItem, current, links
           ticket: group.issue,
           workTask: branchItem.task?.runId ?? null,
           branch: branchItem.branch,
-          run: branchItem.candidate.latest?.snapshot.runId ?? null,
+          run: branchItem.candidate.latest?.snapshot.runId ?? branchItem.candidate.unverifiedSnapshots?.[0]?.snapshot.runId ?? null,
         }), label, active ? 'toggle' : 'chip');
       }).join(' ') + '</div>'
     : '';
@@ -543,6 +571,7 @@ export function issueContextBar({repository, group, selectedItem, current, links
     ['受测提交', current?.headSha ?? '暂无'],
     ['测试运行号', current?.runId ?? '暂无'],
     ...(task?.sha ? [['当前候选', task.sha]] : []),
+    ...(task?.ciRunId ? [['CI 运行 / 尝试', '#' + task.ciRunId + (task.ciAttempt ? ' / #' + task.ciAttempt : '')]] : []),
     ...(task ? [['任务阶段', taskStageLabel(task)]] : []),
   ];
 

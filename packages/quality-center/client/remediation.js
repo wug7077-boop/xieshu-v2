@@ -143,7 +143,7 @@ function missingReceipt(group,source,row) {
   });
 }
 
-function protectionChanged(source,row) {
+export function protectionChanged(source,row) {
   const before=source.catalog,after=row.catalog;
   const retains=(a=[],b=[])=>a.every(item=>b.includes(item));
   const lost=(name,kept)=>{

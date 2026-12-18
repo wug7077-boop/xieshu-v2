@@ -3,7 +3,7 @@
 import {join} from 'node:path';
 import {atomicFile,readSmallJson} from './files.mjs';
 
-const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value) && !/^0+$/.test(value);
 const id = value => typeof value === 'string' && /^[\w][\w.-]{0,511}$/.test(value);
 const repoId = value => typeof value === 'string' && value.split('/').length === 2 &&
   value.split('/').every(s => /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(s)) && !value.startsWith('local/');
@@ -107,6 +107,7 @@ export function normalizeDeliveryWork(row) {
     runId, rootRunId, parentRunId = null, repository, flowType, kind = 'delivery',
     status, step = null, issue = null, title = null, pr = null, prTitle = null,
     branch = null, baseBranch = null, sha: candidate = null, baseSha = null,
+    ciRunId = null, ciAttempt = null,
     mergeSha = null, mergeState = 'none', linkStatus = 'verified', ancestorOf = null,
     deliveryWorkflowId = null, waitKind = null, remediationTaskId = null,
     scope = null, deploy = [], createdAt, updatedAt, finishedAt = null,
@@ -118,9 +119,10 @@ export function normalizeDeliveryWork(row) {
     (pr === null || positive(pr)) && (prTitle === null || text(prTitle, 240)) &&
     (branch === null || branchName(branch)) && (baseBranch === null || branchName(baseBranch)) &&
     (candidate === null || sha(candidate)) && (baseSha === null || sha(baseSha)) &&
+    (ciRunId === null || positive(ciRunId)) && (ciAttempt === null || positive(ciAttempt)) &&
     mergeStates.includes(mergeState) && linkStatuses.includes(linkStatus) &&
-    (mergeSha === null || (sha(mergeSha) && mergeState === 'merged' && status === 'completed')) &&
-    (mergeState !== 'merged' || (sha(mergeSha) && status === 'completed')) &&
+    (mergeSha === null || (pr && candidate && sha(mergeSha) && mergeState === 'merged' && status === 'completed')) &&
+    (mergeState !== 'merged' || (pr && candidate && sha(mergeSha) && status === 'completed')) &&
     (ancestorOf === null || (sha(mergeSha) && sha(ancestorOf))) &&
     (deliveryWorkflowId === null || id(deliveryWorkflowId)) &&
     (waitKind === null || waitKinds.includes(waitKind)) &&
@@ -131,6 +133,7 @@ export function normalizeDeliveryWork(row) {
   return {
     runId, rootRunId, parentRunId, repository, flowType, kind, status, step,
     issue, title, pr, prTitle, branch, baseBranch, sha: candidate, baseSha,
+    ciRunId, ciAttempt,
     mergeSha, mergeState, linkStatus, ancestorOf, deliveryWorkflowId, waitKind,
     remediationTaskId, ...(cleanScope && {scope: cleanScope}),
     deploy: deploy.map(normalizeDeploy),
@@ -226,7 +229,11 @@ function deployReceiptFromRun(run, stepsList) {
 
 export function deliveryFromRun(run, {
   repository,
+  openingStep = null,
+  checkingCiStep = null,
+  recheckingStep = null,
   mergeStep = null,
+  decision = null,
   sessions = [],
   waits = [],
   artifacts = [],
@@ -254,6 +261,16 @@ export function deliveryFromRun(run, {
     linkStatus = 'unverified';
   }
 
+  const plan = openingStep?.pendingOpMeta?.plan;
+  const prefix = issue ? `#${issue} ` : '';
+  const planTitle = issue && plan?.repository?.toLowerCase() === run.repository.toLowerCase() &&
+    plan.issue === issue && plan.workflowId === ctx.delivery?.workflowId &&
+    typeof plan.displayName === 'string' && plan.displayName.startsWith(prefix)
+    ? plan.displayName.slice(prefix.length) : ctx.title;
+  const approvedTitle = issue && decision?.repository?.toLowerCase() === repo.toLowerCase() &&
+    decision.issue === issue ? decision.card?.title : null;
+  const resolvedTitle = (!planTitle || planTitle === `Issue #${issue}`) && approvedTitle ? approvedTitle : planTitle;
+
   const prArtifact = artifacts.find(a => a?.kind === 'pr')?.payload;
   const pr = positive(ctx.pr) ? ctx.pr : positive(prArtifact?.pr) ? prArtifact.pr : null;
   const prTitle = sanitizeLabel(ctx.prTitle ?? prArtifact?.title ?? null);
@@ -264,11 +281,24 @@ export function deliveryFromRun(run, {
   const candidateSha = sha(ctx.sha) ? ctx.sha : (sha(prArtifact?.sha) ? prArtifact.sha : null);
   const baseSha = sha(ctx.baseSha) ? ctx.baseSha : null;
 
+  // Sync authoritative CI runId and exact attempt, including pre-merge rechecking rerun receipts.
+  const recheckChecks = recheckingStep?.output?.checks ?? recheckingStep?.pendingOpMeta ?? null;
+  const firstChecks = checkingCiStep?.status === 'completed' ? checkingCiStep.output?.checks ?? null : null;
+  const ciRunId = positive(recheckChecks?.runId) ? recheckChecks.runId
+    : positive(ctx.ciRunId) ? ctx.ciRunId
+      : positive(firstChecks?.runId) ? firstChecks.runId : null;
+  const ciAttempt = ciRunId && positive(recheckChecks?.attempt) && (!recheckChecks?.runId || recheckChecks.runId === ciRunId)
+    ? recheckChecks.attempt
+    : ciRunId && positive(firstChecks?.attempt) && (!firstChecks?.runId || firstChecks.runId === ciRunId)
+      ? firstChecks.attempt
+      : positive(ctx.ciAttempt) ? ctx.ciAttempt : null;
+
   let mergeSha = null;
   let mergeState = 'none';
   if (run.flowType === 'single-pr-delivery') {
     const verifiedMerge = run.status === 'completed' &&
       mergeStep?.status === 'completed' &&
+      pr !== null && candidateSha !== null &&
       sha(ctx.mergeSha) &&
       mergeStep.output?.mergeSha === ctx.mergeSha;
     if (verifiedMerge) {
@@ -300,13 +330,15 @@ export function deliveryFromRun(run, {
     status: run.status,
     step: steps.includes(run.currentStep) ? run.currentStep : null,
     issue,
-    title: sanitizeLabel(ctx.title),
+    title: sanitizeLabel(resolvedTitle),
     pr,
     prTitle,
     branch,
     baseBranch,
     sha: candidateSha,
     baseSha,
+    ciRunId,
+    ciAttempt,
     mergeSha,
     mergeState,
     linkStatus,
@@ -415,7 +447,7 @@ export async function readWork(directory) {
   } catch { return {invalid: true, projects: [], deliveries: [], truncated: false}; }
 }
 
-export async function writeWork(directory, {projects = [], deliveries = [], invalid = false} = {}) {
+export async function writeWork(directory, {projects = [], deliveries = [], invalid = false, truncated = false} = {}) {
   const projectRows = projects.slice(0, checkoutLimit);
   const deliveryRows = deliveries.slice(0, workLimit);
   let body;
@@ -426,7 +458,7 @@ export async function writeWork(directory, {projects = [], deliveries = [], inva
       projects: projectRows,
       deliveries: deliveryRows,
       invalid,
-      truncated: deliveryRows.length < deliveries.length || projectRows.length < projects.length,
+      truncated: Boolean(truncated) || deliveryRows.length < deliveries.length || projectRows.length < projects.length,
     }));
     if (Buffer.byteLength(body) <= workMaxBytes) break;
     deliveryRows.pop();

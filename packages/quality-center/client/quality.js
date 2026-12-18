@@ -741,7 +741,9 @@ function resolveIssueContext(repository, activeRun) {
   if (group) {
     item = (taskParam && group.items.find(i => i.task?.runId === taskParam))
       ?? (branchParam && group.items.find(i => i.branch === branchParam))
-      ?? (activeRun && group.items.find(i => i.candidate?.snapshots?.some(s => s.snapshot.runId === activeRun.runId)))
+      ?? (activeRun && group.items.find(i =>
+        i.candidate?.snapshots?.some(s => s.snapshot.runId === activeRun.runId) ||
+        i.candidate?.unverifiedSnapshots?.some(s => s.snapshot.runId === activeRun.runId)))
       ?? group.primary
       ?? group.items[0]
       ?? null;
@@ -909,7 +911,9 @@ function render() {
   let effectiveParams = params;
   if (explicitIssue && !params.has('run')) {
     const provisional = resolveIssueContext(repo, null);
-    const defaultRun = provisional?.item?.candidate?.matched?.snapshot ?? provisional?.item?.candidate?.latest?.snapshot;
+    const defaultRun = provisional?.item?.candidate?.matched?.snapshot
+      ?? provisional?.item?.candidate?.latest?.snapshot
+      ?? provisional?.item?.candidate?.unverifiedSnapshots?.[0]?.snapshot;
     if (defaultRun) {
       effectiveParams = new URLSearchParams(params);
       effectiveParams.set('run', defaultRun.runId);
@@ -945,7 +949,7 @@ function render() {
   // Project-level developing / local-mainline / history top-mode views when not inspecting a specific snapshot.
   const explicitModePage = (viewMode === 'local-mainline') ||
     (viewMode === 'history' && params.get('view') === 'history' && !params.has('run')) ||
-    (viewMode === 'developing' && !current && !params.has('run'));
+    (viewMode === 'developing' && params.get('view') === 'developing' && !explicitIssue && !params.has('run'));
   if (explicitModePage) {
     renderNotices();
     const tab = requested && requested !== 'overview' ? requested : 'business';
