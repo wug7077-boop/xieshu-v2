@@ -75,9 +75,9 @@ test('实时数据源离线时签收记录仍可读并报告状态', async () =>
     event: async () => ({ source: 'history' }),
   };
   const running = {
-    list: async () => { throw Object.assign(new Error('Temporal unavailable'), { status: 503 }); },
-    read: async () => { throw Object.assign(new Error('Temporal unavailable'), { status: 503 }); },
-    event: async () => { throw Object.assign(new Error('Temporal unavailable'), { status: 503 }); },
+    list: async () => { throw Object.assign(new Error('Orchestrator unavailable'), { status: 503 }); },
+    read: async () => { throw Object.assign(new Error('Orchestrator unavailable'), { status: 503 }); },
+    event: async () => { throw Object.assign(new Error('Orchestrator unavailable'), { status: 503 }); },
   };
   const deliveries = combineDeliverySources(archive, running);
 

@@ -156,7 +156,7 @@ test('重测前原件内容冲突时沿原绑定失败路径拒绝，未调用 G
   const {input, pr, candidateSha: sha} = fixture;
   const approval = {repository: input.repository, pr, sha, decisionId: 'operator-decision'};
   const moduleUrl = new URL('../src/github/activities.mjs', import.meta.url);
-  // Check the raw Activity error before the fixture's Temporal error serialization.
+  // Check the raw error class before any serialization boundary.
   execFileSync(process.execPath, ['--input-type=module', '-e', `
     import assert from 'node:assert/strict';
     import { requestVerificationRerun } from ${JSON.stringify(moduleUrl.href)};

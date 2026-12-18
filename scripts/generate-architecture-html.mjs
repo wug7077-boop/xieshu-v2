@@ -265,14 +265,14 @@ const CRITICAL_EDGE_CONTRACTS = [
   { id: 'e22', from: 'wfV2', to: 'dbMain', mechanism: 'activity', evidenceFile: 'src/control/store/orchestrator-store.mjs', requiredTerms: ['ORCHESTRATOR_SCHEMA_DDL'] },
   { id: 'e28', from: 'bus4330', to: 'agObs', mechanism: 'lifecycle', evidenceFile: 'src/agents/issue-observer.mjs', requiredTerms: ['xieshu-observer-'] },
   { id: 'e35', from: 'hookGit', to: 'dbClaims', mechanism: 'data', evidenceFile: 'src/agents/git-hook-check.mjs', requiredTerms: ['writer-claims'] },
-  { id: 'e39', from: 'bus4330', to: 'temporal', mechanism: 'direct', evidenceFile: 'src/control/orchestrator/index.mjs', requiredTerms: ['createOrchestratorRoute'] },
+  { id: 'e39', from: 'bus4330', to: 'kernel', mechanism: 'direct', evidenceFile: 'src/control/orchestrator/index.mjs', requiredTerms: ['createOrchestratorRoute'] },
   { id: 'e40', from: 'ui4328', to: 'cli', mechanism: 'lifecycle', evidenceFile: 'packages/project-console/commands.mjs', requiredTerms: ['bin/project'] },
-  { id: 'e41', from: 'ui4328', to: 'temporal', mechanism: 'data', evidenceFile: 'packages/experiment-records/src/delivery-records.mjs', requiredTerms: ['createLiveDeliverySource'] },
-  { id: 'e44', from: 'cli', to: 'temporal', mechanism: 'direct', evidenceFile: 'bin/delivery.mjs', requiredTerms: ['resolve'] },
+  { id: 'e41', from: 'ui4328', to: 'kernel', mechanism: 'data', evidenceFile: 'packages/experiment-records/src/delivery-records.mjs', requiredTerms: ['createLiveDeliverySource'] },
+  { id: 'e44', from: 'cli', to: 'kernel', mechanism: 'direct', evidenceFile: 'bin/delivery.mjs', requiredTerms: ['resolve'] },
   { id: 'e45', from: 'bus4330', to: 'orcaWt', mechanism: 'data', evidenceFile: 'src/agents/issue-observer.mjs', requiredTerms: ['observerWorktree'] },
-  { id: 'e46', from: 'bus4330', to: 'temporal', mechanism: 'data', evidenceFile: 'src/control/issue-observer.mjs', requiredTerms: ['live-delivery-source'] },
+  { id: 'e46', from: 'bus4330', to: 'kernel', mechanism: 'data', evidenceFile: 'src/control/issue-observer.mjs', requiredTerms: ['live-delivery-source'] },
   { id: 'e47', from: 'ui4328', to: 'workers', mechanism: 'lifecycle', evidenceFile: 'bin/workbench.mjs', requiredTerms: ['orchestration-board'] },
-  { id: 'e49', from: 'cli', to: 'temporal', mechanism: 'lifecycle', evidenceFile: 'src/control/orchestrator/cli.mjs', requiredTerms: ['submitIssueTaskToDaemon'] },
+  { id: 'e49', from: 'cli', to: 'kernel', mechanism: 'lifecycle', evidenceFile: 'src/control/orchestrator/cli.mjs', requiredTerms: ['submitIssueTaskToDaemon'] },
 ];
 
 export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
@@ -282,6 +282,7 @@ export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
   const nodeById = new Map();
 
   for (const node of model.nodes) {
+    if (node.id === 'temporal') errors.push('已退场组件 ID temporal 不得保留在现行架构模型中，请改用 kernel');
     if (nodeIds.has(node.id)) errors.push(`重复节点 ID: ${node.id}`);
     nodeIds.add(node.id);
     nodeById.set(node.id, node);
@@ -364,7 +365,7 @@ export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
   }
   const e41 = edgeById.get('e41');
   if (e41 && (!/只读/.test(e41.lbl) || /批准|写入|合并/.test(e41.lbl))) {
-    errors.push(`e41 必须明确标注只读查 Temporal，不得出现写入或批准权限表述: ${e41.lbl}`);
+    errors.push(`e41 必须明确标注只读查询在途交付，不得出现写入或批准权限表述: ${e41.lbl}`);
   }
   const agImpl = nodeById.get('agImpl');
   if (!agImpl?.sub2?.includes('只读验收零提交权') || /只读验收.*(?:可提交|可以提交|提交\s*SHA)/.test(agImpl.sub2)) {
@@ -1131,7 +1132,7 @@ function renderFacts() {
         <thead><tr><th>组件</th><th>刷新 / 推送机制</th><th>语义说明</th><th>源码锚点</th></tr></thead>
         <tbody>\${cadenceRows}</tbody>
       </table>
-      <p class="ins-meta" style="margin-top:10px"><strong>已登记的 \${FACTS.workflows.topLevel.length} 个顶层 Temporal Workflow：</strong></p>
+      <p class="ins-meta" style="margin-top:10px"><strong>已登记的 \${FACTS.workflows.topLevel.length} 个顶层编排 Flow：</strong></p>
       <div class="chip-list">\${wfChips}</div>\`;
   }
 }

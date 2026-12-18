@@ -151,7 +151,6 @@ test('project CLI inherits runtime variables and configured overrides only', asy
   // 纯环境筛选函数直接校验最小权限默认行为与令牌剥离。
   const filtered = projectCommandEnv({
     statePath,
-    temporalAddress: 'explicit',
     allowGitHub: false,
     allowOperatorCredential: false,
     sourceEnv: {

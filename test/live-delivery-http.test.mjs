@@ -67,9 +67,9 @@ test('详情与事件路由把显式 Run ID 交给只读记录服务', async (t)
 test('数据源不可用时保留 503 状态', async (t) => {
   const deliveries = {
     list: async () => [],
-    listWithStatus: async () => { throw Object.assign(new Error('Temporal unavailable'), { status: 503 }); },
-    read: async () => { throw Object.assign(new Error('Temporal unavailable'), { status: 503 }); },
-    event: async () => { throw Object.assign(new Error('Temporal unavailable'), { status: 503 }); },
+    listWithStatus: async () => { throw Object.assign(new Error('Orchestrator unavailable'), { status: 503 }); },
+    read: async () => { throw Object.assign(new Error('Orchestrator unavailable'), { status: 503 }); },
+    event: async () => { throw Object.assign(new Error('Orchestrator unavailable'), { status: 503 }); },
   };
   const url = await serve(t, deliveries);
   assert.equal((await fetch(url + '?withStatus=1')).status, 503);

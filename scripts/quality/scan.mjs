@@ -177,8 +177,7 @@ export function scanProject(root, adapter) {
   if (sources.some(file => /(?:^|\/)(?:bin\/|cli[./])/.test(file))) templates.push('cli');
   if (sources.some(file => /(?:^|\/)(?:web|client|frontend)\//.test(file))) templates.push('web');
   if (sources.some(file => /(?:^|\/)api[./]/.test(file))) templates.push('api');
-  if (sources.some(file => /(?:^|[./])workflows?[./]/.test(file)) ||
-      [...bodies.values()].some(body => /from\s*['"]@temporalio\/workflow['"]/.test(body))) templates.push('workflow');
+  if (sources.some(file => /(?:^|[./])workflows?[./]|(?:^|\/)orchestrator\/flows\//.test(file))) templates.push('workflow');
   if (sources.some(file => /(?:^|\/)(?:device-driver|drivers\/)/.test(file))) templates.push('driver');
   return {templates, sources, tests, components, assemblies, truncated};
 }

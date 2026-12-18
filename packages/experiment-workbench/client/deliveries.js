@@ -88,7 +88,8 @@ const sourceNames = {
   index: "签收索引摘要",
   orca: "Orca",
   github: "GitHub",
-  live: "旧版 Temporal 运行记录",
+  live: "本机编排记录",
+  "live-orchestrator": "本机编排记录",
 };
 const layerNames = { engine: "引擎层", domain: "领域层", pattern: "模式层" };
 const phaseNames = {
@@ -573,12 +574,12 @@ function renderRecord() {
   byId("archive-source").textContent =
     record.historyUnavailable
       ? (eventCount != null
-        ? `Temporal 确认此 Run 已终止，共 ${eventCount} 个事件。完整历史暂不可读。`
-        : "Temporal 确认此 Run 已终止。完整历史暂不可读。")
+        ? `已确认此 Run 终止，共 ${eventCount} 个事件。完整历史暂不可读。`
+        : "已确认此 Run 终止。完整历史暂不可读。")
       : record.registration
       ? `登记的运行共 ${eventCount} 个历史事件，其中 ${events.length} 条为工单与工作树重点事件。`
       : record.evidenceSource === "live"
-      ? `旧版 Temporal 运行历史，共 ${eventCount ?? record.timeline.length} 个事件。`
+      ? `本机编排运行记录，共 ${eventCount ?? record.timeline.length} 个事件。`
       : record.evidenceSource === "history"
       ? `已核对全部 ${eventCount} 个 Temporal 历史事件。Orca 和 GitHub 记录单独标明来源。`
       : `此任务共有 ${eventCount} 个 Temporal 历史事件。本机缺少历史文件，可从索引回看 ${events.length} 个签收摘要。`;

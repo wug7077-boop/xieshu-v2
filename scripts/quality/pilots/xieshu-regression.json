@@ -1582,7 +1582,7 @@
     }
   },
   "test/orchestrator-kernel.test.mjs": {
-    "component": "workers",
+    "component": "kernel",
     "feature": "编排执行",
     "title": "状态推进",
     "selectors": {

@@ -142,22 +142,22 @@ export function registerBacklog(suite) {
     'merge.receipt.conflict','回执绑定矛盾','error','只在回执实际提供的绑定值不相符时报告对应冲突原因。',
     '只对响应中实际出现且不匹配的绑定值报告冲突');
 
-  suite('test/orchestrator-kernel.test.mjs',['validateWaitResolution'],['workers'],'微编排内核')(
+  suite('test/orchestrator-kernel.test.mjs',['validateWaitResolution'],['kernel','workers'],'微编排内核')(
     'kernel.wait.binding','等待决定的候选绑定','boundary','等待决定核对仓库、PR、提交和决定编号，拒绝错版、错 PR 或空决定编号。',
     'validateWaitResolution enforces strong repo + pr + 40-char SHA binding');
-  suite('test/orchestrator-kernel.test.mjs',['readySteps'],['workers'],'微编排内核')(
+  suite('test/orchestrator-kernel.test.mjs',['readySteps'],['kernel','workers'],'微编排内核')(
     'kernel.steps.retry','依赖和重试时点','boundary','依赖已完成且达到重试时间的步骤才可执行，退避间隔受上限约束。',
     'readySteps resolves DAG dependencies and nextRetryAt backoff timestamps');
-  suite('test/orchestrator-kernel.test.mjs',['planCascadeCancel'],['workers'],'微编排内核')(
+  suite('test/orchestrator-kernel.test.mjs',['planCascadeCancel'],['kernel','workers'],'微编排内核')(
     'kernel.cancel.cascade','级联取消','recovery','递归收集仍在运行的后代，跳过已经终止的运行。',
     'planCascadeCancel recursively collects active descendants and skips terminal runs');
-  suite('test/orchestrator-kernel.test.mjs',['planCompensation'],['workers'],'微编排内核')(
+  suite('test/orchestrator-kernel.test.mjs',['planCompensation'],['kernel','workers'],'微编排内核')(
     'kernel.compensation.order','回滚顺序','recovery','对故障前需补偿的步骤按逆序安排回滚。',
     'planCompensation orders rollback steps in reverse chronological order');
-  suite('test/orchestrator-kernel.test.mjs',['evaluateReviewOutcome'],['workers'],'微编排内核')(
+  suite('test/orchestrator-kernel.test.mjs',['evaluateReviewOutcome'],['kernel','workers'],'微编排内核')(
     'kernel.review.limit','审查分级及轮数上限','boundary','建议不阻断，缺少等级默认阻断，达到三轮仍有阻断时等待风险决定。',
     'evaluateReviewOutcome enforces blocking/advisory grading, 3-round circuit breaker, and risk acceptance');
-  suite('test/orchestrator-kernel.test.mjs',['evaluateCandidateDrift'],['workers'],'微编排内核')(
+  suite('test/orchestrator-kernel.test.mjs',['evaluateCandidateDrift'],['kernel','workers'],'微编排内核')(
     'kernel.candidate.invalidate','候选更新撤销旧决定','recovery','候选提交变化时撤销开放的合并批准与审查风险等待。',
     'evaluateCandidateDrift invalidates open approval and review_risk waits on new SHA');
 
