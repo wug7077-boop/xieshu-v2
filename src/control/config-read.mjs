@@ -73,10 +73,6 @@ export function isWorktreeDisplayNameEnabled(store) {
   return snapshot(store, () => globalSetting(store, 'orca.worktreeDisplayName'));
 }
 
-export function isDualCandidateEnabled(store, repository, containerId = defaultContainer) {
-  return snapshot(store, () => projectSetting(store, repository, 'candidates.dualCandidate', containerId).value);
-}
-
 export function isStopGuardEnabled(store, repository) {
   return snapshot(store, () => projectSetting(store, repository, 'guards.stop.enabled').value);
 }

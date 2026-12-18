@@ -7,7 +7,7 @@ import test from 'node:test';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 
-import { planIssueWorktree, prepareIssueWorktree, readonlySessionDetached } from '../src/agents/issue-worktree.mjs';
+import { planIssueWorktree, prepareIssueWorktree } from '../src/agents/issue-worktree.mjs';
 import { configuredAgent } from '../src/agents/native-orca.mjs';
 import { bindWorktreeScope } from '../src/domain/path-policy.mjs';
 import { startWorkspaceWriter } from '../src/agents/workspace-writer.mjs';
@@ -57,46 +57,19 @@ test('candidate launch brief carries the pinned basis, evidence requirements and
   assert.ok(excludedPrompt.includes('排除\n' + withExcluded.excluded));
 });
 
-test('managed launch brief gives the original agent the scoped task conversation commands', async () => {
+test('普通交付不再注入旧任务对话写命令', async () => {
   const {run} = fakeHost();
-  const plan = await planIssueWorktree({...input, communicationControlRoot: "/trusted/control's source"}, {run});
-  const prefix = "npm --prefix '/trusted/control'\\''s source' run --silent project -- communication";
-  assert.ok(plan.prompt.includes(prefix + ' show acme/demo --issue 14'));
-  assert.ok(plan.prompt.includes(prefix + ' message acme/demo --issue 14 --operation-key'));
-  // 授权可能由启动异步完成：只允许再核对一次，失败后转由协调者或控制端转述。
-  assert.match(plan.prompt, /再核对一次/);
-  assert.match(plan.prompt, /停止重试.*收尾报告.*转述/);
-  assert.doesNotMatch(plan.prompt, /稍候沿同一命令核对/);
-  assert.doesNotMatch((await planIssueWorktree(input, {run})).prompt, /communication message/);
-});
-
-test('launch brief leaves a thread already bound to its main session to that session and asks for a relay report', async () => {
-  const {run} = fakeHost();
-  const owner = '44444444-4444-4444-8444-444444444444';
-  const plan = await planIssueWorktree({...input, communicationControlRoot: '/trusted/control', taskConversation: {owner}}, {run});
-  // 不要求 Worker 访问线程，也不留连续重试的提示。
+  const plan = await planIssueWorktree({...input, communicationControlRoot: '/old'}, {run});
   assert.doesNotMatch(plan.prompt, /communication (show|message)/);
-  assert.doesNotMatch(plan.prompt, /再核对一次/);
-  assert.match(plan.prompt, new RegExp(`原主会话 ${owner}`));
-  assert.match(plan.prompt, /写进收尾报告/);
-  assert.match(plan.prompt, /请由其或控制端转述/);
+  assert.match(plan.prompt, /XIESHU_CANDIDATE/);
 });
 
-test('只读验收的提示同样按任务对话归属分支：本会话将成主会话时发结论，否则写进收尾报告待转述', async () => {
-  const {run} = fakeHost();
-  const owner = '44444444-4444-4444-8444-444444444444';
-  const base = {...input, communicationControlRoot: '/trusted/control', acceptance: 'read-only'};
-  const bound = await planIssueWorktree(base, {run});
-  // 只读核对与只再核对一次的要求并存，结论仍由本会话作为一条消息发出。
-  assert.match(bound.prompt, /再核对一次/);
-  assert.match(bound.prompt, /逐条对照验收条件做只读核对，把结论.*作为一条消息发到任务对话/);
-  assert.match(bound.prompt, /结论发出后即结案/);
-  assert.match(bound.prompt, /本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。/);
-  assert.doesNotMatch(bound.prompt, /XIESHU_BLOCKED|候选完整 SHA/);
-  const relay = await planIssueWorktree({...base, taskConversation: {owner}}, {run});
-  assert.doesNotMatch(relay.prompt, /communication (show|message)/);
-  assert.match(relay.prompt, new RegExp(`原主会话 ${owner} 承接，本结论请由其或控制端转述`));
-  assert.match(relay.prompt, /本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。/);
+test('旧只读计划不得重新申请写入权', async () => {
+  await assert.rejects(prepareIssueWorktree({role:'read-only-acceptance'}, {recover:true, run:assert.fail}), /只读验收仅供回读/);
+});
+
+test('旧只读验收参数不能降级为普通交付', async () => {
+  await assert.rejects(planIssueWorktree({...input, acceptance:'read-only'}, {run:assert.fail}), /旧只读验收入口已退役/);
 });
 
 function fakeHost() {
@@ -156,7 +129,7 @@ test('issue dispatch checks the native source repo and its live Git origin befor
   state.repos.push({ ...repo, id: 'another-source' });
   await assert.rejects(planIssueWorktree(input, { run }), /唯一对应/);
   state.repos.pop();
-  const plan = await historicPlan({run});
+  const plan = await planIssueWorktree(input, {run});
   state.origin = 'https://github.com/acme/another.git';
   await assert.rejects(prepareIssueWorktree(plan, { run }), /origin 不一致/);
   assert.equal(state.launches.length, 0);
@@ -166,7 +139,9 @@ test('issue launch preserves the initial SHA after a fast candidate and requests
   const host = fakeHost();
   const plan = await historicPlan(host);
   observed(plan, host.state);
-  const receipt = await prepareIssueWorktree(plan, host);
+  await assert.rejects(prepareIssueWorktree(plan, host), /旧工作树计划仅允许恢复/);
+  assert.equal(host.state.launches.length, 0);
+  const receipt = await prepareIssueWorktree(plan, {...host, recover: true, nativeOperationId: 'existing'});
   assert.equal(receipt.result.worktree.head, base);
   const args = host.state.launches[0];
   assert.equal(args[args.indexOf('--issue') + 1], '14');
@@ -182,7 +157,7 @@ test('native launch error retains the host key and replays precisely that reques
   state.failure = Object.assign(new Error('lost'), { stdout: JSON.stringify({ ok: false, error: {
     code: 'agent_session_operation_unknown', message: 'ambiguous', data: { retrySafe: true, operationId: key },
   } }) });
-  await assert.rejects(prepareIssueWorktree(plan, { run }), { code: 'ISSUE_WORKTREE_PENDING', operationId: key });
+  await assert.rejects(prepareIssueWorktree(plan, { run, recover: true, nativeOperationId: key }), { code: 'ISSUE_WORKTREE_PENDING', operationId: key });
   observed(plan, state);
   delete state.failure;
   const receipt = await prepareIssueWorktree(plan, { run, recover: true, nativeOperationId: key });
@@ -190,7 +165,7 @@ test('native launch error retains the host key and replays precisely that reques
   const [first, replay] = state.launches;
   const index = replay.indexOf('--retry-launch');
   assert.deepEqual(replay.slice(index, index + 2), ['--retry-launch', key]);
-  assert.deepEqual(replay.toSpliced(index, 2), first);
+  assert.deepEqual(replay, first);
 });
 
 test('missing receipt uses read-only evidence and never recasts a later HEAD as the baseline', async () => {
@@ -227,8 +202,8 @@ test('native remote refresh binds the fast-forward creation SHA in both launch a
   state.creationHead = '3'.repeat(40);
   state.creation = [next + ' commit: candidate', state.creationHead + ' branch: Created from ' + plan.baseRef].join('\n');
   state.fastForward = true;
-  for (const recover of [false, true]) {
-    const receipt = await prepareIssueWorktree(plan, { run, recover });
+  for (const nativeOperationId of ['existing', undefined]) {
+    const receipt = await prepareIssueWorktree(plan, { run, recover: true, nativeOperationId });
     assert.equal(receipt.result.worktree.head, state.creationHead);
     assert.equal(receipt.recovery.observedHead, next);
   }
@@ -253,7 +228,7 @@ test('XIESHU_ORCA_AGENT=antigravity controls launch and read-only session recove
   const host = fakeHost();
   const plan = await historicPlan(host);
   observed(plan, host.state, 'antigravity');
-  const launched = await prepareIssueWorktree(plan, host);
+  const launched = await prepareIssueWorktree(plan, {...host, recover: true, nativeOperationId: 'existing'});
   assert.equal(launched.result.launch.outcome.sessionId, sessionId);
   const args = host.state.launches[0];
   assert.equal(args[args.indexOf('--agent') + 1], 'antigravity');
@@ -305,7 +280,7 @@ test('invalid XIESHU_ORCA_AGENT is explicitly rejected before launch or recovery
   withOrcaAgent(t, 'unknown-agent');
   assert.throws(() => configuredAgent(), /不支持的 Orca 执行 Agent：unknown-agent/);
   const { run, state } = fakeHost();
-  const plan = await historicPlan({ run });
+  const plan = await planIssueWorktree(input, { run });
   observed(plan, state, 'claude');
   await assert.rejects(prepareIssueWorktree(plan, { run }), /不支持的 Orca 执行 Agent：unknown-agent/);
   await assert.rejects(prepareIssueWorktree(plan, { run, recover: true }), /不支持的 Orca 执行 Agent：unknown-agent/);
@@ -318,7 +293,7 @@ test('invalid XIESHU_ORCA_AGENT is explicitly rejected before launch or recovery
 });
 
 // 真实 Git 对象加 Orca 命令替身：显示名的拒绝、回读超时与写入不生效由 state 控制。
-async function claimedTree(t, { hooks = false } = {}) {
+async function claimedTree(t) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'issue-worktree-hooks-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const source = path.join(root, 'repo');
@@ -335,9 +310,7 @@ async function claimedTree(t, { hooks = false } = {}) {
     : (await exec('git', args, {cwd})).stdout;
   const repos = JSON.stringify({ok: true, result: {repos: [{id: repo.id, kind: 'git', path: source,
     gitRemoteIdentity: {remoteName: 'origin', canonicalKey: 'github.com/acme/demo'}}]}});
-  const plain = await planIssueWorktree(input, {run: (program, args, cwd) => program === 'git' ? git(args, cwd) : repos});
-  const plan = await planIssueWorktree({...input, ...(hooks && {enableGitHooks: true})}, {run: (program, args, cwd) =>
-    program === 'git' ? git(args, cwd) : repos});
+  const plan = await planIssueWorktree(input, {run: (program, args, cwd) => program === 'git' ? git(args, cwd) : repos});
   const state = {rejectSet: false, silentSet: false, failShows: 0, failList: false};
   const events = [];
   let tree;
@@ -371,12 +344,11 @@ async function claimedTree(t, { hooks = false } = {}) {
       outcome: {kind: 'structured', sessionId}, prompt: {outcome: 'journaled'}}});
     throw new Error('unexpected command ' + args.join(' '));
   };
-  return {plan, plain, run, state, events, gitDir, source};
+  return {plan, run, state, events, gitDir, source};
 }
 
 test('任务绑定由控制端注入的回调给出：随 claim 首次登记写入源仓公共目录，工作树私有目录保持原状', async t => {
-  const f = await claimedTree(t, {hooks: true});
-  assert.deepEqual([f.plan.enableGitHooks, f.plain.enableGitHooks], [true, false]);
+  const f = await claimedTree(t);
   const policy = bindWorktreeScope(f.plan.repository, f.plan.workflowId, ['src/sum.mjs']);
   const bases = [];
   const receipt = await prepareIssueWorktree(f.plan, {run: f.run, binding: baseSha => {
@@ -542,29 +514,11 @@ test('#447 AC1: pre-create repo list and Git query failures carry preCreateReadU
   assert.equal(creates, 1);
   assert.equal(launches, 1);
 
-  // Legacy plan (without writerProtocol) also distinguishes pre-create git branch failure from create errors.
-  const host = fakeHost();
-  const legacyPlan = await historicPlan(host);
-  let failBranch = true;
-  const legacyRun = async (program, args, cwd) => {
-    if (program === 'git' && args[0] === 'branch' && failBranch) {
-      failBranch = false;
-      throw new Error('transient legacy git branch query failure');
-    }
-    return host.run(program, args, cwd);
-  };
-  await assert.rejects(prepareIssueWorktree(legacyPlan, {run: legacyRun}), error => {
-    assert.equal(error.code, 'ISSUE_WORKTREE_PENDING');
-    assert.equal(error.preCreateReadUnavailable, true);
-    assert.equal(error.preCreateReadStage, 'git-branch-list');
-    return true;
-  });
-  assert.equal(host.state.launches.length, 0);
 });
 
-test('saved atomic create-and-launch plans require unambiguous evidence before a fresh attempt', async () => {
+test('writer plans require unambiguous evidence before a fresh create attempt', async () => {
   const host = fakeHost();
-  const plan = await historicPlan(host);
+  const plan = await planIssueWorktree(input, host);
   for (const [data, expected] of [
     [{effectsApplied: false}, true],
     [{requestSent: false, operationId: 'native-intent'}, undefined],

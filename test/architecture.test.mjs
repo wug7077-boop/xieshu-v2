@@ -144,7 +144,7 @@ test('rejects the communication page importing the control-end implementation di
 test('allows domain calculation and the workbench fixed-experiment entrypoint', async (t) => {
   const root = await createProject(t, {
     'src/domain/decision.mjs': 'export const decide = (candidate) => candidate.valid;\n',
-    'bin/experiment.mjs': "import '../src/domain/decision.mjs'; export const runExperiment = async () => undefined;\n",
+    'bin/experiment.mjs': "import {decide} from '../src/domain/decision.mjs'; export const runExperiment = async input => decide(input);\n",
     'packages/experiment-runner/src/index.mjs': "export * from './launcher.mjs';",
     'packages/experiment-workbench/src/index.mjs': "export * from './view.mjs';",
     'packages/experiment-workbench/src/view.mjs': 'export const run = ctx => ctx.experimentRunner.start();\n',
@@ -593,7 +593,7 @@ test('AC3 C2: 限制后端、受限控制命令与共享库直接进入 DSH 包�
 
   // 1) 正例：观察者经公开子入口 live-delivery-source 读取，其内部再引用包内模块不产生误报。
   const allowedRoot = await createProject(t, {
-    'bin/observe.mjs': "import '../src/control/issue-observer.mjs';",
+    'bin/observe.mjs': "import {make} from '../src/control/issue-observer.mjs'; make();",
     ...baseFiles,
     'packages/experiment-trace/index.mjs': 'export const project = x => x;\n',
     'src/control/issue-observer.mjs': "import { createLiveDeliverySource } from '@xieshu-v2/experiment-records/live-delivery-source';\nexport const make = () => createLiveDeliverySource();\n",
@@ -670,16 +670,17 @@ test('AC3 C2 运行期验证：禁用 DSH 与 Cordis 加载时，控制端观察
 
 test('架构检查识别仅测试引用的模块、失效操作指南和过时运行提示', async t => {
   const root = await createProject(t, {
-    'src/control/communication-cli.mjs': "export function ghost() {} export function live() {}",
+    'src/control/communication-cli.mjs': "export function ghost() {} export const oldLimit = 0; export function live() {return {deadMethod(){}}}",
     'bin/cli.mjs': "import {live} from '../src/control/communication-cli.mjs'; live();",
     'README.md': 'npm run project -- communication ghost',
     'src/control/unused.mjs': 'export const old = true;',
     'test/old.test.mjs': "import '../src/control/unused.mjs';",
     'docs/how-to/cli.md': 'node test/integration/missing.mjs\nnpm run task -- --slices plan.json',
     'bin/start.mjs': "throw Error('请安装 Temporal CLI');",
+    'packages/communication/src/http.mjs': "export const endpoint = '/merge-approvals';",
   });
   const result = check(root);
   assert.equal(result.status, 1);
-  for (const rule of ['unused-function','unknown-command','unused-module','missing-command','retired-command','retired-runtime'])
+  for (const rule of ['unused-function','unused-export','unused-member','retired-route','unknown-command','unused-module','missing-command','retired-command','retired-runtime'])
     assert.ok(result.output.includes('[' + rule + ']'), result.output);
 });

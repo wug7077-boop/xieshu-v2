@@ -4,17 +4,12 @@ import path from 'node:path';
 // Existing recovery APIs and regression-only exports. New entries require a call-site review.
 const retainedExports = new Set([
   'src/agents/agent-catalog.mjs#clearAgentModelCache',
-  'src/agents/issue-worktree.mjs#readonlySessionDetached',
   'src/agents/worker-dispatch.mjs#createOrcaRun',
   'src/agents/worker-dispatch.mjs#inspectOrcaWorkerLifecycle',
   'src/agents/worker-dispatch.mjs#recoverOrcaRun',
   'src/agents/workspace-writer.mjs#readWorkspaceLaunch',
   'src/control/codex-hook-file.mjs#validCodexHookFile',
   'src/control/communication-drive.mjs#recordDriveTerminal',
-  'src/control/config-read.mjs#isDualCandidateEnabled',
-  'src/control/issue-review.mjs#classifyDeliveryReviewFailure',
-  'src/control/issue-review.mjs#currentIssueReview',
-  'src/control/issue-review.mjs#deliveryIssueReview',
   'src/control/lifecycle-drain.mjs#drainContainer',
   'src/control/lifecycle-drain.mjs#drainInstance',
   'src/control/project-admission.mjs#reserveIssueIntake',
@@ -23,13 +18,21 @@ const retainedExports = new Set([
   'src/control/store/orchestrator-store.mjs#openOrchestratorStore',
   'src/domain/issue-review.mjs#normalizeMaxReviewRounds',
   'src/domain/issue-review.mjs#normalizeReviewOptions',
-  'src/domain/issue-review.mjs#reviewerBrief',
-  'src/domain/shadow.mjs#shadowDeliveryStep',
 ]);
 
 function checkExports(modules, findings) {
   const used = new Set();
   const candidates = [];
+  const symbols = [];
+  const occurrences = new Map();
+  function members(source, node) {
+    if (!node || typeof node !== 'object') return;
+    if (!node.computed && node.key?.name && (node.type === 'MethodDefinition' ||
+        node.type === 'Property' && (node.method || node.value.type === 'ArrowFunctionExpression'))) {
+      symbols.push([source, node.key.name, 'unused-member']);
+    }
+    for (const child of Object.values(node)) members(source, child);
+  }
   for (const {source, dependencies} of modules) {
     if (!/^(src|packages|bin)\/.*\.mjs$/.test(source) || !existsSync(source)) continue;
     const tokens = [];
@@ -37,7 +40,11 @@ function checkExports(modules, findings) {
       sourceType: 'module', ecmaVersion: 'latest', onToken: tokens,
     });
     const counts = new Map();
-    for (const {value} of tokens) counts.set(value, (counts.get(value) ?? 0) + 1);
+    for (const {value} of tokens) {
+      counts.set(value, (counts.get(value) ?? 0) + 1);
+      if (typeof value === 'string') occurrences.set(value, (occurrences.get(value) ?? 0) + 1);
+    }
+    if (source.startsWith('src/')) members(source, body);
     for (const dep of dependencies) {
       if (dep.resolved?.startsWith('test/fixtures/legacy/')) findings.push(source + ' [legacy-import] ' + dep.resolved);
       if (dep.dynamic) used.add(dep.resolved);
@@ -51,11 +58,30 @@ function checkExports(modules, findings) {
           used.add(item.type === 'ImportNamespaceSpecifier' ? target : target + '#' + name);
         }
       }
-      if (node.type !== 'ExportNamedDeclaration' || node.declaration?.type !== 'FunctionDeclaration') continue;
+      if (node.type !== 'ExportNamedDeclaration' || !node.declaration) continue;
+      if (node.declaration.type !== 'FunctionDeclaration') {
+        if (source.startsWith('src/')) {
+          for (const item of node.declaration.declarations ?? [node.declaration]) {
+            if (item.id?.name) symbols.push([source, item.id.name, 'unused-export']);
+          }
+        }
+        continue;
+      }
       const name = node.declaration.id.name;
       if (/^src\/(agents|control|domain)\//.test(source) && counts.get(name) === 1)
         candidates.push([source, name]);
     }
+  }
+  // A property name alone cannot identify its receiver. Flag only unique declarations
+  // with no other lexical reference, including scripts, browser clients and recovery tests.
+  const unique = new Set(symbols.map(([,name]) => name).filter(name => occurrences.get(name) === 1));
+  for (const file of globSync(['{test,scripts}/**/*.{js,mjs}', 'packages/**/client/**/*.js'])) {
+    for (const word of readFileSync(file, 'utf8').match(/[a-zA-Z_$][\w$]*/g) ?? []) unique.delete(word);
+  }
+  for (const [source, name, rule] of symbols) {
+    const key = source + '#' + name;
+    if (unique.has(name) && !used.has(source) && !used.has(key) && !retainedExports.has(key))
+      findings.push(key + ' [' + rule + '] 未发现其他引用');
   }
   for (const [source, name] of candidates) {
     const key = source + '#' + name;
@@ -100,7 +126,7 @@ export function retirementViolations(modules) {
       }
     }
   }
-  const stale = /--accept\s+read-only\b|governance-(?:worker|dispatch|progress)\b|--(?:publish-slices|slices|coordinate)\b|communication serve\b|TEMPORAL_CLI|Temporal CLI/;
+  const stale = /issue-policy\s+\S+\s+off\b|--accept\s+read-only\b|governance-(?:worker|dispatch|progress)\b|--(?:publish-slices|slices|coordinate)\b|communication serve\b|TEMPORAL_CLI|Temporal CLI/;
   for (const file of globSync(['README.md','docs/{how-to,reference}/**/*.md'])) {
     for (const [index,line] of read(file).split('\n').entries()) {
       if (stale.test(line) && /npm run|node |xieshu |TEMPORAL_CLI/.test(line))
@@ -110,6 +136,10 @@ export function retirementViolations(modules) {
         if (!existsSync(target)) findings.push(file + ':' + (index+1) + ' [missing-command] ' + target);
       }
     }
+  }
+  for (const file of globSync(['packages/communication/{client,src}/**/*.{js,mjs}'])) {
+    if (/\b(?:merge-approvals|review-risk-acceptances)\b/.test(read(file)))
+      findings.push(file + ' [retired-route] 任务对话不得代理旧交付裁决');
   }
   for (const file of globSync(['bin/*.mjs','src/control/**/*.mjs','packages/**/{client,src}/**/*.{js,mjs}'])) {
     for (const [i,line] of read(file).split('\n').entries()) {

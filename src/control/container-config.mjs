@@ -105,6 +105,11 @@ export function writeContainerConfig(store, scope, {operationKey, expectedRevisi
     scopeKey: 'container-config', actorScope, operationKey, commandType: 'config/' + scope,
     payload: {repository, containerId, expectedRevision, ...patch},
   }, () => {
+    // Historical documents and idempotent receipts remain readable. New writes must not revive V1 dispatch.
+    if (scope !== 'global' && (Object.keys(patch.set ?? {}).some(key => key === 'candidates' || key.startsWith('candidates.')) ||
+        Array.isArray(patch.unset) && patch.unset.some(key => key === 'candidates' || String(key).startsWith('candidates.')))) {
+      throw communicationError(410, 'dual-candidate-retired', '双候选派发已退役，历史配置仅供回读');
+    }
     const target = configTarget(store, scope, {repository, containerId}, phase);
     try {
       const result = target.put(patch, {expectedRevision});

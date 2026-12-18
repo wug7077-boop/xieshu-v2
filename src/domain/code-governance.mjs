@@ -55,7 +55,6 @@ export const GATE_STATUSES = Object.freeze([
   'error',
 ]);
 
-export const VERIFICATION_MODES = Object.freeze(['local', 'ci']);
 
 export const VIOLATION_CODES = Object.freeze({
   INVALID_BINDING: 'invalid-binding',

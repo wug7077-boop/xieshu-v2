@@ -5,6 +5,7 @@ const issuePolicyValues = {
   off: '关闭（off）',
 };
 const issuePolicySources = {
+  'single-pr-delivery': '单 PR 交付固定要求',
   project: '项目策略',
   profile: '项目清单',
   default: '默认',

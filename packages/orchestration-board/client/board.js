@@ -280,7 +280,7 @@ async function refreshAll() {
         el('strong', { text: run.context?.title ?? run.externalRef ?? run.flowType }),
         el('span', { className: statusPillClass(run.status), text: statusLabel(run.status) }),
       ]),
-      el('div', { className: 'board-subtitle', text: `${run.repository} · ${run.flowType} · ${run.currentStep ?? '-'}` }),
+      el('div', { className: 'board-subtitle', text: `${run.repository} · ${run.flowType} · ${run.context?.reviewPaused ? '独立审查暂停，等待启用派审' : run.currentStep ?? '-'}` }),
     ])));
   }
 

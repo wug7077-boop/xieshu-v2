@@ -992,8 +992,8 @@ test('CLI retires a frozen archive after legal set and unset operations in every
   cli('unset', '--repository', main, 'review.dispatchEnabled', '--expected-revision', '1', '--operation-key', 'project-unset');
   cli('set', '--repository', main, 'review.maxReviewRounds=7', '--expected-revision', '2', '--operation-key', 'project-set');
   const container = ['--repository', main, '--container', containerId];
-  cli('set', ...container, 'candidates.dualCandidate=true', '--expected-revision', '0', '--operation-key', 'container-set');
-  cli('unset', ...container, 'candidates.dualCandidate', '--expected-revision', '1', '--operation-key', 'container-unset');
+  cli('set', ...container, 'admission.requireApprovedRevision=true', '--expected-revision', '0', '--operation-key', 'container-set');
+  cli('unset', ...container, 'admission.requireApprovedRevision', '--expected-revision', '1', '--operation-key', 'container-unset');
   cli('set', ...container, 'guardFloor={"deny":[".github/workflows/","private/"]}', '--expected-revision', '2', '--operation-key', 'floor-set');
   assert.ok(verifyCutoverConfig(filename).conflicts.some(row => row.reason === 'cutover-target-drift'));
 

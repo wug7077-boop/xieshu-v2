@@ -285,7 +285,7 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
   const gateway = background ? wakeGateway(store, filename, {monotonicNow, senderProbeIntervalMs: 0, transport: {
     senderTerminalHandle: async () => state.senderAvailable ? state.advertisedHandle : null,
   }}) : undefined;
-  const listen = port => listenCommunication(service, {port, delegations, wakeGateway: gateway});
+  const listen = port => listenCommunication(service, {port, delegations, legacyDispatch: delegations.dispatch, wakeGateway: gateway});
   listening = await listen(0);
   const url = listening.url;
   if (background) {
@@ -311,7 +311,7 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
   const main = await client('agent', {session: MAIN, threadId: id, issue: 1});
   const other = await client('agent', {session: OTHER, threadId: otherId, issue: 2});
   const user = await client('workbench');
-  const setDual = enabled => setSetting('candidates.dualCandidate', enabled, {filename, repository: REPOSITORY});
+  const setDual = enabled => putSetting(store, 'candidates.dualCandidate', enabled, {repository: REPOSITORY});
   return {store, state, main, other, user, id, otherId, root, git, baseSha, trees, project, client, filename, setDual, run,
     gateway, setServiceOnline, registration: contexts.get(id + '-intake'), otherRegistration: contexts.get(otherId + '-intake')};
 }

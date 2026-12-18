@@ -11,12 +11,12 @@
 | 任务上下文进入会话 | 简报提供任务 ID 和候选回报格式。控制端从项目清单和 Orca 回执固定仓库、工作树与会话；适配器回读原生身份、分支和 HEAD。 |
 | 以已有 GitHub Issue 开工 | `xieshu task` / `xieshu run start` 向 `xieshu-daemon`（4330）提交创建 Run 请求。守护进程在单库短事务中核对项目登记、工单准入与冻结 `config_snapshot`，申请 `worktree:<path>` 独占锁并推进 `single-pr-delivery` 流程。 |
 | 多 Agent 并行协作 | `parent-multi-agent` 流程由 Lead 生成计划产物后，经 `Fork`/`Join` 原语并行派发 N 个子 Run（可写子 Agent 独占各自 `worktree:*` 锁，只读调研/审查免写锁）。静态和动态计划在创建首个子任务前校验所有后代的仓库。只有内核可按绑定的子 Run 实际状态结算汇聚。跨 Agent 交接须通过 `run_artifacts` 与内核事件星型路由，禁止兄弟直聊。子 Agent 上报 `stuck` 时应触发 `Escalate`。父 Run 取消时级联回收会话与锁。 |
-| 普通工单候选独立审查 | `single-pr-delivery` 读到有效交卷后，固定完整 40 位 SHA 派发独立审查。默认审查会话回报带完整 SHA、逐项 checks 和 findings 数组的 JSON，控制端以原会话和候选调用 `normalizeReviewConclusion` 核对；结论按 `blocking` / `advisory` 严重度分级（缺省按 `blocking` 兜底）。出现畸形报告或审查会话异常退出时自动补派至多 1 次，超限或连续打回达 `maxReviewRounds`（默认 3）触发熔断并开启 `review_risk` 等待，由维护者经 4328 看板或 `xieshu run resolve` 显式决定放行、打回或取消。 |
+| 普通工单候选独立审查 | `single-pr-delivery` 读到有效交卷后，固定完整 40 位 SHA 派发独立审查。受管交付关闭 `review.dispatchEnabled` 只暂停新派审，已启动或回执不明的派审继续核对。默认审查会话回报带完整 SHA、逐项 checks 和 findings 数组的 JSON，控制端以原会话和候选调用 `normalizeReviewConclusion` 核对；结论按 `blocking` / `advisory` 严重度分级（缺省按 `blocking` 兜底）。出现畸形报告或审查会话异常退出时自动补派至多 1 次，超限或连续打回达 `maxReviewRounds`（默认 3）触发熔断并开启 `review_risk` 等待，由维护者经 4328 看板或 `xieshu run resolve` 显式决定放行、打回或取消。 |
 | 工作树与部署环境互斥锁 | `resource_locks` 表统一管理 `worktree:<realpath>` 物理写锁与 `env:<repo>:<stage>` 部署环境锁；同时结合源仓 `writer-claims.sqlite` 保障跨进程与 Git Hook 的只读互斥。锁释放时调度器立即唤醒排队等待同一资源的 Run。 |
 | 自动部署与验收验证 | `deploy-verify` 获取环境锁后部署并记录验收证据。生产审批绑定仓库、候选与环境。拒绝后禁止生产发布，调度器在安排补偿的同一事务中把待执行的正向步骤标为 `skipped`。 |
 | 需求澄清 A 与 A→B | `clarification` 流程与项目开关 `clarification.enabled` 配合：A 产出规格草稿并开 `approval` Wait（看板审批卡与原主会话共用同一 `wait_id`），审批绑定仓库、主题、草稿版本与范围摘要。卡片展示实际简报。批准后 `Fork` 只读调查子 Run B，派发前再核对原审批与项目开关，完成后将调查产物回写 A。[需求澄清操作指南](../how-to/requirement-clarification.md) |
 | 主 Agent 与用户的沟通事件 | 沟通与编排合并在同一个 `xieshu-daemon`（4330）进程内运行，共用 `registry.sqlite`（`journal_mode=DELETE`）。工作台与原主会话各持独立凭据并发收发；4330 按角色强制隔离权限，执行 Agent 凭证调用人工 Wait 裁决或取消 Run 一律返回 `403`。[任务对话指南](../how-to/operator-communication.md) |
-| 敏感路径与任务范围 | 普通交付与委托允许跨目录修改，保留平台保护和容器拒绝项。切片使用收集时冻结的允许路径。L1 本地 Hook（提交前与交卷 Stop）只读数据库拦阻越界；推送前 Git 适配器再次校验净 diff 与提交历史，命中违规阻断发布并向原会话回传结构化明细。 |
+| 敏感路径与任务范围 | 普通交付与委托允许跨目录修改，保留平台保护和容器拒绝项。历史切片按收集时冻结的允许路径核对。L1 本地 Hook（提交前与交卷 Stop）只读数据库拦阻越界；推送前 Git 适配器再次校验净 diff 与提交历史，命中违规阻断发布并向原会话回传结构化明细。 |
 | 候选漂移与失败反馈 | 作者提交新 `HEAD`（`head !== context.sha`）时，`single-pr-delivery` 自动重置回审查阶段，并取消与旧 SHA 绑定的 `approval` / `review_risk` Wait，杜绝审批错配。 |
 | 合并前重测与精确 SHA 合并 | 人工批准强绑定 `{ repository, pr, sha }`。批准后触发最新 `baseSha` 的合并前重测，通过后向 GitHub Merge API 传入精确 40 位 `sha` 并回读 `merge_commit_sha`。 |
 

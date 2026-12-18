@@ -475,7 +475,7 @@ async function live4330(t, {repoWide = false} = {}) {
   const forbidden = () => assert.fail('Source reached a privileged control handler');
   const server = createCommunicationServer(service, {
     pollIntervalMs: 5, heartbeatIntervalMs: 50, workbenchCommands: forbidden,
-    delegations: {read: forbidden, dispatch: forbidden}, wakeGateway: {renudge: forbidden},
+    delegations: {read: forbidden}, legacyDispatch: forbidden, wakeGateway: {renudge: forbidden},
   });
   const requests = [];
   const feeds = new Set();

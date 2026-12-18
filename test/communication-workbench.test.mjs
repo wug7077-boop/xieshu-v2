@@ -181,20 +181,15 @@ test('rejects mounting the task dialog page on a non-loopback host or control en
   assert.throws(() => communication.apply({ webServer: { host: '127.0.0.1', getOrigin: () => 'http://127.0.0.1:4328' } },
     { api: 'http://example.com:4330' }), /本机回环地址/);
 });
-test('workbench communication proxy transparently relays read-only codeGovernanceSummary without blocking merge approvals', async t => {
+test('workbench communication proxy transparently relays read-only codeGovernanceSummary and rejects direct merge approvals', async t => {
   const temp = await mkdtemp(path.join(os.tmpdir(), 'xieshu-comm-wb-gov-'));
   const statePath = path.join(temp, 'registry.sqlite');
   const store = openProjectStore(statePath);
   const sha = 'c'.repeat(40);
   const intakeRunId = 'run-wb-gov-1';
   store.put({ profile: { repository: REPO, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['src'] }, state: 'active' });
-  const submittedApprovals = [];
   const service = communicationService(store, {
     storePath: statePath,
-    mergeApprovals: async (_thread, body) => {
-      submittedApprovals.push(body);
-      return { status: 'accepted', pr: body.pr, sha: body.sha, decisionId: body.decisionId };
-    },
     codeGovernanceSummary: ({ candidateSha }) => ({
       candidateSha,
       repository: REPO,
@@ -247,13 +242,10 @@ test('workbench communication proxy transparently relays read-only codeGovernanc
   assert.equal(viewBody.codeGovernanceSummary.report.passed, 2);
   assert.equal(viewBody.codeGovernanceSummary.conflicts[0].code, 'binding-mismatch');
 
-  // Read-only governance summary does not alter or block merge approval submission contract.
   const approveResp = await fetch(origin + mount + 'api/threads/' + threadId + '/merge-approvals', {
     method: 'POST',
     headers: { Origin: origin, 'Content-Type': 'application/json' },
     body: JSON.stringify({ operationKey: 'op-approve-475', decisionId: 'merge-475', pr: 475, sha }),
   });
-  assert.equal(approveResp.status, 200);
-  assert.equal(submittedApprovals.length, 1);
-  assert.equal(submittedApprovals[0].decisionId, 'merge-475');
+  assert.equal(approveResp.status, 404);
 });

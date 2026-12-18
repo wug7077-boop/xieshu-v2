@@ -227,7 +227,6 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
     }
   }
 
-  const decodeProject = row => row ? {...decode(row), projectId: row.project_id} : null;
   function save({projectId, ...project}, {inTransaction = false} = {}) {
     function write() {
       if (['containers', 'issuePolicy', 'pathAllowlist'].some(key => Object.hasOwn(project.profile, key))) {
@@ -266,10 +265,6 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
     ...commands,
     ...codeGovernanceStore(db, atomic, name => !readOnly || hasTable(name), commands, getProject),
     ...changeStore(db, atomic, name => !readOnly || hasTable(name)),
-    projectById: id => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
-      JOIN project_identities i USING(repository) WHERE i.project_id=?`).get(id)),
-    projectByRepository: repo => decodeProject(db.prepare(`SELECT p.data, i.project_id FROM projects p
-      JOIN project_identities i USING(repository) WHERE p.repository=?`).get(repositoryKey(repo))),
     deleteProject: id => atomic(() => {
       db.prepare('DELETE FROM project_config WHERE project_id=?').run(id);
       const {changes} = db.prepare(`DELETE FROM projects WHERE repository=(

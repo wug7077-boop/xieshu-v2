@@ -15,7 +15,8 @@ import { setSetting } from './fixtures/config-settings.mjs';
 import { setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { retryWorktreeName } from '../src/control/worktree-inventory.mjs';
 import { assertApprovedIssueCard } from '../src/control/issue-approval.mjs';
-import { candidateMergeGate, shadowDeliveryStep } from '../src/domain/shadow.mjs';
+import { candidateMergeGate } from '../src/domain/shadow.mjs';
+import { shadowDeliveryStep } from './fixtures/legacy/domain/shadow.mjs';
 
 import { draft, fixture } from './fixtures/clarification-control.mjs';
 

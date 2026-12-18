@@ -11,7 +11,6 @@ const headings = new Map([
 ]);
 const excludedHeading = /^(?:排除(?:项|范围|边界)?|非目标|out of scope|excluded)[\s（(:：/—–-]/;
 const required = [['goal', '目标'], ['scope', '范围'], ['acceptance', '验收条件']];
-export const acceptanceId = /^AC[1-9]\d*$/;
 
 export function issueTemplateField(label) {
   if (typeof label !== 'string') return undefined;

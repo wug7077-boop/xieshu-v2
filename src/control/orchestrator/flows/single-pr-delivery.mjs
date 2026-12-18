@@ -168,6 +168,10 @@ export const singlePrDeliveryFlow = {
 
     // 3. reviewing: independent read-only review + severity grading + 3-round circuit breaker (#478 dead-reviewer recovery).
     if (step.stepId === 'reviewing') {
+      // Old managed Runs could persist a disabled dispatch switch as a review exemption.
+      if (!ctx.requireReview && orca?.reviewDispatchEnabled) {
+        return {status: 'wait', keepAttempt: true, retryAfterMs: 0, setContext: {requireReview: true}};
+      }
       if (!ctx.requireReview) {
         return { status: 'completed', output: { verdict: 'pass', skipped: true } };
       }
@@ -179,6 +183,13 @@ export const singlePrDeliveryFlow = {
       // Spawn read-only reviewer (lock-free!) if none active for current SHA.
       let reviewer = store.listAgentSessions(run.runId)
         .find(s => s.role === 'reviewer' && s.lastReportId !== `done:${ctx.sha}` && !['released', 'stopped'].includes(s.status));
+      if (!reviewer && !step.pendingOpKey && orca.reviewDispatchEnabled?.(run.repository) === false) {
+        // Pause new dispatches only. Existing sessions and uncertain launches still need reconciliation.
+        return {status: 'wait', keepAttempt: true, retryAfterMs: 15_000, setContext: {reviewPaused: true}};
+      }
+      if (ctx.reviewPaused) {
+        return {status: 'wait', keepAttempt: true, retryAfterMs: 0, setContext: {reviewPaused: false}};
+      }
       if (!reviewer) {
         const spawned = await withPool('orca', () => orca.spawn({
           store, run, role: 'reviewer', writable: false,

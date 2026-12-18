@@ -12,7 +12,7 @@ import {
   validateWaitResolution,
 } from '../../platform/contracts/orchestration.mjs';
 import { evaluateJoin, planCascadeCancel } from '../../domain/orchestrator-kernel.mjs';
-import { COMMUNICATION_SCHEMA_VERSION } from '../../domain/communication.mjs';
+import { COMMUNICATION_SCHEMA_VERSION, communicationThreadId } from '../../domain/communication.mjs';
 import { threadJournal } from './threads.mjs';
 import { atomicWrite, readSnapshot, repositoryKey } from './db.mjs';
 
@@ -300,6 +300,7 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     const run = getRun(runId);
     const thread = run.threadId && journal.communicationThread(run.threadId);
     if (!thread?.sessionId || thread.releasedAt || thread.mergedDelivery || thread.repository !== run.repository) return;
+    if (run.flowType === 'single-pr-delivery' && thread.issue !== run.context.issue) return;
     const delivery = { runId, phase, state: 'active' };
     journal.appendCommunicationEvent({
       schemaVersion: COMMUNICATION_SCHEMA_VERSION, eventId: randomUUID(), type: 'delivery.changed',
@@ -327,7 +328,7 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     return decodeRun(db.prepare('SELECT * FROM runs WHERE run_id=?').get(runId));
   }
 
-  function listRuns({ repository, status, rootOnly = false, parentRunId, rootRunId, limit = 100, qualityOnly = false, issueNumber } = {}) {
+  function listRuns({ repository, threadId, status, rootOnly = false, parentRunId, rootRunId, limit = 100, qualityOnly = false, issueNumber } = {}) {
     if (readOnly && !hasTable('runs')) return [];
     const where = [];
     const args = [];
@@ -337,6 +338,7 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
       where.push(`status IN (${list.map(() => '?').join(',')})`);
       args.push(...list);
     }
+    if (threadId !== undefined) { where.push('thread_id=?'); args.push(threadId); }
     if (rootOnly) where.push('parent_run_id IS NULL');
     if (qualityOnly) where.push("run_id GLOB 'qc-*' AND json_type(config_snapshot,'$.qualityTask')='object'");
     if (issueNumber !== undefined) {
@@ -372,6 +374,14 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
       if (parentRunId && !parent) throw new Error(`父 Run 不存在：${parentRunId}`);
       if (parent && parent.repository !== repositoryKey(repository)) {
         throw Object.assign(new Error('子任务必须属于父任务仓库'), { status: 403, code: 'scope-denied' });
+      }
+      // Only the canonical issue thread can be inferred. Never pick a sibling container by issue number.
+      if (journal && !threadId && !parent && flowType === 'single-pr-delivery' &&
+          Number.isSafeInteger(context.issue) && context.issue > 0 && externalRef === 'issue:' + context.issue) {
+        const id = communicationThreadId(repository, {issue: context.issue}).threadId;
+        const thread = journal.communicationThread(id);
+        if (thread?.sessionId && thread.issue === context.issue && thread.repository === repositoryKey(repository) &&
+            !thread.releasedAt && !thread.mergedDelivery) threadId = id;
       }
       const rootRunId = parent ? parent.rootRunId : runId;
       const createdAt = iso();

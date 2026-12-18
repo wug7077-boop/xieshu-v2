@@ -1331,7 +1331,7 @@ test('configuration HTTP reads shadow state and rejects all writes before author
   const cases = [
     ['global', {}, {'orca.worktreeDisplayName': false}, 'orca.worktreeDisplayName'],
     ['project', {repository}, {'clarification.enabled': true}, 'clarification.enabled'],
-    ['container', {repository, containerId: configContainerId}, {'candidates.dualCandidate': true}, 'candidates.dualCandidate'],
+    ['container', {repository, containerId: configContainerId}, {'admission.requireApprovedRevision': true}, 'admission.requireApprovedRevision'],
   ];
   const counts = () => ['global_config', 'project_config', 'container_config_overrides', 'change_stream', 'command_receipts']
     .map(table => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n);
@@ -1791,8 +1791,13 @@ test('AC1, AC2, AC7: GET /v1/config/* returns scope-appropriate fields while POS
   const projectWrite = await post(full, 'config/project', {
     operationKey: 'ac7-project', repository, expectedRevision: 0, set: {'review.maxReviewRounds': 5},
   });
+  for (const set of [{'candidates.dualCandidate': true}, {candidates:{dualCandidate:true}}]) {
+    const retired = await post(full, 'config/container', {operationKey:'retired-' + Object.keys(set)[0],
+      repository, containerId: configContainerId, expectedRevision:0, set});
+    assert.equal(retired.status, 410);
+  }
   const containerWrite = await post(full, 'config/container', {
-    operationKey: 'ac7-container', repository, containerId: configContainerId, expectedRevision: 0, set: {'candidates.dualCandidate': true},
+    operationKey: 'ac7-container', repository, containerId: configContainerId, expectedRevision: 0, set: {'admission.requireApprovedRevision': true},
   });
   assert.equal(globalWrite.status, 200);
   assert.equal(projectWrite.status, 200);
@@ -1969,7 +1974,31 @@ test('默认守护进程仅回读委托，合并与风险裁决转到编排看�
   const {startXieshuDaemon} = await import('../src/control/orchestrator/daemon.mjs');
   const home = await mkdtemp(path.join(os.tmpdir(), 'communication-kernel-'));
   t.after(() => rm(home, {recursive: true, force: true}));
-  const daemon = await startXieshuDaemon({filename: path.join(home, 'registry.sqlite'), port: 0, startScheduler: false});
+  const {createOrcaSessionAdapter, createGitHubDeliveryAdapter} = await import('../src/control/orchestrator/index.mjs');
+  const sha = 'a'.repeat(40);
+  let severity = 'advisory';
+  const adapters = {
+    orca: createOrcaSessionAdapter({transport: {
+      async spawnSession({role}) { return {sessionId: role + '-' + severity, worktreePath:home, branch:'test'}; },
+      async observeSession({role}) {
+        return role === 'reviewer' ? {state:'review-done', reportId:'rev', findings:[{severity, msg:'check'}], summary:'summary'}
+          : {state:'candidate', sha};
+      },
+      async releaseSession() { return {ok:true}; },
+    }}),
+    github: createGitHubDeliveryAdapter({client:{
+      async readBaseSha() { return '0'.repeat(40); },
+      async checkPathPolicy() { return {ok:true}; },
+      async pushBranch() { return {head:sha}; },
+      async findOpenPullRequest() { return null; },
+      async createPullRequest() { return {pr:17, head:sha, url:'https://github.com/acme/demo/pull/17'}; },
+      async getPullRequest() { return {pr:17, state:'open', merged:false, head:sha}; },
+      async readChecks({baseSha, attempt, ...binding}) {
+        return {...binding, status:'passed', runId:1001, attempt:attempt ?? 1, baseSha, checks:[{name:'ci',status:'pass'}]};
+      },
+    }}),
+  };
+  const daemon = await startXieshuDaemon({filename: path.join(home, 'registry.sqlite'), port: 0, startScheduler: false, adapters});
   t.after(() => daemon.close());
   const {store, url: api} = daemon;
   const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['src/a']};
@@ -1988,16 +2017,50 @@ test('默认守护进程仅回读委托，合并与风险裁决转到编排看�
   const agent = client('agent', {threadId, session});
   await agent.delegations(threadId);
   await assert.rejects(agent.delegate(threadId, {}), {status: 405});
-  const sha = 'a'.repeat(40);
-  for (const [phase, method] of [['awaiting-approval', 'approveMerge'], ['awaiting-review-risk-decision', 'acceptReviewRisk']]) {
-    store.putThreadDriveSnapshot(threadId, {intakeRunId, observedAt: Date.now(), engineVersion: 'v2',
-      delivery: {state: 'active', phase, pr: 17, sha}});
+
+  const kernel = store.orchestrator;
+  const {token} = machineCredential('workbench', undefined, {XIESHU_COMMUNICATION_HOME: path.join(home, 'workbench')});
+  for (const [kind, route] of [['approval','merge-approvals'], ['review_risk','review-risk-acceptances']]) {
+    severity = kind === 'approval' ? 'advisory' : 'blocking';
+    const {runId} = daemon.orchestrator.startRun({repository, externalRef:'issue:7', flowType:'single-pr-delivery',
+      input:{issue:7, maxReviewRounds:1}});
+    assert.equal(kernel.getRun(runId).threadId, threadId);
+    for (let i=0; i<35 && !kernel.listOpenWaits({runId}).length; i++) await daemon.orchestrator.tick();
+    assert.equal(kernel.listOpenWaits({runId})[0]?.kind, kind, JSON.stringify(kernel.getRun(runId).error));
+    const before = await workbench.view(threadId);
+    assert.equal(before.decisionTarget, 'orchestration');
+    assert.equal(before.driveState.decision.runId, runId);
+    await agent.confirmRead(threadId, before.thread.lastSequence, {role:'agent', session});
     for (const view of [await workbench.view(threadId), await workbench.events(threadId, 0)]) {
       assert.deepEqual(view.availableActions, []);
       assert.equal(view.decisionTarget, 'orchestration');
       assert.equal(view.driveState.waiting.sha, sha);
     }
     assert.equal((await agent.view(threadId)).decisionTarget, undefined);
-    await assert.rejects(workbench[method](threadId, {}, {role: 'user', entry: 'workbench'}), {status: 410, code: 'decision-moved'});
+    const retired = await fetch(api + '/v1/threads/' + threadId + '/' + route, {
+      method: 'POST', headers: {authorization: 'Bearer ' + token, 'content-type':'application/json'}, body: '{}',
+    });
+    assert.equal(retired.status, 410);
+    assert.equal((await retired.json()).code, 'decision-moved');
+    const {context} = kernel.getRun(runId);
+    kernel.updateRun(runId, {context:{...context, issue:8}});
+    assert.equal((await workbench.view(threadId)).decisionTarget, undefined);
+    kernel.updateRun(runId, {context});
+    const other = kernel.createRun({flowType:'single-pr-delivery', repository, threadId, context});
+    assert.equal((await workbench.view(threadId)).decisionTarget, undefined);
+    kernel.updateRun(other.runId, {status:'cancelled'});
+    const unbound = kernel.createRun({flowType:'single-pr-delivery', repository:'elsewhere/example',
+      externalRef:'issue:7', context, status:'cancelled'});
+    assert.equal(unbound.threadId, null);
+    assert.equal((await workbench.view(threadId)).decisionTarget, 'orchestration');
+    kernel.updateRun(runId, {context:{...context, sha:'b'.repeat(40)}});
+    assert.equal((await workbench.view(threadId)).decisionTarget, undefined);
+    kernel.updateRun(runId, {context});
+    kernel.cancelOpenWaits(runId);
+    store.putThreadDriveSnapshot(threadId, {intakeRunId, observedAt:Date.now(), engineVersion:'v2',
+      delivery:{state:'active',phase:'awaiting-approval',pr:17,sha}});
+    assert.equal((await workbench.view(threadId)).decisionTarget, undefined);
+    daemon.orchestrator.cancelRun(runId);
+    await daemon.orchestrator.tick();
   }
 });

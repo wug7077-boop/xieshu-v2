@@ -33,6 +33,7 @@ const usage = `沟通事件
                                  [--kind clarification|choice] [--option <选项>]... [--target <种类:ID>] [--decision-key <决定键>]
   npm run project -- communication decision <owner/repo> (--issue <编号> | --task <任务 ID>) --decision-key <决定键> [--role reader]
   npm run project -- communication delegations <owner/repo> --issue <编号>
+  以下邮箱操作仅用于历史委托。单 PR 审查在原会话直接回复 JSON。
   npm run project -- communication submit-review --delegation <委托 ID> --sha <完整 40 位 SHA> --session <Orca 会话 UUID>
                                  --task-id <任务 ID> --dispatch-id <派发 ID> [--to <Run 收件箱>] [--from <发送身份>]
                                  [--type worker_done|status] --body-file <文件路径|->
@@ -41,6 +42,7 @@ const usage = `沟通事件
   npm run project -- communication worker-reports <owner/repo> --issue <编号> [--delegation <委托 ID>] [--role reader]
   npm run project -- communication receive-report <owner/repo> --issue <编号> --sequence <报告序号> --text <核收说明>
   npm run project -- communication notify-report <owner/repo> --issue <编号> --sequence <报告序号> [--observer-receipt <核对 ID>] < notice.json
+
   npm run project -- communication observations <owner/repo> --issue <编号>
   npm run project -- communication deliver <owner/repo> (--issue <编号> | --task <任务 ID>) (--text <结果> | --text -)
                                  [--receipt <种类:原始回执链接>]... [--reply-to <事件序号>] [--observer-receipt <核对 ID>]

@@ -28,7 +28,7 @@
 2. 维护者运行 `issue-approve <owner/repo> <编号> "$reviewed_revision" "$decision_id"` 批准审阅过的 `card.revision`；重试沿用同一决定 ID，批准新版使用新 ID。回读当前决定用 `issue-readback <owner/repo> <编号>`。
 3. 启用修订核对的仓库在登记前若与获批版本有差异或字段解析失败，运行 `issue-diff <owner/repo> <编号>` 查看差异并回到预览重审；已取得预留的任务继续沿原始输入办理。
 
-按仓启用方法见[单 PR 自动交付指南](../how-to/delivery-cli.md#从已有-github-issue-开工)。双切片遵循项目通用工单准入策略；PR 合并另按仓库、PR 和完整候选 SHA 批准。
+按仓启用方法见[单 PR 自动交付指南](../how-to/delivery-cli.md#从已有-github-issue-开工)。PR 合并另按仓库、PR 和完整候选 SHA 批准。
 
 事实依赖型未知可使用 `xieshu clarification start`（A 保存并回读草稿，操作员核对 `preview` 并批准，A→B 在独立 Orca 树只读调查），完整流程见[需求澄清操作指南](../how-to/requirement-clarification.md)。它不替代旧 A→D/EF/O 流程或工单定稿与开工批准。
 
@@ -50,10 +50,10 @@
 | 独立方案链接 | `方案文档`、`Design Document` |
 
 - 在 `## 范围` 下保留 `### 纳入` 与 `### 排除`，两节内容随 `scope` 写入任务卡。`### 纳入` 按工单选一档。
-  - **硬允许**用于并行切片、窄热修和纯文档任务，逐个列出 `strict` 白名单中的文件。
+  - **硬允许**用于窄热修和纯文档任务，逐个列出 `strict` 白名单中的文件。
   - **预期范围**用于常规工单，列出模块目录与主要文件。同模块内合理的拆分与补测试不算越界。
 - `### 排除` 写明硬性禁碰边界。路径禁区对应 `guardFloor.deny` 或敏感路径规则，生效策略由可信控制端配置和操作员确认的切片计划固定。
 - 独立的非空「排除 / 非目标」段落会写入任务卡的 `excluded` 字段并透传给实施任务卡、观察者摘要与独立审查简报；未填写时省略该键以兼容既有快照。
 - 立项前的主题草稿放 `.scratch/<feature-slug>/`；正式 Issue 需要引用长方案时，从「方案文档」段链接该主题 `spec.md` 的完整提交版本（见[固定目录](../document-governance.md#固定目录)）。
-- 验收项写成 `- AC1: …` 单行；需随任务卡交给执行者的证据链接或复核命令须写在同一行（双切片简报只带分配到的单行，续行会丢失）。
+- 验收项写成 `- AC1: …` 单行；需随任务卡交给执行者的证据链接或复核命令须写在同一行。
 - 开启通用格式准入前先跑 `npm run project -- issue-preview <owner/repo> <编号>` 校验为 `ready`，再由操作员运行 `npm run project -- issue-policy <owner/repo> required`；启用后仅约束新登记，已登记任务沿原快照续办。

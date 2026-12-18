@@ -4,7 +4,8 @@ import { fileURLToPath } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
 import { communicationError } from '../../../../src/domain/communication.mjs';
 import { normalizeIssueDelegation } from '../domain/issue-delegation.mjs';
-import { reviewerBrief, REVIEW_WORKSPACE_ROLE } from '../../../../src/domain/issue-review.mjs';
+import { reviewerBrief, classifyDeliveryReviewFailure, currentIssueReview, deliveryIssueReview } from './issue-review.mjs';
+import { REVIEW_WORKSPACE_ROLE } from '../../../../src/domain/issue-review.mjs';
 import { WORKER_REPORT_SUBJECT } from '../../../../src/domain/issue-worker-report.mjs';
 import { deliveryPolicy, matchesPathPolicyBinding } from '../../../../src/domain/path-policy.mjs';
 import { projectDigest } from '../../../../src/domain/project.mjs';
@@ -15,12 +16,12 @@ import { coordinatorHandleFormat, createOrcaRun, inspectOrcaWorkerLifecycle, obs
 import { readWorkspaceLaunch, refusedWorkspaceLaunch, startWorkspaceWriter, workspaceBinding } from '../../../../src/agents/workspace-writer.mjs';
 import { candidateCount, readCandidateRound } from './issue-candidate-count.mjs';
 import { communicationService } from '../../../../src/control/communication.mjs';
-import { candidateAcceptance, dispatchDualCandidate, selectDualCandidate } from './dual-candidate.mjs';
+import { isDualCandidateEnabled, candidateAcceptance, dispatchDualCandidate, selectDualCandidate } from './dual-candidate.mjs';
 import { resolveRoleAgentProfile } from '../../../../src/control/agent-profiles.mjs';
-import { isDualCandidateEnabled, isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from '../../../../src/control/config-read.mjs';
+import { isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from '../../../../src/control/config-read.mjs';
 import { recordTreeNaming } from '../../../../src/control/worktree-naming.mjs';
 import { delegationTreeNaming } from './worktree-naming.mjs';
-import { classifyDeliveryReviewFailure, currentIssueReview, deliveryIssueReview, independentReviewer, recordIssueReview } from '../../../../src/control/issue-review.mjs';
+import { independentReviewer, recordIssueReview } from '../../../../src/control/issue-review.mjs';
 import { collectIssueWorkerMail } from '../../../../src/control/issue-worker-mail.mjs';
 
 const quoteShell = value => `'${String(value).replaceAll("'", "'\\''")}'`;
