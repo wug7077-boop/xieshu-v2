@@ -1,3 +1,4 @@
+import { reviewHost } from './fixtures/review-host.mjs';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {putSetting} from './fixtures/config-settings.mjs';
@@ -302,7 +303,12 @@ test('受管整改审查绑定已定稿的验收项，漏项、重复、隐瞒�
       const deliveryHost=({root,source})=>{
         let plan;
         const tree={id:'tree',projectId:'github:'+repository,path:root,identity:{key:'key'},head:candidate};
-        return {readIssue,async prepareTree(input,{binding}) {
+        const reviewTrees=reviewHost(root,async (plan,binding)=>{
+          assert.equal(plan.sha,candidate);
+          assert.notEqual(binding.path,root);
+          if(condition==='changed' && prompts.length) throw new Error('dirty');
+        });
+        return {readIssue,reviewTrees,async prepareTree(input,{binding}) {
           plan=input;
           binding(source);
           tree.branch='refs/heads/'+input.branch;
@@ -320,7 +326,7 @@ test('受管整改审查绑定已定稿的验收项，漏项、重复、隐瞒�
           if(args[1]==='launch'){
             const id=reviewers[prompts.length];
             prompts.push(args[args.indexOf('--prompt')+1]);
-            return ok({worktreeId:tree.id,outcome:{kind:'structured',sessionId:id},prompt:{outcome:'journaled'}});
+            return ok({worktreeId:args[args.indexOf('--worktree')+1].split(':').at(-1),outcome:{kind:'structured',sessionId:id},prompt:{outcome:'journaled'}});
           }
           const id=args[2].split(':')[1];
           const checks=[{criterion:'AC1',result:'pass',evidence:'first'}];

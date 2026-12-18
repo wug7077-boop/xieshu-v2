@@ -97,9 +97,10 @@ export async function startXieshuDaemon({
   const storePath = filename ?? await projectStorePath();
   const store = openProjectStore(storePath);
   const observer = issueObserver(store, { statePath: storePath });
+  const services = adapters ?? { orca: managedOrca(store, hostServices), github: managedGitHub(store, hostServices) };
   const orchestrator = createDefaultOrchestrator({
     store: store.orchestrator,
-    adapters: adapters ?? { orca: managedOrca(store, hostServices), github: managedGitHub(store, hostServices) },
+    adapters: services,
     extraFlows,
     pollIntervalMs,
   });
@@ -167,7 +168,20 @@ export async function startXieshuDaemon({
       console.error('常驻巡检未加载，请检查本机协枢安装和登记库');
     }
   }
-  if (startScheduler) orchestrator.start();
+  let cleanup, cleanupTimer;
+  if (startScheduler) {
+    orchestrator.start();
+    if (services.orca?.collectReviewTrees) {
+      const sweep = () => {
+        if (!closed && !cleanup) cleanup = services.orca.collectReviewTrees()
+          .catch(() => console.error('审查树清理待核对'))
+          .finally(() => {cleanup = null;});
+      };
+      cleanupTimer = setInterval(sweep, 60_000);
+      cleanupTimer.unref();
+      sweep();
+    }
+  }
   let wakeTimer = null;
   if (startWakeLoop) {
     triggerWakePoll();
@@ -184,7 +198,8 @@ export async function startXieshuDaemon({
       closed = true;
       wakeQueued = false;
       if (wakeTimer) { clearInterval(wakeTimer); wakeTimer = null; }
-      await Promise.all([orchestrator.stop(), patrol?.close()]);
+      clearInterval(cleanupTimer);
+      await Promise.all([orchestrator.stop(), patrol?.close(), cleanup]);
       await server.close();
       await waking;
       await observer.close();

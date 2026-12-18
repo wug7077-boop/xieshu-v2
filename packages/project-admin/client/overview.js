@@ -45,7 +45,7 @@ export function projection(data, repo) {
   const runs = data.runs.filter(run => belongs(repo, run));
   const runIndex = new Map(runs.map(run => [run.runId, run]));
   return {runs, waits: data.openWaits.filter(w => w.status === 'open' && runIndex.has(w.runId) &&
-    ['approval','review_risk','user_input'].includes(w.kind)).map(w => ({...w, run:runIndex.get(w.runId)})),
+    ['approval','review_risk','review_protocol_error','user_input'].includes(w.kind)).map(w => ({...w, run:runIndex.get(w.runId)})),
     partial: data.runs.length >= 500, stats:data.stats};
 }
 export async function tasks(repo) {

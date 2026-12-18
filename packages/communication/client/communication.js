@@ -794,6 +794,9 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
   } else if (event.type === 'delivery.changed') {
     const {phase, pr, sha, mergeSha} = event.delivery;
     const labels = {
+      'review_protocol_error-opened': '审查协议故障待处理',
+      'review_protocol_error-resolved': '审查协议故障已处理，详情见任务看板',
+      'awaiting-review-protocol-recovery': '审查协议故障，等待维护者处理',
       'review_risk-opened': '审查风险待裁决', 'review_risk-rejected': '审查风险已打回返修',
       'review_risk-resolved': '审查风险已裁决，详情见任务看板',
       'approval-opened': '等待人工批准', 'approval-approved': '已获人工批准', 'approval-rejected': '人工批准已驳回',
@@ -1057,7 +1060,8 @@ function renderThreadActions(availableActions, thread, driveState, codeGovernanc
   const waiting = driveState?.decision ?? driveState?.waiting;
   const merging = waiting?.kind === 'merge-approval' && Number.isSafeInteger(waiting.pr) && waiting.pr > 0;
   const risk = waiting?.kind === 'review-risk-decision';
-  slot.hidden = decisionTarget !== 'orchestration' || !(merging || risk) || !SHA40_RE.test(waiting.sha);
+  const protocol = waiting?.kind === 'review-protocol-error' && waiting.runId && waiting.waitId;
+  slot.hidden = decisionTarget !== 'orchestration' || !(merging || risk || protocol) || !SHA40_RE.test(waiting.sha);
   if (slot.hidden) {
     renderedActions = '';
     slot.replaceChildren();
@@ -1088,11 +1092,13 @@ function renderThreadActions(availableActions, thread, driveState, codeGovernanc
 
   } else {
     const meta = element('div', 'review-risk-meta');
-    meta.append(element('span', 'hint', '核对审查停损候选 · 完整候选 SHA '), element('code', 'reference', sha));
+    const label = protocol ? '审查协议故障，请核对回执 · 完整候选 SHA ' : '核对审查停损候选 · 完整候选 SHA ';
+    meta.append(element('span', 'hint', label), element('code', 'reference', sha));
     panel.append(meta);
   }
   const link = element('a', 'button', '到编排看板核对当前 Run 与候选后办理');
-  link.href = '/xieshu/orchestration/' + (runId ? '#run=' + encodeURIComponent(runId) : '');
+  link.href = '/xieshu/orchestration/' + (runId ? '#run=' + encodeURIComponent(runId) : '') +
+    (protocol ? '&wait=' + encodeURIComponent(waiting.waitId) : '');
   panel.append(link);
   slot.replaceChildren(panel);
 }

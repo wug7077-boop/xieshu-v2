@@ -496,7 +496,8 @@
       "reg.bff97ff4e46e": "选择题提交在途时，定时刷新重建仍保留已选选项与在途请求",
       "reg.55752d6452d9": "非 http(s) 的交付回执链接降级为纯文本",
       "reg.823cd935bbe4": "页面列出已绑定的事项，留言按工作台用户入口记录并出现在时间线上",
-      "reg.e5dc72f4bd2d": "失效项目直链仍能改选授权项目，失效事项直链不显示其他对话"
+      "reg.e5dc72f4bd2d": "失效项目直链仍能改选授权项目，失效事项直链不显示其他对话",
+      "reg.cc570d21eb9b": "任务对话中的审查协议故障只链接原任务等待，不提供风险接受"
     }
   },
   "test/communication-hook.test.mjs": {
@@ -1500,7 +1501,9 @@
       "reg.ded535c17241": "renderDaemonSystemdUnit emits a single static xieshu-daemon.service unit",
       "reg.e42704db5433": "看板按运行号与完整候选匹配逐项审查，历史版本和其他任务不能替代当次证据",
       "reg.3d6804a61332": "看板区分风险豁免、未审、失败和缺证，保留原结论与裁决归属",
-      "reg.f4ee30b89e5e": "旧清单和未绑定候选的历史审查不显示为通过，派审暂停与人工豁免在步骤中区分"
+      "reg.f4ee30b89e5e": "旧清单和未绑定候选的历史审查不显示为通过，派审暂停与人工豁免在步骤中区分",
+      "reg.428abca4724e": "审查协议故障独立展示来源和计数，重试仅提交原仓库和完整候选，拒绝过期候选",
+      "reg.eff87dcbacd1": "看板 HTTP 和 CLI 对新旧审查故障只接受绑定候选的重派或取消"
     },
     "runtime": {
       "reg.d01f4e27ec2d": "deploy-verify approval button submits the fields bound to the selected wait",
@@ -1565,7 +1568,8 @@
       "reg.88f9d389fd96": "E2E: deploy-verify rejection preserves a later release of the same SHA by another run",
       "reg.28c683bb8cf9": "E2E: deploy-verify rollback stops when the staging owner or version cannot be confirmed",
       "reg.ecc7fe051e3a": "E2E: deploy-verify a conditional rollback preserves a release changed after readback",
-      "reg.f4ecaa12c163": "E2E: review skips, incomplete third-party evidence and candidate changes cannot assert a verified pass"
+      "reg.f4ecaa12c163": "E2E: review skips, incomplete third-party evidence and candidate changes cannot assert a verified pass",
+      "reg.3b51b98dd734": "E2E: review rejects a revoked report at release and a legacy waiver without valid findings"
     }
   },
   "test/orchestrator-hardening.test.mjs": {
@@ -1595,14 +1599,14 @@
     "feature": "编排执行",
     "title": "受管交付与回执恢复",
     "selectors": {
-      "reg.8c1f44efc3fa": "malformed review evidence uses the bounded redispatch and risk wait",
+      "reg.8c1f44efc3fa": "malformed review evidence uses bounded redispatch and a protocol wait",
       "reg.bbd4c9c8a0d7": "unhandled step failure terminates once and frees locks",
       "reg.65e7539c8294": "restart closes a previously stranded failed step without leaking scheduling capacity",
       "reg.43d337ba6acc": "approval for an earlier candidate cannot be assigned to a new SHA",
       "reg.49b81197fc96": "daemon default single PR path checks registration before any host writes",
       "reg.6ccdbac891c2": "default daemon drives a registered issue via host boundaries and reconciles lost receipts",
       "reg.2cc95e0968ac": "managed delivery rejects crossed rerun proofs and reconciles pending writes without resending",
-      "reg.f36655908295": "受管普通工单按冻结验收项核对，遗漏、重复、伪造或隐瞒失败沿原补派和风险等待收口",
+      "reg.f36655908295": "受管普通工单按冻结验收项核对，遗漏、重复、伪造或隐瞒失败进入补派和协议故障等待",
       "reg.17a8a6d61fbc": "审查不沿用旧 SHA 的作者回报，启动回执不明时用原简报回读旧会话"
     },
     "runtime": {
@@ -1661,6 +1665,23 @@
       "reg.2e762b8f663d": "merging retries a failed preflight, persists the key before sending and only reads back afterwards",
       "reg.1fd9aa659792": "triggerRerun reconciles a lost response without sending again during readback lag",
       "reg.bf3570507025": "mergePullRequest reconciles a lost response without sending again during readback lag"
+    }
+  },
+  "test/orchestrator-review-protocol.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "独立审查协议故障、人工重派与历史等待恢复",
+    "selectors": {
+      "reg.29fc83b15505": "明确协议冲突直接停派，错误裁决不消费等待，按原 SHA 人工重派后才能继续",
+      "reg.c587694c4e3d": "跨候选异常至多自动补派一次，真实阻塞仍进入审查轮次并重置连续故障",
+      "reg.49f87d0a57f2": "已确认没有启动的工作树隔离冲突也直接停派，不读取会话、不发布",
+      "reg.c9168ad86388": "历史异常不能被旧客户端豁免，正常风险接受不受影响",
+      "reg.60f634b2c544": "释放审查会话后崩溃只结算原回执，不重新派审或跨版本采信",
+      "reg.314355f6695f": "读到退出并持久化会话后中断，恢复先记录上一次失败再消耗补派名额"
+    },
+    "runtime": {
+      "reg.e52efc991e72": "project 旧等待表升级保留历史和真实停损，重开不重复迁移",
+      "reg.c534594482bc": "orchestrator 旧等待表升级保留历史和真实停损，重开不重复迁移"
     }
   },
   "test/path-policy.test.mjs": {
@@ -2473,6 +2494,44 @@
       "reg.a6ad171eff4a": "丢失治理派工回执后只凭原工作树、会话与带原操作键的首条简报恢复，证据冲突不重发",
       "reg.9a51b5f4d9eb": "门禁执行图只读解析工作流事件、Git 钩子、编排器和各检查直接引用的模块",
       "reg.ff47b2456687": "合并提交仅在干净合并树且父提交基线、全量门禁和交付回执齐备时复用 PR CI 实证"
+    }
+  },
+  "test/review-isolation.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "独立审查会话隔离、取消与回执核对",
+    "selectors": {
+      "reg.4ea1c20f6e23": "review launch binds a different read-only checkout at the candidate without weakening writer Stop",
+      "reg.0cac58b1c0d2": "lost create, launch and removal receipts only reconcile the original operation after restart",
+      "reg.42f2753e98a1": "a review tree awaiting detach survives cancellation of a later step",
+      "reg.a5d44c625d32": "a previous dispatch on the same SHA cannot satisfy the next review"
+    },
+    "runtime": {
+      "reg.ecf88fc3f13b": "cancellation preserves the writer and recovers only the owned tree during create",
+      "reg.0e556396a1f5": "cancellation preserves the writer and recovers only the owned tree during launch",
+      "reg.9709916800e0": "cancellation preserves the writer and recovers only the owned tree during prepared",
+      "reg.b87ed50a962f": "cancellation preserves the writer and recovers only the owned tree during lost-create",
+      "reg.8fb4679e0520": "cancellation preserves the writer and recovers only the owned tree during lost-launch",
+      "reg.e24da6d26b31": "cancellation preserves the writer and recovers only the owned tree during observe",
+      "reg.aa00336788d9": "cancellation preserves the writer and recovers only the owned tree during release",
+      "reg.910751f181c7": "8 criteria and 5 blocking findings, final response valid",
+      "reg.5a41b3ab240e": "8 criteria and 5 blocking findings, final response conflict",
+      "reg.ac9d4f6f8828": "8 criteria and 5 blocking findings, final response retracted"
+    }
+  },
+  "test/review-worktree.test.mjs": {
+    "component": "worktrees",
+    "feature": "工作树管理",
+    "title": "独立审查树创建、只读核验与安全回收",
+    "selectors": {
+      "reg.5c5b07ae24a4": "managed reviewer checks the native binding on acceptance and fences a late attachment before removal",
+      "reg.16948cf08c65": "review tree pins a separate checkout to the unpublished candidate and safely removes only that checkout",
+      "reg.2937c8d730ed": "uncertain review create and removal only reconcile the original operation after restart",
+      "reg.bdbd1dfc77ea": "preflight rejection and proven unsent create are distinct from an unknown native receipt",
+      "reg.5957242ca6ad": "a removal acknowledgement without an observed deletion cannot release the original binding",
+      "reg.46f537689497": "launch requires an empty review tree and acceptance requires the sole bound reviewer",
+      "reg.9a1b08356911": "never remove an attached, moved, reused or dirty review workspace",
+      "reg.b6d9a6a12c4c": "a changed writer invalidates acceptance without preventing safe review cleanup"
     }
   },
   "test/session-hook-json-preservation.test.mjs": {

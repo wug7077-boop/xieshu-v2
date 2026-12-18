@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { command, orca, orcaModelArgs, privateAgentCall, sessionIdFormat, sourceRepo } from '../../../agents/native-orca.mjs';
 import { planIssueWorktree, prepareIssueWorktree, recoverFromWorkspace } from '../../../agents/issue-worktree.mjs';
 import { issueTaskId } from '../../../domain/issue-task.mjs';
@@ -11,6 +12,7 @@ import { readIssueForIntake } from '../../issue-admission.mjs';
 import { assertApprovedIssueCard } from '../../issue-approval.mjs';
 import { singlePrPathFloor } from '../../project-store.mjs';
 import { createOrcaSessionAdapter, parseAgentTailMarker } from './orca-session.mjs';
+import { protocolConflict, reviewSessions } from './review-session.mjs';
 import { assertQualityRevision } from '../quality-intake.mjs';
 
 function stop(code, message) {
@@ -158,6 +160,9 @@ function parseReply(role, entry, run, sessionId) {
     const evidence = candidateEvidence(entry.text);
     return { state: 'candidate', sha: marker.sha, reportId, ...(evidence && { candidateEvidence: evidence }) };
   }
+  if (role === 'reviewer' && parseAgentTailMarker(entry.text)) {
+    return protocolConflict('只读审查末条出现开发者交卷标记，请核对工作树与 Stop Hook', reportId);
+  }
   try {
     const output = JSON.parse(entry.text);
     if (role === 'lead' && (!Array.isArray(output?.children) ||
@@ -166,6 +171,10 @@ function parseReply(role, entry, run, sessionId) {
     }
     if (role !== 'reviewer') return { state: 'done', output };
     const delegationId = run.runId;
+    if ((Object.hasOwn(output,'sessionId') && output.sessionId !== sessionId) ||
+        (Object.hasOwn(output,'delegationId') && output.delegationId !== delegationId)) {
+      return protocolConflict('审查报告声明的会话或委托与派发不符', reportId);
+    }
     const required = reviewCriteria(run);
     const conclusion = normalizeReviewConclusion({ ...output, delegationId, sessionId }, {
       operationId: delegationId, assignee: { sessionId }, scope: { review: {}, baseSha: run.context.sha },
@@ -173,7 +182,7 @@ function parseReply(role, entry, run, sessionId) {
     if (!validReviewChecks(conclusion.checks, required, conclusion.findings)) {
       return { state: 'malformed-report', reason: '审查结论与验收项不符，或未通过项缺少阻塞依据' };
     }
-    return { state: 'review-done', sha: conclusion.sha, reportId, findings: conclusion.findings,
+    return { state: 'review-done', sha: conclusion.sha, reportId: reportId ?? null, findings: conclusion.findings,
       checks: conclusion.checks, summary: JSON.stringify(conclusion.checks) };
   } catch {
     return { state: role === 'reviewer' ? 'malformed-report' : 'stuck', reason: '会话结论格式或候选不符' };
@@ -181,7 +190,8 @@ function parseReply(role, entry, run, sessionId) {
 }
 
 export function managedOrca(registry, { command: exec = command, readIssue = readIssueForIntake,
-  prepareTree = prepareIssueWorktree } = {}) {
+  prepareTree = prepareIssueWorktree, reviewTrees } = {}) {
+  const reviews = reviewSessions(registry,exec,reviewTrees);
   const store = registry.orchestrator;
 
   function qualityScope(run, role) {
@@ -224,21 +234,31 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
     };
     if (step.pendingOpKey !== opKey) checkInvestigation();
     const profile = resolveRoleAgentProfile(registry, profileRole, { repository });
+    if (role === 'reviewer') {
+      // Old in-flight launches can only be read back. A shared checkout can
+      // never satisfy the independent binding required by observeSession.
+      const pending = step.pendingOpMeta?.sessionLaunch;
+      if (pending && !pending.plan) {
+        const sessionId = await findChat(pending);
+        if (store.listAgentSessions(runId).some(s => s.sessionId === sessionId)) stop('duplicate-session', '需要独立只读会话');
+        return {sessionId,worktreePath:pending.cwd};
+      }
+      const prompt = pending?.prompt ?? readOnlyPrompt(role,reviewBrief(run,brief),opKey,run.context.sha);
+      return reviews.spawn({run,step,opKey,parentPath:worktreePath,prompt,profile:{...profile,repository},signal});
+    }
     const cwd = worktreePath ?? (await sourceRepo(repository, exec)).path;
     const { result: { worktree } } = await orca(exec, ['worktree', 'show', '--worktree', 'path:' + cwd], cwd);
-    if (!worktree?.identity?.key || !sameProject(worktree.projectId,repository) || worktree.path !== cwd ||
-        (role === 'reviewer' && worktree.head !== run.context.sha)) stop('workspace-mismatch', '只读任务的仓库或候选已变化');
+    if (!worktree?.identity?.key || !sameProject(worktree.projectId,repository) || worktree.path !== cwd) stop('workspace-mismatch', '只读任务的仓库或候选已变化');
     const identity = 'identity:' + worktree.identity.key;
-    const qualityReview=role==='reviewer' && run.configSnapshot?.qualityTask;
     let sessionId;
     if (step.pendingOpKey === opKey) {
       const prompt = step.pendingOpMeta?.sessionLaunch?.prompt;
       if (!prompt) stop('missing-launch-plan', '缺少原始会话简报，须核对原回执');
       sessionId = await findChat({ identity, cwd, worktreeId: worktree.id, prompt });
     } else {
-      const prompt = readOnlyPrompt(role, role === 'reviewer' ? reviewBrief(run, brief) : brief, opKey, run.context.sha);
+      const prompt = readOnlyPrompt(role, brief, opKey, run.context.sha);
       const scope=qualityScope(run,role);
-      const expected=qualityReview ? run.context.sha : role==='researcher' && scope?.headSha;
+      const expected=role==='researcher' && scope?.headSha;
       if (expected && (worktree.head!==expected || !await cleanInvestigation(exec,cwd,expected))) {
         stop('quality-head-changed','只读调查或审查须使用已确认提交的干净工作树');
       }
@@ -271,6 +291,7 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
   }
 
   async function recoverLaunch({ plan, sessionLaunch }) {
+    if (sessionLaunch.role === 'reviewer' && sessionLaunch.plan) return reviews.recover(sessionLaunch);
     if (sessionLaunch.writable) {
       const { result } = await recoverFromWorkspace(plan, exec);
       return { sessionId: result.launch.outcome.sessionId, worktreePath: result.worktree.path,
@@ -279,7 +300,21 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
     return { sessionId: await findChat(sessionLaunch), worktreePath: sessionLaunch.cwd };
   }
 
-  async function observeSession({ runId, role, sessionId, worktreePath, workspaceKey }) {
+  async function reviewReply(run, session, entry) {
+    const reply = parseReply('reviewer', entry, run, session.sessionId);
+    if (reply.details?.code === 'review-protocol-conflict') return reply;
+    const reportId = entry.messageId ?? entry.id;
+    try {
+      await reviews.verify(run, session);
+    } catch {
+      return protocolConflict('审查工作树、只读绑定或候选版本不符，未采信报告', reportId);
+    }
+    if (reply.state === 'malformed-report') reply.details = {reportId};
+    return reply;
+  }
+
+  async function observeSession(session) {
+    const { runId, role, sessionId, worktreePath, workspaceKey } = session;
     const run = store.getRun(runId);
     let history;
     try { history = await readHistory(exec, sessionId, worktreePath); }
@@ -295,12 +330,12 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
         ? { state: 'stuck', reason: '会话状态待核对' } : { state: 'working' };
     }
     if (entry?.kind !== 'message' || entry.role !== 'assistant') return { state: 'stopped' };
+    if (role === 'reviewer') return reviewReply(run, session, entry);
     const reply = parseReply(role, entry, run, sessionId);
     const scope=qualityScope(run,role);
-    if (scope && ((role==='researcher' && reply.state==='done') ||
-        (role==='reviewer' && reply.state==='review-done'))) {
+    if (scope && role==='researcher' && reply.state==='done') {
       const { result: { worktree } } = await orca(exec,['worktree','show','--worktree','identity:'+workspaceKey],worktreePath);
-      const headSha=role==='reviewer' ? run.context.sha : scope.headSha;
+      const headSha=scope.headSha;
       if (worktree?.identity?.key!==workspaceKey || worktree.path!==worktreePath || !sameProject(worktree.projectId,run.repository) ||
           worktree.head!==headSha || !await cleanInvestigation(exec,worktreePath,headSha)) {
         return {state:'stuck',reason:'只读工作树、提交或工作区状态已变化，未采信结论'};
@@ -330,18 +365,33 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
   }
 
   // Chat sessions have no worker dispatch to stop. Only a matching history can confirm quiescence.
-  async function confirmSessionStopped({ sessionId, worktreePath }) {
-    try {
-      const { state } = await readHistory(exec, sessionId, worktreePath);
-      return { sessionId, state };
-    } catch (error) {
-      if (error.nativeCode === 'not_found') return { sessionId, state: 'stopped' };
-      throw error;
+  async function confirmSessionStopped(session) {
+    const {sessionId,worktreePath,role,runId} = session;
+    let history;
+    try { history = await readHistory(exec,sessionId,worktreePath); }
+    catch (error) {
+      if (error.nativeCode !== 'not_found') throw error;
+      history = {state:'stopped'};
     }
+    const result = {sessionId,state:history.state};
+    const saved = role === 'reviewer' && store.getStep(runId,'reviewing')?.pendingOpMeta?.reviewReceipt;
+    if (saved?.observation?.state === 'review-done') {
+      // A later retraction, including one during a restart, supersedes the
+      // saved observation until release and its receipt commit together.
+      const tail = history.entries?.at(-1);
+      const latest = history.state === 'done' && tail?.kind === 'message' && tail.role === 'assistant' &&
+        await reviewReply(store.getRun(runId), session, tail);
+      if (saved.handleId !== session.handleId || saved.sessionId !== sessionId ||
+          !isDeepStrictEqual(latest, saved.observation)) {
+        result.reviewConflict = protocolConflict('审查结论或绑定在回收前已变化或撤回',tail?.messageId ?? tail?.id);
+      }
+    }
+    return result;
   }
 
   return {
-    ...createOrcaSessionAdapter({ transport: { spawnSession, recoverLaunch, observeSession, sendMessage, confirmSessionStopped } }),
+    ...createOrcaSessionAdapter({ transport: { spawnSession, recoverLaunch, observeSession, sendMessage, confirmSessionStopped, released:reviews.released } }),
+    collectReviewTrees:reviews.collectReviewTrees,
     reviewDispatchEnabled: repository => isIssueReviewEnabled(registry, repository),
   };
 }

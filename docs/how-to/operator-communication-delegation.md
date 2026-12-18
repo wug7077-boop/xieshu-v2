@@ -88,7 +88,7 @@ JSON
 
 ## 候选独立审查
 
-受管单 PR 交付会话用 `XIESHU_CANDIDATE` 交卷后，编排器按完整 SHA 派发独立审查。新候选须重新审查。将项目或容器的 `review.dispatchEnabled` 设为 `false` 会暂停新派审，当前候选继续等待。已派出的会话和结果不明的启动仍沿原操作键核对，恢复派审后原 Run 自动接续。
+受管单 PR 交付会话用 `XIESHU_CANDIDATE` 交卷后，编排器按完整 SHA 在[独立只读工作树](../reference/architecture-delivery-flow.md#独立审查工作树)派发审查。新候选须重新审查。将项目或容器的 `review.dispatchEnabled` 设为 `false` 会暂停新派审，当前候选继续等待。已派出的会话和结果不明的启动仍沿原操作键核对，恢复派审后原 Run 自动接续。
 
 在「Agent 配置」选中仓库和审查角色，维护 Agent、模型与强度。页面从 Orca 读取模型目录，也支持手动填入模型 ID。可通过 `POST /v1/agents/profiles` 或 `project agents configure` 保存。编排在新建审查会话时读取 `review` 配置，修改不影响已经启动的会话。停损轮次在「容器配置」的项目及单 PR 容器编排区设置，字段为 `review.maxReviewRounds`。
 
@@ -98,11 +98,11 @@ npm run project -- agents configure review --repository owner/repo --agent claud
 
 Reviewer 只读核对指定 SHA 的改动、调用者、保护条件和测试，遵守任务范围与排除项。涉及外部用法或职责变更时，核对活文档是否同步。普通交付和巡检整改都按冻结卡的验收编号逐项核对，说明阻断缺陷的触发条件、影响、证据和反证核对结果。
 
-在原审查会话中一次回复一个 JSON 对象，正文不加代码围栏。填写 `sha`、`checks` 和 `findings`。每项检查含 `criterion`、`result`、`evidence`。无发现时用空数组，有发现时逐项填写 `path`、`line`、`side`（`base` 或 `candidate`）、`severity`（`blocking` 或 `advisory`）、`trigger`、`impact`、`evidence` 和 `counterevidence`。控制端沿原会话核对 SHA 和结论。
+在原审查会话中只回复一个 JSON 对象，不加代码围栏，也不要附加开发者的 `XIESHU_CANDIDATE` 等交卷标记。控制端只采信原会话结束时的末条助手回复，不回退到更早的 JSON。填写 `sha`、`checks` 和 `findings`。每项检查含 `criterion`、`result`、`evidence`。无发现时用空数组，有发现时逐项填写 `path`、`line`、`side`（`base` 或 `candidate`）、`severity`（`blocking` 或 `advisory`）、`trigger`、`impact`、`evidence` 和 `counterevidence`。控制端沿原会话核对 SHA 和结论。
 
 `criterion` 只填简报中的编号，每项恰好一次，顺序自选。未编号时用 AC1 覆盖全文。`result` 取 `pass`、`fail` 或 `unknown`，后两种需要阻塞发现。证据会显示在工作台，只写可公开复核的依据。缺失项或矛盾结论按无效报告处理，不能靠空的 `findings` 放行。
 
-检查项上限为 30 或冻结验收项数中的较大值。`findings` 与可选的 `dismissed` 各至多 30 条。`criterion` 最长 300 字符，其余结论文本字段最长 1000 字符。建议项保留在报告中，阻断项触发返修。无效报告或会话异常退出最多自动补派一次。超过补派或返修上限时，维护者从编排看板核对 `review_risk` 等待并裁决。
+检查项上限为 30 或冻结验收项数中的较大值。`findings` 与可选的 `dismissed` 各至多 30 条。`criterion` 最长 300 字符，其余结论文本字段最长 1000 字符。建议项保留在报告中，阻断项触发返修。缺少有效报告时按[审查协议故障](delivery-cli.md#处理审查协议故障)恢复。只有有效审查达到停损轮次且仍有阻断项，才进入 `review_risk` 裁决。
 
 仅历史邮箱委托使用 `communication submit-review`，沿原委托、派发 ID 和候选 SHA 交卷。用 `delegations` 和 `worker-reports` 回查历史回执。
 

@@ -110,7 +110,7 @@ function redactStepForWorkbench(step, rootRunId) {
   if (step.stepId==='run_investigation' && /^qc-[a-f0-9]{64}$/.test(rootRunId)) {
     return {...rest,output:output ? {findings:output.findings} : null};
   }
-  if (step.stepId !== 'opening') return pendingOpMeta?.sessionLaunch ? rest : step;
+  if (step.stepId !== 'opening') return pendingOpMeta?.sessionLaunch || pendingOpMeta?.reviewReceipt ? rest : step;
   // The native worktree plan includes the source checkout and the full private brief.
   const { worktreePath, ...safeOutput } = output ?? {};
   return { ...rest, output: output == null ? null : safeOutput };

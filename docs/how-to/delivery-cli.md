@@ -53,7 +53,9 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 ### 查看与批准单 PR 交付
 
-用 `xieshu run show <runId>` 查看任务、步骤和等待项。核对[同一候选的逐项证据](../reference/architecture-delivery-flow.md#按候选验收)，区分审查通过、缺证和风险豁免。独立审查回执格式错误或会话异常退出时，系统最多补派一次，再次异常进入 `review_risk` 等待。维护者可以在编排看板裁决，或使用 `xieshu run resolve <waitId> <裁决.json>`。接受风险须提供原因和对应候选 SHA。
+用 `xieshu run show <runId>` 查看任务、步骤和等待项。核对[同一候选的逐项证据](../reference/architecture-delivery-flow.md#按候选验收)，区分审查通过、缺证和风险豁免。维护者可以在编排看板裁决，或使用 `xieshu run resolve <waitId> <裁决.json>`。
+
+有效审查达到停损轮次且仍有阻塞项时，`review_risk` 允许继续返修、取消交付或接受风险。接受风险时提交 `action` 为 `accept` 的决定，写明 `repository`、完整 `sha`、`reason` 和唯一 `decisionId`。没有有效报告时按[审查协议故障](#处理审查协议故障)处理。
 
 在 `approval` 等待项核对仓库、PR 和完整候选 SHA。获得明确合并授权后，使用上述裁决命令提交含 `action`（值为 `approve`）、`repository`、`pr`、`sha` 和唯一 `decisionId` 的 JSON。控制端从 SQLite 回读已裁决的等待项，重测原 Actions 运行并在合并前核对最新目标分支。候选变化后原批准失效。
 
@@ -62,6 +64,21 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 遇到“原重测操作”或基点变化的拒绝，先核对原仓库、PR、候选、基点、CI 运行号和尝试次数。外部写入回执不明时沿原操作键只读核对，不手动重发。对已变化的候选重新取得授权，重测须针对实际目标基点。详见[重测恢复](../reference/architecture-delivery-flow.md#合并前重测)。
 
 运行 `npm run test:integration` 验证临时 SQLite、4330 路由、DSH 看板、冷重启恢复和多流程调度。Orca 与 GitHub 使用隔离响应。
+
+### 处理审查协议故障
+
+回执缺项、格式错误或会话异常退出时，系统最多自动补派一次。连续失败或发现协议冲突（如审查回复以开发者交卷标记结尾）会进入 `review_protocol_error`。此时不能接受风险或打回作者。
+
+1. 用 `xieshu run show <runId>` 找到开放的等待项。核对 `waitId`、仓库、完整候选 SHA 和故障原因。按回执中可用的 `code`、`reviewerSessionId` 和 `reportId` 核查原会话末条回复与[独立审查工作树](../reference/architecture-delivery-flow.md#独立审查工作树)的绑定。
+2. 排除故障后，在编排看板选择「修复后重新派审」，或将下列 JSON 中的仓库和 SHA 换成等待项 `binding` 的原值，保存后运行 `xieshu run resolve <waitId> <裁决.json>`。
+
+   ```json
+   {"action":"retry","repository":"owner/repo","sha":"<完整候选 SHA>"}
+   ```
+
+3. 如果决定停止交付，在同一等待项提交 `{"action":"cancel"}`。选择重新派审后，回读原 Run，核对同一候选的新审查结论。
+
+如果只看到建树或派发操作回执待核对，等待系统沿原操作键回读，不要手动再建树或启动会话。
 
 ### 调查审批、子任务与取消
 
