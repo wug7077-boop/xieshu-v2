@@ -46,10 +46,44 @@ export function roundKind(snapshot) {
 // Older snapshots only carry a directory-wide warning list. Keep those
 // warnings conservative, but never invalidate a peer for an identified error.
 export function recordIssues(records,repository) {
-  return (records.issues ?? []).filter((_,index)=>{
+  const issues = (records.issues ?? []).filter((_,index)=>{
     const owner = records.issueRepositories?.[index];
-    return owner == null || sameRepository(owner,repository);
+    return repository === null || owner == null || sameRepository(owner,repository);
   });
+  // The directory counter (no argument) only includes faults without an owner.
+  if (repository === undefined) return issues;
+  const heads = (records.mainlines ?? []).filter(row => !repository || sameRepository(row.repository,repository));
+  if (new Set(heads.map(row => repositoryKey(row.repository))).size !== heads.length) issues.push('同仓远程主线指针冲突');
+  // Also guard snapshots supplied directly by older/offline readers.
+  const runs = new Set();
+  for (const row of records.snapshots ?? []) {
+    if (repository && !sameRepository(row.catalog.repository,repository)) continue;
+    const key = repositoryKey(row.catalog.repository) + ':' + row.runId;
+    if (runs.has(key)) {
+      issues.push('同仓运行号重复，无法确认报告');
+      break;
+    }
+    runs.add(key);
+  }
+  if (baselineConflict(records.businessBaselines,repository)) issues.push('同仓业务基线版本冲突');
+  return issues;
+}
+
+export function baselineConflict(rows = [], repository) {
+  const versions = new Map();
+  for (const row of rows) {
+    if (repository && !sameRepository(row.repository,repository)) continue;
+    const key = repositoryKey(row.repository) + ':' + row.version;
+    const prior = versions.get(key);
+    // Both the stored digest and spelling include the original repository name.
+    if (prior && baselineContent(prior) !== baselineContent(row)) return true;
+    versions.set(key,row);
+  }
+  return false;
+}
+
+function baselineContent({repository, digest, ...content}) {
+  return JSON.stringify(content);
 }
 
 const stable = row => !row.dirty && !row.checkoutChanged;

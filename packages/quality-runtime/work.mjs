@@ -263,11 +263,16 @@ function deployReceiptFromRun(run, stepsList) {
     let restoredSha = null;
     let priorVerifyStatus = null;
     const rollbackReason = publicRollbackReason(ctx.rollbackReason);
-    const rawVerify = ver?.status === 'completed' ? 'passed' : ver?.status === 'failed' ? 'failed' : 'pending';
+    const conflicts = output => (output?.environment != null && output.environment !== envName) ||
+      (output?.deployedSha != null && output.deployedSha !== ctx.targetSha) ||
+      (output?.targetSha != null && output.targetSha !== ctx.targetSha);
+    const deployed = dep?.output?.deployedSha === ctx.targetSha && !conflicts(dep.output);
+    const rawVerify = conflicts(dep?.output) || conflicts(ver?.output) ? 'unknown'
+      : ver?.status === 'completed' ? 'passed' : ver?.status === 'failed' ? 'failed' : 'pending';
     // Compensate steps succeed with status 'compensated' (scheduler.mjs:624). Never leave
     // an environment showing deployed/passed once compensation has been scheduled or executed.
     if (rb) {
-      if (dep?.status === 'completed') priorVerifyStatus = rawVerify;
+      if (dep?.status === 'completed' && rawVerify !== 'unknown') priorVerifyStatus = rawVerify;
       if (rb.status === 'compensated' || rb.status === 'completed') {
         const expectedPrev = sha(ctx.previousSha) ? ctx.previousSha : null;
         const observedRestored = sha(rb.output?.restoredSha) ? rb.output.restoredSha : null;
@@ -288,7 +293,7 @@ function deployReceiptFromRun(run, stepsList) {
       deployStatus = 'failed';
       verifyStatus = 'unknown';
     } else if (dep?.status === 'completed') {
-      deployStatus = dep.output?.deployedSha === ctx.targetSha ? 'deployed' : 'unknown';
+      deployStatus = deployed ? 'deployed' : 'unknown';
       verifyStatus = rawVerify;
     }
     envs.push(normalizeDeploy({

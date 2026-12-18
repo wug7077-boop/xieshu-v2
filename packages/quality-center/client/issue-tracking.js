@@ -952,7 +952,7 @@ export function candidateDiff(current, records, {baseRun = null} = {}) {
   const baseBiz = businessProtection(baseline, records.businessBaselines ?? [], null, {shadows: records.shadows});
   let business;
   if (!curBiz.baseline) {
-    business = {hasBaseline: false, reason: '本项目未接入业务基线，暂无法判定业务保护退化', regressedFeatures: [], failedFeatures: [], gapFeatures: []};
+    business = {hasBaseline: false, reason: curBiz.warnings[0] ?? '本项目未接入业务基线，暂无法判定业务保护退化', regressedFeatures: [], failedFeatures: [], gapFeatures: []};
   } else {
     const oldFeatureMap = byId(baseBiz.features);
     const regressedFeatures = [];
@@ -1038,13 +1038,18 @@ export function candidateDiff(current, records, {baseRun = null} = {}) {
 export function localMainlineList(records) {
   const repos = allRepositories(records).filter(r => !r.startsWith('local/'));
   const checkoutMap = new Map((records.checkouts?.checkouts ?? []).map(c => [c.repository.toLowerCase(), c]));
-  const mainlineMap = new Map((records.mainlines ?? []).map(m => [m.repository.toLowerCase(), m]));
+  const mainlineMap = Map.groupBy(records.mainlines ?? [], m => repositoryKey(m.repository));
   const projectMap = new Map((records.work?.projects ?? []).map(p => [p.repository.toLowerCase(), p]));
 
   return repos.map(repository => {
     const key = repository.toLowerCase();
     let checkout = checkoutMap.get(key) ?? null;
-    const mainline = mainlineMap.get(key) ?? null;
+    const heads = mainlineMap.get(key) ?? [];
+    const mainline = heads.length === 1 ? heads[0] : null;
+    if (checkout && heads.length > 1) {
+      checkout = {...checkout, remoteHeadSha: null, syncStatus: 'unknown', ahead: null, behind: null,
+        reason: '同仓远程主线指针冲突，请重新核对'};
+    }
     const project = projectMap.get(key) ?? null;
     if (checkout && (!checkout.headSha || !checkout.remoteHeadSha || checkout.isLinkedWorktree ||
         checkout.checkoutRole !== 'mainline-checkout' || !Number.isSafeInteger(checkout.ahead) ||
@@ -1159,11 +1164,9 @@ function groupByIssue(entries) {
     if (!groups.has(key)) {
       const title = hasVerifiedIssue
         ? `#${entry.task.issue}${entry.task.title && entry.task.title !== `Issue #${entry.task.issue}` && !entry.task.title.startsWith(`#${entry.task.issue}`) ? ' ' + entry.task.title : ''}`
-        : entry.task?.prTitle
-          ? (entry.task.pr ? `PR #${entry.task.pr} · ${entry.task.prTitle}` : entry.task.prTitle)
-          : entry.pr
-            ? `PR #${entry.pr}`
-            : entry.branch ?? entry.task?.title ?? `轮次 ${entry.latestSnapshot?.runId ?? ''}`;
+        : entry.pr
+          ? [`PR #${entry.pr}`, entry.task?.prTitle || (!entry.task?.issue && entry.task?.title) || entry.branch].filter(Boolean).join(' · ')
+          : entry.task?.prTitle ?? entry.branch ?? entry.task?.title ?? `轮次 ${entry.latestSnapshot?.runId ?? ''}`;
       groups.set(key, {
         key,
         repository: entry.repository,
@@ -1240,7 +1243,9 @@ export function dataFreshness(records, repository = null) {
   const warnings = [];
   if ((records.mainlines ?? []).some(head => (!repository || sameRepository(head.repository, repository)) &&
       staleMainline(head, records.snapshots))) warnings.push('远程主线观测已过期，请先重新核对');
-  const issues = repository ? recordIssues(records, repository) : (records.issues ?? []);
+  const issues = recordIssues(records, repository);
+  if (issues.includes('同仓远程主线指针冲突')) warnings.push('同仓远程主线指针冲突，请重新核对');
+  if (issues.includes('同仓业务基线版本冲突')) warnings.push('同仓业务基线版本冲突，无法判定业务保护退化');
   if (issues.length) {
     warnings.push(repository
       ? `本仓有 ${issues.length} 份测试记录损坏、重复或未加载`
@@ -1353,6 +1358,7 @@ export function issueTrackingPortfolio(records) {
     }
 
     const claimedSnapshots = new Set();
+    const independentFailures = new Map();
     const activeEntries = activeTasks.map(task => {
       const candidate = evaluateTaskCandidate(task, repoSnapshots, records, {defaultBranch, branchTaskCounts, repoTasks: repoDeliveries});
       candidate.validationStatus = candidate.taskStatus;
@@ -1364,7 +1370,13 @@ export function issueTrackingPortfolio(records) {
         const receipt = report.snapshot.ci?.delivery;
         const historical = (task.sha && report.candidateSha && task.sha !== report.candidateSha) ||
           (task.ciRunId && String(task.ciRunId) === String(receipt?.runId) && receipt?.attempt < task.ciAttempt);
-        if (report.summary.hasFailure && !historical && !task.ciFailure && !candidate.matched) continue;
+        const sameAttempt = task.ciRunId && String(task.ciRunId) === String(receipt?.runId) &&
+          task.ciAttempt === receipt?.attempt;
+        const accounted = candidate.matched === report || (task.ciFailure && (!task.ciRunId || sameAttempt));
+        if (report.summary.hasFailure && !historical && !accounted) {
+          independentFailures.set(report.snapshot.runId, receipt?.runId ?? report.snapshot.runId);
+          continue;
+        }
         claimedSnapshots.add(report.snapshot.runId);
       }
       return {
@@ -1392,7 +1404,9 @@ export function issueTrackingPortfolio(records) {
       if (info.deliverySource === 'pinned' && info.delivery.event === 'pull_request' &&
           sameRepository(info.delivery.repository, repository) && info.delivery.testedSha === snapshot.headSha &&
           terminalPRs.has(info.pr)) continue;
-      const key = info.pr ? `pr:${info.pr}` : `branch:${snapshot.round?.branch ?? snapshot.runId}`;
+      const key = independentFailures.has(snapshot.runId)
+        ? `pr:${info.pr}:ci:${independentFailures.get(snapshot.runId)}`
+        : info.pr ? `pr:${info.pr}` : `branch:${snapshot.round?.branch ?? snapshot.runId}`;
       const list = orphanMap.get(key) ?? [];
       list.push({snapshot, linkKind: kind === 'pr' ? (info.deliverySource === 'pinned' ? 'pinned-pr' : 'project-pr') : 'branch-local', ...info, summary: snapshotSummary(snapshot)});
       orphanMap.set(key, list);

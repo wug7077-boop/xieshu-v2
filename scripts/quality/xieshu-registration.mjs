@@ -513,6 +513,12 @@ export async function registerReviewed(catalog) {
     '单仓检出损坏不阻断其他仓库，部署截断在投影和界面都可追溯。',
     '第四轮：检出坏行按仓隔离，部署截断保留近期失败及回滚告警');
 
+  issueTrack('quality.issue.ciidentity','独立运行与任务标题','boundary',
+    '只认领本次运行，其他运行失败仍可下钻，无工单按标题或分支回退。',
+    '第五轮：同候选独立 CI 失败与无工单托管任务标题');
+  issueTrack('quality.issue.aliasconflict','同仓别名冲突','error',
+    '同仓同号报告和同版业务基线冲突均隔离，顺序不改变结论。',
+    '第五轮：同仓别名下的运行号与业务基线冲突');
   const connector = 'test/im-connector.test.mjs';
   const store = suite(connector,['recordConsumedEvents'],['imconn'],'外部 IM 通知');
   store('imconn.outbox.commit','消费游标与发件箱事务','error',

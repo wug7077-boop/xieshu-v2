@@ -759,8 +759,10 @@ function resolveIssueContext(repository, activeRun) {
       g.items.some(i => i.task?.runId === taskParam)) ?? null;
     if (!group) return null;
   } else if (ticketNum !== null) {
-    group = allGroups.find(g => g.issue === ticketNum) ?? null;
-    if (!group) return null;
+    const groups = allGroups.filter(g => g.issue === ticketNum);
+    if (!groups.length) return null;
+    const items = groups.flatMap(g => g.items);
+    group = {...groups[0], items, primary: items.length === 1 ? items[0] : null};
   }
   if (branchParam) {
     const matches = (group ? [group] : allGroups).flatMap(g => g.items.filter(i =>
@@ -953,6 +955,8 @@ function render() {
     const provisional = resolveIssueContext(repo, null);
     const defaultRun = defaultCandidateReport(provisional?.item);
     if (defaultRun) {
+      // Preserve the unique task selected by the ticket link when opening its self-reported PR.
+      if (provisional.item.task && !params.has('workTask')) params.set('workTask', provisional.item.task.runId);
       effectiveParams = new URLSearchParams(params);
       effectiveParams.set('run', defaultRun.runId);
       effectiveParams.set('kind', roundKind(defaultRun));
@@ -961,7 +965,7 @@ function render() {
       isOverview = false;
       noteIssues(recordIssues(records, repo));
       activeIssueContext = provisional;
-      const message = provisional?.item?.task?.ciFailure ? '暂无对应失败报告。' + provisional.item.candidate.matchNote : provisional ? '暂无测试，请等待该任务的测试报告。' : '未找到匹配的任务，请核对工单与任务编号。';
+      const message = provisional && !provisional.item ? '该工单有多个任务，请先选择分支或任务。' : provisional?.item?.task?.ciFailure ? '暂无对应失败报告。' + provisional.item.candidate.matchNote : provisional ? '暂无测试，请等待该任务的测试报告。' : '未找到匹配的任务，请核对工单与任务编号。';
       panel.innerHTML = navigation(requested ?? 'business') +
         viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(dataFreshness(records, repo), {offline: Boolean(offline)}) +
         (provisional ? issueContextBar({repository: repo, group: provisional.group,

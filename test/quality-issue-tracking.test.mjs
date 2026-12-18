@@ -13,7 +13,9 @@ import {openProjectStore} from '../src/control/project-store.mjs';
 import {deployVerifyFlow} from '../src/control/orchestrator/flows/deploy-verify.mjs';
 import {singlePrDeliveryFlow} from '../src/control/orchestrator/flows/single-pr-delivery.mjs';
 import {deliveryFromRun,readCheckouts,readWork,writeCheckouts,writeWork} from '@xieshu-v2/quality-runtime/work';
-import {bindDelivery,deliveryKey,qualityRecordFile,readQualityRecords,writeMainline} from '@xieshu-v2/quality-center/records';
+import {businessBaselineIndex} from '../packages/quality-center/src/business-baseline.mjs';
+import {selectQualityRuns} from '../packages/quality-center/client/projection.js';
+import {normalizeSnapshot,bindDelivery,deliveryKey,qualityRecordFile,readQualityRecords,writeMainline} from '@xieshu-v2/quality-center/records';
 import {renderOffline} from '@xieshu-v2/quality-center/offline';
 import {taskStageLabel,candidateDiff,dataFreshness,describeRunCandidateMatch,evaluateTaskCandidate,governanceTrackingSummary,issueTrackingPortfolio,localMainlineList,verifyMergedDelivery} from '@xieshu-v2/quality-center/issue-tracking';
 import {candidateDiffPanel,contextLinks,developingView,freshnessBanner,historyIssuesPanel,issueContextBar,localMainlinePanel,postMergeReviewPanel,triagePanel,viewModeBar} from '../packages/quality-center/client/issue-tracking-ui.js';
@@ -448,6 +450,15 @@ test('AC5: 合入后待主线复核逐项校验、范围缩小/移除/缺整文�
   const okVer = verifyMergedDelivery(mergedTask, baseRecords);
   assert.equal(okVer.status, 'verified');
   assert.equal(okVer.archived, true);
+  const conflict = structuredClone(afterMainPass);
+  conflict.catalog.repository = 'Acme/Alpha';
+  conflict.files[0].success = false;
+  conflict.files[0].results[1].status = 'fail';
+  for (const pair of [[conflict,afterMainPass],[afterMainPass,conflict]]) {
+    const records = {...baseRecords, snapshots:[beforeMain,candidatePass,...pair]};
+    assert.equal(verifyMergedDelivery(mergedTask,records).archived,false);
+    assert.equal(governanceTrackingSummary(records,mergedTask.repository).pendingReviewCount,1);
+  }
   const explicit = {...mergedTask, scope: {...mergedTask.scope, sourceRunId: beforeMain.runId}};
   assert.equal(verifyMergedDelivery(explicit, baseRecords).status, 'verified');
   const original = makeSnapshot({runId: 'actual-source', catalogOpts: {extraCases: [
@@ -2027,6 +2038,47 @@ test('R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹
   task.ciAttempt = 1;
   payload.deliveries = pinned;
 
+  const ticketLink = '#repo=acme%2Falpha&view=developing&ticket=518';
+  payload.deliveries = [];
+  for (const status of ['pass','fail']) {
+    prAtt1Snap.files[0].success = status === 'pass';
+    prAtt1Snap.files[0].results[0].status = status;
+    route(ticketLink);
+    assert.match(panel.innerHTML, /data-issue-context/);
+    assert.match(panel.innerHTML, /task-r04/);
+    assert.match(panel.innerHTML, /data-candidate-mismatch/);
+    assert.doesNotMatch(panel.innerHTML, /data-candidate-matched/);
+    click('tab', 'features');
+    assert.match(panel.innerHTML, /task-r04/);
+  }
+  prAtt1Snap.files[0].success = true;
+  prAtt1Snap.files[0].results[0].status = 'pass';
+  payload.deliveries = pinned;
+  const saved = structuredClone(task);
+  const after = makeSnapshot({runId: 'after', headSha: SHA_C, startedAt: '2026-12-10T06:00:00.000Z'});
+  payload.snapshots.push(after);
+  Object.assign(task, {status: 'completed', mergeState: 'merged', mergeSha: SHA_C,
+    finishedAt: '2026-12-10T05:00:00.000Z', scope: {caseIds: ['c.ok']}});
+  for (const state of ['pending','archived','closed']) {
+    if (state === 'archived') Object.assign(payload.mainlines[0], {headSha: SHA_C, observedAt: after.startedAt});
+    if (state === 'closed') Object.assign(task, {status: 'cancelled', mergeState: 'none', mergeSha: null});
+    const view = issueTrackingPortfolio(payload);
+    const groups = state === 'pending' ? view.pendingReviewByRepo : view.historyByRepo;
+    assert.ok(groups.get(task.repository)?.some(g => g.issue === 518 && (state !== 'archived' || g.archived)), state);
+    route(ticketLink);
+    assert.match(panel.innerHTML, /d-att1/);
+    assert.doesNotMatch(panel.innerHTML, /暂无测试，请等待/);
+  }
+  sibling.issue = 518;
+  route(ticketLink);
+  assert.match(panel.innerHTML, /多个任务/);
+  assert.doesNotMatch(panel.innerHTML, /data-candidate-matched|交付审批/);
+  click('openIssue', JSON.stringify({repo: task.repository, ticket: 518, workTask: task.runId}));
+  assert.match(panel.innerHTML, /d-att1/);
+  sibling.issue = 519;
+  payload.snapshots.pop();
+  payload.work.deliveries[0] = saved;
+
   // A prior PR run is still available when the verified pointer disappears.
   payload.mainlines.length = 0;
   route('#repo=acme%2Falpha&view=developing&ticket=518&workTask=task-r04&run=d-att1&kind=pr');
@@ -2213,6 +2265,16 @@ test('第三轮：巡检身份、差异前态、上游截断和检出证据', ()
   const view = {snapshots: [main], mainlines: [{repository, branch: 'main', status: 'verified', headSha: SHA_A,
     observedAt: main.startedAt}], checkouts: {checkouts: [{...checkout, branch: 'main', defaultBranch: 'main'}]}};
   assert.equal(localMainlineList(view)[0].syncStatus, 'synced');
+  const older = view.mainlines[0];
+  const newer = {...older, repository: repository.toUpperCase(), headSha: SHA_C, observedAt: '2026-12-10T09:00:00.000Z'};
+  for (const mainlines of [[older,newer],[newer,older]]) {
+    const records = {...view, mainlines};
+    assert.equal(selectQualityRuns(records,repository).status,'incomplete');
+    assert.equal(localMainlineList(records)[0].syncStatus,'unknown');
+    assert.equal(governanceTrackingSummary(records,repository).localStatus,'unknown');
+    assert.equal(dataFreshness(records,repository).degraded,true);
+    assert.equal(dataFreshness(records,'other/project').degraded,false);
+  }
   view.snapshots.push(makeSnapshot({repository, runId: 'newer', headSha: SHA_C, startedAt: '2026-12-10T05:00:00.000Z'}));
   assert.equal(localMainlineList(view)[0].syncStatus, 'unknown');
   assert.equal(governanceTrackingSummary(view, repository).degraded, true);
@@ -2344,6 +2406,21 @@ test('第四轮：检出坏行按仓隔离，部署截断保留近期失败及�
       {stepId: 'verify_staging', status: [0, 8].includes(i) ? 'failed' : 'completed'},
       ...(i === 0 ? [{stepId: 'rollback_staging', status: 'compensated', output: {environment: 'staging', restoredSha: SHA_A}}] : [])],
   }));
+  for (const [deploy,verify,expected] of [
+    [{}, {}, ['deployed','passed']],
+    [{environment:'staging'}, {environment:'staging'}, ['deployed','passed']],
+    [{environment:'other'}, {environment:'other'}, ['unknown','unknown']],
+    [{deployedSha:SHA_D}, {}, ['unknown','unknown']],
+    [{}, {environment:'other'}, ['deployed','unknown']],
+    [{}, {deployedSha:SHA_D}, ['deployed','unknown']],
+  ]) {
+    const receipt = {run: deployRuns[1].run, steps: [
+      {stepId:'deploy_staging',status:'completed',output:{deployedSha:SHA_M,...deploy}},
+      {stepId:'verify_staging',status:'completed',output:verify},
+    ]};
+    const [row] = deliveryFromRun(run, {mergeStep,deployRuns:[receipt]}).deploy;
+    assert.deepEqual([row.deployStatus,row.verifyStatus],expected);
+  }
   const task = deliveryFromRun(run, {mergeStep, deployRuns});
   assert.equal(task.deployTruncated, true);
   assert.equal(task.deploy.length, 16);
@@ -2368,5 +2445,83 @@ test('第四轮：检出坏行按仓隔离，部署截断保留近期失败及�
     assert.equal(dataFreshness({work}).degraded, true);
     const tracking = issueTrackingPortfolio({work, snapshots: [], issues: []});
     assert.match(postMergeReviewPanel(tracking), /记录已截断.*未展示失败 1 条.*未展示回滚 1 条.*环境验收失败/s);
+  }
+});
+
+function normalizedReport(options) {
+  const report = makeSnapshot(options);
+  delete report.catalog.quality;
+  return normalizeSnapshot(report);
+}
+
+test('第五轮：同候选独立 CI 失败与无工单托管任务标题', () => {
+  const repository = 'acme/alpha';
+  const report = (runId, attempt, status, headSha = SHA_B) => normalizedReport({
+    runId: 'report-' + runId + '-' + attempt, headSha: SHA_M, statuses: {'c.edge': status},
+    startedAt: status === 'pass' ? '2026-12-10T02:00:00.000Z' : '2026-12-10T03:00:00.000Z',
+    ci: {trigger: attempt === 1 ? 'pull_request' : 'approved_retest', shards: 1, delivery: {repository, event: 'pull_request', pr: 101,
+      runId, attempt, headSha, testedSha: SHA_M, baseSha: SHA_A}},
+  });
+  const red = report('502', 1, 'fail');
+  const green = report('501', 1, 'pass');
+  for (const snapshots of [[green,red], [red,green], [green], [red], [report('501',1,'fail')],
+    [green,report('502',1,'fail',SHA_C)], [report('501',2,'pass'),report('501',1,'fail')]]) {
+    const task = makeDelivery({ciAttempt: snapshots[0].ci.delivery.attempt});
+    const records = {snapshots, deliveries: snapshots.map(s => bindDelivery(s, ARTIFACT_DIGEST)), work: {deliveries:[task]}};
+    const expected = snapshots.includes(red) ? [red.runId] : snapshots[0].files[0].success ? [] : [snapshots[0].runId];
+    const view = issueTrackingPortfolio(records);
+    assert.deepEqual(view.triage.devFailures.map(f => f.runId), expected);
+    assert.equal(governanceTrackingSummary(records, repository).failedDevCount, expected.length);
+    if (snapshots.includes(red)) assert.equal(view.triage.devFailures[0].taskId, null);
+    if (snapshots.includes(green)) assert.ok(view.developingByRepo.get(repository).groups.some(g => g.validationStatus === 'passed'));
+  }
+  const snapshots = [green, red, report('503',1,'fail')];
+  const view = issueTrackingPortfolio({snapshots, deliveries: snapshots.map(s => bindDelivery(s, ARTIFACT_DIGEST)),
+    work: {deliveries:[makeDelivery()]}});
+  assert.deepEqual(view.triage.devFailures.map(f => f.runId).sort(), [red.runId,'report-503-1']);
+  for (const title of ['Sort by upload date', undefined]) {
+    const context = {title, branch: 'feat/sort', sha: SHA_B};
+    const task = deliveryFromRun({...makeDelivery(), currentStep: 'checking_ci', context},
+      {artifacts: [{kind: 'pr', payload: {pr: 101, branch: context.branch, sha: SHA_B}}]});
+    const view = issueTrackingPortfolio({snapshots: [], work: {deliveries: [task]}});
+    assert.equal(view.developingByRepo.get(repository).groups[0].title, 'PR #101 · ' + (title ?? context.branch));
+  }
+});
+
+test('第五轮：同仓别名下的运行号与业务基线冲突', async t => {
+  const repository = 'acme/alpha', alias = 'Acme/alpha';
+  const directory = await mkdtemp(join(tmpdir(), 'alias-reports-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const green = normalizedReport({repository, runId: 'daily'});
+  const red = normalizedReport({repository: alias, runId: 'daily', statuses: {'c.edge':'fail'}});
+  const head = {repository, headSha: SHA_A, branch: 'main', status: 'verified', observedAt: green.startedAt};
+  await writeMainline(directory, head);
+  for (const snapshot of [green,red]) {
+    await writeFile(join(directory, qualityRecordFile(snapshot.catalog.repository, snapshot.runId)), JSON.stringify(snapshot));
+  }
+  const stored = await readQualityRecords(directory);
+  assert.equal(stored.snapshots.length, 0);
+  for (const records of [stored, ...[[red,green],[green,red]].map(snapshots => ({snapshots,mainlines:[head]}))]) {
+    assert.equal(selectQualityRuns(records,repository).status, 'incomplete');
+    assert.equal(governanceTrackingSummary(records,alias).mainlineVerdict, '缺证');
+    assert.equal(dataFreshness(records,repository).degraded, true);
+    assert.equal(dataFreshness(records,'acme/beta').degraded, false);
+  }
+  const full = makeBaseline(repository);
+  delete full.digest;
+  const narrow = {...full,repository: alias,features: full.features.slice(0,1),cases: full.cases.slice(0,1)};
+  const next = normalizedReport({repository, runId: 'next', startedAt: '2026-12-10T03:00:00.000Z',
+    headSha: SHA_B, round:{kind:'development',branch:'topic'}, statuses:{'c.edge':'fail'}});
+  for (const rows of [[full,narrow],[narrow,full],[full,{...full,repository:alias}],[full]]) {
+    const index = businessBaselineIndex();
+    for (const row of rows) index.add('fixture.json',row);
+    const records = {snapshots:[green,next],mainlines:[head],businessBaselines:index.rows()};
+    assert.equal(dataFreshness(records,repository).degraded, rows.includes(narrow));
+    assert.equal(dataFreshness(records,'acme/beta').degraded, false);
+    const diff = candidateDiff(next,records);
+    if (rows.includes(narrow)) {
+      assert.equal(diff.comparable,false);
+      assert.match(candidateDiff(next,records,{baseRun:green}).business.reason,/冲突/);
+    } else assert.deepEqual(diff.business.regressedFeatures.map(f=>f.id),['f.edge']);
   }
 });
