@@ -26,23 +26,22 @@ npm run project -- watch --interval 300
 
 协枢 V2 自身作为受管项目时，目标是 `wug7077-boop/xieshu-v2` 的 `main`，必需检查使用 `.github/workflows/check.yml` 中的 `delivery-checks`。从工单开工前，用 `npm run project -- profile wug7077-boop/xieshu-v2` 获取当前登记的产品仓清单，再在「项目接入」中核对本轮允许修改的路径。
 
-### 预览和切换工单准入
+### 预览和核对工单准入
 
 ```sh
 npm run project -- issue-preview owner/repo 18
 npm run project -- issue-policy owner/repo required
-npm run project -- issue-policy owner/repo off
 ```
 
 预览可在接入前运行，读取开放或已关闭 GitHub Issue 的正文和可选方案。返回 `ready` 或 `needs-attention`，可据工单现有写法核对原因。已关闭工单可用来确认格式，新开工仍要求工单开放。预览只读 GitHub，准入模式的切换只写控制端项目登记。
 
 在「工单管理」按项目翻页、搜索本页或输入工单号，核对预览、相对已批准版本的逐字段差异及当前决定。页面回读不附带宿主会话。确认定稿绑定仓库、工单号和当前修订，内容变化后需要重新核对。「项目配置」管理修订准入。已启用定稿准入的单 PR 项目在接单、巡检有效且工单版本已经批准时，可从工单页确认启动真实交付。回执不明时先回读原请求。
 
-项目通过接入验收后可设置 `required` 或 `off`。设置优先于项目清单里的 `issueAdmission`，同时适用于单 Issue 和双切片开工。`required` 在新登记前检查内容，`off` 关闭这一项检查。两种模式都遵循项目的暂停、退出和已有交付门禁。已经登记的任务沿原 Run 和任务卡续办。卸载仍须排空在途工作，历史保留，重接时由新接入配置决定准入模式。
+单 PR 交付开工前始终核对工单内容。历史配置中的 `off` 不再生效，`issue-policy` 仅接受 `required`。需要锁定已批准的修订时，另行启用 `admission.requireApprovedRevision`。已登记任务沿原 Run 和任务卡续办。
 
 ### 暂停与卸载
 
-退出时先暂停接单，再用 `doctor` 核对在途任务、待核对启动和工作树写入占用。切片写入由原收集 Workflow 续办。待发布的已完成收集 Run 可以继续发布，候选合并仍须核对登记的 CI 版本。发布未合并时保留原收集记录，也可使用 `discard-slices <仓库> <Workflow ID> <Run ID>` 明确放弃发布。等待写入占用按原操作释放后，再生成清理计划。
+退出时先暂停接单，再用 `doctor` 核对在途任务、待核对启动和工作树写入占用。旧双切片不再开放收集或发布。若遗留收集记录阻碍排空，确认原任务已暂停且无在途子任务后，用 `discard-slices <仓库> <Workflow ID> <Run ID>` 明确放弃历史记录的发布。等待写入占用按原操作释放后，再生成清理计划。
 
 ```bash
 npm run project -- pause owner/repo

@@ -6,7 +6,7 @@ import { normalizeReviewConclusion } from '../../../domain/issue-review.mjs';
 import { deliveryPolicy } from '../../../domain/path-policy.mjs';
 import { projectDigest, requireSinglePrProfile } from '../../../domain/project.mjs';
 import { resolveRoleAgentProfile } from '../../agent-profiles.mjs';
-import { isRequirementClarificationEnabled, isIssueRevisionAdmissionEnabled, issueReviewMaxRounds, isIssueReviewEnabled } from '../../config-read.mjs';
+import { isRequirementClarificationEnabled, isIssueRevisionAdmissionEnabled, issueReviewMaxRounds, isIssueReviewEnabled, isWorktreeDisplayNameEnabled } from '../../config-read.mjs';
 import { readIssueForIntake } from '../../issue-admission.mjs';
 import { assertApprovedIssueCard } from '../../issue-approval.mjs';
 import { singlePrPathFloor } from '../../project-store.mjs';
@@ -66,6 +66,7 @@ async function planDelivery(registry, run, host, profileRole) {
   const pathPolicy = deliveryPathPolicy(registry, project, workflowId);
   const plan = await planIssueWorktree({
     repository, issue, workflowId, baseBranch, issueTitle: observed.title, issueCard: card,
+    enableDisplayName: isWorktreeDisplayNameEnabled(registry),
     agentProfile: resolveRoleAgentProfile(registry, profileRole, { repository }),
   }, { run: host.command });
   assertQualityRevision(run,card,plan);
@@ -87,7 +88,7 @@ async function planDelivery(registry, run, host, profileRole) {
     }
     const context = {
       ...run.context, baseBranch, pathPolicy, delivery,
-      requireReview: isIssueReviewEnabled(registry, repository) || run.context.requireReview,
+      requireReview: true,
       maxReviewRounds: issueReviewMaxRounds(registry, repository).maxReviewRounds,
     };
     const step = readStep(registry.orchestrator, run.runId);
@@ -319,5 +320,8 @@ export function managedOrca(registry, { command: exec = command, readIssue = rea
     }
   }
 
-  return createOrcaSessionAdapter({ transport: { spawnSession, recoverLaunch, observeSession, sendMessage, confirmSessionStopped } });
+  return {
+    ...createOrcaSessionAdapter({ transport: { spawnSession, recoverLaunch, observeSession, sendMessage, confirmSessionStopped } }),
+    reviewDispatchEnabled: repository => isIssueReviewEnabled(registry, repository),
+  };
 }

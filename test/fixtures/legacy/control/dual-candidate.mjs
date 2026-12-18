@@ -1,8 +1,18 @@
 import { dualCandidateReadback } from '../../../../src/control/dual-candidate.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { communicationError } from '../../../../src/domain/communication.mjs';
-import { isDualCandidateEnabled } from '../../../../src/control/config-read.mjs';
+import { resolveContainerConfig } from '../../../../src/platform/contracts/container-config.mjs';
 import { readCandidateRound } from './issue-candidate-count.mjs';
+
+export function isDualCandidateEnabled(store, repository, containerId = 'single-pr-default') {
+  const projectId = store.projectIdentity(repository)?.projectId;
+  if (!projectId) return false;
+  const {values} = resolveContainerConfig({
+    businessType: 'single-pr', projectConfig: store.projectConfig(projectId).document,
+    overrides: store.containerConfigOverride(projectId, containerId).document,
+  });
+  return values.candidates.dualCandidate;
+}
 
 export function candidateAcceptance(scope, issueCard) {
   return issueCard?.acceptance || scope.objective;

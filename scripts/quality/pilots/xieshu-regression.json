@@ -465,14 +465,14 @@
       "reg.8eb9f038251a": "只读实例显示能力，隐藏写操作，认领超时命令带上完整实例坐标",
       "reg.ab96a65a05f6": "合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可展开明细与治理中心直链，并对降档/未批豁免显示顶部红框警示（AC1, AC2, AC3）",
       "reg.72e6100a7c7c": "合并或释放后，刷新关闭尚在显示的待答表单和审批卡操作",
-      "reg.380d6b60b93f": "合并批准回执不明后授权主体变化，禁止沿原决定重投",
+      "reg.380d6b60b93f": "裁决权限撤销即移除看板入口，旧授权不能直接提交",
       "reg.dc0ec5d33900": "合并批准头部提示链接到当前 PR 和真实交付，同一原因下更换 PR 或 SHA 也刷新",
-      "reg.179b38ac5fb8": "合并批准操作区核对 PR 与完整 SHA，回执不明时沿用同一 decisionId，换候选重新生成",
+      "reg.179b38ac5fb8": "合并等待只跳转绑定看板，候选变化刷新完整 SHA",
       "reg.6e471c2f4e09": "回执不明时同一内容沿用原操作键，被拒的答复移除表单",
       "reg.b127f9f90b32": "定时刷新重建时间线后，Worker 证据的展开状态保持不变",
       "reg.f88032910654": "审批卡直接批准，派发待核对时沿同一决定重试，后续问题回到原审批卡",
       "reg.c6146563d88c": "审查停损头部显示候选和裁决原因，恢复外部等待后清除提示",
-      "reg.18d38b4388f1": "审查停损风险放行操作区渲染理由输入框与按钮，原样展示校验错误，回执不明时锁理由沿原 decisionId 重试，换候选重新生成",
+      "reg.18d38b4388f1": "审查停损转看板，未读事件不覆盖当前裁决",
       "reg.ecd07621548c": "宿主权限调查卡显示执行方式和权限说明，批准沿原预览版本提交",
       "reg.13e54a0724a5": "工单定稿前同时开放留言、答复和调查审批，批准后只闭合对应的卡",
       "reg.b25054feddcd": "工单显示两个候选的报告、产物和主 Agent 核收，候选交卷不展示用户待答",
@@ -586,7 +586,7 @@
     "title": "页面装配",
     "selectors": {
       "reg.72c2ddd9f36e": "rejects mounting the task dialog page on a non-loopback host or control end",
-      "reg.d90d424336a3": "workbench communication proxy transparently relays read-only codeGovernanceSummary without blocking merge approvals"
+      "reg.d90d424336a3": "workbench communication proxy transparently relays read-only codeGovernanceSummary and rejects direct merge approvals"
     }
   },
   "test/communication.test.mjs": {
@@ -1320,16 +1320,16 @@
       "reg.74f604c71856": "issue dispatch checks the native source repo and its live Git origin before starting Claude",
       "reg.8ff7113677bc": "issue launch preserves the initial SHA after a fast candidate and requests the native issue link",
       "reg.ac5664022eb0": "issue tree plans freeze the registered display title independently of the launch brief",
-      "reg.8c65901d8fc5": "launch brief leaves a thread already bound to its main session to that session and asks for a relay report",
-      "reg.c1044e5d1196": "managed launch brief gives the original agent the scoped task conversation commands",
+      "reg.8c65901d8fc5": "旧只读计划不得重新申请写入权",
+      "reg.c1044e5d1196": "普通交付不再注入旧任务对话写命令",
       "reg.2963f863c783": "missing receipt uses read-only evidence and never recasts a later HEAD as the baseline",
       "reg.899c090b0bc9": "native launch error retains the host key and replays precisely that request",
       "reg.63b2285a4ae4": "native remote refresh binds the fast-forward creation SHA in both launch and read-only recovery",
       "reg.033b0d203b03": "recovery refuses a foreign issue, a different journaled prompt, and a second agent",
-      "reg.bd619b5d1352": "saved atomic create-and-launch plans require unambiguous evidence before a fresh attempt",
+      "reg.bd619b5d1352": "writer plans require unambiguous evidence before a fresh create attempt",
       "reg.882522bd1536": "workspace writer launch passes configured XIESHU_ORCA_AGENT to Orca",
       "reg.50731b173385": "任务绑定由控制端注入的回调给出：随 claim 首次登记写入源仓公共目录，工作树私有目录保持原状",
-      "reg.a109339f3838": "只读验收的提示同样按任务对话归属分支：本会话将成主会话时发结论，否则写进收尾报告待转述"
+      "reg.a109339f3838": "旧只读验收参数不能降级为普通交付"
     }
   },
   "test/known-pr-readback-presentation.test.mjs": {
@@ -1663,7 +1663,7 @@
       "reg.761b76b9bed2": "a pinned allowlist mode fixes the exact paths of a task and keeps earlier pins unchanged",
       "reg.ddf70a2ec819": "exact-only project and strict Floor pins retain the baseline bytes and digests",
       "reg.05c2176ccbc0": "ordinary issue brief stays the same size as the legacy project list grows to 188 entries",
-      "reg.c1c6f8c50f5e": "read-only acceptance brief forbids writes and candidate markers",
+      "reg.c1c6f8c50f5e": "retired acceptance requests fail before any worktree operation and ordinary briefs require a candidate",
       "reg.0b704c4edb12": "strict prefixes cover their root and descendants, with Git and project checks using the same boundaries",
       "reg.6d838131d6ca": "旧任务简报不再限制可改文件",
       "reg.04de770eb7fe": "普通交付忽略容器允许清单，保留显式拒绝项与平台保护"

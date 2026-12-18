@@ -112,7 +112,9 @@ test('managed admission toggles new Issue work and preserves original reservatio
   assert.equal(store.operation(repository, 'racing'), null);
   assert.equal(await projectIssueMode(profile, {filename}), 'required');
   const pin = await admitProjectTask(profile, operation('original'), {filename, issueMode:'required', health:async () => health});
-  service.setIssuePolicy(repository, 'off');
+  assert.throws(() => service.setIssuePolicy(repository, 'off'), /已退役/);
+  // Exercise recovery of a historical opt-out without reopening the public switch.
+  store.put({...store.get(repository), issuePolicy:'off'});
   assert.equal(await projectIssueMode({...profile, issueAdmission:'required'}, {filename}), 'off');
   await service.pause(repository);
   assert.deepEqual(await admitProjectTask(profile, operation('original'), {filename}), pin);

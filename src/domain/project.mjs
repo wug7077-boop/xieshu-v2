@@ -190,7 +190,6 @@ function projectAllowsPaths(project, paths, validate) {
 }
 
 export const allowsChangedPaths = (project, paths) => projectAllowsPaths(project, paths, isValidPath);
-export const allowsPathScope = (project, paths) => projectAllowsPaths(project, paths, isValidPathPattern);
 
 /**
  * 项目路径白名单：每行一个仓内精确相对路径或以 / 结尾的目录前缀（或等价的字符串数组）。

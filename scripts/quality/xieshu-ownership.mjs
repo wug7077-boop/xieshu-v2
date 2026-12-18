@@ -63,7 +63,7 @@ export function testAssets() {
   const fixtures = (owner,...names)=>assign(owner,'fixture',...names.map(n=>'test/fixtures/'+n+'.mjs'));
   fixtures('worktrees','legacy/agents/delegation-worktree','legacy/agents/delivery-writer-binding','legacy/control/worktree-naming');
   fixtures('orcaRun','legacy/agents/orca','legacy/control/issue-delegation-client','legacy/control/issue-delegation','legacy/domain/issue-delegation');
-  fixtures('wfV2','legacy/control/dual-candidate','legacy/control/issue-candidate-count','legacy/domain/author-feedback');
+  fixtures('wfV2','legacy/domain/shadow','legacy/control/issue-review','legacy/control/dual-candidate','legacy/control/issue-candidate-count','legacy/domain/author-feedback');
   fixtures('projectAdmin','legacy/control/project-admission');
   fixtures('investigations','clarification-control','clarification-recover');
   fixtures('communicationPage','communication-page','structured-session');

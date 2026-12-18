@@ -317,7 +317,7 @@ async function governanceItem(directory, readGovernance) {
 }
 
 async function projectItems(project, context, source, blocked) {
-  const {enabledSettings, settings, run, uninstall, readGovernance} = context;
+  const {enabledSettings, settings, uninstall, readGovernance} = context;
   const {repository} = project.profile;
   const items = [];
   items.push(await governanceItem(source.directory, readGovernance));

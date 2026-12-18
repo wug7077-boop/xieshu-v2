@@ -14,9 +14,9 @@
 
 工作树显示名与原生身份分开记录。历史交付树、委托树和治理树可按原记录核对归属，详见[工作树盘点与补名](workbenches.md#工作树盘点与补名)。
 
-试点项目可在可信控制端的项目清单增加 `"issueAdmission": "required"`。新登记在建树和派发前检查工单正文的目标、范围和验收条件。短方案可写在「方案」段落。独立方案在「方案文档」段落贴本项目的 GitHub 文件永久链接，含完整提交 SHA。支持的工单段落见[工单写法](../agents/issue-tracker.md#启用开工检查时的工单写法)。登记事件 #1 保存实际采用的工单版本和独立方案位置，Orca 首发简报引用同一版本。续办沿用原登记。
+单 PR 交付在建树和派发前检查工单正文的目标、范围和验收条件。短方案可写在「方案」段落。独立方案在「方案文档」段落贴本项目的 GitHub 文件永久链接，含完整提交 SHA。支持的工单段落见[工单写法](../agents/issue-tracker.md#启用开工检查时的工单写法)。Orca 首发简报引用本次核对的工单版本。续办沿用原登记。
 
-若维护者需要在开工前固定已审阅的版本，可为已登记仓库设置 `admission.requireApprovedRevision`。该字段默认关闭，可在项目或单 PR 容器配置。启用后，即使通用 `issue-policy` 为 `off`，首次单工作树登记也会核对完整任务卡。控制端 CLI 可独立于 DSH 宿主运行。
+若维护者需要在开工前固定已审阅的版本，可为已登记仓库设置 `admission.requireApprovedRevision`。该字段默认关闭，可在项目或单 PR 容器配置。单 PR 开工始终核对工单内容。启用后还要核对维护者批准的修订。控制端 CLI 可独立于 DSH 宿主运行。
 
 `requirement-clarification` 是另一项默认关闭的能力，用于 A 草稿澄清和经操作员批准的 A→B 调查。通过项目配置 `clarification.enabled` 启用，绑定对话后工作台和原主会话均可批准同一版调查。调查默认只读，整版批准可授权 Worker 使用当前宿主权限实跑。A 由用户经 `xieshu-flow` 显式启动，会话 Hook 只为有当前主题的会话注入引导。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](requirement-clarification.md)。既有 A→D/EF/O 流程不变。
 
@@ -29,7 +29,7 @@ npm run project -- issue-approve owner/repo 18 "$reviewed_revision" "$decision_i
 npm run project -- issue-readback owner/repo 18
 ```
 
-`reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。双切片仍按通用工单策略登记，已开工任务沿原 Run 续办。[修订与定稿](../agents/issue-tracker.md#修订定稿与首次开工核对)
+`reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。已开工任务沿原 Run 续办。[修订与定稿](../agents/issue-tracker.md#修订定稿与首次开工核对)
 
 守护进程重启后按原 Run 继续。即使列表第一页看不到任务，也可以用 `xieshu run show <runId>` 核对中断步骤的 `run.recovered` 事件。重测和合并请求回执不明时只回读，不重复提交。按步骤的 `pendingOpKey` 回读原工作树、会话或 GitHub 回执。不要为补回执再次派工。
 
@@ -86,7 +86,7 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 | 场景 | 路径模式 | 范围与检查 |
 | --- | --- | --- |
 | 常规 T2/T3 工单 | `open` + `guardFloor.deny` | 工单写预期模块目录与主要文件。`open` 不逐文件核对允许清单，候选验收时按实际 diff 说明差异。 |
-| 并行切片 | `strict` | 按执行计划的 `allowedPaths` 核对。 |
+| 历史切片回查 | `strict` | 按执行计划的 `allowedPaths` 核对。 |
 
 普通工单和委托允许跨目录修改，委托的 `paths` 只提供工作提示。提交和发布不再使用项目自定义敏感路径规则或任务允许清单。容器显式拒绝项继续生效，发布前会核对净变更与引入的历史，阻止 GitHub 工作流文件和非法路径。[护栏下界](../reference/architecture-guards-and-hooks.md#强制护栏与工作树角色)
 

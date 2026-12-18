@@ -290,7 +290,6 @@ export function identityStore(db, atomic) {
     putInstance: record => putEntity('instance', record),
     deleteInstance: (...ids) => deleteEntity(instances, ...ids),
     resourceBinding: bindings.get,
-    resourceBindings: (projectId, containerId, instanceId) => bindings.list(instanceKey, projectId, containerId, instanceId),
     putResourceBinding,
     reserveReadonlyWorkspace({projectId, containerId, instanceId, bindingId, workspaceIdentity, gitDir, operationKey = bindingId}) {
       if (typeof workspaceIdentity !== 'string' || !workspaceIdentity.trim() || !path.isAbsolute(gitDir)) {
@@ -318,36 +317,6 @@ export function identityStore(db, atomic) {
         if (!marker) db.prepare('INSERT INTO claims.readonly_workspaces VALUES (?,?)').run(key, bindingId);
         if (!prior) putResourceBinding({...record, data: {gitDir, operationKey}});
         return !prior;
-      });
-    },
-    beginReadonlyLaunch(bindingId) {
-      return atomic(() => {
-        const row = bindings.get(bindingId);
-        if (row?.resourceKind !== 'readonly-workspace' || row.state !== 'active') throw lifecycleConflict('只读工作树未登记');
-        if (row.data.ownerPid && !ownerIsDead(row.data.ownerPid)) throw lifecycleConflict('只读会话正在启动');
-        // Before 4.2 a dead owner could already have issued the native launch.
-        const data = row.data.ownerPid && !row.data.operationKey ? {...row.data, awaitingReceipt: true} : row.data;
-        bindings.put({bindingId, data: {...data, ownerPid: process.pid}});
-        return data;
-      });
-    },
-    markReadonlyLaunchAttempt(bindingId, operationKey) {
-      return atomic(() => {
-        const row = bindings.get(bindingId);
-        if (row?.data.ownerPid !== process.pid || row.state !== 'active' ||
-            (row.data.operationKey !== undefined && row.data.operationKey !== operationKey) ||
-            instances.get(row.projectId, row.containerId, row.instanceId)?.state === 'closed') {
-          throw lifecycleConflict('只读会话启动归属或操作键已变化');
-        }
-        bindings.put({bindingId, data: {...row.data, operationKey, awaitingReceipt: true, launchAttemptId: randomUUID()}});
-      });
-    },
-    finishReadonlyLaunch(bindingId, receipt) {
-      return atomic(() => {
-        const row = bindings.get(bindingId);
-        if (row?.data.ownerPid !== process.pid || row.state !== 'active') throw lifecycleConflict('只读会话启动归属已变化');
-        const {ownerPid, ...data} = row.data;
-        bindings.put({bindingId, data: {...data, ...receipt}});
       });
     },
     releaseReadonlyWorkspace(bindingId, observed) {

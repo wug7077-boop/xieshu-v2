@@ -56,10 +56,6 @@ function parseJson(bytes, label, maxBytes) {
   catch { throw httpError(409, `${label} is invalid JSON`); }
 }
 
-function errorMessage(error) {
-  return error?.code === 'ENOENT' ? 'missing-file' : 'unreadable-source';
-}
-
 // Resolve only object ids from the pinned tree. Limit both the request count and
 // the total uncompressed response, including a header and newline per blob.
 async function gitBatch(repository, args, ids, limit) {

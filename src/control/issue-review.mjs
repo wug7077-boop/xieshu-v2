@@ -1,22 +1,8 @@
 import { randomUUID, createHash } from 'node:crypto';
-import { isOrcaWorkerTerminated } from '../agents/worker-dispatch.mjs';
 import { COMMUNICATION_SCHEMA_VERSION, communicationError } from '../domain/communication.mjs';
 import { partitionReviewFindings, sameReviewConclusion } from '../domain/issue-review.mjs';
 import { isIssueReviewEnabled } from './config-read.mjs';
 import { reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
-
-function ownsReview(record, owner) {
-  return record.scope.review?.mode === 'full' &&
-    record.owner.runId === owner.runId && record.owner.mainSessionId === owner.mainSessionId;
-}
-
-export function currentIssueReview(delegations, owner) {
-  return delegations.findLast(record => ownsReview(record, owner));
-}
-
-export function deliveryIssueReview(delegations, owner, sha) {
-  return delegations.findLast(record => record.deliveryReview && record.scope.baseSha === sha && ownsReview(record, owner));
-}
 
 export function independentReviewer(delegations, review, sessionId) {
   const identity = sessionId?.toLowerCase();
@@ -71,116 +57,4 @@ export function recordIssueReview(store, threadId, delegation, conclusion, mail,
       source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at}, receivedAt}});
     return {duplicate: false};
   });
-}
-
-const NON_MALFORMED_REJECTION_CODES = new Set([
-  'report-sender-unavailable',
-  'report-owner-mismatch',
-  'worker-alert-unavailable',
-]);
-
-function formatActualValue(value) {
-  if (typeof value === 'string') return JSON.stringify(value.length > 80 ? value.slice(0, 80) + '…' : value);
-  return String(value);
-}
-
-function summarizeWorkerState(lifecycle) {
-  const parts = [];
-  if (lifecycle?.liveness) parts.push(`liveness=${lifecycle.liveness}`);
-  if (lifecycle?.terminalState) parts.push(`terminalState=${lifecycle.terminalState}`);
-  if (lifecycle?.state) parts.push(`state=${lifecycle.state}`);
-  if (lifecycle?.stage) parts.push(`stage=${lifecycle.stage}`);
-  return parts.join(', ');
-}
-
-function boundedReason(text, max = 400) {
-  if (typeof text !== 'string') return '';
-  return text.length <= max ? text : text.slice(0, max - 1) + '…';
-}
-
-/** Classify rejected review mail, native failure alerts and worker lifecycle into a deterministic anomaly or null. */
-export function classifyDeliveryReviewFailure({delegationId, sha, rejected = [], alerts = [], lifecycle = null}) {
-  const rejectedList = Array.isArray(rejected) ? rejected : [];
-  const alertList = Array.isArray(alerts) ? alerts : [];
-  const workerState = lifecycle?.status === 'available'
-    ? {
-        state: lifecycle.state ?? null,
-        stage: lifecycle.stage ?? null,
-        liveness: lifecycle.liveness ?? null,
-        terminalState: lifecycle.terminalState ?? null,
-      }
-    : null;
-
-  const malformedDone = rejectedList
-    .filter(item => item?.type === 'worker_done' && !NON_MALFORMED_REJECTION_CODES.has(item.code))
-    .at(-1) ?? null;
-  if (malformedDone) {
-    const parts = [malformedDone.code || 'invalid-review-conclusion'];
-    if (malformedDone.field !== undefined) {
-      parts.push(malformedDone.actual !== undefined
-        ? `${malformedDone.field}=${formatActualValue(malformedDone.actual)}`
-        : String(malformedDone.field));
-    }
-    if (malformedDone.limit !== undefined) parts.push(`limit=${malformedDone.limit}`);
-    if (malformedDone.messageId) parts.push(`msg=${malformedDone.messageId}`);
-    const reason = boundedReason(
-      `review-malformed-submission: ${parts.join(' ')} - ${malformedDone.error || '审查结论校验失败'}`,
-    );
-    return {
-      kind: 'review-malformed-submission',
-      recoverable: true,
-      reason,
-      receipt: {
-        kind: 'review-malformed-submission',
-        recoverable: true,
-        delegationId,
-        sha,
-        messageId: malformedDone.messageId ?? null,
-        type: malformedDone.type,
-        code: malformedDone.code,
-        error: malformedDone.error,
-        ...(malformedDone.field !== undefined && {field: malformedDone.field}),
-        ...(malformedDone.limit !== undefined && {limit: malformedDone.limit}),
-        ...(malformedDone.actual !== undefined && {actual: malformedDone.actual}),
-        ...(workerState && {workerState}),
-      },
-    };
-  }
-
-  if (rejectedList.some(item => item?.code === 'report-sender-unavailable')) {
-    return {kind: 'read-unavailable', reason: 'review-sender-unavailable'};
-  }
-
-  const terminated = isOrcaWorkerTerminated(lifecycle);
-  const fatalAlert = alertList.filter(item => ['providerResponseFailed', 'turnFailed'].includes(item?.reason)).at(-1) ?? null;
-  const latestAlert = fatalAlert ?? alertList.at(-1) ?? null;
-  const lastRejected = rejectedList.filter(item => !NON_MALFORMED_REJECTION_CODES.has(item?.code)).at(-1) ?? null;
-
-  if (terminated) {
-    const stateDesc = summarizeWorkerState(workerState);
-    const alertDesc = latestAlert ? `; alert=${latestAlert.reason}` : '';
-    const rejectDesc = lastRejected ? `; lastRejected=${lastRejected.code}${lastRejected.field !== undefined ? `(${lastRejected.field})` : ''}` : '';
-    const reason = boundedReason(`review-worker-exited: ${stateDesc}${alertDesc}${rejectDesc}`);
-    return {
-      kind: 'review-worker-exited',
-      recoverable: true,
-      reason,
-      receipt: {
-        kind: 'review-worker-exited',
-        recoverable: true,
-        delegationId,
-        sha,
-        workerState,
-        ...(latestAlert && {alert: {
-          messageId: latestAlert.source?.messageId ?? null,
-          reason: latestAlert.reason,
-        }}),
-        ...(lastRejected && {lastRejected}),
-      },
-    };
-  }
-
-  // Conservative: when worker-show is unavailable or confirms the worker is still live,
-  // a native escalation alone must never trigger a second review dispatch.
-  return null;
 }

@@ -5,10 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { inspectOrcaWorkerLifecycle, isOrcaWorkerTerminated } from '../src/agents/worker-dispatch.mjs';
+import { inspectOrcaWorkerLifecycle } from '../src/agents/worker-dispatch.mjs';
 import { communicationCommand } from '../src/control/communication-cli.mjs';
-import { classifyDeliveryReviewFailure } from '../src/control/issue-review.mjs';
-import { normalizeReviewConclusion, reviewerBrief, REVIEW_REPORT_SUBJECT } from '../src/domain/issue-review.mjs';
+import { classifyDeliveryReviewFailure, isOrcaWorkerTerminated, reviewerBrief } from './fixtures/legacy/control/issue-review.mjs';
+import { normalizeReviewConclusion, REVIEW_REPORT_SUBJECT } from '../src/domain/issue-review.mjs';
 
 const projectBin = fileURLToPath(new URL('../bin/project.mjs', import.meta.url));
 const SHA = 'a'.repeat(40);

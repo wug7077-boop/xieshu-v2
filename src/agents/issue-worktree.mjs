@@ -1,39 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { check, command, configuredAgent, nativeWriteUnsent, orca, orcaModelArgs, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
-import { inspectWorkspace, startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
+import { startWorkspaceWriter, writerWorkspace } from './workspace-writer.mjs';
 import { applyWorktreeDisplayName } from './worktree-name.mjs';
-import { communicationTargetArgs } from '../domain/communication.mjs';
 import { issueCardBrief } from '../domain/issue-card.mjs';
 import { worktreeMarker } from '../domain/worktree-naming.mjs';
-import { managedAgentInfo } from '../platform/contracts/agent-profiles.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
-
-// 提示按实际授权分支生成：只有本会话会成为线程绑定的主 Agent 时才要求访问任务对话。
-function conversationBrief({ control, thread, owner, readOnly }) {
-  if (!control) return [];
-  if (owner) return [
-    `本工单的任务对话已绑定原主会话 ${owner}。本会话不是该会话，不会获得沟通授权。`,
-    '不要尝试访问任务对话，也不要反复重试；需要用户决定时把问题写进收尾报告。',
-    readOnly
-      ? `把逐条验收结论（每条的实际结果与证据位置）写进收尾报告，并在报告开头写明：任务对话由原主会话 ${owner} 承接，本结论请由其或控制端转述到任务对话。`
-      : `把开工进展、阻塞和办理结果写进收尾报告，并在报告开头写明：任务对话由原主会话 ${owner} 承接，本报告的进展与结果请由其或控制端转述。`,
-    '若线程属于另一主会话，保留原绑定并在收尾报告里说明。',
-  ];
-  return [
-    '在原 Orca 会话使用本工单的凭据收发任务对话事件。先执行以下命令确认线程归属。',
-    `${control} show ${thread}`,
-    '若返回尚未获得沟通授权，等待约 15 秒后沿同一命令再核对一次；仍不可用就停止重试，把进展、阻塞和结果写进收尾报告，由协调者或控制端转述。',
-    readOnly
-      ? '确认本会话是绑定的主 Agent 后，逐条对照验收条件做只读核对，把结论（每条的实际结果与证据位置）作为一条消息发到任务对话。这条消息就是结束回执，发出后无需等待批准。'
-      : '确认本会话是绑定的主 Agent 后，把实际开工进展、阻塞和办理结果发到任务对话。每条业务消息使用稳定操作键，结果不明时沿同键重试。',
-    `${control} message ${thread} --operation-key <本次消息的操作键> --text '<实际进展、阻塞或结果>'`,
-    readOnly
-      ? '需要用户决定时用 communication ask；结论发出后即结案。若线程属于另一主会话，保留原绑定并在当前会话说明。'
-      : '需要用户决定时用 communication ask；回传已有事件的办理结果时用 --reply-to 关联原序号。核对返回的事件序号，作为发出记录。\n若线程属于另一主会话，保留原绑定并在当前会话说明。',
-  ];
-}
 
 function issueDeliveryBrief(workflowId, baseSha) {
   return [
@@ -53,40 +26,30 @@ function issueDeliveryBrief(workflowId, baseSha) {
 /** Resolve the local resource and record the observed baseline before the native host refreshes its tracking ref. */
 export async function planIssueWorktree({
   repository, issue, baseBranch, workflowId, issueTitle, issueCard,
-  displayTitle = issueTitle, enableDisplayName = true, enableGitHooks = false, communicationControlRoot, acceptance, taskConversation,
-  resolveConversation = () => taskConversation, containerId, instanceId, projectId, agentProfile,
+  displayTitle = issueTitle, enableDisplayName = true, acceptance, agentProfile,
 }, { run = command } = {}) {
+  check(acceptance === undefined, '旧只读验收入口已退役，不能转为交付任务');
   const repo = await sourceRepo(repository, run);
   const baseRef = 'refs/remotes/origin/' + baseBranch;
   const baseSha = (await run('git', ['rev-parse', '--verify', baseRef + '^{commit}'], repo.path)).trim();
   check(sha.test(baseSha), '缺少 Orca 源仓库的完整基准提交');
   const operationId = randomUUID();
   const issueUrl = `https://github.com/${repository}/issues/${issue}`;
-  const communication = communicationControlRoot &&
-    `npm --prefix '${communicationControlRoot.replaceAll("'", "'\\''")}' run --silent project -- communication`;
-  const thread = `${repository} ${communicationTargetArgs({issue, containerId, instanceId, projectId})}`;
-  const readOnly = acceptance === 'read-only';
   const introduction = [
-    readOnly
-      ? `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。本次是只读验收：只读取与核对，不修改工作树文件、不提交、不推送、不创建 PR。`
-      : `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
-    ...(!readOnly ? ['按工单目标与验收条件实施，PR 按实际 diff 审查。提交前提示敏感路径，发布门禁会拦截敏感历史。'] : []),
+    `协枢任务 ${workflowId}，工单 ${issueUrl}（${issueTitle}）。`,
+    '按工单目标与验收条件实施，PR 按实际 diff 审查。提交前提示敏感路径，发布门禁会拦截敏感历史。',
     ...issueCardBrief(issueCard, undefined, '以下为登记时固定的工单资料。'),
   ];
-  const instructions = readOnly
-    ? ['可以运行只读核对和既有测试来取证，但不要提交、推送或创建 PR。结论以任务对话消息为准。',
-      `本次启动标记 ${operationId}。本次不产生候选：最终回复末行不要写 XIESHU_CANDIDATE。`]
-    : [...issueDeliveryBrief(workflowId, baseSha),
+  const instructions = [...issueDeliveryBrief(workflowId, baseSha),
       '候选交卷须具备验收所需的验证结果和本地提交，回报的完整 SHA 与工作树 HEAD 一致。推送、创建 PR 和合并由协枢办理。',
       `本次启动标记 ${operationId}。交付候选时将 XIESHU_CANDIDATE ${workflowId} <完整SHA> 作为最终回复的裸文本末行。`];
   const displayName = enableDisplayName && Number.isSafeInteger(issue) && issue > 0 && typeof displayTitle === 'string' &&
     displayTitle.trim() && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(displayTitle)
     ? `#${issue} ${displayTitle.trim()}` : undefined;
-  const conversation = conversationBrief({ control: communication, thread, owner: resolveConversation()?.owner, readOnly });
-  const prompt = [...introduction, ...conversation, ...instructions].join('\n');
-  return { writerProtocol: 1, ...(readOnly && {role: 'read-only-acceptance'}), repository, issue, workflowId, operationId, repoId: repo.id, repoPath: repo.path,
+  const prompt = [...introduction, ...instructions].join('\n');
+  return { writerProtocol: 1, repository, issue, workflowId, operationId, repoId: repo.id, repoPath: repo.path,
     ...(agentProfile && {agent: agentProfile.agent, model: agentProfile.model ?? null, effort: agentProfile.effort ?? null}),
-    ...(displayName && {displayName}), enableGitHooks: enableGitHooks === true,
+    ...(displayName && {displayName}),
     branch: 'xieshu/' + workflowId, baseRef, baseSha, prompt };
 }
 
@@ -185,8 +148,7 @@ async function verifySourceRepoBeforeCreate(plan, run) {
   return repo;
 }
 
-async function prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId, createTree) {
-  const {agent} = profile;
+async function prepareClaimedIssueTree(plan, profile, recover, run, binding, noteNaming, createTree) {
   let tree, observedHead, naming;
   if (recover) {
     ({tree, observedHead} = await findIssueTree(plan, run));
@@ -199,36 +161,8 @@ async function prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, b
     await noteNaming?.(tree, naming);
   }
   const project = {repository: plan.repository, baseBranch: plan.baseRef.slice('refs/remotes/origin/'.length)};
-  const readOnly = plan.role === 'read-only-acceptance';
-  const target = await (readOnly ? inspectWorkspace : writerWorkspace)(project, tree.identity.key, run);
+  const target = await writerWorkspace(project, tree.identity.key, run);
   checkTree(plan, target.tree);
-  if (readOnly) {
-    check(reserveReadonlyLaunch && withReadonlyLaunch, '只读验收须在登记库绑定工作树与启动意图');
-    reserveReadonlyLaunch({...target.resource, operationKey: plan.operationId});
-    return withReadonlyLaunch(async (state, markAttempt) => {
-      const {result: sessions} = await orca(run, ['agent', 'list', '--worktree', 'identity:' + tree.identity.key], plan.repoPath);
-      check(!sessions.truncated && Array.isArray(sessions.agents), '未能完整核对只读验收树会话');
-      if (sessions.agents.length || state.sessionId) {
-        const receipt = await recoverFromWorkspace(plan, run, agent);
-        check(!state.sessionId || receipt.result.launch.outcome.sessionId === state.sessionId, '原只读会话已变化');
-        return {...receipt, role: plan.role};
-      }
-      check(!state.nativeOperationId || !nativeOperationId || state.nativeOperationId === nativeOperationId,
-        '原只读会话的 Orca 操作键已变化');
-      const retry = state.nativeOperationId ?? nativeOperationId;
-      check(!state.awaitingReceipt || retry, '只读会话已发起，等待原会话回执');
-      const args = ['agent', 'launch', '--worktree', 'identity:' + tree.identity.key,
-        '--agent', agent, ...modelArgs, '--surface', 'chat', '--prompt', plan.prompt, ...(retry ? ['--retry-launch', retry] : [])];
-      markAttempt(plan.operationId);
-      const {result: launch} = await orca(run, args, plan.repoPath);
-      if (launch.worktreeId !== tree.id || launch.outcome?.kind !== 'structured' ||
-          !sessionIdFormat.test(launch.outcome.sessionId) || launch.prompt?.outcome !== 'journaled' ||
-          (retry && launch.operationId && launch.operationId !== retry)) {
-        throw Object.assign(new Error('只读会话回执待核对'), {operationId: retry ?? launch.operationId});
-      }
-      return {ok: true, role: plan.role, result: {worktree: tree, launch, naming}};
-    });
-  }
   // 任务绑定由控制端按原建树基准给出，随 claim 首次登记写入；是否绑定由控制端决定，这里不读取开关。
   const owner = {workflowId: plan.workflowId, sliceId: 'delivery', operationId: plan.operationId, binding: binding?.(tree.head)};
   const writer = await startWorkspaceWriter(target, owner, plan.prompt, run, profile);
@@ -243,21 +177,11 @@ async function prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, b
       initialHeadSource: 'git-branch-creation-reflog'}})};
 }
 
-/** A completed reply does not detach a chat. Verify the known session's location as well as the workspace. */
-export async function readonlySessionDetached({resourceKey, data: {sessionId, awaitingReceipt}}, run = command) {
-  if (sessionId ? !sessionIdFormat.test(sessionId) : awaitingReceipt !== true) return false;
-  const read = (program, args, cwd) => run(program, args, cwd, {timeout: 5000});
-  try {
-    const {result: listing} = await orca(read, ['agent', 'list', '--worktree', 'identity:' + resourceKey]);
-    if (listing.truncated || !Array.isArray(listing.agents) || listing.agents.length) return false;
-    if (!sessionId) return true;
-    const {result: location} = await orca(read, ['agent', 'show', 'orca_session_id:' + sessionId]);
-    return location.orcaSessionId === sessionId && Array.isArray(location.places) && location.places.length === 0;
-  } catch { return false; }
-}
-
 /** The caller durably records a single launch intent. Recovery never issues a fresh create. */
-export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch } = {}) {
+export async function prepareIssueWorktree(plan, { recover = false, nativeOperationId, run = command, binding, noteNaming } = {}) {
+  check(plan.role !== 'read-only-acceptance', '只读验收仅供回读，不得重新启动或申请写入权');
+  check(plan.writerProtocol === 1 || (recover && plan.writerProtocol === undefined),
+    '旧工作树计划仅允许恢复，首次启动必须登记写入权');
   let observedOperationId = nativeOperationId;
   let createUnsent = false;
   async function createTree(launchArgs = []) {
@@ -279,9 +203,6 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
   }
   try {
     const agent = plan.agent ?? configuredAgent();
-    if (plan.role === 'read-only-acceptance') {
-      check(managedAgentInfo(agent)?.supportsPreToolGuard, '只读验收需要 PreToolUse 护栏（claude、codex 或 antigravity），当前 Agent 为 ' + agent);
-    }
     const profile = {agent, model: plan.model, effort: plan.effort};
     const modelArgs = orcaModelArgs(profile);
     if (recover) {
@@ -290,17 +211,15 @@ export async function prepareIssueWorktree(plan, { recover = false, nativeOperat
     } else {
       await verifySourceRepoBeforeCreate(plan, run);
     }
-    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, profile, modelArgs, recover, run, binding, noteNaming, reserveReadonlyLaunch, withReadonlyLaunch, nativeOperationId, createTree);
+    if (plan.writerProtocol === 1) return await prepareClaimedIssueTree(plan, profile, recover, run, binding, noteNaming, createTree);
     // Persisted plans from before writer claims used one native create-and-launch operation.
-    check(plan.writerProtocol === undefined, '未知的工作树启动版本');
-    if (recover && !nativeOperationId) return await recoverFromWorkspace(plan, run, agent);
+    if (!nativeOperationId) return await recoverFromWorkspace(plan, run, agent);
     let receipt;
     try {
       receipt = await createTree(['--surface', 'chat', '--agent', agent, ...modelArgs, '--prompt', plan.prompt,
-        ...(recover ? ['--retry-launch', nativeOperationId] : [])]);
-    } catch (error) {
-      if (recover) return await recoverFromWorkspace(plan, run, agent);
-      throw error;
+        '--retry-launch', nativeOperationId]);
+    } catch {
+      return await recoverFromWorkspace(plan, run, agent);
     }
     const { worktree, launch } = receipt.result;
     if (launch?.operationId) {

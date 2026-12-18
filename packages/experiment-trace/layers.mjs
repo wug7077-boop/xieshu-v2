@@ -298,9 +298,6 @@ function safeEnvironment(environment) {
   const allowed = value => typeof value === 'string' && /^[A-Za-z㐀-鿿_-]{1,40}$/.test(value) ? value : undefined;
   return compact({ mode: allowed(record.mode), domain: allowed(record.domain), engine: allowed(record.engine) });
 }
-function isWorkflowTask(type) {
-  return type.startsWith('WORKFLOW_TASK_');
-}
 function eventRefs(value) {
   if (value === undefined || value === null) return [];
   const parsed = safeInt(value);
@@ -996,7 +993,7 @@ function projectUpdateRow(event, type, eventById) {
       : '更新已完成，但历史未包含可验证的合并 SHA。',
   });
 }
-function projectLifecycleRow(event, type, environment, eventById) {
+function projectLifecycleRow(event, type, environment) {
   const attrs = eventAttrs(event);
   if (type === 'WORKFLOW_EXECUTION_STARTED') {
     const inputValues = payloadValues(attrs.input);
@@ -1047,7 +1044,6 @@ function projectWorkflowTask(event, type) {
   });
 }
 function projectGeneric(event, type) {
-  const attrs = eventAttrs(event);
   return makeRow(event, type, {
     layer: 'engine', stage: type.toLowerCase().replaceAll('_', '-'), title: type.startsWith('UNKNOWN_') ? '未知时序事件' : '时序引擎事件',
     outcome: type.startsWith('UNKNOWN_') ? '历史包含未识别事件，仍保留该行。' : eventOutcome(type),
@@ -1278,7 +1274,7 @@ function historyProjection(history, environment, adapterObservations) {
       projectActivityRow(event, type, maps, adapterObservations, simulated);
     if (type.startsWith('TIMER_')) return projectTimerRow(event, type, timerMaps);
     if (type.startsWith('WORKFLOW_EXECUTION_UPDATE_')) return projectUpdateRow(event, type, maps.eventById);
-    if (type.startsWith('WORKFLOW_EXECUTION_')) return projectLifecycleRow(event, type, environment, maps.eventById);
+    if (type.startsWith('WORKFLOW_EXECUTION_')) return projectLifecycleRow(event, type, environment);
     return projectGeneric(event, type);
   }
   return { events, maps, rowFor };

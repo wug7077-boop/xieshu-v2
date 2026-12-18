@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { putSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -111,7 +112,10 @@ test('default daemon drives a registered issue via host boundaries and reconcile
   const current = () => daemon.store.orchestrator.getRun(runId);
   const step = () => daemon.store.orchestrator.getStep(runId, current().currentStep);
   const hostServices = {
-    readIssue: async () => ({ observed: { title: 'Fixture' }, card: { revision: 'fixture' } }),
+    async readIssue(profile, number, {mode}) {
+      assert.equal(mode, 'required');
+      return {observed: {title: 'Fixture'}, card: {revision: 'fixture'}};
+    },
     readRef: async () => baseSha,
     async command(program, args) {
       const reply = result => JSON.stringify({ ok: true, result });
@@ -138,6 +142,7 @@ test('default daemon drives a registered issue via host boundaries and reconcile
     },
     async prepareTree(input, { recover, binding }) {
       plan = input;
+      assert.equal(plan.displayName, undefined);
       assert.deepEqual([plan.agent, plan.model, plan.effort], ['claude', 'code-model', 'medium']);
       assert.match(step().pendingOpKey, /^open:/);
       assert.equal(binding(baseSha).pathPolicy.digest, current().context.pathPolicy.digest);
@@ -191,8 +196,11 @@ test('default daemon drives a registered issue via host boundaries and reconcile
   daemon.store.putAgentProfile({scope: 'global', role: 'review', agent: 'codex', model: 'review-model', effort: 'high'});
   ({ runId } = daemon.orchestrator.startRun({ flowType: singlePrDeliveryFlow.type, repository,
     input: { issue: 7 }, externalRef: 'issue:7' }));
+  putSetting(daemon.store, 'orca.worktreeDisplayName', false);
+  putSetting(daemon.store, 'review.dispatchEnabled', false, {repository});
+  let paused = false;
   let restarted = false;
-  for (let i = 0; i < 22; i++) {
+  for (let i = 0; i < 28; i++) {
     await daemon.orchestrator.tick();
     const store = daemon.store.orchestrator;
     if (current().status === 'completed') break;
@@ -202,7 +210,18 @@ test('default daemon drives a registered issue via host boundaries and reconcile
       assert.equal(wait.kind, 'approval');
       daemon.orchestrator.resolveWait(wait.waitId, { ...wait.binding, decisionId: 'operator-1', action: 'approve' });
     } else if (current().status === 'waiting') {
-      assert.match(step().error?.message ?? 'lost delay', /^lost /);
+      if (current().context.reviewPaused) {
+        assert.equal(writes.includes('review'), false);
+        assert.equal(current().context.sha, sha);
+        if (!paused) {
+          paused = true;
+          // Rehydrate the historical context saved by a disabled managed dispatcher.
+          store.updateRun(runId, {context: {...current().context, requireReview: false}});
+        } else {
+          assert.equal(current().context.requireReview, true);
+          putSetting(daemon.store, 'review.dispatchEnabled', true, {repository});
+        }
+      } else assert.match(step().error?.message ?? 'lost delay', /^lost /);
       store.upsertStep({ ...step(), nextRetryAt: 0 });
       store.updateRun(runId, { nextTickAt: 0 });
       if (!restarted && step().pendingOpMeta?.sent === 'create-pr') {
@@ -213,6 +232,8 @@ test('default daemon drives a registered issue via host boundaries and reconcile
     }
   }
   assert.equal(current().status, 'completed', JSON.stringify(step()?.error));
+  assert.equal(paused, true);
+  assert.equal(current().context.reviewPaused, false);
   assert.equal(restarted, true);
   assert.equal(mergePreflights, 2);
   assert.deepEqual(writes, ['opening', 'review', 'push', 'create-pr', 'rerun', 'merge']);

@@ -171,7 +171,7 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
 export function createCommunicationServer(service, {
-  delegations, mergeApprovals, reviewRiskAcceptances, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, codeGovernance, orchestratorRoute, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
+  delegations, legacyDispatch, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, codeGovernance, orchestratorRoute, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
 } = {}) {
   const subscriptions = new Set();
   const server = createServer(async (req, res) => {
@@ -461,12 +461,12 @@ export function createCommunicationServer(service, {
         return send(200, result);
       }
       if (sub === 'delegations' && requestId === undefined && delegations) {
-        if (!read && (!delegations.dispatch || method !== 'POST')) throw methodNotAllowed('GET, HEAD');
         if (grant.role !== 'agent') denied();
+        if (!read && (orchestratorRoute || !legacyDispatch || method !== 'POST')) throw methodNotAllowed('GET, HEAD');
         onlyQuery(query, []);
         const actor = actorFor(grant, entry, 'delegate');
         return send(200, read ? delegations.read(threadId, actor)
-          : await delegations.dispatch(threadId, await readJson(req), actor));
+          : await legacyDispatch(threadId, await readJson(req), actor));
       }
       if (sub === 'observer' && service.observer && tail === undefined) {
         onlyQuery(query, []);
@@ -548,29 +548,8 @@ export function createCommunicationServer(service, {
         return send(200, await service.investigationApproval(threadId, body, actor));
       }
 
-      if (orchestratorRoute && ['merge-approvals', 'review-risk-acceptances'].includes(sub)) {
+      if (['merge-approvals', 'review-risk-acceptances'].includes(sub)) {
         throw communicationError(410, 'decision-moved', '请在编排看板核对当前 Run 和完整候选 SHA 后办理');
-      }
-      if (sub === 'merge-approvals' && requestId === undefined) {
-        if (tail !== undefined) throw notFound();
-        if (method !== 'POST') throw methodNotAllowed('POST');
-        const actor = actorFor(grant, entry, 'merge-approval', binding);
-        onlyQuery(query, []);
-        const body = await readJson(req);
-        if (mergeApprovals) return send(200, await mergeApprovals(binding, body, actor));
-        if (!service.mergeApproval) throw communicationError(503, 'merge-approval-unavailable', '合并批准入口未装配');
-        return send(200, await service.mergeApproval(threadId, body, actor));
-      }
-
-      if (sub === 'review-risk-acceptances' && requestId === undefined) {
-        if (tail !== undefined) throw notFound();
-        if (method !== 'POST') throw methodNotAllowed('POST');
-        const actor = actorFor(grant, entry, 'review-risk-acceptance', binding);
-        onlyQuery(query, []);
-        const body = await readJson(req);
-        if (reviewRiskAcceptances) return send(200, await reviewRiskAcceptances(binding, body, actor));
-        if (!service.reviewRiskAcceptance) throw communicationError(503, 'review-risk-acceptance-unavailable', '审查停损风险放行入口未装配');
-        return send(200, await service.reviewRiskAcceptance(threadId, body, actor));
       }
 
       // 线程内的写操作，answer 与 close 另带请求 ID。
@@ -740,8 +719,6 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     answer: (id, requestId, body, actor) => call('PUT', thread(id) + `/input-requests/${requestId}/answer`, { body, actor }),
     close: (id, requestId, body, actor) => call('POST', thread(id) + `/input-requests/${requestId}/close`, { body, actor }),
     approveInvestigation: (id, body, actor) => call('POST', thread(id) + '/investigation-approvals', { body, actor, deadline: 195_000 }),
-    approveMerge: (id, body, actor) => call('POST', thread(id) + '/merge-approvals', { body, actor, deadline: 60_000 }),
-    acceptReviewRisk: (id, body, actor) => call('POST', thread(id) + '/review-risk-acceptances', { body, actor, deadline: 60_000 }),
     confirmRead: (id, sequence, actor) => call('PUT', thread(id) + '/read-position', { body: { sequence }, actor }),
     codeGovernanceMatrix: query => call('GET', '/code-governance/matrix', { query }),
     codeGovernanceBindings: query => call('GET', '/code-governance/bindings', { query }),

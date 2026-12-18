@@ -191,10 +191,6 @@ export async function readOrcaWorkerSender({assignee, target, agent}, run = comm
   return dispatchSender(dispatch);
 }
 
-const TERMINATED_LIVENESS = new Set(['exited', 'dead']);
-const TERMINATED_TERMINAL_STATES = new Set(['released', 'exited', 'closed']);
-const TERMINATED_WORKER_STATES = new Set(['failed', 'exited', 'terminated', 'cancelled', 'canceled']);
-
 function firstNonEmptyText(...values) {
   for (const value of values) {
     if (typeof value === 'string' && value.trim()) return value.trim();
@@ -251,16 +247,6 @@ export async function inspectOrcaWorkerLifecycle(dispatchId, cwd, run = command)
       reason: error?.nativeCode ?? error?.code ?? 'worker-show-unavailable',
     };
   }
-}
-
-export function isOrcaWorkerTerminated(lifecycle) {
-  if (!lifecycle || lifecycle.status !== 'available') return false;
-  const liveness = typeof lifecycle.liveness === 'string' ? lifecycle.liveness.trim().toLowerCase() : '';
-  const terminalState = typeof lifecycle.terminalState === 'string' ? lifecycle.terminalState.trim().toLowerCase() : '';
-  const state = typeof lifecycle.state === 'string' ? lifecycle.state.trim().toLowerCase() : '';
-  return TERMINATED_LIVENESS.has(liveness) ||
-    TERMINATED_TERMINAL_STATES.has(terminalState) ||
-    TERMINATED_WORKER_STATES.has(state);
 }
 
 async function terminalSession(intent, dispatch, run) {

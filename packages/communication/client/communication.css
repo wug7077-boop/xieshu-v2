@@ -156,29 +156,11 @@
 }
 
 .merge-approval-meta,
-.merge-approval-controls,
-.review-risk-meta,
-.review-risk-controls {
+.review-risk-meta {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-}
-
-.review-risk-reason {
-  width: 100%;
-  padding: 8px 10px;
-  resize: vertical;
-}
-
-.merge-approval-status.is-ok,
-.review-risk-status.is-ok {
-  color: var(--ok);
-}
-
-.merge-approval-status.is-error,
-.review-risk-status.is-error {
-  color: var(--bad);
 }
 
 .code-governance-conflict {

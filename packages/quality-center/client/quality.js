@@ -791,7 +791,7 @@ function render() {
   repo = target ?? linked[0]?.catalog.repository ?? defaultProject ?? repos[0];
   selection = selectQualityRuns(records,repo,params);
   ({filtered:runs,current,prior} = selection);
-  const {alternatives,invalidBase,kind,status} = selection;
+  const {alternatives,invalidBase,status} = selection;
   if (invalidBase) messages.push('对照轮次须早于本轮且属于同一仓库。链接中的对照不可用，已取消对比。');
   isOverview = status !== 'invalid' && (requested === 'overview' || (!requested && !target && !params.has('run')));
   noteIssues(isOverview ? records.issues : recordIssues(records,repo));

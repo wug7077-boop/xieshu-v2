@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { shadowDeliveryStep, candidateMergeGate } from '../src/domain/shadow.mjs';
+import { candidateMergeGate } from '../src/domain/shadow.mjs';
+import { shadowDeliveryStep } from './fixtures/legacy/domain/shadow.mjs';
 
 const h1='1'.repeat(40), h2='2'.repeat(40);
 test('decline is event-only and a new plan does not inherit the decline',()=>{

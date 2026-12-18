@@ -545,7 +545,7 @@ function renderReceipts(project) {
 
 function renderDetail(row) {
   const { project, stale, outstanding } = row;
-  const { repository, baseBranch, workflow, job } = project.profile;
+  const { repository, baseBranch, workflow } = project.profile;
   const [owner, name] = repository.split('/');
   q('#repo-owner').textContent = owner;
   q('#repo-name').textContent = name;
