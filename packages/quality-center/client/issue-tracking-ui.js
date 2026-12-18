@@ -178,7 +178,7 @@ export function triagePanel(tracking, activeTriage = '') {
       : empty('当前没有主线异常项。');
   } else if (activeTriage === 'dev-failed') {
     drawer = devFailures.length
-      ? devFailures.map(item => {
+      ? [...devFailures, ...(triage.unidentifiedFailures ?? [])].map(item => {
           const target = JSON.stringify({
             repo: item.repository,
             ticket: item.issue,

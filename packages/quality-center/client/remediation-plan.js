@@ -117,6 +117,14 @@ function passed(snapshot,{wholeFiles=false}={}) {
     .flatMap(f=>f.results.filter(t=>t.status==='pass').map(t=>t.id)));
 }
 
+// Only compare mainline inventories. CI may deliberately select individual tests.
+export function mainlineCaseGap(row, audit) {
+  const ambiguous = new Set(row.governance?.scan?.testSelectors?.files.flatMap(f => f.ambiguous));
+  const dynamic = new Set(audit.scope.incompleteEvidence ? audit.scope.dynamicFiles : []);
+  return item => ambiguous.has(item.id) ? '静态选择器无法唯一定位用例 ' + item.id
+    : dynamic.has(item.file) ? '动态用例范围未完整复核：' + item.file : null;
+}
+
 // Audit disappearance alone does not establish that a repaired test actually ran.
 export function findingChecks(ids,source,row,audit) {
   if (!ids.length) return [];
@@ -125,6 +133,7 @@ export function findingChecks(ids,source,row,audit) {
   const {cases,behaviors,contracts=[]}=row.catalog;
   const findings=byId(audit.findings);
   const ok=passed(row,{wholeFiles:true});
+  const gap=roundKind(row)==='mainline' ? mainlineCaseGap(row,audit) : null;
   const failed=new Set((row.files??[]).flatMap(f=>f.results.filter(t=>t.status==='fail').map(t=>t.id)));
   const mapped=predicate=>{
     const selected=new Set(behaviors.filter(predicate).map(b=>b.id));
@@ -174,6 +183,8 @@ export function findingChecks(ids,source,row,audit) {
             !old.behaviorIds.every(b=>c.behaviorIds.includes(b)))) return incomplete();
       }
       if (required.some(c=>failed.has(c.id))) return failure();
+      const missing=gap && required.map(gap).find(Boolean);
+      if (missing) return check('incomplete',missing);
       if (required.some(c=>!ok.has(c.id))) return incomplete();
     }
     if (!item) return incomplete();

@@ -3,7 +3,7 @@
 import {auditProject,keyOf,qualityPortfolio} from './governance.js';
 import {businessProtection,regressionPlan} from './impact.js';
 import {sameRepository,repositoryKey,repositoryEntry,compareRuns,deliveryFor,isEarlier,projectSnapshot,recordIssues,roundKind,selectQualityRuns,staleMainline} from './projection.js';
-import {protectionChanged,remediationEvidence,findingChecks} from './remediation-plan.js';
+import {protectionChanged,remediationEvidence,findingChecks,mainlineCaseGap} from './remediation-plan.js';
 
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'waiting', 'cancelling']);
 const CLOSED_STATUSES = new Set(['failed', 'cancelled']);
@@ -689,6 +689,7 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
   const expectedComponentIds = new Set(task.scope?.componentIds ?? []);
   let incompleteMappingReason = null;
 
+  const protection = businessProtection(current, records.businessBaselines ?? [], resolvedCandidate, {shadows: records.shadows});
   if (task.issue && !rem) {
     for (const view of [originalView, baseView].filter(Boolean)) {
       for (const behavior of view.behaviors ?? []) {
@@ -714,19 +715,22 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
         expectedCaseIds.add(item.id);
       }
     }
-    const [baseline] = (records.businessBaselines ?? [])
-      .filter(b => sameRepository(b.repository, repo))
-      .sort((a, b) => b.version - a.version);
-    for (const feature of baseline?.features ?? []) {
+    for (const feature of protection.features) {
       for (const req of feature.requirements ?? []) {
         if (matchesDefectIssue(req.defect, repo, task.issue)) {
           expectedBehaviorIds.add(req.behaviorId);
           for (const cid of req.caseIds ?? []) expectedCaseIds.add(cid);
+          if (req.status !== 'passed') {
+            pushCheck('business', feature.id + '/' + req.behaviorId, 'incomplete',
+              '原工单业务基线未核实：' + req.issues.join('；'));
+          }
         }
       }
     }
   }
 
+  const mainlineAudit = auditProject(current, preMergeBase);
+  const caseGap = mainlineCaseGap(current, mainlineAudit);
   for (const cid of expectedCaseIds) {
     const item = caseById.get(cid);
     const orig = originalCaseById.get(cid) ?? baseCaseById.get(cid) ?? null;
@@ -738,6 +742,8 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
       pushCheck('case', cid, 'missing', '合入前候选未覆盖该验收用例');
     } else if (item.fileFailed || item.status !== 'pass') {
       pushCheck('case', cid, 'incomplete', `当前主线未取得通过证据（${item.fileFailed ? '文件失败' : item.status}）`);
+    } else if (caseGap(item)) {
+      pushCheck('case', cid, 'incomplete', caseGap(item));
     } else if (!hasWholeFilePass(current, item.file)) {
       pushCheck('case', cid, 'incomplete', `当前主线缺少 ${item.file} 的整文件通过证据（wholeFile）`);
     } else if (orig && !sameCaseIdentity(orig, item)) {
@@ -760,6 +766,8 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
       pushCheck('behavior', bid, 'failed', '关联用例在当前主线失败');
     } else if (!originalView.behaviors.some(item => item.id === bid && item.cases.length)) {
       pushCheck('behavior', bid, 'missing', '合入前候选未覆盖该验收行为');
+    } else if (b.cases.some(caseGap)) {
+      pushCheck('behavior', bid, 'incomplete', b.cases.map(caseGap).find(Boolean));
     } else if (b.cases.some(c => c.fileFailed || c.status !== 'pass' || !hasWholeFilePass(current, c.file))) {
       pushCheck('behavior', bid, 'incomplete', '关联用例缺少整文件通过证据或未全部通过');
     } else {
@@ -777,6 +785,8 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
       pushCheck('component', compId, 'failed', '组件关联用例在当前主线失败');
     } else if (!originalView.components.some(item => item.id === compId && item.cases.length)) {
       pushCheck('component', compId, 'missing', '合入前候选未覆盖该验收组件');
+    } else if (comp.cases.some(caseGap)) {
+      pushCheck('component', compId, 'incomplete', comp.cases.map(caseGap).find(Boolean));
     } else if (comp.cases.some(c => c.fileFailed || c.status !== 'pass' || !hasWholeFilePass(current, c.file))) {
       pushCheck('component', compId, 'incomplete', '组件关联用例缺少整文件通过证据或未全部通过');
     } else {
@@ -787,7 +797,7 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
   const auditVsCandidate = auditProject(current, resolvedCandidate);
   const auditVsBase = auditProject(resolvedCandidate, preMergeBase);
   const extraFindings = (task.scope?.findingIds ?? []).filter(id => !rem?.findingIds.includes(id));
-  for (const {id, status, detail} of findingChecks(extraFindings, preMergeBase, current)) {
+  for (const {id, status, detail} of findingChecks(extraFindings, preMergeBase, current, mainlineAudit)) {
     pushCheck('finding', id, status, detail);
   }
 
@@ -804,7 +814,6 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
     };
   }
 
-  const protection = businessProtection(current, records.businessBaselines ?? [], resolvedCandidate, {shadows: records.shadows});
   const reviewReasons = [];
   const findingIds = [...(rem?.findingIds ?? []), ...extraFindings];
   for (const check of findingChecks(findingIds, preMergeBase, resolvedCandidate, auditVsBase)) {
@@ -1369,11 +1378,16 @@ export function issueTrackingPortfolio(records) {
         // A PR alone cannot absorb an unbound failure. Known earlier candidates stay in history.
         const receipt = report.snapshot.ci?.delivery;
         const historical = (task.sha && report.candidateSha && task.sha !== report.candidateSha) ||
-          (task.ciRunId && String(task.ciRunId) === String(receipt?.runId) && receipt?.attempt < task.ciAttempt);
+          (task.ciRunId && String(task.ciRunId) === String(receipt?.runId) && receipt?.attempt < task.ciAttempt) ||
+          (task.ciFailure && !task.ciAttempt && candidate.snapshots.some(other =>
+            other.candidateSha === report.candidateSha && other.delivery.runId === receipt?.runId &&
+            other.delivery.attempt > receipt.attempt));
         const sameAttempt = task.ciRunId && String(task.ciRunId) === String(receipt?.runId) &&
           task.ciAttempt === receipt?.attempt;
-        const accounted = candidate.matched === report || (task.ciFailure && (!task.ciRunId || sameAttempt));
+        const accounted = candidate.matched === report || (task.ciFailure && sameAttempt);
         if (report.summary.hasFailure && !historical && !accounted) {
+          // A controller failure without identity is a separate notice, not another counted run.
+          if (task.ciFailure && (!task.ciRunId || !task.ciAttempt)) candidate.unidentifiedFailure = true;
           independentFailures.set(report.snapshot.runId, receipt?.runId ?? report.snapshot.runId);
           continue;
         }
@@ -1550,14 +1564,15 @@ export function issueTrackingPortfolio(records) {
     });
   }
 
-  const devFailures = [];
+  const devFailures = [], unidentifiedFailures = [];
   for (const [repository, entry] of developingByRepo) {
     for (const group of entry.groups) {
       for (const item of group.items) {
         if (item.candidate.validationStatus === 'failed') {
           const report = item.task ? item.candidate.matched : item.candidate.latest;
           const summary = report?.summary;
-          devFailures.push({
+          const target = item.candidate.unidentifiedFailure ? unidentifiedFailures : devFailures;
+          target.push({
             repository,
             issue: group.issue,
             title: group.title,
@@ -1619,6 +1634,7 @@ export function issueTrackingPortfolio(records) {
     triage: {
       mainlineAlerts,
       devFailures,
+      unidentifiedFailures,
       pendingReviews,
       patrolAlerts,
     },
@@ -1636,7 +1652,8 @@ export function governanceTrackingSummary(records, repository, sharedPortfolio) 
     : mainSummary.hasFailure ? '失败'
       : mainSummary.total > 0 && mainSummary.passed === mainSummary.total ? '通过' : '待核实';
   const devGroups = repositoryEntry(portfolio.developingByRepo, repository)?.groups ?? [];
-  const failedDevCount = devGroups.filter(g => g.validationStatus === 'failed').length;
+  const failedDevCount = devGroups.filter(g => g.items.some(item =>
+    item.candidate.validationStatus === 'failed' && !item.candidate.unidentifiedFailure)).length;
   const pendingReviewCount = (repositoryEntry(portfolio.pendingReviewByRepo, repository) ?? []).length;
   const local = portfolio.localMainlines.find(row => sameRepository(row.repository, repository)) ?? null;
   const isMainlineCheckout = Boolean(local && local.checkoutRole === 'mainline-checkout' && !local.isLinkedWorktree);

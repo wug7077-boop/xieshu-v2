@@ -54,7 +54,7 @@ export function inspectLocalMainline(root, {repository, defaultBranch = null, re
     const isLinkedWorktree = gitDir !== commonDir;
     const branch = git(resolved, 'branch', '--show-current').trim() || null;
     const headSha = git(resolved, 'rev-parse', '--verify', 'HEAD^{commit}').trim();
-    const porcelain = git(resolved, 'status', '--porcelain').trim();
+    const porcelain = git(resolved, 'status', '--porcelain', '--untracked-files=normal').trim();
     const dirtyCount = porcelain ? porcelain.split(/\r?\n/).filter(Boolean).length : 0;
     const dirty = dirtyCount > 0;
     const common = {...base, branch, headSha, dirty, dirtyCount, isLinkedWorktree};
@@ -79,6 +79,10 @@ export function inspectLocalMainline(root, {repository, defaultBranch = null, re
     } catch {
       return {...common, checkoutRole: 'mainline-checkout', syncStatus: 'unknown',
         reason: '本地对象库不含远程主线提交（未自动拉取）'};
+    }
+    if (remoteHeadSha !== headSha && git(resolved, 'rev-parse', '--is-shallow-repository').trim() === 'true') {
+      return {...common, checkoutRole: 'mainline-checkout', syncStatus: 'unknown',
+        reason: '浅克隆历史不完整，无法核实领先和落后数量'};
     }
     const counts = git(resolved, 'rev-list', '--left-right', '--count', `${remoteHeadSha}...${headSha}`).trim();
     const match = /^(\d+)\s+(\d+)$/.exec(counts);

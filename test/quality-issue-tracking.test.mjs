@@ -15,7 +15,7 @@ import {singlePrDeliveryFlow} from '../src/control/orchestrator/flows/single-pr-
 import {deliveryFromRun,readCheckouts,readWork,writeCheckouts,writeWork} from '@xieshu-v2/quality-runtime/work';
 import {businessBaselineIndex} from '../packages/quality-center/src/business-baseline.mjs';
 import {selectQualityRuns} from '../packages/quality-center/client/projection.js';
-import {normalizeSnapshot,bindDelivery,deliveryKey,qualityRecordFile,readQualityRecords,writeMainline} from '@xieshu-v2/quality-center/records';
+import {normalizeBusinessBaseline,normalizeSnapshot,bindDelivery,deliveryKey,qualityRecordFile,readQualityRecords,writeMainline} from '@xieshu-v2/quality-center/records';
 import {renderOffline} from '@xieshu-v2/quality-center/offline';
 import {taskStageLabel,candidateDiff,dataFreshness,describeRunCandidateMatch,evaluateTaskCandidate,governanceTrackingSummary,issueTrackingPortfolio,localMainlineList,verifyMergedDelivery} from '@xieshu-v2/quality-center/issue-tracking';
 import {candidateDiffPanel,contextLinks,developingView,freshnessBanner,historyIssuesPanel,issueContextBar,localMainlinePanel,postMergeReviewPanel,triagePanel,viewModeBar} from '../packages/quality-center/client/issue-tracking-ui.js';
@@ -450,6 +450,50 @@ test('AC5: 合入后待主线复核逐项校验、范围缩小/移除/缺整文�
   const okVer = verifyMergedDelivery(mergedTask, baseRecords);
   assert.equal(okVer.status, 'verified');
   assert.equal(okVer.archived, true);
+  for (const [renamed, expected] of [[null,'verified'], ['c.edge','review'], ['c.ok','verified']]) {
+    const baseline = makeBaseline();
+    delete baseline.digest;
+    baseline.features[1].requirements[0].defect = '#518';
+    if (renamed) baseline.cases.find(c => c.id === renamed).name = 'prior name';
+    const records = {...baseRecords, businessBaselines:[normalizeBusinessBaseline(baseline)]};
+    const result = verifyMergedDelivery(mergedTask,records);
+    assert.equal(result.status,expected,JSON.stringify(result));
+    assert.equal(result.archived,expected === 'verified');
+    assert.equal(governanceTrackingSummary(records,mergedTask.repository)?.pendingReviewCount ?? 0,Number(expected !== 'verified'));
+    if (renamed === 'c.edge') assert.match(result.checks.find(c => c.kind === 'business').detail,/c.edge.*名称/);
+  }
+  for (const [enumerated, ambiguous, failed, expected] of [
+    [2, false, false, 'verified'], [3, false, false, 'review'],
+    [2, true, false, 'review'], [3, false, true, 'reopened'],
+  ]) {
+    const [before, candidate, after] = [beforeMain, candidatePass, afterMainPass].map(row => {
+      const report = structuredClone(row);
+      delete report.catalog.quality;
+      return report;
+    });
+    before.files[0].enumerated = enumerated;
+    candidate.files[0].wholeFile = false;
+    delete candidate.files[0].enumerated;
+    if (ambiguous) {
+      const selectors = after.governance.scan.testSelectors.files[0];
+      selectors.ambiguous = [selectors.matched.pop()];
+    }
+    if (failed) {
+      after.files[0].success = false;
+      after.files[0].results[1].status = 'fail';
+    }
+    const snapshots = [before,candidate,after].map(row => normalizeSnapshot(row));
+    const records = {...baseRecords,snapshots,deliveries:[bindDelivery(snapshots[1], ARTIFACT_DIGEST)]};
+    const result = verifyMergedDelivery(mergedTask,records);
+    assert.equal(result.status,expected,JSON.stringify(result));
+    assert.equal(result.archived,expected === 'verified');
+    assert.equal(governanceTrackingSummary(records,mergedTask.repository)?.pendingReviewCount ?? 0,Number(expected !== 'verified'));
+    if (expected === 'review') {
+      const check = result.checks.find(c => c.id === 'c.edge');
+      assert.equal(check.status,'incomplete');
+      assert.match(check.detail,ambiguous ? /选择器/ : /动态/);
+    }
+  }
   const conflict = structuredClone(afterMainPass);
   conflict.catalog.repository = 'Acme/Alpha';
   conflict.files[0].success = false;
@@ -686,7 +730,14 @@ test('AC6: 本地主线真实 Git 检出支持非 main 默认分支、同步/领
   assert.equal(aheadDirty.behind, 0);
   assert.equal(aheadDirty.dirty, true);
   assert.equal(aheadDirty.dirtyCount, 1);
+  git(repoDir,'config','status.showUntrackedFiles','no');
+  assert.equal(git(repoDir,'status','--porcelain'),'');
+  const hidden = inspectLocalMainline(repoDir,{repository:'acme/non-main',defaultBranch:'trunk',remoteHeadSha:sha2});
+  assert.equal(hidden.dirty,true);
+  assert.equal(hidden.dirtyCount,1);
   await rm(join(repoDir, 'dirty.txt'));
+  assert.equal(inspectLocalMainline(repoDir,{repository:'acme/non-main',defaultBranch:'trunk',remoteHeadSha:sha2}).dirty,false);
+  git(repoDir,'config','--unset','status.showUntrackedFiles');
 
   // 3. Behind when remote is ahead (sha2) and local checked out at sha1 on trunk
   git(repoDir, 'branch', 'remote-tip', sha2);
@@ -695,6 +746,19 @@ test('AC6: 本地主线真实 Git 检出支持非 main 默认分支、同步/领
   assert.equal(behind.syncStatus, 'behind');
   assert.equal(behind.behind, 1);
   assert.equal(behind.ahead, 0);
+
+  // Both endpoints exist in this genuine depth-one clone, but ancestry is cut.
+  const shallow = join(dir,'shallow');
+  git(dir,'clone','--depth=1','--no-single-branch','file://' + repoDir,shallow);
+  git(shallow,'remote','set-url','origin','https://github.com/acme/non-main.git');
+  assert.equal(git(shallow,'rev-parse','--is-shallow-repository'),'true');
+  assert.equal(git(shallow,'cat-file','-t',sha2),'commit');
+  assert.match(git(shallow,'rev-list','--left-right','--count',sha2 + '...' + sha1),/^1\s+1$/);
+  const inspect = remoteHeadSha => inspectLocalMainline(shallow,{repository:'acme/non-main',defaultBranch:'trunk',remoteHeadSha});
+  const partial = inspect(sha2);
+  assert.deepEqual([partial.syncStatus,partial.ahead,partial.behind],['unknown',null,null]);
+  assert.match(partial.reason,/浅克隆/);
+  assert.equal(inspect(sha1).syncStatus,'synced');
 
   // 4. Diverged
   await writeFile(join(repoDir, 'b.txt'), 'diverge\n');
@@ -1564,6 +1628,22 @@ test('R08/R09/R10: 整改任务核实真实候选与新增用例保护、仅 fin
     mergeSha: SHA_M, mergeState: 'merged', finishedAt: '2026-12-10T03:00:00.000Z',
   });
 
+  for (const ambiguous of [true,false]) {
+    const source = structuredClone(srcMain);
+    const main = structuredClone(mainComplete);
+    if (ambiguous) {
+      const selectors = main.governance.scan.testSelectors.files[0];
+      selectors.ambiguous = selectors.matched.splice(1,1);
+    } else source.files[0].enumerated = 4;
+    const records = {snapshots:[source,remCand,main], deliveries:[bindDelivery(remCand,ARTIFACT_DIGEST)],
+      mainlines:[{repository:remEntry.repository, branch:'main', headSha:SHA_M, observedAt:main.startedAt, status:'verified'}],
+      remediation:{tasks:[remEntry]},work:{deliveries:[remWorkTask]},issues:[]};
+    for (const result of [verifyMergedDelivery(remWorkTask,records),remediationBoard(records,remEntry.repository).tasks[0].verification]) {
+      assert.equal(result.status,'review',JSON.stringify(result));
+      assert.equal(result.checks[0].status,'incomplete');
+      assert.match(result.checks[0].detail,ambiguous ? /选择器/ : /动态/);
+    }
+  }
   for (const [main, receipts, expected] of [
     [mainComplete, [], 'review'], [mainDropped, [remCand], 'review'], [mainComplete, [remCand], 'verified'],
   ]) {
@@ -2228,6 +2308,27 @@ test('第三轮：托管失败、重测意图和实测提交按控制端证据�
     const records = {...data(reports), work: {deliveries: [task]}};
     assert.equal(issueTrackingPortfolio(records).triage.devFailures.length, 1);
     assert.equal(governanceTrackingSummary(records, repository).failedDevCount, 1);
+    const red = ['501','502'].map(runId => normalizedReport({runId:'report-' + runId, headSha:SHA_M,
+      statuses:{'c.edge':'fail'},ci:{trigger:'pull_request',shards:1,delivery:{...delivery,runId}}}));
+    const newer = normalizedReport({runId:'rerun-501',headSha:SHA_M,ci:{trigger:'approved_retest',shards:1,
+      delivery:{...delivery,runId:'501',attempt:2}}});
+    const old = normalizedReport({runId:'old',headSha:SHA_M,statuses:{'c.edge':'fail'},
+      ci:{trigger:'pull_request',shards:1,delivery:{...delivery,headSha:SHA_D}}});
+    const historical = issueTrackingPortfolio({...data([old,red[0],newer]),work:{deliveries:[task]}});
+    assert.deepEqual(historical.triage.devFailures.map(f=>f.runId),[null]);
+    for (const [owner, rows] of [[task,red.slice(0,1)],[task,red],[{...task,ciRunId:501,ciAttempt:1},red]]) {
+      const view = issueTrackingPortfolio({...data(rows),work:{deliveries:[owner]}});
+      const failures = view.triage.devFailures;
+      assert.deepEqual(failures.map(f => f.runId).sort(), rows.map(row => row.runId));
+      assert.equal(view.triage.unidentifiedFailures.length,Number(!owner.ciRunId));
+      for (const item of failures) {
+        assert.equal(item.taskId,owner.ciRunId && item.runId === 'report-501' ? owner.runId : null);
+        assert.equal(item.failedCases[0].id,'c.edge');
+        assert.ok(triagePanel(view,'dev-failed').includes(item.runId));
+        assert.ok(developingView(view).includes(item.runId));
+      }
+      if (!owner.ciRunId) assert.match(triagePanel(view,'dev-failed'),/CI 已失败，运行号或尝试号待核对/);
+    }
   }
 });
 
