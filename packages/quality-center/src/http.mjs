@@ -2,7 +2,7 @@ import { entries, withNavigation } from '@xieshu-v2/workbench-shell';
 import { createControlPage } from '@xieshu-v2/workbench-shell/control-page';
 import { qualityScopes, recordIssues, selectQualityRuns } from '../client/projection.js';
 import { businessSummary } from '../client/impact.js';
-import { governanceTrackingSummary } from '../client/issue-tracking.js';
+import { governanceTrackingSummary, issueTrackingPortfolio } from '../client/issue-tracking.js';
 import { repositoryId } from './catalog.mjs';
 import { ruleLinkSummary } from './rule-links.mjs';
 
@@ -58,8 +58,10 @@ function projectList(records) {
     extraRepos.push(repo);
   }
   const allScopes = [...scopes, ...extraRepos.map(repository => ({repository, ...selectQualityRuns(records, repository)}))];
+  const portfolio = records.work || records.checkouts || records.remediation?.tasks?.length
+    ? issueTrackingPortfolio(records) : null;
   const projects = allScopes.map(scope => {
-    const tracking = governanceTrackingSummary(records, scope.repository);
+    const tracking = governanceTrackingSummary(records, scope.repository, portfolio);
     return {...governanceScope(scope.repository, scope, tracking), hasBaseline: baselines.has(scope.repository)};
   });
   const issues = records.issues.length;

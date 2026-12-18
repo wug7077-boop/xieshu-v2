@@ -260,84 +260,60 @@ export function evaluateTaskCandidate(task, repoSnapshots, records, {defaultBran
       validationStatus = 'stale-candidate';
       matchState = 'mismatch';
       matchNote = `最新已核对 PR 报告覆盖旧候选 ${trusted[0].candidateSha.slice(0, 9)}，与当前候选 ${taskSha.slice(0, 9)} 不符，旧绿灯不能代表新候选`;
+    } else if (!taskCiRunId || !taskCiAttempt) {
+      validationStatus = 'unverified';
+      matchState = 'unverified';
+      matchNote = '任务还未确认 CI 运行号和尝试号，报告仅供核对';
     } else {
-      let runMatched = shaMatched;
-      let runConflict = false;
-      if (taskCiRunId) {
-        runMatched = shaMatched.filter(item => item.delivery?.runId != null && String(item.delivery.runId) === taskCiRunId);
-      } else {
-        const distinctRuns = new Set(shaMatched.map(item => item.delivery?.runId != null ? String(item.delivery.runId) : ''));
-        if (distinctRuns.size > 1 || distinctRuns.has('')) runConflict = true;
-      }
-
-      if (runConflict) {
-        validationStatus = 'unverified';
-        matchState = 'unverified';
-        matchNote = '当前候选存在多个或缺少运行号的 CI 报告且任务未绑定运行号，留待核对并保留历史';
-      } else if (!runMatched.length) {
+      const runMatched = shaMatched.filter(item => String(item.delivery.runId) === taskCiRunId);
+      const attemptMatched = runMatched.filter(item => item.delivery.attempt === taskCiAttempt);
+      if (!runMatched.length) {
         validationStatus = 'unverified';
         matchState = 'mismatch';
         matchNote = `当前候选 PR 报告的 CI 运行号与任务已知运行 #${taskCiRunId} 不符，留待核对并保留历史`;
+      } else if (runMatched.some(item => !Number.isSafeInteger(item.delivery.attempt) ||
+          item.delivery.attempt < 1 || item.delivery.attempt > taskCiAttempt)) {
+        // The task view can lag behind a rerun. An older matching green is no longer authoritative.
+        validationStatus = 'unverified';
+        matchState = 'mismatch';
+        matchNote = `CI 报告尝试号无效或已超过任务记录的第 ${taskCiAttempt} 次，等待同步核对`;
+      } else if (!attemptMatched.length) {
+        validationStatus = 'stale-candidate';
+        matchState = 'mismatch';
+        matchNote = `仅有旧 CI 尝试的报告，当前任务已进入尝试 #${taskCiAttempt}，重跑旧绿灯不能代表当前尝试`;
+      } else if (attemptMatched.length > 1) {
+        validationStatus = 'unverified';
+        matchState = 'unverified';
+        matchNote = '同一 CI 运行与尝试存在多份冲突报告，不能按时间代选，留待核对';
       } else {
-        let attemptMatched = [];
-        if (taskCiAttempt != null) {
-          attemptMatched = runMatched.filter(item => item.delivery?.attempt === taskCiAttempt);
-        } else {
-          const validAttempts = runMatched.map(item => item.delivery?.attempt).filter(a => Number.isSafeInteger(a) && a > 0);
-          if (validAttempts.length === runMatched.length && validAttempts.length > 0) {
-            const maxAttempt = Math.max(...validAttempts);
-            attemptMatched = runMatched.filter(item => item.delivery.attempt === maxAttempt);
-          }
-        }
-
-        if (!attemptMatched.length) {
-          const observedAttempts = runMatched.map(item => item.delivery?.attempt).filter(a => Number.isSafeInteger(a) && a > 0);
-          if (taskCiAttempt != null && observedAttempts.length === runMatched.length &&
-              observedAttempts.every(a => a < taskCiAttempt)) {
-            validationStatus = 'stale-candidate';
-            matchState = 'mismatch';
-            matchNote = `仅有旧 CI 尝试 #${Math.max(...observedAttempts)} 的报告，当前任务已进入尝试 #${taskCiAttempt}，重跑旧绿灯不能代表当前尝试`;
-          } else {
-            validationStatus = 'unverified';
-            matchState = 'mismatch';
-            matchNote = taskCiAttempt != null
-              ? `PR 报告 CI 尝试号与任务已知尝试 #${taskCiAttempt} 不一致，留待核对并保留历史`
-              : 'PR 报告缺少有效 CI 尝试号，留待核对并保留历史';
-          }
-        } else if (attemptMatched.length > 1) {
+        matched = attemptMatched[0];
+        const sourceDegraded = Boolean(records.work?.invalid || records.work?.truncated || recordIssues(records, task.repository).length);
+        if (matched.summary.hasFailure) {
+          validationStatus = 'failed';
+          matchState = 'matched';
+          matchNote = matched.summary.failedCount > 0 && matched.summary.failedFiles > 0
+            ? `当前候选匹配，存在 ${matched.summary.failedCount} 条失败用例与 ${matched.summary.failedFiles} 个失败测试文件`
+            : matched.summary.failedCount > 0
+              ? `当前候选匹配，存在 ${matched.summary.failedCount} 条失败用例`
+              : `当前候选匹配，测试文件运行失败（${matched.summary.failedFileList.join('、')}）`;
+        } else if (matched.snapshot.dirty || matched.snapshot.checkoutChanged) {
+          validationStatus = 'unstable';
+          matchState = 'unstable';
+          matchNote = '采集时检出有本地修改或版本变化，不能代表当前候选';
+        } else if (sourceDegraded) {
           validationStatus = 'unverified';
           matchState = 'unverified';
-          matchNote = '同一 CI 运行与尝试存在多份冲突报告，不能按时间代选，留待核对';
+          matchNote = '任务或测试来源存在异常或截断，无法确认同仓唯一绑定，暂不显示当前通过';
+        } else if (matched.summary.total === 0 || matched.summary.passed < matched.summary.total) {
+          validationStatus = 'review';
+          matchState = 'matched';
+          matchNote = matched.summary.total === 0
+            ? '当前候选匹配，但清单缺少已登记用例，需核实'
+            : `当前候选匹配，但仍有 ${matched.summary.total - matched.summary.passed} 条未取得通过证据`;
         } else {
-          matched = attemptMatched[0];
-          const sourceDegraded = Boolean(records.work?.invalid || records.work?.truncated || recordIssues(records, task.repository).length);
-          if (matched.summary.hasFailure) {
-            validationStatus = 'failed';
-            matchState = 'matched';
-            matchNote = matched.summary.failedCount > 0 && matched.summary.failedFiles > 0
-              ? `当前候选匹配，存在 ${matched.summary.failedCount} 条失败用例与 ${matched.summary.failedFiles} 个失败测试文件`
-              : matched.summary.failedCount > 0
-                ? `当前候选匹配，存在 ${matched.summary.failedCount} 条失败用例`
-                : `当前候选匹配，测试文件运行失败（${matched.summary.failedFileList.join('、')}）`;
-          } else if (matched.snapshot.dirty || matched.snapshot.checkoutChanged) {
-            validationStatus = 'unstable';
-            matchState = 'unstable';
-            matchNote = '采集时检出有本地修改或版本变化，不能代表当前候选';
-          } else if (sourceDegraded) {
-            validationStatus = 'unverified';
-            matchState = 'unverified';
-            matchNote = '任务或测试来源存在异常或截断，无法确认同仓唯一绑定，暂不显示当前通过';
-          } else if (matched.summary.total === 0 || matched.summary.passed < matched.summary.total) {
-            validationStatus = 'review';
-            matchState = 'matched';
-            matchNote = matched.summary.total === 0
-              ? '当前候选匹配，但清单缺少已登记用例，需核实'
-              : `当前候选匹配，但仍有 ${matched.summary.total - matched.summary.passed} 条未取得通过证据`;
-          } else {
-            validationStatus = 'passed';
-            matchState = 'matched';
-            matchNote = '受测提交、候选 SHA 与 CI 运行/尝试均与当前任务一致，已登记用例全部通过';
-          }
+          validationStatus = 'passed';
+          matchState = 'matched';
+          matchNote = '受测提交、候选 SHA 与 CI 运行/尝试均与当前任务一致，已登记用例全部通过';
         }
       }
     }
@@ -685,6 +661,8 @@ export function candidateDiff(current, records, {baseRun = null} = {}) {
       unavailableReason = '对照轮次不属于同一仓库';
     } else if (baseRun.runId === current.runId) {
       unavailableReason = '不能与同一轮次自身对比';
+    } else if (!isEarlier(current, baseRun)) {
+      unavailableReason = '手动对照须选择同仓更早轮次';
     } else {
       baseline = baseRun;
       comparisonSource = baseRun === scope.reference ? 'mainline' : 'manual';
@@ -1130,6 +1108,7 @@ export function issueTrackingPortfolio(records) {
 
     // Unattached development / PR snapshots appear in developing as fallback PR or branch entries,
     // never guessed onto an Issue by branch name, timestamp, or SHA, and never shown as passed.
+    const terminalPRs = new Set([...mergedTasks, ...closedTasks].map(t => t.pr).filter(Boolean));
     const orphanMap = new Map();
     for (const snapshot of repoSnapshots) {
       if (claimedSnapshots.has(snapshot.runId)) continue;
@@ -1137,6 +1116,10 @@ export function issueTrackingPortfolio(records) {
       if (kind !== 'development' && kind !== 'pr') continue;
       if (kind === 'development' && defaultBranch && snapshot.round?.branch === defaultBranch) continue;
       const info = candidateShaOf(snapshot, records);
+      // A pinned report for a completed PR belongs to review or history even when no active task claims it.
+      if (info.deliverySource === 'pinned' && info.delivery.event === 'pull_request' &&
+          sameKey(info.delivery.repository, repository) && info.delivery.testedSha === snapshot.headSha &&
+          terminalPRs.has(info.pr)) continue;
       const key = info.pr ? `pr:${info.pr}` : `branch:${snapshot.round?.branch ?? snapshot.runId}`;
       const list = orphanMap.get(key) ?? [];
       list.push({snapshot, linkKind: kind === 'pr' ? (info.deliverySource === 'pinned' ? 'pinned-pr' : 'project-pr') : 'branch-local', ...info, summary: snapshotSummary(snapshot)});
@@ -1336,10 +1319,10 @@ export function issueTrackingPortfolio(records) {
 
 // Compact per-repository tracking summary for repo-governance (AC7).
 // Formal quality conclusion remains remote-mainline only.
-export function governanceTrackingSummary(records, repository) {
+export function governanceTrackingSummary(records, repository, sharedPortfolio) {
   const hasWork = Boolean(records.work || records.checkouts || records.remediation?.tasks?.length);
   if (!hasWork) return null;
-  const portfolio = issueTrackingPortfolio(records);
+  const portfolio = sharedPortfolio ?? issueTrackingPortfolio(records);
   const scope = selectQualityRuns(records, repository);
   const mainSnap = scope.status === 'ready' ? scope.reference : null;
   const mainSummary = mainSnap ? snapshotSummary(mainSnap) : null;

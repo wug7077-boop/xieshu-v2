@@ -360,6 +360,8 @@ test('AC3/AC4: 候选换版旧绿灯失效、上下文链接在线/离线分离�
     statuses: {'c.ok': 'fail', 'c.new': 'pass'},
   });
   const diff = candidateDiff(devRegressed, {...recordsMoved, snapshots: [mainOk, devRegressed]});
+  assert.equal(candidateDiff(mainOk, recordsMoved, {baseRun: devRegressed}).comparable, false);
+  assert.equal(candidateDiff(devRegressed, recordsMoved, {baseRun: mainOk}).comparable, true);
   assert.equal(diff.comparable, true);
   assert.equal(diff.comparisonSource, 'mainline');
   assert.deepEqual(diff.addedCases.map(c => c.id), ['c.new']);
@@ -430,6 +432,14 @@ test('AC5: 合入后待主线复核逐项校验、范围缩小/移除/缺整文�
   const okVer = verifyMergedDelivery(mergedTask, baseRecords);
   assert.equal(okVer.status, 'verified');
   assert.equal(okVer.archived, true);
+  for (const terminal of [mergedTask, makeDelivery({status: 'cancelled'})]) {
+    const records = {...baseRecords, work: {...baseRecords.work, deliveries: [terminal]}};
+    const portfolio = issueTrackingPortfolio(records);
+    assert.equal(portfolio.historyByRepo.get(terminal.repository).length, 1);
+    assert.equal(portfolio.developingByRepo.has(terminal.repository), false,
+      '已归档或取消的 PR 不得作为无归属开发轮次重复出现');
+    assert.equal(governanceTrackingSummary(records, terminal.repository)?.developingCount ?? 0, 0);
+  }
 
   // 2. Scoped failure path: original issue case c.edge fails on mainline -> reopened (back to pending).
   const afterMainFail = makeSnapshot({
@@ -859,7 +869,11 @@ test('AC3/AC7: 页面端到端交互——从顶部四项下钻、切开发中�
       checkedAt: '2026-12-10T03:00:00.000Z',
       truncated: false,
       projects: [{repository: 'acme/alpha', baseBranch: 'main', state: 'active'}],
-      deliveries: [makeDelivery({runId: 'task-518', issue: 518, pr: 101, branch: 'xieshu/issue-518-a', sha: SHA_B, ciRunId: 501, ciAttempt: 1})],
+      deliveries: [
+        makeDelivery({runId: 'task-518', issue: 518, pr: 101, branch: 'xieshu/issue-518-a', sha: SHA_B, ciRunId: 501, ciAttempt: 1}),
+        makeDelivery({runId: 'waiting-518', issue: 518, pr: 102, branch: 'next', sha: null, ciRunId: null, ciAttempt: null}),
+        makeDelivery({runId: 'old-518', issue: 518, pr: 103, branch: 'old', status: 'cancelled', title: '旧分支'}),
+      ],
     },
   };
   const fetchMock = async () => ({ok: true, json: async () => payload});
@@ -904,6 +918,21 @@ test('AC3/AC7: 页面端到端交互——从顶部四项下钻、切开发中�
   const govTrack = governanceTrackingSummary(payload, 'acme/alpha');
   assert.equal(govTrack.developingCount, 1);
   assert.equal(govTrack.failedDevCount, 1);
+  click('openIssue', JSON.stringify({repo: 'acme/alpha', ticket: 518, workTask: 'waiting-518', branch: 'next'}));
+  assert.match(panel.innerHTML, /暂无测试/);
+  assert.doesNotMatch(panel.innerHTML, /data-candidate-diff|data-candidate-matched="true"|<code>m-1<\/code>/);
+  click('openIssue', JSON.stringify({repo: 'acme/alpha', ticket: 518, workTask: 'old-518', branch: 'old'}));
+  assert.match(panel.innerHTML, /data-issue-context.*旧分支/s);
+  click('openReviewRepo', JSON.stringify({repo: 'acme/alpha', ticket: 518}));
+  assert.match(panel.innerHTML, /<dt>运行号<\/dt><dd>m-1<\/dd>/);
+  assert.doesNotMatch(panel.innerHTML, /data-candidate-diff/);
+  // Jumping to mainline from developing or to a matched local run from local-mainline clears stale view mode.
+  click('viewMode', 'developing');
+  click('roundProject', JSON.stringify(['acme/alpha', 'mainline']));
+  assert.match(panel.innerHTML, /<dt>运行号<\/dt><dd>m-1<\/dd>/);
+  click('viewMode', 'local-mainline');
+  click('portfolioRun', JSON.stringify(['acme/alpha', 'd-1']));
+  assert.match(panel.innerHTML, /<dt>运行号<\/dt><dd>d-1<\/dd>/);
 });
 
 test('AC2/AC3: 候选绑定反例矩阵——control/retry/wrong-run/local-only/missing-head/failed-file/duplicate-pr/future-attempt 与冲突回执', () => {
@@ -934,6 +963,17 @@ test('AC2/AC3: 候选绑定反例矩阵——control/retry/wrong-run/local-only/
     };
     if (scenario === 'retry') task.ciAttempt = 2;
     if (scenario === 'future-attempt') delivery.attempt = 2;
+    if (scenario === 'missing-run') task.ciRunId = null;
+    if (scenario === 'missing-attempt') task.ciAttempt = null;
+    if (scenario === 'newer-failed' || scenario === 'latest-passed') {
+      const newer = {...delivery, attempt: 2};
+      const rerun = makeSnapshot({repository, runId: 'r2', headSha: SHA_B,
+        startedAt: '2026-12-18T01:05:00.000Z', ci: {...row.ci, delivery: newer},
+        fileSuccess: scenario === 'latest-passed'});
+      records.snapshots.push(rerun);
+      records.deliveries.push({repository, runId: rerun.runId, delivery: newer});
+      if (scenario === 'latest-passed') task.ciAttempt = 2;
+    }
     if (scenario === 'wrong-run') task.ciRunId = 124;
     if (scenario === 'duplicate-pr') records.work.tasks.push({...task, taskId: 'two', runId: 'two', issue: 519, branch: 'other'});
     if (scenario === 'missing-head') task.sha = null;
@@ -958,7 +998,9 @@ test('AC2/AC3: 候选绑定反例矩阵——control/retry/wrong-run/local-only/
   assert.equal(control.result.validationStatus, 'passed');
   assert.equal(control.result.matched?.snapshot.runId, 'r1');
 
-  for (const blocked of ['retry', 'wrong-run', 'local-only', 'missing-head', 'duplicate-pr', 'future-attempt', 'duplicate-attempt', 'wrong-tested-sha']) {
+  assert.equal(runScenario('latest-passed').result.matched?.snapshot.runId, 'r2');
+  for (const blocked of ['retry', 'wrong-run', 'local-only', 'missing-head', 'duplicate-pr', 'future-attempt',
+      'duplicate-attempt', 'wrong-tested-sha', 'newer-failed', 'missing-run', 'missing-attempt']) {
     const out = runScenario(blocked);
     assert.notEqual(out.result.validationStatus, 'passed', `${blocked} must never report passed`);
     assert.equal(out.result.matched, null, `${blocked} must not bind authoritative matched candidate`);

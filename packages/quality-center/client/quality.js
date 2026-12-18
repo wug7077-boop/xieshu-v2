@@ -726,11 +726,13 @@ function resolveIssueContext(repository, activeRun) {
 
   let group = null;
   let item = null;
-  if (ticketNum !== null) {
+  if (taskParam) {
+    group = allGroups.find(g => (ticketNum === null || g.issue === ticketNum) &&
+      g.items.some(i => i.task?.runId === taskParam)) ?? null;
+    if (!group) return null;
+  } else if (ticketNum !== null) {
     group = allGroups.find(g => g.issue === ticketNum) ?? null;
-  }
-  if (!group && taskParam) {
-    group = allGroups.find(g => g.items.some(i => i.task?.runId === taskParam)) ?? null;
+    if (!group) return null;
   }
   if (!group && branchParam) {
     group = allGroups.find(g => g.items.some(i => i.branch === branchParam)) ?? null;
@@ -909,7 +911,7 @@ function render() {
   const explicitIssue = params.has('ticket') || params.has('workTask') || params.has('branch');
   // When entering from an Issue without an explicit runId, auto-locate the latest trusted run for that candidate.
   let effectiveParams = params;
-  if (explicitIssue && !params.has('run')) {
+  if (explicitIssue && !params.has('run') && viewMode === 'developing') {
     const provisional = resolveIssueContext(repo, null);
     const defaultRun = provisional?.item?.candidate?.matched?.snapshot
       ?? provisional?.item?.candidate?.latest?.snapshot
@@ -918,6 +920,19 @@ function render() {
       effectiveParams = new URLSearchParams(params);
       effectiveParams.set('run', defaultRun.runId);
       effectiveParams.set('kind', roundKind(defaultRun));
+    } else {
+      current = prior = selection = null;
+      isOverview = false;
+      noteIssues(recordIssues(records, repo));
+      activeIssueContext = provisional;
+      const message = provisional ? '暂无测试，请等待该任务的测试报告。' : '未找到匹配的任务，请核对工单与任务编号。';
+      panel.innerHTML = navigation(requested ?? 'business') +
+        viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(tracking.freshness, {offline: Boolean(offline)}) +
+        (provisional ? issueContextBar({repository: repo, group: provisional.group,
+          selectedItem: provisional.item, current, links: hostLinks, offline: Boolean(offline)}) : '') +
+        empty(message) + button('viewMode', 'developing', '返回开发中');
+      renderNotices();
+      return;
     }
   }
   selection = selectQualityRuns(records,repo,effectiveParams);
@@ -932,7 +947,7 @@ function render() {
     return;
   }
 
-  activeIssueContext = resolveIssueContext(repo, current);
+  activeIssueContext = viewMode === 'mainline' && kind === 'mainline' ? null : resolveIssueContext(repo, current);
   const controls = roundControls(repos);
   const repoModeBar = viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(tracking.freshness, {offline: Boolean(offline)});
   const issueBanner = activeIssueContext
@@ -1133,7 +1148,7 @@ document.querySelector('#quality').addEventListener('click', event => {
   }
   else if (action === 'openReviewRepo') {
     const payload = JSON.parse(value);
-    navigate({repo: payload.repo, tab: 'remediation', kind: 'mainline', ...(payload.ticket != null && {ticket: String(payload.ticket)})},
+    navigate({repo: payload.repo, tab: 'remediation', view: 'mainline', kind: 'mainline', ...(payload.ticket != null && {ticket: String(payload.ticket)})},
       ['run', 'base', ...issueParams, ...filters]);
   }
   else if (action === 'clearIssueContext') {
@@ -1199,7 +1214,7 @@ document.querySelector('#quality').addEventListener('click', event => {
   }
   else if (action === 'roundProject') {
     const [repository,kind] = JSON.parse(value);
-    navigate({repo:repository,kind,tab:'business'},['run','base',...filters]);
+    navigate({repo:repository,kind,tab:'business'},['run','base',...issueParams,...filters]);
   }
   else if (current && (action === 'planFinding' || (action === 'tab' && value === 'plan' && params.get('tab') === 'audit'))) {
     const issue = action === 'planFinding' ? value : panel.querySelector('[data-action=planFinding]')?.dataset.value;
@@ -1226,8 +1241,9 @@ document.querySelector('#quality').addEventListener('click', event => {
   else if (action === 'contract') navigate({tab:'services', contract:value}, filters);
   else if (['portfolioRun','portfolioCase','portfolioPlan','portfolioBusiness','portfolioTasks'].includes(action)) {
     const [repo, run, id] = JSON.parse(value);
+    const snap = records.snapshots.find(s => s.catalog.repository === repo && s.runId === run);
     const tab = {portfolioRun:'audit',portfolioCase:'features',portfolioPlan:'plan',portfolioBusiness:'business',portfolioTasks:'remediation'}[action];
-    navigate({repo, run, tab, ...(id ? {case:id} : {})}, ['base', ...filters]);
+    navigate({repo, run, ...(snap && {kind: roundKind(snap)}), tab, ...(id ? {case:id} : {})}, ['base', 'kind', ...issueParams, ...filters]);
   } else if (action === 'disclosure') {
     el.setAttribute('aria-expanded', String(el.getAttribute('aria-expanded') !== 'true'));
   } else if (action === 'treeRun') {
@@ -1250,7 +1266,7 @@ document.querySelector('#quality').addEventListener('click', event => {
   } else if (action === 'component') navigate({tab:'components', component:value}, ['q','case','variant','level','cell','interfaceGroup']);
   else if (action === 'consumer') {
     const [repo, run, component] = JSON.parse(value);
-    navigate({repo, run, component, tab:'components'}, ['base', ...filters]);
+    navigate({repo, run, component, tab:'components'}, ['base', ...issueParams, ...filters]);
   } else change(action, value);
 });
 dialog.addEventListener('close', () => {
