@@ -1127,14 +1127,17 @@ function renderThread() {
   }
   const drive = byId('thread-drive');
   const driveLabel = driveLabels[driveState?.state];
-  const waitingLabel = !agentStopped && waitingLabelOf(driveState);
+  const idle = !agentStopped && driveState?.state === 'WAITING_HUMAN' && driveState.waiting?.kind === 'idle';
+  const waitingLabel = !agentStopped && !idle && waitingLabelOf(driveState);
   const driveSignature = JSON.stringify([thread.threadId, driveLabel, waitingLabel, driveState?.reason, driveState?.waiting, agentStopped]);
   if (driveSignature !== renderedDrive) {
     renderedDrive = driveSignature;
     drive.className = waitingLabel ? 'thread-drive feedback' : 'thread-drive';
     drive.hidden = !driveLabel;
     drive.replaceChildren();
-    if (waitingLabel) {
+    if (idle) {
+      drive.append(element('span', 'pill', '暂无待办'));
+    } else if (waitingLabel) {
       renderDeliveryWait(drive, thread, driveState, waitingLabel);
     } else if (driveLabel) {
       const tone = agentStopped ? 'is-stopped' : driveState.state.startsWith('WAITING') ? 'is-wait' : 'is-enabled';

@@ -14,6 +14,8 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { remediationRunPath, taskDigest } from '@xieshu-v2/quality-runtime/tasks';
 import { communicationError } from '../../domain/communication.mjs';
+import { reviewAcceptanceIds } from '../../domain/issue-card.mjs';
+import { codingDecisionView } from './flows/coding-decisions.mjs';
 
 const methodNotAllowed = allow => communicationError(405, 'method-not-allowed', '接口不支持该请求方法', { allow });
 
@@ -84,7 +86,16 @@ function redactRunForWorkbench(run) {
     safeContext.investigationScope={objective:safeContext.investigationScope.objective};
   }
   if (safeContext.delivery) {
-    const { reviewCard, candidateEvidence, ...delivery } = safeContext.delivery;
+    // The browser can join this identity to an independently approved card in
+    // project-admin. Do not forward the coder's private snapshot or evidence.
+    const { reviewCard, candidateEvidence, agreement, ...delivery } = safeContext.delivery;
+    if (run.flowType === 'single-pr-delivery' && /^[a-f0-9]{64}$/.test(reviewCard?.revision ?? '') &&
+        typeof reviewCard.acceptance === 'string') {
+      delivery.agreement = {
+        revision: reviewCard.revision,
+        criteria: reviewAcceptanceIds(reviewCard).filter(id => /^AC[1-9]\d*$/.test(id)),
+      };
+    }
     safeContext.delivery = delivery;
   }
   return { ...run, context: safeContext };
@@ -93,6 +104,9 @@ function redactRunForWorkbench(run) {
 // Old approval cards asserted a review pass even for skipped or waived reviews.
 // Correct the projection of still-actionable cards without rewriting the journal.
 function currentWait(wait, store) {
+  if (wait.status === 'open' && wait.kind === 'user_input' && wait.stepId === 'coding') {
+    return codingDecisionView(wait, store.getRun(wait.runId));
+  }
   if (wait.status !== 'open' || wait.stepId !== 'awaiting_approval' || wait.kind !== 'approval' ||
       !wait.card || wait.card.reviewStatus || !wait.binding?.pr) return wait;
   const run = store.getRun(wait.runId);

@@ -186,13 +186,8 @@ dialog::backdrop { background: rgba(20, 44, 33, 0.42); }
   .sheet-head, .sheet-body, .sheet-foot { padding: 14px; }
 }
 
-.hub-grid,.hub-metrics {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
-.hub-metrics {grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:16px}
-.hub-metrics:empty {display:none}
-.hub-metric {position:relative;display:grid;gap:4px;padding:16px 20px;color:var(--muted);border-top:3px solid var(--accent-ring)}
-.hub-metric strong {font-size:26px;font-variant-numeric:tabular-nums;color:var(--ink)}
-.hub-metric.attention {border-top-color:#d7b580}
-a.hub-metric:hover,.hub-row[href]:hover {text-decoration:none;background:var(--soft)}
+.hub-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.hub-row[href]:hover {text-decoration:none;background:var(--soft)}
 .hub-more {color:var(--link);font-weight:600;font-size:12px}
 .hub-body {padding:6px 16px}
 .hub-row,.hub-action {display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:64px;padding:12px 0;color:var(--text);overflow-wrap:anywhere}
@@ -227,7 +222,6 @@ a.hub-metric:hover,.hub-row[href]:hover {text-decoration:none;background:var(--s
 }
 @media(max-width:880px) {
   .hub-grid {grid-template-columns:1fr}
-  .hub-metrics {grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
   .project-tabs {gap:0}
   .project-tabs .btn {padding:0 6px}
   .directory .repo {grid-template-columns:1fr 1fr;gap:8px}

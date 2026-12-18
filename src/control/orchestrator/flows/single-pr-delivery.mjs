@@ -1,3 +1,4 @@
+import { actOnCodingDecision, blockedCoder, codingTransition, validateCodingDecision } from './coding-decisions.mjs';
 import { SHA_PATTERN, isReviewProtocolError, reviewProtocolWait, validateWaitResolution } from '../../../platform/contracts/orchestration.mjs';
 import { reviewAcceptanceIds } from '../../../domain/issue-card.mjs';
 import { validReviewChecks } from '../../../domain/issue-review.mjs';
@@ -112,6 +113,7 @@ function resetForStage(fromStageId, extra = {}) {
 export const singlePrDeliveryFlow = {
   type: 'single-pr-delivery',
   version: 1,
+  validateResolution: validateCodingDecision,
 
   initialPlan(input, configSnapshot = {}) {
     const maxReviewRounds = input.maxReviewRounds ?? configSnapshot.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS;
@@ -188,13 +190,18 @@ export const singlePrDeliveryFlow = {
     if (step.stepId === 'coding') {
       requireAdapter(orca, 'orca');
       if (!coderSession) return { status: 'failed', error: { message: '缺少执行会话句柄' } };
+      if (ctx.codingDecision) {
+        return actOnCodingDecision({run, step, session:coderSession, store, orca, withPool, signal,
+          reset: () => resetForStage('coding')});
+      }
       if (ctx.pendingFeedback) {
-        await withPool('orca', () => orca.send({
+        const receipt = await withPool('orca', () => orca.send({
           store, session: coderSession,
           subject: ctx.pendingFeedback.subject,
           body: ctx.pendingFeedback.body,
           opKey: ctx.pendingFeedback.opKey,
         }));
+        if (receipt?.pending) return {status:'wait', keepAttempt:true, retryAfterMs:3_000};
         store.updateRun(run.runId, { context: { ...store.getRun(run.runId).context, pendingFeedback: null } });
       }
       const obs = await withPool('orca', () => orca.observe({
@@ -202,23 +209,8 @@ export const singlePrDeliveryFlow = {
       }));
       if (obs.state === 'working') return { status: 'wait', keepAttempt: true, retryAfterMs: 3_000 };
       if (obs.state === 'stopped' || obs.state === 'stuck') {
-        return {
-          status: 'wait',
-          escalateToParent: { role: 'coder', reason: obs.reason ?? obs.state },
-          wait: {
-            kind: 'user_input',
-            binding: { reason: obs.reason, sessionId: coderSession.sessionId },
-            card: {
-              title: `执行会话异常/阻塞：${ctx.title}`,
-              summary: obs.reason,
-              binding: { runId: run.runId, sessionId: coderSession.sessionId },
-              actions: [
-                { id: 'resume', label: '原会话继续观察', style: 'primary' },
-                { id: 'cancel', label: '取消交付', style: 'danger' },
-              ],
-            },
-          },
-        };
+        const wait = blockedCoder(run, coderSession, obs.reason ?? obs.state, obs.state === 'stopped');
+        return { status:'wait', escalateToParent:{ role:'coder', reason:wait.binding.reason }, wait };
       }
       if (obs.state === 'candidate') {
         // Ignore stale duplicate candidate already rejected in repairHistory.
@@ -588,8 +580,7 @@ export const singlePrDeliveryFlow = {
       const { stepId, wait } = trigger;
       const res = wait.resolution ?? {};
       if (wait.kind === 'user_input' && stepId === 'coding') {
-        if (res.action === 'cancel') return { failRun: { reason: 'cancelled-after-worker-block' } };
-        return { addSteps: resetForStage('coding') };
+        return codingTransition(run,wait,extra => resetForStage('coding', extra));
       }
       if (isReviewProtocolError(wait)) {
         if (res.action === 'cancel') return {cancelRun:{actor:wait.resolvedBy,reason:'review-protocol-cancelled'}};

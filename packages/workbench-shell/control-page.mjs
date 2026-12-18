@@ -24,7 +24,7 @@ async function readJson(req) {
   }
 }
 
-export function createControlPage({ origin, mount, assets, client, label, navigation, proxy, stream, renderHtml = withNavigation }) {
+export function createControlPage({ origin, mount, assets, client, label, navigation, proxy, stream, activityStream, renderHtml = withNavigation }) {
   const host = new URL(origin).host;
   return async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
@@ -48,6 +48,7 @@ export function createControlPage({ origin, mount, assets, client, label, naviga
         return json(404, { error: '路径不存在' });
       }
       const route = pathname.slice(mount.length + 1);
+      if (route === 'api/activity/stream' && activityStream) return await activityStream(req, res, search);
       if (route === 'api/events' && stream) return await stream(req, res, search);
       if (route.startsWith('api/')) {
         const { status, body, allow } = await proxy({

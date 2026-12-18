@@ -161,7 +161,12 @@ export function createOrchestrator({
   }
 
   function resolveWait(waitId, resolution, resolvedBy = 'human') {
-    const result = store.resolveWait(waitId, resolution, resolvedBy);
+    const result = store.transaction(() => {
+      const wait = store.getWait(waitId);
+      const run = wait && store.getRun(wait.runId);
+      if (run) registry.get(run.flowType)?.validateResolution?.(wait, run, resolution, store);
+      return store.resolveWait(waitId, resolution, resolvedBy);
+    });
     nudge();
     return result;
   }

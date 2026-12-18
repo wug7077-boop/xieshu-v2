@@ -1,4 +1,33 @@
 {
+  "test/activity-feed.test.mjs": {
+    "component": "bus4330",
+    "feature": "通信服务",
+    "title": "跨仓事件、订阅和待办权限",
+    "selectors": {
+      "reg.f8dc1c391c54": "activity merges runs, messages and decisions with stable keyset pages and complete pending work",
+      "reg.ccf6975dd960": "investigation requests with and without threads are current only for the selected draft version",
+      "reg.6a21a3c91d3a": "activity is restricted to operator/workbench business scopes before pagination",
+      "reg.254e32b5729c": "SSE invalidation is scope-safe across reconnection, narrowing and revocation",
+      "reg.e70e036842e5": "same-origin proxy conveys the new snapshot, replies and resume id and unload aborts the stream",
+      "reg.296d735769c2": "审查协议故障在事件流和任务对话保持可见，只能前往原等待处理"
+    }
+  },
+  "test/activity-workbench.test.mjs": {
+    "component": "projectAdmin",
+    "feature": "项目管理",
+    "title": "事件流、通知定位和多端答复",
+    "selectors": {
+      "reg.195f82ee27e4": "跨仓同号工单和多次执行按任务过滤，历史与待办重叠时仅保留一个原决定",
+      "reg.8043ba3d782b": "旧通知已在其他端处理、越权或未加载时，不自动展示另一条待办的操作",
+      "reg.4274cad12f3b": "事件深链绑定仓库、执行与等待号，原始消息指向对应会话与序号，不生成写动作",
+      "reg.ee956cb2d6e2": "答复前确认所属项目、事项和可操作状态，只认本次操作键与本主体的同一答案",
+      "reg.379b479217cf": "提出任务预填真实工单格式，超长正文保留手动复制，限定在所选仓库",
+      "reg.0f2b326c71d5": "组合工作台优先提供事件、待办、任务和项目，任务工具按需展开",
+      "reg.78c6e5acc34b": "新动态保留已翻页的历史，权限变化丢弃旧记录，超过一页的新增从缺口继续取",
+      "reg.b6b4855906fc": "确定未受理的回答可以重填，超时、异载荷冲突和未知结果必须保留原操作键",
+      "reg.475c0260db8d": "审查协议故障进入项目待办，可按故障标签搜索并定位原等待"
+    }
+  },
   "test/agent-profiles-client.test.mjs": {
     "component": "agentProfilesPage",
     "feature": "Agent配置",
@@ -1510,6 +1539,25 @@
       "reg.76196e9af32c": "clarification approval button submits the fields bound to the selected wait"
     }
   },
+  "test/orchestrator-coding-decisions.test.mjs": {
+    "component": "workers",
+    "feature": "编排执行",
+    "title": "原会话补查、换版与写入权交接",
+    "selectors": {
+      "reg.1194162ec0ab": "反例只展示明确提交的字段，补查以原会话、仓库和冻结版本为准，重复裁决不重发",
+      "reg.3ba341a5a026": "旧卡文本不能授权，交接要求显式指定接手方。原会话仍挂载时绝不启新写者",
+      "reg.9c8da6b5494b": "交接核对失败时保留原任务，未确认启动时重启沿原写入权操作键核对",
+      "reg.e0a1b4869bb3": "重审分开核对定稿和授权，版本漂移不接续，旧快照保留，原会话与独占锁原子移交",
+      "reg.b3b03d0e6936": "实际共享 Git 写入权账本只在脱离后换人，丢失启动回执时只回读，不二次启动",
+      "reg.4e93bdc17bba": "历史卡无消息 ID 时等待同一操作键的用户留言，之前的相同文本不产生新阻塞",
+      "reg.441f5ae0f646": "新版开工留言丢回执，重启后只回读同一条指令，迟到的用户消息不算交卷",
+      "reg.5b6e1e5c35e5": "会话在重审期间退出时提供交接，未授权新版自动开工"
+    },
+    "runtime": {
+      "reg.1dd9a1a1f7f0": "supplement 送达后忽略旧 BLOCKED，重启后仍能接收相同正文的新消息",
+      "reg.1792757b0830": "continue_revision 送达后忽略旧 BLOCKED，重启后仍能接收相同正文的新消息"
+    }
+  },
   "test/orchestrator-coordination.test.mjs": {
     "component": "workers",
     "feature": "编排执行",
@@ -2621,6 +2669,18 @@
       "reg.cd115b3830dd": "communication Stop budget: target 200ms, warn on (200, 500], fail strictly > 500ms using max (never average)",
       "reg.50fd4e2766fb": "invalid or negative latency statistics fail explicitly",
       "reg.cb4f0f0e72db": "local Stop budget: target 200ms, warn on (200, 300], fail strictly > 300ms without rounding"
+    }
+  },
+  "test/task-workspace.test.mjs": {
+    "component": "orchestrationBoard",
+    "feature": "编排看板",
+    "title": "任务约定、候选验收与交付回执",
+    "selectors": {
+      "reg.c1c44e08447e": "任务投影只发送固定版本和验收编号，不返回工单正文、作者私有报告或伪造摘要",
+      "reg.295b10353e92": "任务详情核对仓库、工单和版本，缺失的第二项证据不能被首项通过覆盖",
+      "reg.1ea6806073b6": "旧通知不能误办另一事项，候选变化后隐藏原合并按钮",
+      "reg.164bc5a11dc1": "交接确认保留原会话及工单版本。回执丢失时回读决定号，无重复发送",
+      "reg.1783fa8223d0": "同一候选的 PR 合入回执与环境生效分别取证，历史回执不能证明新版本"
     }
   },
   "test/wake-batch.test.mjs": {

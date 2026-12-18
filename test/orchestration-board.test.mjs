@@ -89,7 +89,7 @@ test('审查协议故障独立展示来源和计数，重试仅提交原仓库�
     assert.ok(text.includes(value), value);
   }
   assert.doesNotMatch(text, /接受风险|返修|批准合并/);
-  assert.match(domText(querySelector('#detail-tree')), /有效审查 1 轮.*协议故障 4 次.*人工退回 2 次/);
+  assert.match(domText(querySelector('#detail-outcome')), /有效审查 1 轮.*协议故障 4 次.*人工退回 2 次/);
   const history = domText(querySelector('#detail-artifacts'));
   assert.match(history, /协议故障.*reviewer-4.*msg-4/);
   assert.doesNotMatch(history, /第 1\/3 轮/);

@@ -3,84 +3,116 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>协枢 · 任务看板</title>
+  <title>全部任务 · 协枢任务看板</title>
   <link rel="stylesheet" href="shell.css">
   <link rel="stylesheet" href="board.css">
 </head>
 <body>
 <!-- workbench-navigation:orchestration -->
-<main class="wb-main board-page">
+<main class="wb-main board-page" data-focus="list">
   <header class="board-header">
-    <div>
-      <h1>任务看板</h1>
-      <p class="board-subtitle">选择任务，核对执行进度、待批准事项和验收证据。</p>
-    </div>
+    <h1>全部任务</h1>
     <div class="board-toolbar">
-      <div id="lock-strip" class="lock-strip" aria-label="活跃资源锁"></div>
-      <span id="agent-meter" class="pill pill-info">Agents 0/0</span>
       <button id="toggle-mode" class="btn" type="button">看板视图</button>
       <button id="refresh-btn" type="button" class="btn">刷新</button>
     </div>
   </header>
-
-  <section class="board-lanes" aria-label="状态泳道">
-    <div class="lane-card"><span class="lane-label">运行 / 排队</span><strong id="count-active">0</strong></div>
-    <div class="lane-card"><span class="lane-label">等待中</span><strong id="count-waiting">0</strong></div>
-    <div class="lane-card"><span class="lane-label">已完成</span><strong id="count-completed">0</strong></div>
-    <div class="lane-card"><span class="lane-label">失败 / 取消</span><strong id="count-failed">0</strong></div>
-  </section>
-
   <p class="wb-note" role="status" id="board-message" hidden></p>
   <div class="kanban" id="kanban" hidden></div>
   <section class="board-layout">
-    <aside class="board-list-panel">
+    <aside class="board-list-panel" id="task-list">
       <div class="panel-head">
-        <h2>主任务</h2>
+        <h2>主任务 <span id="task-count"></span></h2>
         <select id="status-filter" aria-label="按状态筛选">
           <option value="">全部状态</option>
-          <option value="queued,running,waiting">仅活跃</option>
+          <option value="queued,running,waiting">仅在途</option>
           <option value="waiting">仅等待中</option>
           <option value="completed">已完成</option>
-          <option value="failed,cancelled">失败/取消</option>
+          <option value="failed,cancelled">失败或取消</option>
         </select>
       </div>
+      <input type="search" id="task-search" aria-label="搜索当前列表" placeholder="搜索任务、仓库、工单或运行号">
       <div id="run-list" class="run-list"></div>
     </aside>
-
-    <section class="board-detail-panel">
-      <div id="detail-empty" class="empty-state">选择左侧任意编排运行实例，查看父子协作树、逐项 AC 验收证据与人工裁决卡。</div>
+    <section class="board-detail-panel" aria-label="任务详情" id="task-detail">
+      <div id="detail-empty" class="empty-state">选择任务，查看约定、待处理事项与交付结果。</div>
       <div id="detail-view" hidden>
+        <button type="button" class="btn sm" id="back-to-list">‹ 返回任务列表</button>
         <div class="detail-head">
           <div>
+            <p id="detail-repository" class="board-subtitle"></p>
             <h2 id="detail-title"></h2>
-            <p id="detail-meta" class="board-subtitle"></p>
           </div>
-          <button id="cancel-run-btn" type="button" class="btn btn-danger" hidden>级联取消整棵树</button>
+          <span id="detail-state"></span>
         </div>
-
-        <div class="wb-links" id="related"></div>
-        <div class="detail-section">
-          <h3>任务与步骤进度</h3>
-          <div id="detail-tree" class="tree-list"></div>
+        <div class="task-tabs" role="group" aria-label="切换任务内容">
+          <button type="button" id="tab-summary" aria-pressed="true">概览</button>
+          <button type="button" id="tab-criteria" aria-pressed="false">约定与验收</button>
+          <button type="button" id="tab-delivery" aria-pressed="false">交付回执</button>
+          <button type="button" id="tab-activity" aria-pressed="false">动态与对话</button>
         </div>
-
-        <div class="detail-section">
-          <h3>待人工裁决</h3>
+        <div id="decisions" class="detail-section">
+          <div id="decision-receipts" role="status"></div>
           <div id="detail-waits" class="card-stack"></div>
         </div>
-
-        <div class="detail-section">
-          <h3>标准产物与逐项验收证据</h3>
+        <div id="result" class="detail-section">
+          <h3>当前结果</h3>
+          <div id="detail-outcome" class="facts"></div>
+        </div>
+        <div id="agreement" class="detail-section">
+          <div class="panel-head"><h3>任务约定</h3><div class="wb-links" id="issue-link"></div></div>
+          <div id="detail-agreement" class="facts"></div>
+        </div>
+        <div id="evidence" class="detail-section" hidden>
+          <h3>逐项验收与历史证据</h3>
           <div id="detail-artifacts" class="card-stack"></div>
         </div>
-
-        <div class="detail-section">
-          <h3>实时时间线</h3>
+        <div id="receipts" class="detail-section" hidden>
+          <div class="panel-head"><h3>本次交付</h3><div class="wb-links" id="delivery-link"></div></div>
+          <div id="detail-delivery" class="facts"></div>
+          <h3>人工决定</h3>
+          <div id="detail-history" class="facts"></div>
+        </div>
+        <div id="activity" class="detail-section" hidden>
+          <div class="panel-head"><h3>最近动态</h3><div class="wb-links" id="conversation-link"></div></div>
           <ol id="detail-events" class="event-list"></ol>
         </div>
+        <details class="diagnostics" id="diagnostics">
+          <summary>执行与诊断</summary>
+          <p id="detail-meta" class="board-subtitle"></p>
+          <div id="detail-tree" class="tree-list"></div>
+          <div class="board-toolbar">
+            <span id="agent-meter" class="pill pill-info"></span>
+            <div id="lock-strip" class="lock-strip" aria-label="任务资源锁"></div>
+          </div>
+          <div class="wb-links" id="related"></div>
+          <button id="cancel-run-btn" type="button" class="btn btn-danger" hidden>取消任务和全部子任务</button>
+        </details>
       </div>
     </section>
   </section>
+  <dialog id="action-dialog" aria-labelledby="action-title">
+    <form method="dialog" id="action-form">
+      <h2 id="action-title"></h2>
+      <div id="action-target"></div>
+      <p id="action-help"></p>
+      <label id="agent-field">接手执行者
+        <select id="target-agent" required>
+          <option value="">请选择执行者</option>
+          <option value="codex">Codex</option>
+          <option value="claude">Claude</option>
+          <option value="antigravity">Antigravity</option>
+        </select>
+      </label>
+      <label id="reason-field"><span id="reason-label"></span>
+        <textarea id="action-reason" rows="3" maxlength="2000"></textarea>
+      </label>
+      <div class="action-row">
+        <button type="button" id="action-dismiss" class="btn">返回</button>
+        <button type="submit" id="action-confirm" class="btn btn-primary" value="confirmed">确认</button>
+      </div>
+    </form>
+  </dialog>
 </main>
 <script type="module" src="board.js"></script>
 </body>

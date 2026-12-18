@@ -1,11 +1,10 @@
 import {add, badge, facts, githubLink, stamp, request} from './ui.js';
 import {issueFinalizationPanel, parseIssueNumber} from './issue-finalization.js';
-import {active, belongs, card, deliveryRow, inspection, needsInspection, issueOf, line, link, repositoryOf, taskRow, tasks, taskUrl} from './overview.js';
+import {active, belongs, card, deliveryRow, inspection, issueOf, line, link, repositoryOf, taskRow, tasks, taskUrl} from './overview.js';
 
 const $ = id => document.getElementById(id);
 const {selected, href, has} = window.workbench;
 const repo = selected();
-const page = document.querySelector('.wb').dataset.current;
 const hub = $('hub');
 const params = new URLSearchParams(location.search);
 const issue = parseIssueNumber(params.get('issue'));
@@ -14,101 +13,16 @@ const issueUrl = (repository, number) => href('issues', repository, {issue:numbe
 const error = message => add($('warnings'), 'p', message, 'wb-note');
 const empty = (panel, text) => { if (!panel.childElementCount) add(panel,'p',text,'hub-empty'); };
 $('reload').onclick = () => location.reload();
-$('intro').textContent = {
-  home:'关注待办、接入异常和正在执行的任务。',
-  approvals:'核对任务决定、调查方案与待答请求。进入原事项查看证据并确认操作。',
-  issues:'按项目查看 GitHub 工单、定稿版本、相关任务和交付记录。',
-}[page];
+$('intro').textContent = '从已有 GitHub 工单定稿、授权开工，或提出一项新任务。';
 
 async function read(source, fn) {
   try { return await fn(); }
   catch (reason) { error(source + '读取失败 · ' + reason.message); return null; }
 }
-function metric(label, value, url, tone) {
-  const tile = link($('metrics'), '', url, 'card hub-metric ' + (tone || '')) ?? add($('metrics'),'div','','card hub-metric');
-  add(tile,'span',label);
-  add(tile,'strong',value ?? '—');
-}
 async function threads(repository) {
   const result = await request(null, '/xieshu/communication/api/threads?' + new URLSearchParams({repository}));
   return result.threads.filter(item => belongs(repository,item));
 }
-async function investigations(repository) {
-  const items = await request({repository}, '/xieshu/investigations/api/investigations/list');
-  return items.filter(row => row.status === 'pending');
-}
-async function dashboard(projects, snapshot, deliveries) {
-  const home = page === 'home';
-  const waiting = [];
-  for (const wait of snapshot?.waits ?? []) {
-    waiting.push([wait.card?.title || wait.run.context?.title || wait.run.flowType,
-      wait.run.repository + ' · ' + (wait.card?.summary || wait.stepId), taskUrl(wait.run),
-      [wait.kind === 'user_input' ? '待答复' : wait.kind === 'review_risk' ? '风险确认' : '待批准','warn']]);
-  }
-  const sources = await Promise.all(projects.map(async row => {
-    const repository = repositoryOf(row);
-    const [conversations, plans] = await Promise.all([
-      has('communication') ? read(repository + ' 对话', () => threads(repository)) : [],
-      has('investigations') ? read(repository + ' 调查', () => investigations(repository)) : [],
-    ]);
-    for (const plan of plans ?? []) waiting.push([plan.objective, repository + ' · ' + plan.topic,
-      href('investigations', repository, {decision:plan.decisionId}), ['调查审批','warn']]);
-    for (const item of conversations ?? []) if (item.openRequests && !item.releasedAt) {
-      waiting.push([item.issue ? '工单 #' + item.issue : item.task || '任务对话', repository + ' · ' + item.openRequests + ' 项待答复',
-        href('communication', repository, {thread:item.threadId}), ['待答复','info']]);
-    }
-    return conversations && plans;
-  }));
-  const missing = [['orchestration','任务裁决'], ['investigations','调查审批'], ['communication','对话待答']]
-    .filter(([plugin]) => !has(plugin)).map(([,label]) => label);
-  const incomplete = missing.length > 0 || sources.includes(null) || !snapshot || snapshot.partial;
-  if (missing.length) error('本工作台未装配以下待办来源：' + missing.join('、') + '。');
-  const running = snapshot?.runs.filter(run => !run.parentRunId && active(run));
-  if (home) {
-    metric('受管项目',projects.filter(row => row.project.state !== 'removed').length, href('projects'));
-    metric('在途主任务',running?.length,href('orchestration'));
-    metric('待处理事项' + (incomplete ? ' · 已读取' : ''),waiting.length,href('approvals'),'attention');
-    metric('需巡检项目',projects.filter(needsInspection).length,
-      href('projects',repo,repo ? {section:'checks'} : {filter:'attention'}),'attention');
-  }
-  const todo = card(hub, '待处理事项', home && href('approvals'));
-  waiting.slice(0,home ? 6 : undefined).forEach(args => line(todo,...args));
-  empty(todo,incomplete ? '部分来源不可用或未列全，已读取范围内暂无待办。' : '暂无待审批或待答复事项。');
-  if (!home) {
-    const actions = card(hub,'工单定稿与验收');
-    for (const row of projects) {
-      const repository = repositoryOf(row);
-      const section = add(actions,'div','','hub-action');
-      add(section,'strong',repository);
-      const links = add(section,'div','','wb-links');
-      link(links,'核对工单版本', href('issues',repository));
-      link(links,'验收证据', href('deliveries',repository));
-    }
-    empty(actions,'暂无项目。');
-    return;
-  }
-  const health = card(hub,'项目健康',href('projects'));
-  for (const row of projects) line(health,repositoryOf(row), row.project.profile.baseBranch + ' · ' +
-    (row.project.state === 'active' ? '已接入' : row.project.state === 'paused' ? '已暂停' : '查看接入阶段'),
-    href('projects',repositoryOf(row)),inspection(row));
-  empty(health,'暂无受管项目。');
-  const progress = card(hub,'正在执行',href('orchestration'));
-  running?.slice(0,6).forEach(run => taskRow(progress,run));
-  empty(progress,running ? '暂无在途主任务。' : '任务数据不可用。');
-  const recent = card(hub,'最近交付',href('deliveries'));
-  deliveries?.slice(0,6).forEach(row => deliveryRow(recent,row));
-  empty(recent,deliveries ? '暂无交付记录。' : '交付记录不可用。');
-  const system = card(hub,'运行环境',href('system'));
-  line(system,'协枢守护进程',snapshot?.stats ? '全局执行中的 Agent · ' + snapshot.stats.activeAgents : '未获取调度信息',
-    href('system'),snapshot?.stats?.running ? ['运行中','pass'] : ['待核实','warn']);
-  const reminders = card(hub,'共享环境',href('system'));
-  const shared = await read('共享环境',() => request({action:'injection-status',scope:'user'}));
-  if (!shared) return empty(reminders,'共享环境暂不可用。');
-  const warnings = shared.items.filter(item => item.status !== 'pass' && !item.advisory);
-  line(reminders,'本机公共工具与技能','跨项目共用，统一在运行与诊断中处理',href('system'),
-    warnings.length ? [warnings.length + ' 项需核对','warn'] : ['检查通过','pass']);
-}
-
 function attachDecision(row, panel, entry, snapshot) {
   const root = $('issue-actions');
   root.replaceChildren();
@@ -209,7 +123,7 @@ async function issues(projects, snapshot, deliveries) {
   search.placeholder = '按编号、标题或项目搜索本页';
   const filter = add(list,'select','','field');
   filter.setAttribute('aria-label','工单状态');
-  for (const [id,title] of [['','全部状态'],['open','开放'],['closed','已关闭'],['running','执行中'],['reply','待答复']]) filter.add(new Option(title,id));
+  for (const [id,title] of [['','全部状态'],['open','开放'],['closed','已关闭'],['running','在途'],['decision','待决定'],['reply','待答复']]) filter.add(new Option(title,id));
   const results = add(list,'div','','issues-scroll');
   const render = () => {
     results.replaceChildren();
@@ -217,7 +131,7 @@ async function issues(projects, snapshot, deliveries) {
       if (![item.state, ...item.flags].includes(filter.value) && filter.value) continue;
       if (!(item.repository+' #'+item.number+' '+item.title).toLowerCase().includes(search.value.toLowerCase())) continue;
       const element = line(results,'#' + item.number + '  ' + item.title, item.repository,
-        issueUrl(item.repository,item.number), item.flags.includes('reply') ? ['待答复','warn'] : item.flags.includes('running') ? ['执行中','info'] :
+        issueUrl(item.repository,item.number), item.flags.includes('reply') ? ['待答复','warn'] : item.flags.includes('decision') ? ['待决定','warn'] : item.flags.includes('running') ? ['在途','info'] :
         item.state === 'closed' ? ['已关闭','neutral'] : item.state === 'open' ? ['开放','pass'] : ['已关联','neutral']);
       if (item.number === issue && belongs(repo,item)) element.setAttribute('aria-current','true');
     }
@@ -256,6 +170,7 @@ async function issues(projects, snapshot, deliveries) {
     for (const item of byNumber.values()) {
       const flags = [];
       if (snapshot?.runs.some(run => belongs(repository,run) && issueOf(run) === item.number && active(run))) flags.push('running');
+      if (snapshot?.waits.some(w => belongs(repository,w.run) && issueOf(w.run) === item.number)) flags.push('decision');
       if (conversations?.some(t => t.issue === item.number && t.openRequests && !t.releasedAt)) flags.push('reply');
       records.push({...item,repository,flags});
     }
@@ -291,8 +206,9 @@ async function load() {
   const projects = data.filter(row => belongs(repo,row.project.profile) && row.project.state !== 'removed');
   if (snapshot?.partial) error('已达到 500 条运行记录上限，当前统计仅涵盖已读取范围。');
   if (repo && !projects.length) error('未找到该受管项目，请核对链接或切换项目。');
-  if (page === 'issues') await issues(projects,snapshot,deliveries);
-  else await dashboard(projects,snapshot,deliveries);
+  const {offerNewTask} = await import('./new-task.js');
+  offerNewTask($('commands'), data);
+  await issues(projects,snapshot,deliveries);
   $('progress').hidden = true;
 }
 load().catch(reason => { $('progress').textContent = '加载失败 · ' + reason.message; });

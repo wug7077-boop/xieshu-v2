@@ -1,3 +1,4 @@
+import { readActivity } from './activity-feed.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -501,6 +502,7 @@ export function communicationService(store, {
     binding: id => threadFor(id),
     isRegistered,
     resolveSubject,
+    activity: options => readActivity(store,options),
     readChanges: options => store.readChanges({...options, projectPage: projectChangePage}),
     permitsControllerRun,
     service() {

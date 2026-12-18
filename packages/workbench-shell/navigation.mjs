@@ -83,6 +83,14 @@ export const entries = {
   },
 };
 
+const daily = {home: '事件流', approvals: '待我处理', orchestration: '全部任务', projects: '项目'};
+const workspaceSections = [
+  ['', Object.keys(daily)],
+  ['任务工具', ['issues','communication','investigations','deliveries','worktrees','observer']],
+  ['项目与质量', ['container-config','ci','quality','repo-governance']],
+  ['平台管理', ['platform','agents','system','gate-diagnostics','experiments']],
+];
+
 const mounted = new WeakMap();
 
 // Scope entries to the Cordis host and remove them when the owning plugin unloads.
@@ -143,15 +151,16 @@ export function withNavigation(html, available) {
   const home = integrated ? entries.home.href : entries[current]?.href ?? entries[available[0]]?.href ?? '/';
   const parent = {observer: 'issues', 'gate-diagnostics': 'system'};
   const active = mounted.has(parent[current]) ? parent[current] : current;
-  const items = sections.map(([name, keys]) => {
+  const items = (integrated ? workspaceSections : sections).map(([name, keys]) => {
     const links = keys.filter(key => mounted.has(key) && !mounted.has(parent[key])).map(key => {
       const {href, label, path} = entries[key];
-      return `<a class="wb-item" href="${href}"${active === key ? ' aria-current="page"' : ''} data-page="${key}"><svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>${label}</a>`;
+      return `<a class="wb-item" href="${href}"${active === key ? ' aria-current="page"' : ''} data-page="${key}"><svg viewBox="0 0 24 24" aria-hidden="true">${path}</svg>${integrated ? daily[key] ?? label : label}</a>`;
     }).join('');
-    return links && name ? `<details class="wb-group" open><summary>${name}</summary>${links}</details>` : links;
+    const expand = !integrated || keys.includes(active);
+    return links && name ? `<details class="wb-group"${expand ? ' open' : ''}><summary>${name}</summary>${links}</details>` : links;
   }).join('');
   const scope = integrated ? `<label class="wb-scope">${['system', 'platform', 'experiments'].includes(current) ? '返回项目' : '当前项目'}<select id="wb-project" aria-label="切换项目"><option value="">${current === 'agents' ? '全局默认' : '全部项目'}</option></select></label>` : '';
-  const context = integrated ? `<div class="wb-trail"><a href="${home}" id="wb-home">工作台</a><span id="wb-breadcrumb"></span><div id="wb-related" class="wb-links"></div><button class="btn sm" id="wb-copy" type="button">复制链接</button></div><script src="/xieshu/projects/workspace.js"></script>` : '';
+  const context = integrated ? `<div class="wb-trail"><a href="${home}" id="wb-home">事件流</a><span id="wb-breadcrumb"></span><div id="wb-related" class="wb-links"></div><button class="btn sm" id="wb-copy" type="button">复制链接</button></div><script src="/xieshu/projects/workspace.js"></script>` : '';
   return html.replace(marker,
     `<div class="wb" data-current="${current}" data-mounted="${[...mounted].join(' ')}"><aside class="wb-nav"><div class="wb-nav-inner"><a class="wb-brand" href="${home}"><span class="wb-mark" aria-hidden="true">枢</span><span><b>协枢</b><small>项目工作台</small></span></a>${scope}${integrated ? '<button type="button" class="btn sm" id="wb-menu-toggle" aria-controls="wb-menu" aria-expanded="false" hidden>工作台菜单</button>' : ''}<nav id="wb-menu" class="wb-menu" aria-label="工作台导航">${items}</nav></div></aside><div class="wb-main-shell">${context}`)
     .replace('</body>', '</div></div></body>');

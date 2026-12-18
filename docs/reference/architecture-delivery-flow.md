@@ -34,11 +34,19 @@
 
 ### 独立审查工作树
 
-[审查会话适配器](../../src/control/orchestrator/adapters/review-session.mjs)按工单、实施树、候选 SHA 和操作键创建[独立工作树](../../src/agents/review-worktree.mjs)，在单 PR 容器登记[只读绑定](architecture-guards-and-hooks.md#强制护栏与工作树角色)，保留实施树原有写权。建树、派发和回收前分别持久化 `run_steps.pending_op_key`。回执不明时只回读原操作。每次结算只增加有效轮次或累计故障次数，两者与运行号、SHA 共同确定下次派审的操作键。
+[审查会话适配器](../../src/control/orchestrator/adapters/review-session.mjs)按工单、实施树、候选 SHA 和操作键创建[独立工作树](../../src/agents/review-worktree.mjs)，在单 PR 容器登记[只读绑定](architecture-guards-and-hooks.md#强制护栏与工作树角色)，保留实施树原有写权。建树、派发和回收前分别持久化 `run_steps.pending_op_key`。回执不明时只回读原操作。每次结算只增加有效轮次或累计故障次数，两者与运行号、SHA 共同确定下次派审的操作键。同一次运行中交接写者保留审查计数。
 
 只采信原审查会话结束时的末条助手回复。派审及采信报告前核对实施者写权、两棵树的干净度和完整 SHA。释放会话前复核报告、唯一挂载、树身份和只读绑定。末条含开发者交卷标记、会话或委托与派发不符、报告被撤回或结论已变时，直接报告 `review-protocol-conflict`，不自动补派。
 
 释放审查会话后，`review.cleanup-queued` 记录待回收项。守护进程启动时及此后每分钟最多巡检 10 项。只有归属明确、无子树、无会话或终端挂载、工作树干净且没有被忽略文件时，才请求安全移除。确认 Orca 完整清单中已无该树，且工作树路径和 Git 管理目录均已消失后，释放只读登记并记录 `review.cleanup-completed`。无法确认时保留只读登记，回收核对异常见 `review.cleanup-pending`。回收完成不保证分支已删除。
+
+### 执行阻塞与换版
+
+受管单 PR 原会话报告阻塞后，工作台读取同一个开放等待项。结构化反例可附原假设、复现依据、影响项与修订建议。普通原因按通用阻塞处理。报告只提供事实，人工决定必须匹配等待号、仓库、执行、原会话、冻结版本及所选动作。补查保留原约定，反馈回执迟到沿原操作键核对。
+
+普通根单 PR 可交回原工单修订。核实新版定稿后，单独提交新版版本号和批准决定 ID 才能授权开工。核对仓库策略、工作树、写入者与锁后，在同一事务关闭旧执行并登记后继执行，保留双向关联。旧证据与批准仅供追溯。父子任务与质量整改不开放此换版动作。
+
+交接要求用户明确选择接手方。核对原会话已脱离、同树没有其他会话后才释放写入权。接手沿原任务版本和工作树进行，遇到未知启动结果只回读原操作。已停止会话不能继续补查，需先处理交接。详见[阻塞裁决](../../src/control/orchestrator/flows/coding-decisions.mjs)、[写入权交接](../../src/control/orchestrator/adapters/coding-handoff.mjs)和[回归测试](../../test/orchestrator-coding-decisions.test.mjs)。
 
 ### 调度与异常收口
 

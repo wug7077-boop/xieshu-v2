@@ -1,3 +1,4 @@
+import { activityStore } from './activity.mjs';
 import { payloadDigest, readSnapshot, repositoryKey } from './db.mjs';
 import { streamSources } from './schema.mjs';
 
@@ -104,5 +105,5 @@ export function changeStore(db, atomic, hasTable) {
     });
   }
 
-  return {readChanges, pruneChanges};
+  return {readChanges, pruneChanges, ...activityStore(db)};
 }

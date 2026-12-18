@@ -98,6 +98,7 @@ test('已释放但未合并的事项在并行和旧配置下均显示只读提�
   const page = await openPage([
     service(() => ({channel})), listing(summary),
     [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel, entry: channel,
+      driveState: {state: 'WAITING_HUMAN', waiting: {kind: 'idle'}, reason: '没有可办理的待办'},
       requests: [], references: {}, investigations: [], events: [oldMessage]}})],
     [new RegExp(`^api/threads/${THREAD}/messages$`), () => { posted = true; return {body: {sequence: 2}}; }],
   ], {search: `?thread=${THREAD}`});
@@ -106,6 +107,8 @@ test('已释放但未合并的事项在并行和旧配置下均显示只读提�
     await page.tick();
     assert.equal(page.node('channel-notice').hidden, false);
     assert.equal(page.node('channel-notice').textContent, '本事项已释放主会话，历史仍可查看，留言已关闭。');
+    assert.equal(page.node('thread-drive').textContent, '暂无待办');
+    assert.equal(page.node('thread-drive').querySelector('.is-wait'), null);
     assert.equal(page.node('message-text').disabled, true);
     assert.equal(page.node('send').disabled, true);
     assert.match(page.node('timeline').textContent, /已完成的历史记录/);
@@ -142,6 +145,17 @@ test('任务对话高亮异常停止，展示待办与恢复后的消息和当�
   assert.doesNotMatch(item().className, /has-stopped-agent/);
   assert.match(page.node('thread-drive').textContent, /待用户交接.*环境等用户确认/);
   assert.match(page.node('timeline').textContent, /异常已停止.*主 Agent 申报阻塞环境等用户确认/);
+
+  driveState = {state: 'WAITING_HUMAN', waiting: {kind: 'idle'}, reason: '没有可办理的待办'};
+  await page.tick();
+  assert.equal(page.node('thread-drive').textContent, '暂无待办');
+  assert.equal(page.node('thread-drive').querySelector('.is-wait'), null);
+  assert.equal(page.node('message-text').disabled, false);
+
+  driveState = {state: 'WAITING_HUMAN', waiting: {kind: 'request'}, reason: '等待用户答复'};
+  await page.tick();
+  assert.match(page.node('thread-drive').textContent, /待用户交接.*等待用户答复/);
+  assert.ok(page.node('thread-drive').querySelector('.is-wait'));
 
   driveState = {state: 'WAITING_EXTERNAL', reason: '等待当前候选的 CI'};
   await page.tick();

@@ -6,7 +6,7 @@
 
 独立的 `@xieshu-v2/orchestration-board` bundle 注入本机 `webServer`，在 `/xieshu/orchestration/` 提供编排与验收看板（`observe`/`experiment` 默认装配，独立 profile：`--profile orchestration` 或 `--orchestration`；默认代理 `http://127.0.0.1:4330`）。[看板插件](../../packages/orchestration-board/src/index.mjs) · [独立 profile](../../profiles/dsh/orchestration.json) · [4330 编排接口](../../src/control/orchestrator/http.mjs)
 
-- **通用接口与产物渲染** 页面仅消费 `GET /api/runs`、`GET /api/runs/:runId`、`GET /api/events`（SSE）与同源 JSON `POST /api/waits/:waitId/resolve` / `POST /api/runs/:runId/cancel`，按 `run_artifacts.kind` 自动渲染 6 种标准视图（`checklist` 逐项 AC 证据矩阵、`pr`、`review`、`deploy`、`media`/`log`、`decision_card` 统一裁决卡），并实时呈现多 Agent 运行树与 `resource_locks` 占用。同一运行和完整候选 SHA 的最新审查展示逐项证据与风险决定，旧记录只供追溯。通用清单沿用自身条目状态。
+- **通用接口与产物渲染** 页面定期回读执行列表和详情，按版本匹配已定稿工单。通过同源 JSON `POST /api/waits/:waitId/resolve` / `POST /api/runs/:runId/cancel`，按 `run_artifacts.kind` 自动渲染 6 种标准视图（`checklist` 逐项 AC 证据矩阵、`pr`、`review`、`deploy`、`media`/`log`、`decision_card` 统一裁决卡），并实时呈现多 Agent 运行树与 `resource_locks` 占用。同一运行和完整候选 SHA 的最新审查展示逐项证据与风险决定，旧记录只供追溯。通用清单沿用自身条目状态。
 - **鉴权与卸载边界**：通过 `@xieshu-v2/daemon-client` 附加工作台凭据转发，不向浏览器暴露凭据或本地文件系统绝对路径；卸载只关闭路由、SSE 代理与导航，不中断 `xieshu-daemon` 在途运行。验收命令：`npm run workbench -- --profile orchestration --dump-config`、`node --test test/orchestration-board.test.mjs`。
 
 ## 测试中心
@@ -23,6 +23,8 @@
 
 ## 项目接入与注入健康
 
+组合装配时，`/xieshu/projects/home` 和 `/xieshu/projects/approvals` 共享事件页面，分别展示动态和开放事项。任务入口可携带 `#run=<runId>&wait=<waitId>`，进入页面只定位，不作决定。旧插件路由仍可访问。
+
 独立的 `@xieshu-v2/project-admin` bundle 注入本机 `webServer`，在 `/xieshu/projects/` 提供页面和路由（独立 profile：`--profile project-admin`，或 `--project-admin` 组合装配）。宿主为 `xieshu-v2-project-admin` 配置可信协枢控制树的绝对 `repository` 路径；可选 `statePath` 须与 `XIESHU_PROJECT_STATE` 指向同一登记。项目列表与巡检使用 `--summary`，待处理记录只返回任务标识、类型和状态。旧版巡检中已退役的检查项不参与就绪判断，旧快照标为过期。基础项目恢复时使用 `verify` 和 `basic: true`，控制端按登记清单核对项目类型。
 
 - 暂停接单（`action: "pause"`）通过 `@xieshu-v2/daemon-client` 请求 `POST /v1/projects/pause`；接入、验收、巡检、注入与退出经 `project-console` 调用固定 `bin/project.mjs` 命令。写操作须同源确认及目标仓库与完整计划 ID；卸载关闭路由并等待在途命令完成，重装读回原状态。[项目管理插件](../../packages/project-admin/src/index.mjs) · [独立 profile](../../profiles/dsh/project-admin.json) · [控制端入口](../../bin/project.mjs)
@@ -37,6 +39,8 @@
 - 「调查研究」提供 `GET /xieshu/investigations/api/{repositories,channel}` 与同源 JSON `POST /xieshu/investigations/api/investigations/{list,review}` 只读回读；批准接口返回 403，审批沿任务对话或原主会话办理。
 
 ## 任务对话
+
+该插件为组合工作台提供 `api/activity` 与 `api/activity/stream`。后者由独立的 SSE 代理处理，插件卸载时断开订阅。历史摘要与待办从同一授权快照生成，答复仍提交到原问题。见[多端接口](workbench-activity.md)。独立项目管理页在未装配此插件时标明缺失来源。
 
 `@xieshu-v2/communication` bundle 注入本机 `webServer`，经 `@xieshu-v2/workbench-shell` 与 `@xieshu-v2/daemon-client` 在 `/xieshu/communication/` 提供任务对话页面（`observe`/`experiment` 默认装配，独立 profile：`--profile communication`；宿主读 `XIESHU_COMMUNICATION_API`，默认 `http://127.0.0.1:4330`）。[独立 profile](../../profiles/dsh/communication.json) · [插件入口](../../packages/communication/src/index.mjs) · [控制端接口](../../src/control/communication-http.mjs)
 

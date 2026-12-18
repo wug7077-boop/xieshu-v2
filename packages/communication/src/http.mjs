@@ -1,4 +1,4 @@
-import { createDaemonProxy } from '@xieshu-v2/daemon-client';
+import { createDaemonEventProxy, createDaemonProxy } from '@xieshu-v2/daemon-client';
 import { entries, registerNavigation } from '@xieshu-v2/workbench-shell';
 import { createControlPage } from '@xieshu-v2/workbench-shell/control-page';
 
@@ -11,6 +11,7 @@ const assets = new Map([
 // 页面只用到读进展、发消息、提交答复、批准调查；交付裁决只在编排看板提交；绑定、提问与撤回由任务主会话经命令行办理。
 const routes = [
   ['GET', /^service$/],
+  ['GET', /^activity$/],
   ['GET', /^threads$/],
   ['GET', /^threads\/[^/]+$/],
   ['GET', /^threads\/[^/]+\/events$/],
@@ -25,9 +26,12 @@ const routes = [
 export function createHandler(ctx, config) {
   const origin = ctx.webServer.getOrigin();
   const label = '任务对话';
+  const lifecycle = new AbortController();
+  const activityStream = createDaemonEventProxy({...config,activity:true,signal:lifecycle.signal});
+  ctx.effect(() => () => lifecycle.abort());
   const proxy = createDaemonProxy({ ...config, origin, label, routes });
   return createControlPage({
-    origin, mount, assets, label, proxy, client: new URL('../client/', import.meta.url),
+    origin, mount, assets, label, proxy, activityStream, client: new URL('../client/', import.meta.url),
     navigation: registerNavigation(ctx, 'communication'),
   });
 }

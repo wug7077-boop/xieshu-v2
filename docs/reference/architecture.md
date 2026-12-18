@@ -23,6 +23,8 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 
 ## 组件职责与编排路径
 
+日常工作以项目中的任务为上下文。工单确定约定版本，每次执行绑定当时的约定，候选和验收结论绑定完整 SHA。工单可以有多轮执行，工作树交接仍保持单写者。用户从[跨仓事件流](workbench-activity.md)找到需要答复或审批的事项。事件投影复用运行日志、对话事件、调查决定与当前开放等待项，授权范围内的读取使用同一个 SQLite 快照。所有写入仍由原任务或会话处理。
+
 `xieshu daemon` 启动常驻守护进程，将[本机 Orca 适配器](../../src/control/orchestrator/adapters/managed-orca.mjs)和[受管 GitHub 适配器](../../src/control/orchestrator/adapters/managed-github.mjs)接入单 PR 流程，复用工作树写入权、路径检查、CI 实证和合并回读。普通工单和候选委托仅固定平台保护和容器显式拒绝项。委托路径作为工作提示。嵌入调用方显式传入 `adapters` 时使用提供的整套依赖，隔离试验不会静默转向真实服务。部署执行器由部署环境提供。
 
 排查一次交付或编排任务时，通过 `xieshu run show <runId>`、4330 `/api/runs/:runId` 或 4328「编排与验收看板」查看 Run 树、步骤进度、活跃 Wait、`run_artifacts`、`resource_locks` 与 `run_events` 时间线。[编排仓储](../../src/control/store/orchestrator-store.mjs)按中断状态执行启动恢复，按完整任务树规划级联取消。列表分页只限制展示范围。等待外部写入时，按 `run_steps.pending_op_key` 核对原操作回执。
