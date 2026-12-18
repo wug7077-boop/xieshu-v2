@@ -181,6 +181,9 @@ for (const item of catalog.behaviors) {
 const connector = nodes.find(row => row.id === 'imconn');
 catalog.components.push({id:connector.id,title:connector.title,type:'connector',paths:connector.codePaths,
   responsibility:'核验外部 IM 入站消息，随消费游标登记通知，按原操作键核对发件回执。'});
+const kernel = nodes.find(row => row.id === 'kernel');
+catalog.components.push({id:kernel.id,title:kernel.title,type:'module',paths:kernel.codePaths,
+  responsibility:'驱动微编排纯函数状态机、异步并发调度、等待裁决与 SQLite 内核表持久化恢复。'});
 await registerReviewed(catalog);
 if (process.argv.includes('--local-only')) {
   const local = catalog.cases.filter(c=>c.level==='L0' || c.level==='L1');

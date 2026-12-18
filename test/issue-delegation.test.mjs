@@ -88,7 +88,7 @@ async function fixture(t, {enableHooks = false, background = false, openPathPoli
     const intake = {workflowId: threadId, repository: REPOSITORY, issue, profileDigest, issueCard: {acceptance}};
     const binding = {workflowId: threadId, repository: REPOSITORY, issue, branch, sessionId: session, workspaceIdentity: tree.identity.key,
       baseSha, pathPolicyDigest: policy.digest};
-    contexts.set(threadId + '-intake', {intake, binding, runId: 'temporal-intake-' + issue, enableHooks});
+    contexts.set(threadId + '-intake', {intake, binding, runId: 'orchestrator-intake-' + issue, enableHooks});
     store.putOperation(REPOSITORY, {id: threadId + '-intake', workflowId: threadId + '-intake',
       type: 'issueTaskIntake', state: 'reserved', profileDigest, onboardPlan: project.onboardPlan, managed: {pathPolicy: policy}});
     communicationService(store).bind({repository: REPOSITORY, issue, session});
@@ -865,7 +865,7 @@ test('AC1/AC2: original Issue owns the delegation and lost tree or dispatch rece
   assert.equal(assigned.repository, REPOSITORY);
   assert.equal(assigned.issue, 1);
   assert.equal(assigned.owner.mainSessionId, MAIN);
-  assert.equal(assigned.owner.runId, 'temporal-intake-1');
+  assert.equal(assigned.owner.runId, 'orchestrator-intake-1');
   assert.equal(assigned.assignee.sessionId, f.state.starts[0].sessionId);
   assert.deepEqual(assigned.scope, {kind: 'test', objective: worker.objective, paths: worker.paths, baseSha: f.baseSha});
   assert.equal((await f.main.delegations(f.id)).delegations.length, 1);

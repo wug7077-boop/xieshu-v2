@@ -1,6 +1,6 @@
 // An event's read marker is device-local. Only the controller can close an action.
 export const labels = {
-  approval:'待批准', review_risk:'审查风险', user_input:'执行受阻', reply:'待答复',
+  approval:'待批准', review_risk:'审查风险', review_protocol_error:'审查协议故障', user_input:'执行受阻', reply:'待答复',
   investigation:'调查审批', run:'任务进展', message:'对话', decision:'处理回执',
 };
 

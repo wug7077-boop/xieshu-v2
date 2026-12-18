@@ -50,7 +50,8 @@ function project(row) {
   if (eventType === 'wait.opened') {
     id = waitingId(row);
     kind = row.kind;
-    title = excerpt(row.title) || {approval:'待批准', review_risk:'待核对审查风险',user_input:'待核对阻塞'}[kind];
+    title = excerpt(row.title) || {approval:'待批准', review_risk:'待核对审查风险',
+      review_protocol_error:'待处理审查协议故障',user_input:'待核对阻塞'}[kind];
   }
   if (eventType === 'input.requested') kind = 'reply';
   if (eventType === 'investigation.previewed') {
@@ -61,6 +62,7 @@ function project(row) {
   if (['wait.resolved','wait.expired','input.resolved','input.closed','investigation.approved'].includes(eventType)) {
     kind = 'decision';
     if (eventType === 'wait.resolved' && Object.hasOwn(actions,row.action)) title = actions[row.action];
+    if (row.kind === 'review_protocol_error' && row.action === 'retry') title = '已要求重新派审';
     if (row.kind === 'review_risk' && row.action === 'reject') title = '已要求返修';
     if (eventType === 'investigation.approved') id = 'approved:' + decisionId;
   }
@@ -86,6 +88,13 @@ function boundary(value) {
 }
 
 function pendingWait(store, row) {
+  // A legacy writer may have recorded a protocol fault under review_risk.
+  if (row.kind === 'review_risk') {
+    const wait = store.orchestrator.getWait(row.waitId);
+    if (wait?.kind === 'review_protocol_error') {
+      row = {...row, kind:wait.kind, title:wait.card.title, summary:wait.card.summary};
+    }
+  }
   if (row.kind === 'user_input' && row.stepId === 'coding') {
     const {card} = codingDecisionView(store.orchestrator.getWait(row.waitId),store.orchestrator.getRun(row.runId));
     if (card) row = {...row, title:card.title, summary:card.summary, blockerType:card.blockerType};

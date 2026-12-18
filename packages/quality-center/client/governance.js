@@ -1,4 +1,4 @@
-import { compareRuns, projectSnapshot, qualityScopes } from './projection.js';
+import {sameRepository,repositoryKey, compareRuns, projectSnapshot, qualityScopes } from './projection.js';
 
 // Shared by the CLI and both read-only pages. A template adds guidance, never a command.
 export const templates = {
@@ -281,7 +281,7 @@ function inspect(snapshot,previous,prior) {
   return {templates:selected, assemblies, findings, uncovered,
     scope:{sourceCount:scan?.sourceCount, testCount:scan?.testCount, truncated:scan?.truncated,
       testAssets:assets, verifiedFiles:[...verifiedFiles], dynamicFiles:[...dynamicFiles],
-      incompleteEvidence:retained.size>0 || Boolean(missingObservation),
+      retainedDynamicFiles:[...retained], incompleteEvidence:retained.size>0 || Boolean(missingObservation),
       selectorCount,runtimeSelectorIds,selectorFileCount:selectors?.length,selectorsTruncated:scan?.testSelectors?.truncated,
       framework:quality?.framework, runtime:quality?.runtime, observedRuntime:snapshot.runtime,
       rules:quality?.rules, baseline:quality?.baseline}, categories:Object.entries(titles).map(([id,title]) =>
@@ -293,7 +293,7 @@ export function auditProject(snapshot, previous = null) {
 }
 
 function compareAudit(snapshot, previous, prior) {
-  if (previous && previous.catalog.repository !== snapshot.catalog.repository) throw new Error('仅可对比同一仓库');
+  if (previous && !sameRepository(previous.catalog.repository,snapshot.catalog.repository)) throw new Error('仅可对比同一仓库');
   const current = inspect(snapshot,previous,prior);
   // File counts alone cannot establish that we checked the same paths.
   const scan = snapshot.governance?.scan, before = previous?.governance?.scan;
@@ -393,7 +393,7 @@ export function qualityPortfolio(records,kind='mainline') {
 
 // Raw fixture and analysis API. Production overviews select their scope first.
 export function portfolioOverview(snapshots) {
-  const pairs = [...Map.groupBy(snapshots, row => row.catalog.repository).values()].map(runs=>{
+  const pairs = [...Map.groupBy(snapshots, row => repositoryKey(row.catalog.repository)).values()].map(runs=>{
     const [snapshot, previous] = runs.sort(compareRuns);
     return {snapshot,previous};
   });

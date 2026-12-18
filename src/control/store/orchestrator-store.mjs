@@ -8,6 +8,8 @@ import {
   STEP_KINDS,
   TERMINAL_RUN_STATUSES,
   WAIT_KINDS,
+  isReviewProtocolError,
+  reviewProtocolWait,
   validateArtifactPayload,
   validateWaitResolution,
 } from '../../platform/contracts/orchestration.mjs';
@@ -15,6 +17,24 @@ import { evaluateJoin, planCascadeCancel } from '../../domain/orchestrator-kerne
 import { COMMUNICATION_SCHEMA_VERSION, communicationThreadId } from '../../domain/communication.mjs';
 import { threadJournal } from './threads.mjs';
 import { atomicWrite, readSnapshot, repositoryKey } from './db.mjs';
+
+const waitSchema = `CREATE TABLE IF NOT EXISTS run_waits (
+  wait_id          TEXT PRIMARY KEY,
+  run_id           TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
+  step_id          TEXT NOT NULL,
+  kind             TEXT NOT NULL CHECK (kind IN (
+                     'approval','review_risk','review_protocol_error','user_input','children_join','agent_reply','resource_lock','timer','external_signal'
+                   )),
+  status           TEXT NOT NULL CHECK (status IN ('open','resolved','cancelled','expired')),
+  binding_json     TEXT NOT NULL DEFAULT '{}',
+  card_json        TEXT,
+  resolution_json  TEXT,
+  resolved_by      TEXT,
+  expires_at       INTEGER,
+  created_at       TEXT NOT NULL,
+  resolved_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS run_waits_open_idx ON run_waits(status, kind, run_id);`;
 
 export const ORCHESTRATOR_SCHEMA_DDL = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -69,23 +89,7 @@ CREATE TABLE IF NOT EXISTS run_steps (
 );
 CREATE INDEX IF NOT EXISTS run_steps_pending_idx ON run_steps(run_id, status);
 
-CREATE TABLE IF NOT EXISTS run_waits (
-  wait_id          TEXT PRIMARY KEY,
-  run_id           TEXT NOT NULL REFERENCES runs(run_id) ON DELETE CASCADE,
-  step_id          TEXT NOT NULL,
-  kind             TEXT NOT NULL CHECK (kind IN (
-                     'approval','review_risk','user_input','children_join','agent_reply','resource_lock','timer','external_signal'
-                   )),
-  status           TEXT NOT NULL CHECK (status IN ('open','resolved','cancelled','expired')),
-  binding_json     TEXT NOT NULL DEFAULT '{}',
-  card_json        TEXT,
-  resolution_json  TEXT,
-  resolved_by      TEXT,
-  expires_at       INTEGER,
-  created_at       TEXT NOT NULL,
-  resolved_at      TEXT
-);
-CREATE INDEX IF NOT EXISTS run_waits_open_idx ON run_waits(status, kind, run_id);
+${waitSchema}
 
 CREATE TABLE IF NOT EXISTS run_artifacts (
   artifact_id      TEXT PRIMARY KEY,
@@ -144,6 +148,35 @@ CREATE INDEX IF NOT EXISTS run_events_run_idx ON run_events(run_id, event_seq);
 CREATE INDEX IF NOT EXISTS run_events_root_idx ON run_events(root_run_id, event_seq);
 `;
 
+// SQLite cannot extend a CHECK in place. Keep rowid ordering for waits
+// resolved in the same millisecond, and leave historical decisions untouched.
+export function migrateReviewProtocolWaits(db) {
+  const legacy = () => {
+    const row = db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='run_waits'").get();
+    return row && !row.sql.includes("'review_protocol_error'");
+  };
+  if (!legacy()) return;
+  atomicWrite(db, () => {
+    if (!legacy()) return;
+    db.exec(`ALTER TABLE run_waits RENAME TO run_waits_previous;
+      DROP INDEX IF EXISTS run_waits_open_idx;
+      ${waitSchema}
+      INSERT INTO run_waits (rowid, wait_id, run_id, step_id, kind, status, binding_json,
+        card_json, resolution_json, resolved_by, expires_at, created_at, resolved_at)
+        SELECT rowid, wait_id, run_id, step_id, kind, status, binding_json,
+          card_json, resolution_json, resolved_by, expires_at, created_at, resolved_at FROM run_waits_previous;
+      DROP TABLE run_waits_previous;`);
+    const open = db.prepare("SELECT * FROM run_waits WHERE status='open' AND kind='review_risk'").all();
+    const update = db.prepare('UPDATE run_waits SET kind=?, binding_json=?, card_json=? WHERE wait_id=?');
+    for (const row of open) {
+      const wait = decodeWait(row);
+      if (wait.kind === 'review_protocol_error') {
+        update.run(wait.kind, JSON.stringify(wait.binding), JSON.stringify(wait.card), wait.waitId);
+      }
+    }
+  });
+}
+
 const jsonOrNull = value => (value == null ? null : JSON.parse(value));
 
 function decodeRun(row) {
@@ -195,7 +228,7 @@ function decodeStep(row) {
 
 function decodeWait(row) {
   if (!row) return null;
-  return {
+  const wait = {
     waitId: row.wait_id,
     runId: row.run_id,
     stepId: row.step_id,
@@ -209,6 +242,12 @@ function decodeWait(row) {
     createdAt: row.created_at,
     resolvedAt: row.resolved_at,
   };
+  // Also support read-only views before migration and old daemons still
+  // writing during an upgrade. Resolved waits keep their original identity.
+  if (wait.status === 'open' && wait.kind === 'review_risk' && isReviewProtocolError(wait)) {
+    return {...wait, ...reviewProtocolWait({...wait.binding, code:'legacy-review-error'})};
+  }
+  return wait;
 }
 
 function decodeArtifact(row) {
@@ -288,7 +327,7 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     if (!journal) return;
     let phase;
     if (eventType === 'run.escalated') phase = 'agent-escalated';
-    else if (['approval', 'review_risk', 'user_input'].includes(data.kind)) {
+    else if (['approval', 'review_risk', 'review_protocol_error', 'user_input'].includes(data.kind)) {
       if (eventType === 'wait.opened') phase = data.kind + '-opened';
       if (eventType === 'wait.resolved') {
         const action = data.resolution.action;
@@ -542,8 +581,10 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     const where = ["status='open'"];
     const args = [];
     if (runId) { where.push('run_id=?'); args.push(runId); }
-    if (kind) { where.push('kind=?'); args.push(kind); }
-    return db.prepare(`SELECT * FROM run_waits WHERE ${where.join(' AND ')} ORDER BY created_at ASC`).all(...args).map(decodeWait);
+    if (kind === 'review_protocol_error') where.push("kind IN ('review_protocol_error','review_risk')");
+    else if (kind) { where.push('kind=?'); args.push(kind); }
+    return db.prepare(`SELECT * FROM run_waits WHERE ${where.join(' AND ')} ORDER BY created_at ASC`)
+      .all(...args).map(decodeWait).filter(wait => !kind || wait.kind === kind);
   }
 
   function latestResolvedWait(runId, stepId) {
@@ -583,6 +624,13 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
       if (!wait) throw Object.assign(new Error(`等待项不存在：${waitId}`), { status: 404, code: 'wait-not-found' });
       const check = validateWaitResolution(wait, resolution);
       if (!check.valid) throw Object.assign(new Error(check.reason), { status: 409, code: 'invalid-wait-resolution' });
+      if (isReviewProtocolError(wait) && resolution.action === 'retry') {
+        const run = getRun(wait.runId);
+        if (run?.status !== 'waiting' || run.currentStep !== 'reviewing' ||
+            run.repository !== wait.binding.repository || run.context.sha !== wait.binding.sha) {
+          throw Object.assign(new Error('审查任务或候选已变化，请重新核对'), {status:409, code:'invalid-wait-resolution'});
+        }
+      }
       return recordResolution(wait, resolution, resolvedBy);
     });
   }
@@ -843,7 +891,8 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
       // Finish leaves first. A parent cannot report cancellation before its live children.
       for (const runId of toCancel.reverse()) {
         cancelOpenWaits(runId);
-        db.prepare("UPDATE run_steps SET status='skipped', finished_at=? WHERE run_id=? AND status IN ('pending','running','waiting')")
+        db.prepare(`UPDATE run_steps SET status='skipped', finished_at=? WHERE run_id=?
+          AND status IN ('pending','running','waiting') AND step_id NOT GLOB 'cleanup:review:*'`)
           .run(timestamp, runId);
         updateRun(runId, { status: 'cancelling', error: { reason, actor, cascadeFrom: targetRunId }, nextTickAt: 0 });
         const woken = inFlight.has(runId) ? null : finishCancellation(runId);
@@ -894,6 +943,11 @@ export function orchestratorStoreForConnection(db, { readOnly = false, now = () 
     openWait, getWait, listOpenWaits, latestResolvedWait, expireWait, resolveWait, cancelOpenWaits, readJoin, reconcileKernelWait,
     appendArtifact, listArtifacts, latestArtifact,
     upsertAgentSession, listAgentSessions, countActiveAgentSessions, agentSlotOwners,
+    // Cleanup can outlive the business Run. Rotate the unconfirmed entries.
+    reviewCleanupQueue(limit = 10) {
+      return db.prepare(`SELECT * FROM run_steps WHERE status='waiting' AND step_id GLOB 'cleanup:review:*'
+        ORDER BY coalesce(next_retry_at,0),rowid LIMIT ?`).all(limit).map(decodeStep);
+    },
     acquireLock, getLock, releaseLock, releaseLocksByRun, listLocks,
     cancelRunTree, finishCancellation, liveSessions, pendingSessionLaunch,
     appendEvent, readEventsAfter, latestEventSeq,
@@ -912,7 +966,10 @@ export function openOrchestratorStore(filename, { readOnly = false, initialize =
         (!initialize || db.prepare('PRAGMA journal_mode = DELETE').get().journal_mode !== 'delete')) {
       throw new Error('编排库必须使用 DELETE 日志模式');
     }
-    if (!readOnly && initialize) db.exec(ORCHESTRATOR_SCHEMA_DDL);
+    if (!readOnly && initialize) {
+      db.exec(ORCHESTRATOR_SCHEMA_DDL);
+      migrateReviewProtocolWaits(db);
+    }
   } catch (error) {
     db.close();
     throw error;

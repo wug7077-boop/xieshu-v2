@@ -1,4 +1,4 @@
-import { isEarlier, projectSnapshot, previousFor } from './projection.js';
+import {baselineConflict, sameRepository, isEarlier, projectSnapshot, previousFor } from './projection.js';
 
 // A missing evidence section (legacy report) is different from a tracked file disappearing.
 function compareTracked(current, previous, participants, note, unknown) {
@@ -251,9 +251,9 @@ function defectHistory(features, sources = []) {
 
 export function businessProtection(current, businessBaselines = [], previous = null, options = {}) {
   const repository = current.catalog.repository;
-  if (previous && previous.catalog.repository !== repository) throw new Error('仅可对比同一仓库');
+  if (previous && !sameRepository(previous.catalog.repository,repository)) throw new Error('仅可对比同一仓库');
   const warnings = [];
-  if (previous && (previous.runId === current.runId || !isEarlier(current,previous))) {
+  if (previous && !isEarlier(current,previous)) {
     warnings.push('对照轮次须早于本轮，未推断退化');
     previous = null;
   }
@@ -261,7 +261,9 @@ export function businessProtection(current, businessBaselines = [], previous = n
     previousRunId:previous?.runId ?? null,previousHeadSha:previous?.headSha ?? null};
   const summary = {total:0,critical:0,criticalPassed:0,affected:0,regressed:0,defects:0,defectsAtRisk:0,
     passed:0,failed:0,gap:0,changed:0,unknown:0};
-  const [baseline] = businessBaselines.filter(row=>row.repository === repository).sort((a,b)=>b.version-a.version);
+  const conflict = baselineConflict(businessBaselines,repository);
+  if (conflict) warnings.push('同仓业务基线版本冲突，无法判定业务保护退化');
+  const [baseline] = conflict ? [] : businessBaselines.filter(row=>sameRepository(row.repository,repository)).sort((a,b)=>b.version-a.version);
   if (!baseline) return {...context,baseline:null,summary,risk:'unknown',warnings,retestIds:[],features:[],defects:[]};
   const plan = regressionPlan(current,previous,options);
   const evaluate = evaluator(current,baseline), before = previous && evaluator(previous,baseline);
@@ -300,7 +302,7 @@ export function businessProtection(current, businessBaselines = [], previous = n
   // Independent checks have their own denominator. A review finding is a
   // release concern, never evidence of failure for a specific business case.
   const independent = current.dirty || current.checkoutChanged ? [] : (options.shadows ?? [])
-    .filter(row=>row.repository === repository && row.headSha === current.headSha)
+    .filter(row=>sameRepository(row.repository,repository) && row.headSha === current.headSha)
     .map(({runId,verdict,expected,passed,findings})=>({runId,verdict,findings,expected:expected.length,
       passed:expected.filter(id=>passed.includes(id)).length}));
   for (const check of independent) {

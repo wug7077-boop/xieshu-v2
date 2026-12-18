@@ -1,5 +1,15 @@
 import { compareInterfaces } from './interfaces.js';
 
+// GitHub repository keys are case-insensitive. Keep the original spelling for display
+// and keep local fixture names and cryptographic receipt validation exact.
+export const repositoryKey = name => typeof name !== 'string' || name.startsWith('local/') ? name : name.toLowerCase();
+export const sameRepository = (a,b) => typeof a === 'string' && repositoryKey(a) === repositoryKey(b);
+
+export function repositoryEntry(map,repository) {
+  const key = map.has(repository) ? repository : [...map.keys()].find(name => sameRepository(name,repository));
+  return map.get(key);
+}
+
 // A run ID breaks display ties, but cannot establish causal order.
 export function isEarlier(current,prior) {
   return prior.startedAt < current.startedAt && prior.runId !== current.runId;
@@ -36,10 +46,44 @@ export function roundKind(snapshot) {
 // Older snapshots only carry a directory-wide warning list. Keep those
 // warnings conservative, but never invalidate a peer for an identified error.
 export function recordIssues(records,repository) {
-  return (records.issues ?? []).filter((_,index)=>{
+  const issues = (records.issues ?? []).filter((_,index)=>{
     const owner = records.issueRepositories?.[index];
-    return owner == null || owner === repository;
+    return repository === null || owner == null || sameRepository(owner,repository);
   });
+  // The directory counter (no argument) only includes faults without an owner.
+  if (repository === undefined) return issues;
+  const heads = (records.mainlines ?? []).filter(row => !repository || sameRepository(row.repository,repository));
+  if (new Set(heads.map(row => repositoryKey(row.repository))).size !== heads.length) issues.push('同仓远程主线指针冲突');
+  // Also guard snapshots supplied directly by older/offline readers.
+  const runs = new Set();
+  for (const row of records.snapshots ?? []) {
+    if (repository && !sameRepository(row.catalog.repository,repository)) continue;
+    const key = repositoryKey(row.catalog.repository) + ':' + row.runId;
+    if (runs.has(key)) {
+      issues.push('同仓运行号重复，无法确认报告');
+      break;
+    }
+    runs.add(key);
+  }
+  if (baselineConflict(records.businessBaselines,repository)) issues.push('同仓业务基线版本冲突');
+  return issues;
+}
+
+export function baselineConflict(rows = [], repository) {
+  const versions = new Map();
+  for (const row of rows) {
+    if (repository && !sameRepository(row.repository,repository)) continue;
+    const key = repositoryKey(row.repository) + ':' + row.version;
+    const prior = versions.get(key);
+    // Both the stored digest and spelling include the original repository name.
+    if (prior && baselineContent(prior) !== baselineContent(row)) return true;
+    versions.set(key,row);
+  }
+  return false;
+}
+
+function baselineContent({repository, digest, ...content}) {
+  return JSON.stringify(content);
 }
 
 const stable = row => !row.dirty && !row.checkoutChanged;
@@ -47,9 +91,16 @@ const matches = (row,head) => head?.status === 'verified' && roundKind(row) === 
   stable(row) && row.headSha === head.headSha && row.round.branch === head.branch;
 
 function mainlineScope(records,repository,runs) {
-  const head = records.mainlines?.find(row=>row.repository === repository) ?? null;
+  const heads = records.mainlines?.filter(row=>sameRepository(row.repository,repository)) ?? [];
+  if (heads.length > 1) return {mainline:null,status:'incomplete'};
+  const head = heads[0] ?? null;
   const status = baselineStatus(records,repository,head,runs);
   return {mainline:head,status,reference:status === 'ready' ? runs.find(row=>matches(row,head)) : undefined};
+}
+
+export function staleMainline(head, runs = []) {
+  return head?.status === 'verified' && runs.some(row => sameRepository(row.catalog.repository, head.repository) &&
+    roundKind(row) === 'mainline' && row.round.observedAt > head.observedAt && !matches(row,head));
 }
 
 function baselineStatus(records,repository,head,runs) {
@@ -57,8 +108,7 @@ function baselineStatus(records,repository,head,runs) {
   if (repository.startsWith('local/')) return 'local';
   if (!head) return 'unverified';
   if (head.status !== 'verified') return 'unavailable';
-  if (runs.some(row=>roundKind(row) === 'mainline' && row.round.observedAt > head.observedAt &&
-      !matches(row,head))) return 'stale';
+  if (staleMainline(head, runs)) return 'stale';
   return runs.some(row=>matches(row,head)) ? 'ready' : 'missing';
 }
 
@@ -67,7 +117,7 @@ function baselineStatus(records,repository,head,runs) {
 export function previousFor(current,records) {
   const {repository} = current.catalog;
   const kind = roundKind(current);
-  const runs = records.snapshots.filter(row=>row.catalog.repository === repository).sort(compareRuns);
+  const runs = records.snapshots.filter(row=>sameRepository(row.catalog.repository,repository)).sort(compareRuns);
   const earlier = runs.filter(row=>isEarlier(current,row));
   if (kind === 'development' || kind === 'pr') {
     const {reference,mainline} = mainlineScope(records,repository,runs);
@@ -81,7 +131,7 @@ export function previousFor(current,records) {
 }
 
 export function selectQualityRuns(records,repository,params = new URLSearchParams()) {
-  const runs = records.snapshots.filter(row=>row.catalog.repository === repository).sort(compareRuns);
+  const runs = records.snapshots.filter(row=>sameRepository(row.catalog.repository,repository)).sort(compareRuns);
   const targeted = params.has('run') ? runs.find(row=>row.runId === params.get('run')) : undefined;
   const kind = params.get('kind') ?? (targeted ? roundKind(targeted) : 'mainline');
   const {mainline,status,reference} = mainlineScope(records,repository,runs);
@@ -102,10 +152,12 @@ export function selectQualityRuns(records,repository,params = new URLSearchParam
 }
 
 export function qualityScopes(records,kind = 'mainline') {
-  const repositories = new Set([...records.snapshots.map(row=>row.catalog.repository),
-    ...(records.mainlines ?? []).map(row=>row.repository)]);
+  const repositories = new Map();
+  for (const name of [...records.snapshots.map(row=>row.catalog.repository), ...(records.mainlines ?? []).map(row=>row.repository)]) {
+    if (!repositories.has(repositoryKey(name))) repositories.set(repositoryKey(name), name);
+  }
   const params = new URLSearchParams({kind});
-  return [...repositories].map(repository=>({repository,...selectQualityRuns(records,repository,params)}));
+  return [...repositories.values()].map(repository=>({repository,...selectQualityRuns(records,repository,params)}));
 }
 
 export function scopedSnapshots(records,kind = 'mainline') {
@@ -167,7 +219,7 @@ function changedPaths(older, newer) {
 
 export function projectSnapshot(current, previous = null) {
   const {catalog, architecture} = current;
-  if (previous && previous.catalog.repository !== catalog.repository) throw new Error('仅可对比同一仓库');
+  if (previous && !sameRepository(previous.catalog.repository,catalog.repository)) throw new Error('仅可对比同一仓库');
   const changes = previous ? diffCatalogs(previous.catalog, catalog) : null;
   const results = byId(current.files.flatMap(file => file.results));
   const failedFiles = current.files.filter(file => !file.success).map(file => file.file);
@@ -292,7 +344,7 @@ function trackedChanges(previous, current) {
 // Keep observed changes separate from changes to a project's declarations.
 export function historyEvidence(current, previous = null) {
   if (!previous) return null;
-  if (previous.catalog.repository !== current.catalog.repository) throw new Error('仅可对比同一仓库');
+  if (!sameRepository(previous.catalog.repository,current.catalog.repository)) throw new Error('仅可对比同一仓库');
   const interfaces = compareInterfaces(current.catalog, previous.observation, current.observation)
     .filter(item => item.status !== 'unchanged' && (item.observedAt || item.previousAt));
   return {dependencies:dependencyChanges(previous,current), interfaces, files:trackedChanges(previous,current)};
@@ -303,7 +355,7 @@ export function dependencyInventory(snapshots, current) {
   const selected = new Map([[current.catalog.repository, current]]);
   for (const row of snapshots) {
     const repo = row.catalog.repository;
-    if (repo === current.catalog.repository) continue;
+    if (sameRepository(repo,current.catalog.repository)) continue;
     if (!selected.has(repo) || compareRuns(row,selected.get(repo)) < 0) selected.set(repo, row);
   }
   const groups = new Map();

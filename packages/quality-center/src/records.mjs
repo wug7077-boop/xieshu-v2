@@ -11,10 +11,11 @@ import { open, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { componentRecord, dependencyList, relativeFile, repositoryId, validateCatalog } from './catalog.mjs';
 import { normalizeObservation } from '../client/interfaces.js';
-import { compareRuns } from '../client/projection.js';
+import { compareRuns, repositoryKey } from '../client/projection.js';
 import { normalizeRound, readMainline } from './rounds.mjs';
 import {readServiceStatus} from '@xieshu-v2/quality-runtime/status';
 import {readTasks} from '@xieshu-v2/quality-runtime/tasks';
+import {readCheckouts,readWork} from '@xieshu-v2/quality-runtime/work';
 import {readMonitor} from './monitor.mjs';
 export {saveMonitor,readMonitor} from './monitor.mjs';
 import { recordLimits } from './storage.mjs';
@@ -316,8 +317,12 @@ export async function readQualityRecords(directory) {
     if (error.code === 'ENOENT') return output;
     throw error;
   }
-  const [monitor,service,remediation]=await Promise.all([readMonitor(directory),readServiceStatus(directory),readTasks(directory)]);
+  const [monitor,service,remediation,work,checkouts]=await Promise.all([
+    readMonitor(directory),readServiceStatus(directory),readTasks(directory),readWork(directory),readCheckouts(directory),
+  ]);
   if (remediation) output.remediation=remediation;
+  if (work) output.work=work;
+  if (checkouts) output.checkouts=checkouts;
   if (service) output.service=service;
   if (monitor) output.monitor=monitor;
   const names = entries.filter(item => item.name.endsWith('.json'));
@@ -378,7 +383,7 @@ export async function readQualityRecords(directory) {
       const verification = ['assertion-experiment','response-contract'].includes(value.mode);
       const row = shadow ? normalizeShadow(value) : verification ? normalizeVerification(value) : normalizeSnapshot(value);
       const key = JSON.stringify([shadow ? 'shadow' : verification ? 'verification' : 'run',
-        row.repository ?? row.catalog.repository, row.runId]);
+        repositoryKey(row.repository ?? row.catalog.repository), row.runId]);
       if (keys.has(key)) {
         // A conflicting duplicate cannot be resolved by choosing the first filename.
         if (keys.get(key)) warn('运行号重复，已隔离冲突的记录。',row);

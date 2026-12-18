@@ -12,7 +12,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 | 路由 / 链路 | 职责与主入口 |
 |---|---|
-| 浏览器 → `orchestration-board` → 4330 | [编排看板](../../packages/orchestration-board/client/board.js)从等待项读取裁决绑定。生产审批提交仓库、SHA 与环境。调查审批回传仓库、主题、草稿版本和范围摘要。控制端拒绝不匹配的裁决并保留等待项。 |
+| 浏览器 → `orchestration-board` → 4330 | [编排看板](../../packages/orchestration-board/client/board.js)从等待项读取裁决绑定。独立审查分别展示有效轮次、协议故障次数和人工退回次数。协议故障卡只提供[按原仓库与完整 SHA 重新派审或取消交付](../how-to/delivery-cli.md#处理审查协议故障)。生产审批提交仓库、SHA 与环境。调查审批回传仓库、主题、草稿版本和范围摘要。控制端拒绝不匹配的裁决并保留等待项。 |
 | 「测试中心」→ `quality-center` → 本地测试快照 | 总览只读显示[接入范围和巡检历史](../how-to/quality-center.md#核对项目是否持续接入)，浏览器不读取登记库和本机配置。[整改任务](../how-to/quality-remediation.md)只展示分组、进度和验收，允许导出本地草案。`api/patrol` 只读服务心跳、最近执行与上轮摘要时间。装卸插件不启停后台巡检。技术回归独立标注，工单复核按所选规则的用例范围展示。`/xieshu/quality/` 按[远程主线](../how-to/quality-center.md#远程主线与轮次分类)向同宿主治理中心提供只读名册、缺证原因和单仓摘要，核实映射后按规则与原工单追溯，页面展示项目总览、留存评估与当前重评、业务保护与退化、历史缺陷与回归用例、功能树、组件树、依赖树、组件矩阵、巡检整改、登记规划与跨轮变化、接口与装配、跨项目影响、复测建议、用例差异、基线试验和独立的断言与响应验证。[路由与数据边界](dsh-plugins-catalog.md#测试中心) |
 | 浏览器 → `experiment-workbench` → `ctx.experimentRecords` / `ctx.deliveryRecords` / `experimentRunner` | `/xieshu/experiments/` 回读固定试验（微编排轮次记录逐场景测试，旧轮次保留原有轨迹）与真实交付时间线；可选 `experimentRunner` 复用 `bin/experiment.mjs` 运行固定场景，进程成功退出且清单标记为 `passed` 才显示通过。同宿主重复点击复用运行中轮次。[路由](../../packages/experiment-workbench/src/index.mjs) · [记录服务](../../packages/experiment-records/src/index.mjs) · [真实交付](../../packages/experiment-records/src/delivery-records.mjs) · [投影库](../../packages/experiment-trace/layers.mjs) |
 | 「交付记录」项目筛选 → `project-admin` | 同源 `GET /xieshu/projects/api/repositories` 合并已登记仓库与历史交付记录，`repo` 查询参数贯穿列表、直链与前进后退。[HTTP 入口](../../packages/project-admin/src/http.mjs) |
@@ -53,7 +53,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 的 `onboard`、`offboard`、`apply`、`verify` 继续通过本机 CLI 办理。`project-admin`、`repo-governance`、`worktrees`、`investigations`、`gate-diagnostics` 统一复用 `@xieshu-v2/project-console` 执行可信子进程：服务端按精确白名单筛选环境变量并按命令与目标（项目级 vs `--user`）授予最小凭据，滤除推送/会话/发布等无关令牌（`repo-governance` 显式关闭 GitHub 与操作员写凭据，入口 ② 仅在服务端纯函数拼装浏览器预填链接）；诊断保留 120 秒与 8 MiB，`repo-governance` 保留 60 秒与 4 MiB，其余保留 60 秒与 2 MiB，卸载时立即停止接单并排干已受理在途任务；已走 4330 的配置写入绝不静默回退到本地 CLI。
 
-执行策略在「项目配置」维护，项目编排和单 PR 容器编排均提供审查停损轮次设置。审查模型在「Agent 管理」维护。登记库退役由维护者在本地执行 CLI。[登记库退役](../how-to/project-onboarding.md#配置盘点与退役)
+执行策略在「项目配置」维护，项目编排和单 PR 容器编排均提供审查停损轮次设置，只计有效审查。审查模型在「Agent 管理」维护。登记库退役由维护者在本地执行 CLI。[登记库退役](../how-to/project-onboarding.md#配置盘点与退役)
 
 ## 如何验收
 

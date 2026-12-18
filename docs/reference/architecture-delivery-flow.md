@@ -28,9 +28,17 @@
 
 - 新受管任务的实施和审查共用开工时冻结的[工单](../agents/issue-tracker.md#启用开工检查时的工单写法)。正文中的围栏示例保留为材料，不生成段落或编号。独立审查可核对同一 SHA 的作者回报，最多带入 12,000 字符，截断会注明。原卡和作者回报只作待核实材料，工作台不下发这两份私有副本。
 - [审查回报](../how-to/operator-communication-delegation.md#候选独立审查)绑定原会话和完整 SHA。每个验收编号恰好出现一次，顺序不限，未编号正文整体按 AC1 验收。每项须有非空证据。全部为 `pass` 且没有阻塞发现才算通过。`advisory` 是建议，未注明严重度的发现按阻塞处理。
-- `fail` 或 `unknown` 必须有阻塞发现，触发返修。达到 `maxReviewRounds`（默认 3）转人工。漏项、重复、多报、版本不符或缺阻塞依据均视为无效报告，和异常退出一样最多补派一次，再异常进入 `review_risk`。
-- 操作员可打回、取消或显式接受当前候选的风险。接受风险记为 `waived`，保留原结论、裁决人、理由和决定 ID。历史跳过审查另标 `skipped`。两者均不替代 CI、合并批准和重测。
+- `fail` 或 `unknown` 必须有阻塞发现，触发返修。只有有效报告才计入审查轮次。达到 `maxReviewRounds`（默认 3）且仍有阻塞项时，进入 `review_risk`。操作员可打回、取消或显式接受当前候选的风险。接受风险记为 `waived`，保留原结论、裁决人、理由和决定 ID。历史跳过审查另标 `skipped`。两者均不替代 CI、合并批准和重测。
+- 无效报告或异常退出记为协议故障，`review` 产物标为 `pending`，记录累计 `failureCount`，不增加轮次。连续故障最多自动补派一次，换候选或人工重试不重置连续故障次数。发现协议冲突或再次失败时进入 [`review_protocol_error`](../how-to/delivery-cli.md#处理审查协议故障)。旧版未决的 `review_risk` 若有 `binding.reason` 且无 `binding.round`，也按故障处理。旧运行若已接受风险但没有有效阻塞证据，继续核对已发出的操作，禁止新的发布或合并。
 - `review` 产物沿用现有存储。看板按 Run 和完整 SHA 取最新版本，展示预期编号、逐项证据、阻塞与建议。历史任务缺少冻结卡或旧回执缺少候选绑定时，标明待核实，沿原快照恢复，不从当前 Issue 猜测旧版内容。
+
+### 独立审查工作树
+
+[审查会话适配器](../../src/control/orchestrator/adapters/review-session.mjs)按工单、实施树、候选 SHA 和操作键创建[独立工作树](../../src/agents/review-worktree.mjs)，在单 PR 容器登记[只读绑定](architecture-guards-and-hooks.md#强制护栏与工作树角色)，保留实施树原有写权。建树、派发和回收前分别持久化 `run_steps.pending_op_key`。回执不明时只回读原操作。每次结算只增加有效轮次或累计故障次数，两者与运行号、SHA 共同确定下次派审的操作键。同一次运行中交接写者保留审查计数。
+
+只采信原审查会话结束时的末条助手回复。派审及采信报告前核对实施者写权、两棵树的干净度和完整 SHA。释放会话前复核报告、唯一挂载、树身份和只读绑定。末条含开发者交卷标记、会话或委托与派发不符、报告被撤回或结论已变时，直接报告 `review-protocol-conflict`，不自动补派。
+
+释放审查会话后，`review.cleanup-queued` 记录待回收项。守护进程启动时及此后每分钟最多巡检 10 项。只有归属明确、无子树、无会话或终端挂载、工作树干净且没有被忽略文件时，才请求安全移除。确认 Orca 完整清单中已无该树，且工作树路径和 Git 管理目录均已消失后，释放只读登记并记录 `review.cleanup-completed`。无法确认时保留只读登记，回收核对异常见 `review.cleanup-pending`。回收完成不保证分支已删除。
 
 ### 执行阻塞与换版
 
@@ -121,7 +129,7 @@
 
 #### 主 Agent 的合法交接点
 
-领域函数 [mainAgentDrive](../../src/domain/main-agent-drive.mjs) 按本地事实判定合法交接点：未读留言/答复、待核收报告、就绪待办触发 `RUNNABLE`；终态进入 `TERMINAL`；待答请求、调查审批、PR 合并批准与审查停损裁决进入 `WAITING_HUMAN`；活跃 Worker/审查/CI 证据触发 `WAITING_EXTERNAL`；其余空闲停靠。[操作与恢复](../how-to/operator-communication-delegation.md#工单主会话自动续办)
+领域函数 [mainAgentDrive](../../src/domain/main-agent-drive.mjs) 按本地事实判定合法交接点：未读留言/答复、待核收报告、就绪待办触发 `RUNNABLE`；终态进入 `TERMINAL`；待答请求、调查审批、PR 合并批准、审查协议故障与审查停损裁决进入 `WAITING_HUMAN`；活跃 Worker/审查/CI 证据触发 `WAITING_EXTERNAL`；其余空闲停靠。[操作与恢复](../how-to/operator-communication-delegation.md#工单主会话自动续办)
 
 ## 整改准入边界
 

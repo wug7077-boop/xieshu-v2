@@ -111,11 +111,12 @@ test('evaluateCandidateDrift invalidates open approval and review_risk waits on 
   const waits = [
     { waitId: 'w-app', kind: 'approval', status: 'open' },
     { waitId: 'w-risk', kind: 'review_risk', status: 'open' },
+    { waitId: 'w-fault', kind: 'review_protocol_error', status: 'open' },
     { waitId: 'w-other', kind: 'user_input', status: 'open' },
   ];
   assert.equal(evaluateCandidateDrift({ currentSha: SHA_A, observedSha: SHA_A, openWaits: waits }).drifted, false);
   const drift = evaluateCandidateDrift({ currentSha: SHA_A, observedSha: SHA_B, openWaits: waits });
   assert.equal(drift.drifted, true);
   assert.equal(drift.nextStage, 'reviewing');
-  assert.deepEqual(drift.cancelWaitIds, ['w-app', 'w-risk']);
+  assert.deepEqual(drift.cancelWaitIds, ['w-app', 'w-risk', 'w-fault']);
 });

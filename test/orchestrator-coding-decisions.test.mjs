@@ -144,11 +144,14 @@ test('旧卡文本不能授权，交接要求显式指定接手方。原会话�
   assert.equal(f.store.getLock(f.lock).ownerSessionId,sessionId);
   assert.deepEqual(f.events.map(e=>e[0]),['release']);
   f.canRelease=true;
+  const counters={reviewRounds:1, reviewProtocolFailures:2, reviewFailureStreak:1, reviewHumanRejections:1};
+  f.store.updateRun(f.runId,{context:{...f.store.getRun(f.runId).context,...counters}});
   f.resolve('handoff',{targetAgent:'codex'});
   await f.tick();
   assert.equal(f.store.getLock(f.lock).ownerSessionId,nextSession);
   assert.deepEqual(f.store.liveSessions(f.runId).map(s=>s.sessionId),[nextSession]);
   const next=f.store.getRun(f.runId);
+  for (const [field,count] of Object.entries(counters)) assert.equal(next.context[field],count,field);
   assert.equal(next.context.riskAcceptance,null);
   assert.equal(next.context.approval,null);
   assert.equal(next.context.codingDecision,null);

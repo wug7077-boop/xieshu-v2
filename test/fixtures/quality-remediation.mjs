@@ -14,7 +14,7 @@ import {grantAccess} from '../../src/control/communication-access.mjs';
 import {openProjectStore} from '../../src/control/project-store.mjs';
 import {communicationService} from '../../src/control/communication.mjs';
 import {listenCommunication} from '../../src/control/communication-http.mjs';
-import {writeMainline,readQualityRecords} from '@xieshu-v2/quality-center/records';
+import {bindDelivery,deliveryKey,qualityRecordFile,writeMainline,readQualityRecords} from '@xieshu-v2/quality-center/records';
 import {remediationBoard} from '@xieshu-v2/quality-center/remediation';
 import {importRecords} from '../../scripts/quality/center.mjs';
 import {previewTask,dispatchTask,verifyPendingDispatch} from '../../scripts/quality/remediate.mjs';
@@ -97,6 +97,16 @@ export async function fixture(t,{useWorker=false,ticket,malformed=false,investig
       runtime:'Python',catalogDigest:createHash('sha256').update(json(catalog)).digest('hex'),catalog,
       files:[{file,success:true,...(complete && {wholeFile:true}),results:catalog.cases.map(i=>({id:i.id,status:'pass'}))}],
       round:{kind:'mainline',branch:'main',observedAt:startedAt},governance:{scan}};
+    if (id==='candidate') {
+      delete report.round;
+      report.ci={trigger:'approved_retest',shards:1,delivery:{repository,event:'pull_request',
+        pr:25,runId:'51',attempt:2,headSha:candidate,baseSha:source,testedSha:sha}};
+      writeFileSync(join(directory,qualityRecordFile(repository,id)),json(report));
+      const snapshot=(await readQualityRecords(directory)).snapshots.find(s=>s.runId===id);
+      const binding=bindDelivery(snapshot,'1'.repeat(64));
+      writeFileSync(join(directory,qualityRecordFile(repository,deliveryKey(binding))),json(binding));
+      return;
+    }
     writeFileSync(join(dir,'catalog.json'),json(catalog));
     writeFileSync(join(dir,'report.json'),json(report));
     await importRecords({directory,report:join(dir,'report.json')},()=>{});

@@ -212,7 +212,7 @@
       ]
     },
     {
-      "id": "temporal",
+      "id": "kernel",
       "zone": "z2",
       "x": 24,
       "y": 230,
@@ -223,7 +223,7 @@
       "title": "微编排调度内核 (RunStore + Scheduler)",
       "sub1": "异步并发调度 · 信号量池",
       "sub2": "7 张内核表 · 崩溃自恢复",
-      "runtime": "与 4330 总线同进程运行的异步并发事件循环（src/control/orchestrator/scheduler.mjs），由纯函数内核（src/domain/orchestrator-kernel.mjs）驱动 DAG、Fork/Join、级联取消与 Saga 补偿，持久化在 SQLite 7 张内核表中（已按 ADR-0004 彻底移除 Temporal）。",
+      "runtime": "与 4330 总线同进程运行的异步并发事件循环（src/control/orchestrator/scheduler.mjs），由纯函数内核（src/domain/orchestrator-kernel.mjs）驱动 DAG、Fork/Join、级联取消与 Saga 补偿，持久化在 SQLite 7 张内核表中。",
       "desc": "单一事实源 RunStore（runs / run_steps / run_waits / run_artifacts / agent_sessions / resource_locks / run_events）+ 无 I/O 纯领域状态机 + 并发信号量池（maxConcurrentAgents / orca / github / deploy）。启动时自动扫描中断步骤并沿 pending_op_key 对账恢复。",
       "codePaths": [
         "src/platform/contracts/orchestration.mjs",
@@ -658,9 +658,9 @@
       "kind": "deliv",
       "mechanism": "lifecycle",
       "from": "cli",
-      "to": "temporal",
+      "to": "kernel",
       "lbl": "CLI 提交编排 Run",
-      "detail": "xieshu task / xieshu run start 通过 4330 /api/runs 提交 single-pr-delivery 或任意扩展 Flow，无须前台挂 Temporal Worker。",
+      "detail": "xieshu task / xieshu run start 通过 4330 /api/runs 提交 single-pr-delivery 或任意扩展 Flow。",
       "d": "M320 114 L320 138 L85 138 L85 230",
       "lx": 110,
       "ly": 138,
@@ -677,7 +677,7 @@
       "kind": "deliv",
       "mechanism": "direct",
       "from": "cli",
-      "to": "temporal",
+      "to": "kernel",
       "lbl": "批准 / 风险裁决",
       "detail": "xieshu run resolve 与 bin/delivery.mjs 统一调用 /api/waits/:waitId/resolve 提交强绑定 (repo, pr, sha) 人工裁决。",
       "d": "M356 114 L356 162 L190 162 L190 230",
@@ -696,7 +696,7 @@
       "kind": "deliv",
       "mechanism": "direct",
       "from": "workers",
-      "to": "temporal",
+      "to": "kernel",
       "lbl": "常驻调度器轮询",
       "detail": "xieshu-daemon 同进程装配并启动微编排异步并发调度器，周期扫表并响应事件唤醒。",
       "d": "M1080 306 L1080 330 L147 330 L147 306",
@@ -714,7 +714,7 @@
       ],
       "kind": "deliv",
       "mechanism": "direct",
-      "from": "temporal",
+      "from": "kernel",
       "to": "wfV2",
       "lbl": "驱动单 PR 交付流",
       "detail": "调度内核按 DAG 驱动 single-pr-delivery 核心交付流（9 状态、3 轮审查熔断、基线重测）。",
@@ -734,7 +734,7 @@
       ],
       "kind": "deliv",
       "mechanism": "direct",
-      "from": "temporal",
+      "from": "kernel",
       "to": "wfAux",
       "lbl": "驱动多Agent/澄清/部署",
       "detail": "调度内核按统一 FlowDefinition 接口并发驱动 parent-multi-agent、clarification 与 deploy-verify 等扩展流。",
@@ -1138,7 +1138,7 @@
       "kind": "event",
       "mechanism": "direct",
       "from": "bus4330",
-      "to": "temporal",
+      "to": "kernel",
       "lbl": "4330 挂载编排路由",
       "detail": "4330 HTTP/SSE 总线通过注入的 orchestratorRoute 暴露 /api/runs、/api/waits、/api/locks 与 /api/events（保 C4 闭包零膨胀）。",
       "d": "M515 114 L515 186 L160 186 L160 230",
@@ -1255,9 +1255,9 @@
       "kind": "deliv",
       "mechanism": "data",
       "from": "bus4330",
-      "to": "temporal",
+      "to": "kernel",
       "lbl": "观察者只读历史",
-      "detail": "4330 观察者经 @xieshu-v2/experiment-records/live-delivery-source 唯一公开子入口按需只读查询 Temporal 交付历史（禁用 DSH 时仍可加载，零写入权）。",
+      "detail": "4330 观察者经 @xieshu-v2/experiment-records/live-delivery-source 唯一公开子入口按需只读查询本地 SQLite runs 交付记录（禁用 DSH 时仍可加载，零写入权）。",
       "d": "M605 114 L605 186 L252 186 L252 230",
       "lx": 615,
       "ly": 186,
@@ -1484,9 +1484,9 @@
       "kind": "deliv",
       "mechanism": "lifecycle",
       "from": "cli",
-      "to": "temporal",
+      "to": "kernel",
       "lbl": "纯 Node 内核试验",
-      "detail": "bin/experiment.mjs 直接在纯 Node 内存/临时 SQLite 微编排内核上跑确定性场景并生成 report.html，无需 Temporal CLI。",
+      "detail": "bin/experiment.mjs 直接在纯 Node 内存/临时 SQLite 微编排内核上跑确定性场景并生成 report.html。",
       "d": "M336 114 L336 162 L212 162 L212 230",
       "lx": 358,
       "ly": 162,
@@ -1523,7 +1523,7 @@
       "kind": "deliv",
       "mechanism": "data",
       "from": "ui4328",
-      "to": "temporal",
+      "to": "kernel",
       "lbl": "只读在途交付",
       "detail": "4328 工作台经 deliveryRecords 只读查询本地 SQLite runs 表与签收归档，不具写入或批准权限。",
       "d": "M92 114 L92 230",
@@ -1564,17 +1564,17 @@
     {
       "id": "delivery",
       "label": "① 交付与独立审查主链路",
-      "desc": "CLI 启动工单控制器（e1）与独立发送 approve / acceptReviewRisk Update（e44，后者不能替代合并批准）；deliveryCoreV2 仅作编排，经 Activity 执行建树（e5）、独立派审（e6，含 #415 创建请求号核对）、收件（e10）、GitHub 推 PR/合并（e12）与主库跃迁（e22）；控制器从 Wake Gateway 只读获取协调句柄（e18）；续办 Update（e39）交原 Run 裁决。"
+      "desc": "CLI 启动常驻守护进程（e1）、提交编排 Run（e49）并发送强绑定人工裁决（e44，审查风险接受不能替代合并批准）；single-pr-delivery 由微编排内核驱动，经适配器执行建树（e5）、独立派审（e6，含 #415 创建请求号核对）、收件（e10）、GitHub 推 PR/合并（e12）与内核表跃迁（e22）；守护进程与同进程 Wake Gateway 协同唤醒（e18）；4330 挂载编排路由（e39）。"
     },
     {
       "id": "notify",
       "label": "② 事件通知、SSE 与自动唤醒",
-      "desc": "工作台（5 类 HTTP 写控、对话 3s 刷新、配置页 SSE，以及受限最小环境 CLI 子进程 e40）、CLI（写主库）、外部 IM、沟通 Hook（仅回环 4330）与 deliveryCoreV2 Activity 跃迁统一落库并推进 change_seq；4330 每 3.5 秒巡检待收委托并经同进程 Wake Gateway 唤醒主协调 Agent。"
+      "desc": "工作台（5 类 HTTP 写控、对话 3s 刷新、配置页 SSE，以及受限最小环境 CLI 子进程 e40）、CLI（写主库）、外部 IM、沟通 Hook（仅回环 4330）与 single-pr-delivery 步骤跃迁统一落库并推进 change_seq；4330 每 3.5 秒巡检待收委托并经同进程 Wake Gateway 唤醒主协调 Agent。"
     },
     {
       "id": "clarify",
       "label": "③ 需求澄清、调查与只读观察者",
-      "desc": "主协调 Agent 定稿后经 Orca Run 派发调查 Worker（默认只读或获批宿主实跑），结果经 Agent Mail 回传核收；无工具只读观察者由 4330 直启空目录一次性 CLI（e28），并只读核对 Orca（e45）与 Temporal 交付历史（e46，经 live-delivery-source），均不授予派工权；只读验收走独立 readOnlyAcceptance 工作流且零提交权。"
+      "desc": "主协调 Agent 定稿后经 Orca Run 派发调查 Worker（默认只读或获批宿主实跑），结果经 Agent Mail 回传核收；无工具只读观察者由 4330 直启空目录一次性 CLI（e28），并只读核对 Orca（e45）与本地 SQLite 交付记录（e46，经 live-delivery-source），均不授予派工权；只读验收由微编排内核只读子 Run 承接且零提交权。"
     },
     {
       "id": "guard",
@@ -1584,7 +1584,7 @@
     {
       "id": "observe",
       "label": "⑤ 只读观测、CI 全景与离线回归",
-      "desc": "4328 工作台按 profile 装配 {{dshBundleCount}} 插件 + {{sharedPkgCount}} 共享库：经 deliveryRecords 只读连 Temporal（e41）、经受限 project-console 调 CLI（e40，诊断 120s/8MiB，其余 60s/2MiB）、可选托管治理 Worker（e47）、经 gh 看 CI 全景（e36）并回读离线归档（e37）；4330 观察者只读核对 Orca/Temporal；CLI 脱离 4328 独立跑 16 场景试验（e38）。"
+      "desc": "4328 工作台按 profile 装配 {{dshBundleCount}} 插件 + {{sharedPkgCount}} 共享库：经 deliveryRecords 只读查本地 SQLite runs 与签收归档（e41）、经受限 project-console 调 CLI（e40，诊断 120s/8MiB，其余 60s/2MiB）、装配编排看板直连守护进程（e47）、经 gh 看 CI 全景（e36）并回读离线归档（e37）；4330 观察者只读核对 Orca 与编排记录；CLI 脱离 4328 独立跑纯 Node 微编排内核试验（e38）。"
     }
   ]
 }

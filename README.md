@@ -27,7 +27,7 @@
 ## 方案与进度
 
 - [按时机规划门禁](docs/how-to/project-onboarding.md#按时机规划门禁)在 `dsh-tunnel-view` 观察档试点。治理中心可切换本机验收、PR 与批准后重测、合并队列，逐项核对范围、前置和实际回执。
-- 父任务通过 [多任务协作](docs/how-to/delivery-cli.md#多任务协作) 汇聚子任务。使用 `xieshu run show <runId>` 回读，再向 GitHub 核对 PR 与完整合并 SHA。任务对话保留历史记录，合并与审查风险裁决统一在编排看板或 `xieshu run resolve` 办理。
+- 父任务通过 [多任务协作](docs/how-to/delivery-cli.md#多任务协作) 汇聚子任务。使用 `xieshu run show <runId>` 回读，再向 GitHub 核对 PR 与完整合并 SHA。任务对话保留历史记录，合并批准、审查风险裁决和故障恢复统一在编排看板或 `xieshu run resolve` 办理。
 - 新会话从[仓库协作约定](AGENTS.md)开始。设计插件时参照[DSH 开发架构](docs/reference/dsh-plugins.md)。
 - [ADR-0004](docs/adr/0004-micro-orchestrator-kernel.md)记录单守护进程 `xieshu-daemon`、6 原语微编排内核、4 类可插拔 Flow 与零 Temporal 架构重构；[ADR-0001](docs/adr/0001-thin-kernel-event-bus-spi.md)与[ADR-0002](docs/adr/0002-retire-v1-delivery-engine.md)记录早期事件总线与 V1 退场边界。
 - [技术栈与架构约束](docs/reference/architecture.md#技术栈与架构约束)规定运行环境、三层职责、模块依赖门禁与专题索引。
@@ -43,9 +43,9 @@ Node.js 24（零 Temporal 外部依赖）。运行 `npm ci --ignore-scripts`、`
 
 ### 交付验证
 
-`xieshu daemon` 默认通过本机 Orca 与 GitHub 办理已登记项目的单 PR 工单。首轮 CI 与合并前重测都必须明确通过。审查回执异常会触发有限补派，未安排恢复的步骤失败会终止 Run。重测和合并回执不明时，只回读原操作。[开工与查看结果](docs/how-to/delivery-cli.md#从已有-github-issue-开工)
+`xieshu daemon` 默认通过本机 Orca 与 GitHub 办理已登记项目的单 PR 工单。首轮 CI 与合并前重测都必须明确通过。未安排恢复的步骤失败会终止 Run。外部写入回执不明时，只回读原操作。[开工与查看结果](docs/how-to/delivery-cli.md#从已有-github-issue-开工)
 
-新建的受管单 PR 在发布前按[冻结工单和完整候选 SHA](docs/reference/architecture-delivery-flow.md#按候选验收)逐项审查。只有全项有据通过且没有阻塞发现，才能记为独立审查通过。任务看板区分未核实、审查失败、接受风险和跳过审查。接受风险仍需通过 CI 并另行批准合并。
+受管单 PR 在发布前使用独立只读工作树，按[冻结工单和完整候选 SHA](docs/reference/architecture-delivery-flow.md#按候选验收)逐项审查。只有全项有据通过且没有阻塞发现，才能记为独立审查通过。[审查协议故障](docs/how-to/delivery-cli.md#处理审查协议故障)只能重新派审或取消交付。只有有效报告中的阻塞项达到停损条件，才能裁决是否接受风险。接受风险仍需通过 CI 并另行批准合并。
 
 | 何时 | 协枢产品仓实际执行 | 通过条件 |
 | --- | --- | --- |
@@ -72,4 +72,4 @@ GitHub 的直接合并 API 只接收候选 SHA。要在托管端也挡住最后�
 | 需求澄清 A 与 A→B 调查 | [需求澄清操作指南](docs/how-to/requirement-clarification.md) |
 | 资料落点与文档治理总图 | [资料落点与维护规则](docs/document-governance.md) |
 | 跨项目质量接入与复测建议 | [协枢自身采集](docs/how-to/quality-sync.md#协枢自身采集) · [受管名册与持续巡检](docs/how-to/quality-sync.md#从受管名册生成接入配置) · [常驻巡检服务](docs/how-to/quality-sync.md#配置常驻巡检) · [巡检整改与 Agent 编排](docs/how-to/quality-remediation.md) · [真实项目验收](docs/reference/quality-remediation-spec.md#225-真实项目验收) · [试点保护基线](docs/how-to/quality-onboarding.md#协枢试点仓的保护基线) · [存量技术回归](docs/how-to/quality-onboarding.md#协枢存量回归) · [CLI、MCP 与项目接入 Skill](docs/how-to/quality-onboarding.md) · [历史修复及保护复核](docs/how-to/quality-review.md) · [设计说明](docs/explanation/design/quality-center.md) · [测试中心实施 Spec](docs/reference/quality-center-spec.md) |
-| [多项目持续核对与 CI 取证](docs/how-to/quality-onboarding.md#多项目持续核对)、[远程主线与轮次分类](docs/how-to/quality-center.md#远程主线与轮次分类)、[测试中心与治理中心互查](docs/how-to/quality-center.md#两个中心互查)、业务功能保护与退化定位、历史缺陷与回归用例、功能树与组件矩阵、自动登记与持续巡检、接口与装配、跨项目整改 | [生成快照与使用测试中心](docs/how-to/quality-center.md) · [双项目采集](docs/how-to/quality-pilot.md) · [独立保护基线试验](docs/how-to/quality-baseline.md) |
+| [多项目持续核对与 CI 取证](docs/how-to/quality-onboarding.md#多项目持续核对)、[远程主线与轮次分类](docs/how-to/quality-center.md#远程主线与轮次分类)、[按 Issue 跟踪开发测试与主线复核](docs/how-to/quality-center.md#按-issue-跟踪开发测试候选差异与主线复核)、[测试中心与治理中心互查](docs/how-to/quality-center.md#两个中心互查)、业务功能保护与退化定位、历史缺陷与回归用例、功能树与组件矩阵、自动登记与持续巡检、接口与装配、跨项目整改 | [生成快照与使用测试中心](docs/how-to/quality-center.md) · [双项目采集](docs/how-to/quality-pilot.md) · [独立保护基线试验](docs/how-to/quality-baseline.md) |

@@ -136,8 +136,12 @@ test('verifyArchitectureModel enforces control authority invariants, read-only a
 
 
   const e41Write = structuredClone(model);
-  e41Write.edges.find(e => e.id === 'e41').lbl = '工作台可批准合并并写入 Temporal';
+  e41Write.edges.find(e => e.id === 'e41').lbl = '工作台可批准合并并写入编排库';
   assert.equal(verifyArchitectureModel(e41Write, facts, rootDir).ok, false);
+
+  const retiredTemporalNode = structuredClone(model);
+  retiredTemporalNode.nodes.find(n => n.id === 'kernel').id = 'temporal';
+  assert.equal(verifyArchitectureModel(retiredTemporalNode, facts, rootDir).ok, false);
 
   const e12WrongTarget = structuredClone(model);
   e12WrongTarget.edges.find(e => e.id === 'e12').to = 'agObs';
@@ -200,6 +204,8 @@ test('generated 协枢组件架构.html stays byte-identical to model + live cod
   assert.match(result.html, /AUTO-GENERATED FILE - DO NOT EDIT DIRECTLY/);
   assert.match(result.html, /4330 直启观察者 CLI/);
   assert.doesNotMatch(result.html, /scope-extensions\.sqlite/);
+  assert.doesNotMatch(result.html, /顶层 Temporal Workflow|只读连 Temporal|Temporal 交付历史/);
+  assert.ok(!model.nodes.some(n => n.id === 'temporal'));
   assert.match(result.html, /经 Activity 执行/);
 
   // 校验区域标题/副标题防连线遮挡：绘于连线之后、节点与边标签之前，具不透明背景描边（浅深色共用 --zone-bg）且不拦截交互。

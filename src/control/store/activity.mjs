@@ -12,7 +12,7 @@ const runTarget = `r.repository, r.run_id AS runId, r.root_run_id AS rootRunId,
   json_extract(r.context_json,'$.title') AS task, r.external_ref AS externalRef`;
 const threadTarget = `t.repository, t.thread_id AS threadId, e.sequence,
   json_extract(t.data,'$.issue') AS issue, json_extract(t.data,'$.task') AS task`;
-const runKinds = "('approval','review_risk','user_input')";
+const runKinds = "('approval','review_risk','review_protocol_error','user_input')";
 const inputKind = "json_extract(e.data,'$.type')";
 const historyPage = `WHERE (createdAt,sortId)<(?,?) ORDER BY createdAt DESC,sortId DESC LIMIT ?`;
 

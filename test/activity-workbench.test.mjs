@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
+import {projection} from '../packages/project-admin/client/overview.js';
 import {mergeHead, combine, destinations, filterEvents, seenAfter, taskKey, pickEvent} from '../packages/project-admin/client/activity-model.js';
 import {definitiveRefusal, confirmed, questionOf} from '../packages/project-admin/client/activity-answer.js';
 import {draftIssue} from '../packages/project-admin/client/new-task.js';
@@ -25,6 +26,12 @@ test('跨仓同号工单和多次执行按任务过滤，历史与待办重叠�
   assert.deepEqual(filterEvents(rows,{unread:true,seen}),[second,other]);
   assert.equal(rows[1].status,'open');
   assert.equal(seenAfter(seen,Array.from({length:3000},(_,i)=>i)).size,2500);
+});
+test('审查协议故障进入项目待办，可按故障标签搜索并定位原等待', () => {
+  const row = {...other, kind:'review_protocol_error', title:'核对回执', status:'open'};
+  const run = {runId:row.runId, repository:row.repository};
+  assert.deepEqual(projection({runs:[run],openWaits:[row]},row.repository).waits, [{...row,run}]);
+  assert.deepEqual(filterEvents([other,row],{text:'审查协议故障',group:'decisions'}),[row]);
 });
 test('旧通知已在其他端处理、越权或未加载时，不自动展示另一条待办的操作',()=>{
   const pinned = {linked:item.id,current:other.id,unreadOnly:false,seen:new Set([item.id])};

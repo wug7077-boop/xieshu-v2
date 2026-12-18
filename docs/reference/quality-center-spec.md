@@ -223,17 +223,11 @@ CLI 负责发现、核对、采集和显式导入。[接入 Skill](../../skills/
 
 ### QC-22 巡检整改与 Agent 任务编排
 
-[整改实施 Spec](quality-remediation-spec.md)规定下表的操作契约、状态、反例和取证边界。
+[整改实施 Spec](quality-remediation-spec.md)规定 22.1–22.5 的分类归并、确认分析、受控委派恢复、主线复核与真实项目验收边界。核对[整改投影](../../packages/quality-center/client/remediation.js)、[操作入口](../../scripts/quality/remediate.mjs)、[归并与验收测试](../../test/quality-remediation.test.mjs)和[编排回归](../../test/quality-remediation-flow.test.mjs)。
 
-| 编号 | 操作 | 可接受的结果 |
-|---|---|---|
-| 22.1 | 分类、归并、补采 | 保留每条发现与原工单，按仓和原因归并。缺证和失败分开。只用明确授权的同版宿主观测 |
-| 22.2 | 生成建议、委托分析 | 页面与 MCP 只读。操作员确认后进入既有只读调查，结果不能触发改码 |
-| 22.3 | 委派整改、恢复 | 绑定当前主线、清单、问题集合和真实工单修订。并发去重，回执不明只核对。沿用单 PR 独立审查和合并批准 |
-| 22.4 | 跟踪、验收 | 回读编排进度，合并后重验主线。证据不完整、保护削弱、问题重现均不可认定通过 |
-| 22.5 | 真实项目验收 | 核对真实 Agent 会话、工单修订、独立审查、PR 和 CI。区分候选、合入与主线验收，按授权终点停止 |
+### QC-23 按 Issue 跟踪开发测试、候选差异与主线复核
 
-核对[整改投影](../../packages/quality-center/client/remediation.js)、[操作入口](../../scripts/quality/remediate.mjs)、[归并与验收测试](../../test/quality-remediation.test.mjs)和[编排回归](../../test/quality-remediation-flow.test.mjs)。
+[按 Issue 跟踪实施 Spec](quality-issue-tracking-spec.md)规定 23.1–23.7 的三视角切换、四项异常下钻、候选匹配与主线差异、合入后逐项复核与四阶段分离、本地主线隔离及历史与治理口径。核对[Issue 跟踪投影](../../packages/quality-center/client/issue-tracking.js)、[运行时投影](../../packages/quality-runtime/work.mjs)和[Issue 跟踪回归](../../test/quality-issue-tracking.test.mjs)。
 
 ## 执行与交付
 

@@ -14,7 +14,7 @@ import {atomicFile,readSmallJson,withLease} from '@xieshu-v2/quality-runtime/fil
 import {targets,catalogDigest} from './onboard.mjs';
 import {checkoutRepository} from './checkout.mjs';
 import {refreshMainline} from './mainline.mjs';
-import {inspectRegistry,executionReceipt,refreshTasks} from './task-progress.mjs';
+import {inspectRegistry,executionReceipt,refreshCheckouts,refreshTasks} from './task-progress.mjs';
 import {importRecords} from './center.mjs';
 
 const ensure=(ok,message)=>{if(!ok) throw new Error(message);};
@@ -239,7 +239,9 @@ export async function runRemediation([operation,...args],directory) {
   }
   const records=await readQualityRecords(o.directory);
   const projects=await targets(o);
-  await refreshTasks(o,projects.map(p=>({...p,headSha:records.mainlines?.find(m=>m.repository===p.repository)?.headSha})));
+  const targetsWithHead=projects.map(p=>({...p,headSha:records.mainlines?.find(m=>m.repository===p.repository)?.headSha}));
+  await refreshTasks(o,targetsWithHead);
+  await refreshCheckouts(o,targetsWithHead);
   if (o.offline) await importRecords({directory:o.directory,offline:true},()=>{});
   return (await readQualityRecords(o.directory)).remediation ?? {tasks:[],truncated:false};
 }

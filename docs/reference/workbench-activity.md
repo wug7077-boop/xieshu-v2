@@ -41,6 +41,7 @@
 | `run`、`message`、`decision` | 进展、对话和决定回执。可跳到原记录，不据此批准。 |
 | `reply` | 对照仓库、线程、问题 ID、当前阶段和允许动作。携带唯一 `operationKey`、当前主体 `expectedPrincipal` 和 `answer`（`{text}` 或 `{option}`）。同一问题只能完成一次。 |
 | `investigation` | 查看调查版本和范围。已绑定对话时在原卡办理，提交 `decisionId` 与 `revision`。未绑定时只展示可核对的入口。 |
+| `review_protocol_error` | 按运行号和等待号回读故障卡。只可取消交付或[修复后重新派审](../how-to/delivery-cli.md#处理审查协议故障)。`retry` 须回传卡片绑定的 `repository` 和完整 `sha`。 |
 | `approval`、`review_risk`、`user_input` | 从对应执行中重新读取开放的等待卡及允许动作。提交 `action`、唯一 `decisionId` 及该卡要求的绑定。合并须核对仓库、PR、完整候选 SHA，发布还要核对环境。风险接受需记录理由。见[交付边界](architecture-delivery-flow.md)。 |
 
 另一端先处理时，重新读取原问题或等待卡，展示已处理结果。请求结果不明时保留原操作键，沿原记录核实，不自动生成新键重投。已读仅是浏览器本地的阅读标记，不能关闭待办。桌面提醒由用户主动开启，依赖页面打开、浏览器权限和联网状态。离线期间的记录可在恢复连接后回看。

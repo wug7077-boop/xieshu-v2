@@ -43,7 +43,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 
 ### 各可插拔流程的完成条件
 
-- **`single-pr-delivery`**（[源码](../../src/control/orchestrator/flows/single-pr-delivery.mjs)）：从绑定工作树、交卷、发布前[按冻结验收项审查](architecture-delivery-flow.md#按候选验收)、推送建 PR、CI、强绑定人工批准、最新 `baseSha` 重测走到合并回读。候选漂移自动重置到审查并作废旧等待。
+- **`single-pr-delivery`**（[源码](../../src/control/orchestrator/flows/single-pr-delivery.mjs)）：从绑定工作树、交卷、发布前在独立只读工作树[按冻结验收项审查](architecture-delivery-flow.md#按候选验收)、推送建 PR、CI、强绑定人工批准、最新 `baseSha` 重测走到合并回读。候选漂移自动重置到审查并作废旧等待。
 - **`parent-multi-agent`**（[源码](../../src/control/orchestrator/flows/parent-multi-agent.mjs)）：Lead 规划后按 `Fork`/`Join` 并行拉起 N 个子 Run（可写子 Agent 申请独占 `worktree:*` 锁，只读调研/审查免锁），所有后代沿用父仓库，汇聚结果由内核核对。子 Agent 阻塞时上报父任务，派发与返修共用[并发名额](architecture-delivery-flow.md#调度与异常收口)。父 Run 取消时级联取消子 Run，[确认会话结束后释放写锁](architecture-delivery-flow.md#取消与会话回收)。
 - **`clarification`**（[源码](../../src/control/orchestrator/flows/clarification.mjs)）：调查卡绑定仓库、主题、版本与范围。批准后在项目开关允许时派发独立只读调查子 Run，回写结构化调查产物结项。
 - **`deploy-verify`**（[源码](../../src/control/orchestrator/flows/deploy-verify.mjs)）：预发验收后释放环境锁。生产发布必须获批且匹配仓库、候选和目标环境。进入回滚时停用未执行的正向步骤，重新取得环境锁后须核对[当前发布的归属](architecture-delivery-flow.md#部署回滚的版本归属)。部署与回滚共用[一次写入和回读规则](architecture-delivery-flow.md#部署与验收回执)。两个环境都要核实实际版本，回滚成功还须有恢复版本的健康检查记录。
@@ -58,8 +58,10 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 | `git push` 重试 | 同 `branch + sha` 天然幂等，推送前复核平台保护、容器拒绝项及历史任务已固定的路径限制 | 直接重推或回读远端分支 HEAD |
 | `create PR` 超时或回执不明 | 步骤保留 `pending_op_key`，重试先查 `head=<branch>` 开放 PR | 找到同分支开放 PR 直接复用，绝不重复创建 |
 | `merge PR` 超时或进程崩溃 | GitHub Merge 必传精确 40 位 `sha`，重启先回读 PR 是否已 `merged` | 已合并直接复用 `merge_commit_sha`，未合并复核批准与最新 `baseSha` |
-| `Orca` 建树 / 派审 / 反馈回执不明 | 步骤保留 `pending_op_key` 与原生 `requestId`/`runId` | 按原 `requestId`/`runId` 回读确认未发出后才重发 |
-| 确认远端冲突或越过停损上限 | 进入 `waiting`（`review_risk` / 人工介入 `decision_card`） | 操作员经看板或 `xieshu run resolve` 显式裁决 |
+| Orca 建树、派审、回收或反馈回执不明 | 写入前持久化 `pending_op_key` | 只回读原操作，见[独立审查工作树](architecture-delivery-flow.md#独立审查工作树) |
+| 审查协议冲突或连续故障 | 进入 `review_protocol_error` 等待 | [按原仓库和完整 SHA 重新派审或取消交付](../how-to/delivery-cli.md#处理审查协议故障) |
+| 有效审查达到轮次上限且仍有阻塞项 | 进入 `review_risk` 等待 | 操作员经看板或 `xieshu run resolve` 显式裁决 |
+| 确认远端冲突 | 等待人工介入（`decision_card`） | 操作员核对冲突后裁决 |
 
 [Orca 回执解析](../../src/agents/native-orca.mjs)供建树、派工、反馈与唤醒共用。[唤醒网关](../../src/control/wake-gateway.mjs) 按收件会话、标题和正文核对送达回执，按同一邮件内的到期时间分组告警和补发。工作区冲突仅暂停受影响的待办，并保留可回读的原因。[编排集成测试](../../test/integration/orchestrator-daemon.mjs)覆盖并发流、合并中崩溃重启幂等性（`mergePostCalls === 1`）与部署回滚。
 
@@ -95,11 +97,11 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 
 | 归属 | 允许的调用和事实 | 应在评审中拒绝的例子 | 验证方法 |
 |---|---|---|---|
-| [测试中心](../how-to/quality-center.md) | [接入巡检](../how-to/quality-sync.md#从受管名册生成接入配置)由 CLI 只读匹配名册，按本机授权执行。[协枢自身采集](../how-to/quality-sync.md#协枢自身采集)仅对工具所在发行检出开放固定专项。[常驻巡检](../how-to/quality-sync.md#配置常驻巡检)由现有守护进程按本机私有策略调度短时子进程。服务心跳、巡检摘要和测试原件独立存放。[巡检整改](quality-remediation-spec.md)使用同一套主线投影。操作员 CLI 经[版本化的整改入口](architecture-delivery-flow.md)向原内核提交调查或单 PR 交付。受管整改审查沿用开工时的验收项。测试中心只读取进度副本。[技术回归](../how-to/quality-onboarding.md#协枢存量回归)按文件分组、按用例取证。[质量 CLI](../how-to/quality-onboarding.md)独立采集 Node、Python 或导入其他项目报告，按[设计说明](../explanation/design/quality-center.md)与[实施 Spec](quality-center-spec.md)提供只读 MCP、本地草案与规则登记、跨轮巡检、分层回执汇总、CI 分片核对和独立验证回读，按功能、组件和依赖展示。质量报告、逐仓远端 HEAD 观测、交付尝试凭据和规则映射分别校验。可选的[持续核对](../how-to/quality-onboarding.md#多项目持续核对)只执行显式列出的可信采集。各入口共用[轮次选择](../../packages/quality-center/client/projection.js)，默认只采信与已核对的远程分支和完整提交匹配的主线报告。治理中心在同一宿主按名册和单仓摘要互查，保留两套独立判断。留存评估绑定基线、原轮次和对照，独立于当前重评。业务基线保留修复前后提交与缺陷引用，页面和查询工具按项目汇总回归用例及本轮回执。组件节点汇集资料、宿主装配、消费的服务和场景用例，按组合区分运行证据。浏览器、CLI 与只读 MCP 共用业务基线和回执判定，故障注入只在隔离副本中验证。浏览器与 CLI 共用十大分类巡检、跨仓接口汇总与复测范围计算，独立保护从另一份受信输入复跑 | 在页面运行候选脚本、据版本号认定兼容或把诊断当作合并授权 | 拒绝写入、隔离损坏报告、按仓和轮次回读，使用独立基线故障注入核对保护缺失 |
+| [测试中心](../how-to/quality-center.md) | [接入巡检](../how-to/quality-sync.md#从受管名册生成接入配置)由 CLI 只读匹配名册，按本机授权执行。[协枢自身采集](../how-to/quality-sync.md#协枢自身采集)仅对工具所在发行检出开放固定专项。[常驻巡检](../how-to/quality-sync.md#配置常驻巡检)由现有守护进程按本机私有策略调度短时子进程。服务心跳、巡检摘要、开发与部署任务投影（`.quality-work`）、本地主线检出投影（`.quality-checkouts`）和测试原件独立存放。[巡检整改](quality-remediation-spec.md)使用同一套主线投影。操作员 CLI 经[版本化的整改入口](architecture-delivery-flow.md)向原内核提交调查或单 PR 交付。受管整改审查沿用开工时的验收项。测试中心只读取进度副本，按仓库和工单聚合开发候选、主线差异、合入后逐项复核及本地主线，不凭分支名/时间/同 SHA 猜测归属，不自动切换工作树或关闭工单。[技术回归](../how-to/quality-onboarding.md#协枢存量回归)按文件分组、按用例取证。[质量 CLI](../how-to/quality-onboarding.md)独立采集 Node、Python 或导入其他项目报告，按[设计说明](../explanation/design/quality-center.md)与[实施 Spec](quality-center-spec.md)提供只读 MCP、本地草案与规则登记、跨轮巡检、分层回执汇总、CI 分片核对和独立验证回读，按功能、组件和依赖展示。质量报告、逐仓远端 HEAD 观测、交付尝试凭据和规则映射分别校验。可选的[持续核对](../how-to/quality-onboarding.md#多项目持续核对)只执行显式列出的可信采集。各入口共用[轮次选择](../../packages/quality-center/client/projection.js)，默认只采信与已核对的远程分支和完整提交匹配的主线报告。治理中心在同一宿主按名册和单仓摘要互查，保留两套独立判断，正式质量结论仍只采信当前远程主线。留存评估绑定基线、原轮次和对照，独立于当前重评。业务基线保留修复前后提交与缺陷引用，页面和查询工具按项目汇总回归用例及本轮回执。组件节点汇集资料、宿主装配、消费的服务和场景用例，按组合区分运行证据。浏览器、CLI 与只读 MCP 共用业务基线和回执判定，故障注入只在隔离副本中验证。浏览器与 CLI 共用十大分类巡检、跨仓接口汇总与复测范围计算，独立保护从另一份受信输入复跑 | 在页面运行候选脚本、据版本号认定兼容或把诊断当作合并授权 | 拒绝写入、隔离损坏报告、按仓和轮次回读，使用独立基线故障注入核对保护缺失 |
 | 领域规则（C0） | 控制端读取可信项目清单与数据库快照，领域函数接收显式值计算状态转移与准入结果 | 在 `orchestrator-kernel.mjs` 或 `allowsChangedPaths` 中访问文件、网络、SQLite 或子进程 | C0 依赖规则与纯单测直接传入显式快照验证 |
 | 零 Temporal 边界 | 编排完全运行在 `src/domain/orchestrator-kernel.mjs` 与 `src/control/orchestrator/`，禁止引入任何 `@temporalio/*` | 任何模块重新引入 `@temporalio/*` 依赖 | `.dependency-cruiser.cjs` `no-temporal-dependency` 常驻拦截 |
 | 跨模块复用 | workspace 包通过包名及 `exports` 公开接口协作。工作台与看板通过 4330 公开接口与 `RunStore` 读同一份事实 | 跨包引用私有实现、导入未导出子路径、循环依赖，或由页面自行推断批准状态 | `npm run check:architecture` 常驻拦截；评审公开接口及循环依赖 |
-| 交付、试验与观察 | `xieshu`、`task`、`experiment` CLI 可脱离 DSH 运行。观察配置只装配读取与展示，人工裁决经 4330 鉴权接口办理 | 执行 Agent 凭证自批 `approval`/`review_risk` 等待，或只读事件路由接受写入 | 直接运行 CLI 与 `test/orchestration-board.test.mjs` / `test/orchestrator-e2e.test.mjs` 验证 |
+| 交付、试验与观察 | `xieshu`、`task`、`experiment` CLI 可脱离 DSH 运行。观察配置只装配读取与展示，人工裁决经 4330 鉴权接口办理 | 执行 Agent 凭证自行裁决 `approval`/`review_risk`/`review_protocol_error` 等待，或只读事件路由接受写入 | 直接运行 CLI 与 `test/orchestration-board.test.mjs` / `test/orchestrator-e2e.test.mjs` 验证 |
 | DSH 插件 | 需用 profile 独立选择、替换或启停的能力由插件提供。页面只消费 `/api/runs`、`/api/events` 与标准产物契约 | 为单个流程硬编码看板特判，或在插件卸载时改变真实任务状态 | 在宿主中装配、释放并重新装配，核对路由与资源生命周期 |
 
 - **机械强制范围**：每个 PR 运行 `npm run check:architecture`，按 ESM 运行时 `exports` 解析静态导入，强制校验全部层级隔离（C0 领域/契约零 I/O、`no-temporal-dependency`、C2 后端无工作台、禁止后端/受限控制命令/共享库直接引用 DSH 包且仅放行 `src/control/issue-observer.mjs` 经公开子入口 `@xieshu-v2/experiment-records/live-delivery-source` 访问、C3 浏览器无服务端/IO、C4 五类 Hook 轻依赖与共享闭包遍历审计、跨包 `exports` 与未解析导入）。架构全景 HTML 与控制权不变量另由 `npm run check:arch-docs` 校验。[依赖规则](../../.dependency-cruiser.cjs) · [检查入口](../../scripts/check-architecture.mjs) · [共享闭包遍历](../../scripts/hook-closure.mjs) · [Hook 闭包基线](../../scripts/hook-closure-baseline.json) · [越界反例](../../test/architecture.test.mjs) · [浏览器凭据检查](../../test/browser-credentials.test.mjs)

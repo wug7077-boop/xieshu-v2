@@ -33,7 +33,7 @@ async function driveUntil(daemon, predicate, { maxTicks = 60 } = {}) {
     // Fast-forward timer-only backoff/poll sleeps in tests without skipping human waits.
     for (const run of daemon.store.orchestrator.listRuns({ status: ['waiting'] })) {
       const hasHumanWait = daemon.store.orchestrator.listOpenWaits({ runId: run.runId })
-        .some(w => ['approval', 'review_risk', 'user_input', 'children_join'].includes(w.kind));
+        .some(w => ['approval', 'review_risk', 'review_protocol_error', 'user_input', 'children_join'].includes(w.kind));
       if (!hasHumanWait && run.nextTickAt && run.nextTickAt > Date.now()) {
         for (const step of daemon.store.orchestrator.getSteps(run.runId)) {
           if (step.nextRetryAt && step.nextRetryAt > Date.now()) {

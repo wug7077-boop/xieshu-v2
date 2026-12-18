@@ -69,6 +69,7 @@ export function registerWorkspace(catalog,register) {
   catalog.components.push(
     {id:'qualityRemediation',title:'巡检整改与 Agent 编排',type:'module',version:read('packages/quality-runtime/package.json').version,
       paths:['packages/quality-runtime/tasks.mjs','packages/quality-center/client/remediation.js',
+        'packages/quality-center/client/remediation-plan.js',
         'packages/quality-center/client/remediation-ui.js','scripts/quality/remediate.mjs',
         'scripts/quality/task-progress.mjs','scripts/quality/verify-dispatch.mjs','src/control/quality-worker.mjs','src/control/orchestrator/quality-intake.mjs'],
       responsibility:'把主线巡检结果归并为可核实的问题，接受操作员确认的委派并核对合入后的复测证据。',

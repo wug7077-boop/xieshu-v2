@@ -46,7 +46,7 @@ $('notify').onclick = async () => {
 };
 
 function eventLabel(item,pending) {
-  if (!pending && ['approval','review_risk','user_input','reply','investigation'].includes(item.kind)) return '历史事项';
+  if (!pending && ['approval','review_risk','review_protocol_error','user_input','reply','investigation'].includes(item.kind)) return '历史事项';
   if (item.blockerType === 'handoff') return '执行交接';
   if (['revision','counterexample'].includes(item.blockerType)) return '重审约定';
   return labels[item.kind] || '动态';
@@ -122,6 +122,7 @@ function detail(item,pending) {
     add(choices,'strong','需要你处理');
     const hints = {
       approval:'核对任务版本、权限范围和验收证据后决定是否批准。',
+      review_protocol_error:'请先排查审查回执故障，再对原候选重新派审或取消交付。',
       review_risk:'查看独立审查的阻塞问题。接受风险和批准合并分别记录。',
       user_input:'核对执行者报告的阻塞原因、原任务约定和可选操作。',
       investigation:'先核对调查范围、草稿版本与执行权限，再在原事项批准。',
@@ -135,7 +136,7 @@ function detail(item,pending) {
     }
   }
   const actions = add(choices,'div','','wb-links');
-  const labelsByKind = {approval:'核对并审批',review_risk:'审阅风险',user_input:'处理阻塞'};
+  const labelsByKind = {approval:'核对并审批',review_risk:'审阅风险',review_protocol_error:'核对审查回执',user_input:'处理阻塞'};
   link(actions,pending && labelsByKind[item.kind] || '查看任务',targets.task,'btn primary');
   link(actions,pending && item.kind === 'investigation' ? '打开审批卡' : '任务对话',targets.thread,'btn');
   link(actions,'调查详情',targets.investigation,'btn');

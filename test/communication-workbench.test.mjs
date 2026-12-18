@@ -78,7 +78,7 @@ test('the task dialog page reaches the control end only as the workbench user en
   const serviceInfo = await (await fetch(api + 'service')).json();
   assert.deepEqual(serviceInfo, {
     service: 'xieshu-communication', version: 1, channel: 'parallel', entry: 'parallel', repositories: [REPO],
-    waitingLabels: { 'merge-approval': '待合并批准', 'review-risk-decision': '待审查裁决' },
+    waitingLabels: { 'merge-approval': '待合并批准', 'review-risk-decision': '待审查裁决', 'review-protocol-error': '待处理审查协议故障' },
     actor: { role: 'user', entry: 'workbench', principal: workbenchGrant.id },
   });
   assert.equal('token' in serviceInfo, false);

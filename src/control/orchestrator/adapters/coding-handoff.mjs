@@ -147,7 +147,7 @@ export function codingHandoff(registry, {exec, readIssue, pathPolicy, workspace 
         const next = store.upsertAgentSession({...session,handleId:undefined,sessionId:holder.sessionId,
           status:'active',lastReportId:null});
         store.updateRun(runId,{context:{...fresh.context,coderHandleId:next.handleId,codingDecision:null,
-          approval:null,riskAcceptance:null,reviewRounds:0,reviewRedispaches:0}});
+          approval:null,riskAcceptance:null}});
         const saved = store.getStep(runId,step.stepId);
         store.upsertStep({...saved,pendingOpKey:null,pendingOpMeta:null});
         store.appendEvent({runId,rootRunId,stepId:step.stepId,eventType:'session.transferred',

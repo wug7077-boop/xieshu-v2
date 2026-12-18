@@ -59,6 +59,7 @@ function waitLabel(wait) {
     return ({counterexample:'重审前提', handoff:'执行交接', revision:'工单重审', blocked:'执行阻塞'})[wait.card?.blockerType] ||
       (wait.stepId === 'coding' ? '执行阻塞' : '需要确认');
   }
+  if (wait.kind === 'review_protocol_error') return '审查协议故障';
   if (wait.kind === 'review_risk') return '审查风险';
   if (binding.pr != null) return '批准合并';
   if (binding.environment) return '批准发布';
@@ -111,7 +112,7 @@ function el(tag, attrs = {}, children = []) {
 const statusLabels = {
   queued:'排队中', running:'运行中', waiting:'等待中', pending:'未开始', ready:'就绪',
   completed:'已完成', failed:'失败', cancelling:'取消中', cancelled:'已取消', skipped:'已跳过',
-  approval:'待批准', review_risk:'审查风险', user_input:'待答复',
+  approval:'待批准', review_risk:'审查风险', review_protocol_error:'审查协议故障', user_input:'待答复',
 };
 const statusLabel = name => Object.hasOwn(statusLabels,name) ? statusLabels[name] : name;
 
@@ -174,7 +175,9 @@ function reviewCard(artifact, current) {
       el('span', { className: blocking ? 'pill pill-err' : 'pill pill-info', text: blocking ? '阻塞' : '建议' }),
     ]);
   });
-  const details = [payload.round && `第 ${payload.round}/${payload.maxRounds} 轮`, runId && '任务 ' + runId].filter(Boolean);
+  const fault = payload.status === 'pending' && payload.code;
+  const attempt = fault ? protocolDetails(payload) : payload.round && `第 ${payload.round}/${payload.maxRounds} 轮`;
+  const details = [attempt, runId && '任务 ' + runId].filter(Boolean);
   const decision = [textValue(payload.reason), textValue(payload.decidedBy) && '裁决人 ' + payload.decidedBy,
     textValue(payload.decisionId) && '决定 ' + payload.decisionId].filter(Boolean);
   return el('div', { className: 'artifact-card review-card' }, [
@@ -260,6 +263,12 @@ function renderArtifactCard(artifact, currentReview, tracksReview) {
   ]);
 }
 
+function protocolDetails(binding) {
+  return ['审查协议故障', binding.failureCount && '累计 ' + binding.failureCount + ' 次', binding.code,
+    binding.reviewerSessionId && '审查会话 ' + binding.reviewerSessionId,
+    binding.reportId != null && '消息 ' + binding.reportId].filter(Boolean).join(' · ');
+}
+
 function decisionTarget(wait) {
   const binding = wait.binding ?? {};
   return [
@@ -273,21 +282,27 @@ function decisionTarget(wait) {
 
 function renderWaitCard(wait, review, run) {
   const card = wait.card ?? { title: `${wait.kind} (${wait.stepId})`, summary: '', actions: wait.kind === 'approval' ? [{ id: 'approve', label: '批准', style: 'primary' }] : [] };
-  const candidate = wait.kind === 'review_risk' || wait.kind === 'approval' && wait.binding?.pr != null;
-  if ((wait.binding?.repository && !sameRepo(run.repository,wait.binding.repository)) ||
+  const protocol = wait.kind === 'review_protocol_error';
+  const candidate = protocol || wait.kind === 'review_risk' || wait.kind === 'approval' && wait.binding?.pr != null;
+  if ((protocol && (run.flowType !== 'single-pr-delivery' || wait.runId !== run.runId ||
+      wait.stepId !== 'reviewing' || run.currentStep !== 'reviewing' || !wait.binding?.repository)) ||
+      (wait.binding?.repository && !sameRepo(run.repository,wait.binding.repository)) ||
       (run.flowType === 'single-pr-delivery' && candidate &&
       (!isSha(wait.binding?.sha) || wait.binding.sha !== run.context?.sha ||
       (wait.binding.pr != null && wait.binding.pr !== run.context?.pr)))) {
     return note('待办与当前仓库、PR 或候选不一致，无法办理。请重新核对绑定。');
   }
-  const buttons = (card.actions ?? []).map(action => el('button', {
+  const actions = (card.actions ?? []).filter(action => !protocol || ['retry','cancel'].includes(action.id));
+  const buttons = actions.map(action => el('button', {
     type: 'button',
     className: action.style === 'danger' ? 'btn btn-danger' : action.style === 'primary' ? 'btn btn-primary' : 'btn',
     text: action.label,
     onClick: () => resolveWaitAction(wait, action).catch(err => window.alert(err.message)),
   }));
   let reviewNote;
-  if (wait.kind === 'review_risk' || wait.binding?.pr != null && wait.binding?.sha) {
+  if (protocol) {
+    reviewNote = el('div', { className: 'review-note', text: protocolDetails(wait.binding) });
+  } else if (wait.kind === 'review_risk' || wait.binding?.pr != null && wait.binding?.sha) {
     const payload = review?.payload;
     if (payload && payload.sha === wait.binding?.sha) {
       const { status } = review.assessment;
@@ -328,7 +343,9 @@ function decisionDetails(wait, run) {
   }
   if (card.blockerType === 'handoff') items.push(el('p', {className:'board-subtitle',
     text:'交接前必须核实原会话已退出，工作树没有其他写入者。'}));
-  if (wait.binding?.pr && wait.binding?.sha) items.push(el('p', {className:'board-subtitle',text:'候选 SHA ' + wait.binding.sha}));
+  if (wait.kind === 'review_protocol_error' || (wait.binding?.pr && wait.binding?.sha)) {
+    items.push(el('p', {className:'board-subtitle',text:'候选 SHA ' + wait.binding.sha}));
+  }
   return items;
 }
 
@@ -344,7 +361,9 @@ const actionHints = {
 function confirmAction(wait, action) {
   const dialog = $('#action-dialog');
   const title = wait.card?.title || waitLabel(wait);
-  const help = actionHints[action.id] || (action.id === 'approve' && wait.binding?.pr
+  const help = wait.kind === 'review_protocol_error' && action.id === 'retry'
+    ? '请先排查审查回执故障。确认后将对同一候选重新派审，仍须取得有效审查结论。'
+    : actionHints[action.id] || (action.id === 'approve' && wait.binding?.pr
     ? '仅批准当前仓库、PR 和完整候选 SHA。批准后将在最新主线上重测。' : '');
   const facts = [title, ...decisionTarget(wait)].join('\n');
   const handoff = action.id === 'handoff';
@@ -522,7 +541,11 @@ function evidenceSummary(run, view, review) {
   };
   if (run.flowType === 'single-pr-delivery' || valid) {
     facts.push(fact('候选提交',valid ? el('code',{text:ctx.sha}) : '等待提交'));
-    facts.push(fact('独立审查',ctx.reviewPaused ? '暂停派审' : reviewLabels[review?.assessment.status ?? 'pending']));
+    const reviewState = ctx.reviewPaused ? '暂停派审' : reviewLabels[review?.assessment.status ?? 'pending'];
+    const counts = [[ctx.reviewRounds, '有效审查', '轮'], [ctx.reviewProtocolFailures, '协议故障', '次'],
+      [ctx.reviewHumanRejections, '人工退回', '次']].filter(([count]) => Number.isSafeInteger(count))
+      .map(([count,label,unit]) => [label,count,unit].join(' '));
+    facts.push(fact('独立审查', [reviewState,...counts].join(' · ')));
     const published = valid && records.some(({kind,payload:p}) => kind === 'pr' && sameRepo(p.repository,run.repository) && p.pr === ctx.pr && p.sha === ctx.sha);
     const merge = valid && records.findLast(({name,payload:p}) => name === 'merge_receipt' &&
       sameRepo(p.repository,run.repository) && p.pr === ctx.pr && p.sha === ctx.sha && isSha(p.mergeSha) && p.mergeSha === ctx.mergeSha);
@@ -567,7 +590,7 @@ function evidenceSummary(run, view, review) {
   $('#detail-delivery').replaceChildren(...(delivery.length ? delivery : [note('本次任务暂无交付回执。')]));
 }
 
-const human = w => ['approval','review_risk','user_input'].includes(w.kind);
+const human = w => ['approval','review_risk','review_protocol_error','user_input'].includes(w.kind);
 function renderDecisions(view,run,reviews,lookup) {
   const waits = Object.values(view.waitsByRun ?? {}).flat().filter(human);
   const active = waits.filter(w => w.status === 'open' && (!run.parentRunId || w.runId === run.runId));
@@ -600,9 +623,18 @@ function renderLinks(run) {
   const ctx = run.context ?? {};
   const replace = (id, ...links) => $(id).replaceChildren(...links.filter(Boolean));
   replace('#related',pageLink('projects', run,'项目概览'),pageLink('worktrees', run,'工作树'));
+  if (workspace?.has?.('quality')) {
+    const q = new URLSearchParams({
+      repo: run.repository,
+      view: 'developing',
+      workTask: run.runId,
+      ...(run.context?.issue ? {ticket: String(run.context.issue)} : {}),
+    });
+    $("#related").append(el('a', {href: '/xieshu/quality/#' + q, text: '测试中心', className: 'btn sm'}));
+  }
   replace('#issue-link',ctx.issue && pageLink('issues', run,'核对工单',{issue:ctx.issue}));
   replace('#delivery-link',ctx.delivery?.workflowId &&
-    pageLink('deliveries',run,'交付时间线',{delivery:ctx.delivery.workflowId,runId:run.runId}));
+    pageLink('deliveries',run,'交付时间线',{delivery:run.runId,runId:run.runId}));
   replace('#conversation-link',run.threadId ? pageLink('communication',run,'打开任务对话',{thread:run.threadId})
     : note('本次执行未绑定对话'));
 }
@@ -721,7 +753,7 @@ async function refreshAll(lookup) {
   const filter = $('#status-filter').value;
   const query = filter ? '?rootOnly=1&status=' + encodeURIComponent(filter) : '?rootOnly=1';
   const version = ++revision;
-  const data = await apiFetch('runs' + query + (project ? '&repository=' + encodeURIComponent(project) : ''));
+  const data = await apiFetch('runs' + query + (project ? '&repository=' + encodeURIComponent(project.toLowerCase()) : ''));
   if (version !== revision) return;
   message(data.runs?.length >= 100 ? '仅显示最近 100 个主任务。' : '');
   waiting = new Map((data.openWaits ?? []).filter(human).map(w => [w.runId,w]));

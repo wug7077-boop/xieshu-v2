@@ -1,4 +1,5 @@
 import { test } from 'node:test';
+import { reviewHost } from './fixtures/review-host.mjs';
 import { putSetting } from './fixtures/config-settings.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -38,7 +39,7 @@ for (const stepId of ['checking_ci', 'rechecking']) {
   });
 }
 
-test('malformed review evidence uses the bounded redispatch and risk wait', async () => {
+test('malformed review evidence uses bounded redispatch and a protocol wait', async () => {
   const session = { sessionId: 'review', role: 'reviewer', status: 'active' };
   const store = { listAgentSessions: () => [session], upsertAgentSession() {}, transaction: fn => fn() };
   for (const findings of [{ severity: 'blocking' }, 'bad', undefined, null, [null], [42], [{ severity: 'bogus' }]]) {
@@ -47,13 +48,13 @@ test('malformed review evidence uses the bounded redispatch and risk wait', asyn
     } });
     const execute = reviewRedispaches => singlePrDeliveryFlow.executeStep({ stepId: 'reviewing' },
       { ...run, context: { ...run.context, reviewRedispaches } }, { store, orca, withPool });
-    assert.equal((await execute(0)).setContext?.reviewRedispaches, 1);
-    assert.equal((await execute(1)).wait?.kind, 'review_risk');
+    assert.equal((await execute(0)).setContext?.reviewFailureStreak, 1);
+    assert.equal((await execute(1)).wait?.kind, 'review_protocol_error');
     assert.throws(() => evaluateReviewOutcome({ round: 1, findings }), /findings/);
   }
 });
 
-test('受管普通工单按冻结验收项核对，遗漏、重复、伪造或隐瞒失败沿原补派和风险等待收口', async () => {
+test('受管普通工单按冻结验收项核对，遗漏、重复、伪造或隐瞒失败进入补派和协议故障等待', async () => {
   const card = issueCard(repository, 7, { title: '核对导出', body:
     '## 目标\n导出\n## 范围\n导出模块\n## 验收条件\nAC2: 保留表头\nAC7: 不重复' });
   const first = { criterion: 'AC2', result: 'pass', evidence: 'headers.test.mjs' };
@@ -64,10 +65,17 @@ test('受管普通工单按冻结验收项核对，遗漏、重复、伪造或�
   async function review(checks, { findings = [], attempt = 0, reviewCard = card, candidate = sha } = {}) {
     const current = { ...run, context: { ...run.context, delivery: { reviewCard },
       reviewRounds: 0, maxReviewRounds: 3, reviewRedispaches: attempt } };
-    let reviewer = { sessionId, runId: run.runId, handleId: 'review', role: 'reviewer', status: 'active' };
+    let reviewer = { sessionId, runId: run.runId, handleId: 'review', role: 'reviewer', status: 'active',
+      worktreePath:'/fixture/review', workspaceKey:'wt2:review' };
     const store = { getRun: () => current, getStep: () => null, listAgentSessions: () => [reviewer],
+      upsertStep() {}, appendEvent() {}, releaseLock() {},
       upsertAgentSession: session => { reviewer = session; }, transaction: fn => fn() };
-    const orca = managedOrca({ orchestrator: store }, { async command(program, args) {
+    const binding = {path:reviewer.worktreePath,identity:reviewer.workspaceKey};
+    const plan = {sha, repository, opKey:'review:fixture:'+sha+':0:0'};
+    const resourceBinding = () => ({resourceKey:binding.identity,state:'active',data:{
+      operationKey:plan.opKey,sessionId,review:{runId:run.runId,plan,binding}}});
+    const orca = managedOrca({ orchestrator: store,resourceBinding,readonlyWorkspaceIntact:()=>true }, {
+      reviewTrees:{verifyReviewTree:async()=>binding}, async command(program, args) {
       assert.deepEqual(args.slice(0, 2), ['agent', 'read']);
       const text = JSON.stringify({ sha: candidate, checks, findings });
       return JSON.stringify({ ok: true, result: { orcaSessionId: sessionId, state: 'done',
@@ -79,22 +87,22 @@ test('受管普通工单按冻结验收项核对，遗漏、重复、伪造或�
     [first, { ...second, criterion: 'AC9' }], [first, { ...second, result: 'fail' }],
     [first, { ...second, result: 'unknown' }], [first, { ...second, result: 'ok' }],
     [first, { ...second, evidence: ' ' }]]) {
-    assert.equal((await review(checks)).setContext?.reviewRedispaches, 1, JSON.stringify(checks));
-    assert.equal((await review(checks, { attempt: 1 })).wait?.kind, 'review_risk');
+    assert.equal((await review(checks)).setContext?.reviewFailureStreak, 1, JSON.stringify(checks));
+    assert.equal((await review(checks, { attempt: 1 })).wait?.kind, 'review_protocol_error');
   }
-  assert.equal((await review([first, second], { candidate: baseSha })).setContext?.reviewRedispaches, 1);
+  assert.equal((await review([first, second], { candidate: baseSha })).setContext?.reviewFailureStreak, 1);
   const failed = [first, { ...second, result: 'fail' }];
-  assert.equal((await review(failed, { findings: [{ ...blocking, severity: 'advisory' }] })).setContext?.reviewRedispaches, 1);
+  assert.equal((await review(failed, { findings: [{ ...blocking, severity: 'advisory' }] })).setContext?.reviewFailureStreak, 1);
   assert.equal((await review(failed, { findings: [blocking] })).output?.verdict, 'reject-to-author');
   assert.equal((await review([second, first])).output?.verdict, 'pass');
   const plain = { acceptance: '保留表头\n且不重复', acceptanceItems: {} };
-  assert.equal((await review([first], { reviewCard: plain })).setContext?.reviewRedispaches, 1);
+  assert.equal((await review([first], { reviewCard: plain })).setContext?.reviewFailureStreak, 1);
   assert.equal((await review([{ ...first, criterion: 'AC1' }], { reviewCard: plain })).output?.verdict, 'pass');
   assert.equal((await review([first], { reviewCard: null })).output?.verdict, 'pass');
   const many = Array.from({ length: 31 }, (_, i) => ({ ...first, criterion: 'AC' + (i + 1) }));
   const large = { acceptanceItems: Object.fromEntries(many.map(item => [item.criterion, '核对'])) };
   assert.equal((await review(many, { reviewCard: large })).output?.verdict, 'pass');
-  assert.equal((await review(many.slice(1), { reviewCard: large })).setContext?.reviewRedispaches, 1);
+  assert.equal((await review(many.slice(1), { reviewCard: large })).setContext?.reviewFailureStreak, 1);
 });
 
 test('unhandled step failure terminates once and frees locks', async t => {
@@ -116,19 +124,24 @@ test('unhandled step failure terminates once and frees locks', async t => {
 test('审查不沿用旧 SHA 的作者回报，启动回执不明时用原简报回读旧会话', async t => {
   const registry = openProjectStore(':memory:');
   t.after(() => registry.close());
-  registry.put({ profile: { repository }, state: 'active' });
+  const root = await mkdtemp(path.join(tmpdir(),'review-recovery-'));
+  t.after(()=>rm(root,{recursive:true,force:true}));
+  registry.put({ profile: { repository,baseBranch:'main',workflow:'check.yml',job:'test',allowedPaths:['src/'] }, state: 'active' });
   const store = registry.orchestrator;
   const scheduler = createDefaultOrchestrator({ store });
   const { runId } = scheduler.startRun({ flowType: singlePrDeliveryFlow.type, repository, input: { issue: 7 } });
-  const delivery = { candidateEvidence: { sha: baseSha, text: '上次已验证' },
+  const delivery = { workflowId:'task-7', candidateEvidence: { sha: baseSha, text: '上次已验证' },
     reviewCard: issueCard(repository, 7, { title: '历史', body: '## 目标\n导出\n## 范围\n导出器\n## 验收条件\n保留表头' }) };
-  store.updateRun(runId, { status: 'running', currentStep: 'reviewing', context: { ...run.context, delivery } });
+  const coder = store.upsertAgentSession({runId,sessionId:'coder',role:'coder',workspaceKey:'wt2:author',worktreePath:'/fixture'});
+  store.updateRun(runId, { status: 'running', currentStep: 'reviewing', context: { ...run.context, issue:7,
+    coderHandleId:coder.handleId, worktreePath:coder.worktreePath, delivery } });
   const tree = { id: 'tree', projectId: 'github:' + repository, identity: { key: 'key' }, head: sha, path: '/fixture' };
   const sessionId = '22222222-2222-4222-8222-222222222222';
   let launches = 0;
   let launchedPrompt;
   let reads = 0;
-  const orca = managedOrca(registry, { async command(program, args) {
+  const review = () => store.getStep(runId,'reviewing').pendingOpMeta.sessionLaunch;
+  const orca = managedOrca(registry, { reviewTrees:reviewHost(root), async command(program, args) {
     const ok = result => JSON.stringify({ ok: true, result });
     switch (args.slice(0, 2).join(' ')) {
       case 'worktree show': return ok({ worktree: tree });
@@ -138,13 +151,15 @@ test('审查不沿用旧 SHA 的作者回报，启动回执不明时用原简报
         throw Object.assign(new Error('Command failed: ' + args.join(' ')), { code: 'ETIMEDOUT', retryable: true });
       }
       case 'agent list':
-        return ok({ agents: [{ kind: 'chat', worktreeId: tree.id, orcaSessionId: sessionId }] });
+        return ok({ agents: [{ kind: 'chat', agent:review().profile.agent, worktreeId:review().binding.id, orcaSessionId: sessionId }] });
+      case 'agent show': return ok({orcaSessionId:sessionId,places:[{worktreeId:review().binding.id}]});
       case 'agent read':
         if (++reads === 1) return 'PRIVATE_JOURNAL_CONTENT...';
         if (reads === 2) return JSON.stringify({ ok: false, error: {
           code: 'daemon_unavailable', message: 'PRIVATE_JOURNAL_CONTENT', data: { operationId: 'original', effectsApplied: true },
         } });
-        return ok({ orcaSessionId: sessionId, entries: [{ role: 'user', text: '旧版原始简报' }] });
+        return ok({ orcaSessionId: sessionId,kind:'chat',agent:review().profile.agent,
+          entries: [{ kind:'message',role: 'user', text: '旧版原始简报' }] });
       default: assert.fail('unexpected host call');
     }
   } });
@@ -228,7 +243,9 @@ test('default daemon drives a registered issue via host boundaries and reconcile
   let plan, daemon, runId, reviewPrompt;
   const current = () => daemon.store.orchestrator.getRun(runId);
   const step = () => daemon.store.orchestrator.getStep(runId, current().currentStep);
+  const review = () => step().pendingOpMeta.sessionLaunch.binding;
   const hostServices = {
+    reviewTrees:reviewHost(dir),
     async readIssue(profile, number, {mode}) {
       assert.equal(mode, 'required');
       assert.equal(++reads, 1);
@@ -259,12 +276,13 @@ test('default daemon drives a registered issue via host boundaries and reconcile
           reviewPrompt = args[args.indexOf('--prompt') + 1];
           throw new Error('Command failed: ' + args.join(' '));
         case 'agent list':
-          return reply({ agents: [{ kind: 'chat', worktreeId: tree.id, orcaSessionId: reviewer }] });
+          return reply({ agents: [{ kind: 'chat', agent:'codex', worktreeId:review().id, orcaSessionId: reviewer }] });
+        case 'agent show': return reply({orcaSessionId:reviewer,places:[{worktreeId:review().id}]});
         case 'agent read': {
           const id = args[2].split(':')[1];
           const text = id === coder ? '作者私有回报\n' + 'x'.repeat(12000) + '不展示尾部\r\nXIESHU_CANDIDATE ' + plan.workflowId + ' ' + sha + '\n' :
             JSON.stringify({ sha, checks: ['AC7', 'AC1'].map(criterion => ({ criterion, result: 'pass', evidence: 'fixture' })), findings: [] });
-          return reply({ orcaSessionId: id, state: 'done', entries: [
+          return reply({ orcaSessionId: id, state: 'done',kind:'chat',agent:'codex', entries: [
             ...(id === reviewer ? [{ kind: 'message', role: 'user', text: reviewPrompt }] : []),
             { kind: 'message', role: 'assistant', text },
           ] });

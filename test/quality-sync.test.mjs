@@ -1,4 +1,5 @@
 import {openProjectStore} from '../src/control/project-store.mjs';
+import {dataFreshness} from '@xieshu-v2/quality-center/issue-tracking';
 import {overviewPanel} from '../packages/quality-center/client/portfolio.js';
 import assert from 'node:assert/strict';
 import {spawnSync,execFileSync} from 'node:child_process';
@@ -216,7 +217,12 @@ async function verifyTaskIsolation(directory,registry) {
   try {damaged.prepare('UPDATE runs SET context_json=? WHERE repository=?').run('{',repo);}
   finally {damaged.close();}
   await refreshTasks({directory,registry});
-  const rebuilt=(await readQualityRecords(directory)).remediation;
+  const projected=await readQualityRecords(directory);
+  const rebuilt=projected.remediation;
+  assert.deepEqual(projected.work.invalidRepositories,[repo]);
+  assert.deepEqual(rebuilt.invalidRepositories,[repo]);
+  assert.equal(dataFreshness({work:projected.work,remediation:rebuilt},peer).degraded,false);
+  assert.equal(dataFreshness({work:projected.work,remediation:rebuilt},repo).degraded,true);
   assert.equal(rebuilt.invalid,true);
   assert.deepEqual(rebuilt.tasks.map(t=>t.repository),[peer]);
 }

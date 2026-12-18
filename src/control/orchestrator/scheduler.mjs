@@ -326,6 +326,10 @@ export function createOrchestrator({
         }
         notifications.push({ type: 'run.escalated', run: current, payload });
       }
+      if (directives.cancelRun) {
+        cancelRun(current.runId, directives.cancelRun);
+        return store.getRun(current.runId);
+      }
       if (directives.completeRun) {
         return finalizeRun(current, 'completed', directives.completeRun);
       }
@@ -391,7 +395,7 @@ export function createOrchestrator({
   // Returning {} or recording diagnostics alone must not leave a failed DAG running.
   function onFailure(directives, error) {
     if (directives?.triggerCompensate || directives?.openWait || directives?.addSteps?.length ||
-        directives?.forkChildren || directives?.completeRun || directives?.failRun || directives?.scheduleTickAt != null) {
+        directives?.forkChildren || directives?.completeRun || directives?.cancelRun || directives?.failRun || directives?.scheduleTickAt != null) {
       return directives;
     }
     return { ...directives, failRun: error ?? { message: 'step-failed' } };

@@ -115,6 +115,53 @@ test('activity merges runs, messages and decisions with stable keyset pages and 
   assert.equal(updated.events.filter(row=>row.eventType==='delivery.changed').length,0);
 });
 
+test('审查协议故障在事件流和任务对话保持可见，只能前往原等待处理', async t => {
+  const {writer, first, api} = await fixture(t);
+  const store = writer.orchestrator;
+  const {threadId, issue} = first;
+  const context = {issue, sha};
+  const {runId} = store.createRun({repository:a,threadId,flowType:'single-pr-delivery',currentStep:'reviewing',status:'waiting',context});
+  const kind = 'review_protocol_error';
+  const binding = {repository:a,sha,reason:'审查回执无法解析',code:'malformed-report',reportId:privateData,failureCount:2};
+  const {waitId} = store.openWait({runId,stepId:'reviewing',kind,binding});
+  const service = communicationService(writer,{kernelDecisions:true});
+  const actor = {role:'user',entry:'workbench'};
+  const view = () => service.view(threadId,actor);
+  const before = await api();
+  assert.equal(before.open.length,1);
+  assert.equal(before.open[0].kind,kind);
+  assert.equal(before.open[0].title,'待处理审查协议故障');
+  assert.ok(!JSON.stringify(before).includes(privateData));
+  assert.equal(view().events.at(-1).delivery.phase,kind+'-opened');
+  assert.deepEqual(view().driveState.decision,{runId,waitId,kind:'review-protocol-error',sha});
+  assert.equal(view().decisionTarget,'orchestration');
+  const agent = {role:'agent',session:first.sessionId};
+  assert.equal(service.view(threadId,agent).decisionTarget,undefined);
+  service.confirmRead(threadId,view().thread.lastSequence,agent);
+  for (const detail of [view(),service.events(threadId,{},actor)]) {
+    assert.deepEqual(detail.availableActions,[]);
+    assert.equal(detail.decisionTarget,'orchestration');
+    assert.equal(detail.driveState.state,'WAITING_HUMAN');
+    assert.deepEqual(detail.driveState.waiting,{kind:'review-protocol-error',sha});
+    assert.doesNotMatch(detail.driveState.reason,/接受风险|打回返修/);
+  }
+  store.updateRun(runId,{context:{issue,sha:'e'.repeat(40)}});
+  assert.equal(view().decisionTarget,undefined);
+  store.updateRun(runId,{context});
+  store.resolveWait(waitId,{repository:a,sha,action:'retry',decisionId:randomUUID()});
+  const after = await api();
+  assert.deepEqual(after.open,[]);
+  assert.equal(after.events.find(row=>row.eventType==='wait.resolved').title,'已要求重新派审');
+  assert.equal(view().decisionTarget,undefined);
+  store.updateRun(runId,{status:'waiting'});
+  store.openWait({runId,stepId:'reviewing',kind:'review_risk',binding:{repository:a,sha,reason:binding.reason},
+    card:{title:'旧异常',actions:[{id:'accept',label:'接受风险'}]}});
+  const [legacy] = (await api()).open;
+  assert.equal(legacy.kind,kind);
+  assert.match(legacy.summary,/重新审查/);
+  assert.equal(view().driveState.decision.kind,'review-protocol-error');
+});
+
 test('investigation requests with and without threads are current only for the selected draft version', async t => {
   const f = await fixture(t);
   const {writer,first} = f;

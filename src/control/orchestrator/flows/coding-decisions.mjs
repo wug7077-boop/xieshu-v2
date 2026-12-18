@@ -192,7 +192,7 @@ function startSuccessor({run,session,store,decision,card,reset}) {
   const opening = store.getStep(run.runId,'opening');
   const context = {issue:ctx.issue, title:card.title, branch:ctx.branch, baseBranch:ctx.baseBranch,
     pathPolicy:ctx.pathPolicy, worktreePath:ctx.worktreePath, delivery:{profile,managed,workflowId,reviewCard:card},
-    maxReviewRounds:ctx.maxReviewRounds, requireReview:true, reviewRounds:0, reviewRedispaches:0,
+    maxReviewRounds:ctx.maxReviewRounds, requireReview:true, reviewRounds:0, reviewProtocolFailures:0, reviewFailureStreak:0, reviewHumanRejections:0,
     pr:ctx.pr, publishedSha:ctx.publishedSha, sha:null, ciAttempt:1, approval:null, riskAcceptance:null, repairHistory:[],
     supersedes:run.runId, revisionAuthorization:decision};
   store.upsertAgentSession({...session,status:'released'});

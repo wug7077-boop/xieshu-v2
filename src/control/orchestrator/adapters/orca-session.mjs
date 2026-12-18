@@ -50,6 +50,7 @@ export function createOrcaSessionAdapter({ transport }) {
     if (!['done', 'stopped', 'failed', 'exited', 'candidate', 'review-done'].includes(receipt?.state)) {
       throw new Error('原会话仍在运行或无法确认停止');
     }
+    return receipt;
   }
 
   async function spawn({
@@ -104,6 +105,9 @@ export function createOrcaSessionAdapter({ transport }) {
       throw error;
     }
 
+    if (role === 'reviewer' && launched.blocked) {
+      return {status:'review-blocked',reason:launched.blocked};
+    }
     // Persist even a late launch. Cancellation needs the exact handle and lock to reconcile it.
     const finalWorktreePath = launched.worktreePath ?? worktreePath;
     const outcome = store.transaction(() => {
@@ -153,6 +157,12 @@ export function createOrcaSessionAdapter({ transport }) {
     const found = transport.recoverLaunch
       ? await transport.recoverLaunch(step.pendingOpMeta)
       : await transport.findSessionByOpKey?.(step.pendingOpKey);
+    const launch = step.pendingOpMeta.sessionLaunch;
+    if (found?.unsent === true && role === 'reviewer' && launch.phase === 'creating' &&
+        launch.runId === step.runId && step.pendingOpKey === 'tree:' + launch.opKey) {
+      store.upsertStep({...step,pendingOpKey:null,pendingOpMeta:null});
+      return;
+    }
     if (found?.unsent === true && step.pendingOpMeta.sessionLaunch.owner?.operationId === step.pendingOpKey &&
         step.pendingOpKey.startsWith('handoff:')) {
       store.upsertStep({...step, pendingOpKey:null, pendingOpMeta:null});
@@ -202,7 +212,10 @@ export function createOrcaSessionAdapter({ transport }) {
     }
 
     if (obs.state === 'stopped' || obs.state === 'exited' || obs.state === 'failed') {
-      store.upsertAgentSession({ ...session, status: 'stopped' });
+      store.transaction(() => {
+        store.upsertAgentSession({ ...session, status: 'stopped' });
+        transport.released?.(session);
+      });
       return { state: 'stopped', reason: obs.reason ?? 'agent-session-stopped' };
     }
 
@@ -268,7 +281,7 @@ export function createOrcaSessionAdapter({ transport }) {
     const { runId, sessionId, worktreePath } = current;
     const stepId = 'release:' + current.handleId;
     const opKey = 'stop:' + current.handleId;
-    let pending;
+    let pending, reviewConflict;
     if (transport.releaseSession && current.status !== 'stopped') {
       pending = store.getStep(runId, stepId);
       if (pending?.pendingOpKey) {
@@ -281,15 +294,22 @@ export function createOrcaSessionAdapter({ transport }) {
         }
       }
     } else if (current.status !== 'idle' || transport.confirmSessionStopped) {
-      await confirmStopped(current, opKey);
+      reviewConflict = (await confirmStopped(current, opKey))?.reviewConflict;
     }
     store.transaction(() => {
       if (pending) store.upsertStep({ ...pending, status: 'completed', pendingOpKey: null });
       store.upsertAgentSession({ ...current, status: 'released' });
+      if (reviewConflict) {
+        const step = store.getStep(runId,'reviewing');
+        const receipt = step.pendingOpMeta.reviewReceipt;
+        store.upsertStep({...step, pendingOpMeta:{reviewReceipt:{...receipt,observation:reviewConflict}}});
+      }
+      transport.released?.(current);
       if (releaseLock && worktreePath && sessionId) {
         store.releaseLock(worktreeLockKey(worktreePath), runId, { ownerSessionId: sessionId });
       }
     });
+    if (reviewConflict) return {reviewConflict};
   }
 
   return { spawn, send, observe, release, reconcileLaunch };

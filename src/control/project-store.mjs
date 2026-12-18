@@ -26,7 +26,7 @@ import { changeStore, commandStore } from './store/change-stream.mjs';
 import { configStore } from './store/config.mjs';
 import { clarificationStore } from './store/clarifications.mjs';
 import { communicationThreadsHaveReleaseColumn, threadStore } from './store/threads.mjs';
-import { ORCHESTRATOR_SCHEMA_DDL, orchestratorStoreForConnection } from './store/orchestrator-store.mjs';
+import { ORCHESTRATOR_SCHEMA_DDL, migrateReviewProtocolWaits, orchestratorStoreForConnection } from './store/orchestrator-store.mjs';
 
 export {
   containerConfigMigrationKey,
@@ -126,7 +126,10 @@ export function openProjectStore(filename, {readOnly = false, initialize = true}
       const issue = /^issue-([1-9]\d*)-/.exec(workflowId)?.[1];
       return Number(Boolean(issue && workflowId === issueTaskId(repository, issue) + '-intake'));
     });
-    if (!readOnly && initialize) migrateRegistry(db);
+    if (!readOnly && initialize) {
+      migrateRegistry(db);
+      migrateReviewProtocolWaits(db);
+    }
   } catch (error) {
     db.close();
     throw error;

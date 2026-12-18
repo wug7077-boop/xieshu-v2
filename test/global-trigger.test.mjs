@@ -19,7 +19,6 @@ function fixture(t) {
   const filename = path.join(root, 'registry.sqlite');
   const env = {...process.env, HOME: home, PATH: path.join(home, '.local/bin') + path.delimiter + '/usr/bin:/bin'};
   delete env.XIESHU_PROJECT_STATE;
-  delete env.TEMPORAL_ADDRESS;
   delete env.CLAUDE_CONFIG_DIR;
   delete env.CODEX_HOME;
   return {root, home, filename, env};
