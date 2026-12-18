@@ -462,7 +462,9 @@ test('AC5: 合入后待主线复核逐项校验、范围缩小/移除/缺整文�
     assert.equal(governanceTrackingSummary(records,mergedTask.repository)?.pendingReviewCount ?? 0,Number(expected !== 'verified'));
     if (renamed === 'c.edge') assert.match(result.checks.find(c => c.kind === 'business').detail,/c.edge.*名称/);
   }
-  for (const [enumerated, ambiguous, failed, expected] of [
+  for (const [enumerated, ambiguous, failed, expected, candidateCount] of [
+    [2,false,false,'review',3], [3,false,false,'review',2],
+    [2,false,false,'verified',2], [2,false,true,'reopened',3],
     [2, false, false, 'verified'], [3, false, false, 'review'],
     [2, true, false, 'review'], [3, false, true, 'reopened'],
   ]) {
@@ -472,8 +474,11 @@ test('AC5: 合入后待主线复核逐项校验、范围缩小/移除/缺整文�
       return report;
     });
     before.files[0].enumerated = enumerated;
-    candidate.files[0].wholeFile = false;
-    delete candidate.files[0].enumerated;
+    if (candidateCount) candidate.files[0].enumerated = candidateCount;
+    else {
+      candidate.files[0].wholeFile = false;
+      delete candidate.files[0].enumerated;
+    }
     if (ambiguous) {
       const selectors = after.governance.scan.testSelectors.files[0];
       selectors.ambiguous = [selectors.matched.pop()];
@@ -1628,14 +1633,16 @@ test('R08/R09/R10: 整改任务核实真实候选与新增用例保护、仅 fin
     mergeSha: SHA_M, mergeState: 'merged', finishedAt: '2026-12-10T03:00:00.000Z',
   });
 
-  for (const ambiguous of [true,false]) {
+  for (const [ambiguous, candidateShrink] of [[true,false],[false,false],[false,true]]) {
+    const tested = structuredClone(remCand);
     const source = structuredClone(srcMain);
     const main = structuredClone(mainComplete);
     if (ambiguous) {
       const selectors = main.governance.scan.testSelectors.files[0];
       selectors.ambiguous = selectors.matched.splice(1,1);
-    } else source.files[0].enumerated = 4;
-    const records = {snapshots:[source,remCand,main], deliveries:[bindDelivery(remCand,ARTIFACT_DIGEST)],
+    } else if (candidateShrink) tested.files[0].enumerated = 4;
+    else source.files[0].enumerated = 4;
+    const records = {snapshots:[source,tested,main], deliveries:[bindDelivery(tested,ARTIFACT_DIGEST)],
       mainlines:[{repository:remEntry.repository, branch:'main', headSha:SHA_M, observedAt:main.startedAt, status:'verified'}],
       remediation:{tasks:[remEntry]},work:{deliveries:[remWorkTask]},issues:[]};
     for (const result of [verifyMergedDelivery(remWorkTask,records),remediationBoard(records,remEntry.repository).tasks[0].verification]) {
@@ -2404,6 +2411,16 @@ test('第三轮：工单标题、父任务阶段、实时交付定位与独立�
     assert.equal(parent.step, currentStep);
     assert.match(taskStageLabel(parent), /规划|并行|汇聚|汇总/);
   }
+  const completed = deliveryFromRun({...run,flowType:'parent-multi-agent',currentStep:'aggregate',status:'completed'});
+  assert.equal(completed.mergeState,'none');
+  const records = {snapshots:[],issues:[],work:{deliveries:[completed]}};
+  const portfolio = issueTrackingPortfolio(records);
+  assert.equal(portfolio.historyByRepo.get(repository)[0].archived,false);
+  assert.equal(portfolio.pendingReviewByRepo.size,0);
+  assert.equal(portfolio.developingByRepo.size,0);
+  const history = historyIssuesPanel(portfolio,{records,offline:true});
+  assert.match(history,/#518.*已关闭 .*未合入/s);
+  assert.doesNotMatch(history,/主线复核通过|合入提交/);
   const dir = await mkdtemp(join(tmpdir(), 'quality-live-'));
   t.after(() => rm(dir, {recursive: true, force: true}));
   const statePath = join(dir, 'temp.sqlite');
@@ -2575,6 +2592,44 @@ test('第五轮：同候选独立 CI 失败与无工单托管任务标题', () =
     assert.equal(governanceTrackingSummary(records, repository).failedDevCount, expected.length);
     if (snapshots.includes(red)) assert.equal(view.triage.devFailures[0].taskId, null);
     if (snapshots.includes(green)) assert.ok(view.developingByRepo.get(repository).groups.some(g => g.validationStatus === 'passed'));
+  }
+  const first = report('501',1,'fail');
+  const later = report('502',1,'pass');
+  later.startedAt = '2026-12-10T04:00:00.000Z';
+  const conflict = [makeDelivery(),makeDelivery({runId:'peer',rootRunId:'peer',issue:519})];
+  for (const tasks of [[],conflict,[makeDelivery({ciRunId:502})]]) {
+    for (const reports of [[first,later],[later,first],[first,red],[first,report('501',2,'pass')]]) {
+      const records = {snapshots:reports, deliveries:reports.map(s => bindDelivery(s,ARTIFACT_DIGEST)),work:{deliveries:tasks}};
+      const expected = reports.includes(red) ? [first.runId,red.runId] : reports.includes(later) ? [first.runId] : [];
+      assert.deepEqual(issueTrackingPortfolio(records).triage.devFailures.map(f=>f.runId).sort(),expected);
+      assert.equal(governanceTrackingSummary(records,repository).failedDevCount,expected.length);
+    }
+  }
+  for (const pinned of [false,true]) {
+    const task = makeDelivery({ciFailure:'ci-failed'});
+    const records = {snapshots:[first],deliveries:pinned ? [bindDelivery(first,ARTIFACT_DIGEST)] : [],work:{deliveries:[task]}};
+    const failures = issueTrackingPortfolio(records).triage.devFailures;
+    assert.deepEqual(failures.map(f=>[f.runId,f.taskId]),[[first.runId,pinned ? task.runId : null]]);
+    assert.equal(governanceTrackingSummary(records,repository).failedDevCount,1);
+  }
+  const old = report('500',2,'pass',SHA_C);
+  old.startedAt = later.startedAt;
+  for (const reports of [[first,old],[old,first]]) {
+    const task = makeDelivery({ciRunId:null,ciAttempt:null});
+    const candidate = evaluateTaskCandidate(task,reports,{deliveries:reports.map(s=>bindDelivery(s,ARTIFACT_DIGEST))});
+    assert.equal(candidate.latest.snapshot.runId,first.runId);
+    assert.equal(candidate.matched,null);
+    assert.equal(candidate.validationStatus,'unverified');
+  }
+  for (const status of ['cancelled','failed']) {
+    const history = makeDelivery({runId:'former',rootRunId:'former',status,sha:SHA_C,ciRunId:500});
+    const reports = [first,report('500',1,'fail',SHA_C)];
+    for (const tasks of [[history,makeDelivery()],[makeDelivery(),history],[history]]) {
+      const records = {snapshots:reports,deliveries:reports.map(s=>bindDelivery(s,ARTIFACT_DIGEST)),work:{deliveries:tasks}};
+      const expected = tasks.length === 2 ? [[first.runId,null]] : [];
+      assert.deepEqual(issueTrackingPortfolio(records).triage.devFailures.map(f=>[f.runId,f.taskId]),expected);
+      assert.equal(governanceTrackingSummary(records,repository)?.failedDevCount ?? 0,expected.length);
+    }
   }
   const snapshots = [green, red, report('503',1,'fail')];
   const view = issueTrackingPortfolio({snapshots, deliveries: snapshots.map(s => bindDelivery(s, ARTIFACT_DIGEST)),
