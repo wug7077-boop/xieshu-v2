@@ -49,7 +49,7 @@ function check(ok, message, conflictReason = 'binding-or-scope') {
   if (!ok) throw Object.assign(new Error(message), { conflictReason });
 }
 
-// Temporal preserves an Activity error's constructor name as its ApplicationFailure type.
+// Preserve distinct error constructor names for orchestrator recovery classification.
 class RepairPublicationUncertain extends Error {}
 
 class InitialPublicationUncertain extends Error {}
@@ -952,7 +952,7 @@ export async function verifyLocalRepair(input, binding, sha, previousSha) {
   await requireAncestor(git, previousSha, sha);
 }
 
-/** Install a local capability on Activity input. Temporal payloads cannot supply this symbol. */
+/** Install a local capability on activity input using an unserializable symbol. */
 export function githubActivitiesFor(resolve) {
   const activities = {pushInitialCandidate, reconcileInitialPush, publishCandidate, confirmCreatedPublication,
     reconcileInitialPublication, reconcilePublication, inspectCandidate, requestVerificationRerun,
