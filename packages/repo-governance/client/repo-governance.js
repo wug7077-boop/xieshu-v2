@@ -180,7 +180,7 @@ function mainlineProblem(row, issues = row.issues) {
   if (row.status === 'empty' || (row.status === 'missing' && !row.hasReports)) return '主线未采集';
   if (row.status === 'missing') return '主线当前提交缺报告';
   if (row.status !== 'ready' || !row.runId || row.mainline?.status !== 'verified'
-      || row.mainline.repository !== row.repository || !fullSha(row.mainline.headSha)) return '主线证据不可用';
+      || row.mainline.repository?.toLowerCase() !== row.repository.toLowerCase() || !fullSha(row.mainline.headSha)) return '主线证据不可用';
   if (row.dirty || row.checkoutChanged) return '采集时有本地修改或版本变化';
   if (row.headSha !== row.mainline.headSha) return '受测版本与主线提交不符';
   return '';
@@ -197,7 +197,7 @@ function reportLabel(repository) {
   if (!index) return null;
   if (index.loading) return el('span', { className: 'rg-muted' }, '测试报告读取中…');
   if (!index.byRepo) return el('span', { className: 'rg-muted' }, '测试报告不可用');
-  const row = index.byRepo.get(repository);
+  const row = index.byRepo.get(repository.toLowerCase());
   if (!row) return el('span', { className: 'rg-muted' }, index.issues ? '测试记录不完整' : '暂无报告');
   const problem = mainlineProblem(row, index.issues);
   const label = problem || (row.hasBaseline ? '主线已采集' : '主线已采集，缺业务基线');
@@ -226,15 +226,15 @@ async function loadQualityProjects(version) {
     state.qualityProjects = {};
     container.replaceChildren('测试报告目录不可用，无法核对项目范围。治理统计独立计算。');
   } else {
-    const managed = new Set(state.overview.repositories.map(row => row.repository));
-    const unmanaged = projects.filter(row => !managed.has(row.repository));
+    const managed = new Set(state.overview.repositories.map(row => row.repository.toLowerCase()));
+    const unmanaged = projects.filter(row => !managed.has(row.repository.toLowerCase()));
     const extraList = (name, rows) => el('details', {},
       el('summary', {}, name + '（' + rows.length + '）'),
       el('ul', {}, rows.map(row =>
         el('li', {}, el('span', { className: 'mono' }, row.repository), ' · ', reportLabel(row.repository)))),
     );
     const directoryIssues = res.body.directoryIssues ?? issues;
-    state.qualityProjects = { byRepo: new Map(projects.map(row => [row.repository, row])), issues:directoryIssues };
+    state.qualityProjects = { byRepo: new Map(projects.map(row => [row.repository.toLowerCase(), row])), issues:directoryIssues };
     const note = directoryIssues ? `报告目录有 ${directoryIssues} 条无法归属项目的读取提示，暂不汇总测试结果。` :
       issues ? `已按项目隔离 ${issues} 份异常记录，其他项目仍可核对。` : '';
     const untested = unmanaged.filter(row => row.hasReports === false);
@@ -1538,13 +1538,13 @@ async function loadQualityReference(detail) {
   const res = await apiJson(`${mount}api/summary?repository=${encodeURIComponent(repository)}`);
   if (!currentTarget(detail)) return;
   const data = res.body;
-  if (!res.ok || data?.repository !== repository) {
+  if (!res.ok || data?.repository?.toLowerCase() !== repository.toLowerCase()) {
     summary.replaceChildren('本仓测试摘要不可用，可前往测试中心核对。');
     return;
   }
   const problem = mainlineProblem(data);
   const ref = data.mainline;
-  const source = ref?.repository === repository && ref.status === 'verified' && fullSha(ref.headSha)
+  const source = ref?.repository?.toLowerCase() === repository.toLowerCase() && ref.status === 'verified' && fullSha(ref.headSha)
     ? el('div', { className:'rg-muted' }, `远程主线 ${ref.branch} · ${ref.headSha.slice(0, 8)} · 核对时间 ${ref.observedAt}`)
     : null;
   const trackingText = trackingSummaryText(data.tracking);

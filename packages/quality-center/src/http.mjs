@@ -1,6 +1,6 @@
 import { entries, withNavigation } from '@xieshu-v2/workbench-shell';
 import { createControlPage } from '@xieshu-v2/workbench-shell/control-page';
-import { qualityScopes, recordIssues, selectQualityRuns } from '../client/projection.js';
+import { repositoryKey, qualityScopes, recordIssues, selectQualityRuns } from '../client/projection.js';
 import { businessSummary } from '../client/impact.js';
 import { governanceTrackingSummary, issueTrackingPortfolio } from '../client/issue-tracking.js';
 import { repositoryId } from './catalog.mjs';
@@ -47,12 +47,12 @@ function summaryFor(records, repository) {
 }
 
 function projectList(records) {
-  const baselines = new Set(records.businessBaselines?.map(row => row.repository));
+  const baselines = new Set(records.businessBaselines?.map(row => repositoryKey(row.repository)));
   const seen = new Set();
   const scopes = qualityScopes(records);
   for (const s of scopes) seen.add(s.repository.toLowerCase());
   const extraRepos = [];
-  for (const row of [...(records.work?.projects ?? []), ...(records.work?.deliveries ?? []), ...(records.checkouts?.checkouts ?? [])]) {
+  for (const row of [...(records.work?.projects ?? []), ...(records.work?.deliveries ?? []), ...(records.checkouts?.checkouts ?? []), ...(records.remediation?.tasks ?? [])]) {
     const repo = row?.repository;
     if (!repo || seen.has(repo.toLowerCase())) continue;
     seen.add(repo.toLowerCase());
@@ -62,7 +62,7 @@ function projectList(records) {
   const portfolio = issueTrackingPortfolio(records);
   const projects = allScopes.map(scope => {
     const tracking = governanceTrackingSummary(records, scope.repository, portfolio);
-    return {...governanceScope(scope.repository, scope, tracking), hasBaseline: baselines.has(scope.repository)};
+    return {...governanceScope(scope.repository, scope, tracking), hasBaseline: baselines.has(repositoryKey(scope.repository))};
   });
   const issues = records.issues.length;
   const directoryIssues = recordIssues(records).length;

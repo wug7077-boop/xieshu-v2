@@ -121,6 +121,33 @@ function normalizeProject(row) {
   return {repository, baseBranch: baseBranch ?? null, state};
 }
 
+// Keep the most recent environment receipts and make any older adverse outcomes
+// visible even after the bounded projection is persisted and read again.
+function deploymentHistory(row) {
+  const {deploy = [], deployTruncated = false, omittedFailures = 0, omittedRollbacks = 0} = row;
+  check(Array.isArray(deploy) && typeof deployTruncated === 'boolean' &&
+    [omittedFailures, omittedRollbacks].every(n => Number.isSafeInteger(n) && n >= 0));
+  const receipts = deploy.map(item => {
+    check(item.targetSha === row.mergeSha && (item.pr == null || item.pr === row.pr));
+    return normalizeDeploy(item);
+  });
+  const adverse = d => Number(['failed', 'rolled-back', 'rollback-unverified'].includes(d.deployStatus) ||
+    d.verifyStatus === 'failed' || d.priorVerifyStatus === 'failed');
+  if (receipts.length > 16) receipts.sort((a,b) =>
+    b.updatedAt.localeCompare(a.updatedAt) || adverse(b) - adverse(a) || b.runId.localeCompare(a.runId));
+  const omitted = receipts.slice(16);
+  const failures = omittedFailures + omitted.filter(d =>
+    d.deployStatus === 'failed' || d.verifyStatus === 'failed' || d.priorVerifyStatus === 'failed').length;
+  const rollbacks = omittedRollbacks + omitted.filter(d =>
+    ['rolled-back', 'rollback-unverified'].includes(d.deployStatus)).length;
+  return {
+    deploy: receipts.slice(0,16),
+    ...((deployTruncated || omitted.length || failures || rollbacks) && {deployTruncated: true}),
+    ...(failures && {omittedFailures: failures}),
+    ...(rollbacks && {omittedRollbacks: rollbacks}),
+  };
+}
+
 export function normalizeDeliveryWork(row) {
   check(row && typeof row === 'object' && !Array.isArray(row));
   const {
@@ -130,7 +157,7 @@ export function normalizeDeliveryWork(row) {
     ciRunId = null, ciAttempt = null, ciFailure = null, testedSha = null, testedBaseSha = null, ciPending = false,
     mergeSha = null, mergeState = 'none', linkStatus = 'verified', ancestorOf = null,
     deliveryWorkflowId = null, waitKind = null, remediationTaskId = null,
-    scope = null, deploy = [], createdAt, updatedAt, finishedAt = null,
+    scope = null, createdAt, updatedAt, finishedAt = null,
   } = row;
   check(id(runId) && id(rootRunId) && (parentRunId === null || id(parentRunId)) &&
     repoId(repository) && flowTypes.includes(flowType) && ['delivery', 'remediation'].includes(kind) &&
@@ -149,7 +176,6 @@ export function normalizeDeliveryWork(row) {
     (deliveryWorkflowId === null || id(deliveryWorkflowId)) &&
     (waitKind === null || waitKinds.includes(waitKind)) &&
     (remediationTaskId === null || /^qc-[a-f0-9]{64}$/.test(remediationTaskId)) &&
-    Array.isArray(deploy) && deploy.length <= 16 &&
     time(createdAt) && time(updatedAt) && (finishedAt === null || time(finishedAt)));
   const cleanScope = normalizeScope(scope);
   return {
@@ -158,7 +184,7 @@ export function normalizeDeliveryWork(row) {
     ciRunId, ciAttempt, ...(testedSha && {testedSha}), ...(testedBaseSha && {testedBaseSha}), ...(ciPending && {ciPending}), ...(ciFailure && {ciFailure}),
     mergeSha, mergeState, linkStatus, ancestorOf, deliveryWorkflowId, waitKind,
     remediationTaskId, ...(cleanScope && {scope: cleanScope}),
-    deploy: deploy.map(normalizeDeploy),
+    ...deploymentHistory(row),
     createdAt, updatedAt, finishedAt,
   };
 }
@@ -429,7 +455,8 @@ export function deliveryFromRun(run, {
   const proof = !ciRunId || !ciAttempt || ciPending || ciFailure ? null : recheckChecks
     ? rerunResult?.verification : firstChecks?.verification ?? ctx.verification;
   if (proof) {
-    check((proof.headSha == null || proof.headSha === candidateSha) &&
+    check((!confirmedRerun || !rerun.baseSha || !proof.baseSha || proof.baseSha === rerun.baseSha) &&
+      (proof.headSha == null || proof.headSha === candidateSha) &&
       (proof.pr == null || proof.pr === pr) &&
       (proof.repository == null || proof.repository.toLowerCase() === repo.toLowerCase()) &&
       (proof.runId == null || proof.runId === ciRunId) && (proof.attempt == null || proof.attempt === ciAttempt));
@@ -485,7 +512,7 @@ export function deliveryFromRun(run, {
     ciFailure,
     ciPending,
     testedSha: proof?.testedSha ?? null,
-    testedBaseSha: proof?.baseSha ?? null,
+    testedBaseSha: proof?.baseSha ?? (confirmedRerun ? rerun.baseSha ?? null : null),
     mergeSha,
     mergeState,
     linkStatus,
@@ -494,7 +521,7 @@ export function deliveryFromRun(run, {
     waitKind: openWait?.kind ?? null,
     remediationTaskId: isRemediation ? run.runId : null,
     scope: extractScopeFromRun(run, artifacts),
-    deploy: deploy.slice(0, 16),
+    deploy,
     createdAt: run.createdAt,
     updatedAt: run.updatedAt,
     finishedAt: run.finishedAt ?? null,
@@ -581,20 +608,24 @@ function normalizeWorkFile({schemaVersion, checkedAt, invalidRepositories = [], 
   };
 }
 
-function normalizeCheckoutsFile({schemaVersion, checkedAt, checkouts = [], truncated = false, invalid = false}) {
+function normalizeCheckoutsFile({schemaVersion, checkedAt, checkouts = [], truncated = false, invalid = false, invalidRepositories = []}) {
   check(schemaVersion === 1 && time(checkedAt) && typeof truncated === 'boolean' && typeof invalid === 'boolean' &&
     Array.isArray(checkouts) && checkouts.length <= checkoutLimit);
+  check(Array.isArray(invalidRepositories) && invalidRepositories.every(repoId));
+  const affected = new Set(invalidRepositories.map(repo => repo.toLowerCase()));
   const valid = [];
-  for (const group of Map.groupBy(checkouts, c => c?.repository?.toLowerCase()).values()) {
-    if (group.length !== 1) { invalid = true; continue; }
+  for (const [key, group] of Map.groupBy(checkouts, c => repoId(c?.repository) ? c.repository.toLowerCase() : null)) {
+    if (!key) { invalid = true; continue; }
+    if (group.length !== 1) { affected.add(key); continue; }
     try { valid.push(normalizeCheckoutState(group[0])); }
-    catch { invalid = true; }
+    catch { affected.add(key); }
   }
   return {
     schemaVersion: 1,
     checkedAt,
     truncated,
     ...(invalid && {invalid: true}),
+    ...(affected.size && {invalidRepositories: [...affected]}),
     checkouts: valid,
   };
 }
@@ -634,7 +665,7 @@ export async function readCheckouts(directory) {
   } catch { return {invalid: true, checkouts: [], truncated: false}; }
 }
 
-export async function writeCheckouts(directory, checkouts = [], {invalid = false} = {}) {
+export async function writeCheckouts(directory, checkouts = [], {invalid = false, invalidRepositories = [], truncated = false} = {}) {
   const rows = checkouts.slice(0, checkoutLimit);
   let body;
   do {
@@ -643,7 +674,8 @@ export async function writeCheckouts(directory, checkouts = [], {invalid = false
       checkedAt: new Date().toISOString(),
       checkouts: rows,
       invalid,
-      truncated: rows.length < checkouts.length,
+      invalidRepositories,
+      truncated: truncated || rows.length < checkouts.length,
     }));
     if (Buffer.byteLength(body) <= checkoutMaxBytes) break;
     rows.pop();

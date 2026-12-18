@@ -7,7 +7,7 @@ import { remediationPanel, previewCommand } from './remediation-ui.js';
 import { defaultCandidateReport, remediationBoard, allRepositories, candidateDiff, dataFreshness, describeRunCandidateMatch, issueTrackingPortfolio, taskStageLabel } from './issue-tracking.js';
 import { candidateDiffPanel, developingView, freshnessBanner, historyIssuesPanel, issueContextBar, localMainlinePanel, postMergeReviewPanel, triagePanel, viewModeBar } from './issue-tracking-ui.js';
 import { businessProtection, businessSummary, regressionPlan } from './impact.js';
-import { deliveryFor, recordIssues, roundKind, roundLabels, selectQualityRuns, scopedSnapshots, projectSnapshot, featureRows, dependencyInventory, matrixCell, matrixInterfaces, versionLabel, historyEvidence } from './projection.js';
+import {sameRepository, deliveryFor, recordIssues, roundKind, roundLabels, selectQualityRuns, scopedSnapshots, projectSnapshot, featureRows, dependencyInventory, matrixCell, matrixInterfaces, versionLabel, historyEvidence } from './projection.js';
 
 const panel = document.querySelector('#panel');
 const notices = document.querySelector('#notices');
@@ -38,7 +38,7 @@ const tone = code => ['pass','observed','added'].includes(code) ? 'good'
     : ['skip','todo','unobserved','ambiguous','incomplete','failed','review','unavailable','changed','modified'].includes(code) ? 'warn'
       : ['first','version-only','moved'].includes(code) ? 'blue' : '';
 const state = code => badge(statusNames[code] ?? code, tone(code));
-const caseState = item => item.fileFailed ? badge('文件失败','bad') : state(item.status);
+const caseState = item => state(item.status) + (item.fileFailed ? ' ' + badge('文件失败','bad') : '');
 const evidence = item => '<button type="button" class="link evidence" data-action="case" data-value="' +
   esc(item.id) + '"><code>' + esc(item.id) + '</code>' + caseState(item) + '</button>';
 const fields = rows => '<dl>' + rows.map(([label, value]) => '<dt>' + esc(label) + '</dt><dd>' + esc(value) + '</dd>').join('') + '</dl>';
@@ -72,11 +72,11 @@ function treeCount(row) {
   }
   if (row.kind === 'field' || row.kind === 'internal') return '';
   if (row.kind === 'service') return badge(row.consumer.optional ? '可选' : '必需');
-  if (row.kind === 'scenario' && row.cases.length === 1) return row.cases[0].fileFailed ? badge('文件失败','bad') : state(row.cases[0].status);
+  if (row.kind === 'scenario' && row.cases.length === 1) return caseState(row.cases[0]);
   if (row.kind === 'interface') return state(row.probe.status);
   if (row.kind === 'reference') return badge(row.group.kind + ' ↗', 'blue');
   if (row.kind === 'dependency') return badge(row.children.length + ' 个项目', row.group.divergent ? 'warn' : 'blue');
-  if (row.kind === 'case') return state(row.cases[0].status);
+  if (row.kind === 'case') return caseState(row.cases[0]);
   if (!row.cases.length) return badge('待映射','warn');
   const passed = row.cases.filter(c => c.status === 'pass' && !c.fileFailed).length;
   const gap = row.behaviors.some(b => !b.cases.length);
@@ -206,7 +206,7 @@ function relationship(row) {
 // A targeted experiment has its own inputs, clock and outcome. It must never
 // contribute to the passed-case count of the selected project snapshot.
 function verificationEvidence(componentId) {
-  const entries = (records.verifications ?? []).filter(item => item.repository === repo &&
+  const entries = (records.verifications ?? []).filter(item => sameRepository(item.repository,repo) &&
     (!componentId || item.componentIds.includes(componentId)));
   const status = {matched:'符合约定',missing:'缺少字段','type-changed':'类型变化',passed:'对照通过',
     detected:'检出变异',survived:'未拦住变异','not-reached':'未触达变异路径'};
@@ -588,7 +588,7 @@ function history() {
 }
 
 function candidateProtection() {
-  const shadows = (records.shadows ?? []).filter(row => row.repository === repo && row.headSha === current.headSha);
+  const shadows = (records.shadows ?? []).filter(row => sameRepository(row.repository,repo) && row.headSha === current.headSha);
   const heading = toolbar('当前提交的独立核对');
   if (!shadows.length) return heading + empty('当前提交尚无独立核对回执。');
   return heading + shadows.map(row => {
@@ -611,7 +611,7 @@ function candidateProtection() {
 }
 
 function baseline() {
-  const trials = records.experiments.filter(row => row.repository === repo);
+  const trials = records.experiments.filter(row => sameRepository(row.repository,repo));
   const names = {control:'原样对照',removed:'同时删除测试与清单',missing:'删除测试文件',remapped:'同 ID 替换行为',
     weakened:'放宽断言',moved:'保留 ID 改名','no-evidence':'原定位器未命中','invalid-source':'错误基线摘要',
     skipped:'跳过受保护用例',incomplete:'子例跳过',failed:'断言失败','behavior-changed':'同一行为 ID 改写预期',
@@ -700,7 +700,7 @@ function overviewCounts(repository = null) {
   const mainlineCount = repository
     ? (selectQualityRuns(records, repository).reference ? 1 : 0)
     : scopedSnapshots(records, 'mainline').length;
-  const legacyRuns = (records.snapshots ?? []).filter(s => (!repository || s.catalog.repository === repository) &&
+  const legacyRuns = (records.snapshots ?? []).filter(s => (!repository || sameRepository(s.catalog.repository,repository)) &&
     ['experiment', 'legacy'].includes(roundKind(s))).length;
   return {
     mainline: mainlineCount,
@@ -729,15 +729,23 @@ function resolveIssueContext(repository, activeRun) {
   if (activeRun) {
     const kind = roundKind(activeRun);
     if (!['pr', 'development'].includes(kind)) return null;
+    const orphan = allGroups.flatMap(group => group.items.filter(item => !item.task &&
+      item.candidate?.unverifiedSnapshots?.some(s => s.snapshot === activeRun)).map(item => ({group,item})))[0];
     const owners = allGroups.flatMap(group => group.items
-      .filter(item => item.candidate?.snapshots?.some(s => s.snapshot.runId === activeRun.runId))
+      .filter(item => item.task && item.candidate?.snapshots?.some(s => s.snapshot === activeRun))
       .map(item => ({group, item})));
-    if (owners.length === 1) return owners[0];
-    if (kind === 'pr' || owners.length > 1) {
-      const group = allGroups.find(g => g.items.some(i => !i.task &&
-        i.candidate?.unverifiedSnapshots?.some(s => s.snapshot.runId === activeRun.runId)));
-      return group ? {group, item: group.primary} : null;
+    if (owners.length === 1 && (!orphan || owners[0].item.task.runId === params.get('workTask'))) return owners[0];
+    if (kind === 'pr' && !owners.length && params.has('workTask')) {
+      // An explicit task can provide context for its own unpinned PR, never provenance.
+      const hints = allGroups.flatMap(group => group.items.filter(item =>
+        item.task?.runId === params.get('workTask') && item.task.linkStatus === 'verified' &&
+        (!params.has('ticket') || String(group.issue) === params.get('ticket')) &&
+        (!params.has('branch') || item.branch === params.get('branch')) &&
+        item.candidate?.unverifiedSnapshots?.some(s => s.snapshot === activeRun && s.linkKind === 'project-pr'))
+        .map(item => ({group,item})));
+      if (hints.length === 1) return hints[0];
     }
+    return orphan ?? null;
   }
   const ticketRaw = params.get('ticket');
   const ticketNum = ticketRaw && /^[1-9]\d*$/.test(ticketRaw) ? Number(ticketRaw) : null;
@@ -754,24 +762,13 @@ function resolveIssueContext(repository, activeRun) {
     group = allGroups.find(g => g.issue === ticketNum) ?? null;
     if (!group) return null;
   }
-  if (!group && branchParam && activeRun) {
-    group = allGroups.find(g => g.items.some(i => !i.task && i.candidate?.unverifiedSnapshots?.some(s => s.snapshot.runId === activeRun.runId))) ?? null;
+  if (branchParam) {
+    const matches = (group ? [group] : allGroups).flatMap(g => g.items.filter(i =>
+      i.branch === branchParam && (taskParam ? i.task?.runId === taskParam : !i.task))
+      .map(item => ({group:g,item})));
+    return matches.length === 1 ? matches[0] : null;
   }
-  if (!group && branchParam) {
-    group = allGroups.find(g => g.items.some(i => i.branch === branchParam)) ?? null;
-  }
-  if (group) {
-    item = (taskParam && group.items.find(i => i.task?.runId === taskParam))
-      ?? (branchParam && group.items.find(i => i.branch === branchParam))
-      ?? (activeRun && group.items.find(i =>
-        i.candidate?.snapshots?.some(s => s.snapshot.runId === activeRun.runId) ||
-        i.candidate?.unverifiedSnapshots?.some(s => s.snapshot.runId === activeRun.runId)))
-      ?? group.primary
-      ?? group.items[0]
-      ?? null;
-  }
-  if (activeRun && item?.task && !item.candidate?.unverifiedSnapshots?.some(s=>s.snapshot.runId===activeRun.runId) &&
-      (!activeRun.round?.branch || item.branch!==activeRun.round.branch)) return null;
+  if (group) item = taskParam ? group.items.find(i => i.task?.runId === taskParam) : group.primary;
   return group ? {group, item} : null;
 }
 
@@ -825,7 +822,7 @@ function overview() {
 function roundControls(repos) {
   const {kind,counts,filtered} = selection;
   const projects = repos.map(name => {
-    const title = records.snapshots.find(r => r.catalog.repository === name)?.catalog.title;
+    const title = records.snapshots.find(r => sameRepository(r.catalog.repository,name))?.catalog.title;
     return [name, title ? title + ' · ' + name : name];
   });
   const options = filtered.map(run => [run.runId,kind === 'all' ? roundDescription(run) : runLabel(run)]);
@@ -922,13 +919,14 @@ function render() {
   const legacy = new URLSearchParams(location.search).getAll('repository');
   const projects = params.getAll('repo');
   if (legacy.length > 1 || projects.length > 1 ||
-      (legacy.length && projects.length && legacy[0] !== projects[0])) {
+      (legacy.length && projects.length && !sameRepository(legacy[0],projects[0]))) {
     current = null;
     renderNotices();
     panel.innerHTML = empty('链接中的项目参数重复或冲突，请重新选择。') + button('reset','','返回质量总览');
     return;
   }
-  const target = projects[0] ?? legacy[0] ?? null;
+  const requestedRepo = projects[0] ?? legacy[0] ?? null;
+  const target = repos.find(name => sameRepository(name,requestedRepo)) ?? requestedRepo;
   const linked = target == null && params.has('run') ?
     records.snapshots.filter(row => row.runId === params.get('run')) : [];
   if (!repos.length || (target != null && !repos.includes(target)) || linked.length > 1) {
@@ -1019,7 +1017,7 @@ function render() {
   if (!current) {
     renderNotices();
     const tab = requested && requested !== 'overview' ? requested : 'business';
-    const trials = status !== 'invalid' && records.experiments?.some(row => row.repository === repo);
+    const trials = status !== 'invalid' && records.experiments?.some(row => sameRepository(row.repository,repo));
     const trialReports = !trials ? '' : tab === 'baseline' ? baseline() :
       '<p>' + button('tab','baseline','查看独立保护基线试验 →') + '</p>';
     panel.innerHTML = navigation(tab) + repoModeBar + controls + issueBanner + missingRound(repo,selection,roundLabels) +
@@ -1090,14 +1088,14 @@ function navigate(changes, clear = [], replace = false) {
     next.set('run', current.runId);
     if (params.has('base')) next.set('base', params.get('base'));
   }
-  const changedRepo = changes.repo && changes.repo !== repo;
+  const changedRepo = changes.repo && !sameRepository(changes.repo,repo);
   const changedRun = changes.run && changes.run !== current?.runId;
   if (changedRepo || changedRun || (changes.kind && changes.kind !== selection?.kind)) {
     const sameTask = !changedRepo && changes.run && activeIssueContext?.item?.candidate?.snapshots
       ?.some(s => s.snapshot.runId === changes.run);
     if (!sameTask) for (const key of issueParams) next.delete(key);
     if (changes.run && !changes.kind && (changedRepo || changedRun)) {
-      const target = records.snapshots.find(s => s.catalog.repository === (changes.repo ?? repo) && s.runId === changes.run);
+      const target = records.snapshots.find(s => sameRepository(s.catalog.repository,changes.repo ?? repo) && s.runId === changes.run);
       if (target && (changedRepo || selection?.kind !== 'all')) next.set('kind', roundKind(target));
     }
   }
@@ -1187,7 +1185,7 @@ document.querySelector('#quality').addEventListener('click', event => {
   }
   else if (action === 'openIssue' || action === 'openIssueCase' || action === 'openIssueComponent') {
     const payload = JSON.parse(value);
-    const snap = payload.run && records.snapshots.find(s => s.catalog.repository === payload.repo && s.runId === payload.run);
+    const snap = payload.run && records.snapshots.find(s => sameRepository(s.catalog.repository,payload.repo) && s.runId === payload.run);
     const next = {
       repo: payload.repo,
       view: 'developing',
@@ -1219,7 +1217,7 @@ document.querySelector('#quality').addEventListener('click', event => {
   }
   else if (action === 'openRunHistory') {
     const [targetRepo, targetRun] = JSON.parse(value);
-    const snap = records.snapshots.find(s => s.catalog.repository === targetRepo && s.runId === targetRun);
+    const snap = records.snapshots.find(s => sameRepository(s.catalog.repository,targetRepo) && s.runId === targetRun);
     navigate({repo: targetRepo, run: targetRun, ...(snap && {kind: roundKind(snap)}), tab: 'history'}, ['base', ...issueParams, ...filters]);
   }
   else if (action === 'defectList') {
@@ -1296,7 +1294,7 @@ document.querySelector('#quality').addEventListener('click', event => {
   else if (action === 'contract') navigate({tab:'services', contract:value}, filters);
   else if (['portfolioRun','portfolioCase','portfolioPlan','portfolioBusiness','portfolioTasks'].includes(action)) {
     const [repo, run, id] = JSON.parse(value);
-    const snap = records.snapshots.find(s => s.catalog.repository === repo && s.runId === run);
+    const snap = records.snapshots.find(s => sameRepository(s.catalog.repository,repo) && s.runId === run);
     const tab = {portfolioRun:'audit',portfolioCase:'features',portfolioPlan:'plan',portfolioBusiness:'business',portfolioTasks:'remediation'}[action];
     navigate({repo, run, ...(snap && {kind: roundKind(snap)}), tab, ...(id ? {case:id} : {})}, ['base', 'kind', ...issueParams, ...filters]);
   } else if (action === 'disclosure') {
@@ -1308,7 +1306,7 @@ document.querySelector('#quality').addEventListener('click', event => {
   else if (action === 'treeCase') navigate({case:value});
   else if (action === 'treeRef') navigate({tab:'tree', tree:'dependency', node:JSON.stringify([value])}, filters);
   else if (action === 'treeComponent') navigate({tab:'tree', tree:'component', node:JSON.stringify([value])}, filters);
-  else if (action === 'node' && el.dataset.repo && el.dataset.repo !== repo) {
+  else if (action === 'node' && el.dataset.repo && !sameRepository(el.dataset.repo,repo)) {
     navigate({repo:el.dataset.repo, run:el.dataset.run, tab:'tree', tree:'dependency', node:value}, ['base', ...filters]);
   } else if (action === 'node' && el.closest('.tree-inspector')) navigate({node:value}, ['q']);
   else if (action === 'impact') navigate({tab: 'dependencies', dep: value}, filters);

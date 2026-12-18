@@ -506,6 +506,13 @@ export async function registerReviewed(catalog) {
     '固定卡片提供工单标题，真实阶段与实时列表一致，独立开发失败在治理名册和详情可见。',
     '第三轮：工单标题、父任务阶段、实时交付定位与独立开发失败摘要');
 
+  issueTrack('quality.issue.failureevents','逐项失败与文件失败','error',
+    '同文件中跳过或缺测不会冒充失败，明示新增、持续及已修复用例。',
+    '第四轮：文件失败与逐项结果独立，仓库名大小写不影响同仓定位');
+  issueTrack('quality.issue.deploymenthistory','检出隔离与部署容量','boundary',
+    '单仓检出损坏不阻断其他仓库，部署截断在投影和界面都可追溯。',
+    '第四轮：检出坏行按仓隔离，部署截断保留近期失败及回滚告警');
+
   const connector = 'test/im-connector.test.mjs';
   const store = suite(connector,['recordConsumedEvents'],['imconn'],'外部 IM 通知');
   store('imconn.outbox.commit','消费游标与发件箱事务','error',

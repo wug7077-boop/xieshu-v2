@@ -1,7 +1,7 @@
 // Read-only UI components for the unified mainline/developing/local-mainline/history
 // workflow, daily triage drill-down, candidate diff, post-merge verification, and context links.
 import {badge,button,empty,esc,runLabel,select,short,stat,table,toolbar,when} from './portfolio.js';
-import {roundKind,roundLabels} from './projection.js';
+import {sameRepository,repositoryEntry,roundKind,roundLabels} from './projection.js';
 import {
   candidateStateLabels,
   defaultCandidateReport,
@@ -46,11 +46,11 @@ export function contextLinks({repository, issue, runId, pr, deliveryWorkflowId, 
       parts.push('<a class="chip" href="' + esc(links.orchestration + '?' + q + '#run=' + encodeURIComponent(runId)) + '">编排看板 ↗</a>');
       linkedOrchestration = true;
     }
-    if (links.approvals === '/xieshu/projects/approvals') {
+    if (safeRunId(runId) && links.approvals === '/xieshu/projects/approvals') {
       const q = new URLSearchParams({repo: repository});
       parts.push('<a class="chip" href="' + esc(links.approvals + '?' + q) + '">交付审批 ↗</a>');
     }
-    if (links.deliveries === '/xieshu/experiments/deliveries') {
+    if ((safeRunId(runId) || safeRunId(deliveryWorkflowId)) && links.deliveries === '/xieshu/experiments/deliveries') {
       // Live delivery rows expose the kernel run ID as workflowId. Archived rows may only carry a workflow ID.
       const delivery = safeRunId(runId) ? runId : deliveryWorkflowId;
       const q = new URLSearchParams({repo: repository, ...(delivery ? {delivery} : {})});
@@ -157,10 +157,10 @@ export function triagePanel(tracking, activeTriage = '') {
   if (activeTriage === 'mainline') {
     drawer = mainlineAlerts.length
       ? mainlineAlerts.map(a => {
-          const cases = a.failedCases.slice(0, 6).map(c =>
+          const cases = a.failedCases.map(c =>
             button('portfolioCase', JSON.stringify([a.repository, a.runId, c.id]), c.id, 'chip bad')
           ).join(' ');
-          const comps = [...new Set(a.failedCases.flatMap(c => c.componentIds))].slice(0, 4).map(cid =>
+          const comps = [...new Set(a.failedCases.flatMap(c => c.componentIds))].map(cid =>
             button('consumer', JSON.stringify([a.repository, a.runId, cid]), cid, 'chip')
           ).join(' ');
           const actions = a.kind === 'failed'
@@ -186,13 +186,13 @@ export function triagePanel(tracking, activeTriage = '') {
             branch: item.branch,
             run: item.runId,
           });
-          const cases = item.failedCases.slice(0, 6).map(c =>
+          const cases = item.failedCases.map(c =>
             button('openIssueCase', JSON.stringify({
               repo: item.repository, ticket: item.issue, workTask: item.taskId,
               branch: item.branch, run: item.runId, caseId: c.id,
             }), c.id, 'chip bad')
           ).join(' ');
-          const comps = [...new Set(item.failedCases.flatMap(c => c.componentIds))].slice(0, 4).map(cid =>
+          const comps = [...new Set(item.failedCases.flatMap(c => c.componentIds))].map(cid =>
             button('openIssueComponent', JSON.stringify({
               repo: item.repository, ticket: item.issue, workTask: item.taskId,
               branch: item.branch, run: item.runId, component: cid,
@@ -272,7 +272,7 @@ function developingRow(group, {links, offline}) {
       branch: item.branch,
       run: inspectSnap?.runId ?? null,
     });
-    const failedChips = (item.candidate.latest?.summary.failedCases ?? []).slice(0, 4).map(c =>
+    const failedChips = (item.candidate.latest?.summary.failedCases ?? []).map(c =>
       button('openIssueCase', JSON.stringify({
         repo: group.repository, ticket: group.issue, workTask: item.task?.runId ?? null,
         branch: item.branch, run: snap?.runId ?? null, caseId: c.id,
@@ -327,7 +327,7 @@ function developingRow(group, {links, offline}) {
 
 export function developingView(tracking, {repository = null, links = {}, offline = false} = {}) {
   const entries = repository
-    ? [tracking.developingByRepo.get(repository)].filter(Boolean)
+    ? [repositoryEntry(tracking.developingByRepo, repository)].filter(Boolean)
     : [...tracking.developingByRepo.values()];
   const head = toolbar(repository ? '开发中 · ' + repository : '开发中 · 按项目与 Issue 跟踪');
   const intro = '<p>按仓库和 Issue 聚合在途开发任务与分支测试。跨仓同号严格隔离；无 Issue 时回退 PR 标题或分支，绝不凭分支名、时间或同 SHA 猜测归属。</p>';
@@ -350,9 +350,14 @@ export function developingView(tracking, {repository = null, links = {}, offline
   }).join('');
 }
 
-function renderDeployStage(deploys) {
+function renderDeployStage(task) {
+  const deploys = task.deploy;
+  const notice = task.deployTruncated || deploys?.length > 16
+    ? '<p class="note warn">' + esc(['部署和验收记录已截断，请核对完整交付记录',
+      task.omittedFailures && '未展示失败 ' + task.omittedFailures + ' 条',
+      task.omittedRollbacks && '未展示回滚 ' + task.omittedRollbacks + ' 条'].filter(Boolean).join(' · ')) + '</p>' : '';
   if (!deploys?.length) {
-    return '<div class="stage-box"><small>部署</small>' + badge('未部署 / 暂无记录') +
+    return notice + '<div class="stage-box"><small>部署</small>' + badge('未部署 / 暂无记录') +
       '</div><div class="stage-box"><small>环境验收</small>' + badge('未验收') + '</div>';
   }
   const depHtml = deploys.map(d => {
@@ -371,13 +376,13 @@ function renderDeployStage(deploys) {
       : '';
     return '<div>' + esc(d.environment) + ' · ' + badge(lbl, tone) + ' <small>' + esc(when(d.updatedAt) + priorNote) + '</small></div>';
   }).join('');
-  return '<div class="stage-box"><small>部署</small>' + depHtml + '</div>' +
+  return notice + '<div class="stage-box"><small>部署</small>' + depHtml + '</div>' +
     '<div class="stage-box"><small>环境验收</small>' + verHtml + '</div>';
 }
 
 export function postMergeReviewPanel(tracking, {repository = null, links = {}, offline = false} = {}) {
   const groups = repository
-    ? (tracking.pendingReviewByRepo.get(repository) ?? [])
+    ? (repositoryEntry(tracking.pendingReviewByRepo, repository) ?? [])
     : [...tracking.pendingReviewByRepo.values()].flat();
   const head = toolbar('待主线复核 · ' + groups.length);
   const intro = '<p>PR 合入后进入待主线复核。仅在核实远程主线等于或包含合入提交且逐项复核通过后才归档；多 PR 同单不提前整单归档。合入、主线复核、部署及环境验收分别呈现，不自动关闭工单。</p>';
@@ -409,7 +414,7 @@ export function postMergeReviewPanel(tracking, {repository = null, links = {}, o
         (task.finishedAt ? '<small>' + esc(when(task.finishedAt)) + '</small>' : '') + '</div>' +
         '<div class="stage-box"><small>2. 主线复核</small>' + badge(vLabel, vTone) +
         '<small>' + esc(verification.runId ? '主线轮次 ' + verification.runId + ' · ' + short(verification.headSha) : '尚无匹配主线报告') + '</small></div>' +
-        renderDeployStage(task.deploy) + '</div>' +
+        renderDeployStage(task) + '</div>' +
         '<p>' + esc(verification.reason) + '</p>' + checksHtml +
         '<div class="flex">' +
         (verification.runId ? button('roundProject', JSON.stringify([group.repository, 'mainline']), '查看当前远程主线 →') : '') +
@@ -475,7 +480,7 @@ export function localMainlinePanel(tracking, {repository = null} = {}) {
 
 export function historyIssuesPanel(tracking, {repository = null, records, links = {}, offline = false} = {}) {
   const groups = repository
-    ? (tracking.historyByRepo.get(repository) ?? [])
+    ? (repositoryEntry(tracking.historyByRepo, repository) ?? [])
     : [...tracking.historyByRepo.values()].flat();
   const issueSection = toolbar(repository ? '按 Issue 回看历史 · ' + repository : '按 Issue 回看已归档与已关闭任务') +
     (groups.length
@@ -495,7 +500,7 @@ export function historyIssuesPanel(tracking, {repository = null, records, links 
               '<p>' + esc(verification.reason) + '</p>' +
               (task.mergeSha ? '<p class="sub">合入提交 ' + esc(task.mergeSha) +
                 (verification.runId ? ' · 复核主线轮次 ' + esc(verification.runId) : '') + '</p>' : '') +
-              (task.deploy?.length ? '<div class="four-stages">' + renderDeployStage(task.deploy) + '</div>' : '') +
+              (task.deploy?.length || task.deployTruncated ? '<div class="four-stages">' + renderDeployStage(task) + '</div>' : '') +
               (snapLinks ? '<div class="flex"><small>历史轮次与版本差异</small>' + snapLinks + '</div>' : '') +
               contextLinks({
                 repository: group.repository, issue: group.issue, runId: task.runId,
@@ -509,7 +514,7 @@ export function historyIssuesPanel(tracking, {repository = null, records, links 
       : empty('尚无已归档或已关闭的历史任务。'));
 
   // Preserve independent experiment and legacy uncategorized report entries (AC7).
-  const snapshots = (records.snapshots ?? []).filter(s => !repository || s.catalog.repository === repository);
+  const snapshots = (records.snapshots ?? []).filter(s => !repository || sameRepository(s.catalog.repository,repository));
   const byKind = {mainline: [], development: [], pr: [], experiment: [], legacy: []};
   for (const s of snapshots) byKind[roundKind(s)].push(s);
   const categoryButtons = Object.entries(roundLabels).map(([key, label]) => {
@@ -517,7 +522,7 @@ export function historyIssuesPanel(tracking, {repository = null, records, links 
     return button('legacyKind', JSON.stringify([repository ?? '', key]), label + ' · ' + count, 'toggle');
   }).join(' ');
 
-  const specialRows = [...byKind.experiment, ...byKind.legacy].slice(0, 20).map(s => [
+  const specialRows = [...byKind.experiment, ...byKind.legacy].map(s => [
     esc(s.catalog.repository),
     badge(roundLabels[roundKind(s)], roundKind(s) === 'experiment' ? 'blue' : ''),
     button('portfolioRun', JSON.stringify([s.catalog.repository, s.runId]), runLabel(s) + ' →'),

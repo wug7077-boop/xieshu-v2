@@ -2,7 +2,7 @@
 // post-merge mainline verification, local mainline checkout status, and historical issue review.
 import {auditProject,keyOf,qualityPortfolio} from './governance.js';
 import {businessProtection,regressionPlan} from './impact.js';
-import {compareRuns,deliveryFor,isEarlier,projectSnapshot,recordIssues,roundKind,selectQualityRuns} from './projection.js';
+import {sameRepository,repositoryKey,repositoryEntry,compareRuns,deliveryFor,isEarlier,projectSnapshot,recordIssues,roundKind,selectQualityRuns,staleMainline} from './projection.js';
 import {protectionChanged,remediationEvidence,findingChecks} from './remediation-plan.js';
 
 const ACTIVE_STATUSES = new Set(['queued', 'running', 'waiting', 'cancelling']);
@@ -69,7 +69,7 @@ export const syncStatusLabels = Object.freeze({
 });
 
 const byId = items => new Map((items ?? []).map(item => [item.id, item]));
-const sameKey = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+
 
 export function taskStageLabel(task) {
   if (!task) return '未知';
@@ -83,7 +83,7 @@ export function allRepositories(records) {
   const byLower = new Map();
   const add = repo => {
     if (typeof repo !== 'string' || !repo.trim()) return;
-    const key = repo.toLowerCase();
+    const key = repositoryKey(repo);
     if (!byLower.has(key)) byLower.set(key, repo);
   };
   for (const s of records.snapshots ?? []) add(s.catalog?.repository);
@@ -96,7 +96,7 @@ export function allRepositories(records) {
   return [...byLower.values()];
 }
 
-const isCaseFailure = c => c.status === 'fail' || (c.fileFailed && c.status !== 'pass');
+const isCaseFailure = c => c.status === 'fail';
 
 export function snapshotSummary(snapshot) {
   const view = projectSnapshot(snapshot);
@@ -109,7 +109,7 @@ export function snapshotSummary(snapshot) {
       id: c.id,
       name: c.name,
       file: c.file,
-      status: c.status === 'fail' ? 'fail' : 'file-failed',
+      status: c.status,
       behaviorIds: behaviors.map(b => b.id),
       features,
       componentIds,
@@ -130,11 +130,11 @@ export function snapshotSummary(snapshot) {
 }
 
 function defaultBranchFor(records, repository) {
-  const mainline = records.mainlines?.find(m => sameKey(m.repository, repository));
+  const mainline = records.mainlines?.find(m => sameRepository(m.repository, repository));
   if (mainline?.status === 'verified' && mainline.branch) return mainline.branch;
-  const project = records.work?.projects?.find(p => sameKey(p.repository, repository));
+  const project = records.work?.projects?.find(p => sameRepository(p.repository, repository));
   if (project?.baseBranch) return project.baseBranch;
-  const checkout = records.checkouts?.checkouts?.find(c => sameKey(c.repository, repository));
+  const checkout = records.checkouts?.checkouts?.find(c => sameRepository(c.repository, repository));
   if (checkout?.defaultBranch) return checkout.defaultBranch;
   return null;
 }
@@ -163,7 +163,7 @@ function sameRepoTasks(task, records, repoTasks) {
   const seen = new Set();
   const out = [];
   for (const row of raw) {
-    if (!row || !sameKey(row.repository, task.repository)) continue;
+    if (!row || !sameRepository(row.repository, task.repository)) continue;
     const key = taskKeyOf(row);
     if (key) {
       if (seen.has(key)) continue;
@@ -195,7 +195,7 @@ export function evaluateTaskCandidate(task, repoSnapshots, records, {defaultBran
       const event = info.delivery;
       const pinnedForTask = Boolean(task.pr) && !duplicatePr &&
         event?.source === 'pinned' &&
-        sameKey(event.repository, task.repository) &&
+        sameRepository(event.repository, task.repository) &&
         event.event === 'pull_request' &&
         event.pr === task.pr &&
         event.testedSha === snapshot.headSha &&
@@ -298,7 +298,7 @@ export function evaluateTaskCandidate(task, repoSnapshots, records, {defaultBran
         matchNote = '同一 CI 运行与尝试存在多份冲突报告，不能按时间代选，留待核对';
       } else {
         const candidateItem = attemptMatched[0];
-        const sourceDegraded = Boolean(workFault(records, task.repository) || records.work?.truncated || recordIssues(records, task.repository).length);
+        const sourceDegraded = Boolean(projectionFault(records.work, task.repository) || records.work?.truncated || recordIssues(records, task.repository).length);
         if ((task.testedSha && task.testedSha !== candidateItem.delivery.testedSha) ||
             (task.testedBaseSha && task.testedBaseSha !== candidateItem.delivery.baseSha)) {
           validationStatus = 'unverified';
@@ -411,7 +411,7 @@ export function describeRunCandidateMatch(item, currentRun, records = {}) {
         status: 'unverified',
         bannerTitle: '',
         bannerBody: '该轮次未关联受管任务或关联待核对，仅按分支/PR 呈现历史，不能代表当前候选通过。',
-        shortText: '未关联受管任务或关联待核对，不能代表当前候选通过',
+        shortText: '未关联受管任务或关联待核对，未绑定为当前候选权威依据，不能代表当前候选通过',
       };
     }
     return null;
@@ -566,7 +566,7 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
   if (task.scope?.truncated) {
     return {...base, status: 'review', reason: '显式验收范围已截断，需补齐全部验收项'};
   }
-  const degraded = dataFreshness(records, repo).degraded;
+  const degraded = task.deployTruncated || task.deploy?.length > 16 || dataFreshness(records, repo).degraded;
 
   const passedCandidate = () => {
     const evaluation = candidate ?? evaluateTaskCandidate(task, repoSnapshots ?? runs, records, {
@@ -575,10 +575,11 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
     return evaluation.validationStatus === 'passed' ? evaluation.matched?.snapshot : null;
   };
 
+  let rem = null;
   if (task.remediationTaskId || task.kind === 'remediation') {
     if (!boardCache.has(repo)) boardCache.set(repo, remediationEvidence(records, repo));
     const board = boardCache.get(repo);
-    const rem = board.tasks.find(t => t.taskId === (task.remediationTaskId ?? task.runId));
+    rem = board.tasks.find(t => t.taskId === (task.remediationTaskId ?? task.runId));
     if (!rem) {
       if (task.mergeState === 'merged' || task.mergeSha) {
         return {...base, status: 'review', reason: '整改来源缺失，保留待核实'};
@@ -591,66 +592,18 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
         task.mergeState === 'unverified' || task.linkStatus === 'unverified')) {
       return {...base, status: 'review', reason: '整改回执与交付任务标识不一致，保留待核实'};
     }
-    const checks = rem.verification.checks ?? rem.findingIds.map(id => ({
-      id, kind: 'finding', status: 'pending', detail: rem.verification.reason,
+    const {verification} = rem;
+    base.sourceRunId = rem.sourceRunId;
+    base.checks = verification.checks ?? rem.findingIds.map(id => ({
+      id, kind: 'finding', status: 'pending', detail: verification.reason,
     }));
-    if (rem.verification.status !== 'verified') {
-      return {
-        ...base,
-        status: rem.verification.status,
-        reason: rem.verification.reason,
-        runId: rem.verification.runId ?? base.runId,
-        headSha: rem.verification.headSha ?? base.headSha,
-        sourceRunId: rem.sourceRunId,
-        archived: false,
-        checks,
-      };
+    // Only a confirmed group can contribute its original scope. Once confirmed,
+    // both kinds of deliveries follow the same source → candidate → mainline checks.
+    if (!verification.checks) return {...base, status: verification.status, reason: verification.reason};
+    if ((task.scope?.sourceRunId && task.scope.sourceRunId !== rem.sourceRunId) ||
+        (task.finishedAt && rem.finishedAt && task.finishedAt !== rem.finishedAt)) {
+      return {...base, status: 'review', reason: '整改发起轮次或合入时点与任务不一致'};
     }
-    // Remediation verification must also validate the real pre-merge candidate and ensure
-    // candidate-added cases, assertions, scan scope, and business protection did not regress (R08).
-    const resolvedCandidate = passedCandidate();
-    const reviewReasons = [];
-    if (degraded) reviewReasons.push('数据来源存在异常或截断，保留待核实');
-    if (!resolvedCandidate || !task.finishedAt || resolvedCandidate.startedAt >= task.finishedAt ||
-        resolvedCandidate.dirty || resolvedCandidate.checkoutChanged) {
-      reviewReasons.push('缺少合入前已核对的干净候选测试报告，无法核实整改候选保护，保留待核实');
-    } else {
-      base.candidateRunId = resolvedCandidate.runId;
-      if (resolvedCandidate.catalog.cases.some(item => !hasWholeFilePass(current, item.file))) {
-        reviewReasons.push('整改候选覆盖的测试文件缺少主线整文件通过证据，保留待核实');
-      }
-      if (scanIncomplete(resolvedCandidate) || scanIncomplete(current)) {
-        reviewReasons.push('整改候选或当前主线缺少完整选择器扫描或扫描已截断，保留待核实');
-      }
-      if (protectionChanged(resolvedCandidate, current) || auditProject(current, resolvedCandidate).scope.warnings.length) {
-        reviewReasons.push('整改候选到当前主线存在保护减弱、用例移除或扫描范围缩小，保留待核实');
-      }
-      if (businessProtection(current, records.businessBaselines ?? [], resolvedCandidate, {shadows: records.shadows}).summary.regressed > 0) {
-        reviewReasons.push('当前主线业务保护相对整改候选存在退化，保留待核实');
-      }
-    }
-    if (reviewReasons.length) {
-      return {
-        ...base,
-        status: 'review',
-        reason: reviewReasons.join('；'),
-        runId: rem.verification.runId ?? base.runId,
-        headSha: rem.verification.headSha ?? base.headSha,
-        sourceRunId: rem.sourceRunId,
-        archived: false,
-        checks,
-      };
-    }
-    return {
-      ...base,
-      status: 'verified',
-      reason: rem.verification.reason,
-      runId: rem.verification.runId ?? base.runId,
-      headSha: rem.verification.headSha ?? base.headSha,
-      sourceRunId: rem.sourceRunId,
-      archived: true,
-      checks,
-    };
   }
 
   if (task.mergeState === 'unverified') {
@@ -668,7 +621,7 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
   if (task.baseBranch && current.round?.branch && current.round.branch !== task.baseBranch) {
     return {...base, status: 'waiting', reason: `当前远程主线分支为 ${current.round.branch}，与合入目标分支 ${task.baseBranch} 不符`};
   }
-  const coversMerge = current.headSha === task.mergeSha || task.ancestorOf === current.headSha;
+  const coversMerge = current.headSha === task.mergeSha || task.ancestorOf === current.headSha || rem?.ancestorOf === current.headSha;
   if (!coversMerge) {
     return {...base, status: 'waiting', reason: '尚未证实当前远程主线等于或包含合入提交，请核对检出并采集最新主线'};
   }
@@ -698,12 +651,14 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
   }
 
   const candidateDelivery = deliveryFor(resolvedCandidate, records);
-  const candidateBaseSha = candidateDelivery?.baseSha ?? task.scope?.baseSha ?? task.baseSha ?? null;
-  const mainlineRuns = runs.filter(row => roundKind(row) === 'mainline' && !row.dirty && !row.checkoutChanged &&
-    row.round?.branch === current.round?.branch && row.startedAt < resolvedCandidate.startedAt);
-  const preMergeBase = task.scope?.sourceRunId
-    ? mainlineRuns.find(r => r.runId === task.scope.sourceRunId)
-    : candidateBaseSha && mainlineRuns.find(r => r.headSha === candidateBaseSha);
+  const sourceRunId = rem?.sourceRunId ?? task.scope?.sourceRunId;
+  const baseShas = new Set([candidateDelivery?.baseSha, task.scope?.baseSha, task.baseSha,
+    task.testedBaseSha, rem?.headSha].filter(Boolean));
+  const preMergeBase = baseShas.size === 1 && runs.find(row =>
+    (!sourceRunId || row.runId === sourceRunId) && baseShas.has(row.headSha) &&
+    sameRepository(row.catalog.repository, repo) && roundKind(row) === 'mainline' &&
+    !row.dirty && !row.checkoutChanged && row.round?.branch === current.round?.branch &&
+    isEarlier(resolvedCandidate, row));
   if (!preMergeBase) {
     return {...base, status: 'review', reason: '合入前主线来源轮次缺失或不符合条件，保留待核实'};
   }
@@ -726,13 +681,15 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
     checks.push({kind, id: itemId, status, detail});
   };
 
+  for (const check of base.checks) pushCheck(check.kind, check.id, check.status, check.detail);
+
   // Collect original traceable scope from candidate, pre-merge base, tracked findings, task.scope, and baselines.
   const expectedCaseIds = new Set(task.scope?.caseIds ?? []);
   const expectedBehaviorIds = new Set(task.scope?.behaviorIds ?? []);
   const expectedComponentIds = new Set(task.scope?.componentIds ?? []);
   let incompleteMappingReason = null;
 
-  if (task.issue) {
+  if (task.issue && !rem) {
     for (const view of [originalView, baseView].filter(Boolean)) {
       for (const behavior of view.behaviors ?? []) {
         if (!matchesDefectIssue(behavior.defect, repo, task.issue)) continue;
@@ -758,7 +715,7 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
       }
     }
     const [baseline] = (records.businessBaselines ?? [])
-      .filter(b => sameKey(b.repository, repo))
+      .filter(b => sameRepository(b.repository, repo))
       .sort((a, b) => b.version - a.version);
     for (const feature of baseline?.features ?? []) {
       for (const req of feature.requirements ?? []) {
@@ -777,6 +734,8 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
       pushCheck('case', cid, 'missing', '当前主线清单中缺少该原问题用例（可能被移除）');
     } else if (item.status === 'fail' && (!orig || sameCaseIdentity(orig, item))) {
       pushCheck('case', cid, 'failed', '原问题关联用例在当前主线复测失败');
+    } else if (!originalCaseById.has(cid)) {
+      pushCheck('case', cid, 'missing', '合入前候选未覆盖该验收用例');
     } else if (item.fileFailed || item.status !== 'pass') {
       pushCheck('case', cid, 'incomplete', `当前主线未取得通过证据（${item.fileFailed ? '文件失败' : item.status}）`);
     } else if (!hasWholeFilePass(current, item.file)) {
@@ -799,6 +758,8 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
       return c.status === 'fail' && (!orig || sameCaseIdentity(orig, c));
     })) {
       pushCheck('behavior', bid, 'failed', '关联用例在当前主线失败');
+    } else if (!originalView.behaviors.some(item => item.id === bid && item.cases.length)) {
+      pushCheck('behavior', bid, 'missing', '合入前候选未覆盖该验收行为');
     } else if (b.cases.some(c => c.fileFailed || c.status !== 'pass' || !hasWholeFilePass(current, c.file))) {
       pushCheck('behavior', bid, 'incomplete', '关联用例缺少整文件通过证据或未全部通过');
     } else {
@@ -814,6 +775,8 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
       pushCheck('component', compId, 'missing', '组件缺少关联用例');
     } else if (comp.cases.some(c => c.status === 'fail')) {
       pushCheck('component', compId, 'failed', '组件关联用例在当前主线失败');
+    } else if (!originalView.components.some(item => item.id === compId && item.cases.length)) {
+      pushCheck('component', compId, 'missing', '合入前候选未覆盖该验收组件');
     } else if (comp.cases.some(c => c.fileFailed || c.status !== 'pass' || !hasWholeFilePass(current, c.file))) {
       pushCheck('component', compId, 'incomplete', '组件关联用例缺少整文件通过证据或未全部通过');
     } else {
@@ -823,7 +786,8 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
 
   const auditVsCandidate = auditProject(current, resolvedCandidate);
   const auditVsBase = auditProject(resolvedCandidate, preMergeBase);
-  for (const {id, status, detail} of findingChecks(task.scope?.findingIds ?? [], preMergeBase, current)) {
+  const extraFindings = (task.scope?.findingIds ?? []).filter(id => !rem?.findingIds.includes(id));
+  for (const {id, status, detail} of findingChecks(extraFindings, preMergeBase, current)) {
     pushCheck('finding', id, status, detail);
   }
 
@@ -842,6 +806,17 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
 
   const protection = businessProtection(current, records.businessBaselines ?? [], resolvedCandidate, {shadows: records.shadows});
   const reviewReasons = [];
+  const findingIds = [...(rem?.findingIds ?? []), ...extraFindings];
+  for (const check of findingChecks(findingIds, preMergeBase, resolvedCandidate, auditVsBase)) {
+    if (check.status !== 'passed') {
+      reviewReasons.push('合入前候选缺少原问题的完整验收依据（' + check.id + '）');
+      pushCheck('candidate', check.id, 'incomplete', check.detail);
+    }
+  }
+  if (rem && rem.verification.status !== 'verified') reviewReasons.push(rem.verification.reason);
+  if (rem && resolvedCandidate.catalog.cases.some(item => !hasWholeFilePass(current, item.file))) {
+    reviewReasons.push('整改候选覆盖的测试文件缺少主线整文件通过证据');
+  }
   if (incompleteMappingReason) reviewReasons.push(incompleteMappingReason);
   if (!checks.length) reviewReasons.push('缺少可追溯的原问题验收映射（无关联用例、行为或跟踪记录）');
   if (checks.some(c => c.status === 'missing')) reviewReasons.push('部分原问题验收项缺失或用例被移除');
@@ -886,7 +861,7 @@ export function candidateDiff(current, records, {baseRun = null} = {}) {
   let unavailableReason = null;
 
   if (baseRun) {
-    if (baseRun.catalog.repository !== repository) {
+    if (!sameRepository(baseRun.catalog.repository,repository)) {
       unavailableReason = '对照轮次不属于同一仓库';
     } else if (baseRun.runId === current.runId) {
       unavailableReason = '不能与同一轮次自身对比';
@@ -962,7 +937,7 @@ export function candidateDiff(current, records, {baseRun = null} = {}) {
       if (curFailed) newFailures.push({id: c.id, name: c.name, file: c.file, kind: 'added-failed'});
     } else {
       if (curFailed && !oldFailed) newFailures.push({id: c.id, name: c.name, file: c.file, kind: 'regressed',
-        fromStatus: old.fileFailed ? 'file-failed' : old.status});
+        fromStatus: old.fileFailed && old.status === 'pass' ? 'file-failed' : old.status});
       else if (!c.fileFailed && c.status === 'pass' && old.status === 'fail') fixedCases.push({id: c.id, name: c.name, file: c.file});
       else if (curFailed && oldFailed) persistentFailures.push({id: c.id, name: c.name, file: c.file});
     }
@@ -1078,7 +1053,10 @@ export function localMainlineList(records) {
         checkout.syncStatus !== (checkout.ahead ? (checkout.behind ? 'diverged' : 'ahead') : checkout.behind ? 'behind' : 'synced'))) {
       checkout = {...checkout, syncStatus: 'unknown', ahead: null, behind: null};
     }
-    if (checkout && mainline && (!checkout.observedAt || mainline.observedAt >= checkout.observedAt)) {
+    if (checkout && mainline && staleMainline(mainline, records.snapshots)) {
+      checkout = {...checkout, remoteHeadSha: null, syncStatus: 'unknown', ahead: null, behind: null,
+        reason: '远程主线观测已过期，请重新核对并采集检出状态'};
+    } else if (checkout && mainline && (!checkout.observedAt || mainline.observedAt >= checkout.observedAt)) {
       const verified = mainline.status === 'verified';
       const branch = verified ? mainline.branch : checkout.defaultBranch;
       if (!verified || branch !== checkout.defaultBranch || mainline.headSha !== checkout.remoteHeadSha) {
@@ -1123,7 +1101,7 @@ export function localMainlineList(records) {
       matchedTestNote = checkout.reason ?? '当前检出未指向项目默认分支，无法匹配本地主线测试';
     } else {
       const candidates = (records.snapshots ?? [])
-        .filter(s => sameKey(s.catalog.repository, repository) &&
+        .filter(s => sameRepository(s.catalog.repository, repository) &&
           ['development', 'mainline'].includes(roundKind(s)) &&
           s.round?.branch === defaultBranch &&
           s.headSha === checkout.headSha)
@@ -1254,25 +1232,28 @@ function summarizePostMergeGroup(group, hasActiveBranches) {
   };
 }
 
-function workFault(records, repository) {
-  const work = records.work;
-  return work?.invalid || work?.invalidRepositories?.some(repo => !repository || sameKey(repo, repository));
+function projectionFault(work, repository) {
+  return work?.invalid || work?.invalidRepositories?.some(repo => !repository || sameRepository(repo, repository));
 }
 
 export function dataFreshness(records, repository = null) {
   const warnings = [];
+  if ((records.mainlines ?? []).some(head => (!repository || sameRepository(head.repository, repository)) &&
+      staleMainline(head, records.snapshots))) warnings.push('远程主线观测已过期，请先重新核对');
   const issues = repository ? recordIssues(records, repository) : (records.issues ?? []);
   if (issues.length) {
     warnings.push(repository
       ? `本仓有 ${issues.length} 份测试记录损坏、重复或未加载`
       : `有 ${issues.length} 份测试记录损坏、重复或未加载`);
   }
-  if (workFault(records, repository)) warnings.push('开发任务投影存在损坏行，部分任务状态待核对');
+  if (projectionFault(records.work, repository)) warnings.push('开发任务投影存在损坏行，部分任务状态待核对');
   if (records.work?.truncated) warnings.push('开发任务投影已截断，仅展示最近部分任务');
-  if (records.checkouts?.invalid) warnings.push('本地主线检出投影异常，部分仓库状态未知');
+  if (records.work?.deliveries?.some(task => (task.deployTruncated || task.deploy?.length > 16) &&
+      (!repository || sameRepository(task.repository,repository)))) warnings.push('部署和环境验收记录已截断，请核对完整交付记录');
+  if (projectionFault(records.checkouts, repository)) warnings.push('本地主线检出投影异常，部分仓库状态未知');
   if (records.checkouts?.truncated) warnings.push('本地主线检出投影已截断');
   const affected = records.remediation?.invalidRepositories;
-  if (records.remediation?.invalid && (!repository || !affected?.length || affected.some(repo => sameKey(repo, repository)))) warnings.push('整改任务投影异常，请重新同步');
+  if (records.remediation?.invalid && (!repository || !affected?.length || affected.some(repo => sameRepository(repo, repository)))) warnings.push('整改任务投影异常，请重新同步');
   if (records.remediation?.truncated) warnings.push('整改任务投影已截断');
   if (records.monitor?.invalid) warnings.push('巡检摘要文件损坏，无法确认最近巡检完整性');
   const attempt = records.monitor?.attempt;
@@ -1281,7 +1262,7 @@ export function dataFreshness(records, repository = null) {
     const scoped = Array.isArray(rows) && rows.length && rows.every(row => typeof row?.repository === 'string' && row.repository && row.status) &&
       new Set(rows.map(row => row.repository.toLowerCase())).size === rows.length &&
       rows.some(row => ['error', 'unavailable'].includes(row.status));
-    if (!repository || !scoped || !rows.some(row => sameKey(row.repository, repository) && row.status === 'ready')) {
+    if (!repository || !scoped || !rows.some(row => sameRepository(row.repository, repository) && row.status === 'ready')) {
       warnings.push('常驻巡检正在执行或上次采集未落盘完整结果');
     }
   }
@@ -1319,16 +1300,16 @@ export function issueTrackingPortfolio(records) {
 
   for (const repository of repos) {
     const repoSnapshots = (records.snapshots ?? [])
-      .filter(s => sameKey(s.catalog.repository, repository))
+      .filter(s => sameRepository(s.catalog.repository, repository))
       .sort(compareRuns);
     const defaultBranch = defaultBranchFor(records, repository);
     const repoDeliveries = (records.work?.deliveries ?? [])
-      .filter(d => sameKey(d.repository, repository) && d.flowType !== 'deploy-verify' && d.flowType !== 'clarification')
+      .filter(d => sameRepository(d.repository, repository) && d.flowType !== 'deploy-verify' && d.flowType !== 'clarification')
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.runId.localeCompare(b.runId));
 
     // Also include remediation deliver tasks if .quality-work has not yet synced them.
     const existingIds = new Set(repoDeliveries.map(d => d.remediationTaskId ?? d.runId));
-    for (const rt of (records.remediation?.tasks ?? []).filter(t => sameKey(t.repository, repository) && t.action === 'deliver')) {
+    for (const rt of (records.remediation?.tasks ?? []).filter(t => sameRepository(t.repository, repository) && t.action === 'deliver')) {
       if (existingIds.has(rt.taskId)) continue;
       repoDeliveries.push({
         runId: rt.taskId,
@@ -1377,9 +1358,14 @@ export function issueTrackingPortfolio(records) {
       candidate.validationStatus = candidate.taskStatus;
       // Keep branch-only reports independently reachable, even for a single same-name task.
       candidate.unverifiedSnapshots = candidate.unverifiedSnapshots.filter(s => s.linkKind !== 'branch-local');
-      for (const s of candidate.snapshots) claimedSnapshots.add(s.snapshot.runId);
-      for (const s of candidate.unverifiedSnapshots) {
-        if (s.linkKind !== 'duplicate-pr') claimedSnapshots.add(s.snapshot.runId);
+      for (const report of [...candidate.snapshots, ...candidate.unverifiedSnapshots]) {
+        if (report.linkKind === 'duplicate-pr') continue;
+        // A PR alone cannot absorb an unbound failure. Known earlier candidates stay in history.
+        const receipt = report.snapshot.ci?.delivery;
+        const historical = (task.sha && report.candidateSha && task.sha !== report.candidateSha) ||
+          (task.ciRunId && String(task.ciRunId) === String(receipt?.runId) && receipt?.attempt < task.ciAttempt);
+        if (report.summary.hasFailure && !historical && !task.ciFailure && !candidate.matched) continue;
+        claimedSnapshots.add(report.snapshot.runId);
       }
       return {
         repository,
@@ -1404,7 +1390,7 @@ export function issueTrackingPortfolio(records) {
       const info = candidateShaOf(snapshot, records);
       // A pinned report for a completed PR belongs to review or history even when no active task claims it.
       if (info.deliverySource === 'pinned' && info.delivery.event === 'pull_request' &&
-          sameKey(info.delivery.repository, repository) && info.delivery.testedSha === snapshot.headSha &&
+          sameRepository(info.delivery.repository, repository) && info.delivery.testedSha === snapshot.headSha &&
           terminalPRs.has(info.pr)) continue;
       const key = info.pr ? `pr:${info.pr}` : `branch:${snapshot.round?.branch ?? snapshot.runId}`;
       const list = orphanMap.get(key) ?? [];
@@ -1476,7 +1462,7 @@ export function issueTrackingPortfolio(records) {
       latestTime: g.items.map(i => i.task.finishedAt ?? i.task.updatedAt).sort().at(-1) ?? null,
     }));
 
-    const enrolled = records.work?.projects?.find(p => sameKey(p.repository, repository)) ?? null;
+    const enrolled = records.work?.projects?.find(p => sameRepository(p.repository, repository)) ?? null;
     if (developingGroups.length || (enrolled && !repoSnapshots.length)) {
       developingByRepo.set(repository, {
         repository,
@@ -1635,15 +1621,15 @@ export function governanceTrackingSummary(records, repository, sharedPortfolio) 
   const mainlineVerdict = !mainSnap ? '缺证'
     : mainSummary.hasFailure ? '失败'
       : mainSummary.total > 0 && mainSummary.passed === mainSummary.total ? '通过' : '待核实';
-  const devGroups = portfolio.developingByRepo.get(repository)?.groups ?? [];
+  const devGroups = repositoryEntry(portfolio.developingByRepo, repository)?.groups ?? [];
   const failedDevCount = devGroups.filter(g => g.validationStatus === 'failed').length;
-  const pendingReviewCount = (portfolio.pendingReviewByRepo.get(repository) ?? []).length;
-  const local = portfolio.localMainlines.find(row => sameKey(row.repository, repository)) ?? null;
+  const pendingReviewCount = (repositoryEntry(portfolio.pendingReviewByRepo, repository) ?? []).length;
+  const local = portfolio.localMainlines.find(row => sameRepository(row.repository, repository)) ?? null;
   const isMainlineCheckout = Boolean(local && local.checkoutRole === 'mainline-checkout' && !local.isLinkedWorktree);
   const localRole = local?.checkoutRole ?? 'unknown';
   const checkedAt = records.work?.checkedAt ?? records.checkouts?.checkedAt ?? records.remediation?.checkedAt ?? null;
   const degraded = dataFreshness(records, repository).degraded;
-  if (!devGroups.length && !pendingReviewCount && (!local || local.observedAt === null) && !degraded) return null;
+  if (mainlineVerdict !== '失败' && !devGroups.length && !pendingReviewCount && (!local || local.observedAt === null) && !degraded) return null;
   return {
     mainlineVerdict,
     developingCount: devGroups.length,
@@ -1664,7 +1650,7 @@ export function remediationBoard(records, repository) {
   const cache = new Map([[repository, board]]);
   const tasks = board.tasks.map(rem => {
     if (rem.action !== 'deliver' || rem.status !== 'completed') return rem;
-    const work = records.work?.deliveries?.find(task => sameKey(task.repository, repository) &&
+    const work = records.work?.deliveries?.find(task => sameRepository(task.repository, repository) &&
       (task.remediationTaskId ?? task.runId) === rem.taskId);
     const task = {...(work ?? rem), kind: 'remediation', remediationTaskId: rem.taskId, runId: work?.runId ?? rem.taskId};
     return {...rem, verification: verifyMergedDelivery(task, records, cache)};

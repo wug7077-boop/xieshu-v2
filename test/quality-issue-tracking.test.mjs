@@ -448,6 +448,23 @@ test('AC5: 合入后待主线复核逐项校验、范围缩小/移除/缺整文�
   const okVer = verifyMergedDelivery(mergedTask, baseRecords);
   assert.equal(okVer.status, 'verified');
   assert.equal(okVer.archived, true);
+  const explicit = {...mergedTask, scope: {...mergedTask.scope, sourceRunId: beforeMain.runId}};
+  assert.equal(verifyMergedDelivery(explicit, baseRecords).status, 'verified');
+  const original = makeSnapshot({runId: 'actual-source', catalogOpts: {extraCases: [
+    {id: 'c.gone', name: 'gone', level: 'L1', file: 'test/core.test.mjs', behaviorIds: ['b.edge']},
+  ]}});
+  const wrong = {...beforeMain, headSha: SHA_D};
+  assert.equal(verifyMergedDelivery(explicit, {...baseRecords,
+    snapshots: [original, wrong, candidatePass, afterMainPass]}).status, 'review');
+  for (const patch of [{headSha: SHA_D}, {dirty: true}, {checkoutChanged: true},
+    {round: {...beforeMain.round, branch: 'other'}}, {startedAt: candidatePass.startedAt},
+    {catalog: {...beforeMain.catalog, repository: 'acme/other'}}]) {
+    const records = {...baseRecords, snapshots: [{...beforeMain, ...patch}, candidatePass, afterMainPass]};
+    assert.equal(verifyMergedDelivery(explicit, records).status, 'review', JSON.stringify(patch));
+  }
+  for (const patch of [{baseSha: SHA_D}, {scope: {...explicit.scope, baseSha: SHA_D}}]) {
+    assert.equal(verifyMergedDelivery({...explicit, ...patch}, baseRecords).status, 'review');
+  }
   for (const overrides of [{testedSha: SHA_D}, {testedBaseSha: SHA_D}, {ciPending: true}, {scope: {...mergedTask.scope, truncated: true}}]) {
     assert.equal(verifyMergedDelivery({...mergedTask, ...overrides}, baseRecords).archived, false);
   }
@@ -1599,6 +1616,43 @@ test('R08/R09/R10: 整改任务核实真实候选与新增用例保护、仅 fin
   assert.equal(remOk.archived, true);
   assert.equal(remOk.candidateRunId, 'rem-cand');
 
+  for (const [scope, expected, drop, failed] of [
+    [{caseIds: ['c.ok'], behaviorIds: ['b.edge'], componentIds: ['core']}, 'verified'],
+    [{caseIds: ['c.missing'], findingIds: ['test.nonexistent']}, 'review'],
+    [{componentIds: ['missing']}, 'review'], [{behaviorIds: ['missing']}, 'review'],
+    [{sourceRunId: 'other'}, 'review'], [{baseSha: SHA_D}, 'review'],
+    [{}, 'review', true], [{caseIds: ['c.ok']}, 'reopened', false, true],
+  ]) {
+    const task = {...remWorkTask, scope};
+    const candidate = structuredClone(remCand);
+    const main = structuredClone(mainComplete);
+    if (drop) {
+      candidate.catalog.cases.splice(1, 1);
+      candidate.files[0].results.splice(1, 1);
+      candidate.files[0].enumerated--;
+      candidate.governance.scan.testSelectors.files[0].matched.splice(1, 1);
+      candidate.governance.scan.testSelectors.files[0].count--;
+    }
+    if (failed) {
+      main.files[0].success = false;
+      main.files[0].results[0].status = 'fail';
+    }
+    const records = {snapshots: [srcMain, candidate, main], deliveries: [bindDelivery(candidate, ARTIFACT_DIGEST)],
+      mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: main.startedAt, status: 'verified'}],
+      remediation: {tasks: [remEntry]}, work: {deliveries: [task]}, issues: []};
+    const repo = task.repository;
+    const view = issueTrackingPortfolio(records);
+    const item = (view.pendingReviewByRepo.get(repo) ?? view.historyByRepo.get(repo))[0].items[0];
+    for (const result of [verifyMergedDelivery(task, records), remediationBoard(records, repo).tasks[0].verification, item.verification]) {
+      assert.equal(result.status, expected, JSON.stringify(result));
+      assert.equal(result.archived, expected === 'verified');
+      for (const id of ['test.c_dedge', ...Object.values(scope).filter(Array.isArray).flat()]) {
+        assert.ok(result.checks.some(check => check.id === id), id);
+      }
+    }
+    assert.equal(governanceTrackingSummary(records, repo)?.pendingReviewCount ?? 0, Number(expected !== 'verified'));
+  }
+
   // --- R09: Ordinary delivery with ONLY scope.findingIds = ['test.c_dedge'] requires wholeFile === true ---
   const findingOnlyTask = makeDelivery({
     runId: 'find-only-518', status: 'completed', issue: 518, pr: 120, sha: SHA_B, ciRunId: 901, ciAttempt: 1,
@@ -1773,7 +1827,7 @@ test('R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹
   const reload = {hidden: false, disabled: false, addEventListener() {}};
   const dialog = {innerHTML: '', open: false, addEventListener() {}, showModal() { this.open = true; }, close() { this.open = false; }};
   const listeners = {};
-  const root = {dataset: {}, addEventListener(type, fn) { listeners[type] = fn; }};
+  const root = {dataset: {approvalsUrl: '/xieshu/projects/approvals'}, addEventListener(type, fn) { listeners[type] = fn; }};
   const doc = {
     querySelector(sel) {
       if (sel === '#panel') return panel;
@@ -1885,6 +1939,9 @@ test('R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹
   assert.doesNotMatch(dialog.innerHTML, /与当前候选一致/);
   assert.match(dialog.innerHTML, /未绑定为当前候选权威依据/);
 
+  assert.doesNotMatch(panel.innerHTML, /wf-518|task-r04|data-candidate-matched|交付审批|交付记录 ↗/);
+  route("#repo=acme%2Falpha&view=developing&branch=xieshu%2Fissue-518-r04");
+  assert.doesNotMatch(panel.innerHTML, /wf-518|task-r04|data-candidate-matched|交付审批|交付记录 ↗/);
   // R07: Explicit manual base=d-0 IS preserved across tab switches and cleared by defaultBase.
   route('#repo=acme%2Falpha&view=developing&ticket=518&workTask=task-r04&run=d-att1&kind=pr&base=d-0');
   assert.match(panel.innerHTML, /手动对照同仓更早轮次/);
@@ -1908,6 +1965,12 @@ test('R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹
   payload.deliveries.push(bindDelivery(other, ARTIFACT_DIGEST));
   payload.work.deliveries.push(makeDelivery({runId: 'task-other', issue: 519, title: '其他工单', pr: 102, ciRunId: 778, deliveryWorkflowId: 'wf-other'}));
   const detail = '#repo=acme%2Falpha&view=developing&ticket=518&workTask=task-r04&run=d-att1&kind=pr';
+  const sibling = payload.work.deliveries[1];
+  const oldBranch = sibling.branch;
+  sibling.branch = task.branch;
+  route('#repo=acme%2Falpha&view=developing&branch=' + encodeURIComponent(task.branch));
+  assert.doesNotMatch(panel.innerHTML, /data-candidate-matched|wf-other|task-r04/);
+  sibling.branch = oldBranch;
   route(detail);
   click('treeRun', JSON.stringify(['other-519', 'core']));
   assert.doesNotMatch(location.hash, /workTask|ticket/);
@@ -1936,6 +1999,24 @@ test('R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹
   assert.doesNotMatch(location.hash, /ticket|workTask|branch|view|run=/);
   assert.match(location.hash, /kind=mainline/);
   const pinned = payload.deliveries;
+  payload.deliveries = [];
+  const target = {repo: 'ACME/Alpha', ticket: 518, workTask: task.runId, branch: task.branch, run: 'd-att1'};
+  click('openIssue', JSON.stringify(target));
+  assert.match(panel.innerHTML, /data-issue-context/);
+  assert.match(panel.innerHTML, /data-candidate-mismatch/);
+  assert.match(panel.innerHTML, /#518/);
+  assert.doesNotMatch(panel.innerHTML, /与当前候选一致/);
+  click('case', 'c.ok');
+  assert.match(dialog.innerHTML, /未绑定为当前候选权威依据/);
+  for (const change of [{ticket: 519}, {workTask: 'task-other'}, {branch: 'other'}, {run: 'other-519'}]) {
+    click('openIssue', JSON.stringify({...target, ...change}));
+    assert.doesNotMatch(panel.innerHTML, /data-issue-context/);
+  }
+  route(detail.replace('acme', 'other'));
+  assert.match(panel.innerHTML, /尚未接入/);
+  payload.deliveries = pinned;
+  route(detail.replace('acme', 'Acme'));
+  assert.match(panel.innerHTML, /data-issue-context/);
   payload.deliveries = [];
   task.ciFailure = 'rerun-failed';
   task.ciAttempt = 2;
@@ -2057,6 +2138,24 @@ test('第三轮：托管失败、重测意图和实测提交按控制端证据�
     assert.equal(evaluate(task, reports).validationStatus, triggered ? 'passed' : 'unverified');
     assert.notEqual(evaluate(task, reports.slice(0, 1)).validationStatus, 'passed');
   }
+  for (const baseSha of [SHA_A, SHA_D]) {
+    const task = deliveryFromRun({...run, currentStep: 'rechecking'}, {recheckingStep: {
+      status: 'running', pendingOpKey: 'rerun', pendingOpMeta: {runId: 777, attempt: 2, triggered: true, baseSha}}});
+    assert.equal(task.testedBaseSha, baseSha);
+    assert.equal(evaluate(task, reports).validationStatus, baseSha === SHA_A ? 'passed' : 'unverified');
+  }
+  for (const pinned of [false, true]) {
+    const red = makeSnapshot({runId: 'red', headSha: SHA_M, statuses: {'c.ok': 'fail'},
+      ci: {trigger: 'pull_request', shards: 1, delivery}});
+    for (const [ciRunId, ciAttempt] of [[null,null],[777,null],[777,1],[777,2]]) {
+      const task = makeDelivery({ciRunId, ciAttempt});
+      const records = {...data([red]), work: {deliveries: [task]}};
+      if (!pinned) records.deliveries = [];
+      const failures = issueTrackingPortfolio(records).triage.devFailures;
+      assert.equal(failures.length, ciAttempt === 2 ? 0 : 1);
+      if (failures.length) assert.equal(Boolean(failures[0].taskId), pinned && ciAttempt === 1);
+    }
+  }
   for (const [stepId, reason] of [['checking_ci', 'ci-failed'], ['rechecking', 'rerun-failed']]) {
     const inspect = () => readCandidateCheck({repository, branch: 'topic', base: 'main', pr: 101, sha: SHA_B, workflow: 'check.yml'},
       {}, async () => ({workflow_runs: [{id: 777, run_attempt: stepId === 'checking_ci' ? 1 : 2, head_sha: SHA_B,
@@ -2110,6 +2209,14 @@ test('第三轮：巡检身份、差异前态、上游截断和检出证据', ()
   const checkout = {repository, branch: 'trunk', defaultBranch: 'trunk', checkoutRole: 'mainline-checkout',
     observedAt: after.startedAt, syncStatus: 'synced', headSha: SHA_A, remoteHeadSha: SHA_A, ahead: 0, behind: 0};
   assert.equal(normalizeCheckoutState(checkout).syncStatus, 'synced');
+  const main = makeSnapshot({repository});
+  const view = {snapshots: [main], mainlines: [{repository, branch: 'main', status: 'verified', headSha: SHA_A,
+    observedAt: main.startedAt}], checkouts: {checkouts: [{...checkout, branch: 'main', defaultBranch: 'main'}]}};
+  assert.equal(localMainlineList(view)[0].syncStatus, 'synced');
+  view.snapshots.push(makeSnapshot({repository, runId: 'newer', headSha: SHA_C, startedAt: '2026-12-10T05:00:00.000Z'}));
+  assert.equal(localMainlineList(view)[0].syncStatus, 'unknown');
+  assert.equal(governanceTrackingSummary(view, repository).degraded, true);
+  assert.equal(dataFreshness(view, 'other/project').degraded, false);
   for (const patch of [{headSha: null}, {remoteHeadSha: SHA_C}, {ahead: 1}, {behind: null}, {syncStatus: 'diverged'}]) {
     const row = {...checkout, ...patch};
     assert.equal(normalizeCheckoutState(row).syncStatus, 'unknown');
@@ -2150,6 +2257,7 @@ test('第三轮：工单标题、父任务阶段、实时交付定位与独立�
     assert.equal((await source.list()).find(s => s.workflowId === target)?.runId, runId);
   }
   assert.match(contextLinks({repository, links, deliveryWorkflowId: 'legacy'}), /delivery=legacy/);
+  assert.doesNotMatch(contextLinks({repository, links: {...links, approvals: '/xieshu/projects/approvals'}}), /交付审批|交付记录 ↗/);
 
   const host = await startWorkbenchHost(qualityProfile);
   t.after(host.dispose);
@@ -2165,5 +2273,100 @@ test('第三轮：工单标题、父任务阶段、实时交付定位与独立�
   for (const item of [row, detail]) {
     assert.equal(item?.tracking?.failedDevCount, 1, JSON.stringify(item ?? projects));
     assert.equal(item.tracking.mainlineVerdict, '缺证');
+  }
+  await rm(join(centerDir, qualityRecordFile(repository, local.runId)));
+  const red = makeSnapshot({repository, statuses: {'c.ok': 'fail'}});
+  delete red.catalog.quality;
+  await writeFile(join(centerDir, qualityRecordFile(repository, red.runId)), JSON.stringify(red));
+  await writeMainline(centerDir, {repository, branch: 'main', status: 'verified', headSha: SHA_A, observedAt: red.startedAt});
+  const list = await (await fetch(api + 'projects')).json();
+  const summary = await (await fetch(api + 'summary?repository=Acme%2FAlpha')).json();
+  for (const item of [list.projects.find(p => p.repository === repository), summary]) {
+    assert.equal(item?.tracking?.mainlineVerdict, '失败');
+    assert.equal(item.tracking.failedDevCount, 0);
+  }
+});
+
+test('第四轮：文件失败与逐项结果独立，仓库名大小写不影响同仓定位', () => {
+  const repository = 'Acme/Alpha';
+  const mainline = {repository: 'ACME/alpha', branch: 'main', status: 'verified',
+    observedAt: '2026-12-10T01:00:00.000Z', headSha: SHA_A};
+  for (const status of ['skip', 'todo', 'unobserved', 'incomplete', 'ambiguous', 'pass', 'fail']) {
+    const main = makeSnapshot({repository, statuses: {'c.ok': 'fail', 'c.edge': status}});
+    const delivery = {repository, event: 'pull_request', pr: 101, runId: '501', attempt: 1,
+      headSha: SHA_B, baseSha: SHA_A, testedSha: SHA_C};
+    const candidate = makeSnapshot({repository, runId: 'candidate', headSha: SHA_C,
+      startedAt: '2026-12-10T03:00:00.000Z', ci: {trigger: 'pull_request', shards: 1, delivery},
+      statuses: {'c.ok': 'pass', 'c.edge': 'fail'}});
+    const records = {snapshots: [main, candidate], issues: [], mainlines: [mainline], deliveries: [bindDelivery(candidate, ARTIFACT_DIGEST)],
+      work: {deliveries: [makeDelivery()], projects: [{repository: 'acme/alpha', state: 'active'}]}};
+    const view = issueTrackingPortfolio(records);
+    assert.deepEqual(view.repositories, [repository]);
+    assert.equal(view.triage.mainlineAlerts.length, 1);
+    assert.equal(view.triage.mainlineAlerts[0].failedCount, status === 'fail' ? 2 : 1);
+    assert.equal(view.triage.mainlineAlerts[0].failedFiles, 1);
+    assert.equal(view.triage.devFailures.length, 1);
+    assert.deepEqual(view.triage.devFailures[0].failedCases.map(c => c.id), ['c.edge']);
+    assert.equal(governanceTrackingSummary(records, 'acme/alpha').failedDevCount, 1);
+    const diff = candidateDiff(candidate, records);
+    assert.equal(diff.newFailures.length, status === 'fail' ? 0 : 1);
+    assert.equal(diff.persistentFailures.length, status === 'fail' ? 1 : 0);
+    if (status !== 'fail') assert.equal(diff.newFailures[0].fromStatus, status === 'pass' ? 'file-failed' : status);
+    assert.deepEqual(diff.fixedCases, []);
+    candidate.files[0].results[1].status = status;
+    const dev = issueTrackingPortfolio(records).triage.devFailures[0];
+    assert.equal(dev.failedCount, Number(status === 'fail'));
+    assert.equal(dev.failedFiles, 1);
+    assert.equal(candidateDiff(candidate, records).fixedCases.length, 0);
+  }
+});
+
+test('第四轮：检出坏行按仓隔离，部署截断保留近期失败及回滚告警', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tracking-limit-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const repository = 'acme/alpha';
+  const row = {repository, observedAt: makeDelivery().updatedAt};
+  for (const bad of [{repository: 'acme/beta', observedAt: 'broken'}, {repository: 2}]) {
+    await writeCheckouts(directory, [row, bad]);
+    const checkouts = await readCheckouts(directory);
+    assert.equal(checkouts.checkouts.length, 1);
+    assert.equal(dataFreshness({checkouts}).degraded, true);
+    assert.equal(dataFreshness({checkouts}, 'acme/beta').degraded, true);
+    assert.equal(dataFreshness({checkouts}, repository).degraded, bad.repository === 2);
+  }
+  const run = {...makeDelivery(), status: 'completed', currentStep: 'merging', externalRef: 'issue:518',
+    context: {issue: 518, pr: 101, sha: SHA_B, mergeSha: SHA_M}, finishedAt: makeDelivery().updatedAt};
+  const mergeStep = {status: 'completed', output: {mergeSha: SHA_M}};
+  const deployRuns = Array.from({length: 10}, (_, i) => ({
+    run: {runId: 'dep-' + i, repository, status: 'completed', updatedAt: '2026-12-10T03:0' + i + ':00.000Z',
+      context: {targetSha: SHA_M, pr: i === 9 ? 999 : 101, previousSha: SHA_A, stagingEnv: 'staging', prodEnv: 'prod'}},
+    steps: [{stepId: 'deploy_staging', status: 'completed', output: {deployedSha: SHA_M}},
+      {stepId: 'verify_staging', status: [0, 8].includes(i) ? 'failed' : 'completed'},
+      ...(i === 0 ? [{stepId: 'rollback_staging', status: 'compensated', output: {environment: 'staging', restoredSha: SHA_A}}] : [])],
+  }));
+  const task = deliveryFromRun(run, {mergeStep, deployRuns});
+  assert.equal(task.deployTruncated, true);
+  assert.equal(task.deploy.length, 16);
+  assert.equal(task.omittedRollbacks, 1);
+  assert.equal(task.omittedFailures, 1);
+  assert.ok(task.deploy.some(d => d.verifyStatus === 'failed' && d.runId === 'dep-8'));
+  assert.ok(task.deploy.every(d => d.runId !== 'dep-9'));
+  const complete = deliveryFromRun(run, {mergeStep, deployRuns: deployRuns.slice(1)});
+  assert.equal(complete.deployTruncated, undefined);
+  await writeWork(directory, {deliveries: [{...complete, deploy: [{...complete.deploy[0], targetSha: SHA_D}]}]});
+  const invalid = await readWork(directory);
+  assert.equal(invalid.deliveries.length, 0);
+  assert.equal(dataFreshness({work: invalid}, repository).degraded, true);
+  assert.equal(dataFreshness({work: invalid}, 'acme/beta').degraded, false);
+  const first = deliveryFromRun(run, {mergeStep, deployRuns: deployRuns.slice(0, 1)});
+  for (const value of [task, {...complete, deploy: [...first.deploy, ...complete.deploy]}]) {
+    await writeWork(directory, {deliveries: [value]});
+    const work = await readWork(directory);
+    assert.deepEqual(work.deliveries[0], task);
+    assert.equal(dataFreshness({work}, 'acme/beta').degraded, false);
+    assert.equal(dataFreshness({work}, repository).degraded, true);
+    assert.equal(dataFreshness({work}).degraded, true);
+    const tracking = issueTrackingPortfolio({work, snapshots: [], issues: []});
+    assert.match(postMergeReviewPanel(tracking), /记录已截断.*未展示失败 1 条.*未展示回滚 1 条.*环境验收失败/s);
   }
 });

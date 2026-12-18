@@ -1,7 +1,7 @@
 import {add, request, badge} from './ui.js';
 
 export const repositoryOf = row => row.project.profile.repository;
-export const belongs = (repo, item) => !repo || item.repository === repo;
+export const belongs = (repo, item) => !repo || item.repository?.toLowerCase() === repo.toLowerCase();
 export const issueOf = run => Number(run.context?.issue ?? /^issue:(\d+)$/.exec(run.externalRef)?.[1]);
 export const active = run => ['running','queued','waiting','cancelling'].includes(run.status);
 export function inspection(row) {
@@ -50,7 +50,7 @@ export function projection(data, repo) {
 }
 export async function tasks(repo) {
   const query = new URLSearchParams({limit:'500'});
-  if (repo) query.set('repository',repo);
+  if (repo) query.set('repository',repo.toLowerCase());
   return projection(await request(null, '/xieshu/orchestration/api/orchestrator/runs?' + query), repo);
 }
 export function taskRow(root, run) {

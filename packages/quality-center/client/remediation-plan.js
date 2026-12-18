@@ -1,5 +1,5 @@
 import {auditProject,keyOf} from './governance.js';
-import {isEarlier,roundKind,selectQualityRuns} from './projection.js';
+import {sameRepository,isEarlier,roundKind,selectQualityRuns} from './projection.js';
 import {businessProtection} from './impact.js';
 
 export const routes = {
@@ -55,7 +55,7 @@ export function remediationPlan(row,previous) {
 // The portfolio already has the audit for each mainline. Reuse it for counts
 // without evaluating every historical task on the cross-project landing page.
 export function remediationSummary(row,audit,history) {
-  const tasks=history?.tasks?.filter(t=>t.repository===row.catalog.repository)??[];
+  const tasks=history?.tasks?.filter(t=>sameRepository(t.repository,row.catalog.repository))??[];
   const affected=history?.invalidRepositories;
   const invalid=history?.invalid && (!affected?.length || affected.includes(row.catalog.repository.toLowerCase()));
   return {groups:groupedPlan(row,audit).groups.length,active:tasks.filter(pending).length,
@@ -247,7 +247,7 @@ export function remediationEvidence(records,repository) {
   const plan=current ? remediationPlan(current,prior) : {repository,groups:[],total:0,warnings:[]};
   const history=records.remediation;
   const cache=new Map();
-  const tasks=(history?.tasks??[]).filter(task=>task.repository===repository).map(task=>({
+  const tasks=(history?.tasks??[]).filter(task=>sameRepository(task.repository,repository)).map(task=>({
     ...task,verification:verifyTask(task,current,runs,records,cache),
   }));
   // A ticket may outlive a fix. Tracking is independent from disappearance and recurrence.

@@ -6,6 +6,7 @@ const linkedRun = /^#run=([\w-]{1,128})$/.exec(globalThis.location?.hash ?? '')?
 let selectedRunId = linkedRun ?? null;
 const workspace = globalThis.workbench;
 const project = workspace?.selected();
+const inProject = run => !project || run.repository?.toLowerCase() === project.toLowerCase();
 let boardMode = false;
 let visibleRuns = [];
 let revision = 0;
@@ -195,7 +196,7 @@ async function loadDetail(runId) {
   selectedRunId = runId;
   const view = await apiFetch(`runs/${encodeURIComponent(runId)}`);
   if (selectedRunId !== runId) return;
-  if (project && view.runs.some(run => run.repository !== project)) throw Error('指定任务不属于当前项目。');
+  if (!view.runs.every(inProject)) throw Error('指定任务不属于当前项目。');
   $('#detail-empty').hidden = true;
   $('#detail-view').hidden = false;
 
@@ -207,7 +208,7 @@ async function loadDetail(runId) {
     const related = $('#related');
     related.replaceChildren();
     for (const [page,title,params] of [['projects','项目概览'],['issues','工单',{issue:root.context?.issue}],
-        ['communication','任务对话',{thread:root.threadId}],['worktrees','工作树'],['deliveries','交付记录',{delivery:root.context?.delivery?.workflowId}]]) {
+        ['communication','任务对话',{thread:root.threadId}],['worktrees','工作树'],['deliveries','交付记录',{delivery:root.runId}]]) {
       const href = workspace.href(page,root.repository,params);
       if (href) related.append(el('a',{href,text:title,className:'btn sm'}));
     }
@@ -258,11 +259,11 @@ async function refreshAll() {
   const filter = $('#status-filter').value;
   const query = filter ? `?rootOnly=1&status=${encodeURIComponent(filter)}` : '?rootOnly=1';
   const version = ++revision;
-  const data = await apiFetch(`runs${query}` + (project ? '&repository=' + encodeURIComponent(project) : ''));
+  const data = await apiFetch(`runs${query}` + (project ? '&repository=' + encodeURIComponent(project.toLowerCase()) : ''));
   if (version !== revision) return;
   message(data.runs?.length >= 100 ? '仅显示最近 100 个主任务。' : '');
 
-  const runs = (data.runs ?? []).filter(run => !project || run.repository === project);
+  const runs = (data.runs ?? []).filter(inProject);
   visibleRuns = runs;
   renderColumns(runs);
   $('#count-active').textContent = String(runs.filter(r => ['queued', 'running'].includes(r.status)).length);

@@ -78,7 +78,7 @@ export async function refreshTasks({directory,registry},projects=[]) {
         for (const run of runs) {
           try {
             const row=executionReceipt(store.orchestrator,run);
-            if (visible.has(row.repository)) taskRows.push(row);
+            if (repositories.has(row.repository.toLowerCase())) taskRows.push(row);
           } catch {
             // A malformed task must not suppress the other repositories' evidence.
             invalidTasks.add(repository);
@@ -213,7 +213,8 @@ export async function refreshCheckouts({directory,registry},projects=[],{merge=f
       } catch { /* fallback to mainline branch when registry is unavailable */ }
     }
     const prior=merge ? await readCheckouts(directory) : null;
-    const byRepo=new Map((prior && !prior.invalid ? prior.checkouts : [])
+    const invalidRepositories=new Set(prior?.invalidRepositories??[]);
+    const byRepo=new Map((prior?.checkouts??[])
       .map(row=>[row.repository.toLowerCase(),row]));
     let invalid=Boolean(merge && prior?.invalid);
     for (const project of projects) {
@@ -231,12 +232,13 @@ export async function refreshCheckouts({directory,registry},projects=[],{merge=f
           remoteHeadSha,
         });
         byRepo.set(key,state);
+        invalidRepositories.delete(key);
       } catch {
         byRepo.delete(key);
-        invalid=true;
+        invalidRepositories.add(key);
       }
     }
-    if (!byRepo.size && !records.checkouts && !invalid) return;
-    await writeCheckouts(directory,[...byRepo.values()],{invalid});
+    if (!byRepo.size && !records.checkouts && !invalid && !invalidRepositories.size) return;
+    await writeCheckouts(directory,[...byRepo.values()],{invalid,invalidRepositories:[...invalidRepositories],truncated:prior?.truncated});
   },{retries:50});
 }
