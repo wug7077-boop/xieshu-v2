@@ -5,7 +5,6 @@ import {
   communicationRepository,
   communicationThreadId,
   communicationError,
-  normalizeSessionId,
   onlyFields,
   validThreadId,
   validateOperationKey,
@@ -172,7 +171,7 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
 export function createCommunicationServer(service, {
-  delegations, continuation, mergeApprovals, reviewRiskAcceptances, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, codeGovernance, orchestratorRoute, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
+  delegations, mergeApprovals, reviewRiskAcceptances, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, codeGovernance, orchestratorRoute, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
 } = {}) {
   const subscriptions = new Set();
   const server = createServer(async (req, res) => {
@@ -461,18 +460,8 @@ export function createCommunicationServer(service, {
         if (result?.status === 'deferred') onWakeQueued?.();
         return send(200, result);
       }
-      if (sub === 'continuation' && tail === undefined && continuation) {
-        onlyQuery(query, []);
-        if (!['operator', 'agent'].includes(grant.role) || entry) denied();
-        const actor = actorFor(grant, undefined, 'read');
-        if (requestId === undefined && read) return send(200, await continuation(binding, 'read', undefined, actor));
-        if (['register', 'mode', 'claim', 'result'].includes(requestId) && method === 'POST') {
-          return send(200, await continuation(binding, requestId, await readJson(req), actor));
-        }
-        throw methodNotAllowed(requestId === undefined ? 'GET, HEAD' : 'POST');
-      }
       if (sub === 'delegations' && requestId === undefined && delegations) {
-        if (!read && method !== 'POST') throw methodNotAllowed('GET, HEAD, POST');
+        if (!read && (!delegations.dispatch || method !== 'POST')) throw methodNotAllowed('GET, HEAD');
         if (grant.role !== 'agent') denied();
         onlyQuery(query, []);
         const actor = actorFor(grant, entry, 'delegate');
@@ -559,6 +548,9 @@ export function createCommunicationServer(service, {
         return send(200, await service.investigationApproval(threadId, body, actor));
       }
 
+      if (orchestratorRoute && ['merge-approvals', 'review-risk-acceptances'].includes(sub)) {
+        throw communicationError(410, 'decision-moved', '请在编排看板核对当前 Run 和完整候选 SHA 后办理');
+      }
       if (sub === 'merge-approvals' && requestId === undefined) {
         if (tail !== undefined) throw notFound();
         if (method !== 'POST') throw methodNotAllowed('POST');
@@ -736,10 +728,10 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
     receiveWorkerReport: (id, sequence, body) => call('POST', thread(id) + `/worker-reports/${sequence}/receipt`, {body}),
     notifyWorkerReport: (id, sequence, body, observerReceipt) =>
       call('POST', thread(id) + `/worker-reports/${sequence}/notice`, {body, observerReceipt}),
+    // Read-only fallback for schedule guards talking to pre-V2 controllers.
+    continuation: id => call('GET', thread(id) + '/continuation'),
     delegations: id => call('GET', thread(id) + '/delegations'),
     delegate: (id, body) => call('POST', thread(id) + '/delegations', { body, deadline: 195_000 }),
-    continuation: id => call('GET', thread(id) + '/continuation'),
-    changeContinuation: (id, action, body) => call('POST', thread(id) + '/continuation/' + action, { body, deadline: 50_000 }),
     observerInbox: id => call('GET', thread(id) + '/observer/inbox'),
     resumeObservation: (id, operationKey) => call('POST', thread(id) + '/observer/resume', {body: {operationKey}}),
     message: (id, body, actor, observerReceipt) => call('POST', thread(id) + '/messages', { body, actor, observerReceipt }),

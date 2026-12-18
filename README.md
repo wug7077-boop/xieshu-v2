@@ -25,7 +25,7 @@
 ## 方案与进度
 
 - [按时机规划门禁](docs/how-to/project-onboarding.md#按时机规划门禁)在 `dsh-tunnel-view` 观察档试点。治理中心可切换本机验收、PR 与批准后重测、合并队列，逐项核对范围、前置和实际回执。
-- 父单只需核对子单 PR 合入时，登记 `verify-merge`，原主会话可用 [`communication continuation-verify`](docs/how-to/operator-communication-delegation.md#工单主会话自动续办) 对照原 Run 与 GitHub，生成摘要并回传。部署和业务验收另行取证。
+- 父任务通过 [多任务协作](docs/how-to/delivery-cli.md#多任务协作) 汇聚子任务。使用 `xieshu run show <runId>` 回读，再向 GitHub 核对 PR 与完整合并 SHA。任务对话保留历史记录，合并与审查风险裁决统一在编排看板或 `xieshu run resolve` 办理。
 - 新会话从[仓库协作约定](AGENTS.md)开始。设计插件时参照[DSH 开发架构](docs/reference/dsh-plugins.md)。
 - [ADR-0004](docs/adr/0004-micro-orchestrator-kernel.md)记录单守护进程 `xieshu-daemon`、6 原语微编排内核、4 类可插拔 Flow 与零 Temporal 架构重构；[ADR-0001](docs/adr/0001-thin-kernel-event-bus-spi.md)与[ADR-0002](docs/adr/0002-retire-v1-delivery-engine.md)记录早期事件总线与 V1 退场边界。
 - [技术栈与架构约束](docs/reference/architecture.md#技术栈与架构约束)规定运行环境、三层职责、模块依赖门禁与专题索引。

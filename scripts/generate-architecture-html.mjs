@@ -380,9 +380,11 @@ export function verifyArchitectureModel(model, facts, rootDir = defaultRoot) {
       errors.push(`只读验收能力集合不得包含写入/合并权限: ${forbiddenCap}`);
     }
   }
-  const delegationFile = path.join(rootDir, 'src/control/issue-delegation.mjs');
-  if (!existsSync(delegationFile) || !/coordinatorRunRequestId/.test(readFileSync(delegationFile, 'utf8'))) {
-    errors.push('缺少 #415 创建 Run 请求号独立核对实证 (src/control/issue-delegation.mjs: coordinatorRunRequestId)');
+  const dispatchFile = path.join(rootDir, 'src/agents/worker-dispatch.mjs');
+  const dispatch = existsSync(dispatchFile) ? readFileSync(dispatchFile, 'utf8') : '';
+  if (!dispatch.includes("result.requestId === requestId && result.method === 'orchestration.runCreate'") ||
+      !dispatch.includes("request.requestId === ids.requestId && request.method === 'orchestration.workerStart'")) {
+    errors.push('缺少 #415 创建 Run 与启动 Worker 请求号独立核对实证 (src/agents/worker-dispatch.mjs: request-show)');
   }
   if (!nodeById.get('orcaRun')?.desc?.includes('#415')) {
     errors.push('orcaRun 节点说明必须体现 #415 创建 Run 请求号与启动 Worker 请求号分离核对');

@@ -3,17 +3,11 @@ import { communicationError, normalizeSessionId, onlyFields } from './communicat
 import {
   DEFAULT_AGENT,
   MANAGED_AGENT_IDS,
-  isAgentModelId,
-  isManagedAgent,
 } from '../platform/contracts/agent-profiles.mjs';
 import { isValidMaxReviewRounds, MAX_MAX_REVIEW_ROUNDS, MIN_MAX_REVIEW_ROUNDS } from '../platform/contracts/platform-settings.mjs';
 
 export const ISSUE_REVIEW_AGENTS = MANAGED_AGENT_IDS;
 export const DEFAULT_ISSUE_REVIEW_AGENT = DEFAULT_AGENT;
-
-export function isIssueReviewAgent(value) {
-  return isManagedAgent(value);
-}
 
 export const REVIEW_REPORT_SUBJECT = '协枢 Reviewer 结论';
 export { REVIEW_WORKSPACE_ROLE } from './issue-task.mjs';
@@ -69,10 +63,6 @@ function canonicalReviewConclusion(value) {
 
 export function sameReviewConclusion(left, right) {
   return isDeepStrictEqual(canonicalReviewConclusion(left), canonicalReviewConclusion(right));
-}
-
-export function isIssueReviewModelId(value) {
-  return isAgentModelId(value);
 }
 
 function reviewText(value, label, limit = REVIEW_TEXT_LIMIT) {

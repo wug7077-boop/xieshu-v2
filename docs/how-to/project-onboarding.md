@@ -62,7 +62,7 @@ npm run workbench -- --profile project-admin
 
 真实交付页从同源的 `GET /xieshu/projects/api/repositories` 读取登记中的仓库全名数组。项目详情和管理操作继续使用 `/xieshu/projects/api/projects`。
 
-工作台经服务端请求 4330 保存三层配置（`POST /v1/config/{global,project,container}`）、Agent 配置（`POST /v1/agents/profiles`）和项目暂停（`POST /v1/projects/pause`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。[工作台写入与凭据](../reference/dsh-plugins.md#工作台普通配置写入)
+工作台经服务端请求 4330 保存三层配置（`POST /v1/config/{global,project,container}`）、Agent 配置（`POST /v1/agents/profiles`）和项目暂停（`POST /v1/projects/pause`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify` 沿用本机 CLI。[工作台写入与凭据](../reference/dsh-plugins.md#工作台普通配置写入)
 
 ### 容器配置工作台与本地 CLI
 
@@ -209,11 +209,11 @@ xieshu governance verify --ci --timing pr-ci --report main/gate-report.json \
 
 ### 文档治理检查与补齐
 
-文档治理台账已正式收口至统一「治理中心」（`/xieshu/repo-governance/`）单仓 **Tab 2「文档治理台账」**；访问旧 `/xieshu/governance/` 时返回 308 跳转至 `/xieshu/repo-governance/`，前端已与 `governance-worker` 解绑。Tab 2 顶部呈现文档类协枢注入状态条（`xieshu-flow` / `xieshu-governance` 技能、仓内共用治理规则段、入口与专题规则）与最近合入治理提交摘要，下方按 5 个治理分区（常驻入口 / 治理与规则 / 活文档 / 冻结与草稿 / 待治理与异常）呈现真实台账、预算进度条（含 `docs/explanation/` 45 KB 预算）、断链直定位（接通停用文档 `forbidden-target`）与 `docs/other/` 积压，并将只读冻结的 `docs/history/` 排除出 160 份硬上限；勾选待治项可联动入口 ② 生成 GitHub 预填治理工单（零后端写凭据）或入口 ③ 按 `(repository, selectionDigest)` 防重唤起本仓原生 Orca 会话。
+在「治理中心」单仓的「文档治理台账」查看检查结果。旧地址 `/xieshu/governance/` 自动跳转到治理中心。
 
-控制端仍保留独立 CLI 入口与历史 `documentGovernance` Workflow 重放兼容；如需通过 CLI 执行治理派发与回读，可独立运行 `npm run project -- governance-worker`，配合 `governance-dispatch` 与 `governance-progress` 办理（工作台启动器不再拉起 `governance-worker`）。
+通过以下命令预览计划、在独立工作树应用计划和复核本地结果。
 
-原治理会话保留供审阅。若要卸载项目，先结束原会话，再用既有 `writer release` 核对释放。参数中的切片 ID 为 `governance`，操作 ID 为迁移计划 ID，Workflow ID 和工作树 identity 可从 `governance-progress` 回读。
+旧治理会话仅供审阅。退出项目前先核对原会话、工作树和写入权，避免重复派工。
 
 ```sh
 npm run project -- governance owner/repo

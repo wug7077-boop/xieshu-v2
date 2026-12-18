@@ -7,7 +7,7 @@ import { agentCatalog, listAgentProfiles, listRoleAgentModels } from '../agent-p
 import { codeGovernanceControl } from '../code-governance.mjs';
 import { communicationService } from '../communication.mjs';
 import { DEFAULT_COMMUNICATION_PORT, listenCommunication } from '../communication-http.mjs';
-import { issueDelegationClient } from '../issue-delegation-client.mjs';
+import { issueDelegationReadback } from '../issue-delegation.mjs';
 import { readIssueMerge } from '../issue-merge-readback.mjs';
 import { issueObserver } from '../issue-observer.mjs';
 import { openProjectStore, projectStorePath } from '../project-store.mjs';
@@ -103,7 +103,7 @@ export async function startXieshuDaemon({
     extraFlows,
     pollIntervalMs,
   });
-  const service = communicationService(store, { storePath, observer, readMerge: readIssueMerge });
+  const service = communicationService(store, { storePath, observer, readMerge: readIssueMerge, kernelDecisions: true });
   let server = null;
   const gateway = wakeGateway(store, storePath, {
     api: () => server?.url,
@@ -137,7 +137,7 @@ export async function startXieshuDaemon({
       wakeGateway: gateway,
       onWakeQueued: triggerWakePoll,
       workbenchCommands: workbenchCommands(store),
-      delegations: issueDelegationClient(store),
+      delegations: {read: (id, actor) => issueDelegationReadback(store, id, actor)},
       codeGovernance: codeGovernanceControl(store),
       orchestratorRoute: createOrchestratorRoute({ orchestrator, store: store.orchestrator,
         verifyQuality: async runId => {

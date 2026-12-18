@@ -536,6 +536,7 @@
     "title": "通信接口",
     "selectors": {
       "reg.2e2af2cbc9a9": "AC1, AC2, AC7: GET /v1/config/* returns scope-appropriate fields while POST receipts and effectiveRevision stay unchanged",
+      "reg.932cdb03e220": "默认守护进程仅回读委托，合并与风险裁决转到编排看板",
       "reg.350a0d7ac102": "AC1–AC3: thread view and events project availableActions and capabilityLabels by capability, waiting kind and caller grant",
       "reg.87b4e24afafc": "Antigravity archives human input after startup and resumes after Stop",
       "reg.4eb3c60959b7": "Antigravity cross-instance resume keeps observer private hint when archiving a main-agent human turn",

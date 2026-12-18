@@ -40,7 +40,7 @@ const githubKeys = new Set([
 ]);
 const githubCommands = new Set([
   'doctor', 'plan', 'apply', 'verify',
-  'governance', 'governance-progress', 'governance-dispatch',
+  'governance',
   'workflow-diff', 'issue-list', 'issue-approve', 'issue-preview', 'issue-diff',
 ]);
 const noOrcaCommands = new Set([

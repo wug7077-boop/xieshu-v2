@@ -3,8 +3,7 @@ import { isOrcaWorkerTerminated } from '../agents/worker-dispatch.mjs';
 import { COMMUNICATION_SCHEMA_VERSION, communicationError } from '../domain/communication.mjs';
 import { partitionReviewFindings, sameReviewConclusion } from '../domain/issue-review.mjs';
 import { isIssueReviewEnabled } from './config-read.mjs';
-import { collectIssueWorkerMail, reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
-import { openProjectStore } from './project-store.mjs';
+import { reportDelegations, sameReportAssignment } from './issue-worker-mail.mjs';
 
 function ownsReview(record, owner) {
   return record.scope.review?.mode === 'full' &&
@@ -40,38 +39,6 @@ export function issueReviewStatus(store, delegations, review, candidateSha = rev
     status: reason ? 'awaiting-review' : 'completed', reason};
 }
 
-export function readRequiredIssueReview(input, sha, {filename, runId, automatic = false}) {
-  const store = openProjectStore(filename, {readOnly: true});
-  try {
-    const thread = store.communicationThread(input.workflowId);
-    const owner = thread && thread.issue === input.issue && thread.repository === input.repository.toLowerCase()
-      ? {runId, mainSessionId: thread.sessionId} : null;
-    const records = owner ? store.issueDelegations(input.workflowId) : [];
-    const delivery = owner && sha ? deliveryIssueReview(records, owner, sha) : null;
-    const containerId = thread?.containerId ?? input.containerId;
-    if (automatic && sha) {
-      if (delivery && delivery.status !== 'withdrawn') {
-        return {...issueReviewStatus(store, records, delivery, sha, containerId), automatic: true, assigned: Boolean(delivery.assignee)};
-      }
-      const enabled = isIssueReviewEnabled(store, input.repository, containerId);
-      return {automatic: true, required: true, enabled, status: 'awaiting-review',
-        reason: enabled ? 'missing-conclusion' : 'disabled', sha, selectedSha: sha, operationId: null, assigned: false};
-    }
-    const review = delivery ?? (owner && currentIssueReview(records.filter(record => !record.deliveryReview), owner));
-    return review?.reviewRequired ? issueReviewStatus(store, records, review, sha, containerId) : null;
-  } finally {
-    store.close();
-  }
-}
-
-/** Preserve the existing Activity result for ordinary discovery without a required review. */
-export async function readIssueCandidate(input, previousSha, {readCandidate, filename, runId, automatic}) {
-  const candidate = await readCandidate(input, previousSha);
-  const review = readRequiredIssueReview(input, candidate?.sha, {filename, runId, automatic});
-  if (!review) return candidate;
-  return candidate ? {...candidate, review} : {review};
-}
-
 export function recordIssueReview(store, threadId, delegation, conclusion, mail, now = () => new Date().toISOString()) {
   return store.transaction(() => {
     const thread = store.communicationThread(threadId);
@@ -104,20 +71,6 @@ export function recordIssueReview(store, threadId, delegation, conclusion, mail,
       source: {messageId: mail.id, runId, taskId, dispatchId, at: mail.created_at}, receivedAt}});
     return {duplicate: false};
   });
-}
-
-export async function hasDeliveryReviewMail(filename, threadId, operationId) {
-  const store = openProjectStore(filename, {readOnly: true});
-  try {
-    const thread = store.communicationThread(threadId);
-    if (!thread) return false;
-    const records = store.issueDelegations(threadId);
-    const result = await collectIssueWorkerMail(store, thread, {}, (record, conclusion) =>
-      ({duplicate: !independentReviewer(records, record, conclusion.sessionId)}), {operationId});
-    return result.received > 0;
-  } finally {
-    store.close();
-  }
 }
 
 const NON_MALFORMED_REJECTION_CODES = new Set([

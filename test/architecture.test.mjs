@@ -670,6 +670,9 @@ test('AC3 C2 运行期验证：禁用 DSH 与 Cordis 加载时，控制端观察
 
 test('架构检查识别仅测试引用的模块、失效操作指南和过时运行提示', async t => {
   const root = await createProject(t, {
+    'src/control/communication-cli.mjs': "export function ghost() {} export function live() {}",
+    'bin/cli.mjs': "import {live} from '../src/control/communication-cli.mjs'; live();",
+    'README.md': 'npm run project -- communication ghost',
     'src/control/unused.mjs': 'export const old = true;',
     'test/old.test.mjs': "import '../src/control/unused.mjs';",
     'docs/how-to/cli.md': 'node test/integration/missing.mjs\nnpm run task -- --slices plan.json',
@@ -677,6 +680,6 @@ test('架构检查识别仅测试引用的模块、失效操作指南和过时�
   });
   const result = check(root);
   assert.equal(result.status, 1);
-  for (const rule of ['unused-module','missing-command','retired-command','retired-runtime'])
+  for (const rule of ['unused-function','unknown-command','unused-module','missing-command','retired-command','retired-runtime'])
     assert.ok(result.output.includes('[' + rule + ']'), result.output);
 });

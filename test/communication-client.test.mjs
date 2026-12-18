@@ -1959,6 +1959,7 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
   assert.doesNotMatch(source, /\bconst\s+capabilityLabels\s*=/);
   assert.doesNotMatch(source, /只读工作树|工作树写入权|代码派工/);
 
+  let decisionTarget;
   let availableActions = ['review-risk-acceptance'];
   let listedThreads = [];
   const summary = thread({
@@ -1979,7 +1980,7 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
         investigations: [],
         events: [],
         driveState: reviewRiskWait('a'.repeat(40)),
-        availableActions,
+        availableActions, decisionTarget,
         capabilityLabels: {'communication-thread': '服务端对话能力', 'pr-merge': '服务端合并能力'},
       },
     })],
@@ -1993,6 +1994,13 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
   assert.equal(slot.querySelectorAll('textarea').length, 1);
   assert.equal(page.node('thread-drive').querySelector('button'), null);
 
+  availableActions = [];
+  decisionTarget = 'orchestration';
+  await page.tick();
+  assert.equal(slot.querySelector('a').href, '/xieshu/orchestration/');
+  assert.ok(slot.textContent.includes('a'.repeat(40)));
+  assert.equal(slot.querySelector('button'), null);
+  decisionTarget = undefined;
   availableActions = [];
   await page.tick();
   assert.equal(slot.hidden, true);
@@ -2386,6 +2394,7 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
   const oldSha = 'b'.repeat(40);
   const summary = thread({ businessType: 'single-pr', capabilities: ['communication-thread', 'pr-merge'], lastSequence: 0 });
   let govSummary = null;
+  let onBoard = false;
   const approvedPosts = [];
 
   const page = await openPage([
@@ -2400,7 +2409,8 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
         investigations: [],
         events: [],
         driveState: approvalWait(475, sha),
-        availableActions: ['merge-approval'],
+        availableActions: onBoard ? [] : ['merge-approval'],
+        decisionTarget: onBoard ? 'orchestration' : undefined,
         capabilityLabels: { 'communication-thread': '任务对话', 'pr-merge': 'PR 合并' },
         ...(govSummary !== null && { codeGovernanceSummary: govSummary }),
       },
@@ -2457,6 +2467,13 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
   assert.ok(govLink);
   assert.equal(govLink.href, '/xieshu/repo-governance/?repository=acme%2Fdemo');
   assert.equal(slot().querySelector('[data-governance-conflicts]'), null);
+
+  onBoard = true;
+  await page.tick();
+  assert.ok(slot().querySelector('[data-governance-report]'));
+  assert.equal(slot().querySelector('button[data-action="merge-approval"]'), null);
+  assert.ok(slot().textContent.includes(sha));
+  onBoard = false;
 
   // 审查 advisory 回归：存在 warn 或 skipped（passed < total）时绝不渲染绿灯，且展示告警计数
   govSummary = {

@@ -57,16 +57,9 @@ function communicationTarget(thread, communicationTargetArgs, api) {
   return `${shell(thread.repository)} ${communicationTargetArgs(thread)}${api ? ` --api ${shell(api)}` : ''}`;
 }
 
-function continuationContext(thread, {controlRoot, statePath, api, driveState}, communicationTargetArgs) {
-  const cli = `${projectCliPrefix({controlRoot, statePath})} communication`;
-  const target = communicationTarget(thread, communicationTargetArgs, api);
-  const lines = [`本工单已登记自动续办。接手待办前先回读并认领：${cli} continuation ${target}`];
-  const checks = (driveState?.pending ?? []).filter(item => item.kind === 'continuation' && item.verifyMerge && item.itemId);
-  if (checks.length) {
-    lines.push('以下待办只需核对子单 PR 合入，回读确认后直接运行以下命令即可认领、核对并回传，无需再读 read 或另发消息：',
-      ...checks.map(item => `${cli} continuation-verify ${target} --item ${shell(item.itemId)}`));
-  }
-  return lines.join('\n');
+function continuationContext(driveState) {
+  const ids = (driveState?.pending ?? []).filter(i => i.kind === 'continuation').map(i => i.itemId);
+  return (ids.length ? '历史待办 ' + ids.join('、') + '。' : '') + '历史续办记录仅供核对。用 xieshu run list 查找当前任务，再用 xieshu run show <runId> 核实子任务与合并回执。不得据此重新派发或批准。';
 }
 
 export async function deliverPending(client, session, options) {
@@ -92,7 +85,7 @@ async function deliverPendingWithSignature(client, session, {controlRoot = commu
     ? (await client.resumeObservation(thread.threadId, resumeKey).catch(() => null))?.observation : null;
   const managed = continuationManaged || Boolean(thread.continuation);
   const startupContext = [communication,
-    managed && continuationContext(thread, {controlRoot, statePath, api, driveState}, communicationTargetArgs)].filter(Boolean).join('\n\n');
+    managed && continuationContext(driveState)].filter(Boolean).join('\n\n');
   const context = [startupContext, observation && observerContext(thread, observation, controlRoot, communicationTargetArgs)].filter(Boolean).join('\n\n');
   const delivery = {threadId:thread.threadId,channel,readSequence:thread.readSequence,pending,openRequests,context,
     ...(managed && {continuationManaged: true}),
@@ -212,7 +205,7 @@ async function stopInstructions(delivery, {statePath, api} = {}) {
   const communication = (action, args = '') => `${prefix} communication ${action} ${target}${args}`;
   const lines = ['协枢仍有本轮应办理的事项。继续推进到合法交接点。'];
   if (delivery.continuationManaged) {
-    lines.push(continuationContext(thread, {controlRoot: communicationControlRoot, statePath, api, driveState}, communicationTargetArgs));
+    lines.push(continuationContext(driveState));
   }
   const input = driveState.pending.filter(item => ['user-message', 'user-answer'].includes(item.kind));
   const through = input.reduce((last, item) => Math.max(last, item.sequence), 0);
@@ -235,17 +228,7 @@ async function stopInstructions(delivery, {statePath, api} = {}) {
       const action = item.status === 'approved' ? 'dispatch' : 'status';
       lines.push(`  ${prefix} clarification ${action} ${thread.repository} ${shell(item.topic)} ${shell(item.decisionId)}`);
     } else if (item.kind === 'continuation') {
-      const args = ` --item ${shell(item.itemId)}`;
-      if (item.next) lines.push(`  ${item.next}`);
-      if (item.verifyMerge) {
-        lines.push(`  运行以下命令认领、核对 PR 合入并回传，成功后无需另发消息。\n  ${communication('continuation-verify', args)}`);
-        continue;
-      }
-      if (item.claim) {
-        const key = shell(item.claim.operationKey);
-        lines.push('  沿原认领键核对业务回执和结果事件。回执不明时保持原键。',
-          `  ${communication('continuation-result', `${args} --operation-key ${key} --sequence <结果事件序号> --outcome completed|blocked`)}`);
-      } else lines.push(`  ${communication('continuation-claim', args)}`);
+      lines.push('  历史待办 ' + item.itemId + '，按原操作键核对回执。若无法关联当前 Run，请向操作员报告。');
     }
   }
   lines.push(`遇到须由用户解除的阻塞时，说明原因：${communication('pause', ' --reason <具体原因>')}`);
@@ -258,6 +241,11 @@ async function guardStop(client, delivery, eventName, journal, turn, cliContext)
   const {threadId} = delivery.thread;
   const snapshot = {...delivery, threadId, readSequence: delivery.thread.readSequence, channel: delivery.entry};
   const reason = endingReasons[eventName];
+  const pending = delivery.driveState?.pending;
+  if (!reason && pending?.length && pending.every(item => item.kind === 'continuation')) {
+    journal.clearDrive(threadId);
+    return {delivery: snapshot, output: {systemMessage: '历史续办记录仅供回读，请在编排看板核对当前 Run。'}};
+  }
   const action = journal.stopAttempt(threadId, delivery, {reason, turn: turn?.turn});
   if (action.reported) {
     journal.clearDrive(threadId);

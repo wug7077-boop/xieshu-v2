@@ -506,12 +506,13 @@ test('startup compares pending communication and open requests independently of 
   const submit = () => hook('UserPromptSubmit', {prompt: ''});
   const agent = {role: 'agent', session};
   const user = {role: 'user', entry: 'workbench'};
-  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
+  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /历史续办记录/);
   for (const itemId of ['review', 'report']) {
     db.putThreadDriveSnapshot(id, {intakeRunId: 'run', observedAt: Date.now(), tracking: {mode: 'active'},
       ready: [{id: itemId}]});
     assert.deepEqual(service.events(id).driveState.pending.map(item => item.id), ['continuation:' + itemId + ':ready']);
-    assert.match((await submit()).hookSpecificOutput.additionalContext, /communication continuation/);
+    assert.match((await submit()).hookSpecificOutput.additionalContext, /历史续办记录/);
+    assert.match((await hook('Stop')).systemMessage, /历史续办记录/);
     await hook('SessionStart');
   }
   const approval = {repository, issue: 7, decisionId: 'original', revision: 'a'.repeat(64)};
@@ -519,7 +520,7 @@ test('startup compares pending communication and open requests independently of 
   const {request} = service.request(id, {operationKey: 'ask', kind: 'clarification', question: '确认定稿？',
     target: {kind: 'issue-approval', id: approval.decisionId}}, agent);
   // 没有未读事件，只有工作台的待答清单发生变化。
-  assert.match((await submit()).hookSpecificOutput.additionalContext, /communication continuation/);
+  assert.match((await submit()).hookSpecificOutput.additionalContext, /历史续办记录/);
 
   db.putIssueApprovalDecision({...approval, decisionId: 'revised', revision: 'b'.repeat(64)}, 'original');
   assert.throws(() => service.answer(id, request.requestId, {operationKey: 'late', answer: {text: '确认'}}, user),
@@ -559,20 +560,19 @@ test('first internal mail after SessionStart delivers changed continuation work 
   const hook = async (eventName, payload = {}) => (await runCommunicationHook({agent: 'codex', eventName, env,
     payload: {session_id: 'native', ...payload}})).output;
   const mail = () => hook('UserPromptSubmit', {prompt: '──── From: WORKER (worker_done) ────\n投递反馈'});
-  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
+  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /历史续办记录/);
   db.putThreadDriveSnapshot(thread.threadId, {intakeRunId: 'run', observedAt: Date.now(),
     tracking: {mode: 'active'}, ready: [{id: 'review'}]});
-  assert.match((await mail()).hookSpecificOutput?.additionalContext ?? '', /communication continuation/);
-  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
+  assert.match((await mail()).hookSpecificOutput?.additionalContext ?? '', /历史续办记录/);
+  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /历史续办记录/);
   assert.deepEqual(await mail(), {});
   assert.deepEqual(service.events(thread.threadId).events, []);
 
-  // A ready verify-merge continuation item surfaces the direct continuation-verify command with matching API.
   db.putThreadDriveSnapshot(thread.threadId, {intakeRunId: 'run', observedAt: Date.now(),
     tracking: {mode: 'active', items: []}, ready: [{id: 'child:verify', verifyMerge: true}]});
   const verifyContext = (await mail()).hookSpecificOutput?.additionalContext ?? '';
-  assert.match(verifyContext, /bin\/project\.mjs' communication continuation-verify /);
-  assert.match(verifyContext, new RegExp(`--api '${listening.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}' --item 'child:verify'`));
+  assert.match(verifyContext, /历史待办 child:verify/);
+  assert.doesNotMatch(verifyContext, /communication continuation/);
   assert.doesNotMatch(verifyContext, /npm --prefix/);
 });
 
@@ -1964,4 +1964,40 @@ test('GET /v1/threads/:id attaches read-only codeGovernanceSummary matched by 40
   assert.equal(conflictView.codeGovernanceSummary.report, null, 'stale gate-report for cleanSha must never be shown for bypassedSha');
   assert.ok(conflictView.codeGovernanceSummary.conflicts.some(c => c.code === 'binding-mismatch' && c.field === 'tier'));
   assert.ok(conflictView.codeGovernanceSummary.conflicts.some(c => c.code === 'unapproved-waiver' && c.waiverId === 'w-unapproved-bypass'));
+});
+test('默认守护进程仅回读委托，合并与风险裁决转到编排看板', async t => {
+  const {startXieshuDaemon} = await import('../src/control/orchestrator/daemon.mjs');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-kernel-'));
+  t.after(() => rm(home, {recursive: true, force: true}));
+  const daemon = await startXieshuDaemon({filename: path.join(home, 'registry.sqlite'), port: 0, startScheduler: false});
+  t.after(() => daemon.close());
+  const {store, url: api} = daemon;
+  const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['src/a']};
+  store.put({state: 'active', profile, repositoryId: 9, onboardPlan: 'plan'});
+  const thread = communicationService(store).bind({repository, issue: 7, session});
+  const {threadId} = thread;
+  const intakeRunId = 'v2-' + threadId;
+  store.putCommunicationThread({...thread, continuation: {intakeRunId, sessionId: session}});
+  function client(role, extra = {}) {
+    const env = {XIESHU_COMMUNICATION_HOME: path.join(home, role)};
+    grantAccess(store, {role, repository, api, env, ...extra});
+    const {token} = machineCredential(role, extra.session, env);
+    return communicationClient(api, {token, session: extra.session});
+  }
+  const workbench = client('workbench');
+  const agent = client('agent', {threadId, session});
+  await agent.delegations(threadId);
+  await assert.rejects(agent.delegate(threadId, {}), {status: 405});
+  const sha = 'a'.repeat(40);
+  for (const [phase, method] of [['awaiting-approval', 'approveMerge'], ['awaiting-review-risk-decision', 'acceptReviewRisk']]) {
+    store.putThreadDriveSnapshot(threadId, {intakeRunId, observedAt: Date.now(), engineVersion: 'v2',
+      delivery: {state: 'active', phase, pr: 17, sha}});
+    for (const view of [await workbench.view(threadId), await workbench.events(threadId, 0)]) {
+      assert.deepEqual(view.availableActions, []);
+      assert.equal(view.decisionTarget, 'orchestration');
+      assert.equal(view.driveState.waiting.sha, sha);
+    }
+    assert.equal((await agent.view(threadId)).decisionTarget, undefined);
+    await assert.rejects(workbench[method](threadId, {}, {role: 'user', entry: 'workbench'}), {status: 410, code: 'decision-moved'});
+  }
 });

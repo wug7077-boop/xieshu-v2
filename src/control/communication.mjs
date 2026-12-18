@@ -113,54 +113,20 @@ function payloadOf(event) {
 const publicEvent = ({ content, ...event }) => event;
 const openRequestsOf = requests => requests.filter(request => request.state === 'open');
 
-export function continuationCommunicationFacts(store, thread, registration, plan) {
-  const { threadId, sessionId, readSequence, repository } = thread;
-  const events = store.communicationEvents(threadId);
-  const { requests } = projectCommunication(events);
-  const byId = new Map(requests.map(request => [request.requestId, request]));
-  const eligible = request => request?.actor.session === sessionId && request.actor.role === 'agent';
-  const current = request => {
-    if (!request.target) return true;
-    const state = referenceState(store, repository, request.target);
-    return state?.current && state.revision === request.target.revision;
-  };
-  const authorities = {};
-  for (const step of plan.steps) {
-    const authorization = step.authorization;
-    if (!authorization) continue;
-    const request = byId.get(authorization.requestId);
-    if (eligible(request) && request.resolution?.actor.role === 'user' && request.answer?.type === 'choice' &&
-        request.answer.option === authorization.option && current(request)) {
-      authorities[step.id] = { requestId: request.requestId, sequence: request.resolution.sequence, at: request.resolution.at };
-    }
-  }
-  if (!plan.replies) return { authorities, requests: [] };
-  const results = new Map();
-  for (const event of events) {
-    const replyTo = (event.message ?? event.draft)?.replyTo;
-    if (replyTo && eligible(event) && !results.has(replyTo)) {
-      results.set(replyTo, { sequence: event.sequence, eventId: event.eventId, at: event.at, operationKey: event.operationKey });
-    }
-  }
-  const openAtRegistration = new Set(registration.openRequestIds);
-  return { authorities, requests: requests.filter(request => eligible(request) &&
-    (request.sequence > registration.startSequence || openAtRegistration.has(request.requestId)))
-    .map(request => {
-      const answer = request.resolution?.actor.role === 'user' && events[request.resolution.sequence - 1];
-      const sequence = answer?.sequence;
-      return { id: request.requestId, sequence: request.sequence, closed: request.state === 'closed' || !current(request),
-        ...(answer && { answer: { sequence, eventId: answer.eventId, at: answer.at },
-          ...(sequence <= readSequence && { result: results.get(sequence) }) }) };
-    }) };
-}
-
 // 可信控制端持有事项线程与事件序列。每次写入在一个事务内核对绑定、幂等与当前入口。
 export function communicationService(store, {
   now = () => new Date().toISOString(), monotonicNow = () => performance.now(), storePath, run, observer, readMerge,
+  kernelDecisions = false,
   mergeApprovals = null,
   reviewRiskAcceptances = null,
   codeGovernanceSummary,
 } = {}) {
+  function decisionActions(thread, capabilities, driveState, actor, auth) {
+    const availableActions = availableActionsFor(thread, capabilities, driveState, actor, auth);
+    if (!kernelDecisions) return {availableActions};
+    const local = availableActions.filter(action => !['merge-approval', 'review-risk-acceptance'].includes(action));
+    return {availableActions: local, ...(local.length !== availableActions.length && {decisionTarget: 'orchestration'})};
+  }
   const channel = () => operatorInteractionChannel(store);
   const reportBackoff = new Map();
 
@@ -656,7 +622,7 @@ export function communicationService(store, {
           : publicEvent(event)), references: referenceIndex(thread.repository, events),
         investigations: investigationCards(store, events),
         driveState, agentStopped,
-        availableActions: availableActionsFor(thread, business.capabilities, driveState, actor, auth),
+        ...decisionActions(thread, business.capabilities, driveState, actor, auth),
         capabilityLabels: capabilityLabelsFor(business.capabilities),
         ...(governanceSummary && { codeGovernanceSummary: governanceSummary }),
         requests: requests.map(request => ({ ...request, stage: requestStage(request, thread.readSequence) })) };
@@ -713,7 +679,7 @@ export function communicationService(store, {
       const {capabilities} = threadBusiness(store, thread);
       return { threadId, readSequence: thread.readSequence, lastSequence,
         channel: channel(), entry: communicationEntry(), driveState, agentStopped,
-        availableActions: availableActionsFor(thread, capabilities, driveState, actor, auth),
+        ...decisionActions(thread, capabilities, driveState, actor, auth),
         capabilityLabels: capabilityLabelsFor(capabilities),
         openRequests: openRequestsOf(requests), events: events.filter(event => event.sequence > after).map(publicEvent),
         ...(thread.continuation && { continuationManaged: true }) };

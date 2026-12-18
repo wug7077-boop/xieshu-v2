@@ -1,7 +1,7 @@
 import { marked } from 'marked';
-import { communicationError, onlyFields, validateDecisionKey, validateOperationKey } from './communication.mjs';
-import { normalizeReviewOptions } from './issue-review.mjs';
-import { parsePathAllowlist } from './project.mjs';
+import { communicationError, onlyFields, validateDecisionKey, validateOperationKey } from '../../../../src/domain/communication.mjs';
+import { normalizeReviewOptions } from '../../../../src/domain/issue-review.mjs';
+import { parsePathAllowlist } from '../../../../src/domain/project.mjs';
 
 export const candidateCountOptions = Object.freeze(['单候选（默认）', '双候选']);
 export const candidateCountRange = '每轮支持单候选（默认）或双候选，请明确选择 1 或 2。';

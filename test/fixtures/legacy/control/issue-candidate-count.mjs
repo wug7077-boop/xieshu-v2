@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { communicationError } from '../domain/communication.mjs';
+import { communicationError } from '../../../../src/domain/communication.mjs';
 import { candidateCountFromMessage, candidateCountOptions, candidateCountRange } from '../domain/issue-delegation.mjs';
 
 function choiceKey(round, previous = 0) {
