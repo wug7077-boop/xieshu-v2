@@ -628,7 +628,7 @@ export function candidateDiffPanel(diff, {alternatives = [], selectedBaseId = ''
       removedCases.length ? '存在用例移除，请核对保护' : '无用例移除') +
     stat('新增失败', newFailures.length + ' 条用例 · ' + diff.newFailedFiles.length + ' 个文件',
       '已修复 ' + fixedCases.length + ' · 持续失败 ' + persistentFailures.length) +
-    stat('业务保护退化', business.hasBaseline ? business.regressedFeatures.length : '未接入',
+    stat('业务保护退化', !business.hasBaseline ? '未接入' : diff.chronological ? business.regressedFeatures.length : '依据不足',
       business.hasBaseline ? '业务基线 v' + business.version + ' · 失败 ' + business.failedFeatures.length : business.reason) +
     stat('受影响组件 / 待复核', affectedComponents.length + ' / ' + reviewItems.length,
       reviewItems.length ? '请逐项展开核对' : '可比范围内无新增待复核项') +

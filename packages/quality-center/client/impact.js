@@ -253,7 +253,7 @@ export function businessProtection(current, businessBaselines = [], previous = n
   const repository = current.catalog.repository;
   if (previous && !sameRepository(previous.catalog.repository,repository)) throw new Error('仅可对比同一仓库');
   const warnings = [];
-  if (previous && (previous.runId === current.runId || (previous !== options.verifiedReference && !isEarlier(current,previous)))) {
+  if (previous && !isEarlier(current,previous)) {
     warnings.push('对照轮次须早于本轮，未推断退化');
     previous = null;
   }

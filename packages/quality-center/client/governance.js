@@ -281,7 +281,7 @@ function inspect(snapshot,previous,prior) {
   return {templates:selected, assemblies, findings, uncovered,
     scope:{sourceCount:scan?.sourceCount, testCount:scan?.testCount, truncated:scan?.truncated,
       testAssets:assets, verifiedFiles:[...verifiedFiles], dynamicFiles:[...dynamicFiles],
-      incompleteEvidence:retained.size>0 || Boolean(missingObservation),
+      retainedDynamicFiles:[...retained], incompleteEvidence:retained.size>0 || Boolean(missingObservation),
       selectorCount,runtimeSelectorIds,selectorFileCount:selectors?.length,selectorsTruncated:scan?.testSelectors?.truncated,
       framework:quality?.framework, runtime:quality?.runtime, observedRuntime:snapshot.runtime,
       rules:quality?.rules, baseline:quality?.baseline}, categories:Object.entries(titles).map(([id,title]) =>

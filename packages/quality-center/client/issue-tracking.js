@@ -174,6 +174,40 @@ function sameRepoTasks(task, records, repoTasks) {
   return out;
 }
 
+function pinnedPr(info, snapshot, repository) {
+  const event = info.delivery;
+  return event?.source === 'pinned' && event.event === 'pull_request' &&
+    sameRepository(event.repository, repository) && event.testedSha === snapshot.headSha &&
+    Boolean(event.headSha && event.runId && event.attempt);
+}
+
+// A shared PR is never enough to infer ownership. An earlier attempt of the
+// same recorded CI run may be viewed in history, but cannot validate the task.
+function ownsHistory(task, info) {
+  const event = info.delivery;
+  return task.pr === info.pr && task.sha === info.candidateSha &&
+    task.ciRunId != null && String(task.ciRunId) === event.runId && task.ciAttempt >= event.attempt &&
+    (task.ciAttempt !== event.attempt || ((!task.testedSha || task.testedSha === event.testedSha) &&
+      (!task.testedBaseSha || task.testedBaseSha === event.baseSha)));
+}
+
+function supersedes(other, report) {
+  const receipt = report.snapshot.ci?.delivery;
+  return pinnedPr(other, other.snapshot, report.snapshot.catalog.repository) &&
+    other.pr === report.pr && other.candidateSha === report.candidateSha &&
+    other.delivery.runId === receipt?.runId && other.delivery.attempt > receipt.attempt;
+}
+
+// Display preference only. No fallback selected here can set matched.
+function preferredReport(reports, sha, ciRunId) {
+  const current = reports.filter(r => r.candidateSha === sha);
+  const runId = ciRunId ?? current[0]?.snapshot.ci?.delivery?.runId;
+  if (!runId) return current[0];
+  const sameRun = current.filter(r => r.snapshot.ci?.delivery?.runId === runId);
+  return sameRun.sort((a,b) => b.snapshot.ci.delivery.attempt - a.snapshot.ci.delivery.attempt ||
+    Number(b.summary.hasFailure) - Number(a.summary.hasFailure))[0] ?? current[0];
+}
+
 // Evaluate trusted snapshot linkage and candidate match for a single delivery task.
 // Bind strictly by unique same-repo task+PR, candidate SHA, tested SHA, known CI runId, and exact attempt.
 // Never let unverified, conflicted, stale rerun, branch-only, or same-SHA reports show current passed.
@@ -193,14 +227,10 @@ export function evaluateTaskCandidate(task, repoSnapshots, records, {defaultBran
     const info = candidateShaOf(snapshot, records);
     if (kind === 'pr') {
       const event = info.delivery;
-      const pinnedForTask = Boolean(task.pr) && !duplicatePr &&
-        event?.source === 'pinned' &&
-        sameRepository(event.repository, task.repository) &&
-        event.event === 'pull_request' &&
-        event.pr === task.pr &&
-        event.testedSha === snapshot.headSha &&
-        Boolean(event.headSha);
-      if (pinnedForTask) {
+      const pinned = task.pr && info.pr === task.pr && pinnedPr(info, snapshot, task.repository);
+      const historical = pinned && duplicatePr && CLOSED_STATUSES.has(task.status) &&
+        ownsHistory(task, info) && !peers.some(peer => taskKeyOf(peer) !== myKey && ownsHistory(peer, info));
+      if (pinned && (!duplicatePr || historical)) {
         trusted.push({snapshot, linkKind: 'pinned-pr', ...info, summary: snapshotSummary(snapshot)});
       } else if (task.pr && (info.pr === task.pr || event?.pr === task.pr)) {
         const linkKind = duplicatePr ? 'duplicate-pr'
@@ -243,7 +273,8 @@ export function evaluateTaskCandidate(task, repoSnapshots, records, {defaultBran
     } else {
       matchNote = '任务尚未产生候选提交与测试快照';
     }
-  } else if (!trusted.length) {
+  } else if (!trusted.length || (!trusted.some(r => r.candidateSha === taskSha) &&
+      unverified.some(r => r.linkKind === 'project-pr' && r.candidateSha === taskSha))) {
     if (unverified.some(item => item.linkKind === 'project-pr')) {
       validationStatus = 'unverified';
       matchState = 'unverified';
@@ -358,9 +389,9 @@ export function evaluateTaskCandidate(task, repoSnapshots, records, {defaultBran
       : '控制端记录 CI 失败返修，运行号或尝试号缺失，报告归属待核对';
   }
 
-  const currentReport = taskSha && (!taskCiRunId || !taskCiAttempt)
-    ? trusted.find(item => item.candidateSha === taskSha) ??
-      unverified.find(item => item.linkKind === 'project-pr' && item.candidateSha === taskSha)
+  const currentReport = taskSha && !matched && !task.ciFailure
+    ? preferredReport(trusted, taskSha, taskCiRunId) ??
+      preferredReport(unverified.filter(item => item.linkKind === 'project-pr'), taskSha, taskCiRunId)
     : null;
   const latest = matched ?? (task.ciFailure ? null : currentReport ?? trusted[0] ?? null);
   // The task may have failed even when no report can be bound to that failure.
@@ -732,7 +763,8 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
   }
 
   const mainlineAudit = auditProject(current, preMergeBase);
-  const caseGap = mainlineCaseGap(current, mainlineAudit, resolvedCandidate);
+  const auditVsCandidate = auditProject(current, resolvedCandidate);
+  const caseGap = mainlineCaseGap(current, mainlineAudit, resolvedCandidate, auditVsCandidate);
   for (const cid of expectedCaseIds) {
     const item = caseById.get(cid);
     const orig = originalCaseById.get(cid) ?? baseCaseById.get(cid) ?? null;
@@ -796,7 +828,6 @@ export function verifyMergedDelivery(task, records, boardCache = new Map(), {can
     }
   }
 
-  const auditVsCandidate = auditProject(current, resolvedCandidate);
   const auditVsBase = auditProject(resolvedCandidate, preMergeBase);
   const findingIds = [...new Set([...(rem?.findingIds ?? []), ...(task.scope?.findingIds ?? [])])];
   for (const {id, status, detail} of findingChecks(findingIds, preMergeBase, current, mainlineAudit, caseGap)) {
@@ -958,7 +989,7 @@ export function candidateDiff(current, records, {baseRun = null} = {}) {
     }
   }
 
-  const curBiz = businessProtection(current, records.businessBaselines ?? [], baseline, {shadows: records.shadows, verifiedReference: scope.reference});
+  const curBiz = businessProtection(current, records.businessBaselines ?? [], baseline, {shadows: records.shadows});
   const baseBiz = businessProtection(baseline, records.businessBaselines ?? [], null, {shadows: records.shadows});
   let business;
   if (!curBiz.baseline) {
@@ -1012,7 +1043,7 @@ export function candidateDiff(current, records, {baseRun = null} = {}) {
 
   const audit = auditProject(current, baseline);
   const reviewItems = [];
-  if (!chronological) reviewItems.push({kind: 'timing', message: '所选远程主线报告采集于当前候选之后（按提交对照，非时间先后）'});
+  if (!chronological) reviewItems.push({kind: 'timing', message: '远程主线报告未早于当前候选，仅对照版本，未推断业务保护退化'});
   if (current.dirty || current.checkoutChanged) reviewItems.push({kind: 'checkout', message: '当前候选采集时工作树有修改或变化'});
   if (removedCases.length) reviewItems.push({kind: 'removed', message: `候选移除 ${removedCases.length} 条原有登记用例，需核对保护是否减弱`});
   for (const warning of audit.scope.warnings) reviewItems.push({kind: 'scope', message: warning});
@@ -1303,7 +1334,7 @@ export function dataFreshness(records, repository = null) {
 export function defaultCandidateReport(item) {
   const candidate = item?.candidate;
   if (item?.task?.ciFailure) return candidate?.matched?.snapshot ?? null;
-  return candidate?.latest?.snapshot ?? candidate?.unverifiedSnapshots?.[0]?.snapshot ?? null;
+  return candidate?.latest?.snapshot ?? candidate?.unverifiedSnapshots?.find(r => r.linkKind !== 'duplicate-pr')?.snapshot ?? null;
 }
 
 export function issueTrackingPortfolio(records) {
@@ -1380,17 +1411,11 @@ export function issueTrackingPortfolio(records) {
         const receipt = report.snapshot.ci?.delivery;
         const historical = (task.sha && report.candidateSha && task.sha !== report.candidateSha) ||
           (task.ciRunId && String(task.ciRunId) === String(receipt?.runId) && receipt?.attempt < task.ciAttempt) ||
-          (candidate.snapshots.some(other =>
-            other.candidateSha === report.candidateSha && other.delivery.runId === receipt?.runId &&
-            other.delivery.attempt > receipt.attempt));
+          candidate.snapshots.some(other => supersedes(other, report));
         const sameAttempt = task.ciRunId && String(task.ciRunId) === String(receipt?.runId) &&
           task.ciAttempt === receipt?.attempt;
         const accounted = candidate.matched === report || (sameAttempt && candidate.matched?.summary.hasFailure);
-        if (report.summary.hasFailure && !historical && !accounted) {
-          // A controller failure without a bound report is a separate notice, not another counted run.
-          if (task.ciFailure && (!task.ciRunId || !task.ciAttempt || sameAttempt)) candidate.unidentifiedFailure = true;
-          continue;
-        }
+        if (report.summary.hasFailure && !historical && !accounted) continue;
         claimedSnapshots.add(report.snapshot.runId);
       }
       return {
@@ -1407,7 +1432,7 @@ export function issueTrackingPortfolio(records) {
     // Unattached development / PR snapshots appear in developing as fallback PR or branch entries,
     // never guessed onto an Issue by branch name, timestamp, or SHA, and never shown as passed.
     const terminalPRs = Map.groupBy([...mergedTasks, ...closedTasks], t => t.pr);
-    const activePRs = Map.groupBy(activeTasks, t => t.pr);
+    const activePRs = Map.groupBy(activeEntries, entry => entry.pr);
     const orphanMap = new Map();
     for (const snapshot of repoSnapshots) {
       if (claimedSnapshots.has(snapshot.runId)) continue;
@@ -1416,15 +1441,12 @@ export function issueTrackingPortfolio(records) {
       if (kind === 'development' && defaultBranch && snapshot.round?.branch === defaultBranch) continue;
       const info = candidateShaOf(snapshot, records);
       // A pinned report for a completed PR belongs to review or history even when no active task claims it.
-      if (info.deliverySource === 'pinned' && info.delivery.event === 'pull_request' &&
-          sameRepository(info.delivery.repository, repository) && info.delivery.testedSha === snapshot.headSha &&
-          terminalPRs.has(info.pr)) {
-        const matches = t => t.sha === info.candidateSha &&
-          (!t.ciRunId || String(t.ciRunId) === String(info.delivery.runId));
+      if (pinnedPr(info, snapshot, repository) && terminalPRs.has(info.pr)) {
         const active = activePRs.get(info.pr);
-        if (!active || (terminalPRs.get(info.pr).some(matches) && !active.some(matches))) continue;
+        if (!active || (terminalPRs.get(info.pr).some(t => ownsHistory(t, info)) &&
+            !active.some(entry => ownsHistory(entry.task, info)))) continue;
       }
-      const key = info.pr ? `pr:${info.pr}:ci:${snapshot.ci?.delivery?.runId ?? snapshot.runId}`
+      const key = info.pr ? `pr:${info.pr}:ci:${snapshot.ci?.delivery?.runId ?? snapshot.runId}:${info.candidateSha}`
         : `branch:${snapshot.round?.branch ?? snapshot.runId}`;
       const list = orphanMap.get(key) ?? [];
       list.push({snapshot, linkKind: kind === 'pr' ? (info.deliverySource === 'pinned' ? 'pinned-pr' : 'project-pr') : 'branch-local', ...info, summary: snapshotSummary(snapshot)});
@@ -1435,7 +1457,19 @@ export function issueTrackingPortfolio(records) {
         b.snapshot.ci?.delivery?.attempt - a.snapshot.ci?.delivery?.attempt ||
         Number(b.summary.hasFailure) - Number(a.summary.hasFailure)
       )) || compareRuns(a.snapshot, b.snapshot));
-      const latest = items[0];
+      // Only a verified later attempt on this same candidate can retire a failure.
+      const latest = items[0].pr
+        ? items.find(r => r.summary.hasFailure && !items.some(other => supersedes(other, r))) ?? items[0]
+        : items[0];
+      // Keep the controller notice without counting an independently visible failure twice.
+      if (latest.pr && latest.summary.hasFailure) {
+        const receipt = latest.snapshot.ci?.delivery;
+        for (const {task, candidate} of activePRs.get(latest.pr) ?? []) {
+          if (task.ciFailure && !candidate.matched && task.sha === latest.candidateSha &&
+              (!task.ciRunId || String(task.ciRunId) === receipt?.runId) &&
+              (!task.ciAttempt || task.ciAttempt === receipt?.attempt)) candidate.unidentifiedFailure = true;
+        }
+      }
       const validationStatus = latest.summary.hasFailure ? 'failed' : 'unverified';
       activeEntries.push({
         repository,
@@ -1667,7 +1701,6 @@ export function governanceTrackingSummary(records, repository, sharedPortfolio) 
   const local = portfolio.localMainlines.find(row => sameRepository(row.repository, repository)) ?? null;
   const isMainlineCheckout = Boolean(local && local.checkoutRole === 'mainline-checkout' && !local.isLinkedWorktree);
   const localRole = local?.checkoutRole ?? 'unknown';
-  const checkedAt = records.work?.checkedAt ?? records.checkouts?.checkedAt ?? records.remediation?.checkedAt ?? null;
   const degraded = dataFreshness(records, repository).degraded;
   if (mainlineVerdict !== '失败' && !devGroups.length && !pendingReviewCount && (!local || local.observedAt === null) && !degraded) return null;
   return {
@@ -1679,7 +1712,8 @@ export function governanceTrackingSummary(records, repository, sharedPortfolio) 
     localStatus: isMainlineCheckout ? (local.syncStatus ?? 'unknown') : 'unknown',
     localBranch: isMainlineCheckout ? (local.defaultBranch ?? null) : null,
     localDirty: isMainlineCheckout ? (local.dirty ?? null) : null,
-    checkedAt,
+    localObservedAt: local?.observedAt ?? null,
+    checkedAt: records.work?.checkedAt ?? null,
     degraded,
   };
 }

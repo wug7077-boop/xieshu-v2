@@ -118,13 +118,16 @@ function passed(snapshot,{wholeFiles=false}={}) {
 }
 
 // A filtered CI run is not a file inventory.
-export function mainlineCaseGap(row, audit, candidate) {
+export function mainlineCaseGap(row, audit, candidate, candidateAudit) {
   const ambiguous = new Set(row.governance?.scan?.testSelectors?.files.flatMap(f => f.ambiguous));
   const dynamic = new Set(audit.scope.incompleteEvidence ? audit.scope.dynamicFiles : []);
   if (candidate) {
+    const retained = new Set(candidateAudit.scope.retainedDynamicFiles);
     const counts = new Map(row.files.filter(f => f.wholeFile).map(f => [f.file, f.enumerated]));
     for (const f of candidate.files) {
-      if (f.wholeFile && f.success && f.enumerated > counts.get(f.file)) dynamic.add(f.file);
+      if (!f.wholeFile || !f.success || f.enumerated === undefined) continue;
+      const count = counts.get(f.file);
+      if (count === undefined ? retained.has(f.file) : f.enumerated > count) dynamic.add(f.file);
     }
   }
   return item => ambiguous.has(item.id) ? '静态选择器无法唯一定位用例 ' + item.id

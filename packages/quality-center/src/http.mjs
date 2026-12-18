@@ -50,12 +50,12 @@ function projectList(records) {
   const baselines = new Set(records.businessBaselines?.map(row => repositoryKey(row.repository)));
   const seen = new Set();
   const scopes = qualityScopes(records);
-  for (const s of scopes) seen.add(s.repository.toLowerCase());
+  for (const s of scopes) seen.add(repositoryKey(s.repository));
   const extraRepos = [];
   for (const row of [...(records.work?.projects ?? []), ...(records.work?.deliveries ?? []), ...(records.checkouts?.checkouts ?? []), ...(records.remediation?.tasks ?? [])]) {
     const repo = row?.repository;
-    if (!repo || seen.has(repo.toLowerCase())) continue;
-    seen.add(repo.toLowerCase());
+    if (!repo || seen.has(repositoryKey(repo))) continue;
+    seen.add(repositoryKey(repo));
     extraRepos.push(repo);
   }
   const allScopes = [...scopes, ...extraRepos.map(repository => ({repository, ...selectQualityRuns(records, repository)}))];

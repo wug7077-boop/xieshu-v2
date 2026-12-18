@@ -1036,7 +1036,7 @@ function render() {
     ? candidateDiff(current, records, {baseRun: manualBase ? prior : null}) : null;
   if (diff) prior = diff.baseline;
   protection = !requested || requested === 'business' || params.has('case') ?
-    businessProtection(current,records.businessBaselines ?? [],prior,{shadows:records.shadows,verifiedReference:selection.reference}) : null;
+    businessProtection(current,records.businessBaselines ?? [],prior,{shadows:records.shadows}) : null;
   const tab = requested ?? (protection.baseline || new URLSearchParams(location.search).has('repository') ? 'business' : 'tree');
   const historical = roundKind(current) === 'mainline' ? current !== selection.reference : current !== runs[0];
   const business = () => ruleLinksPanel(protection,selectedRuleLinks(records,protection),params,governancePath) +
