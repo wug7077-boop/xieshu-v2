@@ -80,6 +80,11 @@
   };
   window.workbench = {selected, href, select, sync, has: page => mounted.has(page)};
   sync();
+  if (mounted.has('communication') && !['home', 'approvals'].includes(current)) {
+    import('./activity-live.js').then(({follow}) => follow({
+      onData() {}, onFailure() {}, onState() {},
+    })).catch(() => { /* Individual plugin pages remain usable without the inbox. */ });
+  }
   // Existing plug-ins update their own deep links with pushState/replaceState.
   if (window.navigation) navigation.addEventListener('currententrychange', sync);
   window.addEventListener('popstate', sync);

@@ -169,6 +169,50 @@ function streamChanges(req, res, service, query, grant, {pollIntervalMs, heartbe
   poll();
 }
 
+// An activity frame invalidates the whole authorized snapshot. Clients can
+// recover after coalesced updates or disconnection by paging through the journal.
+function streamActivity(req, res, read, after, {pollIntervalMs, heartbeatIntervalMs, subscriptions}) {
+  let cursor = req.headers['last-event-id'] ?? after;
+  if (cursor !== undefined && !/^[a-f0-9]{64}$/.test(cursor)) {
+    throw communicationError(400, 'invalid-cursor', '无效的事件流游标');
+  }
+  const initial = read();
+  res.shouldKeepAlive = false;
+  res.writeHead(200, {'Content-Type':'text/event-stream; charset=utf-8'});
+  if (req.method === 'HEAD') return res.end();
+  res.flushHeaders();
+  let timer;
+  let lastFrameAt = Date.now();
+  function cleanup() {
+    clearTimeout(timer);
+    res.off('drain',poll);
+    subscriptions.delete(stop);
+  }
+  function stop() {
+    cleanup();
+    res.destroy();
+  }
+  function poll(snapshot) {
+    if (res.destroyed) return;
+    try {
+      const latest = snapshot ?? read();
+      let frame;
+      if (latest.cursor !== cursor) {
+        cursor = latest.cursor;
+        frame = `id: ${cursor}\nevent: activity\ndata: ${JSON.stringify(latest)}\n\n`;
+      } else if (Date.now() - lastFrameAt >= heartbeatIntervalMs) frame = ': heartbeat\n\n';
+      if (frame) {
+        lastFrameAt = Date.now();
+        if (!res.write(frame)) return res.once('drain',poll);
+      }
+      timer = setTimeout(poll,pollIntervalMs);
+    } catch { stop(); }
+  }
+  subscriptions.add(stop);
+  res.once('close',cleanup);
+  poll(initial);
+}
+
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
 export function createCommunicationServer(service, {
   delegations, legacyDispatch, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, codeGovernance, orchestratorRoute, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
@@ -367,6 +411,24 @@ export function createCommunicationServer(service, {
           return send(200, codeGovernance.decideWaiver(waiverId, requestId, body, grant, authorize));
         }
         throw notFound();
+      }
+      if (resource === 'activity' && (parts.length === 2 || (parts.length === 3 && threadId === 'stream'))) {
+        if (!read) throw methodNotAllowed('GET, HEAD');
+        if (!['operator','workbench'].includes(grant.role) || entry !== undefined) denied();
+        const cursorOnly = threadId === 'stream';
+        onlyQuery(query, cursorOnly ? ['repository','after'] : ['repository','limit','before']);
+        if (url.searchParams.size !== Object.keys(query).length) throw communicationError(400,'invalid-query','不允许重复查询参数');
+        const repository = query.repository && communicationRepository(query.repository);
+        const limit = query.limit === undefined ? 50 : integerQuery(query,'limit',{min:1});
+        if (limit > 100) throw communicationError(400,'invalid-limit','每页最多读取 100 个事件');
+        const snapshot = () => service.activity({repository,cursorOnly,before:query.before,limit,authorize() {
+          const current = authenticate(req.headers,service.grant);
+          if (current.id !== grant.id || current.role !== grant.role) denied();
+          return current;
+        }});
+        if (!cursorOnly) return send(200,snapshot());
+        if (!server.listening) throw communicationError(503, 'service-closing','控制端正在关闭');
+        return streamActivity(req,res,snapshot,query.after,{pollIntervalMs,heartbeatIntervalMs,subscriptions});
       }
       if (resource === 'events' && parts.length === 2) {
         if (!read) throw methodNotAllowed('GET, HEAD');

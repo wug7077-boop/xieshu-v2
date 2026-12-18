@@ -6,7 +6,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 ## 一个请求怎样走过工作台
 
-`project-admin` 装配时将根入口引向 `/xieshu/projects/home`，并提供项目列表、工单管理、审批与验收、运行与诊断。外壳按宿主登记的入口分组，观察者和门禁诊断分别作为工单管理和运行与诊断的详情页。各插件独立装配时保留原路径和必要入口。
+`project-admin` 装配时将根入口引向 `/xieshu/projects/home`，并提供事件流、待我处理、项目列表、工单管理、运行与诊断。组合宿主经 `communication` 插件代理[多端事件接口](workbench-activity.md)。外壳按宿主登记的入口分组，观察者和门禁诊断分别作为工单管理和运行与诊断的详情页。各插件独立装配时保留原路径和必要入口。
 
 记录服务通过 `@xieshu-v2/domain/project` 复用项目接入的仓库和分支规则，并通过 `@xieshu-v2/domain/code-governance` 复用代码治理门禁摘要与绑定对账纯规则。这两个公开入口位于 `src/domain` workspace，只导出对应纯领域模块。更新后在根目录安装锁定依赖，保留符号链接启动的旧版命令也能解析该包。记录服务仍需独立核对 Run、工作流类型、任务队列及证据身份。
 
@@ -22,7 +22,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 | 「Agent 管理」/「项目配置」/「观察者情报」/「任务对话」→ 4330 | 分别挂载 `/xieshu/{agents,config,observer,communication}/`，经 `@xieshu-v2/daemon-client` 同源代理访问 4330，凭据留在宿主服务端；Claude、Codex 与 Antigravity 三端均支持[六项角色配置](../how-to/workbenches.md#agent-配置)，页面使用控制端下发的目录。[详述](dsh-plugins-catalog.md#任务对话) |
 | 「治理中心」→ `repo-governance` → `project-console` + `daemon-client` | `/xieshu/repo-governance/` 提供项目生命周期、接入结构目录和已接入仓 4 维接管健康总览、单仓 Tab 1「7 大机械治理清单」（来源筛选与 6 时机泳道切换）、[分时机执行计划与七类门禁执行图](../how-to/workbenches.md#多仓治理中心)、Tab 2「文档治理台账」（文档类注入状态条、最近治理提交、5 分区台账、预算进度与断链直定位）、经 4330 代理的策略与豁免操作，以及 3+1 分类处理入口（入口 ② 仅拼装 GitHub `/issues/new?...` 预填链接，零后端写凭据）。[详述](dsh-plugins-catalog.md#多仓治理中心) |
 
-工作台页面共用 `@xieshu-v2/workbench-shell`，各插件装配时登记导航、卸载时释放。工作台只监听本机回环地址，只呈现三层步骤、差异和取证范围；真实交付是否合入仍以托管端对应 PR 与 SHA 为准。
+工作台页面共用 `@xieshu-v2/workbench-shell`，各插件装配时登记导航、卸载时释放。工作台只监听本机回环地址，按任务展示目标、边界、逐项验收、人工决定和回执。真实合入以托管端对应 PR 与 SHA 为准。
 
 ## 新能力放在哪里
 

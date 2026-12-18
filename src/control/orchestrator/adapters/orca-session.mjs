@@ -153,6 +153,11 @@ export function createOrcaSessionAdapter({ transport }) {
     const found = transport.recoverLaunch
       ? await transport.recoverLaunch(step.pendingOpMeta)
       : await transport.findSessionByOpKey?.(step.pendingOpKey);
+    if (found?.unsent === true && step.pendingOpMeta.sessionLaunch.owner?.operationId === step.pendingOpKey &&
+        step.pendingOpKey.startsWith('handoff:')) {
+      store.upsertStep({...step, pendingOpKey:null, pendingOpMeta:null});
+      return;
+    }
     if (!found?.sessionId) throw new Error('原会话启动回执尚未确认');
     const path = found.worktreePath ?? worktreePath;
     store.transaction(() => {
@@ -202,7 +207,9 @@ export function createOrcaSessionAdapter({ transport }) {
     }
 
     if (obs.state === 'stuck') {
-      store.upsertAgentSession({ ...session, status: 'stuck' });
+      const lastReportId = session.role === 'coder'
+        ? (obs.reportId == null ? null : 'blocked:' + obs.reportId) : session.lastReportId;
+      store.upsertAgentSession({ ...session, status: 'stuck', lastReportId });
       return { state: 'stuck', reason: obs.reason ?? 'agent-reported-stuck', details: obs.details ?? null };
     }
 

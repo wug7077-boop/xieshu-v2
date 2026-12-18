@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title><!-- title --> · 协枢</title>
+  <link rel="stylesheet" href="shell.css">
+  <link rel="stylesheet" href="activity.css">
+  <script type="module" src="activity.js"></script>
+</head>
+<body>
+<!-- workbench-navigation:hub -->
+<main class="wb-main activity">
+  <header class="activity-head">
+    <div>
+      <div class="wb-links"><h1><!-- title --></h1><span id="connection" role="status">正在同步</span></div>
+      <p id="subtitle"></p>
+    </div>
+    <div class="wb-links" id="options">
+      <button class="btn" id="notify" hidden>开启桌面提醒</button>
+      <button class="btn" id="refresh">刷新</button>
+    </div>
+  </header>
+  <div id="warning" class="wb-note" role="alert" hidden></div>
+  <div id="feedback" class="wb-note" role="status" hidden></div>
+  <div class="filters">
+    <div class="switches" id="switches"></div>
+    <div class="wb-links">
+      <select id="task" aria-label="按任务筛选"><option value="">全部任务</option></select>
+      <select id="kind" aria-label="事件类别">
+        <option value="">全部类别</option><option value="decisions">决定与审批</option>
+        <option value="messages">消息与答复</option><option value="runs">任务进展</option>
+      </select>
+      <input id="query" type="search" placeholder="搜索项目、任务、工单号" aria-label="搜索已加载的事件">
+    </div>
+  </div>
+  <div class="activity-grid" id="layout">
+    <section class="stream" aria-label="事件列表">
+      <div class="stream-head"><strong id="total">正在读取…</strong><button id="seen" hidden>已加载项标为已读</button></div>
+      <div id="rows"></div>
+      <button id="more" class="btn" hidden>加载更早的事件</button>
+    </section>
+    <article id="detail" aria-label="事件详情"></article>
+  </div>
+  <section id="shortcuts" class="wb-links"></section>
+</main>
+</body>
+</html>

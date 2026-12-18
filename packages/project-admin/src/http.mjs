@@ -13,11 +13,12 @@ const aliases = new Map([
   ['/xieshu/experiments/api/projects', 'api/projects'],
 ]);
 export const legacyPaths = [...aliases.keys()];
-const hubs = {home: '工作台', issues: '工单管理', approvals: '审批与验收'};
+const hubs = {home: '事件流', issues: '工单管理', approvals: '待我处理'};
 const files = new Map([
-  ...Object.keys(hubs).map(key => [key, ['hub.html', 'text/html']]),
+  ...Object.keys(hubs).map(key => [key, [key === 'issues' ? 'hub.html' : 'activity.html', 'text/html']]),
   ['system', ['projects.html', 'text/html']],
-  ...['workspace', 'hub', 'ui', 'overview'].map(name => [name + '.js', [name + '.js', 'text/javascript']]),
+  ['activity.css', ['activity.css','text/css']],
+  ...['workspace', 'hub', 'ui', 'overview', 'activity', 'activity-live', 'activity-model', 'activity-answer', 'new-task'].map(name => [name + '.js', [name + '.js', 'text/javascript']]),
   ['', ['projects.html', 'text/html']],
   ['projects.js', ['projects.js', 'text/javascript']],
   ['injection.js', ['injection.js', 'text/javascript']],
