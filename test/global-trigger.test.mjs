@@ -47,13 +47,18 @@ test('AC3 global entries install, refresh managed drift, and remove only owned f
     assert.deepEqual([applyGlobalTrigger(entry.id, 'install', options).changed, status(options, entry.id).status], [true, 'pass']);
     assert.equal(applyGlobalTrigger(entry.id, 'install', options).changed, false);
     if (entry.id.startsWith('governance-skill-')) {
-      assert.match(readFileSync(entry.path, 'utf8'), /^---\nname: xieshu-governance\ndescription: .+\n---\n/);
-      assert.match(readFileSync(entry.path, 'utf8'), /xieshu governance apply-manifest/);
+      const governance = readFileSync(entry.path, 'utf8');
+      assert.match(governance, /^---\nname: xieshu-governance\ndescription: .+\n---\n/);
+      assert.match(governance, /xieshu governance apply-manifest/);
+      assert.match(governance, /testFiles/);
+      assert.match(governance, /verify --ci --report/);
+      assert.doesNotMatch(governance, /[5五]\s*步规范/);
     } else if (entry.id.startsWith('quality-skill-')) {
       const quality = readFileSync(entry.path, 'utf8');
       assert.match(quality, /name: xieshu-quality/);
       assert.match(quality, /file:\/\/.*quality-center-spec.md/);
       assert.doesNotMatch(quality, /\]\(\.\.\//);
+      assert.doesNotMatch(quality, /先用 `quality_projects`.*再用 `quality_plan`/);
     } else if (entry.id.startsWith('skill-')) {
       assert.match(readFileSync(entry.path, 'utf8'), /^---\nname: xieshu-flow\ndescription: .+\n---\n/);
       assert.match(readFileSync(entry.path, 'utf8'), /xieshu issue-preview/);

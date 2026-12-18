@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
-import { access, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -45,7 +45,7 @@ const usage = `项目管理
   npm run project -- issue-approve <owner/repo> <Issue 编号> <预览版本> <决定 ID>
   npm run project -- issue-readback <owner/repo> <Issue 编号>
   npm run project -- issue-diff <owner/repo> <Issue 编号>
-  npm run project -- issue-policy <owner/repo> required|off
+  npm run project -- issue-policy <owner/repo> required
   npm run project -- governance <owner/repo>
   npm run project -- governance-apply <owner/repo> <绝对工作树路径> <完整计划 ID>
   npm run project -- governance-local <工作树根目录>

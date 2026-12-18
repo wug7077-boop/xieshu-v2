@@ -1,19 +1,13 @@
-import { communicationError } from '../domain/communication.mjs';
+import { communicationError } from '../../../../src/domain/communication.mjs';
 import { normalizeIssueDelegation } from '../domain/issue-delegation.mjs';
-import { issueDelegationReadback, issueDelegationThread } from './issue-delegation.mjs';
-import { threadBusiness } from './communication.mjs';
+import { issueDelegationReadback } from '../../../../src/control/issue-delegation.mjs';
+import { threadBusiness } from '../../../../src/control/communication.mjs';
 
-function delegateOnIntake(reservation) {
-  const detail = reservation.intakeRequest?.coordinationOnly ? '原工单的受管工作树和会话尚未就绪'
-    : 'V1 手动派工已退场，请回读已有委托';
-  throw communicationError(409, 'delegation-not-ready', detail);
-}
-
-export function issueDelegationClient(store, {delegate = delegateOnIntake} = {}) {
+export function issueDelegationClient(store, {delegate} = {}) {
   return {
     read: (id, actor) => issueDelegationReadback(store, id, actor),
     async dispatch(id, body, actor) {
-      const thread = issueDelegationThread(store, id, actor);
+      const {thread} = issueDelegationReadback(store, id, actor);
       if (!threadBusiness(store, thread).capabilities.includes('code-write')) {
         throw communicationError(403, 'delegation-not-authorized', '该业务没有代码派工权限');
       }

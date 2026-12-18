@@ -88,7 +88,7 @@ test('local configuration CLI reads and patches the registry without a workbench
     '--expected-revision', '0', '--operation-key', 'local-global'];
   const projectSet = ['set', ...project, '{"review":{"dispatchEnabled":false}}',
     '--expected-revision', '0', '--operation-key', 'local-project'];
-  const containerSet = ['set', ...container, 'candidates.dualCandidate=true',
+  const containerSet = ['set', ...container, 'admission.requireApprovedRevision=true',
     '--expected-revision', '0', '--operation-key', 'local-container'];
   const rejectConfig = (args, expected) => assert.rejects(invoke(...args), error => {
     assert.equal(error.code, 1);
@@ -135,15 +135,15 @@ test('local configuration CLI reads and patches the registry without a workbench
   assert.equal(settings.effective.review.dispatchEnabled, false);
   assert.equal(Object.hasOwn(settings, 'fields'), false);
   const override = await config(...containerSet);
-  assert.equal(override.effective.candidates.dualCandidate, true);
+  assert.equal(override.effective.admission.requireApprovedRevision, true);
   assert.equal(override.effective.review.dispatchEnabled, false);
   assert.equal(override.source['review.dispatchEnabled'], 'project');
   assert.equal(Object.hasOwn(override, 'fields'), false);
   await rejectConfig([...containerSet.slice(0, -1), 'local-stale'], /revision-conflict/);
-  const clear = await config('unset', ...container, 'candidates.dualCandidate',
+  const clear = await config('unset', ...container, 'admission.requireApprovedRevision',
     '--expected-revision', '1', '--operation-key', 'local-unset');
   assert.equal(clear.revision, 2);
-  assert.equal(clear.effective.candidates.dualCandidate, false);
+  assert.equal(clear.effective.admission.requireApprovedRevision, false);
   assert.deepEqual(store.containerConfigOverride(projectId, containerId).document, {schemaVersion: 1});
   assert.equal((await config('show', ...container)).revision, 2);
   assert.deepEqual(store.readChanges({afterSeq: oldCursor}).events.map(event => [event.entityKind, event.data.revision]),

@@ -1,4 +1,4 @@
-import { findOrcaMessage } from './orca-mail.mjs';
+import { findOrcaMessage } from '../../../../src/agents/orca-mail.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { link, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
@@ -6,10 +6,10 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { formatRepairHistoryBlock, formatReviewFeedbackBlock } from '../domain/author-feedback.mjs';
-import { parseCandidateMarker } from '../domain/candidate-marker.mjs';
+import { parseCandidateMarker } from '../../../../src/domain/candidate-marker.mjs';
 import { checkFeedbackWriter } from './delivery-writer-binding.mjs';
-import { nativeCommandError, nativeFailure, nativeWriteUnsent, orcaTerminalEnvironment, terminalHandleFormat } from './native-orca.mjs';
-import { readWorktreeWriter } from './writer-claims.mjs';
+import { nativeCommandError, nativeFailure, nativeWriteUnsent, orcaTerminalEnvironment, terminalHandleFormat } from '../../../../src/agents/native-orca.mjs';
+import { readWorktreeWriter } from '../../../../src/agents/writer-claims.mjs';
 
 const execFileAsync = promisify(execFile);
 const SHA = /^[a-f0-9]{40}$/;

@@ -25,7 +25,7 @@ const plugins = [
 
 // Keep dependency owners scoped to the declaring manifest.
 const rootUses = {
-  '@noble/hashes':['wfV2'], acorn:['repoGovernance'], marked:['orcaRun'], 'smol-toml':['hookUser'],
+  acorn:['repoGovernance'], marked:['orcaRun'], 'smol-toml':['hookUser'],
   yaml:['cli'], 'dependency-cruiser':['cli'], typescript:['cli'],
 };
 

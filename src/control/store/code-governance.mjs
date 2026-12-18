@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { parseGovernanceBinding, parseGovernanceWaiver } from '../../domain/code-governance.mjs';
 import { repositoryKey } from './db.mjs';
 

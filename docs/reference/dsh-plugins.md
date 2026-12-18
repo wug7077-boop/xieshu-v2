@@ -2,7 +2,7 @@
 
 V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cordis 服务连接插件。CLI、纯领域规则和微编排内核可脱离宿主运行。宿主与交付流程的职责归属见[技术栈与架构约束](architecture.md#技术栈与架构约束)。新增能力优先沿用下面已经验证的接口；各业务插件的详细路由、配置项与边界见[DSH 插件目录](dsh-plugins-catalog.md)。
 
-真实交付记录服务从交付启动历史或签收索引投影 Issue 编号；单 PR 工单由常驻守护进程在 DSH 宿主关闭期间推进，编排看板回读步骤状态和失败事件，建树计划与本地工作树路径留在控制端（见[工单控制进程](architecture-delivery-flow.md#工单控制进程)）。4330 沟通服务以纯 ESM 运行，外部 IM 可用独立低权连接器经回环 4330 接入（见 [ADR-0001](../adr/0001-thin-kernel-event-bus-spi.md) · [连接器边界](architecture-delivery-flow.md#独立外部-im-连接器)）。
+真实交付记录服务从交付启动历史或签收索引投影 Issue 编号；单 PR 工单由常驻守护进程在 DSH 宿主关闭期间推进，编排看板回读步骤、失败事件和[同一候选的逐项证据](architecture-delivery-flow.md#按候选验收)，工单私有快照、作者原始回报、建树计划与本地工作树路径留在控制端（见[工单控制进程](architecture-delivery-flow.md#工单控制进程)）。4330 沟通服务以纯 ESM 运行，外部 IM 可用独立低权连接器经回环 4330 接入（见 [ADR-0001](../adr/0001-thin-kernel-event-bus-spi.md) · [连接器边界](architecture-delivery-flow.md#独立外部-im-连接器)）。
 
 ## 一个请求怎样走过工作台
 
@@ -51,7 +51,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 容器配置、Agent 配置、项目暂停与多仓代码治理策略/豁免分别调用 4330 的 `POST /v1/config/{global,project,container}`、`POST /v1/agents/profiles`、`POST /v1/projects/pause`和 `POST /v1/code-governance/{bindings,waivers}`。宿主读取 `XIESHU_COMMUNICATION_API`（默认 `http://127.0.0.1:4330`）和 `XIESHU_WORKBENCH_CREDENTIAL` 配置 `api` 与 `credentialFile`，凭据留在宿主，浏览器只访问同源页面。配置错误、控制端不可达或超时返回 HTTP 503、错误码与本次 `operationKey`；回执待核对沿用原键，同键异载荷返回 409。[凭据配置](../how-to/operator-communication.md)
 
-高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 的 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 继续通过本机 CLI 办理。`project-admin`、`repo-governance`、`worktrees`、`investigations`、`gate-diagnostics` 统一复用 `@xieshu-v2/project-console` 执行可信子进程：服务端按精确白名单筛选环境变量并按命令与目标（项目级 vs `--user`）授予最小凭据，滤除推送/会话/发布等无关令牌（`repo-governance` 显式关闭 GitHub 与操作员写凭据，入口 ② 仅在服务端纯函数拼装浏览器预填链接）；诊断保留 120 秒与 8 MiB，`repo-governance` 保留 60 秒与 4 MiB，其余保留 60 秒与 2 MiB，卸载时立即停止接单并排干已受理在途任务；已走 4330 的配置写入绝不静默回退到本地 CLI。
+高权限本机操作 `injection apply`、`git-hooks`、`smoke`，以及涉及 GitHub 的 `onboard`、`offboard`、`apply`、`verify` 继续通过本机 CLI 办理。`project-admin`、`repo-governance`、`worktrees`、`investigations`、`gate-diagnostics` 统一复用 `@xieshu-v2/project-console` 执行可信子进程：服务端按精确白名单筛选环境变量并按命令与目标（项目级 vs `--user`）授予最小凭据，滤除推送/会话/发布等无关令牌（`repo-governance` 显式关闭 GitHub 与操作员写凭据，入口 ② 仅在服务端纯函数拼装浏览器预填链接）；诊断保留 120 秒与 8 MiB，`repo-governance` 保留 60 秒与 4 MiB，其余保留 60 秒与 2 MiB，卸载时立即停止接单并排干已受理在途任务；已走 4330 的配置写入绝不静默回退到本地 CLI。
 
 执行策略在「项目配置」维护，项目编排和单 PR 容器编排均提供审查停损轮次设置。审查模型在「Agent 管理」维护。登记库退役由维护者在本地执行 CLI。[登记库退役](../how-to/project-onboarding.md#配置盘点与退役)
 

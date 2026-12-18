@@ -103,7 +103,8 @@ test('evaluateReviewOutcome enforces blocking/advisory grading, 3-round circuit 
   assert.equal(evaluateReviewOutcome({ round: 1, maxRounds: 3, findings: [{ severity: 'advisory', msg: 'nit' }] }).verdict, 'pass');
   assert.equal(evaluateReviewOutcome({ round: 2, maxRounds: 3, findings: [{ msg: 'missing severity defaults blocking' }] }).verdict, 'reject');
   assert.equal(evaluateReviewOutcome({ round: 3, maxRounds: 3, findings: [{ severity: 'blocking', msg: 'bug' }] }).verdict, 'circuit-break');
-  assert.equal(evaluateReviewOutcome({ round: 3, maxRounds: 3, findings: [{ severity: 'blocking', msg: 'bug' }], riskAccepted: true }).verdict, 'pass');
+  assert.equal(evaluateReviewOutcome({ round: 3, maxRounds: 3, findings: [{ severity: 'blocking', msg: 'bug' }], riskAccepted: true }).verdict, 'waived');
+  assert.equal(evaluateReviewOutcome({ round: 1, findings: [], riskAccepted: true }).verdict, 'waived');
 });
 
 test('evaluateCandidateDrift invalidates open approval and review_risk waits on new SHA', () => {

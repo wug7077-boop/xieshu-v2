@@ -4,10 +4,10 @@ import { mkdtemp, readFile, rm, readdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, test } from 'node:test';
-import { bindDeliveryWriter } from '../src/agents/delivery-writer-binding.mjs';
+import { bindDeliveryWriter } from './fixtures/legacy/agents/delivery-writer-binding.mjs';
 import { nativeWriteUnsent, orca } from '../src/agents/native-orca.mjs';
 import { openWriterClaims } from '../src/agents/writer-claims.mjs';
-import { observeBoundCandidate, observeDeliveryCandidate, readCandidate, reconcileFeedback, sendFeedback } from '../src/agents/orca.mjs';
+import { observeBoundCandidate, observeDeliveryCandidate, readCandidate, reconcileFeedback, sendFeedback } from './fixtures/legacy/agents/orca.mjs';
 import { createOrcaRun, recoverOrcaRun, startOrcaWorker } from '../src/agents/worker-dispatch.mjs';
 
 const workflowId = 'pilot-workflow';

@@ -74,21 +74,100 @@ async function apiFetch(route, options = {}) {
   return data;
 }
 
-function renderArtifactCard(artifact) {
+const reviewLabels = { pass: '审查通过', fail: '审查未通过', pending: '审查待核实', waived: '审查已豁免', skipped: '未审（已跳过）' };
+const resultLabels = { pass: '通过', fail: '未通过', pending: '待核实', waived: '已豁免', skipped: '未审' };
+const textValue = value => typeof value === 'string' ? value.trim() : '';
+const isSha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value);
+
+// A receipt without itemized evidence cannot attest to a successful review.
+// Keep earlier versions readable, but never infer checks from free-form summaries.
+function reviewResult(payload) {
+  const checks = Array.isArray(payload.checks) ? payload.checks : [];
+  const expected = new Set(Array.isArray(payload.expectedCriteria) ? payload.expectedCriteria : []);
+  const seen = new Set();
+  const rows = checks.map(check => {
+    const criterion = textValue(check?.criterion);
+    const evidence = textValue(check?.evidence);
+    const valid = criterion && evidence && !seen.has(criterion) && (!expected.size || expected.has(criterion));
+    seen.add(criterion);
+    const result = check?.result === 'fail' ? 'fail' : valid && check?.result === 'pass' ? 'pass' : 'pending';
+    return { criterion: criterion || '未注明验收项', evidence: evidence || '缺少核对证据', result };
+  });
+  for (const criterion of expected) {
+    if (!seen.has(criterion)) rows.push({ criterion, evidence: '缺少逐项结论', result: 'pending' });
+  }
+  let status = 'pending';
+  if (payload.skipped) status = 'skipped';
+  else if (payload.status === 'waived') status = 'waived';
+  else if (payload.status === 'fail' || payload.blocking?.length || rows.some(row => row.result === 'fail')) status = 'fail';
+  else if (payload.status === 'pass' && isSha(payload.sha) && rows.length && rows.every(row => row.result === 'pass')) status = 'pass';
+  return { status, rows };
+}
+
+function reviewCard(artifact, current) {
+  const { payload, runId, assessment: { status, rows } } = artifact;
+  const title = !isSha(payload.sha) ? '历史审查记录（未绑定候选）' : current ? '当前候选审查' : '历史审查记录';
+  const findingRows = (items, blocking) => (items ?? []).map(f => {
+    const location = textValue(f?.path) && [f.path, f.line].filter(Boolean).join(':');
+    const description = [location, f?.trigger, f?.impact, f?.evidence, f?.counterevidence, f?.msg, f?.summary]
+      .map(textValue).filter(Boolean).join(' · ');
+    return el('div', { className: 'ac-item' }, [
+      el('span', { text: description || '发现详情待核实' }),
+      el('span', { className: blocking ? 'pill pill-err' : 'pill pill-info', text: blocking ? '阻塞' : '建议' }),
+    ]);
+  });
+  const details = [payload.round && `第 ${payload.round}/${payload.maxRounds} 轮`, runId && '任务 ' + runId].filter(Boolean);
+  const decision = [textValue(payload.reason), textValue(payload.decidedBy) && '裁决人 ' + payload.decidedBy,
+    textValue(payload.decisionId) && '决定 ' + payload.decisionId].filter(Boolean);
+  return el('div', { className: 'artifact-card review-card' }, [
+    el('div', { className: 'run-card-top' }, [
+      el('strong', { text: title }),
+      el('span', { className: current ? statusPillClass(status) : 'pill pill-info', text: reviewLabels[status] }),
+    ]),
+    el('div', { className: 'board-subtitle', text: details.join(' · ') }),
+    isSha(payload.sha) ? el('code', { className: 'review-sha', text: payload.sha }) : null,
+    decision.length ? el('p', { className: 'review-note', text: decision.join(' · ') }) : null,
+    ...rows.map(row => el('div', { className: 'ac-item' }, [
+      el('div', {}, [el('strong', { text: row.criterion }), el('div', { className: 'review-evidence', text: row.evidence })]),
+      el('span', { className: current ? statusPillClass(row.result) : 'pill pill-info', text: resultLabels[row.result] }),
+    ])),
+    !rows.length ? el('p', { className: 'review-note', text: '缺少逐项审查证据' }) : null,
+    ...findingRows(payload.blocking, true), ...findingRows(payload.advisory, false),
+  ]);
+}
+
+function checklistItem(item, currentReview, tracksReview) {
+  let status = item.status;
+  const details = [({ auto: '自动核验', agent: 'Agent', human: '人工' })[item.source], ...(item.evidenceRefs ?? [])];
+  const review = item.id === 'review' && tracksReview;
+  if (review) {
+    if (!isSha(item.sha) || item.sha !== currentReview?.payload.sha) {
+      details.push(!isSha(item.sha) ? '历史记录未绑定候选' : '缺少当前候选的审查记录');
+      if (status === 'pass') status = 'pending';
+    } else {
+      if (status === 'pass' || (status === 'waived' && currentReview.payload.skipped)) status = currentReview.assessment.status;
+      if (status === item.status && item.note) details.push(item.note);
+    }
+  }
+  return el('div', { className: 'ac-item' }, [
+    el('div', {}, [
+      el('strong', { text: review ? item.title : `${item.id} · ${item.title}` }),
+      el('div', { className: 'board-subtitle', text: details.join(' · ') }),
+    ]),
+    el('span', { className: statusPillClass(status), text: resultLabels[status] ?? status }),
+  ]);
+}
+
+function renderArtifactCard(artifact, currentReview, tracksReview) {
   const { kind, name, version, payload } = artifact;
+  if (kind === 'review') return reviewCard(artifact, artifact === currentReview);
   const header = el('div', { className: 'run-card-top' }, [
     el('strong', { text: `${name} (v${version})` }),
     el('span', { className: 'pill pill-info', text: kind }),
   ]);
 
   if (kind === 'checklist') {
-    const items = (payload.items ?? []).map(item => el('div', { className: 'ac-item' }, [
-      el('div', {}, [
-        el('strong', { text: `${item.id} · ${item.title}` }),
-        el('div', { className: 'board-subtitle', text: `来源：${item.source}${item.evidenceRefs?.length ? ' · ' + item.evidenceRefs.join(', ') : ''}` }),
-      ]),
-      el('span', { className: statusPillClass(item.status), text: item.status.toUpperCase() }),
-    ]));
+    const items = (payload.items ?? []).map(item => checklistItem(item, currentReview, tracksReview));
     return el('div', { className: 'artifact-card' }, [header, ...items]);
   }
 
@@ -99,18 +178,6 @@ function renderArtifactCard(artifact) {
       header,
       el('div', { className: 'board-subtitle', text: summary }),
       el('div', { className: 'step-pills' }, checks),
-    ]);
-  }
-
-  if (kind === 'review') {
-    const line = `第 ${payload.round}/${payload.maxRounds} 轮 · blocking ${payload.blocking?.length ?? 0} · advisory ${payload.advisory?.length ?? 0}`;
-    return el('div', { className: 'artifact-card' }, [
-      header,
-      el('div', { className: 'board-subtitle', text: line }),
-      ...(payload.blocking ?? []).map(f => el('div', { className: 'ac-item' }, [
-        el('span', { text: f.msg ?? f.summary ?? JSON.stringify(f) }),
-        el('span', { className: 'pill pill-err', text: 'BLOCKING' }),
-      ])),
     ]);
   }
 
@@ -173,7 +240,7 @@ async function resolveWaitAction(wait, action) {
   await refreshAll();
 }
 
-function renderWaitCard(wait) {
+function renderWaitCard(wait, review) {
   const card = wait.card ?? { title: `${wait.kind} (${wait.stepId})`, summary: '', actions: wait.kind === 'approval' ? [{ id: 'approve', label: '批准', style: 'primary' }] : [] };
   const buttons = (card.actions ?? []).map(action => el('button', {
     type: 'button',
@@ -181,6 +248,20 @@ function renderWaitCard(wait) {
     text: action.label,
     onClick: () => resolveWaitAction(wait, action).catch(err => window.alert(err.message)),
   }));
+  let reviewNote;
+  if (wait.kind === 'review_risk' || wait.binding?.pr != null && wait.binding?.sha) {
+    const payload = review?.payload;
+    if (payload && payload.sha === wait.binding?.sha) {
+      const { status } = review.assessment;
+      const reason = textValue(payload.reason);
+      reviewNote = el('div', { className: 'review-note' }, [
+        el('span', { className: statusPillClass(status), text: reviewLabels[status] }),
+        reason && !card.summary?.includes(reason) ? el('span', { text: reason }) : null,
+      ]);
+    } else {
+      reviewNote = el('div', { className: 'review-note', text: '缺少当前候选的审查证据，请核对原任务。' });
+    }
+  }
   return el('div', { className: 'wait-card' }, [
     el('div', { className: 'run-card-top' }, [
       el('strong', { text: card.title }),
@@ -188,6 +269,7 @@ function renderWaitCard(wait) {
     ]),
     card.summary ? el('div', { className: 'board-subtitle', text: card.summary }) : null,
     ...decisionTarget(wait).map(text => el('div', {className:'board-subtitle', text})),
+    reviewNote,
     buttons.length ? el('div', { className: 'action-row' }, buttons) : el('p', {text:'缺少可办理的裁决动作，请核对原任务。'}),
   ]);
 }
@@ -232,6 +314,16 @@ async function loadDetail(runId) {
       .catch(err => window.alert(err.message));
   };
 
+  const visibleArtifacts = (view.artifacts ?? []).filter(a => a.kind !== 'decision_card')
+    .map(a => a.kind === 'review' ? { ...a, assessment: reviewResult(a.payload) } : a);
+  // A tree can contain sibling runs with identical SHAs. Artifacts arrive oldest first.
+  const contexts = new Map(view.runs.map(run => [run.runId, run.context]));
+  const reviews = new Map();
+  for (const artifact of visibleArtifacts) {
+    if (artifact.kind === 'review' && isSha(artifact.payload.sha) && contexts.get(artifact.runId)?.sha === artifact.payload.sha) {
+      reviews.set(artifact.runId, artifact);
+    }
+  }
   const treeBox = $('#detail-tree');
   treeBox.replaceChildren(...view.runs.map(run => {
     const steps = view.stepsByRun[run.runId] ?? [];
@@ -240,15 +332,25 @@ async function loadDetail(runId) {
         el('strong', { text: `${run.parentRunId ? '↳ ' : ''}${run.context?.title ?? run.flowType} (${run.runId.slice(0, 8)})` }),
         el('span', { className: statusPillClass(run.status), text: statusLabel(run.status) }),
       ]),
-      el('div', { className: 'step-pills' }, steps.map(s => el('span', { className: statusPillClass(s.status), text: `${s.label} · ${statusLabel(s.status)}` }))),
+      el('div', { className: 'step-pills' }, steps.map(s => {
+        if (s.stageGroup === 'review' && run.context?.reviewPaused) {
+          return el('span', { className: 'pill pill-warn', text: s.label + ' · 等待启用派审' });
+        }
+        if (s.stageGroup === 'review' && s.status === 'completed' && run.context?.requireReview != null) {
+          const status = reviews.get(run.runId)?.assessment.status ?? 'pending';
+          return el('span', { className: statusPillClass(status), text: s.label + ' · ' + resultLabels[status] });
+        }
+        return el('span', { className: statusPillClass(s.status), text: `${s.label} · ${statusLabel(s.status)}` });
+      })),
     ]);
   }));
 
   const openWaits = Object.values(view.waitsByRun ?? {}).flat().filter(w => w.status === 'open' && ['approval', 'review_risk', 'user_input'].includes(w.kind));
-  $('#detail-waits').replaceChildren(...(openWaits.length ? openWaits.map(renderWaitCard) : [el('div', { className: 'board-subtitle', text: '当前无待人工裁决项' })]));
-
-  const visibleArtifacts = (view.artifacts ?? []).filter(a => a.kind !== 'decision_card');
-  $('#detail-artifacts').replaceChildren(...(visibleArtifacts.length ? visibleArtifacts.map(renderArtifactCard) : [el('div', { className: 'board-subtitle', text: '暂无产物记录' })]));
+  $('#detail-waits').replaceChildren(...(openWaits.length ? openWaits.map(w => renderWaitCard(w, reviews.get(w.runId))) : [el('div', { className: 'board-subtitle', text: '当前无待人工裁决项' })]));
+  const cards = [...reviews.values(), ...visibleArtifacts.filter(a => reviews.get(a.runId) !== a)];
+  $('#detail-artifacts').replaceChildren(...(cards.length
+    ? cards.map(a => renderArtifactCard(a, reviews.get(a.runId), contexts.get(a.runId)?.requireReview != null))
+    : [el('div', { className: 'board-subtitle', text: '暂无产物记录' })]));
 
   $('#detail-events').replaceChildren(...(view.events ?? []).slice(-30).reverse().map(ev =>
     el('li', { text: `#${ev.eventSeq} [${ev.eventType}] ${ev.summary}` }),
@@ -290,7 +392,7 @@ async function refreshAll() {
         el('strong', { text: run.context?.title ?? run.externalRef ?? run.flowType }),
         el('span', { className: statusPillClass(run.status), text: statusLabel(run.status) }),
       ]),
-      el('div', { className: 'board-subtitle', text: `${run.repository} · ${run.flowType} · ${run.currentStep ?? '-'}` }),
+      el('div', { className: 'board-subtitle', text: `${run.repository} · ${run.flowType} · ${run.context?.reviewPaused ? '独立审查暂停，等待启用派审' : run.currentStep ?? '-'}` }),
     ])));
   }
 

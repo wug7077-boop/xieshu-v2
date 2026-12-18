@@ -18,10 +18,7 @@ const execFileAsync = promisify(execFile);
 const root = fileURLToPath(new URL('../', import.meta.url));
 const cli = path.join(root, 'bin/xieshu.mjs');
 
-for (const [flowType, fields] of [
-  ['deploy-verify', { sha: 'a'.repeat(40), environment: 'production-eu' }],
-  ['clarification', { topic: 'index', draftVersion: 3, scopeDigest: 'b'.repeat(64) }],
-]) test(flowType + ' approval button submits the fields bound to the selected wait', async () => {
+async function openBoard(view) {
   const nodes = new Map();
   const element = () => ({
     children: [], append(child) { this.children.push(child); }, replaceChildren(...children) { this.children = children; },
@@ -31,10 +28,6 @@ for (const [flowType, fields] of [
     if (!nodes.has(id)) nodes.set(id, element());
     return nodes.get(id);
   }
-  const run = { runId: 'r1', flowType, repository: 'org/app', status: 'waiting' };
-  const binding = { repository: run.repository, ...fields };
-  const wait = { waitId: 'w1', kind: 'approval', status: 'open', binding };
-  const view = { runs: [run], rootRunId: run.runId, stepsByRun: {}, waitsByRun: { r1: [wait] } };
   const writes = [];
   const prompts = [];
   runInNewContext(readFileSync(path.join(root, 'packages/orchestration-board/client/board.js'), 'utf8'), {
@@ -47,6 +40,19 @@ for (const [flowType, fields] of [
   });
   await setImmediate();
   await querySelector('#run-list').children[0].click();
+  assert.ok(!querySelector('#board-message').textContent, querySelector('#board-message').textContent);
+  return { querySelector, writes, prompts };
+}
+
+for (const [flowType, fields] of [
+  ['deploy-verify', { sha: 'a'.repeat(40), environment: 'production-eu' }],
+  ['clarification', { topic: 'index', draftVersion: 3, scopeDigest: 'b'.repeat(64) }],
+]) test(flowType + ' approval button submits the fields bound to the selected wait', async () => {
+  const run = { runId: 'r1', flowType, repository: 'org/app', status: 'waiting' };
+  const binding = { repository: run.repository, ...fields };
+  const wait = { waitId: 'w1', kind: 'approval', status: 'open', binding };
+  const view = { runs: [run], rootRunId: run.runId, stepsByRun: {}, waitsByRun: { r1: [wait] } };
+  const { querySelector, writes, prompts } = await openBoard(view);
   await querySelector('#detail-waits').children[0].children.at(-1).children[0].click();
   assert.equal(writes.length, 0);
   for (const value of Object.values(binding)) assert.ok(prompts[0].includes(String(value)));
@@ -54,6 +60,85 @@ for (const [flowType, fields] of [
   assert.equal(writes.length, 1);
   assert.equal(writes[0].route, 'api/orchestrator/waits/w1/resolve');
   assert.deepEqual(writes[0].body, { ...binding, action: 'approve', decisionId: writes[0].body.decisionId });
+});
+
+const domText = node => [node.textContent, ...node.children.map(domText)].filter(Boolean).join(' ');
+const candidate = 'a'.repeat(40);
+const check = { criterion: 'AC1', result: 'pass', evidence: '导出结果含标题' };
+const review = (payload, version = 1, runId = 'r1') => ({
+  name: 'review', kind: 'review', runId, version, payload: {
+    round: 1, maxRounds: 3, sha: candidate, checks: [check], status: 'pass',
+    blocking: [], advisory: [], ...payload,
+  },
+});
+async function openReview(artifacts, context = {}) {
+  const run = { runId: 'r1', flowType: 'generic', repository: 'org/app', status: 'waiting',
+    context: { sha: candidate, requireReview: true, ...context } };
+  const binding = { repository: run.repository, pr: 12, sha: candidate };
+  const wait = { runId: run.runId, waitId: 'w1', kind: 'approval', status: 'open', binding };
+  const { querySelector, writes } = await openBoard({
+    runs: [run], rootRunId: run.runId, waitsByRun: { r1: [wait] }, artifacts,
+    stepsByRun: { r1: [{ stageGroup: 'review', status: context.reviewPaused ? 'waiting' : 'completed', label: '独立审查' }] },
+  });
+  assert.equal(writes.length, 0);
+  return { wait: domText(querySelector('#detail-waits')), tree: domText(querySelector('#detail-tree')),
+    cards: querySelector('#detail-artifacts').children.map(domText) };
+}
+
+test('看板按运行号与完整候选匹配逐项审查，历史版本和其他任务不能替代当次证据', async () => {
+  const older = review({ sha: 'a'.repeat(39) + 'b' });
+  const other = review({}, 1, 'r2');
+  const first = await openReview([older, other]);
+  assert.match(first.wait, /缺少.*审查/);
+  assert.doesNotMatch(first.wait, /审查通过/);
+  const { wait, cards } = await openReview([older, other, review({
+    advisory: [{ path: 'export.js', line: 8, impact: '可补充说明', private: '不应展示' }],
+  }, 2)]);
+  assert.match(wait, /审查通过/);
+  assert.match(cards[0], new RegExp(candidate));
+  assert.match(cards[0], /AC1.*导出结果含标题/);
+  assert.match(cards[0], /export\.js.*可补充说明/);
+  assert.doesNotMatch(cards[0], /不应展示/);
+  assert.match(cards[1], /历史/);
+});
+
+test('看板区分风险豁免、未审、失败和缺证，保留原结论与裁决归属', async () => {
+  const failed = { ...check, result: 'fail', evidence: '缺少标题' };
+  const report = { checks: [failed], blocking: [{ msg: '未保留标题' }], status: 'fail' };
+  const waived = review({ ...report, status: 'waived', reason: '下个版本处理', decisionId: 'd-42', decidedBy: 'operator' }, 2);
+  const { wait, cards } = await openReview([review(report), waived]);
+  assert.match(wait, /豁免.*下个版本处理/);
+  assert.match(cards[0], /豁免/);
+  for (const field of ['d-42', 'operator', '未通过', '缺少标题', '未保留标题']) assert.ok(cards[0].includes(field));
+  assert.match(cards[1], /历史/);
+  assert.match((await openReview([review(report)])).wait, /审查未通过/);
+  assert.match((await openReview([review({ status: 'waived', skipped: true, checks: [] })])).wait, /未审/);
+  const missing = await openReview([review({ expectedCriteria: ['AC1', 'AC2'] })]);
+  assert.match(missing.cards[0], /AC2.*缺少/);
+  assert.doesNotMatch(missing.wait, /审查通过/);
+  for (const payload of [{ checks: [] }, { checks: [failed] }, { checks: [{ ...check, evidence: '' }] },
+    { checks: [{ ...check, result: 'unknown' }] }, { checks: undefined, sha: undefined, summary: '旧版私有摘要' }]) {
+    const old = await openReview([review(payload)]);
+    assert.doesNotMatch(old.wait, /审查通过/);
+    assert.doesNotMatch(old.cards.join(''), /旧版私有摘要/);
+  }
+});
+
+test('旧清单和未绑定候选的历史审查不显示为通过，派审暂停与人工豁免在步骤中区分', async () => {
+  const checklist = item => ({ kind: 'checklist', name: 'delivery_checklist', runId: 'r1', version: 1,
+    payload: { items: [{ id: 'review', title: '独立审查', source: 'agent', status: 'pass', ...item }] } });
+  const old = await openReview([checklist(), review({ sha: undefined, checks: undefined })]);
+  assert.match(old.cards[0], /历史记录未绑定候选.*待核实/);
+  assert.match(old.cards[1], /历史审查记录/);
+  assert.doesNotMatch(old.cards.join(''), /通过/);
+  assert.match(old.tree, /独立审查 · 待核实/);
+  assert.match((await openReview([], { reviewPaused: true })).tree, /等待启用派审/);
+  const accepted = await openReview([review({ status: 'waived', reason: '暂时保留' }),
+    checklist({ sha: candidate, status: 'waived', source: 'human', note: '暂时保留' })]);
+  assert.match(accepted.tree, /独立审查 · 已豁免/);
+  assert.match(accepted.cards[1], /人工.*暂时保留.*已豁免/);
+  const custom = await openReview([checklist({ title: '人工复核表单' })], { requireReview: undefined });
+  assert.match(custom.cards[0], /人工复核表单.*通过/);
 });
 
 function customSecurityAuditFlow() {

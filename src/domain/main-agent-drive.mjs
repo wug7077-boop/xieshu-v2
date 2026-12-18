@@ -113,7 +113,7 @@ export function mainAgentDrive({thread, events = [], requests = [], investigatio
     return state('WAITING_HUMAN', '等待当前候选的人工合并批准', {waiting: {kind: 'merge-approval', pr: delivery.pr, sha: delivery.sha}});
   }
   if (delivery?.state === 'active' && phase === 'awaiting-review-risk-decision') {
-    return state('WAITING_HUMAN', '等待维护者对审查停损候选做风险接受放行或取消拆单',
+    return state('WAITING_HUMAN', '审查停损候选等待维护者裁决，可接受风险、打回返修或取消交付',
       {waiting: {kind: 'review-risk-decision', sha: delivery.sha}});
   }
 

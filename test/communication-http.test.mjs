@@ -506,12 +506,13 @@ test('startup compares pending communication and open requests independently of 
   const submit = () => hook('UserPromptSubmit', {prompt: ''});
   const agent = {role: 'agent', session};
   const user = {role: 'user', entry: 'workbench'};
-  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
+  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /历史续办记录/);
   for (const itemId of ['review', 'report']) {
     db.putThreadDriveSnapshot(id, {intakeRunId: 'run', observedAt: Date.now(), tracking: {mode: 'active'},
       ready: [{id: itemId}]});
     assert.deepEqual(service.events(id).driveState.pending.map(item => item.id), ['continuation:' + itemId + ':ready']);
-    assert.match((await submit()).hookSpecificOutput.additionalContext, /communication continuation/);
+    assert.match((await submit()).hookSpecificOutput.additionalContext, /历史续办记录/);
+    assert.match((await hook('Stop')).systemMessage, /历史续办记录/);
     await hook('SessionStart');
   }
   const approval = {repository, issue: 7, decisionId: 'original', revision: 'a'.repeat(64)};
@@ -519,7 +520,7 @@ test('startup compares pending communication and open requests independently of 
   const {request} = service.request(id, {operationKey: 'ask', kind: 'clarification', question: '确认定稿？',
     target: {kind: 'issue-approval', id: approval.decisionId}}, agent);
   // 没有未读事件，只有工作台的待答清单发生变化。
-  assert.match((await submit()).hookSpecificOutput.additionalContext, /communication continuation/);
+  assert.match((await submit()).hookSpecificOutput.additionalContext, /历史续办记录/);
 
   db.putIssueApprovalDecision({...approval, decisionId: 'revised', revision: 'b'.repeat(64)}, 'original');
   assert.throws(() => service.answer(id, request.requestId, {operationKey: 'late', answer: {text: '确认'}}, user),
@@ -559,20 +560,19 @@ test('first internal mail after SessionStart delivers changed continuation work 
   const hook = async (eventName, payload = {}) => (await runCommunicationHook({agent: 'codex', eventName, env,
     payload: {session_id: 'native', ...payload}})).output;
   const mail = () => hook('UserPromptSubmit', {prompt: '──── From: WORKER (worker_done) ────\n投递反馈'});
-  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
+  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /历史续办记录/);
   db.putThreadDriveSnapshot(thread.threadId, {intakeRunId: 'run', observedAt: Date.now(),
     tracking: {mode: 'active'}, ready: [{id: 'review'}]});
-  assert.match((await mail()).hookSpecificOutput?.additionalContext ?? '', /communication continuation/);
-  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /communication continuation/);
+  assert.match((await mail()).hookSpecificOutput?.additionalContext ?? '', /历史续办记录/);
+  assert.match((await hook('SessionStart')).hookSpecificOutput.additionalContext, /历史续办记录/);
   assert.deepEqual(await mail(), {});
   assert.deepEqual(service.events(thread.threadId).events, []);
 
-  // A ready verify-merge continuation item surfaces the direct continuation-verify command with matching API.
   db.putThreadDriveSnapshot(thread.threadId, {intakeRunId: 'run', observedAt: Date.now(),
     tracking: {mode: 'active', items: []}, ready: [{id: 'child:verify', verifyMerge: true}]});
   const verifyContext = (await mail()).hookSpecificOutput?.additionalContext ?? '';
-  assert.match(verifyContext, /bin\/project\.mjs' communication continuation-verify /);
-  assert.match(verifyContext, new RegExp(`--api '${listening.url.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}' --item 'child:verify'`));
+  assert.match(verifyContext, /历史待办 child:verify/);
+  assert.doesNotMatch(verifyContext, /communication continuation/);
   assert.doesNotMatch(verifyContext, /npm --prefix/);
 });
 
@@ -1331,7 +1331,7 @@ test('configuration HTTP reads shadow state and rejects all writes before author
   const cases = [
     ['global', {}, {'orca.worktreeDisplayName': false}, 'orca.worktreeDisplayName'],
     ['project', {repository}, {'clarification.enabled': true}, 'clarification.enabled'],
-    ['container', {repository, containerId: configContainerId}, {'candidates.dualCandidate': true}, 'candidates.dualCandidate'],
+    ['container', {repository, containerId: configContainerId}, {'admission.requireApprovedRevision': true}, 'admission.requireApprovedRevision'],
   ];
   const counts = () => ['global_config', 'project_config', 'container_config_overrides', 'change_stream', 'command_receipts']
     .map(table => db.prepare(`SELECT count(*) AS n FROM ${table}`).get().n);
@@ -1791,8 +1791,13 @@ test('AC1, AC2, AC7: GET /v1/config/* returns scope-appropriate fields while POS
   const projectWrite = await post(full, 'config/project', {
     operationKey: 'ac7-project', repository, expectedRevision: 0, set: {'review.maxReviewRounds': 5},
   });
+  for (const set of [{'candidates.dualCandidate': true}, {candidates:{dualCandidate:true}}]) {
+    const retired = await post(full, 'config/container', {operationKey:'retired-' + Object.keys(set)[0],
+      repository, containerId: configContainerId, expectedRevision:0, set});
+    assert.equal(retired.status, 410);
+  }
   const containerWrite = await post(full, 'config/container', {
-    operationKey: 'ac7-container', repository, containerId: configContainerId, expectedRevision: 0, set: {'candidates.dualCandidate': true},
+    operationKey: 'ac7-container', repository, containerId: configContainerId, expectedRevision: 0, set: {'admission.requireApprovedRevision': true},
   });
   assert.equal(globalWrite.status, 200);
   assert.equal(projectWrite.status, 200);
@@ -1964,4 +1969,98 @@ test('GET /v1/threads/:id attaches read-only codeGovernanceSummary matched by 40
   assert.equal(conflictView.codeGovernanceSummary.report, null, 'stale gate-report for cleanSha must never be shown for bypassedSha');
   assert.ok(conflictView.codeGovernanceSummary.conflicts.some(c => c.code === 'binding-mismatch' && c.field === 'tier'));
   assert.ok(conflictView.codeGovernanceSummary.conflicts.some(c => c.code === 'unapproved-waiver' && c.waiverId === 'w-unapproved-bypass'));
+});
+test('默认守护进程仅回读委托，合并与风险裁决转到编排看板', async t => {
+  const {startXieshuDaemon} = await import('../src/control/orchestrator/daemon.mjs');
+  const home = await mkdtemp(path.join(os.tmpdir(), 'communication-kernel-'));
+  t.after(() => rm(home, {recursive: true, force: true}));
+  const {createOrcaSessionAdapter, createGitHubDeliveryAdapter} = await import('../src/control/orchestrator/index.mjs');
+  const sha = 'a'.repeat(40);
+  let severity = 'advisory';
+  const adapters = {
+    orca: createOrcaSessionAdapter({transport: {
+      async spawnSession({role}) { return {sessionId: role + '-' + severity, worktreePath:home, branch:'test'}; },
+      async observeSession({role}) {
+        return role === 'reviewer' ? {state:'review-done', reportId:'rev', findings:[{severity, msg:'check'}], summary:'summary'}
+          : {state:'candidate', sha};
+      },
+      async releaseSession() { return {ok:true}; },
+    }}),
+    github: createGitHubDeliveryAdapter({client:{
+      async readBaseSha() { return '0'.repeat(40); },
+      async checkPathPolicy() { return {ok:true}; },
+      async pushBranch() { return {head:sha}; },
+      async findOpenPullRequest() { return null; },
+      async createPullRequest() { return {pr:17, head:sha, url:'https://github.com/acme/demo/pull/17'}; },
+      async getPullRequest() { return {pr:17, state:'open', merged:false, head:sha}; },
+      async readChecks({baseSha, attempt, ...binding}) {
+        return {...binding, status:'passed', runId:1001, attempt:attempt ?? 1, baseSha, checks:[{name:'ci',status:'pass'}]};
+      },
+    }}),
+  };
+  const daemon = await startXieshuDaemon({filename: path.join(home, 'registry.sqlite'), port: 0, startScheduler: false, adapters});
+  t.after(() => daemon.close());
+  const {store, url: api} = daemon;
+  const profile = {repository, baseBranch: 'main', workflow: 'ci.yml', job: 'checks', allowedPaths: ['src/a']};
+  store.put({state: 'active', profile, repositoryId: 9, onboardPlan: 'plan'});
+  const thread = communicationService(store).bind({repository, issue: 7, session});
+  const {threadId} = thread;
+  const intakeRunId = 'v2-' + threadId;
+  store.putCommunicationThread({...thread, continuation: {intakeRunId, sessionId: session}});
+  function client(role, extra = {}) {
+    const env = {XIESHU_COMMUNICATION_HOME: path.join(home, role)};
+    grantAccess(store, {role, repository, api, env, ...extra});
+    const {token} = machineCredential(role, extra.session, env);
+    return communicationClient(api, {token, session: extra.session});
+  }
+  const workbench = client('workbench');
+  const agent = client('agent', {threadId, session});
+  await agent.delegations(threadId);
+  await assert.rejects(agent.delegate(threadId, {}), {status: 405});
+
+  const kernel = store.orchestrator;
+  const {token} = machineCredential('workbench', undefined, {XIESHU_COMMUNICATION_HOME: path.join(home, 'workbench')});
+  for (const [kind, route] of [['approval','merge-approvals'], ['review_risk','review-risk-acceptances']]) {
+    severity = kind === 'approval' ? 'advisory' : 'blocking';
+    const {runId} = daemon.orchestrator.startRun({repository, externalRef:'issue:7', flowType:'single-pr-delivery',
+      input:{issue:7, maxReviewRounds:1}});
+    assert.equal(kernel.getRun(runId).threadId, threadId);
+    for (let i=0; i<35 && !kernel.listOpenWaits({runId}).length; i++) await daemon.orchestrator.tick();
+    assert.equal(kernel.listOpenWaits({runId})[0]?.kind, kind, JSON.stringify(kernel.getRun(runId).error));
+    const before = await workbench.view(threadId);
+    assert.equal(before.decisionTarget, 'orchestration');
+    assert.equal(before.driveState.decision.runId, runId);
+    await agent.confirmRead(threadId, before.thread.lastSequence, {role:'agent', session});
+    for (const view of [await workbench.view(threadId), await workbench.events(threadId, 0)]) {
+      assert.deepEqual(view.availableActions, []);
+      assert.equal(view.decisionTarget, 'orchestration');
+      assert.equal(view.driveState.waiting.sha, sha);
+    }
+    assert.equal((await agent.view(threadId)).decisionTarget, undefined);
+    const retired = await fetch(api + '/v1/threads/' + threadId + '/' + route, {
+      method: 'POST', headers: {authorization: 'Bearer ' + token, 'content-type':'application/json'}, body: '{}',
+    });
+    assert.equal(retired.status, 410);
+    assert.equal((await retired.json()).code, 'decision-moved');
+    const {context} = kernel.getRun(runId);
+    kernel.updateRun(runId, {context:{...context, issue:8}});
+    assert.equal((await workbench.view(threadId)).decisionTarget, undefined);
+    kernel.updateRun(runId, {context});
+    const other = kernel.createRun({flowType:'single-pr-delivery', repository, threadId, context});
+    assert.equal((await workbench.view(threadId)).decisionTarget, undefined);
+    kernel.updateRun(other.runId, {status:'cancelled'});
+    const unbound = kernel.createRun({flowType:'single-pr-delivery', repository:'elsewhere/example',
+      externalRef:'issue:7', context, status:'cancelled'});
+    assert.equal(unbound.threadId, null);
+    assert.equal((await workbench.view(threadId)).decisionTarget, 'orchestration');
+    kernel.updateRun(runId, {context:{...context, sha:'b'.repeat(40)}});
+    assert.equal((await workbench.view(threadId)).decisionTarget, undefined);
+    kernel.updateRun(runId, {context});
+    kernel.cancelOpenWaits(runId);
+    store.putThreadDriveSnapshot(threadId, {intakeRunId, observedAt:Date.now(), engineVersion:'v2',
+      delivery:{state:'active',phase:'awaiting-approval',pr:17,sha}});
+    assert.equal((await workbench.view(threadId)).decisionTarget, undefined);
+    daemon.orchestrator.cancelRun(runId);
+    await daemon.orchestrator.tick();
+  }
 });

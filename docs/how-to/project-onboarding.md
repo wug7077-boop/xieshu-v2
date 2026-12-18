@@ -24,25 +24,24 @@ npm run project -- watch --interval 300
 
 受管仓库每次接新任务前实时核对就绪条件。已登记的任务可用原清单和原命令续办。在途候选仍按当前 workflow 和候选自身的 CI 取证；候选失败沿用原返修流程。登记库默认为 `~/.local/state/xieshu/projects/registry.sqlite`。控制端不扫描 Git 目录选库。同一控制端的管理 CLI、交付 CLI 和工作台应共用该状态，也可统一用 `XIESHU_PROJECT_STATE` 指定可信控制树上的绝对路径。`npm run project -- profile owner/repo` 可重新取得当前登记的清单快照路径。
 
-协枢 V2 自身作为受管项目时，目标是 `wug7077-boop/xieshu-v2` 的 `main`，必需检查使用 `.github/workflows/check.yml` 中的 `delivery-checks`。从工单开工前，用 `npm run project -- profile wug7077-boop/xieshu-v2` 获取当前登记的产品仓清单，再在「项目接入」中核对本轮允许修改的路径。
+协枢 V2 自身作为受管项目时，目标是 `wug7077-boop/xieshu-v2` 的 `main`，必需检查使用 `.github/workflows/check.yml` 中的 `delivery-checks`。从工单开工前，用 `npm run project -- profile wug7077-boop/xieshu-v2` 获取当前登记的产品仓清单，在「项目接入」核对当前保护路径和容器拒绝项。
 
-### 预览和切换工单准入
+### 预览和核对工单准入
 
 ```sh
 npm run project -- issue-preview owner/repo 18
 npm run project -- issue-policy owner/repo required
-npm run project -- issue-policy owner/repo off
 ```
 
 预览可在接入前运行，读取开放或已关闭 GitHub Issue 的正文和可选方案。返回 `ready` 或 `needs-attention`，可据工单现有写法核对原因。已关闭工单可用来确认格式，新开工仍要求工单开放。预览只读 GitHub，准入模式的切换只写控制端项目登记。
 
 在「工单管理」按项目翻页、搜索本页或输入工单号，核对预览、相对已批准版本的逐字段差异及当前决定。页面回读不附带宿主会话。确认定稿绑定仓库、工单号和当前修订，内容变化后需要重新核对。「项目配置」管理修订准入。已启用定稿准入的单 PR 项目在接单、巡检有效且工单版本已经批准时，可从工单页确认启动真实交付。回执不明时先回读原请求。
 
-项目通过接入验收后可设置 `required` 或 `off`。设置优先于项目清单里的 `issueAdmission`，同时适用于单 Issue 和双切片开工。`required` 在新登记前检查内容，`off` 关闭这一项检查。两种模式都遵循项目的暂停、退出和已有交付门禁。已经登记的任务沿原 Run 和任务卡续办。卸载仍须排空在途工作，历史保留，重接时由新接入配置决定准入模式。
+单 PR 交付开工前始终核对工单内容。历史配置中的 `off` 不再生效，`issue-policy` 仅接受 `required`。需要锁定已批准的修订时，另行启用 `admission.requireApprovedRevision`。已登记任务沿原 Run 和任务卡续办。
 
 ### 暂停与卸载
 
-退出时先暂停接单，再用 `doctor` 核对在途任务、待核对启动和工作树写入占用。切片写入由原收集 Workflow 续办。待发布的已完成收集 Run 可以继续发布，候选合并仍须核对登记的 CI 版本。发布未合并时保留原收集记录，也可使用 `discard-slices <仓库> <Workflow ID> <Run ID>` 明确放弃发布。等待写入占用按原操作释放后，再生成清理计划。
+退出时先暂停接单，再用 `doctor` 核对在途任务、待核对启动和工作树写入占用。旧双切片不再开放收集或发布。若遗留收集记录阻碍排空，确认原任务已暂停且无在途子任务后，用 `discard-slices <仓库> <Workflow ID> <Run ID>` 明确放弃历史记录的发布。等待写入占用按原操作释放后，再生成清理计划。
 
 ```bash
 npm run project -- pause owner/repo
@@ -62,7 +61,7 @@ npm run workbench -- --profile project-admin
 
 真实交付页从同源的 `GET /xieshu/projects/api/repositories` 读取登记中的仓库全名数组。项目详情和管理操作继续使用 `/xieshu/projects/api/projects`。
 
-工作台经服务端请求 4330 保存三层配置（`POST /v1/config/{global,project,container}`）、Agent 配置（`POST /v1/agents/profiles`）和项目暂停（`POST /v1/projects/pause`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify`、`governance-dispatch` 沿用本机 CLI。[工作台写入与凭据](../reference/dsh-plugins.md#工作台普通配置写入)
+工作台经服务端请求 4330 保存三层配置（`POST /v1/config/{global,project,container}`）、Agent 配置（`POST /v1/agents/profiles`）和项目暂停（`POST /v1/projects/pause`）。启动器用 `XIESHU_COMMUNICATION_API` 和 `XIESHU_WORKBENCH_CREDENTIAL` 配置控制端地址与宿主凭据。遇到 HTTP 503 时保留 `operationKey` 核对回执。`injection apply`、`git-hooks`、`smoke` 及 `onboard`、`offboard`、`apply`、`verify` 沿用本机 CLI。[工作台写入与凭据](../reference/dsh-plugins.md#工作台普通配置写入)
 
 ### 容器配置工作台与本地 CLI
 
@@ -119,7 +118,7 @@ npm run --silent project -- injection apply owner/repo
 
 项目级 Git Hook 有安装需求时，在源仓 Git 公共目录安装一套 `pre-commit` 与 `pre-push`，覆盖带任务绑定的受管任务树。需求由项目和可写容器有效配置决定，只读验收容器不要求安装。源仓已有外部 hook 或外部 `core.hooksPath` 时，清单会报告冲突。
 
-在已登记仓库的任意 Git 子目录中可运行以下命令。将 `~/.local/bin` 加入 `PATH`，也可直接使用 `~/.local/bin/xieshu`。共享底座向三端同步注入 `xieshu-flow` 与 `xieshu-governance` 两个 Skill（后者条目 ID 为 `governance-skill-{claude,codex,antigravity}`，固化代码治理、新增门禁 5 步规范、解清单冲突走 `apply-manifest` 与文档治理命令）。Codex 会话按客户端的 `/hooks` 提示审阅新装或变更的 Hook。
+在已登记仓库的任意 Git 子目录中可运行以下命令。将 `~/.local/bin` 加入 `PATH`，也可直接使用 `~/.local/bin/xieshu`。共享底座向三端同步注入 `xieshu-flow`、`xieshu-governance` 和 `xieshu-quality`。治理技能（条目 ID 为 `governance-skill-{claude,codex,antigravity}`）说明门禁变更的验收条件、通过 `apply-manifest` 解决清单冲突的方法和文档治理命令。Codex 会话按客户端的 `/hooks` 提示审阅新装或变更的 Hook。
 
 ```sh
 xieshu status
@@ -209,11 +208,11 @@ xieshu governance verify --ci --timing pr-ci --report main/gate-report.json \
 
 ### 文档治理检查与补齐
 
-文档治理台账已正式收口至统一「治理中心」（`/xieshu/repo-governance/`）单仓 **Tab 2「文档治理台账」**；访问旧 `/xieshu/governance/` 时返回 308 跳转至 `/xieshu/repo-governance/`，前端已与 `governance-worker` 解绑。Tab 2 顶部呈现文档类协枢注入状态条（`xieshu-flow` / `xieshu-governance` 技能、仓内共用治理规则段、入口与专题规则）与最近合入治理提交摘要，下方按 5 个治理分区（常驻入口 / 治理与规则 / 活文档 / 冻结与草稿 / 待治理与异常）呈现真实台账、预算进度条（含 `docs/explanation/` 45 KB 预算）、断链直定位（接通停用文档 `forbidden-target`）与 `docs/other/` 积压，并将只读冻结的 `docs/history/` 排除出 160 份硬上限；勾选待治项可联动入口 ② 生成 GitHub 预填治理工单（零后端写凭据）或入口 ③ 按 `(repository, selectionDigest)` 防重唤起本仓原生 Orca 会话。
+在「治理中心」单仓的「文档治理台账」查看检查结果。旧地址 `/xieshu/governance/` 自动跳转到治理中心。
 
-控制端仍保留独立 CLI 入口与历史 `documentGovernance` Workflow 重放兼容；如需通过 CLI 执行治理派发与回读，可独立运行 `npm run project -- governance-worker`，配合 `governance-dispatch` 与 `governance-progress` 办理（工作台启动器不再拉起 `governance-worker`）。
+通过以下命令预览计划、在独立工作树应用计划和复核本地结果。
 
-原治理会话保留供审阅。若要卸载项目，先结束原会话，再用既有 `writer release` 核对释放。参数中的切片 ID 为 `governance`，操作 ID 为迁移计划 ID，Workflow ID 和工作树 identity 可从 `governance-progress` 回读。
+旧治理会话仅供审阅。退出项目前先核对原会话、工作树和写入权，避免重复派工。
 
 ```sh
 npm run project -- governance owner/repo
@@ -223,7 +222,7 @@ npm run project -- governance-local /path/to/worktree
 
 第一条命令只读。维护者确认计划后，用第二条在目标提交的干净独立工作树执行迁移、改写可识别的 Markdown 引用和生成缺失规则。执行前重验项目、基线和计划 ID。计划有冲突时，从面板复制 Agent 任务，核对重名文件、复杂链接和生成入口。第三条读取工作树已提交的 HEAD，适用于迁移 PR 合并前复核。合并之后再核对主线目录。
 
-项目的规则放在 `docs/document-governance.md`，任务卡、工单、分诊和领域规则放在 `docs/agents/`。无对应落点的旧文档迁入 `docs/other/`。工作台可核对 GitHub 模板或本地 `.scratch/` 布局，同时保留既有仓库已有的工单说明文案。采用 GitHub tracker 时，需求经协枢需求澄清与工单定稿发布为 GitHub Issue，按工单预览与维护者批准后沿既有 GitHub Issue 单 PR 自动交付流程办理登记、派发、PR 与合并；采用本地 Markdown tracker 时，任务记录随仓库维护在 `.scratch/`，不经由 GitHub Issue 预览与登记入口。[目录与维护规则](../document-governance.md)
+项目的规则放在 `docs/document-governance.md`，任务卡、工单、分诊和领域规则放在 `docs/agents/`。无对应落点的旧文档迁入 `docs/other/`。工作台可核对 GitHub 模板或本地 `.scratch/` 布局，同时保留既有仓库已有的工单说明文案。治理预览可识别并更新未改动的上一版共用规则段，项目自定义段仍提示冲突。采用 GitHub tracker 时，工单写清目标、范围和验收条件，方案按需附上，由维护者确认开工。采用本地 Markdown tracker 时，任务记录随仓库维护在 `.scratch/`，不经由 GitHub Issue 预览与登记入口。[目录与维护规则](../document-governance.md)
 
 在「项目接入」可以搜索仓库、按状态筛选。项目详情列出当前步骤、目标分支与基线、可信清单摘要、精确路径、管理 PR 与候选 SHA，以及验证和运行依赖证据。「巡检筛选结果」刷新当前筛选中各页仍受管的项目。页面支持逐仓库确认接入、停用接单、生成并提交卸载计划，及输入开放 PR 编号和完整 SHA 验收接入。管理 PR 由维护者在 GitHub 合并，页面随后可核对回执。页面操作与上述 CLI 共用同一份状态。
 

@@ -114,7 +114,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
   }
 
   function setIssuePolicy(repository, mode) {
-    if (mode !== 'required' && mode !== 'off') fail('工单准入模式须为 required 或 off');
+    if (mode !== 'required') fail('单 PR 交付必须校验工单格式，issue-policy off 已退役');
     return store.transaction(() => {
       const project = requireProject(repository);
       if (!['active', 'paused'].includes(project.state)) fail('项目接入验收后才可配置工单准入');
@@ -444,11 +444,7 @@ export function projectLifecycle(store, {request = api, readOperations = inspect
       if (legacy) {
         project.health = {...health, checks: health.checks.filter(check => check.name !== 'Temporal')};
       }
-      const issuePolicy = project.issuePolicy !== undefined
-        ? {value: project.issuePolicy, source: 'project'}
-        : project.profile.issueAdmission !== undefined
-          ? {value: project.profile.issueAdmission, source: 'profile'}
-          : {value: 'off', source: 'default'};
+      const issuePolicy = {value: 'required', source: 'single-pr-delivery'};
       const requireApprovedRevision = issueRevisionAdmissionSetting(store, repo);
       return {project, profileDigest: projectDigest(project.profile), stale: !health || legacy || Date.now() - Date.parse(health.checkedAt) > maxAgeMs,
         outstanding: [...store.operations(repo).filter(held), ...(project.writers ?? [])], plans: store.plans(repo),

@@ -5,16 +5,11 @@ import { isValidRepository } from './project.mjs';
 import { AGENT_STOP_REASONS } from './main-agent-drive.mjs';
 
 export const COMMUNICATION_SCHEMA_VERSION = 1;
-// 调查事件沿同一决定串在任务对话里：一张审批卡，其后是控制端追加的批准、派发与结果回执。
-export const COMMUNICATION_EVENT_TYPES = Object.freeze(['draft.submitted', 'message.recorded', 'input.requested', 'input.resolved',
-  'input.closed', 'worker.reported', 'worker.received', 'worker.alerted', 'investigation.previewed', 'investigation.approved',
-  'investigation.dispatched', 'investigation.recorded', 'agent.paused', 'agent.stopped', 'claim-overdue', 'review.reported', 'delivery.changed']);
 export const REQUEST_KINDS = Object.freeze(['clarification', 'choice']);
 export const CLOSE_REASONS = Object.freeze(['withdrawn', 'replaced', 'target-invalid']);
 // 用户事件保留实际入口，外部来源另记 principal。
 export const USER_ENTRIES = Object.freeze(['workbench', 'main-agent']);
 export const REFERENCE_KINDS = Object.freeze(['investigation-decision', 'issue-approval']);
-export const REQUEST_STAGES = Object.freeze(['open', 'saved', 'read', 'result', 'closed']);
 export const SESSION_ID_PATTERN = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const IDENTIFIER_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]*$/;
 const TASK_ID_PATTERN = /^[a-z0-9][a-z0-9-]{0,127}$/;

@@ -113,54 +113,20 @@ function payloadOf(event) {
 const publicEvent = ({ content, ...event }) => event;
 const openRequestsOf = requests => requests.filter(request => request.state === 'open');
 
-export function continuationCommunicationFacts(store, thread, registration, plan) {
-  const { threadId, sessionId, readSequence, repository } = thread;
-  const events = store.communicationEvents(threadId);
-  const { requests } = projectCommunication(events);
-  const byId = new Map(requests.map(request => [request.requestId, request]));
-  const eligible = request => request?.actor.session === sessionId && request.actor.role === 'agent';
-  const current = request => {
-    if (!request.target) return true;
-    const state = referenceState(store, repository, request.target);
-    return state?.current && state.revision === request.target.revision;
-  };
-  const authorities = {};
-  for (const step of plan.steps) {
-    const authorization = step.authorization;
-    if (!authorization) continue;
-    const request = byId.get(authorization.requestId);
-    if (eligible(request) && request.resolution?.actor.role === 'user' && request.answer?.type === 'choice' &&
-        request.answer.option === authorization.option && current(request)) {
-      authorities[step.id] = { requestId: request.requestId, sequence: request.resolution.sequence, at: request.resolution.at };
-    }
-  }
-  if (!plan.replies) return { authorities, requests: [] };
-  const results = new Map();
-  for (const event of events) {
-    const replyTo = (event.message ?? event.draft)?.replyTo;
-    if (replyTo && eligible(event) && !results.has(replyTo)) {
-      results.set(replyTo, { sequence: event.sequence, eventId: event.eventId, at: event.at, operationKey: event.operationKey });
-    }
-  }
-  const openAtRegistration = new Set(registration.openRequestIds);
-  return { authorities, requests: requests.filter(request => eligible(request) &&
-    (request.sequence > registration.startSequence || openAtRegistration.has(request.requestId)))
-    .map(request => {
-      const answer = request.resolution?.actor.role === 'user' && events[request.resolution.sequence - 1];
-      const sequence = answer?.sequence;
-      return { id: request.requestId, sequence: request.sequence, closed: request.state === 'closed' || !current(request),
-        ...(answer && { answer: { sequence, eventId: answer.eventId, at: answer.at },
-          ...(sequence <= readSequence && { result: results.get(sequence) }) }) };
-    }) };
-}
-
 // 可信控制端持有事项线程与事件序列。每次写入在一个事务内核对绑定、幂等与当前入口。
 export function communicationService(store, {
   now = () => new Date().toISOString(), monotonicNow = () => performance.now(), storePath, run, observer, readMerge,
-  mergeApprovals = null,
-  reviewRiskAcceptances = null,
+  kernelDecisions = false,
   codeGovernanceSummary,
 } = {}) {
+  function decisionActions(thread, capabilities, driveState, actor, auth) {
+    const actions = state => availableActionsFor(thread, capabilities, state, actor, auth);
+    const availableActions = actions(driveState);
+    if (!kernelDecisions) return {availableActions};
+    const local = availableActions.filter(action => !['merge-approval', 'review-risk-acceptance'].includes(action));
+    const canDecide = driveState.decision && actions({state: 'WAITING_HUMAN', waiting: driveState.decision}).length;
+    return {availableActions: local, ...(canDecide && {decisionTarget: 'orchestration'})};
+  }
   const channel = () => operatorInteractionChannel(store);
   const reportBackoff = new Map();
 
@@ -231,7 +197,7 @@ export function communicationService(store, {
     if (!deliveryLaunch && store.hasDeliveryReservation(subject.threadId)) {
       throw communicationError(409, 'thread-bound', '该工单已为交付会话预留');
     }
-    if (!deliveryLaunch && subject.instanceId && threadBusiness(store, subject).businessType === 'acceptance') {
+    if (subject.instanceId && threadBusiness(store, subject).businessType === 'acceptance') {
       throw communicationError(409, 'thread-bound', '只读验收线程由原登记的 Orca 会话接入');
     }
     const blocker = store.communicationSessionBlocker(sessionId, subject);
@@ -336,7 +302,7 @@ export function communicationService(store, {
     const events = store.communicationEvents(thread.threadId);
     const { requests, lastSequence, pending } = projectCommunication(events, { readSequence: thread.readSequence });
     const delegations = reportDelegations(store, thread);
-    const {agentStopped, ...driveState} = communicationDrive(store, {thread, events, requests, delegations, now: Date.parse(now())});
+    const {agentStopped, ...driveState} = communicationDrive(store, {thread, events, requests, delegations, now: Date.parse(now()), kernelDecisions});
     return {events, requests, lastSequence, pending, delegations, driveState, agentStopped};
   }
 
@@ -466,7 +432,65 @@ export function communicationService(store, {
     })};
   }
 
+  // Historical intake replay only. The daemon binds a Run to an existing issue thread.
+  function legacyLaunchBindings() {
+    return {
+      reserveLaunchOwner({repository, issue, workflowId}, starter) {
+        const subject = communicationThreadId(repository, {issue});
+        if (subject.threadId !== workflowId) throw new Error('工单登记与任务对话不符');
+        return store.transaction(() => {
+          if (store.hasDeliveryReservation(workflowId)) return null;
+          const existing = store.communicationThread(workflowId);
+          if (existing) {
+            if (existing.repository !== subject.repository || existing.issue !== issue) {
+              throw communicationError(409, 'thread-subject-conflict', '已有线程与本工单的归属不符');
+            }
+            return existing.sessionId;
+          }
+          registered(subject.repository);
+          const sessionId = starter && normalizeSessionId(starter);
+          if (sessionId && !store.communicationSessionBlocker(sessionId, subject)) return bindThread(subject, sessionId).sessionId;
+          store.reserveDeliveryThread(subject);
+          return null;
+        });
+      },
+
+      bindLaunchedIssue({ repository, issue, session, runId, coordinatorSession, expectedSession, workflowId,
+        projectId, containerId, instanceId }, { api, env }) {
+        if (projectId || containerId || instanceId) throw communicationError(410, 'acceptance-retired', '只读验收实例仅供回读');
+        const worker = normalizeSessionId(session);
+        const coordinator = coordinatorSession && normalizeSessionId(coordinatorSession);
+        const expected = expectedSession && normalizeSessionId(expectedSession);
+        const operationKey = validateOperationKey('issue-start:' + runId);
+        const actor = { role: 'control' };
+        return store.transaction(() => {
+          const subject = resolveSubject({repository, issue});
+          if (workflowId && workflowId !== subject.threadId) throw new Error('原登记与任务对话不符');
+          const reserved = store.hasDeliveryReservation(subject.threadId);
+          const sessionId = !reserved && coordinator && !store.communicationSessionBlocker(coordinator, subject) ? coordinator : worker;
+          const thread = store.communicationThread(subject.threadId) ?? bindThread(subject, sessionId, {deliveryLaunch: true});
+          registered(subject.repository);
+          if (thread.repository !== subject.repository || thread.issue !== issue) {
+            throw communicationError(409, 'thread-subject-conflict', '已有线程与本工单的归属不符');
+          }
+          if ((reserved && thread.sessionId !== worker) || (expected && thread.sessionId !== expected)) {
+            throw communicationError(409, 'thread-bound', '原主会话绑定已变化，等待核对续办身份');
+          }
+          if (thread.sessionId === worker || thread.sessionId === coordinator) {
+            grantAccess(store, {role: 'agent', repository: subject.repository, threadId: thread.threadId,
+              issue, session: thread.sessionId, api, env}, {inTransaction: true});
+          }
+          const content = normalizeMessage({text: '工单已派发到 Orca，任务对话已接入。'});
+          const launch = command(thread, actor, operationKey, 'message.recorded', content, () =>
+            receipt(append(thread, 'message.recorded', operationKey, actor, content, {message: content})));
+          return {...launch, sessionId: thread.sessionId};
+        });
+      },
+    };
+  }
+
   return {
+    ...(!kernelDecisions && legacyLaunchBindings()),
     observer,
     hasCodeGovernanceSummary: true,
     grant: key => store.communicationGrant(key),
@@ -507,67 +531,6 @@ export function communicationService(store, {
         const subject = resolveSubject(input);
         authorize?.(subject);
         return bindThread(subject, sessionId);
-      });
-    },
-
-    reserveLaunchOwner({repository, issue, workflowId}, starter) {
-      const subject = communicationThreadId(repository, {issue});
-      if (subject.threadId !== workflowId) throw new Error('工单登记与任务对话不符');
-      return store.transaction(() => {
-        if (store.hasDeliveryReservation(workflowId)) return null;
-        const existing = store.communicationThread(workflowId);
-        if (existing) {
-          if (existing.repository !== subject.repository || existing.issue !== issue) {
-            throw communicationError(409, 'thread-subject-conflict', '已有线程与本工单的归属不符');
-          }
-          return existing.sessionId;
-        }
-        registered(subject.repository);
-        const sessionId = starter && normalizeSessionId(starter);
-        if (sessionId && !store.communicationSessionBlocker(sessionId, subject)) return bindThread(subject, sessionId).sessionId;
-        store.reserveDeliveryThread(subject);
-        return null;
-      });
-    },
-
-    bindLaunchedIssue({ repository, issue, session, runId, coordinatorSession, expectedSession, workflowId,
-      projectId, containerId, instanceId }, { api, env }) {
-      const worker = normalizeSessionId(session);
-      const coordinator = coordinatorSession && normalizeSessionId(coordinatorSession);
-      const expected = expectedSession && normalizeSessionId(expectedSession);
-      const operationKey = validateOperationKey('issue-start:' + runId);
-      const actor = { role: 'control' };
-      return store.transaction(() => {
-        const subject = resolveSubject({repository, issue, projectId, containerId, instanceId});
-        if (workflowId && workflowId !== subject.threadId) throw new Error('原登记与任务对话不符');
-        if (instanceId) {
-          const operation = store.operation(repository, subject.threadId + '-intake');
-          const boundWorkspace = store.resourceBindings(projectId, containerId, instanceId).some(binding =>
-            binding.resourceKind === 'readonly-workspace' && binding.state === 'active' && binding.data.sessionId === worker);
-          if (operation?.businessType !== 'acceptance' || operation.state !== 'reserved' ||
-              coordinator || !boundWorkspace) {
-            throw communicationError(409, 'thread-bound', '原只读验收实例或会话尚未确认');
-          }
-        }
-        const reserved = store.hasDeliveryReservation(subject.threadId);
-        const sessionId = !reserved && coordinator && !store.communicationSessionBlocker(coordinator, subject) ? coordinator : worker;
-        const thread = store.communicationThread(subject.threadId) ?? bindThread(subject, sessionId, {deliveryLaunch: true});
-        registered(subject.repository);
-        if (thread.repository !== subject.repository || thread.issue !== issue) {
-          throw communicationError(409, 'thread-subject-conflict', '已有线程与本工单的归属不符');
-        }
-        if (((reserved || instanceId) && thread.sessionId !== worker) || (expected && thread.sessionId !== expected)) {
-          throw communicationError(409, 'thread-bound', '原主会话绑定已变化，等待核对续办身份');
-        }
-        if (thread.sessionId === worker || thread.sessionId === coordinator) {
-          grantAccess(store, {role: 'agent', repository: subject.repository, threadId: thread.threadId,
-            issue, session: thread.sessionId, api, env}, {inTransaction: true});
-        }
-        const content = normalizeMessage({text: instanceId
-          ? 'Orca 只读验收会话已接入任务对话。' : '工单已派发到 Orca，任务对话已接入。'});
-        const launch = command(thread, actor, operationKey, 'message.recorded', content, () =>
-          receipt(append(thread, 'message.recorded', operationKey, actor, content, {message: content})));
-        return {...launch, sessionId: thread.sessionId};
       });
     },
 
@@ -622,8 +585,9 @@ export function communicationService(store, {
       const alerts = wakeAlertProjections(store, threadId, events);
       const business = threadBusiness(store, thread);
       let governanceSummary = null;
-      if (driveState?.waiting?.kind === 'merge-approval' &&
-          typeof driveState.waiting.sha === 'string' && /^[a-f0-9]{40}$/.test(driveState.waiting.sha)) {
+      const candidate = driveState.decision ?? driveState.waiting;
+      if (candidate?.kind === 'merge-approval' &&
+          typeof candidate.sha === 'string' && /^[a-f0-9]{40}$/.test(candidate.sha)) {
         const displayRepository = store.get(thread.repository)?.profile?.repository ?? thread.repository;
         try {
           governanceSummary = codeGovernanceSummary
@@ -632,13 +596,13 @@ export function communicationService(store, {
                 storePath,
                 thread,
                 repository: displayRepository,
-                candidateSha: driveState.waiting.sha,
+                candidateSha: candidate.sha,
                 now: now(),
               })
             : readCandidateCodeGovernanceSummary({
                 store,
                 repository: displayRepository,
-                candidateSha: driveState.waiting.sha,
+                candidateSha: candidate.sha,
                 threadId: thread.threadId,
                 issue: thread.issue,
                 workspaceIdentity: thread.continuation?.workspaceIdentity,
@@ -656,7 +620,7 @@ export function communicationService(store, {
           : publicEvent(event)), references: referenceIndex(thread.repository, events),
         investigations: investigationCards(store, events),
         driveState, agentStopped,
-        availableActions: availableActionsFor(thread, business.capabilities, driveState, actor, auth),
+        ...decisionActions(thread, business.capabilities, driveState, actor, auth),
         capabilityLabels: capabilityLabelsFor(business.capabilities),
         ...(governanceSummary && { codeGovernanceSummary: governanceSummary }),
         requests: requests.map(request => ({ ...request, stage: requestStage(request, thread.readSequence) })) };
@@ -672,36 +636,6 @@ export function communicationService(store, {
       return approveInvestigationInThread({store, run}, thread, {decisionId, revision}, actor);
     },
 
-    // 合并批准只由工作台或已显式授权 merge-approval 的来源办理，不得经 main-agent 代录。
-    mergeApproval(threadId, input, actor) {
-      const thread = threadFor(threadId);
-      if (actor?.role === 'user' && actor.entry === 'main-agent') {
-        throw communicationError(403, 'scope-denied', '主会话不得代录合并批准');
-      }
-      if (!threadBusiness(store, thread).capabilities.includes('pr-merge')) {
-        throw communicationError(403, 'capability-denied', '当前事项不支持合并批准');
-      }
-      if (!mergeApprovals) {
-        throw communicationError(503, 'merge-approval-unavailable', '合并批准入口未装配');
-      }
-      return mergeApprovals(thread, input, actor);
-    },
-
-    // 审查停损风险放行只由工作台或已显式授权 review-risk-acceptance 的来源办理，不得经 main-agent 代录。
-    reviewRiskAcceptance(threadId, input, actor) {
-      const thread = threadFor(threadId);
-      if (actor?.role === 'user' && actor.entry === 'main-agent') {
-        throw communicationError(403, 'scope-denied', '主会话不得代录审查停损风险放行');
-      }
-      if (!threadBusiness(store, thread).capabilities.includes('pr-merge')) {
-        throw communicationError(403, 'capability-denied', '当前事项不支持审查停损风险放行');
-      }
-      if (!reviewRiskAcceptances) {
-        throw communicationError(503, 'review-risk-acceptance-unavailable', '审查停损风险放行入口未装配');
-      }
-      return reviewRiskAcceptances(thread, input, actor);
-    },
-
     // 按游标补读：返回游标之后的事件与全部仍在待答的请求。
     events(threadId, { after = 0 } = {}, actor, auth) {
       const thread = threadFor(threadId);
@@ -713,7 +647,7 @@ export function communicationService(store, {
       const {capabilities} = threadBusiness(store, thread);
       return { threadId, readSequence: thread.readSequence, lastSequence,
         channel: channel(), entry: communicationEntry(), driveState, agentStopped,
-        availableActions: availableActionsFor(thread, capabilities, driveState, actor, auth),
+        ...decisionActions(thread, capabilities, driveState, actor, auth),
         capabilityLabels: capabilityLabelsFor(capabilities),
         openRequests: openRequestsOf(requests), events: events.filter(event => event.sequence > after).map(publicEvent),
         ...(thread.continuation && { continuationManaged: true }) };

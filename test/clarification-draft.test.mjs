@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createClarificationDraft,
-  DEFAULT_GRILLING_GUIDE,
+  CLARIFICATION_GUIDE,
   extractOpenQuestions,
   formatClarificationDraft,
   validateInvestigationScope,
@@ -30,17 +30,14 @@ test('宿主权限实跑在草稿中显式回读，旧草稿和无效模式不�
     /investigation\.executionMode/);
 });
 
-test('默认会话指引携带 grilling 的分轮提问、依赖、建议、冲突追问及整版回读规则', () => {
-  assert.match(DEFAULT_GRILLING_GUIDE, /设计树分轮/);
-  assert.match(DEFAULT_GRILLING_GUIDE, /依赖未决答案/);
-  assert.match(DEFAULT_GRILLING_GUIDE, /回答“是”即可接受建议/);
-  assert.match(DEFAULT_GRILLING_GUIDE, /说法冲突时说明差异与影响/);
-  assert.match(DEFAULT_GRILLING_GUIDE, /Q1/);
-  assert.match(DEFAULT_GRILLING_GUIDE, /Q2/);
-  assert.match(DEFAULT_GRILLING_GUIDE, /整版明确放行/);
-  assert.match(DEFAULT_GRILLING_GUIDE, /在 A 按权限有限只读查证/);
-  assert.match(DEFAULT_GRILLING_GUIDE, /唯一协调写入者/);
-  assert.match(DEFAULT_GRILLING_GUIDE, /我已回读目标、边界、关键例子和调查问题/);
+test('澄清指引保留用户决定、证据与整版授权边界，允许直接成稿', () => {
+  assert.match(CLARIFICATION_GUIDE, /目标.*范围.*验收条件/);
+  assert.match(CLARIFICATION_GUIDE, /直接成稿/);
+  assert.match(CLARIFICATION_GUIDE, /反例.*证据/);
+  assert.match(CLARIFICATION_GUIDE, /产品取舍由用户决定/);
+  assert.match(CLARIFICATION_GUIDE, /默认只读.*宿主权限实跑.*获批/);
+  assert.match(CLARIFICATION_GUIDE, /明确同意.*整版.*放行调查/);
+  assert.match(CLARIFICATION_GUIDE, /单条确认.*保存草稿.*不构成放行/);
 });
 
 test('最小草稿仅用标题和一条目即可创建、格式化和回读', () => {
@@ -79,7 +76,7 @@ test('调查范围校验要求 B 简报独立字段完整', () => {
   ]);
 });
 
-test('Q1 阻断影响边界的纯产品未决', () => {
+test('影响调查边界的纯产品取舍未定时禁止放行', () => {
   const draft = createClarificationDraft({
     title: '需求澄清',
     items: [{text: '是否覆盖移动端？', kind: 'product', scopeAffecting: true}],
@@ -91,7 +88,7 @@ test('Q1 阻断影响边界的纯产品未决', () => {
   assert.ok(result.blockers.some(blocker => blocker.reason.includes('纯产品取舍必须先由用户决定')));
 });
 
-test('Q1 允许事实依赖型未决仅在目标、权限、问题、分叉和具体用户决定齐全时通过', () => {
+test('事实依赖型未决仅在目标、权限、问题、分叉和具体用户决定齐全时通过', () => {
   const item = {
     text: '是否纳入旧格式兼容？',
     kind: 'fact-dependent',

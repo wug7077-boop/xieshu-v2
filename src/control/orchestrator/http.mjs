@@ -83,11 +83,26 @@ function redactRunForWorkbench(run) {
   if (run.configSnapshot?.qualityTask && safeContext.investigationScope) {
     safeContext.investigationScope={objective:safeContext.investigationScope.objective};
   }
-  if (safeContext.delivery?.reviewCard) {
-    const { reviewCard, ...delivery } = safeContext.delivery;
+  if (safeContext.delivery) {
+    const { reviewCard, candidateEvidence, ...delivery } = safeContext.delivery;
     safeContext.delivery = delivery;
   }
   return { ...run, context: safeContext };
+}
+
+// Old approval cards asserted a review pass even for skipped or waived reviews.
+// Correct the projection of still-actionable cards without rewriting the journal.
+function currentWait(wait, store) {
+  if (wait.status !== 'open' || wait.stepId !== 'awaiting_approval' || wait.kind !== 'approval' ||
+      !wait.card || wait.card.reviewStatus || !wait.binding?.pr) return wait;
+  const run = store.getRun(wait.runId);
+  if (run?.flowType !== 'single-pr-delivery') return wait;
+  const { riskAcceptance, requireReview } = run.context;
+  const waived = riskAcceptance && riskAcceptance.sha === wait.binding.sha;
+  const note = waived ? '人工已接受审查风险 · ' + riskAcceptance.reason :
+    requireReview === false ? '已跳过独立审查' : '旧审批卡缺少逐项审查状态，请核对原审查证据';
+  return { ...wait, card: { ...wait.card, reviewStatus: waived || requireReview === false ? 'waived' : 'pending',
+    summary: note + ' · 等待人工合并批准' } };
 }
 
 function redactStepForWorkbench(step, rootRunId) {
@@ -297,7 +312,7 @@ export async function handleOrchestratorHttp({
       });
       sendJson(req, res, 200, {
         runs: isWorkbench ? runs.map(redactRunForWorkbench) : runs,
-        openWaits,
+        openWaits: openWaits.map(wait => currentWait(wait, store)),
         locks: isWorkbench ? locks.map(redactLockForWorkbench) : locks,
         flows: orchestrator.listFlows(),
         stats: orchestrator.stats(),
@@ -372,7 +387,8 @@ export async function handleOrchestratorHttp({
           .map(([id, steps]) => [id, isWorkbench ? steps.map(step=>redactStepForWorkbench(step,view.rootRunId)) : steps]),
       ),
       waitsByRun: Object.fromEntries(
-        Object.entries(view.waitsByRun).filter(([id]) => allowedIds.has(id)),
+        Object.entries(view.waitsByRun).filter(([id]) => allowedIds.has(id))
+          .map(([id, waits]) => [id, waits.map(wait => currentWait(wait, store))]),
       ),
       artifacts: view.artifacts
         .filter(a => allowedIds.has(a.runId))

@@ -41,22 +41,51 @@ function investigationsFor(store, thread, events) {
   });
 }
 
-export function communicationDrive(store, {thread, events, requests, delegations, now}) {
+// Re-read open kernel waits; timeline messages can be acknowledged independently of the decision.
+function deliveryDecision(store, thread) {
+  if (!thread.issue || !thread.sessionId || thread.releasedAt || thread.mergedDelivery) return null;
+  const {repository, threadId, issue} = thread;
+  return store.readSnapshot(() => {
+    const active = store.orchestrator.listRuns({repository, threadId, status: ['running', 'waiting', 'queued'], limit: 2});
+    if (active.length !== 1) return null;
+    const [run] = active;
+    if (run.flowType !== 'single-pr-delivery' || run.context.issue !== issue ||
+        (run.externalRef && run.externalRef !== 'issue:' + issue)) return null;
+    const waits = store.orchestrator.listOpenWaits({runId: run.runId})
+      .filter(wait => ['approval', 'review_risk'].includes(wait.kind));
+    if (waits.length !== 1) return null;
+    const [{kind, binding, stepId}] = waits;
+    const {sha, pr} = run.context;
+    if (!binding || binding.repository !== repository || !/^[a-f0-9]{40}$/.test(sha) ||
+        binding.sha !== sha || stepId !== run.currentStep) return null;
+    if (kind === 'approval' && (!Number.isSafeInteger(pr) || pr < 1 || binding.pr !== pr)) return null;
+    return {runId: run.runId, sha, ...(kind === 'approval' && {pr}),
+      kind: kind === 'approval' ? 'merge-approval' : 'review-risk-decision'};
+  });
+}
+
+export function communicationDrive(store, {thread, events, requests, delegations, now, kernelDecisions}) {
   const saved = store.threadDriveSnapshot(thread.threadId);
-  const snapshot = saved?.intakeRunId === thread.continuation?.intakeRunId ? saved : null;
+  let snapshot = saved?.intakeRunId === thread.continuation?.intakeRunId ? saved : null;
+  const decision = kernelDecisions && deliveryDecision(store, thread);
+  if (kernelDecisions && ['awaiting-approval', 'awaiting-review-risk-decision'].includes(snapshot?.delivery?.phase)) {
+    snapshot = {...snapshot, delivery: null};
+  }
+  if (decision) snapshot = {engineVersion: 'v2', delivery: {...decision, state: 'active',
+    phase: decision.kind === 'merge-approval' ? 'awaiting-approval' : 'awaiting-review-risk-decision'}};
   const finishedWorkers = new Set(events.filter(event => ['done', 'stuck'].includes(event.report?.state))
     .map(event => event.report.delegationId));
   const draft = events.findLast(event => event.type === 'draft.submitted');
   const launched = events.some(event => event.actor.role === 'control' && event.type === 'message.recorded' &&
     event.operationKey.startsWith('issue-start:'));
-  const drive = mainAgentDrive({thread, events, requests, now, snapshot, terminal: saved?.terminal ?? threadDeliveryTerminal(store, thread, saved),
+  const drive = mainAgentDrive({thread, events, requests, now, snapshot, terminal: decision ? undefined : saved?.terminal ?? threadDeliveryTerminal(store, thread, saved),
     awaitingFinalization: Boolean(thread.issue && !thread.finalization && !launched && draft &&
       draft.draft.items.every(item => item.status === 'confirmed')),
     investigations: investigationsFor(store, thread, events),
     delegations: delegations.filter(item => item.status === 'assigned' && !item.reviewReceipt && !finishedWorkers.has(item.operationId))
       .map(item => ({id: item.operationId, kind: item.scope.kind})),
   });
-  return {...drive, fingerprint: digest(JSON.stringify([drive.phase, snapshot?.delivery?.runId, snapshot?.delivery?.sha,
+  return {...drive, ...(decision && drive.state !== 'TERMINAL' && {decision}), fingerprint: digest(JSON.stringify([drive.phase, snapshot?.delivery?.runId, snapshot?.delivery?.sha,
     drive.pending.map(item => item.id).sort()]))};
 }
 

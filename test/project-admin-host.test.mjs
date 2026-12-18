@@ -690,15 +690,15 @@ test('AC4: 项目列表返回 issuePolicy 与 admission.requireApprovedRevision 
   const rows = await (await fetch(origin + mount + 'api/projects')).json();
   const byRepo = new Map(rows.map(row => [row.project.profile.repository, row.admission]));
   assert.deepEqual(byRepo.get(pilot), {
-    issuePolicy: { value: 'required', source: 'project' },
+    issuePolicy: { value: 'required', source: 'single-pr-delivery' },
     requireApprovedRevision: { value: true, source: 'container' },
   });
   assert.deepEqual(byRepo.get(tunnel), {
-    issuePolicy: { value: 'required', source: 'profile' },
+    issuePolicy: { value: 'required', source: 'single-pr-delivery' },
     requireApprovedRevision: { value: true, source: 'project' },
   });
   assert.deepEqual(byRepo.get(defaultRepo), {
-    issuePolicy: { value: 'off', source: 'default' },
+    issuePolicy: { value: 'required', source: 'single-pr-delivery' },
     requireApprovedRevision: { value: false, source: 'default' },
   });
 

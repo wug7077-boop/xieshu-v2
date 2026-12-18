@@ -11,22 +11,15 @@ export const RUN_STATUSES = Object.freeze([
 export const TERMINAL_RUN_STATUSES = Object.freeze(new Set(['completed', 'failed', 'cancelled']));
 
 export const STEP_KINDS = Object.freeze(['action', 'wait', 'fork', 'join', 'agent', 'compensate']);
-export const STEP_STATUSES = Object.freeze([
-  'pending', 'running', 'waiting', 'completed', 'failed', 'skipped', 'compensated',
-]);
 
 export const WAIT_KINDS = Object.freeze([
   'approval', 'review_risk', 'user_input', 'children_join', 'agent_reply', 'resource_lock', 'timer', 'external_signal',
 ]);
-export const WAIT_STATUSES = Object.freeze(['open', 'resolved', 'cancelled', 'expired']);
 
 export const ARTIFACT_KINDS = Object.freeze([
   'checklist', 'pr', 'review', 'deploy', 'media', 'log', 'decision_card', 'data',
 ]);
 
-export const SESSION_STATUSES = Object.freeze([
-  'spawning', 'active', 'idle', 'stuck', 'stopped', 'released',
-]);
 
 export const JOIN_POLICIES = Object.freeze(['all', 'any', 'settle_all']);
 

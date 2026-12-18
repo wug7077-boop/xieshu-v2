@@ -236,6 +236,15 @@ test('local governance inspection uses the shared rules from the confirmed plan'
   const preview=planning.report.changes.find(change=>change.path===rules).preview;
   assert.ok(preview.includes(sharedRules));
   assert.ok(!sharedRules.includes('/to-spec') && !sharedRules.includes('implement-spec'));
+  const previous = sharedRules.replace('GitHub、编排内核','GitHub、Temporal')
+    .replace('必要的编排 Run','必要的 Temporal Run')
+    .replace('经维护者批准，将目标、边界和可验证的验收条件发布到 GitHub Issue。方案按需附上，Agent 在授权范围内自主选择工具、顺序和实现路径。',
+      '经协枢需求澄清与工单定稿后，将已确认的目标、范围、方案与验收条件发布到 GitHub Issue，并交由协枢单 PR 自动交付流程办理。');
+  await file(rules,('项目前言\n'+previous+'\n项目附录\n').replaceAll('\n','\r\n'));
+  commit();
+  const upgrade=await readLocalDocumentGovernance(repo,sharedRules);
+  assert.equal(upgrade.report.changes.find(change=>change.path===rules)?.preview.replaceAll('\r\n','\n'),
+    '项目前言\n'+sharedRules+'\n项目附录\n');
   await file(rules,preview.replace('### 证据引用','### 本地补充'));
   commit();
   const drift=await readLocalDocumentGovernance(repo,sharedRules);
@@ -512,6 +521,12 @@ test('governance inspection, defaults, dispatch and client prompts do not requir
     const freshGuide=planning.report.changes.find(change=>change.path==='docs/agents/issue-tracker.md').preview;
     assert.ok(!freshGuide.includes('/to-spec') && !freshGuide.includes('$mattpocock-skills:implement-spec') && !freshGuide.includes('implement-spec'));
 
+    assert.doesNotMatch(freshGuide,/并行切片|\/agents-md/);
+    const card=planning.report.changes.find(change=>change.path==='docs/agents/task-card.md').preview;
+    assert.match(card,/自主选择探索顺序、工具组合和实现路径/);
+    assert.match(card,/完整候选 SHA 和可复核证据/);
+    const template=planning.report.changes.find(change=>change.path==='.github/ISSUE_TEMPLATE/delivery.md').preview;
+    assert.equal(template,await readFile(new URL('../.github/ISSUE_TEMPLATE/delivery.md',import.meta.url),'utf8'));
     assert.ok(!planning.report.sharedRules.includes('/to-spec') && !planning.report.sharedRules.includes('implement-spec'));
   });
 });

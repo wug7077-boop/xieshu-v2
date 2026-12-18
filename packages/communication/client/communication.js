@@ -47,11 +47,6 @@ let proposal;
 const drafts = new Map();
 // 批准沿事项与决定 ID 隔离：提交期间同一决定的再次点击不重复发送，回执不明时再点仍回到同一决定。
 const approving = new Set();
-// 合并批准按线程与候选（PR + 完整 SHA）保存本次决定 ID 与操作键，回执不明时重试沿用同一决定 ID。
-const mergeApprovals = new Map();
-// 审查停损风险放行按线程与熔断候选（完整 SHA）保存理由草稿、本次决定 ID 与操作键，回执不明时重试沿用同一决定 ID。
-const reviewRiskAcceptances = new Map();
-
 function element(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -798,7 +793,13 @@ function renderEvent(event, requests, references, latestDraftSequence, readSeque
       element('p', 'text', `委托 ${delegationId} · 候选 ${sha} · ${findings} 项发现${breakdown}`));
   } else if (event.type === 'delivery.changed') {
     const {phase, pr, sha, mergeSha} = event.delivery;
-    const labels = {'evaluating-gates': '已发现候选，进入门禁评估', 'checking-ci': 'PR 已就绪，正在检查 CI',
+    const labels = {
+      'review_risk-opened': '审查风险待裁决', 'review_risk-rejected': '审查风险已打回返修',
+      'review_risk-resolved': '审查风险已裁决，详情见任务看板',
+      'approval-opened': '等待人工批准', 'approval-approved': '已获人工批准', 'approval-rejected': '人工批准已驳回',
+      'user_input-opened': '等待人工答复', 'user_input-resolved': '人工答复已处理',
+      'agent-escalated': '任务受阻，已通知上级会话',
+      'evaluating-gates': '已发现候选，进入门禁评估', 'checking-ci': 'PR 已就绪，正在检查 CI',
       'awaiting-repair-candidate': '候选已打回，等待返修', 'awaiting-base-sync': '需同步最新主线',
       'awaiting-review-risk-decision': '审查停损，等待人工裁决', 'awaiting-approval': '等待人工合并批准',
       merged: '已合入主线', cancelled: '交付已取消', closed: '交付已结项', failed: '交付执行失败'};
@@ -944,143 +945,6 @@ function renderDeliveryWait(drive, thread, {waiting, reason}, label) {
   }
 }
 
-async function submitMergeApproval(sourceThreadId, pr, sha) {
-  if (!canWrite() || view?.thread?.threadId !== sourceThreadId) return;
-  const sourceEpoch = viewEpoch;
-  const inView = () => threadId === sourceThreadId && viewEpoch === sourceEpoch;
-  const key = sourceThreadId + ':' + pr + ':' + sha;
-  let current = mergeApprovals.get(key);
-  if (!current || current.status === 'rejected') {
-    current = {
-      operationKey: crypto.randomUUID(),
-      decisionId: 'merge-' + crypto.randomUUID(),
-      pr,
-      sha,
-      actor: actorOfService(service),
-      status: 'submitting',
-      message: '正在核对原 Run 并提交合并批准…',
-    };
-    mergeApprovals.set(key, current);
-  } else if (current.status === 'submitting' || current.status === 'accepted') {
-    return;
-  } else {
-    if (!actorMatchesForRetry(current, service)) {
-      showFeedback('当前工作台授权主体已变化或无法核实，原合并批准保留待核对状态，不能沿原决定重投。', 'error');
-      return;
-    }
-    current.status = 'submitting';
-    current.message = '正在沿原决定 ID（' + current.decisionId + '）重试合并批准…';
-  }
-  renderedActions = '';
-  renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
-  showFeedback(current.message);
-  try {
-    const receipt = await checked(await fetch('api/threads/' + sourceThreadId + '/merge-approvals', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        operationKey: current.operationKey,
-        decisionId: current.decisionId,
-        pr,
-        sha,
-      }),
-    }));
-    current.status = 'accepted';
-    current.receipt = receipt;
-    current.message = '已受理合并批准 · 决定 ID ' + receipt.decisionId + ' · PR #' + receipt.pr;
-    if (inView()) {
-      showFeedback('已受理合并批准（PR #' + receipt.pr + ' · 决定 ID ' + receipt.decisionId + '），原 Run 正在合并前复核。', 'ok');
-    }
-  } catch (error) {
-    if (!error.status || error.status >= 500) {
-      current.status = 'uncertain';
-      current.message = '提交结果不明，再次点击将沿用同一决定 ID（' + current.decisionId + '）核对，不会重复批准。';
-      if (inView()) {
-        showFeedback(error.message + ' 提交结果不明，再次点击将沿用同一决定 ID 核对，不会重复批准。', 'error');
-      }
-    } else {
-      current.status = 'rejected';
-      current.message = error.message;
-      if (inView()) {
-        showFeedback(error.message + '。可刷新后查看最新进展。', 'error');
-      }
-    }
-  }
-  if (!inView()) return;
-  renderedActions = '';
-  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
-  await refresh({reason: 'after-write'});
-}
-
-async function submitReviewRiskAcceptance(sourceThreadId, sha, reasonInput) {
-  if (!canWrite() || view?.thread?.threadId !== sourceThreadId) return;
-  const sourceEpoch = viewEpoch;
-  const inView = () => threadId === sourceThreadId && viewEpoch === sourceEpoch;
-  const key = sourceThreadId + ':' + sha;
-  let current = reviewRiskAcceptances.get(key);
-  if (!current) {
-    current = {
-      sha,
-      reason: '',
-      status: 'idle',
-      message: null,
-    };
-    reviewRiskAcceptances.set(key, current);
-  }
-  if (current.status === 'submitting' || current.status === 'accepted') return;
-  if (current.status !== 'uncertain') {
-    const rawReason = typeof reasonInput === 'string' ? reasonInput : (current.reason ?? '');
-    current.reason = rawReason;
-    current.submittedReason = rawReason;
-    current.operationKey = crypto.randomUUID();
-    current.decisionId = 'risk-' + crypto.randomUUID();
-    current.status = 'submitting';
-    current.message = '正在核对原 Run 并提交审查停损风险放行…';
-  } else {
-    current.status = 'submitting';
-    current.message = '正在沿原决定 ID（' + current.decisionId + '）重试风险放行…';
-  }
-  renderedActions = '';
-  renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
-  showFeedback(current.message);
-  try {
-    const receipt = await checked(await fetch('api/threads/' + sourceThreadId + '/review-risk-acceptances', {
-      method: 'POST',
-      headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({
-        operationKey: current.operationKey,
-        decisionId: current.decisionId,
-        sha,
-        reason: current.submittedReason,
-      }),
-    }));
-    current.status = 'accepted';
-    current.receipt = receipt;
-    current.message = '已受理风险放行 · 决定 ID ' + receipt.decisionId + ' · 候选 ' + receipt.sha.slice(0, 12);
-    if (inView()) {
-      showFeedback('已受理审查停损风险放行（决定 ID ' + receipt.decisionId + '），原 Run 正在发布候选。', 'ok');
-    }
-  } catch (error) {
-    if (!error.status || error.status >= 500) {
-      current.status = 'uncertain';
-      current.message = '提交结果不明，再次点击将沿用同一决定 ID（' + current.decisionId + '）核对，不会重复放行。';
-      if (inView()) {
-        showFeedback(error.message + ' 提交结果不明，再次点击将沿用同一决定 ID 核对，不会重复放行。', 'error');
-      }
-    } else {
-      current.status = 'rejected';
-      current.message = error.message;
-      if (inView()) {
-        showFeedback(error.message, 'error');
-      }
-    }
-  }
-  if (!inView()) return;
-  renderedActions = '';
-  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
-  await refresh({reason: 'after-write'});
-}
-
 const SHA40_RE = /^[a-f0-9]{40}$/;
 const GATE_STATUS_LABELS = {pass: '通过', fail: '失败', error: '异常', warn: '告警', skipped: '跳过'};
 
@@ -1186,38 +1050,27 @@ function renderGovernanceReportSummary(report, governanceUrl, binding, keepOpen)
 }
 
 // 按服务端下发的 availableActions 渲染线程级操作区。
-function renderThreadActions(availableActions, thread, driveState, codeGovernanceSummary) {
+function renderThreadActions(availableActions, thread, driveState, codeGovernanceSummary, decisionTarget) {
   const actions = Array.isArray(availableActions) ? availableActions : [];
   const slot = byId('thread-actions');
   slot.dataset.availableActions = actions.join(',');
-  slot.hidden = !actions.length;
-  const waiting = driveState?.waiting;
-  const canApproveMerge = actions.includes('merge-approval') &&
-    waiting?.kind === 'merge-approval' &&
-    Number.isSafeInteger(waiting.pr) && waiting.pr > 0 &&
-    typeof waiting.sha === 'string' && waiting.sha.length > 0;
-  const canAcceptReviewRisk = actions.includes('review-risk-acceptance') &&
-    waiting?.kind === 'review-risk-decision' &&
-    typeof waiting.sha === 'string' && waiting.sha.length > 0;
-  if (!canApproveMerge && !canAcceptReviewRisk) {
+  const waiting = driveState?.decision ?? driveState?.waiting;
+  const merging = waiting?.kind === 'merge-approval' && Number.isSafeInteger(waiting.pr) && waiting.pr > 0;
+  const risk = waiting?.kind === 'review-risk-decision';
+  slot.hidden = decisionTarget !== 'orchestration' || !(merging || risk) || !SHA40_RE.test(waiting.sha);
+  if (slot.hidden) {
     renderedActions = '';
     slot.replaceChildren();
     return;
   }
-  if (canApproveMerge) {
-    const {pr, sha} = waiting;
-    const key = thread.threadId + ':' + pr + ':' + sha;
-    const current = mergeApprovals.get(key);
-    const writable = canWrite();
-    const gov = matchedGovernanceSummary(codeGovernanceSummary, sha, thread.repository);
-    const signature = JSON.stringify(['merge-approval', thread.threadId, actions, pr, sha, writable,
-      current?.status ?? null, current?.decisionId ?? null, current?.message ?? null, gov]);
-    if (signature === renderedActions) return;
+  const {pr, sha, runId} = waiting;
+  const gov = merging && matchedGovernanceSummary(codeGovernanceSummary, sha, thread.repository);
+  const signature = JSON.stringify([thread.threadId, waiting, gov]);
+  if (signature === renderedActions) return;
+  renderedActions = signature;
+  const panel = element('div', merging ? 'merge-approval-panel' : 'review-risk-panel');
+  if (merging) {
     const wasDetailsOpen = Boolean(slot.querySelector('details.code-governance-details')?.open);
-    renderedActions = signature;
-    slot.replaceChildren();
-
-    const panel = element('div', 'merge-approval-panel');
     if (gov?.conflicts.length) {
       panel.append(renderGovernanceConflicts(gov.conflicts, gov.governanceUrl));
     }
@@ -1233,81 +1086,17 @@ function renderThreadActions(availableActions, thread, driveState, codeGovernanc
     meta.append(pull, element('span', 'hint', ' · 完整候选 SHA '), element('code', 'reference', sha));
     panel.append(meta);
 
-    const controls = element('div', 'merge-approval-controls');
-    const label = current?.status === 'submitting' ? '正在提交合并批准…'
-      : current?.status === 'accepted' ? '已受理合并批准'
-      : current?.status === 'uncertain' ? '沿原决定重试批准'
-      : '批准合并';
-    const button = element('button', 'btn primary', label);
-    button.type = 'button';
-    button.dataset.action = 'merge-approval';
-    button.disabled = !writable || current?.status === 'submitting' || current?.status === 'accepted';
-    button.addEventListener('click', () => {
-      submitMergeApproval(thread.threadId, pr, sha);
-    });
-    const tone = current?.status === 'accepted' ? ' is-ok'
-      : current?.status === 'uncertain' || current?.status === 'rejected' ? ' is-error' : '';
-    const statusText = current?.message ?? '核对 PR 与完整候选 SHA 后提交，控制端将原子写入批准原件并通知原 Run。';
-    controls.append(button, element('span', 'merge-approval-status hint' + tone, statusText));
-    panel.append(controls);
-    slot.append(panel);
-    return;
+  } else {
+    const meta = element('div', 'review-risk-meta');
+    meta.append(element('span', 'hint', '核对审查停损候选 · 完整候选 SHA '), element('code', 'reference', sha));
+    panel.append(meta);
   }
-
-  const {sha} = waiting;
-  const key = thread.threadId + ':' + sha;
-  const current = reviewRiskAcceptances.get(key);
-  const writable = canWrite();
-  const signature = JSON.stringify(['review-risk-acceptance', thread.threadId, actions, sha, writable,
-    current?.status ?? null, current?.decisionId ?? null, current?.message ?? null]);
-  if (signature === renderedActions) return;
-  renderedActions = signature;
-  slot.replaceChildren();
-
-  const panel = element('div', 'review-risk-panel');
-  const meta = element('div', 'review-risk-meta');
-  meta.append(element('span', 'hint', '核对审查停损候选 · 完整候选 SHA '), element('code', 'reference', sha));
-  panel.append(meta);
-
-  const locked = current?.status === 'submitting' || current?.status === 'accepted' || current?.status === 'uncertain';
-  const reasonField = element('textarea', 'field review-risk-reason');
-  reasonField.rows = 2;
-  reasonField.placeholder = '填写按风险接受放行的理由（不超过 1000 字符）';
-  reasonField.setAttribute('aria-label', '审查停损风险放行理由');
-  reasonField.dataset.action = 'review-risk-reason';
-  reasonField.value = locked ? (current?.submittedReason ?? current?.reason ?? '') : (current?.reason ?? '');
-  reasonField.disabled = !writable || locked;
-  reasonField.addEventListener('input', () => {
-    let entry = reviewRiskAcceptances.get(key);
-    if (!entry) {
-      entry = {sha, reason: '', status: 'idle', message: null};
-      reviewRiskAcceptances.set(key, entry);
-    }
-    entry.reason = reasonField.value;
-  });
-  panel.append(reasonField);
-
-  const controls = element('div', 'review-risk-controls');
-  const label = current?.status === 'submitting' ? '正在提交风险放行…'
-    : current?.status === 'accepted' ? '已受理风险放行'
-    : current?.status === 'uncertain' ? '沿原决定重试放行'
-    : '按风险放行';
-  const button = element('button', 'btn primary', label);
-  button.type = 'button';
-  button.dataset.action = 'review-risk-acceptance';
-  button.disabled = !writable || current?.status === 'submitting' || current?.status === 'accepted';
-  button.addEventListener('click', () => {
-    submitReviewRiskAcceptance(thread.threadId, sha, reasonField.value);
-  });
-  const tone = current?.status === 'accepted' ? ' is-ok'
-    : current?.status === 'uncertain' || current?.status === 'rejected' ? ' is-error' : '';
-  const statusText = current?.message ?? '核对完整候选 SHA 并填写理由后提交，控制端将向原 Run 发送风险接受放行决定。';
-  controls.append(button, element('span', 'review-risk-status hint' + tone, statusText));
-  panel.append(controls);
-  slot.append(panel);
+  const link = element('a', 'button', '到编排看板核对当前 Run 与候选后办理');
+  link.href = '/xieshu/orchestration/' + (runId ? '#run=' + encodeURIComponent(runId) : '');
+  panel.append(link);
+  slot.replaceChildren(panel);
 }
 
-// 只有事件、读点或入口变化时才重建时间线；重建前收起未提交的草稿，重建后放回原处。
 function renderThread() {
   section.hidden = !view;
   if (!view) {
@@ -1348,7 +1137,7 @@ function renderThread() {
           : element('span', 'hint', driveState.reason));
     }
   }
-  renderThreadActions(availableActions, thread, driveState, view.codeGovernanceSummary);
+  renderThreadActions(availableActions, thread, driveState, view.codeGovernanceSummary, view.decisionTarget);
   // 审批卡失效或等待原因变化时可以没有新事件。
   const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.releasedAt,
     thread.capabilities, canWrite(),

@@ -1,12 +1,12 @@
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { ARRAY_RANGE, projectTranscriptItems, projectTranscriptObject } from './clarification-json-stream.mjs';
-import { DEFAULT_GRILLING_GUIDE } from './clarification-draft.mjs';
+import { CLARIFICATION_GUIDE } from './clarification-draft.mjs';
 import { isValidRepository } from './project.mjs';
 
 export const SUPPORTED_HOOK_AGENTS = Object.freeze(['claude', 'codex', 'antigravity']);
 export const CLARIFICATION_MARKER_PREFIX = 'xieshu:requirement-clarification';
-// A 的会话角色：显式启动后由会话 Hook 注入，主 Agent 开场时向用户显示这一行和当前主题。
+// 显式启动后由会话 Hook 注入角色和当前主题。
 export const CLARIFICATION_ROLE = '协枢主 Agent · 需求澄清';
 
 const GITHUB_REMOTE_RE = /^(?:https:\/\/github\.com\/|ssh:\/\/git@github\.com\/|git@github\.com:)([^/?#\s]+\/[^/?#\s]+?)(?:\.git)?\/?$/i;
@@ -304,8 +304,8 @@ function buildClarificationContext({ repository, signature, controlRoot, current
     `仓库 \`${repository}\` 已启用协枢「需求澄清与调查放行（requirement-clarification）」流程插件（由会话 Hook 自动注入，无需手动查询开关）。`,
     '',
     '### 触发与边界约定',
-    `- 本会话的角色：${CLARIFICATION_ROLE}。开场时先向用户显示「${CLARIFICATION_ROLE} · 主题 ${currentTopic.topic}」并说明当前主题，再从目标、范围、例子和验收条件开始引导。`,
-    `- 在本主题内提出新的功能需求、方案设想，或在草稿保存后、调查返回后、会话恢复后继续讨论时，使用下方 \`grilling\` 指引澄清目标与边界，并通过受管命令读写主题草稿（首次保存自动创建或复用独立主题树，不污染主树；单条确认或保存不触发受管 B 派工）。`,
+    `- ${CLARIFICATION_ROLE} · 主题 ${currentTopic.topic}`,
+    '- 主题草稿通过受管命令读写，首次保存自动创建或复用独立主题树。',
     '- 普通代码问答、已知缺陷定位或无需立项的只读讨论直接回答，不另开主题；恢复时沿原主题继续。',
     `- 打开/恢复主题草稿：\`${prefix} clarification open ${repository} <主题slug>\``,
     `- 保存主题草稿：\`${prefix} clarification save ${repository} <主题slug> <save.json|->\``,
@@ -313,7 +313,7 @@ function buildClarificationContext({ repository, signature, controlRoot, current
     `- 说明见 \`${guidePath}\`。`,
     ...(topicLines.length ? ['', '### 当前仓库在途主题', ...topicLines] : []),
     '',
-    DEFAULT_GRILLING_GUIDE,
+    CLARIFICATION_GUIDE,
   ].join('\n');
 }
 
@@ -385,6 +385,7 @@ export function evaluateClarificationHook({
     .update(JSON.stringify([
       normalizedRepo,
       interactionChannel,
+      CLARIFICATION_GUIDE,
       { topic: currentTopic.topic, needsClarification: Boolean(currentTopic.needsClarification), bySession: Boolean(currentTopic.bySession),
         hasDraft: Boolean(currentTopic.hasDraft), hasDirtyTopicFiles: Boolean(currentTopic.hasDirtyTopicFiles) },
       normalizedTopics,

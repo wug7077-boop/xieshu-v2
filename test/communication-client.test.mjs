@@ -151,7 +151,7 @@ test('任务对话高亮异常停止，展示待办与恢复后的消息和当�
 const approvalWait = (pr, sha) => ({state: 'WAITING_HUMAN', phase: 'awaiting-approval',
   reason: '等待当前候选的人工合并批准', waiting: {kind: 'merge-approval', pr, sha}});
 const reviewRiskWait = sha => ({state: 'WAITING_HUMAN', phase: 'awaiting-review-risk-decision',
-  reason: '等待维护者对审查停损候选做风险接受放行或取消拆单', waiting: {kind: 'review-risk-decision', sha}});
+  reason: '审查停损候选等待维护者裁决，可接受风险、打回返修或取消交付', waiting: {kind: 'review-risk-decision', sha}});
 
 test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
   const sha = 'a'.repeat(40);
@@ -167,6 +167,10 @@ test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
     ['cancelled', '交付已取消', {}],
     ['closed', '交付已结项', {}],
     ['failed', '交付执行失败', {}],
+    ['review_risk-opened', '审查风险待裁决', {}],
+    ['review_risk-rejected', '审查风险已打回返修', {}],
+    ['review_risk-resolved', '审查风险已裁决，详情见任务看板', {}],
+    ['approval-opened', '等待人工批准', {}],
   ];
   const events = phases.map(([phase, , delivery], index) => ({sequence: index + 1,
     type: 'delivery.changed', at: AT, actor: {role: 'control'}, delivery: {phase, ...delivery}}));
@@ -257,7 +261,7 @@ test('审查停损头部显示候选和裁决原因，恢复外部等待后清�
   ], {search: `?thread=${THREAD}`});
   const header = page.node('thread-drive');
   assert.equal(header.hidden, false);
-  assert.match(header.textContent, /待审查裁决.*审查停损候选.*风险接受放行或取消拆单/s);
+  assert.match(header.textContent, /待审查裁决.*审查停损候选.*接受风险、打回返修或取消交付/s);
   assert.equal(header.querySelector('code').textContent, sha);
   assert.equal(header.querySelector('a'), null);
 
@@ -1959,6 +1963,7 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
   assert.doesNotMatch(source, /\bconst\s+capabilityLabels\s*=/);
   assert.doesNotMatch(source, /只读工作树|工作树写入权|代码派工/);
 
+  let decisionTarget;
   let availableActions = ['review-risk-acceptance'];
   let listedThreads = [];
   const summary = thread({
@@ -1979,7 +1984,7 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
         investigations: [],
         events: [],
         driveState: reviewRiskWait('a'.repeat(40)),
-        availableActions,
+        availableActions, decisionTarget,
         capabilityLabels: {'communication-thread': '服务端对话能力', 'pr-merge': '服务端合并能力'},
       },
     })],
@@ -1987,12 +1992,16 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
 
   assert.match(page.node('thread-meta').textContent, /服务端对话能力、服务端合并能力/);
   const slot = page.node('thread-actions');
-  assert.equal(slot.hidden, false);
-  assert.equal(slot.dataset.availableActions, 'review-risk-acceptance');
-  assert.equal(slot.querySelectorAll('button').length, 1);
-  assert.equal(slot.querySelectorAll('textarea').length, 1);
-  assert.equal(page.node('thread-drive').querySelector('button'), null);
-
+  assert.equal(slot.hidden, true);
+  assert.equal(slot.querySelector('button'), null);
+  assert.equal(slot.querySelector('textarea'), null);
+  availableActions = [];
+  decisionTarget = 'orchestration';
+  await page.tick();
+  assert.equal(slot.querySelector('a').href, '/xieshu/orchestration/');
+  assert.ok(slot.textContent.includes('a'.repeat(40)));
+  assert.equal(slot.querySelector('button'), null);
+  decisionTarget = undefined;
   availableActions = [];
   await page.tick();
   assert.equal(slot.hidden, true);
@@ -2001,6 +2010,7 @@ test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提
 
   // 事项从线程列表消失后，外层隐藏且 #thread-actions 同步清空隐藏，不得残留原 merge-approval。
   availableActions = ['merge-approval'];
+  decisionTarget = 'orchestration';
   await page.tick();
   assert.equal(slot.hidden, false);
   assert.equal(slot.dataset.availableActions, 'merge-approval');
@@ -2026,216 +2036,42 @@ test('事项列表定时刷新后保持当前键盘焦点', async () => {
   assert.equal(page.context.document.activeElement, replacement);
 });
 
-test('合并批准操作区核对 PR 与完整 SHA，回执不明时沿用同一 decisionId，换候选重新生成', async () => {
-  const shaA = 'a'.repeat(40);
-  const shaB = 'b'.repeat(40);
-  let currentSha = shaA;
-  let availableActions = ['merge-approval'];
-  let driveState = approvalWait(21, currentSha);
-  const posts = [];
-  const replies = [
-    new Error('网络中断'),
-    body => ({body: {status: 'accepted', threadId: THREAD, pr: body.pr, sha: body.sha, decisionId: body.decisionId, source: 'operator-workbench'}}),
-    body => ({body: {status: 'accepted', threadId: THREAD, pr: body.pr, sha: body.sha, decisionId: body.decisionId, source: 'operator-workbench'}}),
-  ];
-  const summary = thread({
-    businessType: 'single-pr',
-    capabilities: ['communication-thread', 'pr-merge'],
-    lastSequence: 0,
-  });
+async function decisionPanel({waiting}) {
+  const summary = thread({businessType: 'single-pr', capabilities: ['communication-thread', 'pr-merge'], lastSequence: 0});
+  const view = {
+    thread: summary, channel: 'parallel', requests: [], references: {}, investigations: [], events: [],
+    driveState: {state: 'RUNNABLE', pending: [], decision: {...waiting, runId: 'run-7'}},
+    availableActions: [], decisionTarget: 'orchestration',
+  };
   const page = await openPage([
-    service(() => ({channel: 'parallel'})),
-    listing(summary),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({
-      body: {
-        thread: summary,
-        channel: 'parallel',
-        requests: [],
-        references: {},
-        investigations: [],
-        events: [],
-        driveState,
-        availableActions,
-        capabilityLabels: {'communication-thread': '任务对话', 'pr-merge': 'PR 合并'},
-      },
-    })],
-    [new RegExp(`^api/threads/${THREAD}/merge-approvals$`), body => {
-      posts.push(body);
-      const next = replies.shift();
-      return typeof next === 'function' ? next(body) : next;
-    }],
+    service(() => ({channel: 'parallel'})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: view})],
   ], {search: `?thread=${THREAD}`});
+  return {page, slot: page.node('thread-actions'), view};
+}
 
-  const slot = page.node('thread-actions');
-  assert.equal(slot.hidden, false);
-  assert.equal(slot.dataset.availableActions, 'merge-approval');
+test('合并等待只跳转绑定看板，候选变化刷新完整 SHA', async () => {
+  const {page, slot, view} = await decisionPanel(approvalWait(21, 'a'.repeat(40)));
   assert.match(slot.textContent, /PR #21/);
-  assert.match(slot.textContent, new RegExp(shaA));
-  assert.equal(page.node('thread-drive').querySelector('button'), null);
-
-  const button = () => slot.querySelector('button');
-  assert.equal(button().textContent, '批准合并');
-  assert.equal(button().disabled, false);
-
-  // 首次提交网络中断（回执不明）：保留 decisionId 与 operationKey，提示重试。
-  await button().fire('click');
-  await page.settle();
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].pr, 21);
-  assert.equal(posts[0].sha, shaA);
-  assert.match(posts[0].decisionId, /^[a-z0-9][a-z0-9._:-]{0,127}$/i);
-  assert.equal(button().textContent, '沿原决定重试批准');
-  assert.match(slot.textContent, new RegExp(posts[0].decisionId));
-
-  // 再次点击沿用同一 decisionId 与 operationKey，受理后显示回执状态。
-  await button().fire('click');
-  await page.settle();
-  assert.equal(posts.length, 2);
-  assert.deepEqual(posts[1], posts[0]);
-  assert.equal(button().textContent, '已受理合并批准');
-  assert.equal(button().disabled, true);
-  assert.match(slot.textContent, new RegExp('已受理合并批准.*' + posts[0].decisionId));
-  assert.match(page.node('feedback').textContent, /已受理合并批准/);
-
-  // 原 Run 进入合并前复核后 availableActions 变空，隐藏操作区。
-  availableActions = [];
-  driveState = {state: 'WAITING_EXTERNAL', phase: 'rechecking-for-merge', reason: '等待合并前 CI 复核', waiting: {kind: 'delivery'}};
+  assert.equal(slot.querySelector('a.button').href, '/xieshu/orchestration/#run=run-7');
+  view.driveState.decision = {...approvalWait(22, 'b'.repeat(40)).waiting, runId: 'run-8'};
+  await page.tick();
+  assert.match(slot.textContent, /PR #22/);
+  assert.ok(slot.textContent.includes('b'.repeat(40)));
+  assert.ok(!slot.textContent.includes('a'.repeat(40)));
+  assert.equal(slot.querySelector('a.button').href, '/xieshu/orchestration/#run=run-8');
+  view.driveState.decision.sha = 'short';
   await page.tick();
   assert.equal(slot.hidden, true);
-  assert.equal(slot.querySelectorAll('button').length, 0);
-
-  // 返修后出现新候选 SHA，重新开放批准并生成新的 decisionId 与 operationKey。
-  currentSha = shaB;
-  availableActions = ['merge-approval'];
-  driveState = approvalWait(21, shaB);
-  await page.tick();
-  assert.equal(slot.hidden, false);
-  assert.equal(button().textContent, '批准合并');
-  assert.equal(button().disabled, false);
-  await button().fire('click');
-  await page.settle();
-  assert.equal(posts.length, 3);
-  assert.equal(posts[2].sha, shaB);
-  assert.notEqual(posts[2].decisionId, posts[0].decisionId);
-  assert.notEqual(posts[2].operationKey, posts[0].operationKey);
 });
 
-test('审查停损风险放行操作区渲染理由输入框与按钮，原样展示校验错误，回执不明时锁理由沿原 decisionId 重试，换候选重新生成', async () => {
-  const shaA = 'a'.repeat(40);
-  const shaB = 'b'.repeat(40);
-  let currentSha = shaA;
-  let availableActions = ['review-risk-acceptance'];
-  let driveState = reviewRiskWait(currentSha);
-  const posts = [];
-  const replies = [
-    () => ({status: 400, body: {code: 'invalid-review-risk-acceptance', error: '风险接受理由须为不超过 1000 字符的非空安全文本'}}),
-    new Error('网络中断'),
-    body => ({body: {status: 'accepted', threadId: THREAD, sha: body.sha, decisionId: body.decisionId, reason: body.reason, source: 'operator-workbench'}}),
-    body => ({body: {status: 'accepted', threadId: THREAD, sha: body.sha, decisionId: body.decisionId, reason: body.reason, source: 'operator-workbench'}}),
-  ];
-  const summary = thread({
-    businessType: 'single-pr',
-    capabilities: ['communication-thread', 'pr-merge'],
-    lastSequence: 0,
-  });
-  const page = await openPage([
-    service(() => ({channel: 'parallel'})),
-    listing(summary),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({
-      body: {
-        thread: summary,
-        channel: 'parallel',
-        requests: [],
-        references: {},
-        investigations: [],
-        events: [],
-        driveState,
-        availableActions,
-        capabilityLabels: {'communication-thread': '任务对话', 'pr-merge': 'PR 合并'},
-      },
-    })],
-    [new RegExp(`^api/threads/${THREAD}/review-risk-acceptances$`), body => {
-      posts.push(body);
-      const next = replies.shift();
-      return typeof next === 'function' ? next(body) : next;
-    }],
-  ], {search: `?thread=${THREAD}`});
-
-  const slot = page.node('thread-actions');
-  assert.equal(slot.hidden, false);
-  assert.equal(slot.dataset.availableActions, 'review-risk-acceptance');
-  assert.match(slot.textContent, new RegExp(shaA));
-  assert.equal(page.node('thread-drive').querySelector('button'), null);
-
-  const button = () => slot.querySelector('button');
-  const textarea = () => slot.querySelector('textarea');
-  assert.equal(button().textContent, '按风险放行');
-  assert.equal(button().disabled, false);
-  assert.equal(textarea().disabled, false);
-
-  // 空理由提交：原样展示服务端（validateReviewRiskAcceptance）返回的错误原因，输入框保持可编辑。
-  await button().fire('click');
-  await page.settle();
-  assert.equal(posts.length, 1);
-  assert.equal(posts[0].sha, shaA);
-  assert.equal(posts[0].reason, '');
-  assert.match(slot.textContent, /风险接受理由须为不超过 1000 字符的非空安全文本/);
-  assert.equal(page.node('feedback').textContent, '风险接受理由须为不超过 1000 字符的非空安全文本');
-  assert.equal(textarea().disabled, false);
-
-  // 填写合法理由并触发 3 秒轮询，理由草稿不丢失。
-  textarea().value = '已逐项人工复核，确认按低风险放行';
-  await textarea().fire('input');
-  await page.tick();
-  assert.equal(textarea().value, '已逐项人工复核，确认按低风险放行');
-
-  // 首次合法提交网络中断（回执不明）：锁定理由并保留 decisionId 与 operationKey，提示重试。
-  await button().fire('click');
-  await page.settle();
-  assert.equal(posts.length, 2);
-  assert.equal(posts[1].sha, shaA);
-  assert.equal(posts[1].reason, '已逐项人工复核，确认按低风险放行');
-  assert.notEqual(posts[1].decisionId, posts[0].decisionId);
-  assert.equal(button().textContent, '沿原决定重试放行');
-  assert.equal(textarea().disabled, true);
-  assert.match(slot.textContent, new RegExp(posts[1].decisionId));
-
-  // 再次点击沿用同一 decisionId、operationKey 与原理由，受理后显示回执状态。
-  await button().fire('click');
-  await page.settle();
-  assert.equal(posts.length, 3);
-  assert.deepEqual(posts[2], posts[1]);
-  assert.equal(button().textContent, '已受理风险放行');
-  assert.equal(button().disabled, true);
-  assert.equal(textarea().disabled, true);
-  assert.match(slot.textContent, new RegExp('已受理风险放行.*' + posts[1].decisionId));
-  assert.match(page.node('feedback').textContent, /已受理审查停损风险放行/);
-
-  // 原 Run 进入 publishing 后 availableActions 变空，隐藏操作区。
-  availableActions = [];
-  driveState = {state: 'WAITING_EXTERNAL', phase: 'publishing', reason: '等待原交付 Workflow 发布候选', waiting: {kind: 'delivery'}};
-  await page.tick();
-  assert.equal(slot.hidden, true);
-  assert.equal(slot.querySelectorAll('button').length, 0);
-
-  // 返修后出现新候选 SHA 再次熔断，重新开放放行并生成新的 decisionId 与 operationKey。
-  currentSha = shaB;
-  availableActions = ['review-risk-acceptance'];
-  driveState = reviewRiskWait(shaB);
-  await page.tick();
-  assert.equal(slot.hidden, false);
-  assert.equal(button().textContent, '按风险放行');
-  assert.equal(button().disabled, false);
-  assert.equal(textarea().value, '');
-  textarea().value = '新候选人工复核放行';
-  await textarea().fire('input');
-  await button().fire('click');
-  await page.settle();
-  assert.equal(posts.length, 4);
-  assert.equal(posts[3].sha, shaB);
-  assert.equal(posts[3].reason, '新候选人工复核放行');
-  assert.notEqual(posts[3].decisionId, posts[1].decisionId);
-  assert.notEqual(posts[3].operationKey, posts[1].operationKey);
+test('审查停损转看板，未读事件不覆盖当前裁决', async () => {
+  const sha = 'c'.repeat(40);
+  const {slot} = await decisionPanel(reviewRiskWait(sha));
+  assert.ok(slot.textContent.includes(sha));
+  assert.doesNotMatch(slot.textContent, /PR #/);
+  assert.equal(slot.querySelector('button'), null);
+  assert.equal(slot.querySelector('a.button').href, '/xieshu/orchestration/#run=run-7');
 });
 
 test('AC9: 任务对话等待标签取自服务端视图，客户端无 deliveryWaitLabels，未知 kind 不显示标签', async () => {
@@ -2326,33 +2162,15 @@ test('定时刷新重建时间线后，Worker 证据的展开状态保持不变'
   assert.equal(rebuilt.open, true);
 });
 
-test('合并批准回执不明后授权主体变化，禁止沿原决定重投', async () => {
-  const sha = 'a'.repeat(40);
-  let actor = user;
-  const posts = [];
-  const summary = thread({businessType: 'single-pr', capabilities: ['communication-thread', 'pr-merge'], lastSequence: 0});
-  const page = await openPage([
-    [/^api\/service$/, () => ({body: {service: 'xieshu-communication', repositories: ['acme/demo'], channel: 'parallel', actor}})],
-    listing(summary),
-    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {thread: summary, channel: 'parallel', requests: [], references: {}, investigations: [], events: [],
-      driveState: approvalWait(21, sha), availableActions: ['merge-approval'],
-      capabilityLabels: {'communication-thread': '任务对话', 'pr-merge': 'PR 合并'}}})],
-    [new RegExp(`^api/threads/${THREAD}/merge-approvals$`), body => {
-      posts.push(body);
-      return new Error('网络中断');
-    }],
-  ], {search: `?thread=${THREAD}`});
-  const button = () => page.node('thread-actions').querySelector('button');
-  assert.equal(button().textContent, '批准合并');
-  await button().fire('click');
-  await page.settle();
-  assert.equal(posts.length, 1);
-  actor = {role: 'user', entry: 'workbench', principal: 'other-operator'};
+test('裁决权限撤销即移除看板入口，旧授权不能直接提交', async () => {
+  const {page, slot, view} = await decisionPanel(approvalWait(21, 'a'.repeat(40)));
+  assert.equal(slot.hidden, false);
+  view.decisionTarget = undefined;
+  view.availableActions = ['merge-approval'];
   await page.tick();
-  await button().fire('click');
-  await page.settle();
-  assert.equal(posts.length, 1);
-  assert.match(page.node('feedback').textContent, /授权主体已变化.*不能沿原决定重投/s);
+  assert.equal(slot.hidden, true);
+  assert.equal(slot.querySelector('a'), null);
+  assert.equal(slot.querySelector('button'), null);
 });
 
 test('无效时间戳显示为 —，不出现 Invalid Date', async () => {
@@ -2386,7 +2204,6 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
   const oldSha = 'b'.repeat(40);
   const summary = thread({ businessType: 'single-pr', capabilities: ['communication-thread', 'pr-merge'], lastSequence: 0 });
   let govSummary = null;
-  const approvedPosts = [];
 
   const page = await openPage([
     service(() => ({ channel: 'parallel' })),
@@ -2400,15 +2217,12 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
         investigations: [],
         events: [],
         driveState: approvalWait(475, sha),
-        availableActions: ['merge-approval'],
+        availableActions: [],
+        decisionTarget: 'orchestration',
         capabilityLabels: { 'communication-thread': '任务对话', 'pr-merge': 'PR 合并' },
         ...(govSummary !== null && { codeGovernanceSummary: govSummary }),
       },
     })],
-    [new RegExp(`^api/threads/${THREAD}/merge-approvals$`), body => {
-      approvedPosts.push(body);
-      return { body: { status: 'accepted', pr: body.pr, sha: body.sha, decisionId: body.decisionId } };
-    }],
   ], { search: `?thread=${THREAD}` });
 
   const slot = () => page.node('thread-actions');
@@ -2416,7 +2230,7 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
   // AC3: 无 gate-report.json / 未接入代码治理的旧 PR 平滑降级，无额外区块且不阻塞审批
   assert.equal(slot().querySelector('[data-governance-report]'), null);
   assert.equal(slot().querySelector('[data-governance-conflicts]'), null);
-  assert.equal(slot().querySelector('button[data-action="merge-approval"]').disabled, false);
+  assert.ok(slot().querySelector('a.button'));
 
   // AC1: 匹配当前完整候选 SHA 的 gate-report.json 展示通过数、跳过数、总耗时、可展开分项明细与治理中心直链
   govSummary = {
@@ -2457,6 +2271,11 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
   assert.ok(govLink);
   assert.equal(govLink.href, '/xieshu/repo-governance/?repository=acme%2Fdemo');
   assert.equal(slot().querySelector('[data-governance-conflicts]'), null);
+
+  await page.tick();
+  assert.ok(slot().querySelector('[data-governance-report]'));
+  assert.equal(slot().querySelector('button[data-action="merge-approval"]'), null);
+  assert.ok(slot().textContent.includes(sha));
 
   // 审查 advisory 回归：存在 warn 或 skipped（passed < total）时绝不渲染绿灯，且展示告警计数
   govSummary = {
@@ -2517,12 +2336,8 @@ test('合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可�
   assert.match(conflictEl.textContent, /unapproved-waiver/);
   assert.equal(slot().querySelector('[data-governance-report]'), null, '旧 SHA 回执绝不能展示绿灯');
 
-  // 合并批准原有按钮与提交流程不受只读扩展影响
-  await slot().querySelector('button[data-action="merge-approval"]').fire('click');
-  await page.settle();
-  assert.equal(approvedPosts.length, 1);
-  assert.equal(approvedPosts[0].pr, 475);
-  assert.equal(approvedPosts[0].sha, sha);
+  assert.equal(slot().querySelector('button'), null);
+  assert.equal(slot().querySelector('a.button').href, '/xieshu/orchestration/');
 });
 
 test('失效项目直链仍能改选授权项目，失效事项直链不显示其他对话', async () => {

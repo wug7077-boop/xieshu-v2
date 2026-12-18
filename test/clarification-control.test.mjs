@@ -15,7 +15,9 @@ import { setSetting } from './fixtures/config-settings.mjs';
 import { setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { retryWorktreeName } from '../src/control/worktree-inventory.mjs';
 import { assertApprovedIssueCard } from '../src/control/issue-approval.mjs';
-import { candidateMergeGate, shadowDeliveryStep } from '../src/domain/shadow.mjs';
+import { candidateMergeGate } from '../src/domain/shadow.mjs';
+import { shadowDeliveryStep } from './fixtures/legacy/domain/shadow.mjs';
+import { CLARIFICATION_GUIDE } from '../src/domain/clarification-draft.mjs';
 
 import { draft, fixture } from './fixtures/clarification-control.mjs';
 
@@ -33,7 +35,7 @@ test('AC1/2 three saves switch modes, a second session recovers live edits, iden
   const fresh = await f.call('open');
   assert.equal(fresh.tree, null);
   assert.equal(f.trees.size, 1); // target only
-  assert.match(fresh.guide, /grilling/);
+  assert.equal(fresh.guide, CLARIFICATION_GUIDE);
   let view = await f.call('save', {expectedVersion: fresh.version, draft});
   const firstTree = view.tree;
   // AC1：新建的主题树用主题标题命名，命名结果按原身份和操作键落库。
@@ -179,7 +181,7 @@ test('AC3 workbench approval is independent of chat, bound to all inputs and dis
   const f = await fixture(t);
   const bad = {...draft, items: [{id: 'D1', status: 'open', text: '能否写入？', scopeAffecting: true, kind: 'product'}]};
   const saved = await f.call('save', {expectedVersion: null, draft: bad});
-  await assert.rejects(f.call('preview', f.preview), /回 A/);
+  await assert.rejects(f.call('preview', f.preview), /回 A.*产品取舍.*用户决定/);
   const prepared = await f.call('save', {expectedVersion: saved.version, draft});
   // Only the spec may be committed by preview.
   writeFileSync(path.join(saved.tree.path, 'unrelated'), 'unrelated');
@@ -344,6 +346,11 @@ test('AC4 simultaneous retries and a lost response use a single native send; mis
   assert.match(recovered.brief, new RegExp(f.head));
   assert.match(recovered.brief, /旧格式查询的实现位置/);
   assert.match(recovered.brief, /本次只读/);
+  const {commit, path: draftPath, blob} = proposal.binding.draft;
+  assert.ok(recovered.brief.includes(commit + ':' + draftPath));
+  assert.ok(recovered.brief.includes(blob));
+  assert.match(recovered.brief, /反例.*边界/);
+  assert.doesNotMatch(recovered.brief, /先用 git rev-parse|再用 git show|已批准宿主权限实跑/);
   assert.deepEqual(await send(), recovered);
   assert.equal(f.state.starts, 1);
 });

@@ -1,4 +1,4 @@
-import { readWorktreeWriter } from './writer-claims.mjs';
+import { readWorktreeWriter } from '../../../../src/agents/writer-claims.mjs';
 
 async function currentBinding(worktreePath, input, expected) {
   const {resource, operation} = await readWorktreeWriter(worktreePath, input, {requireWritable: true});

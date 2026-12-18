@@ -218,14 +218,14 @@
     "feature": "需求澄清",
     "title": "草案管理",
     "selectors": {
-      "reg.b82c668824b3": "Q1 允许事实依赖型未决仅在目标、权限、问题、分叉和具体用户决定齐全时通过",
-      "reg.235d887c799c": "Q1 阻断影响边界的纯产品未决",
+      "reg.b82c668824b3": "事实依赖型未决仅在目标、权限、问题、分叉和具体用户决定齐全时通过",
+      "reg.235d887c799c": "影响调查边界的纯产品取舍未定时禁止放行",
       "reg.70699c7385b1": "创建时校验存储形状，但允许目标、边界和例子暂空",
       "reg.7cc21851928e": "最小草稿仅用标题和一条目即可创建、格式化和回读",
       "reg.1dd9b8319087": "未决问题提取同时返回澄清条目和 B 待查问题",
       "reg.2d6d0c980b73": "记录方式可随时切换并反映在 Markdown 草稿中",
       "reg.a246c13e9937": "调查范围校验要求 B 简报独立字段完整",
-      "reg.21ddfcebce0c": "默认会话指引携带 grilling 的分轮提问、依赖、建议、冲突追问及整版回读规则"
+      "reg.21ddfcebce0c": "澄清指引保留用户决定、证据与整版授权边界，允许直接成稿"
     }
   },
   "test/clarification-evidence.test.mjs": {
@@ -253,7 +253,7 @@
       "reg.27cb474b17aa": "#180 AC3/AC4 Hook 按主题状态提醒未落盘、未提交资料与收口：状态变化更新指纹，同状态去重，全程只读",
       "reg.9347e68e20e1": "Clarification ignores legacy channel settings while keeping its session topic after legacy table removal",
       "reg.b095dd3378a6": "hook excludes delivery worker branches, active writer-claim worktrees, smoke/investigation trees, and dispatched workers while allowing topic clarification trees",
-      "reg.6906d8a9374a": "hook injects grilling context across Claude, Codex, and Antigravity, deduplicates via transcript, and emits one-shot deactivation",
+      "reg.6906d8a9374a": "hook injects clarification context across Claude, Codex, and Antigravity, deduplicates via transcript, and emits one-shot deactivation",
       "reg.83d74b258ce3": "hook plans isolate malformed configs and symlinks and do not rewrite healthy custom settings",
       "reg.c6b4e82529a2": "hook stays silent without creating SQLite when registry is absent or plugin is disabled",
       "reg.6016e33edb71": "long transcripts deduplicate only real injections and restore context after client compaction",
@@ -465,14 +465,14 @@
       "reg.8eb9f038251a": "只读实例显示能力，隐藏写操作，认领超时命令带上完整实例坐标",
       "reg.ab96a65a05f6": "合并审批卡按完整 40 位候选 SHA 展示门禁实证摘要、可展开明细与治理中心直链，并对降档/未批豁免显示顶部红框警示（AC1, AC2, AC3）",
       "reg.72e6100a7c7c": "合并或释放后，刷新关闭尚在显示的待答表单和审批卡操作",
-      "reg.380d6b60b93f": "合并批准回执不明后授权主体变化，禁止沿原决定重投",
+      "reg.380d6b60b93f": "裁决权限撤销即移除看板入口，旧授权不能直接提交",
       "reg.dc0ec5d33900": "合并批准头部提示链接到当前 PR 和真实交付，同一原因下更换 PR 或 SHA 也刷新",
-      "reg.179b38ac5fb8": "合并批准操作区核对 PR 与完整 SHA，回执不明时沿用同一 decisionId，换候选重新生成",
+      "reg.179b38ac5fb8": "合并等待只跳转绑定看板，候选变化刷新完整 SHA",
       "reg.6e471c2f4e09": "回执不明时同一内容沿用原操作键，被拒的答复移除表单",
       "reg.b127f9f90b32": "定时刷新重建时间线后，Worker 证据的展开状态保持不变",
       "reg.f88032910654": "审批卡直接批准，派发待核对时沿同一决定重试，后续问题回到原审批卡",
       "reg.c6146563d88c": "审查停损头部显示候选和裁决原因，恢复外部等待后清除提示",
-      "reg.18d38b4388f1": "审查停损风险放行操作区渲染理由输入框与按钮，原样展示校验错误，回执不明时锁理由沿原 decisionId 重试，换候选重新生成",
+      "reg.18d38b4388f1": "审查停损转看板，未读事件不覆盖当前裁决",
       "reg.ecd07621548c": "宿主权限调查卡显示执行方式和权限说明，批准沿原预览版本提交",
       "reg.13e54a0724a5": "工单定稿前同时开放留言、答复和调查审批，批准后只闭合对应的卡",
       "reg.b25054feddcd": "工单显示两个候选的报告、产物和主 Agent 核收，候选交卷不展示用户待答",
@@ -536,6 +536,7 @@
     "title": "通信接口",
     "selectors": {
       "reg.2e2af2cbc9a9": "AC1, AC2, AC7: GET /v1/config/* returns scope-appropriate fields while POST receipts and effectiveRevision stay unchanged",
+      "reg.932cdb03e220": "默认守护进程仅回读委托，合并与风险裁决转到编排看板",
       "reg.350a0d7ac102": "AC1–AC3: thread view and events project availableActions and capabilityLabels by capability, waiting kind and caller grant",
       "reg.87b4e24afafc": "Antigravity archives human input after startup and resumes after Stop",
       "reg.4eb3c60959b7": "Antigravity cross-instance resume keeps observer private hint when archiving a main-agent human turn",
@@ -585,7 +586,7 @@
     "title": "页面装配",
     "selectors": {
       "reg.72c2ddd9f36e": "rejects mounting the task dialog page on a non-loopback host or control end",
-      "reg.d90d424336a3": "workbench communication proxy transparently relays read-only codeGovernanceSummary without blocking merge approvals"
+      "reg.d90d424336a3": "workbench communication proxy transparently relays read-only codeGovernanceSummary and rejects direct merge approvals"
     }
   },
   "test/communication.test.mjs": {
@@ -1168,7 +1169,9 @@
     "selectors": {
       "reg.b0b85dfa9470": "#392 AC1: issueCard parses optional excluded headings and keeps legacy card keys unchanged when absent",
       "reg.a8c965572ecc": "Issue preview and required intake share the task card contract",
-      "reg.7f3e6bafb919": "authoritative Issue admission uses the container override before readback and rechecks it at reservation"
+      "reg.7f3e6bafb919": "authoritative Issue admission uses the container override before readback and rechecks it at reservation",
+      "reg.633e23008059": "工单保留围栏内样例、反例和嵌套禁区，不把样例当成段落或验收编号",
+      "reg.6f4618dc3110": "无编号验收正文整体以 AC1 核对，保留原卡片字段及历史运行语义"
     }
   },
   "test/issue-approval.test.mjs": {
@@ -1319,16 +1322,16 @@
       "reg.74f604c71856": "issue dispatch checks the native source repo and its live Git origin before starting Claude",
       "reg.8ff7113677bc": "issue launch preserves the initial SHA after a fast candidate and requests the native issue link",
       "reg.ac5664022eb0": "issue tree plans freeze the registered display title independently of the launch brief",
-      "reg.8c65901d8fc5": "launch brief leaves a thread already bound to its main session to that session and asks for a relay report",
-      "reg.c1044e5d1196": "managed launch brief gives the original agent the scoped task conversation commands",
+      "reg.8c65901d8fc5": "旧只读计划不得重新申请写入权",
+      "reg.c1044e5d1196": "普通交付不再注入旧任务对话写命令",
       "reg.2963f863c783": "missing receipt uses read-only evidence and never recasts a later HEAD as the baseline",
       "reg.899c090b0bc9": "native launch error retains the host key and replays precisely that request",
       "reg.63b2285a4ae4": "native remote refresh binds the fast-forward creation SHA in both launch and read-only recovery",
       "reg.033b0d203b03": "recovery refuses a foreign issue, a different journaled prompt, and a second agent",
-      "reg.bd619b5d1352": "saved atomic create-and-launch plans require unambiguous evidence before a fresh attempt",
+      "reg.bd619b5d1352": "writer plans require unambiguous evidence before a fresh create attempt",
       "reg.882522bd1536": "workspace writer launch passes configured XIESHU_ORCA_AGENT to Orca",
       "reg.50731b173385": "任务绑定由控制端注入的回调给出：随 claim 首次登记写入源仓公共目录，工作树私有目录保持原状",
-      "reg.a109339f3838": "只读验收的提示同样按任务对话归属分支：本会话将成主会话时发结论，否则写进收尾报告待转述"
+      "reg.a109339f3838": "旧只读验收参数不能降级为普通交付"
     }
   },
   "test/known-pr-readback-presentation.test.mjs": {
@@ -1494,7 +1497,10 @@
     "feature": "编排看板",
     "title": "编排展示",
     "selectors": {
-      "reg.ded535c17241": "renderDaemonSystemdUnit emits a single static xieshu-daemon.service unit"
+      "reg.ded535c17241": "renderDaemonSystemdUnit emits a single static xieshu-daemon.service unit",
+      "reg.e42704db5433": "看板按运行号与完整候选匹配逐项审查，历史版本和其他任务不能替代当次证据",
+      "reg.3d6804a61332": "看板区分风险豁免、未审、失败和缺证，保留原结论与裁决归属",
+      "reg.f4ee30b89e5e": "旧清单和未绑定候选的历史审查不显示为通过，派审暂停与人工豁免在步骤中区分"
     },
     "runtime": {
       "reg.d01f4e27ec2d": "deploy-verify approval button submits the fields bound to the selected wait",
@@ -1558,7 +1564,8 @@
       "reg.a0fb0bd1ec31": "E2E: deploy-verify a failed production release cannot overwrite a newer staging deployment",
       "reg.88f9d389fd96": "E2E: deploy-verify rejection preserves a later release of the same SHA by another run",
       "reg.28c683bb8cf9": "E2E: deploy-verify rollback stops when the staging owner or version cannot be confirmed",
-      "reg.ecc7fe051e3a": "E2E: deploy-verify a conditional rollback preserves a release changed after readback"
+      "reg.ecc7fe051e3a": "E2E: deploy-verify a conditional rollback preserves a release changed after readback",
+      "reg.f4ecaa12c163": "E2E: review skips, incomplete third-party evidence and candidate changes cannot assert a verified pass"
     }
   },
   "test/orchestrator-hardening.test.mjs": {
@@ -1594,7 +1601,9 @@
       "reg.43d337ba6acc": "approval for an earlier candidate cannot be assigned to a new SHA",
       "reg.49b81197fc96": "daemon default single PR path checks registration before any host writes",
       "reg.6ccdbac891c2": "default daemon drives a registered issue via host boundaries and reconciles lost receipts",
-      "reg.2cc95e0968ac": "managed delivery rejects crossed rerun proofs and reconciles pending writes without resending"
+      "reg.2cc95e0968ac": "managed delivery rejects crossed rerun proofs and reconciles pending writes without resending",
+      "reg.f36655908295": "受管普通工单按冻结验收项核对，遗漏、重复、伪造或隐瞒失败沿原补派和风险等待收口",
+      "reg.17a8a6d61fbc": "审查不沿用旧 SHA 的作者回报，启动回执不明时用原简报回读旧会话"
     },
     "runtime": {
       "reg.28d52b44b53f": "checking_ci only accepts explicit CI success",
@@ -1662,7 +1671,7 @@
       "reg.761b76b9bed2": "a pinned allowlist mode fixes the exact paths of a task and keeps earlier pins unchanged",
       "reg.ddf70a2ec819": "exact-only project and strict Floor pins retain the baseline bytes and digests",
       "reg.05c2176ccbc0": "ordinary issue brief stays the same size as the legacy project list grows to 188 entries",
-      "reg.c1c6f8c50f5e": "read-only acceptance brief forbids writes and candidate markers",
+      "reg.c1c6f8c50f5e": "retired acceptance requests fail before any worktree operation and ordinary briefs require a candidate",
       "reg.0b704c4edb12": "strict prefixes cover their root and descendants, with Git and project checks using the same boundaries",
       "reg.6d838131d6ca": "旧任务简报不再限制可改文件",
       "reg.04de770eb7fe": "普通交付忽略容器允许清单，保留显式拒绝项与平台保护"

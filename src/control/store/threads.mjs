@@ -219,29 +219,9 @@ export function threadStore(db, {
       return db.prepare(`SELECT thread_id AS threadId, MAX(rowid) AS rowId FROM wake_outbox
         WHERE rowid>? GROUP BY thread_id`).all(afterRowId);
     },
-    acknowledgedReplyWakes(threadId, replyIds) {
-      if (!replyIds.length || (readOnly && !hasTable('wake_outbox'))) return [];
-      const thread = this.communicationThread(threadId);
-      return db.prepare(`SELECT data FROM wake_outbox WHERE thread_id=?
-        AND json_extract(data,'$.kind')='input.resolved'
-        AND json_extract(data,'$.sessionId')=? AND json_extract(data,'$.sequence')<=?
-        AND json_extract(data,'$.attempt.messageId') IS NOT NULL
-        AND EXISTS (SELECT 1 FROM json_each(data,'$.itemIds') WHERE value IN (SELECT value FROM json_each(?)))`)
-        .all(threadId, thread.sessionId, thread.readSequence, JSON.stringify(replyIds)).map(decode);
-    },
-    communicationMessageWake(id) {
-      return decode(db.prepare('SELECT data FROM communication_message_wakes WHERE event_id=?').get(id));
-    },
     putCommunicationMessageWake(record) {
       db.prepare('INSERT INTO communication_message_wakes VALUES(?,?,?) ON CONFLICT(event_id) DO UPDATE SET done=excluded.done, data=excluded.data')
         .run(record.eventId, record.done ? 1 : 0, JSON.stringify(record));
-    },
-    pendingCommunicationMessageWakes() {
-      if (readOnly && !hasTable('communication_message_wakes')) return [];
-      if (readOnly && !hasTable('wake_outbox')) return db.prepare('SELECT data FROM communication_message_wakes WHERE done=0 ORDER BY rowid').all().map(decode);
-      return db.prepare(`SELECT w.data FROM communication_message_wakes w WHERE w.done=0 AND NOT EXISTS (
-        SELECT 1 FROM wake_outbox o WHERE o.thread_id=json_extract(w.data,'$.threadId') AND o.operation_key='event-'||w.event_id
-      ) ORDER BY w.rowid`).all().map(decode);
     },
     issueDelegations(threadId) {
       if (readOnly && !hasTable('issue_delegations')) return [];

@@ -6,11 +6,6 @@ const sha = /^[a-f0-9]{40}$/i;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
 export const observerDigest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
-export const observerTriggers = {
-  resume: '工单中断后恢复',
-  'delivery-ready': '准备报告整单可交付',
-};
-
 export function observerLedger(thread, events, card, proposed) {
   const issueUrl = `https://github.com/${thread.repository}/issues/${thread.issue}`;
   const draft = events.findLast(event => event.type === 'draft.submitted');

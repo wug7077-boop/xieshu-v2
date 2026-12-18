@@ -1,4 +1,6 @@
 import { SHA_PATTERN, validateWaitResolution } from '../../../platform/contracts/orchestration.mjs';
+import { reviewAcceptanceIds } from '../../../domain/issue-card.mjs';
+import { validReviewChecks } from '../../../domain/issue-review.mjs';
 import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   evaluateCandidateDrift,
@@ -23,6 +25,44 @@ function checkCiResponse(checks) {
   return { status: 'failed', error: { code: 'invalid-ci-status', message: '未取得有效 CI 结论，已停止交付' } };
 }
 
+// The private author report travels with the transition, never with its public
+// step output or event. A new SHA cannot inherit evidence or a risk decision.
+function candidateContext(ctx, { output, result }) {
+  const sha = output.nextSha ?? output.sha;
+  const update = { sha, baseSha: output.baseSha, reportId: output.reportId,
+    approval: null, riskAcceptance: null, reviewRedispaches: 0 };
+  if (ctx.delivery) {
+    const { candidateEvidence, ...delivery } = ctx.delivery;
+    if (result?.candidateEvidence) delivery.candidateEvidence = { sha, text: result.candidateEvidence };
+    update.delivery = delivery;
+  }
+  return update;
+}
+
+function reviewRecord(ctx, fields) {
+  return {
+    name: 'review', kind: 'review',
+    payload: {
+      sha: ctx.sha, expectedCriteria: reviewAcceptanceIds(ctx.delivery?.reviewCard),
+      round: (ctx.reviewRounds ?? 0) + 1, maxRounds: ctx.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
+      blocking: [], advisory: [], checks: [], ...fields,
+    },
+  };
+}
+
+function reviewDisposition(ctx) {
+  if (ctx.riskAcceptance && ctx.riskAcceptance.sha === ctx.sha) {
+    const { decisionId, reason, decidedBy } = ctx.riskAcceptance;
+    return { status: 'waived', source: 'human', decisionId, reason, decidedBy,
+      note: `人工已接受审查风险（${decisionId}）· ${reason}` };
+  }
+  if (!ctx.requireReview) return { status: 'waived', source: 'auto', note: '已跳过独立审查' };
+  if (ctx.delivery && !reviewAcceptanceIds(ctx.delivery.reviewCard).length) {
+    return { status: 'pending', source: 'agent', note: '旧任务缺少冻结验收项，请核对原审查证据' };
+  }
+  return { status: 'pass', source: 'agent', note: '独立审查通过' };
+}
+
 function resetForStage(fromStageId, extra = {}) {
   const index = STAGES.findIndex(stage => stage.stepId === fromStageId);
   return STAGES.slice(index).map((stage, offset) => ({
@@ -42,7 +82,7 @@ function resetForStage(fromStageId, extra = {}) {
 
 /**
  * Core Flow #1: Single-PR Automated Delivery (replaces 1,133-line deliveryCoreV2).
- * 9 explicit states + review round circuit-breaker + SHA drift auto-reset + structured feedback.
+ * 8 delivery stages + review round circuit-breaker + SHA drift auto-reset + structured feedback.
  */
 export const singlePrDeliveryFlow = {
   type: 'single-pr-delivery',
@@ -160,6 +200,7 @@ export const singlePrDeliveryFlow = {
         const baseSha = obs.baseSha ?? await withPool('github', () => requireAdapter(github, 'github').readBaseSha(run.repository, ctx.baseBranch));
         return {
           status: 'completed',
+          candidateEvidence: obs.candidateEvidence,
           output: { sha: obs.sha, baseSha, branch: obs.branch ?? ctx.branch, reportId: obs.reportId },
         };
       }
@@ -168,17 +209,29 @@ export const singlePrDeliveryFlow = {
 
     // 3. reviewing: independent read-only review + severity grading + 3-round circuit breaker (#478 dead-reviewer recovery).
     if (step.stepId === 'reviewing') {
+      // Old managed Runs could persist a disabled dispatch switch as a review exemption.
+      if (!ctx.requireReview && orca?.reviewDispatchEnabled) {
+        return {status: 'wait', keepAttempt: true, retryAfterMs: 0, setContext: {requireReview: true}};
+      }
       if (!ctx.requireReview) {
-        return { status: 'completed', output: { verdict: 'pass', skipped: true } };
+        return { status: 'completed', output: { verdict: 'waived', skipped: true,
+          reviewArtifact: reviewRecord(ctx, { status: 'waived', skipped: true, reason: '已跳过独立审查' }) } };
       }
       const riskAccepted = Boolean(ctx.riskAcceptance && ctx.riskAcceptance.sha === ctx.sha);
       if (riskAccepted) {
-        return { status: 'completed', output: { verdict: 'pass', reason: 'review-risk-accepted' } };
+        return { status: 'completed', output: { verdict: 'waived', reason: 'review-risk-accepted' } };
       }
       requireAdapter(orca, 'orca');
       // Spawn read-only reviewer (lock-free!) if none active for current SHA.
       let reviewer = store.listAgentSessions(run.runId)
         .find(s => s.role === 'reviewer' && s.lastReportId !== `done:${ctx.sha}` && !['released', 'stopped'].includes(s.status));
+      if (!reviewer && !step.pendingOpKey && orca.reviewDispatchEnabled?.(run.repository) === false) {
+        // Pause new dispatches only. Existing sessions and uncertain launches still need reconciliation.
+        return {status: 'wait', keepAttempt: true, retryAfterMs: 15_000, setContext: {reviewPaused: true}};
+      }
+      if (ctx.reviewPaused) {
+        return {status: 'wait', keepAttempt: true, retryAfterMs: 0, setContext: {reviewPaused: false}};
+      }
       if (!reviewer) {
         const spawned = await withPool('orca', () => orca.spawn({
           store, run, role: 'reviewer', writable: false,
@@ -195,8 +248,11 @@ export const singlePrDeliveryFlow = {
         return { status: 'wait', keepAttempt: true, retryAfterMs: 3_000, pendingOpKey: step.pendingOpKey ?? `review:${run.runId}:${ctx.sha}:${ctx.reviewRedispaches}` };
       }
       // #478 safeguard: malformed conclusion or dead reviewer -> bounded 1 auto-redispatch, then escalate to human!
-      if (obs?.state !== 'review-done' || !validReviewFindings(obs.findings)) {
-        const reason = obs?.reason ?? '独立审查结论格式无效';
+      const required = reviewAcceptanceIds(ctx.delivery?.reviewCard);
+      const stale = obs?.sha !== undefined && obs.sha !== ctx.sha;
+      if (obs?.state !== 'review-done' || stale || !validReviewFindings(obs.findings) ||
+          ((required.length || obs.checks !== undefined) && !validReviewChecks(obs.checks, required, obs.findings))) {
+        const reason = stale ? '审查报告与当前候选 SHA 不符' : obs?.reason ?? '独立审查结论格式无效';
         await orca.release({ store, session: reviewer });
         if ((ctx.reviewRedispaches ?? 0) < 1) {
           return {
@@ -208,6 +264,7 @@ export const singlePrDeliveryFlow = {
         }
         return {
           status: 'wait',
+          recordArtifacts: [reviewRecord(ctx, { status: 'pending', reason, reviewerSessionId: reviewer.sessionId })],
           escalateToParent: { role: 'reviewer', reason },
           wait: {
             kind: 'review_risk',
@@ -233,18 +290,13 @@ export const singlePrDeliveryFlow = {
         findings: obs.findings,
         riskAccepted: false,
       });
-      const reviewArtifact = {
-        name: 'review',
-        kind: 'review',
-        payload: {
-          round: nextRound,
-          maxRounds: ctx.maxReviewRounds,
-          blocking: evalResult.blocking,
-          advisory: evalResult.advisory,
-          reviewerSessionId: reviewer.sessionId,
-          summary: obs.summary,
-        },
-      };
+      const reviewArtifact = reviewRecord(ctx, {
+        status: evalResult.verdict === 'pass' ? reviewDisposition(ctx).status : 'fail',
+        blocking: evalResult.blocking,
+        advisory: evalResult.advisory,
+        reviewerSessionId: reviewer.sessionId,
+        ...(obs.checks ? { checks: obs.checks } : { summary: obs.summary }),
+      });
       if (evalResult.verdict === 'pass') {
         return {
           status: 'completed',
@@ -266,7 +318,7 @@ export const singlePrDeliveryFlow = {
               actions: [
                 { id: 'accept', label: '风险接受并放行', style: 'primary' },
                 { id: 'reject', label: '继续打回返修', style: 'secondary' },
-                { id: 'cancel', label: '取消拆单', style: 'danger' },
+                { id: 'cancel', label: '取消交付', style: 'danger' },
               ],
             },
           },
@@ -333,7 +385,7 @@ export const singlePrDeliveryFlow = {
             currentSha: ctx.sha, observedSha: driftObs.sha, openWaits: store.listOpenWaits({ runId: run.runId }),
           });
           if (drift.drifted) {
-            return { status: 'completed', output: { verdict: 'drifted', nextSha: drift.nextSha, baseSha: driftObs.baseSha ?? ctx.baseSha, reportId: driftObs.reportId } };
+            return { status: 'completed', candidateEvidence: driftObs.candidateEvidence, output: { verdict: 'drifted', nextSha: drift.nextSha, baseSha: driftObs.baseSha ?? ctx.baseSha, reportId: driftObs.reportId } };
           }
         }
       }
@@ -350,6 +402,7 @@ export const singlePrDeliveryFlow = {
 
     // 6. awaiting_approval: open strong-bound approval Wait (repo + pr + 40-char SHA).
     if (step.stepId === 'awaiting_approval') {
+      const review = reviewDisposition(ctx);
       return {
         status: 'wait',
         wait: {
@@ -357,7 +410,8 @@ export const singlePrDeliveryFlow = {
           binding: { repository: run.repository, pr: ctx.pr, sha: ctx.sha },
           card: {
             title: `合并批准：PR #${ctx.pr} (${ctx.title})`,
-            summary: `候选 ${ctx.sha.slice(0, 10)} 已通过审查与首轮 CI，等待人工合并批准`,
+            summary: `候选 ${ctx.sha.slice(0, 10)} · ${review.note} · 首轮 CI 通过，等待人工合并批准`,
+            reviewStatus: review.status,
             binding: { repository: run.repository, pr: ctx.pr, sha: ctx.sha },
             actions: [
               { id: 'approve', label: '批准合并', style: 'primary' },
@@ -378,7 +432,7 @@ export const singlePrDeliveryFlow = {
             currentSha: ctx.sha, observedSha: driftObs.sha, openWaits: store.listOpenWaits({ runId: run.runId }),
           });
           if (drift.drifted) {
-            return { status: 'completed', output: { verdict: 'drifted', nextSha: drift.nextSha, baseSha: driftObs.baseSha ?? ctx.baseSha, reportId: driftObs.reportId } };
+            return { status: 'completed', candidateEvidence: driftObs.candidateEvidence, output: { verdict: 'drifted', nextSha: drift.nextSha, baseSha: driftObs.baseSha ?? ctx.baseSha, reportId: driftObs.reportId } };
           }
         }
       }
@@ -474,7 +528,7 @@ export const singlePrDeliveryFlow = {
     return { status: 'failed', error: { message: `未知步骤：${step.stepId}` } };
   },
 
-  onTransition(run, _steps, _artifacts, trigger) {
+  onTransition(run, _steps, artifacts, trigger) {
     const ctx = run.context;
 
     // A terminal safety refusal has no runnable successor. Release the run's
@@ -493,8 +547,15 @@ export const singlePrDeliveryFlow = {
       if (wait.kind === 'review_risk') {
         if (res.action === 'cancel') return { failRun: { reason: 'review-circuit-breaker-cancelled' } };
         if (res.action === 'accept') {
+          if (wait.binding?.sha !== ctx.sha || wait.binding?.repository !== run.repository) {
+            return { failRun: { reason: 'review-risk-binding-changed' } };
+          }
+          const riskAcceptance = { sha: ctx.sha, decisionId: res.decisionId, reason: res.reason, decidedBy: wait.resolvedBy };
+          const previous = artifacts.findLast(art => art.kind === 'review' && art.runId === run.runId &&
+            art.payload.sha === ctx.sha)?.payload;
           return {
-            setContext: { riskAcceptance: { sha: ctx.sha, decisionId: res.decisionId, reason: res.reason } },
+            setContext: { riskAcceptance },
+            recordArtifacts: [reviewRecord(ctx, { ...previous, ...riskAcceptance, status: 'waived' })],
             addSteps: resetForStage('reviewing'),
           };
         }
@@ -541,7 +602,7 @@ export const singlePrDeliveryFlow = {
       }
       if (stepId === 'coding') {
         return {
-          setContext: { sha: output.sha, baseSha: output.baseSha, branch: output.branch, reportId: output.reportId, approval: null, riskAcceptance: null, reviewRedispaches: 0 },
+          setContext: { ...candidateContext(ctx, trigger), branch: output.branch },
         };
       }
       if (stepId === 'reviewing') {
@@ -594,7 +655,7 @@ export const singlePrDeliveryFlow = {
         if (output.verdict === 'drifted') {
           return {
             cancelWaits: ['approval', 'review_risk'],
-            setContext: { sha: output.nextSha, baseSha: output.baseSha, reportId: output.reportId, approval: null, riskAcceptance: null, reviewRedispaches: 0 },
+            setContext: candidateContext(ctx, trigger),
             addSteps: resetForStage('reviewing'),
           };
         }
@@ -610,7 +671,7 @@ export const singlePrDeliveryFlow = {
         if (output.verdict === 'drifted') {
           return {
             cancelWaits: ['approval', 'review_risk'],
-            setContext: { sha: output.nextSha, baseSha: output.baseSha, reportId: output.reportId, approval: null, riskAcceptance: null, reviewRedispaches: 0 },
+            setContext: candidateContext(ctx, trigger),
             addSteps: resetForStage('reviewing'),
           };
         }
@@ -628,7 +689,7 @@ export const singlePrDeliveryFlow = {
               name: 'delivery_checklist', kind: 'checklist',
               payload: {
                 items: [
-                  { id: 'review', title: '独立审查', status: 'pass', source: ctx.requireReview ? 'agent' : 'auto' },
+                  { id: 'review', title: '独立审查', sha: ctx.sha, ...reviewDisposition(ctx) },
                   { id: 'ci', title: 'CI 与合并前重测', status: 'pass', source: 'auto' },
                   { id: 'approval', title: '人工合并批准', status: 'pass', source: 'human' },
                   { id: 'merge', title: `PR #${ctx.pr} 合入 (${output.mergeSha.slice(0, 10)})`, status: 'pass', source: 'auto' },

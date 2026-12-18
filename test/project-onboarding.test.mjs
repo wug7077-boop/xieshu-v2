@@ -6,7 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { parse as parseYaml } from 'yaml';
-import { admitProjectTask, managedProjectPin, projectIssueMode } from '../src/control/project-admission.mjs';
+import { managedProjectPin, projectIssueMode } from './fixtures/legacy/control/project-admission.mjs';
+import { admitProjectTask } from '../src/control/project-admission.mjs';
 import { inspectWiring, isReadinessBlocker, projectHealth } from '../src/control/project-health.mjs';
 import { projectLifecycle } from '../src/control/project-lifecycle.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
@@ -111,7 +112,9 @@ test('managed admission toggles new Issue work and preserves original reservatio
   assert.equal(store.operation(repository, 'racing'), null);
   assert.equal(await projectIssueMode(profile, {filename}), 'required');
   const pin = await admitProjectTask(profile, operation('original'), {filename, issueMode:'required', health:async () => health});
-  service.setIssuePolicy(repository, 'off');
+  assert.throws(() => service.setIssuePolicy(repository, 'off'), /已退役/);
+  // Exercise recovery of a historical opt-out without reopening the public switch.
+  store.put({...store.get(repository), issuePolicy:'off'});
   assert.equal(await projectIssueMode({...profile, issueAdmission:'required'}, {filename}), 'off');
   await service.pause(repository);
   assert.deepEqual(await admitProjectTask(profile, operation('original'), {filename}), pin);

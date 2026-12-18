@@ -306,10 +306,9 @@
       "title": "Orca 工作树与会话托管",
       "sub1": "隔离建树 · 中文显示名 · 只读保护/回收",
       "sub2": "结构化会话 / 终端 · 4330 专属发件终端",
-      "runtime": "Orca Runtime + Orca CLI（src/agents/{orca,native-orca,issue-worktree,worktree-name,clarification-worktree}.mjs）。",
+      "runtime": "Orca Runtime + Orca CLI（src/agents/{native-orca,issue-worktree,worktree-name,clarification-worktree}.mjs）。",
       "desc": "为交付单、切片、只读验收、澄清主题、调查与审查创建隔离 Git 工作树并维护中文显示名；承载各角色 AI 的结构化聊天或终端会话，提供 4330 独占发件终端，并向 4330 观察者提供只读工作树与已装 Agent 列表查询。",
       "codePaths": [
-        "src/agents/orca.mjs",
         "src/agents/native-orca.mjs",
         "src/agents/issue-worktree.mjs",
         "src/agents/worktree-name.mjs",
@@ -328,11 +327,10 @@
       "title": "Orca 编排 Run & Worker 派发",
       "sub1": "run-create 请求号与 worker-start 请求号分离",
       "sub2": "派发委托 Worker / 调查 / 独立审查 Reviewer",
-      "runtime": "orca orchestration run-create / worker-start / worker-release（src/agents/{worker-dispatch,delegation-worktree,clarification-worker}.mjs）。",
-      "desc": "前台主会话或后台控制器（复用从 Wake Gateway 获取的 coordinatorHandle，网关本身不建 Run）为每笔委托、调查或自动派审创建独立 Orca Run。#415 已将创建 Run 的服务端请求号（coordinatorRunRequestId / pendingRun.requestId）与启动 Worker 请求号分离：创建回执不明且有原请求号时，只按该号核对原协调终端与完整冻结目标，拿不到确定结果则保留待核对状态；仅无请求号的旧委托才从清单找唯一匹配。（注：无工具只读观察者不走此处。）",
+      "runtime": "orca orchestration run-create / worker-start / worker-release（src/agents/{worker-dispatch,clarification-worker}.mjs）。",
+      "desc": "#415 创建 Run 与启动 Worker 的请求号分别核对。现行交付由微编排内核管理。历史委托只回读已登记的分派、审查与候选结果。核对 Orca 创建回执时须区分创建请求号和 Worker 启动请求号。",
       "codePaths": [
         "src/agents/worker-dispatch.mjs",
-        "src/agents/delegation-worktree.mjs",
         "src/agents/clarification-worker.mjs",
         "src/control/issue-delegation.mjs",
         "src/control/investigation-dispatch.mjs"

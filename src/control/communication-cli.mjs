@@ -5,11 +5,10 @@ import { readFileSync } from 'node:fs';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { grantAccess, machineCredential } from './communication-access.mjs';
 import { parseArgs } from 'node:util';
 import {
-  communicationError, communicationTargetArgs, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
+  communicationError, communicationThreadId, normalizeSessionId, onlyFields, parseDeliveryReceipt, parseReference,
 } from '../domain/communication.mjs';
 import { normalizeReviewConclusion, REVIEW_REPORT_SUBJECT } from '../domain/issue-review.mjs';
 import { DEFAULT_COMMUNICATION_API, communicationClient } from './communication-http.mjs';
@@ -33,9 +32,8 @@ const usage = `沟通事件
   npm run project -- communication ask <owner/repo> (--issue <编号> | --task <任务 ID>) (--question <文本> | --question -)
                                  [--kind clarification|choice] [--option <选项>]... [--target <种类:ID>] [--decision-key <决定键>]
   npm run project -- communication decision <owner/repo> (--issue <编号> | --task <任务 ID>) --decision-key <决定键> [--role reader]
-  npm run project -- communication delegate <owner/repo> --issue <编号> < delegation.json
   npm run project -- communication delegations <owner/repo> --issue <编号>
-  npm run project -- communication withdraw-delegation <owner/repo> --issue <编号> --delegation <委托 ID>
+  以下邮箱操作仅用于历史委托。单 PR 审查在原会话直接回复 JSON。
   npm run project -- communication submit-review --delegation <委托 ID> --sha <完整 40 位 SHA> --session <Orca 会话 UUID>
                                  --task-id <任务 ID> --dispatch-id <派发 ID> [--to <Run 收件箱>] [--from <发送身份>]
                                  [--type worker_done|status] --body-file <文件路径|->
@@ -44,15 +42,8 @@ const usage = `沟通事件
   npm run project -- communication worker-reports <owner/repo> --issue <编号> [--delegation <委托 ID>] [--role reader]
   npm run project -- communication receive-report <owner/repo> --issue <编号> --sequence <报告序号> --text <核收说明>
   npm run project -- communication notify-report <owner/repo> --issue <编号> --sequence <报告序号> [--observer-receipt <核对 ID>] < notice.json
+
   npm run project -- communication observations <owner/repo> --issue <编号>
-  npm run project -- communication continuation-register <owner/repo> --issue <编号> < plan.json
-  npm run project -- communication continuation-mode <owner/repo> --issue <编号> --mode active|paused|closed
-  npm run project -- communication continuation <owner/repo> --issue <编号> [--role operator]
-  npm run project -- communication continuation-verify <owner/repo> --issue <父单编号> --item child:<步骤键>
-                                 仅用于核对 PR 合入。按原 Run 认领、读取 GitHub、生成摘要并回传。
-  npm run project -- communication continuation-claim <owner/repo> --issue <编号> --item <待办 ID>
-  npm run project -- communication continuation-result <owner/repo> --issue <编号> --item <待办 ID>
-                                 --operation-key <原认领键> --sequence <办理结果事件序号> --outcome completed|blocked
   npm run project -- communication deliver <owner/repo> (--issue <编号> | --task <任务 ID>) (--text <结果> | --text -)
                                  [--receipt <种类:原始回执链接>]... [--reply-to <事件序号>] [--observer-receipt <核对 ID>]
                                  回执种类为 merge 或 deployment
@@ -71,11 +62,10 @@ const options = {
   request: { type: 'string' }, kind: { type: 'string', default: 'clarification' }, question: { type: 'string' },
   option: { type: 'string', multiple: true }, text: { type: 'string' }, 'reply-to': { type: 'string' },
   reference: { type: 'string', multiple: true }, target: { type: 'string' }, reason: { type: 'string' },
-  replacement: { type: 'string' }, detail: { type: 'string' }, 'operation-key': { type: 'string' }, 'command-key': { type: 'string' },
+  replacement: { type: 'string' }, detail: { type: 'string' }, 'operation-key': { type: 'string' },
   receipt: { type: 'string', multiple: true }, 'decision-key': { type: 'string' },
   role: { type:'string' }, sequence: { type:'string' }, 'observer-receipt': { type:'string' },
   after: { type: 'string' }, api: { type: 'string' },
-  mode: { type: 'string' }, item: { type: 'string' }, outcome: { type: 'string' },
   sha: { type: 'string' }, to: { type: 'string' }, from: { type: 'string' },
   'task-id': { type: 'string' }, 'dispatch-id': { type: 'string' },
   type: { type: 'string' }, 'body-file': { type: 'string' },
@@ -241,8 +231,7 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
   const subject = communicationThreadId(repository, target);
   const binding = action === 'bind';
   const reader = ['decision', 'worker-reports'].includes(action) && values.role === 'reader';
-  const operator = ['re-nudge', 'continuation-register', 'continuation-mode'].includes(action) ||
-    (action === 'continuation' && values.role === 'operator');
+  const operator = action === 're-nudge';
   const session = binding ? values.session : reader || operator ? undefined : await communicationSession(env, undefined, {cwd});
   if (!binding && values.session !== undefined) throw Error('当前办理会话由原生运行时识别');
   const role = reader ? 'reader' : !binding && session ? 'agent' : 'operator';
@@ -266,20 +255,9 @@ export async function communicationCommand(argv, { env = process.env, issue, cwd
     case 're-nudge':
       return client.renudge(threadId, {wakeKey: required(values['wake-key'], '原唤醒键'),
         operationKey: required(values['operation-key'], '重发操作键')});
-    case 'continuation':
-    case 'continuation-verify':
-    case 'continuation-register':
-    case 'continuation-mode':
-    case 'continuation-claim':
-    case 'continuation-result':
-      throw new Error('旧自动续办子命令已由微编排内核（xieshu run / parent-multi-agent）替代');
-    case 'delegate':
     case 'delegations':
       if (!subject.issue || role !== 'agent') throw new Error('委托须由获授该工单的原主会话用 --issue 办理');
-      return action === 'delegate' ? client.delegate(threadId, JSON.parse(await readStdin())) : client.delegations(threadId);
-    case 'withdraw-delegation':
-      if (!subject.issue || role !== 'agent') throw new Error('撤回委托须由获授该工单的原主会话用 --issue 办理');
-      return client.delegate(threadId, {action: 'withdraw', delegationId: required(values.delegation, '委托 ID')});
+      return client.delegations(threadId);
     case 'worker-reports':
       if (!subject.issue) throw new Error('Worker 报告须按 --issue 回读');
       return client.workerReports(threadId, values.delegation);

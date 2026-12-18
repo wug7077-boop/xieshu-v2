@@ -8,7 +8,6 @@ import {
 import {
   applyContainerOverridePatch, parseContainerOverrides, validateParentChangeImpact,
 } from '../../platform/contracts/container-config.mjs';
-import { configAuthorityPhase } from '../config-authority.mjs';
 
 export function configStore(db, atomic, hasTable, migration) {
   const empty = () => ({document: {schemaVersion: 1}, revision: 0, updatedAt: null});

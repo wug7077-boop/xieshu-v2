@@ -12,8 +12,8 @@
 | 当前进度和验收基线 | 对应 GitHub Issue、PR 或任务对话回执 | 里程碑验收后将提交、检查与原始证据链接留在对应工单、PR 或回执，不再维护 `docs/other/progress.md`。 |
 | 场景覆盖和流程债 | [产品流程清单](reference/product-flows.md) | 维护[场景和待开发项登记](reference/product-flows.json)，依据试验归档生成 Markdown。 |
 | 平台与流程技术债 | [技术债登记](reference/technical-debt.md) | 确认暂缓排期的平台/流程技术债时登记，附实证出处、代码落点并链接主追踪 GitHub Issue。 |
-| 已结档的提案和试点 | [历史](history/) | 结档时保留当时的版本、结论和证据，注明现行入口。 |
-| 运行与交付证据 | GitHub、Temporal、试验归档和本地 `.xieshu/reports/` | 由对应动作生成，按[工作台入口](how-to/workbenches.md#试验可视化工作台)回读。 |
+| 已结档的提案和试点 | [历史](history/) | 包括[历版流程图](history/协枢流程图发展/)。仅供追溯，执行依据见[任务卡](agents/task-card.md)和[交付架构](reference/architecture-delivery-flow.md)。 |
+| 运行与交付证据 | GitHub、编排内核、试验归档和本地 `.xieshu/reports/` | 由对应动作生成，按[工作台入口](how-to/workbenches.md#试验可视化工作台)回读。 |
 
 接入项目的改造预览、派工简报和候选复查共用下方规则。接入仓保留项目细则，逐项指明本项目已有资料的实际入口。工作台文档治理台账已收口至统一治理中心（`/xieshu/repo-governance/`）Tab 2。
 
@@ -31,7 +31,7 @@
 
 ### 证据引用
 
-长期规则、决策和验收摘要用 Markdown 随仓库版本维护。GitHub、Temporal 和试验归档保存原始记录。验收摘要应能定位到仓库、完整候选 SHA，以及相关 PR、试验轮次或 Run ID。有具体判断事件时附事件号。确认合并时附合并回执或合并提交。各层文档引用同一份原件。长期回读优先使用固定到提交的归档链接，工作台链接用于定位场景和事件。 [GitHub 固定版本链接](https://docs.github.com/en/repositories/working-with-files/using-files/getting-permanent-links-to-files)
+长期规则、决策和验收摘要用 Markdown 随仓库版本维护。GitHub、编排内核 和试验归档保存原始记录。验收摘要应能定位到仓库、完整候选 SHA，以及相关 PR、试验轮次或 Run ID。有具体判断事件时附事件号。确认合并时附合并回执或合并提交。各层文档引用同一份原件。长期回读优先使用固定到提交的归档链接，工作台链接用于定位场景和事件。 [GitHub 固定版本链接](https://docs.github.com/en/repositories/working-with-files/using-files/getting-permanent-links-to-files)
 
 ### 防膨胀与机械约束
 
@@ -82,10 +82,10 @@
 
 每个项目只选一个正式 tracker。主题草稿可以先按 `.scratch/<feature-slug>/` 聚拢，决定实施后在所选 tracker 登记：
 
-- **GitHub tracker。** 经协枢需求澄清与工单定稿后，将已确认的目标、范围、方案与验收条件发布到 GitHub Issue，并交由协枢单 PR 自动交付流程办理。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。
+- **GitHub tracker。** 经维护者批准，将目标、边界和可验证的验收条件发布到 GitHub Issue。方案按需附上，Agent 在授权范围内自主选择工具、顺序和实现路径。需要引用长方案时，将主题材料提交，并从 Issue 的「方案文档」段链接 `.scratch/<feature-slug>/spec.md` 的完整提交版本。实施票、Wayfinder 地图与决策票在 GitHub 维护。
 - **本地 Markdown tracker。** `spec.md`、`issues/` 和 Wayfinder 资料就是正式任务记录，按 tracker 约定随仓库提交。
 
 固定文档目录随改造建立，文档按实际需要写入。已有文档迁到对应固定目录，其余迁入 docs/other/。更新所有可变引用，保留固定提交的历史证据。
 
-先更新资料的主记录，再更新链接。历史结档记录提交、PR、检查及必要的 Temporal Run 和事件号。生成文件与生成命令一起迁移。
+先更新资料的主记录，再更新链接。历史结档记录提交、PR、检查及必要的编排 Run 和事件号。生成文件与生成命令一起迁移。
 <!-- xieshu:governance:end -->

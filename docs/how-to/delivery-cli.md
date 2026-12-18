@@ -1,6 +1,6 @@
 # 交付 CLI 与迭代试验操作指南
 
-本页回答：如何从已有 GitHub Issue 发起单 PR 自动交付、只读验收、工作树交接、多任务协作，以及如何运行本地迭代试验与平台化隔离基线。项目总览与交付验证见[README](../../README.md)。
+本页回答：如何从已有 GitHub Issue 发起单 PR 自动交付、回读旧只读验收记录、交接工作树、开展多任务协作，以及如何运行本地迭代试验与平台化隔离基线。项目总览与交付验证见[README](../../README.md)。
 
 ## 单 PR 自动交付
 
@@ -12,13 +12,13 @@
 
 默认单 PR 流程从登记库读取仓库和路径策略，按工单号核对开放的 GitHub Issue，创建独立工作树并启动执行会话。交卷需要回报任务标记和与工作树 HEAD 一致的完整 SHA。发布和合并由守护进程办理。
 
-新建工作树的 Orca 显示名采用 `#编号 Issue 标题`，例如 `#17 修复候选检查`。显示名取自工单登记，在建树确认后尝试设置。Worker 委托树、澄清主题树和文档治理树同样命名，分别用本次委托已确认的角色、主题标题和治理任务。设置失败时 CLI 记录告警并继续开工，待补状态及原因记入登记库；存量树的归属回读与补名见[工作树盘点与补名](workbenches.md#工作树盘点与补名)。
+工作树显示名与原生身份分开记录。历史交付树、委托树和治理树可按原记录核对归属，详见[工作树盘点与补名](workbenches.md#工作树盘点与补名)。
 
-试点项目可在可信控制端的项目清单增加 `"issueAdmission": "required"`。新登记在建树和派发前检查工单正文的目标、范围和验收条件。短方案可写在「方案」段落。独立方案在「方案文档」段落贴本项目的 GitHub 文件永久链接，含完整提交 SHA。支持的工单段落见[工单写法](../agents/issue-tracker.md#启用开工检查时的工单写法)。登记事件 #1 保存实际采用的工单版本和独立方案位置，Orca 首发简报引用同一版本。续办沿用原登记。
+单 PR 交付在建树和派发前检查工单正文的目标、范围和验收条件。短方案可写在「方案」段落。独立方案在「方案文档」段落贴本项目的 GitHub 文件永久链接，含完整提交 SHA。支持的工单段落见[工单写法](../agents/issue-tracker.md#启用开工检查时的工单写法)。Orca 首发简报引用本次核对的工单版本。续办沿用原登记。
 
-若维护者需要在开工前固定已审阅的版本，可为已登记仓库设置 `admission.requireApprovedRevision`。该字段默认关闭，可在项目或单 PR 容器配置。启用后，即使通用 `issue-policy` 为 `off`，首次单工作树登记也会核对完整任务卡。控制端 CLI 可独立于 DSH 宿主运行。
+若维护者需要在开工前固定已审阅的版本，可为已登记仓库设置 `admission.requireApprovedRevision`。该字段默认关闭，可在项目或单 PR 容器配置。单 PR 开工始终核对工单内容。启用后还要核对维护者批准的修订。控制端 CLI 可独立于 DSH 宿主运行。
 
-`requirement-clarification` 是另一项默认关闭的能力，用于 A 草稿澄清和经操作员批准的 A→B 调查。通过项目配置 `clarification.enabled` 启用，绑定对话后工作台和原主会话均可批准同一版调查。调查默认只读，整版批准可授权 Worker 使用当前宿主权限实跑。A 由用户经 `xieshu-flow` 显式启动，会话 Hook 只为有当前主题的会话注入引导。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](requirement-clarification.md)。既有 A→D/EF/O 流程不变。
+`requirement-clarification` 是另一项默认关闭的能力，用于 A 草稿澄清和经操作员批准的 A→B 调查。通过项目配置 `clarification.enabled` 启用，绑定对话后工作台和原主会话均可批准同一版调查。调查默认只读，整版批准可授权 Worker 使用当前宿主权限实跑。A 由用户经 `xieshu-flow` 显式启动，会话 Hook 只为有当前主题的会话注入引导。草稿、工作台审批、独立 Orca 验证树与恢复步骤见[需求澄清操作指南](requirement-clarification.md)。
 
 ```sh
 npm run project -- config show --repository owner/repo --json
@@ -29,19 +29,13 @@ npm run project -- issue-approve owner/repo 18 "$reviewed_revision" "$decision_i
 npm run project -- issue-readback owner/repo 18
 ```
 
-`reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。双切片仍按通用工单策略登记，已开工任务沿原 Run 续办。[修订与定稿](../agents/issue-tracker.md#修订定稿与首次开工核对)
+`reviewed_revision` 取维护者实际审阅的 `card.revision`，`decision_id` 标识该次决定。收到开工授权后，用目标仓库的项目清单运行上文的单树开工命令。若版本变化，用 `npm run project -- issue-diff owner/repo 18` 查看差异，重新预览并批准新版。已开工任务沿原 Run 续办。[修订与定稿](../agents/issue-tracker.md#修订定稿与首次开工核对)
 
 守护进程重启后按原 Run 继续。即使列表第一页看不到任务，也可以用 `xieshu run show <runId>` 核对中断步骤的 `run.recovered` 事件。重测和合并请求回执不明时只回读，不重复提交。按步骤的 `pendingOpKey` 回读原工作树、会话或 GitHub 回执。不要为补回执再次派工。
 
 ### 只读验收
 
-用 `--accept read-only` 为指定工单启动只读验收。已接入的项目可以直接使用原清单。只做验收的项目清单可写成 `{"repository":"owner/repo","baseBranch":"main"}`，也可显式配置 `containers.acceptance`。用 `npm run project -- plan onboard <清单>` 生成计划，再用 `npm run project -- apply <完整计划 ID>` 确认接入。基础项目重新启用接单时运行 `npm run project -- verify owner/repo`。本机源仓和会话 Hook 按项目注入文档装配。[项目注入](project-onboarding.md#受管项目注入)
-
-```sh
-npm run task -- --issue 25 profiles/pilot.json --accept read-only
-```
-
-同一 Issue 的只读验收与单 PR 交付各用自己的工作树、会话和任务对话。新验收由 `readOnlyAcceptance` 办理建树、绑定会话和结案回读。验收会话按简报中的实例坐标发送逐条结论，控制端回读到报告后返回 `phase: "closed"` 和回执事件序号。「任务对话」显示只读验收能力和报告，「真实交付」可回读原验收 Run。会话仍附着时保留工作树的只读保护。关闭或分离原 Orca 会话后，沿原命令重跑即可复核并释放保护。既有只读验收沿原登记续办。[只读工作树与回执](../reference/architecture-guards-and-hooks.md#强制护栏与工作树角色)
+旧只读验收工单仅保留历史回读、工作树只读保护与原有资源核对。普通工单会启动交付，不能代替只读验收。需要只读调查时，按[调查审批](#调查审批子任务与取消)从已批准的调查简报启动，并核对调查结果。独立验收仍需单独取证。
 
 ### 在已有工作树启动或交接 Claude
 
@@ -59,7 +53,7 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 ### 查看与批准单 PR 交付
 
-用 `xieshu run show <runId>` 查看任务、步骤和等待项。独立审查回执格式错误或会话异常退出时，系统最多补派一次，再次异常进入 `review_risk` 等待。维护者可以在编排看板裁决，或使用 `xieshu run resolve <waitId> <裁决.json>`。接受风险须提供原因和对应候选 SHA。
+用 `xieshu run show <runId>` 查看任务、步骤和等待项。核对[同一候选的逐项证据](../reference/architecture-delivery-flow.md#按候选验收)，区分审查通过、缺证和风险豁免。独立审查回执格式错误或会话异常退出时，系统最多补派一次，再次异常进入 `review_risk` 等待。维护者可以在编排看板裁决，或使用 `xieshu run resolve <waitId> <裁决.json>`。接受风险须提供原因和对应候选 SHA。
 
 在 `approval` 等待项核对仓库、PR 和完整候选 SHA。获得明确合并授权后，使用上述裁决命令提交含 `action`（值为 `approve`）、`repository`、`pr`、`sha` 和唯一 `decisionId` 的 JSON。控制端从 SQLite 回读已裁决的等待项，重测原 Actions 运行并在合并前核对最新目标分支。候选变化后原批准失效。
 
@@ -91,8 +85,8 @@ npm run task -- writer release profiles/pilot.json "$workspace_identity" "$workf
 
 | 场景 | 路径模式 | 范围与检查 |
 | --- | --- | --- |
-| 常规 T2/T3 工单 | `open` + `guardFloor.deny` | 工单写预期模块目录与主要文件。`open` 不逐文件核对允许清单，候选验收时按实际 diff 说明差异。 |
-| 并行切片 | `strict` | 按执行计划的 `allowedPaths` 核对。 |
+| 普通单 PR 工单 | `open` + `guardFloor.deny` | 工单写交付范围，按需列出相关模块。`open` 不逐文件核对允许清单，候选验收时按实际 diff 说明差异。 |
+| 历史切片回查 | `strict` | 按执行计划的 `allowedPaths` 核对。 |
 
 普通工单和委托允许跨目录修改，委托的 `paths` 只提供工作提示。提交和发布不再使用项目自定义敏感路径规则或任务允许清单。容器显式拒绝项继续生效，发布前会核对净变更与引入的历史，阻止 GitHub 工作流文件和非法路径。[护栏下界](../reference/architecture-guards-and-hooks.md#强制护栏与工作树角色)
 

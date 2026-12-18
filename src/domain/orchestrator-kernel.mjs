@@ -158,11 +158,11 @@ export function evaluateReviewOutcome({
     if (item && item.severity === 'advisory') advisory.push(item);
     else blocking.push(item);
   }
+  if (riskAccepted) {
+    return { verdict: 'waived', reason: 'review-risk-accepted', blocking, advisory, circuitBroken: false };
+  }
   if (blocking.length === 0) {
     return { verdict: 'pass', blocking, advisory, circuitBroken: false };
-  }
-  if (riskAccepted) {
-    return { verdict: 'pass', reason: 'review-risk-accepted', blocking, advisory, circuitBroken: false };
   }
   if (round >= maxRounds) {
     return {

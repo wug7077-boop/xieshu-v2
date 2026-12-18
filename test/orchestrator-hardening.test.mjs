@@ -413,7 +413,24 @@ test('[B9][B10][B11][B12] HTTP auth, cross-repo isolation, actor integrity, path
   assert.equal((await req(`/api/runs/${runA2.runId}`, { token: agentAToken, session: agentSession })).status, 403);
 
   // [B11] Workbench responses redact local absolute filesystem paths!
+  const sha = 'b'.repeat(40);
+  const original = daemon.store.orchestrator.getRun(runB.runId);
+  daemon.store.orchestrator.updateRun(runB.runId, {context:{...original.context, sha,
+    delivery:{reviewCard:{acceptance:'private-issue'},candidateEvidence:{sha,text:'private-report'}},
+    riskAcceptance:{sha,reason:'人工保留该风险',decisionId:'risk-b'}}});
+  const legacy = daemon.store.orchestrator.openWait({runId:runB.runId,kind:'approval',stepId:'awaiting_approval',
+    binding:{sha,repository:runB.repository,pr:5},
+    card:{title:'合并批准',summary:'已通过审查与首轮 CI',actions:[{id:'approve',label:'批准'}]}});
   const wbView = await (await req(`/api/runs/${runB.runId}`, { token: wbGlobalToken })).json();
+  const wbList = await (await req('/api/runs', {token:wbGlobalToken})).json();
+  for (const response of [wbView, wbList]) {
+    assert.doesNotMatch(JSON.stringify(response), /private-issue|private-report/);
+    const waits = response.openWaits ?? response.waitsByRun[runB.runId];
+    const card = waits.find(w=>w.waitId===legacy.waitId).card;
+    assert.equal(card.reviewStatus,'waived');
+    assert.match(card.summary,/人工保留该风险/);
+  }
+  assert.equal(daemon.store.orchestrator.getWait(legacy.waitId).card.summary, '已通过审查与首轮 CI');
   assert.equal(wbView.target.context.worktreePath, undefined);
   assert.equal(wbView.target.context.cwd, undefined);
   assert.ok(!wbView.locks[0].resourceKey.includes('/secret/home'));

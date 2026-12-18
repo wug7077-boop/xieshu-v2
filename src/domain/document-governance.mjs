@@ -162,17 +162,17 @@ function defaults(repository, sharedRules) {
       '# Issue tracker: GitHub', '',
       '本页维护可交付工单的结构、准入口径和方案落点。模板和验收字段变化时同步更新。', '',
       '- 项目工单在 https://github.com/' + repository + '/issues。开工和登记使用同一个 Issue。',
-      '- 需求澄清与工单定稿后，按协枢工单准入要求写清目标、范围、方案与验收条件，经维护者批准后交由协枢单 PR 自动交付流程办理登记、派发、PR 与合并。',
+      '- 需求澄清按缺口开展。采用单 PR 自动交付时，由维护者确认开工，合并另按仓库、PR 和完整候选 SHA 批准。',
       '- 用目标（Problem Statement / Goal）、范围（Implementation Decisions / Scope）和验收条件（Testing Decisions / Acceptance Criteria）写清交付边界。',
-      '- 短方案写在 Issue 的方案（Solution）段。'+githubPlanRule,
-      '- 同一工单并行切片时，用 AC1、AC2 等编号分配验收项；需要独立跟踪的工作使用子工单并声明阻塞依赖，大改动可按需选用外部拆单规程。',
-      '- 修改 AGENTS.md 时使用 /agents-md。', '',
+      '- 方案可选，短方案写在 Issue 的方案（Solution）段。'+githubPlanRule,
+      '- 建议用 AC1、AC2 等编号区分可独立验证的结果。需要独立跟踪的工作可用子工单并声明阻塞依赖。', '',
     ].join('\n'),
     [taskCard]: [
       '# 任务卡要求', '',
       '本页维护开工简报应包含的信息。调整字段或验收方式时同步更新工单约定和协枢接入配置。', '',
-      '- 任务卡引用原 Issue、登记时固定的工单版本、目标、执行范围、允许的路径和负责的验收项。',
-      '- 独立方案同时记录完整提交和文件路径。双切片共用父工单和方案版本，各自携带分配的验收项。',
+      '- 任务卡引用原 Issue 和登记时固定的版本，写清目标、范围、排除项和验收条件。',
+      '- 独立方案记录完整提交和文件路径。Agent 在授权范围内自主选择探索顺序、工具组合和实现路径。',
+      '- 每项验收结论关联完整候选 SHA 和可复核证据，说明未验证项。接受风险和跳过审查均不能记作通过。',
       '- 续办沿原 Run、工作树与会话。候选提交、PR、CI 和合并回执由交付记录关联。', '',
     ].join('\n'),
     [triage]: [
@@ -192,13 +192,12 @@ function defaults(repository, sharedRules) {
       '- 明确拒绝且可能再次提出的功能按概念记录到 .out-of-scope/，附原因和重议条件。', '',
     ].join('\n'),
     [issueTemplate]: [
-      '---', 'name: 交付规格', 'about: 写清目标、方案、实施范围和验收条件', '---', '',
-      '## Problem Statement', '<!-- 要解决什么问题？ -->', '',
-      '## Solution', '<!-- 预期的解决方案。独立方案可另加 Design Document 段，贴本仓文件的完整提交永久链接。 -->', '',
-      '## User Stories', '<!-- 谁会使用，完成后得到什么？ -->', '',
-      '## Implementation Decisions', '<!-- 说明实施范围、模块和已定约束。 -->', '',
-      '## Testing Decisions', '<!-- 给出可判定的验收条件。切片使用 AC1、AC2 等编号。 -->', '',
-      '## Out of Scope', '<!-- 记录本次范围边界。 -->', '',
+      '---', 'name: 交付规格', 'about: 写清目标、边界和可验证的验收条件', '---', '',
+      '## Problem Statement', '<!-- 谁遇到了什么问题？完成后应得到什么结果？ -->', '',
+      '## Solution', '<!-- 可选，记录已确认的取舍或建议方案。独立方案可另加 Design Document 段，贴本仓文件的完整提交永久链接。 -->', '',
+      '## Implementation Decisions', '<!-- 说明交付范围和必须遵守的约束。预期涉及的文件仅供定位。 -->', '',
+      '## Testing Decisions', '<!-- 给出可观察的结果或反例。多项建议逐行编号，如 - AC1: 输入…时应得到… -->', '',
+      '## Out of Scope', '<!-- 列出明确排除的工作和禁止触碰的边界。 -->', '',
     ].join('\n'),
   };
 }
@@ -349,7 +348,16 @@ export function planDocumentGovernance({
   const normalizedRules = rules?.replaceAll('\r\n','\n');
   const sharedBlocks = normalizedRules?.match(/^<!-- xieshu:governance:(?:start|end) -->$/gm);
   if (rules && !(sharedBlocks?.length===2 && normalizedRules.includes(normalizedShared))) {
-    if (rules.includes('<!-- xieshu:governance:')) {
+    // Upgrade only an untouched previous release. Customized or ambiguous
+    // blocks still require the project owner to resolve the conflict.
+    const previous = sharedBlocks?.length === 2 &&
+      /^<!-- xieshu:governance:start -->$[\s\S]*?^<!-- xieshu:governance:end -->$/m.exec(rules)?.[0];
+    if (previous && createHash('sha256').update(previous.replaceAll('\r\n','\n')).digest('hex') ===
+        'efcd8ae37e2a5b470fef89bf8524d7e96fd2265fb3d00e02e6e121febfe1a0bb') {
+      const eol = previous.includes('\r\n') ? '\r\n' : '\n';
+      edit(governance, rules.replace(previous, () => normalizedShared.replaceAll('\n', eol)),
+        '更新上一版共用规则，保留项目细则。');
+    } else if (rules.includes('<!-- xieshu:governance:')) {
       conflict(governance,'共用规则与本次派工规范不同。核对差异，将项目细则保留在共用段外，并同步完整共用段。');
     } else {
       edit(governance,installSharedRules(rules,normalizedShared),'保留项目细则并补齐共用治理规范。');
@@ -410,7 +418,7 @@ export function planDocumentGovernance({
       if (text.trimEnd().split('\n').length > 100 ||
           ['Issue tracker','Triage labels','Domain docs'].some(label=>
             additions.includes('### '+label) && (entry ?? '').includes('### '+label))) {
-        conflict(agents,'现有入口需按 agents-md 整理现有节并补齐链接。');
+        conflict(agents,'现有入口需整理已有章节并补齐链接。');
       } else edit(agents,text,'加入治理、任务卡与工单配置入口。');
     }
   }
