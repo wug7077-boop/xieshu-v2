@@ -24,7 +24,7 @@ npm run project -- watch --interval 300
 
 受管仓库每次接新任务前实时核对就绪条件。已登记的任务可用原清单和原命令续办。在途候选仍按当前 workflow 和候选自身的 CI 取证；候选失败沿用原返修流程。登记库默认为 `~/.local/state/xieshu/projects/registry.sqlite`。控制端不扫描 Git 目录选库。同一控制端的管理 CLI、交付 CLI 和工作台应共用该状态，也可统一用 `XIESHU_PROJECT_STATE` 指定可信控制树上的绝对路径。`npm run project -- profile owner/repo` 可重新取得当前登记的清单快照路径。
 
-协枢 V2 自身作为受管项目时，目标是 `wug7077-boop/xieshu-v2` 的 `main`，必需检查使用 `.github/workflows/check.yml` 中的 `delivery-checks`。从工单开工前，用 `npm run project -- profile wug7077-boop/xieshu-v2` 获取当前登记的产品仓清单，再在「项目接入」中核对本轮允许修改的路径。
+协枢 V2 自身作为受管项目时，目标是 `wug7077-boop/xieshu-v2` 的 `main`，必需检查使用 `.github/workflows/check.yml` 中的 `delivery-checks`。从工单开工前，用 `npm run project -- profile wug7077-boop/xieshu-v2` 获取当前登记的产品仓清单，在「项目接入」核对当前保护路径和容器拒绝项。
 
 ### 预览和核对工单准入
 
@@ -118,7 +118,7 @@ npm run --silent project -- injection apply owner/repo
 
 项目级 Git Hook 有安装需求时，在源仓 Git 公共目录安装一套 `pre-commit` 与 `pre-push`，覆盖带任务绑定的受管任务树。需求由项目和可写容器有效配置决定，只读验收容器不要求安装。源仓已有外部 hook 或外部 `core.hooksPath` 时，清单会报告冲突。
 
-在已登记仓库的任意 Git 子目录中可运行以下命令。将 `~/.local/bin` 加入 `PATH`，也可直接使用 `~/.local/bin/xieshu`。共享底座向三端同步注入 `xieshu-flow` 与 `xieshu-governance` 两个 Skill（后者条目 ID 为 `governance-skill-{claude,codex,antigravity}`，固化代码治理、新增门禁 5 步规范、解清单冲突走 `apply-manifest` 与文档治理命令）。Codex 会话按客户端的 `/hooks` 提示审阅新装或变更的 Hook。
+在已登记仓库的任意 Git 子目录中可运行以下命令。将 `~/.local/bin` 加入 `PATH`，也可直接使用 `~/.local/bin/xieshu`。共享底座向三端同步注入 `xieshu-flow`、`xieshu-governance` 和 `xieshu-quality`。治理技能（条目 ID 为 `governance-skill-{claude,codex,antigravity}`）说明门禁变更的验收条件、通过 `apply-manifest` 解决清单冲突的方法和文档治理命令。Codex 会话按客户端的 `/hooks` 提示审阅新装或变更的 Hook。
 
 ```sh
 xieshu status
@@ -222,7 +222,7 @@ npm run project -- governance-local /path/to/worktree
 
 第一条命令只读。维护者确认计划后，用第二条在目标提交的干净独立工作树执行迁移、改写可识别的 Markdown 引用和生成缺失规则。执行前重验项目、基线和计划 ID。计划有冲突时，从面板复制 Agent 任务，核对重名文件、复杂链接和生成入口。第三条读取工作树已提交的 HEAD，适用于迁移 PR 合并前复核。合并之后再核对主线目录。
 
-项目的规则放在 `docs/document-governance.md`，任务卡、工单、分诊和领域规则放在 `docs/agents/`。无对应落点的旧文档迁入 `docs/other/`。工作台可核对 GitHub 模板或本地 `.scratch/` 布局，同时保留既有仓库已有的工单说明文案。采用 GitHub tracker 时，需求经协枢需求澄清与工单定稿发布为 GitHub Issue，按工单预览与维护者批准后沿既有 GitHub Issue 单 PR 自动交付流程办理登记、派发、PR 与合并；采用本地 Markdown tracker 时，任务记录随仓库维护在 `.scratch/`，不经由 GitHub Issue 预览与登记入口。[目录与维护规则](../document-governance.md)
+项目的规则放在 `docs/document-governance.md`，任务卡、工单、分诊和领域规则放在 `docs/agents/`。无对应落点的旧文档迁入 `docs/other/`。工作台可核对 GitHub 模板或本地 `.scratch/` 布局，同时保留既有仓库已有的工单说明文案。治理预览可识别并更新未改动的上一版共用规则段，项目自定义段仍提示冲突。采用 GitHub tracker 时，工单写清目标、范围和验收条件，方案按需附上，由维护者确认开工。采用本地 Markdown tracker 时，任务记录随仓库维护在 `.scratch/`，不经由 GitHub Issue 预览与登记入口。[目录与维护规则](../document-governance.md)
 
 在「项目接入」可以搜索仓库、按状态筛选。项目详情列出当前步骤、目标分支与基线、可信清单摘要、精确路径、管理 PR 与候选 SHA，以及验证和运行依赖证据。「巡检筛选结果」刷新当前筛选中各页仍受管的项目。页面支持逐仓库确认接入、停用接单、生成并提交卸载计划，及输入开放 PR 编号和完整 SHA 验收接入。管理 PR 由维护者在 GitHub 合并，页面随后可核对回执。页面操作与上述 CLI 共用同一份状态。
 

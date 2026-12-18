@@ -26,10 +26,10 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 | 改交付流程、门禁 SPI、控制进程或自动续办 | `docs/reference/architecture-delivery-flow.md` |
 | 改项目接入、存储、护栏或运行时 Hook | `docs/reference/architecture-onboarding.md`、`docs/reference/architecture-guards-and-hooks.md` |
 | 改 DSH 服务、路由、页面、验收或 profile | `docs/reference/dsh-plugins.md`、`docs/reference/dsh-plugins-catalog.md` |
-| 操作交付、切片、项目管理 CLI 或跑迭代试验 | `docs/how-to/delivery-cli.md`、`docs/how-to/project-onboarding.md` |
+| 操作单 PR 交付、多任务协作、项目管理 CLI 或跑迭代试验 | `docs/how-to/delivery-cli.md`、`docs/how-to/project-onboarding.md` |
 | 使用或修改工作台 | `docs/how-to/workbenches.md` |
-| 查产品流程与待开发项 | `docs/reference/product-flows.md` |
-| 查早期选型依据、V1 对照与试点记录 | `docs/history/` |
+| 查已归档试验覆盖和待开发项 | `docs/reference/product-flows.md` |
+| 仅追溯早期选型、V1 对照、试点与已退役流程图 | `docs/history/` |
 | 查找或落盘任务资料、调研、决策与验收证据 | [资料落点与维护规则](docs/document-governance.md) |
 
 ## 关键约定
@@ -39,7 +39,7 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 - 外部写入前持久化 `pending_op_key`，回执不明时沿原操作键回读核对，不重发。
 - 合并授权必须匹配仓库、PR 和完整候选 SHA；候选变化后自动作废旧审批并重测。
 - `xieshu`、`npm run task` 和 `npm run experiment` 须能在 DSH 宿主未启动时独立运行。
-- 工作台只呈现步骤、产物、差异和取证范围，浏览器零凭据；真实交付是否合入以托管端 PR 与 SHA 为准。
+- 工作台呈现候选、逐项证据、差异和裁决，浏览器零凭据；真实交付是否合入以托管端 PR 与 SHA 为准。
 - 模块依赖与跨包引用的规则见[模块依赖约束](docs/reference/architecture.md#模块依赖约束)，依赖方向由 `npm run check:architecture` 强制。
 - 当前复用 Orca；首个真实任务确需脱离 Orca 时再评估 ACP。
 
@@ -52,7 +52,7 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 - 推送和创建 PR 由平台办理，被派发的会话不自行推送。
 
 ### 验证与文档
-- 涉及交付流程核心改动（T3）时，必跑 `npm run check:architecture`、`npm test`、`npm run test:integration` 与先提交本地候选后的 `npm run experiment`；非流程核心局部返修（T1/T2）可按[本地验证分层](docs/agents/task-card.md#本地验证分层)执行本地验证并在验收表注明跳过项，但绝不放松 PR CI、批准后重测与合并队列全量兜底。
+- 涉及交付流程核心改动（T3）时，必跑 `npm run check:architecture`、`npm test`、`npm run test:integration` 与先提交本地候选后的 `npm run experiment`；非流程核心局部返修（T1/T2）可按[本地验证分层](docs/agents/task-card.md#本地验证分层)执行本地验证并注明跳过项，但绝不放松 PR CI、批准后重测与合并队列全量兜底。
 - 试验与验收报告写明受影响场景、预期与实际差异及对应轮次/事件，区分真实交付、实际执行规则与模拟外部响应，跨层文档引用同一份运行证据。
 - PR 合入、部署完成和目标环境验收分别取证。
 - 改 DSH 插件的装配或生命周期后，按[插件验收](docs/reference/dsh-plugins.md#如何验收)验证。
@@ -74,4 +74,4 @@ PR 的 `delivery-checks` 必跑架构检查和全量单测，按变更路径选�
 
 协枢采用[单上下文的术语和决策布局](docs/agents/domain.md)。
 
-交付执行按 [任务卡要求](docs/agents/task-card.md)。
+按[任务卡](docs/agents/task-card.md)核对目标、边界和验收证据。Agent 在授权范围内自主选择探索顺序、工具和实现路径。

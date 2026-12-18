@@ -121,6 +121,22 @@ export async function orca(run, args, cwd) {
   return result;
 }
 
+// execFile errors include argv and JSON parse errors can quote the private
+// journal. Expose only a safe message and the fields needed to reconcile a call.
+export async function privateAgentCall(run, args, cwd) {
+  try {
+    return await orca(run, ['agent', ...args], cwd);
+  } catch (cause) {
+    const message = args[0] === 'launch' ? '未取得有效的 Orca 会话启动回执' : '未取得有效的 Orca 会话回读结果';
+    const error = new Error(message, { cause });
+    for (const key of ['code', 'syscall', 'retryable', 'nativeCode', 'operationId', 'receipt',
+      'effectsApplied', 'requestSent', 'recoveryDisposition']) {
+      if (cause?.[key] !== undefined) error[key] = cause[key];
+    }
+    throw error;
+  }
+}
+
 export async function liveOrcaTerminalHandle(handle, run = command, cwd) {
   if (typeof handle !== 'string' || !terminalHandleFormat.test(handle)) return null;
   try {
@@ -149,15 +165,15 @@ export async function sourceRepo(repository, run, expectedId) {
 
 export async function journaledSession(tree, repoPath, prompt, run = command, { agent: expectedAgent = configuredAgent() } = {}) {
   const identity = 'identity:' + tree.identity.key;
-  const { result: { agents, truncated } } = await orca(run, ['agent', 'list', '--worktree', identity], repoPath);
+  const { result: { agents, truncated } } = await privateAgentCall(run, ['list', '--worktree', identity], repoPath);
   const [agent] = agents;
   check(!truncated && agents.length === 1 && agent.kind === 'chat' && agent.agent === expectedAgent &&
     sessionIdFormat.test(agent.orcaSessionId) && agent.worktreeId === tree.id,
     '原工作树的执行会话尚不能唯一确认');
   const session = 'orca_session_id:' + agent.orcaSessionId;
   const [location, journal] = await Promise.all([
-    orca(run, ['agent', 'show', session], repoPath),
-    orca(run, ['agent', 'read', session, '--limit', '100'], repoPath),
+    privateAgentCall(run, ['show', session], repoPath),
+    privateAgentCall(run, ['read', session, '--limit', '100'], repoPath),
   ]);
   const places = location.result.places;
   const history = journal.result;

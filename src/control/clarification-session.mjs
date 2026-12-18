@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { clarificationTree } from '../agents/clarification-worktree.mjs';
-import { createClarificationDraft, DEFAULT_GRILLING_GUIDE, extractOpenQuestions, formatClarificationDraft } from '../domain/clarification-draft.mjs';
+import { createClarificationDraft, CLARIFICATION_GUIDE, extractOpenQuestions, formatClarificationDraft } from '../domain/clarification-draft.mjs';
 import { commitTopicFile, draftPath, readTopicFile, textVersion, writeTopicFile } from './clarification-files.mjs';
 import { isRequirementClarificationEnabled, isWorktreeDisplayNameEnabled } from './config-read.mjs';
 import { clarificationTreeNaming, recordTreeNaming } from './worktree-naming.mjs';
@@ -84,7 +84,7 @@ export function sessionView(ctx, record) {
   const openQuestions = extractOpenQuestions(draft).filter(question => question.source !== 'investigation' || !answered.has(question.id));
   return {
     repository: ctx.repository, topic: ctx.topic, tree: record?.tree ?? null, path: relative,
-    guide: DEFAULT_GRILLING_GUIDE, draft, markdown, version, openQuestions,
+    guide: CLARIFICATION_GUIDE, draft, markdown, version, openQuestions,
     needsReview: edited, ...(edited && {recovery: '原树 spec.md 有独立修改。请按 markdown 合并到 draft，带当前 version 保存并整版回读。'}),
     activeDecisionId: record?.activeDecisionId ?? null, pendingDecisionId: record?.pendingDecisionId ?? null,
     needsClarification: record?.needsClarification ?? false,

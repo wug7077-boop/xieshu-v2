@@ -53,4 +53,4 @@ xieshu quality publish --report "$RUN" --directory "$CENTER" --offline
 
 经项目授权接入流水线时，由可信控制端固定仓库、完整受测提交、触发来源、环境、清单和运行号。用 `ci-plan` 生成计划，`collect --ci-plan FILE --shard N` 分片执行，`ci-merge` 核齐所有分片后再导入。保留失败回执，不能从分片反推应有范围。原有必需检查继续执行。
 
-若已授权只读查询，可用 `xieshu quality mcp --directory "$CENTER"` 启动本地服务。先用 `quality_projects` 找项目。用 `quality_remediation` 传入仓库查询当前主线的分组、关联进度和验收，按[办理指南](../../docs/how-to/quality-remediation.md)核对原问题、负责人和工单。只读接入不代替操作员确认、委派或批准。再用 `quality_plan`、`quality_component`、`quality_dependencies`、`quality_impact`、`quality_business`、`quality_protection` 查关系与证据。返回空列表时检查项目、轮次、受测提交、清单摘要及检出状态。模拟、录制与真实运行分开报告。专项结果用 `publish --verification FILE` 单独导入，不能增加普通用例的通过数。
+若已授权只读查询，可用 `xieshu quality mcp --directory "$CENTER"` 启动本地服务。按问题选用查询工具。项目不明确时可用 `quality_projects` 定位。已知仓库可直接用 `quality_remediation` 查询主线的分组、进度和验收，按[办理指南](../../docs/how-to/quality-remediation.md)核对原问题、负责人和工单。查关系与证据可选用 `quality_plan`、`quality_component`、`quality_dependencies`、`quality_impact`、`quality_business`、`quality_protection`。只读查询不授予委派或批准权限。返回空列表时检查项目、轮次、受测提交、清单摘要及检出状态。模拟、录制与真实运行分开报告。专项结果用 `publish --verification FILE` 单独导入，不能增加普通用例的通过数。

@@ -2,7 +2,7 @@
 
 > 本页回答：协枢新编排架构的进程拓扑、6 个内核原语规约、7 张内核表 SQLite Schema、`RunStore` 与 `FlowDefinition` 插件接口、6 种标准验收看板产物协议、防御代码“6 留 10 删”精确清单，以及 Phase 0–4 的分阶段验收边界分别是什么。
 
-配套架构决策见 [ADR-0004](../../adr/0004-micro-orchestrator-kernel.md)。本文以 `origin/main @ a66b5e5fa867046fbd15376b7013086d0c4bc645` 为代码基线。
+配套架构决策见 [ADR-0004](../../adr/0004-micro-orchestrator-kernel.md)。本文以 `origin/main @ a66b5e5fa867046fbd15376b7013086d0c4bc645` 为初始设计基线。Phase 0–4 记录当时的迁移计划。当前交付行为和兼容范围见[交付架构](../../reference/architecture-delivery-flow.md#按候选验收)。
 
 ---
 
@@ -277,7 +277,7 @@ export const flowDefinition = {
 
 ## 5. 标准产物协议与统一验收可视化看板
 
-前端 4328 看板只消费 **3 个通用接口**，对新流程完全零特判：
+前端 4328 看板沿用以下编排接口。展示协议随产物种类演进，无需增加步骤、表或独立审批入口。
 
 - `GET /api/runs?status=&repository=&rootOnly=`：返回运行树、步骤进度、活跃等待与 `resource_locks` 占用。
 - `GET /api/runs/:runId`：返回单树详情、子 Run 树、`run_artifacts` 与 `run_events`。
@@ -290,7 +290,7 @@ export const flowDefinition = {
 | --- | --- | --- |
 | `checklist` | `items: [{ id, title, status: 'pass'\|'fail'\|'pending'\|'waived', source: 'auto'\|'agent'\|'human', evidenceRefs?: string[], note?: string }]` | **逐项 AC 验收证据矩阵**（直接支撑验收看板与三段独立取证） |
 | `pr` | `repository, pr, branch, sha, baseSha, checks: [{ name, status, url }]` | PR 卡片、精确 SHA 绑定与 CI 绿灯矩阵 |
-| `review` | `round, maxRounds, blocking: [...], advisory: [...], reviewerSessionId` | 严重度分级审查发现列表 + 熔断进度条 |
+| `review` | `round, maxRounds, blocking, advisory`。单 PR 新增 `sha, expectedCriteria, checks, status`，按实际情况附审查会话或豁免依据 | 同一 Run 和 SHA 的逐项证据、阻塞、建议与裁决。无版本的旧记录仅供追溯。 |
 | `deploy` | `environment, targetSha, previousSha, status, healthUrl?, rollbackAvailable` | 目标环境部署卡 + 版本漂移校验 + 一键回滚触发 |
 | `media` / `log` | `mimeType, artifactPath, sha256, bytes, excerpt?` | 内嵌截图/录屏预览或命令日志折叠视图（文件存本地制品目录） |
 | `decision_card` | `waitId, title, summary, binding, actions: [{ id, label, style }]` | 统一人工裁决卡片，点击直接调 `POST /api/waits/:waitId/resolve` |
@@ -300,8 +300,8 @@ export const flowDefinition = {
 ## 6. 首批 3 个核心 Flow + 扩展验证流映射
 
 1. **`single-pr-delivery`**（替代 `deliveryCoreV2`）：
-   - 9 态：`opening` → `coding` → `reviewing`（`blocking` 打回原会话；连续达 `maxReviewRounds` 进 `review_blocked` 开 `review_risk` Wait）→ `publishing` → `checking_ci` → `awaiting_approval`（开强绑定 `approval` Wait）→ `rechecking`（最新 `baseSha` 重测）→ `merging` → `merged`。
-   - **唯一漂移规则**：监听到作者提交新 `HEAD`（`head !== context.sha`）时，重置到 `reviewing`，自动取消原 `approval`/`review_risk` Wait，零竞态。
+   - 8 个交付阶段为 `opening` → `coding` → `reviewing` → `publishing` → `checking_ci` → `awaiting_approval` → `rechecking` → `merging`。合并核实后 Run 完成。阻塞可打回作者，超限在审查阶段开启 `review_risk` 等待。
+   - 主流程只规定交付的外部动作与授权依赖。Agent 自主安排探索、实现和验证。首轮 CI 或合并前重测发现新候选时，原风险决定和合并授权失效，新 SHA 回到独立审查。
 2. **`parent-multi-agent`**（替代 `issueCoordination` + 支持多 Agent 并行协作）：
    - Lead 产出 `artifact:plan` → 动态 `Fork` N 个子 Run（各自申请 `worktree:*` 锁或免锁只读调研）→ `Join`（`all`/`any`/`settle_all`）→ 子 Agent `stuck` 自动 `Escalate` 到父 Run → 汇总产物推进交付或通知主会话。
 3. **`clarification`**（统一需求澄清 A / A→B 调查）：

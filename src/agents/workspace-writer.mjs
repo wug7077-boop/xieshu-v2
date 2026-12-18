@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { isValidBranch } from '../domain/project.mjs';
-import { command, check, configuredAgent, nativeWriteUnsent, orca, orcaModelArgs, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
+import { command, check, configuredAgent, nativeWriteUnsent, orca, orcaModelArgs, privateAgentCall, sourceRepo, sessionIdFormat, journaledSession } from './native-orca.mjs';
 import { openWriterClaims, readWorktreeWriter } from './writer-claims.mjs';
 
 /** Resolve both sides from the local resource host. Paths and task-state directories are not lock keys. */
@@ -49,7 +49,7 @@ function writerLaunch(target, prompt, run, { agent = configuredAgent(), model, e
   return async () => {
     let reply;
     try {
-      reply = await orca(run, ['agent', 'launch', '--worktree', 'identity:' + target.resource.workspaceIdentity,
+      reply = await privateAgentCall(run, ['launch', '--worktree', 'identity:' + target.resource.workspaceIdentity,
         '--agent', agent, ...modelArgs, '--surface', 'chat', '--prompt', prompt], target.repo.path);
     } catch (error) {
       if (nativeWriteUnsent(error)) throw refusedWorkspaceLaunch(error);

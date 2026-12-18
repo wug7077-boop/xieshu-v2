@@ -36,12 +36,12 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 | 能否推送、创建 PR、重测和合并 | [GitHub 交付适配器](../../src/control/orchestrator/adapters/github-delivery.mjs)与 [GitHub 活动层](../../src/github/activities.mjs)采用天然幂等回读 + `pending_op_key` | 已核对的 PR、CI 检查、强绑定批准与托管端确认的合并 SHA |
 | 谁需要下一步行动 | [任务对话](../how-to/operator-communication.md)与 [4330 编排 HTTP/SSE 网关](../../src/control/orchestrator/http.mjs)承载统一 `Wait` 裁决，[外部渠道](../../src/adapters/channels/)转发普通留言 | 统一 `POST /api/waits/:waitId/resolve` 裁决回执；角色隔离阻止执行 Agent 自批人工等待 |
 | 工具调用是否越界，何时报告停止 | [项目级 Git 和用户级 Agent Hook](architecture-guards-and-hooks.md)只读用户级 `registry.sqlite` 和源仓 `writer-claims.sqlite` 按工作树角色与事件检查 | 对本次工具调用的决定或可核对的停止事实；Hook 保持零网络与 ≤200ms 延迟 |
-| 操作员如何看记录、验收、改配置 | [DSH 插件](dsh-plugins-catalog.md)按 profile 组合页面和服务，[编排看板](../../packages/orchestration-board/src/index.mjs)零硬编码渲染 6 类标准产物 | 页面展示逐项 AC 证据矩阵、多 Agent 树与统一审批卡；CLI 和试验可脱离宿主独立运行 |
+| 操作员如何看记录、验收、改配置 | [DSH 插件](dsh-plugins-catalog.md)按 profile 组合页面和服务，[编排看板](../../packages/orchestration-board/src/index.mjs)按产物种类呈现证据和裁决 | 页面按运行号和候选展示逐项证据、豁免与审批卡；CLI 和试验可脱离宿主独立运行 |
 | 怎样核对迭代行为 | [试验入口](../../bin/experiment.mjs)按[场景映射](../../src/lab/kernel-scenarios.mjs)归集 Node.js 测试结果，[报告](../../src/lab/report.mjs)和流程表读取同一清单 | 候选提交、轮次与每个场景实际执行的测试及结论 |
 
 ### 各可插拔流程的完成条件
 
-- **`single-pr-delivery`**（[源码](../../src/control/orchestrator/flows/single-pr-delivery.mjs)）：从绑定工作树、交卷、发布前独立审查（`blocking`/`advisory` 分级 + `maxReviewRounds` 熔断）、推送建 PR、CI、强绑定人工批准、最新 `baseSha` 重测走到合并回读。候选漂移自动重置到审查并作废旧等待。
+- **`single-pr-delivery`**（[源码](../../src/control/orchestrator/flows/single-pr-delivery.mjs)）：从绑定工作树、交卷、发布前[按冻结验收项审查](architecture-delivery-flow.md#按候选验收)、推送建 PR、CI、强绑定人工批准、最新 `baseSha` 重测走到合并回读。候选漂移自动重置到审查并作废旧等待。
 - **`parent-multi-agent`**（[源码](../../src/control/orchestrator/flows/parent-multi-agent.mjs)）：Lead 规划后按 `Fork`/`Join` 并行拉起 N 个子 Run（可写子 Agent 申请独占 `worktree:*` 锁，只读调研/审查免锁），所有后代沿用父仓库，汇聚结果由内核核对。子 Agent 阻塞时上报父任务，派发与返修共用[并发名额](architecture-delivery-flow.md#调度与异常收口)。父 Run 取消时级联取消子 Run，[确认会话结束后释放写锁](architecture-delivery-flow.md#取消与会话回收)。
 - **`clarification`**（[源码](../../src/control/orchestrator/flows/clarification.mjs)）：调查卡绑定仓库、主题、版本与范围。批准后在项目开关允许时派发独立只读调查子 Run，回写结构化调查产物结项。
 - **`deploy-verify`**（[源码](../../src/control/orchestrator/flows/deploy-verify.mjs)）：预发验收后释放环境锁。生产发布必须获批且匹配仓库、候选和目标环境。进入回滚时停用未执行的正向步骤，重新取得环境锁后须核对[当前发布的归属](architecture-delivery-flow.md#部署回滚的版本归属)。部署与回滚共用[一次写入和回读规则](architecture-delivery-flow.md#部署与验收回执)。两个环境都要核实实际版本，回滚成功还须有恢复版本的健康检查记录。
@@ -53,7 +53,7 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 | 观察到的事实 | 当前操作如何结束 | 恢复条件 |
 |---|---|---|
 | 写入前读取失败或网络抖动 | 步骤写入 `next_retry_at` 指数退避（调度器统一退避） | 退避到期后重新读取并核对目标与授权 |
-| `git push` 重试 | 同 `branch + sha` 天然幂等，推送前复核平台保护、容器拒绝项和独立切片范围 | 直接重推或回读远端分支 HEAD |
+| `git push` 重试 | 同 `branch + sha` 天然幂等，推送前复核平台保护、容器拒绝项及历史任务已固定的路径限制 | 直接重推或回读远端分支 HEAD |
 | `create PR` 超时或回执不明 | 步骤保留 `pending_op_key`，重试先查 `head=<branch>` 开放 PR | 找到同分支开放 PR 直接复用，绝不重复创建 |
 | `merge PR` 超时或进程崩溃 | GitHub Merge 必传精确 40 位 `sha`，重启先回读 PR 是否已 `merged` | 已合并直接复用 `merge_commit_sha`，未合并复核批准与最新 `baseSha` |
 | `Orca` 建树 / 派审 / 反馈回执不明 | 步骤保留 `pending_op_key` 与原生 `requestId`/`runId` | 按原 `requestId`/`runId` 回读确认未发出后才重发 |

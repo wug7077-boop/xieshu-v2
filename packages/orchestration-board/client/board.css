@@ -52,6 +52,11 @@
 }
 .ac-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--border, #e2e8f0); font-size: 13px; }
 .ac-item:last-child { border-bottom: none; }
+.ac-item > :first-child, .review-note > span { min-width: 0; }
+.ac-item .pill, .review-card .pill, .review-note .pill { flex: none; white-space: nowrap; }
+.review-sha { display: block; margin-top: 4px; font-size: 12px; }
+.review-evidence { margin-top: 3px; white-space: pre-wrap; line-height: 1.55; }
+.review-note { display: flex; align-items: baseline; gap: 8px; margin: 8px 0; font-size: 13px; }
 
 .pill { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 600; border: 1px solid var(--border, #cbd5e1); }
 .pill-ok { color: #15803d; border-color: #86efac; background: #f0fdf4; }

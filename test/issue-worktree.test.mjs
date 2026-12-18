@@ -45,11 +45,12 @@ test('candidate launch brief carries the pinned basis, evidence requirements and
     `工单版本 ${issueCard.revision}`, issueCard.document.url, issueCard.goal, issueCard.scope, issueCard.acceptance,
     `登记基准 ${base}`, '自行安排探索、实现、复现和验证的顺序', '可以先试实现再取证',
     '登记基准上的原反例', '同一输入在候选上的结果及相关回归', '版本、夹具和环境', '纯新增能力',
-    '| AC 编号 | 候选完整 SHA | 实际结果 | 证据 |', '评审从平台按同一 SHA 回读 PR 和 CI 证据',
+    '自主选择工具组合和实现路径', '回报格式自选', '发布前独立审查，发布后平台按同一 SHA 核对 PR 和 CI 证据',
+    '需要改代码时申请打回返修', '需要变更冻结依据时停报并交回重审',
     '原 Run、原工作树和本会话', '可复现输入、复核命令与实际结果、冲突条目和待决定的行为',
     `XIESHU_BLOCKED ${input.workflowId} <具体原因>`, `XIESHU_CANDIDATE ${input.workflowId} <完整SHA>`,
   ]) assert.ok(prompt.includes(part), part);
-  assert.doesNotMatch(prompt, /先运行.*测试|完成后运行测试/);
+  assert.doesNotMatch(prompt, /先运行.*测试|完成后运行测试|\| AC 编号 \|/);
   assert.equal(prompt.includes('\n排除\n'), false);
 
   const withExcluded = {...issueCard, excluded: '- 严禁修改 src/engine/\n- 不调整表结构'};

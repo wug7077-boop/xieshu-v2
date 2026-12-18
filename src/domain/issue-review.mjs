@@ -63,9 +63,13 @@ export function sameReviewConclusion(left, right) {
   return isDeepStrictEqual(canonicalReviewConclusion(left), canonicalReviewConclusion(right));
 }
 
+function validReviewText(value, limit = REVIEW_TEXT_LIMIT) {
+  return typeof value === 'string' && value.length <= limit && Boolean(value.trim()) &&
+    !/[\u0000-\u0008\u000b-\u001f\u007f]/u.test(value);
+}
+
 function reviewText(value, label, limit = REVIEW_TEXT_LIMIT) {
-  if (typeof value !== 'string' || !value.trim() || value.length > limit ||
-      /[\u0000-\u0008\u000b-\u001f\u007f]/u.test(value)) {
+  if (!validReviewText(value, limit)) {
     const actual = typeof value === 'string' ? value.length : null;
     throw communicationError(400, 'invalid-review-text',
       `${label}须为不超过 ${limit} 字符的非空文本${actual === null ? '' : `（当前 ${actual} 字符）`}`,
@@ -85,12 +89,30 @@ export function normalizeReviewOptions(input) {
   return {mode, ...(required !== undefined && {required}), ...(origin && {source: origin})};
 }
 
-function list(value, label, min, normalize) {
-  if (!Array.isArray(value) || value.length < min || value.length > REVIEW_LIST_LIMIT) {
+function list(value, label, min, normalize, limit = REVIEW_LIST_LIMIT) {
+  if (!Array.isArray(value) || value.length < min || value.length > limit) {
     throw communicationError(400, 'invalid-review-conclusion',
-      `${label}须为 ${min} 至 ${REVIEW_LIST_LIMIT} 项的清单`, {field: label, limit: REVIEW_LIST_LIMIT, min});
+      `${label}须为 ${min} 至 ${limit} 项的清单`, {field: label, limit, min});
   }
   return value.map((item, index) => normalize(item, index));
+}
+
+// The frozen card determines coverage, irrespective of report order. A failed
+// or unverified check must never reach the no-blocking-findings pass branch.
+export function validReviewChecks(checks, expectedCriteria, findings) {
+  if (!Array.isArray(checks) || !checks.length || !Array.isArray(findings)) return false;
+  const required = new Set(expectedCriteria);
+  if (required.size ? checks.length !== required.size : checks.length > REVIEW_LIST_LIMIT) return false;
+  const seen = new Set();
+  const blocking = findings.some(isBlockingReviewFinding);
+  for (const check of checks) {
+    if (!validReviewText(check?.criterion, REVIEW_CRITERION_LIMIT) || !validReviewText(check.evidence)) return false;
+    const criterion = check.criterion.trim();
+    if (seen.has(criterion) || (required.size && !required.has(criterion))) return false;
+    if (check.result !== 'pass' && !(blocking && ['fail', 'unknown'].includes(check.result))) return false;
+    seen.add(criterion);
+  }
+  return true;
 }
 
 function finding(input, index = 0) {
@@ -117,7 +139,7 @@ function finding(input, index = 0) {
     evidence: reviewText(evidence, '复现或调用链证据'), counterevidence: reviewText(counterevidence, '反证核对结果')};
 }
 
-export function normalizeReviewConclusion(input, delegation) {
+export function normalizeReviewConclusion(input, delegation, expectedCriteria = []) {
   const {delegationId, sessionId, sha, checks, findings, dismissed = []} = onlyFields(input,
     ['delegationId', 'sessionId', 'sha', 'checks', 'findings', 'dismissed'], 'Reviewer 结论');
   if (!delegation.scope.review || delegationId !== delegation.operationId ||
@@ -132,7 +154,7 @@ export function normalizeReviewConclusion(input, delegation) {
       const {criterion, result, evidence} = onlyFields(item, ['criterion', 'result', 'evidence'], '验收核对');
       return {criterion: reviewText(criterion, '验收项或审查目标', REVIEW_CRITERION_LIMIT), result: reviewText(result, '实际结果'),
         evidence: reviewText(evidence, '核对证据')};
-    }),
+    }, Math.max(REVIEW_LIST_LIMIT, expectedCriteria.length)),
     findings: list(findings, '审查发现', 0, finding),
     dismissed: list(dismissed, '已排除的怀疑', 0, item => {
       const {suspicion, evidence} = onlyFields(item, ['suspicion', 'evidence'], '已排除的怀疑');

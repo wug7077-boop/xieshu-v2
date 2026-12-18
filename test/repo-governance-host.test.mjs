@@ -23,6 +23,7 @@ import { smokeGitEnv } from '../src/control/gate-smoke.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { launchGovernanceOrcaSession, repoGovernanceDetail, repoGovernanceOverview } from '../src/control/repo-governance.mjs';
 import { buildGovernanceIssueDraft } from '../packages/repo-governance/src/issue-draft.mjs';
+import { issueCard } from '../src/domain/issue-card.mjs';
 
 const repoRoot = fileURLToPath(new URL('../', import.meta.url));
 const mount = '/xieshu/repo-governance/';
@@ -659,7 +660,13 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   const docDraft = await docDraftRes.json();
   assert.equal(docDraft.credentialsUsed, false);
   assert.match(docDraft.title, /^docs\(governance\):/);
-  assert.match(docDraft.body, /xieshu governance docs check/);
+  const docCard = issueCard(repoReady, 1, docDraft);
+  const docItem = detailReady.documentGovernance.actionableItems[0];
+  assert.ok(docCard.scope.includes(docItem.id));
+  assert.ok(docCard.scope.includes(readyFixture.commitSha));
+  assert.match(docCard.excluded, /docs\/history\/.*\.scratch\//);
+  assert.ok(docCard.acceptanceItems.AC1.includes(docItem.id));
+  assert.doesNotMatch(docDraft.body, /建议办理步骤/);
   assert.deepEqual(docDraft.labels, ['governance', 'documentation']);
 
   // The dialog might have stayed open while the source repository advanced.
@@ -699,6 +706,9 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   const docOrcaJson = await docOrcaRes.json();
   assert.equal(docOrcaJson.launched, true);
   assert.match(docOrcaJson.prompt, /xieshu governance docs check/);
+  assert.ok(docOrcaJson.prompt.includes(docItem.id));
+  assert.match(docOrcaJson.prompt, /冻结快照/);
+  assert.doesNotMatch(docOrcaJson.prompt, /先运行|^\d+\. /m);
 
   // Category ④ external core.hooksPath conflict on repoConflict: NEVER force-overwritten!
   const detailConflictRes = await fetch(page + 'api/detail?repository=' + encodeURIComponent(repoConflict));
@@ -748,6 +758,12 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   assert.ok(parsedUrl.searchParams.get('title').includes('云端 CI 回执'));
   assert.ok(parsedUrl.searchParams.get('body').includes(readyFixture.commitSha));
   assert.equal(parsedUrl.searchParams.get('labels'), 'governance');
+  const ciCard = issueCard(repoReady, 2, {title: draft.title, body: parsedUrl.searchParams.get('body')});
+  assert.match(ciCard.scope, /ci:gate-report-receipt.*缺少首轮回执/);
+  assert.match(ciCard.scope, /发布后.*gate-report\.json/);
+  assert.match(ciCard.excluded, /降.*双签/);
+  assert.match(ciCard.acceptanceItems.AC1, /ci:gate-report-receipt.*本地/);
+  assert.doesNotMatch(ciCard.acceptance, /发布后|PR CI/);
 
   // Entry ③: Orca launch deduplicates by (repository, selectionDigest) regardless of item order
   const launch1 = await fetch(page + 'api/orca-launch', {
@@ -765,6 +781,11 @@ test('AC2 & AC3: 宿主装卸重装、同源校验、4330 策略绑定与豁免�
   assert.equal(launch1Json.launched, true);
   assert.equal(launch1Json.commitSha, readyFixture.commitSha);
   assert.ok(launch1Json.prompt.includes(readyFixture.commitSha));
+  assert.match(launch1Json.prompt, /ci:gate-report-receipt/);
+  assert.match(launch1Json.prompt, /slot:architecture/);
+  assert.match(launch1Json.prompt, /code-governance\.json.*校验写入/);
+  assert.match(launch1Json.prompt, /受测版本.*实际结果.*证据/);
+  assert.doesNotMatch(launch1Json.prompt, /先运行|^\d+\. /m);
   assert.equal(launch1Json.deduplicated, false);
   assert.ok(launch1Json.sessionId);
 
@@ -931,6 +952,27 @@ test('AC3: 4 维接管总览 5 档语义（pending-verification -> healthy 经 C
   assert.equal(truncatedDraft.truncated, true);
   assert.ok(truncatedDraft.url.length <= 7200);
   assert.equal(truncatedDraft.credentialsUsed, false);
+  const fullCard = issueCard(repo, 3, truncatedDraft);
+  assert.equal(Object.keys(fullCard.acceptanceItems).length, hugeItems.length);
+  for (const [index, item] of hugeItems.entries()) {
+    assert.ok(fullCard.scope.includes(item.title));
+    assert.ok(fullCard.acceptanceItems['AC' + (index + 1)].includes('`' + item.id + '`'));
+  }
+  const partial = new URL(truncatedDraft.url).searchParams.get('body');
+  assert.match(partial, /复制完整正文/);
+  assert.throws(() => issueCard(repo, 3, {title: truncatedDraft.title, body: partial}), /工单缺少/);
+  const longTitle = buildGovernanceIssueDraft({repository: repo, items: [{id: 'docs:link', title: '文'.repeat(1000)}]});
+  assert.ok(longTitle.url.length <= 7200);
+  assert.ok(issueCard(repo, 3, longTitle).scope.includes('文'.repeat(1000)));
+  const mixed = buildGovernanceIssueDraft({repository: repo, commitSha: f1.commitSha, items: [
+    {id: 'docs:broken', pillar: 'docs', title: '文档断链', anchor: 'docs/a.md', detail: '注释 <!-- 未闭合'},
+    {id: 'slot:architecture', pillar: 'architecture', title: '缺少检查', anchor: 'scripts/check.mjs'},
+  ]});
+  const mixedCard = issueCard(repo, 4, mixed);
+  assert.match(mixedCard.scope, /docs\/a\.md/);
+  assert.match(mixedCard.scope, /scripts\/check\.mjs/);
+  assert.match(mixedCard.acceptanceItems.AC1, /docs:broken.*文档/);
+  assert.match(mixedCard.acceptanceItems.AC2, /slot:architecture.*门禁/);
 
   // 4. Client JS source filter chips & 7-pillar <-> 6-timing swimlane toggle verification
   const detail = await repoGovernanceDetail(store, repo, {

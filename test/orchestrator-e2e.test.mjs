@@ -9,6 +9,7 @@ import {
   createGitHubDeliveryAdapter,
   createOrcaSessionAdapter,
   createOrchestratorRoute,
+  singlePrDeliveryFlow,
 } from '../src/control/orchestrator/index.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
 import { communicationService } from '../src/control/communication.mjs';
@@ -70,9 +71,11 @@ test('E2E: single-pr-delivery full lifecycle with review rejection, lost merge r
       if (role === 'reviewer') {
         reviewCalls++;
         if (reviewCalls === 1) {
-          return { state: 'review-done', reportId: 'rev-1', findings: [{ severity: 'blocking', msg: 'handle null' }], summary: '1 blocking' };
+          return { state: 'review-done', reportId: 'rev-1', findings: [{ severity: 'blocking', msg: 'handle null' }],
+            checks: [{criterion: 'AC1', result: 'fail', evidence: 'null throws'}] };
         }
-        return { state: 'review-done', reportId: 'rev-2', findings: [{ severity: 'advisory', msg: 'nice to have' }], summary: 'clean' };
+        return { state: 'review-done', reportId: 'rev-2', findings: [{ severity: 'advisory', msg: 'nice to have' }],
+          checks: [{criterion: 'AC1', result: 'pass', evidence: 'null returns 0'}] };
       }
       return { state: 'working' };
     },
@@ -134,6 +137,7 @@ test('E2E: single-pr-delivery full lifecycle with review rejection, lost merge r
 
   const [approvalWait] = store.listOpenWaits({ runId: run.runId, kind: 'approval' });
   assert.ok(approvalWait);
+  assert.match(approvalWait.card.summary, /独立审查通过/);
 
   // Wrong SHA must be rejected with 409!
   assert.throws(
@@ -162,9 +166,11 @@ test('E2E: single-pr-delivery full lifecycle with review rejection, lost merge r
   assert.equal(store.listLocks().length, 0);
   // Standard artifacts recorded for dashboard!
   const artifacts = store.listArtifacts(run.rootRunId);
-  assert.ok(artifacts.some(a => a.kind === 'review'));
+  assert.deepEqual(artifacts.filter(a => a.kind === 'review').map(({payload: p}) =>
+    [p.sha, p.status, p.checks[0].evidence]), [[SHA_1, 'fail', 'null throws'], [SHA_2, 'pass', 'null returns 0']]);
   assert.ok(artifacts.some(a => a.kind === 'pr'));
-  assert.ok(artifacts.some(a => a.kind === 'checklist'));
+  const [review] = artifacts.find(a => a.name === 'delivery_checklist').payload.items;
+  assert.deepEqual([review.sha, review.source, review.status], [SHA_2, 'agent', 'pass']);
 });
 
 test('E2E: review 3-round circuit breaker halts for review_risk decision and honors risk acceptance', async t => {
@@ -182,7 +188,8 @@ test('E2E: review 3-round circuit breaker halts for review_risk decision and hon
       async sendMessage() { shaSeq++; return { messageId: 'm-' + shaSeq }; },
       async observeSession({ role }) {
         if (role === 'coder') return { state: 'candidate', sha: currentSha(), baseSha: SHA_BASE, branch: 'feat/cb', reportId: 'r-' + shaSeq };
-        return { state: 'review-done', reportId: 'rev-' + shaSeq, findings: [{ severity: 'blocking', msg: 'still nitpicking' }] };
+        return { state: 'review-done', reportId: 'rev-' + shaSeq, findings: [{ severity: 'blocking', msg: 'still failing' }],
+          checks: [{criterion: 'AC1', result: 'fail', evidence: 'fixture exit 1'}] };
       },
     },
   });
@@ -212,7 +219,63 @@ test('E2E: review 3-round circuit breaker halts for review_risk decision and hon
   orch.resolveWait(riskWait.waitId, { action: 'accept', repository: 'org/repo', sha: currentSha(), decisionId: 'risk-1', reason: 'accepted for pilot' }, 'maintainer');
   const next = await driveUntilSettled(orch, run.runId, ms => { clock += ms; });
   assert.equal(next.context.pr, 202);
-  assert.equal(store.listOpenWaits({ runId: run.runId, kind: 'approval' }).length, 1);
+  const [approval] = store.listOpenWaits({ runId: run.runId, kind: 'approval' });
+  assert.match(approval.card.summary, /人工已接受审查风险.*accepted for pilot/);
+  assert.doesNotMatch(approval.card.summary, /审查通过|已通过审查/);
+  const reviews = store.listArtifacts(run.runId, {kind: 'review'}).map(a => a.payload);
+  assert.deepEqual(reviews.map(p => p.status), ['fail', 'fail', 'fail', 'waived']);
+  const waiver = reviews.at(-1);
+  assert.deepEqual(waiver.checks, reviews.at(-2).checks);
+  assert.deepEqual([waiver.sha, waiver.decidedBy, waiver.decisionId], [currentSha(), 'maintainer', 'risk-1']);
+  const merged = singlePrDeliveryFlow.onTransition(next, [], [], {
+    type: 'step.completed', stepId: 'merging', output: { mergeSha: SHA_MERGE },
+  });
+  const [review] = merged.recordArtifacts.find(a => a.name === 'delivery_checklist').payload.items;
+  assert.deepEqual([review.status,review.source,review.reason,review.decidedBy], ['waived','human','accepted for pilot','maintainer']);
+  const changed = singlePrDeliveryFlow.onTransition(next, [], [], {
+    type: 'step.completed', stepId: 'checking_ci', output: {verdict: 'drifted', nextSha: SHA_MERGE},
+  });
+  assert.equal(changed.setContext.riskAcceptance, null);
+  assert.equal(changed.addSteps[0].stepId, 'reviewing');
+  const stale = singlePrDeliveryFlow.onTransition({...next,context:{...next.context,sha:SHA_MERGE}}, [], [], {
+    type: 'wait.resolved', stepId: 'reviewing', wait: store.getWait(riskWait.waitId),
+  });
+  assert.equal(stale.failRun.reason, 'review-risk-binding-changed');
+});
+
+test('E2E: review skips, incomplete third-party evidence and candidate changes cannot assert a verified pass', async () => {
+  const delivery = { reviewCard: { acceptanceItems: { AC1: 'a', AC2: 'b' } },
+    candidateEvidence: {sha: SHA_1, text: 'private first report'} };
+  const run = {runId:'r',repository:'org/repo',context:{sha:SHA_1, requireReview:false, delivery, pr:1}};
+  const store = {listAgentSessions:()=>[{role:'reviewer',sessionId:'review'}]};
+  const execute = (stepId, orca) => singlePrDeliveryFlow.executeStep({stepId},run,{store,orca,withPool:(_,f)=>f()});
+  const skipped = await execute('reviewing');
+  assert.equal(skipped.output.reviewArtifact.payload.status, 'waived');
+  assert.match((await execute('awaiting_approval')).wait.card.summary, /已跳过独立审查/);
+  run.context.requireReview = true;
+  run.context.reviewRedispaches = 1;
+  const partial = await execute('reviewing', {
+    observe: async()=>({state:'review-done', findings:[], checks:[{criterion:'AC1',result:'pass',evidence:'ok'}]}),
+    release: async()=>{},
+  });
+  assert.equal(partial.wait.kind,'review_risk');
+  assert.deepEqual(partial.recordArtifacts[0].payload.expectedCriteria,['AC1','AC2']);
+  assert.equal(partial.recordArtifacts[0].payload.status,'pending');
+  const adapter = createOrcaSessionAdapter({ transport: {
+    observeSession: async () => ({state:'review-done',sha:SHA_2,findings:[],
+      checks:['AC1','AC2'].map(criterion=>({criterion,result:'pass',evidence:'other SHA'}))}),
+  }});
+  store.upsertAgentSession = ()=>{};
+  const stale = await execute('reviewing', {observe:adapter.observe, release: async()=>{}});
+  assert.equal(stale.wait.kind,'review_risk');
+  assert.match(stale.wait.binding.reason,/SHA/);
+  assert.deepEqual(stale.recordArtifacts[0].payload.checks,[]);
+  for (const stepId of ['coding','checking_ci','rechecking']) {
+    const trigger = {type:'step.completed',stepId,output:stepId==='coding' ? {sha:SHA_2} : {verdict:'drifted',nextSha:SHA_2}};
+    const next = result => singlePrDeliveryFlow.onTransition(run,[],[],{...trigger,result}).setContext.delivery;
+    assert.equal(next({}).candidateEvidence, undefined);
+    assert.deepEqual(next({candidateEvidence:'second'}), {reviewCard:delivery.reviewCard,candidateEvidence:{sha:SHA_2,text:'second'}});
+  }
 });
 
 test('E2E: parent-multi-agent parallel collaboration (1 parent + 3 children) & cascade cancellation', async t => {
