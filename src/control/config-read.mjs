@@ -77,10 +77,6 @@ export function isDualCandidateEnabled(store, repository, containerId = defaultC
   return snapshot(store, () => projectSetting(store, repository, 'candidates.dualCandidate', containerId).value);
 }
 
-export function isProjectGitHooksEnabled(store, repository, containerId) {
-  return snapshot(store, () => projectSetting(store, repository, gitHooksSetting, containerId).value);
-}
-
 export function isStopGuardEnabled(store, repository) {
   return snapshot(store, () => projectSetting(store, repository, 'guards.stop.enabled').value);
 }

@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
-import { check, command, nativeWriteUnsent, orca } from './native-orca.mjs';
-import { applyWorktreeDisplayName, observeWorktreeDisplayName } from './worktree-name.mjs';
-import { workspaceBinding, writerWorkspace } from './workspace-writer.mjs';
-import { worktreeMarker, workerDisplayName, workerRole } from '../domain/worktree-naming.mjs';
+import { check, command, nativeWriteUnsent, orca } from '../../../../src/agents/native-orca.mjs';
+import { applyWorktreeDisplayName, observeWorktreeDisplayName } from '../../../../src/agents/worktree-name.mjs';
+import { workspaceBinding, writerWorkspace } from '../../../../src/agents/workspace-writer.mjs';
+import { worktreeMarker, workerDisplayName, workerRole } from '../../../../src/domain/worktree-naming.mjs';
 
 export async function delegationParent(project, input, run = command) {
   const parent = await writerWorkspace(project, input.workspaceIdentity, run);

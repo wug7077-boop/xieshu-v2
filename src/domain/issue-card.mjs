@@ -111,15 +111,6 @@ export function issueCard(repository, number, issue) {
   }
 }
 
-export function sliceIssueAcceptance(card, plans) {
-  for (const {id, acceptanceIds} of plans.values()) {
-    if (!acceptanceIds?.length || acceptanceIds.some(key => !Object.hasOwn(card.acceptanceItems, key))) {
-      throw new Error('切片 ' + id + ' 必须引用父工单中存在的验收项编号');
-    }
-  }
-  return Object.fromEntries([...plans].map(([id, {acceptanceIds}]) => [id, acceptanceIds]));
-}
-
 export function issueCardBrief(card, acceptanceIds, introduction = '以下为登记时固定的工单资料，执行范围以操作员确认的简报和允许路径为准。') {
   if (!card) return [];
   const items = acceptanceIds?.map(id => id + '：' + card.acceptanceItems[id]).join('\n') ?? card.acceptance;

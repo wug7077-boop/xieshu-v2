@@ -30,7 +30,7 @@ export function registerSources(catalog) {
   agent('issueObserver','issue-observer');
   agent('hookUser','git-hook-check');
   agent('projectAdmin','project-registry registry-location');
-  agent('worktrees','workspace-writer writer-claims delivery-writer-binding');
+  agent('worktrees','workspace-writer writer-claims');
   control('bus4330','communication-access communication-drive communication-hook-runtime communication-hook communication-native-turn communication-schedule-guard communication-transcript');
   control('workers','orchestrator/adapters/managed-github orchestrator/adapters/managed-orca');
   control('workers','orchestrator/scheduler orchestrator/flows/clarification orchestrator/flows/deploy-verify orchestrator/flows/parent-multi-agent node-runtime lifecycle-drain timeout-command');
@@ -40,11 +40,10 @@ export function registerSources(catalog) {
   control('repoGovernance','code-governance-cache code-governance-cli code-governance document-governance governance-flow repo-governance');
   control('gateDiagnostics','gate-diagnose gate-publication-evidence gate-publication-probe gate-smoke-transport gate-smoke');
   add('gateDiagnostics','src/control/gate-providers');
-  control('wfV2','dual-candidate issue-admission issue-approval issue-candidate-count issue-merge-readback run-writer');
-  control('orcaRun','issue-delegation-client');
+  control('wfV2','dual-candidate issue-admission issue-approval issue-merge-readback run-writer');
   control('projectAdmin','project-admission project-git-hooks project-health project-injection project-lifecycle read-project');
   control('worktrees','worktree-inventory worktree-naming');
-  domain('wfV2','author-feedback candidate-marker initial-publication issue-card issue-task issue-worker-report merge-receipt shadow');
+  domain('wfV2','candidate-marker initial-publication issue-card issue-task issue-worker-report merge-receipt shadow');
   domain('investigations','clarification-draft clarification-hook clarification-json-stream');
   domain('repoGovernance','code-governance document-audit document-governance gate-plan');
   domain('hookUser','guard-floor path-policy pretool-guard-hook stop-guard-hook');
@@ -62,6 +61,10 @@ export function testAssets() {
     for (const file of files) assets.push({componentId,role,file});
   }
   const fixtures = (owner,...names)=>assign(owner,'fixture',...names.map(n=>'test/fixtures/'+n+'.mjs'));
+  fixtures('worktrees','legacy/agents/delegation-worktree','legacy/agents/delivery-writer-binding','legacy/control/worktree-naming');
+  fixtures('orcaRun','legacy/agents/orca','legacy/control/issue-delegation-client','legacy/control/issue-delegation','legacy/domain/issue-delegation');
+  fixtures('wfV2','legacy/control/dual-candidate','legacy/control/issue-candidate-count','legacy/domain/author-feedback');
+  fixtures('projectAdmin','legacy/control/project-admission');
   fixtures('investigations','clarification-control','clarification-recover');
   fixtures('communicationPage','communication-page','structured-session');
   fixtures('containerConfig','config-archive','config-settings');

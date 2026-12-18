@@ -236,7 +236,7 @@ test('受测依赖按真实声明分开登记，微编排合并回读不冒充�
   }
   assert.ok(!cases.some(c => c.id === 'feedback.check-url.contract'));
   const usage = (source,name) => dependencies.find(d => d.source === source && d.name === name).componentIds;
-  assert.deepEqual(usage('package.json','@noble/hashes'),['wfV2']);
+  assert.ok(!dependencies.some(d => d.name === '@noble/hashes'));
   assert.deepEqual(usage('packages/experiment-records/package.json','@deepseek-ai/cordis'),['experimentRecords']);
   assert.deepEqual(usage('packages/repo-governance/package.json','@deepseek-ai/cordis'),['repoGovernance']);
   assert.deepEqual(usage('packages/orchestration-board/package.json','@deepseek-ai/cordis'),['orchestrationBoard']);

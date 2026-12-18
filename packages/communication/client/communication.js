@@ -972,7 +972,7 @@ async function submitMergeApproval(sourceThreadId, pr, sha) {
     current.message = '正在沿原决定 ID（' + current.decisionId + '）重试合并批准…';
   }
   renderedActions = '';
-  renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
+  renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary, view.decisionTarget);
   showFeedback(current.message);
   try {
     const receipt = await checked(await fetch('api/threads/' + sourceThreadId + '/merge-approvals', {
@@ -1008,7 +1008,7 @@ async function submitMergeApproval(sourceThreadId, pr, sha) {
   }
   if (!inView()) return;
   renderedActions = '';
-  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
+  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary, view.decisionTarget);
   await refresh({reason: 'after-write'});
 }
 
@@ -1041,7 +1041,7 @@ async function submitReviewRiskAcceptance(sourceThreadId, sha, reasonInput) {
     current.message = '正在沿原决定 ID（' + current.decisionId + '）重试风险放行…';
   }
   renderedActions = '';
-  renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
+  renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary, view.decisionTarget);
   showFeedback(current.message);
   try {
     const receipt = await checked(await fetch('api/threads/' + sourceThreadId + '/review-risk-acceptances', {
@@ -1077,7 +1077,7 @@ async function submitReviewRiskAcceptance(sourceThreadId, sha, reasonInput) {
   }
   if (!inView()) return;
   renderedActions = '';
-  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary);
+  if (view) renderThreadActions(view.availableActions, view.thread, view.driveState, view.codeGovernanceSummary, view.decisionTarget);
   await refresh({reason: 'after-write'});
 }
 
@@ -1186,19 +1186,27 @@ function renderGovernanceReportSummary(report, governanceUrl, binding, keepOpen)
 }
 
 // 按服务端下发的 availableActions 渲染线程级操作区。
-function renderThreadActions(availableActions, thread, driveState, codeGovernanceSummary) {
+function renderThreadActions(availableActions, thread, driveState, codeGovernanceSummary, decisionTarget) {
   const actions = Array.isArray(availableActions) ? availableActions : [];
   const slot = byId('thread-actions');
   slot.dataset.availableActions = actions.join(',');
-  slot.hidden = !actions.length;
   const waiting = driveState?.waiting;
-  const canApproveMerge = actions.includes('merge-approval') &&
+  const onBoard = decisionTarget === 'orchestration';
+  function showBoardLink(panel) {
+    slot.hidden = false;
+    const link = element('a', 'button', '到编排看板核对当前 Run 与候选后办理');
+    link.href = '/xieshu/orchestration/';
+    panel.append(link);
+    slot.replaceChildren(panel);
+  }
+  const canApproveMerge = (onBoard || actions.includes('merge-approval')) &&
     waiting?.kind === 'merge-approval' &&
     Number.isSafeInteger(waiting.pr) && waiting.pr > 0 &&
     typeof waiting.sha === 'string' && waiting.sha.length > 0;
-  const canAcceptReviewRisk = actions.includes('review-risk-acceptance') &&
+  const canAcceptReviewRisk = (onBoard || actions.includes('review-risk-acceptance')) &&
     waiting?.kind === 'review-risk-decision' &&
     typeof waiting.sha === 'string' && waiting.sha.length > 0;
+  slot.hidden = !actions.length && !canApproveMerge && !canAcceptReviewRisk;
   if (!canApproveMerge && !canAcceptReviewRisk) {
     renderedActions = '';
     slot.replaceChildren();
@@ -1210,7 +1218,7 @@ function renderThreadActions(availableActions, thread, driveState, codeGovernanc
     const current = mergeApprovals.get(key);
     const writable = canWrite();
     const gov = matchedGovernanceSummary(codeGovernanceSummary, sha, thread.repository);
-    const signature = JSON.stringify(['merge-approval', thread.threadId, actions, pr, sha, writable,
+    const signature = JSON.stringify(['merge-approval', thread.threadId, onBoard, actions, pr, sha, writable,
       current?.status ?? null, current?.decisionId ?? null, current?.message ?? null, gov]);
     if (signature === renderedActions) return;
     const wasDetailsOpen = Boolean(slot.querySelector('details.code-governance-details')?.open);
@@ -1233,6 +1241,7 @@ function renderThreadActions(availableActions, thread, driveState, codeGovernanc
     meta.append(pull, element('span', 'hint', ' · 完整候选 SHA '), element('code', 'reference', sha));
     panel.append(meta);
 
+    if (onBoard) return showBoardLink(panel);
     const controls = element('div', 'merge-approval-controls');
     const label = current?.status === 'submitting' ? '正在提交合并批准…'
       : current?.status === 'accepted' ? '已受理合并批准'
@@ -1258,7 +1267,7 @@ function renderThreadActions(availableActions, thread, driveState, codeGovernanc
   const key = thread.threadId + ':' + sha;
   const current = reviewRiskAcceptances.get(key);
   const writable = canWrite();
-  const signature = JSON.stringify(['review-risk-acceptance', thread.threadId, actions, sha, writable,
+  const signature = JSON.stringify(['review-risk-acceptance', thread.threadId, onBoard, actions, sha, writable,
     current?.status ?? null, current?.decisionId ?? null, current?.message ?? null]);
   if (signature === renderedActions) return;
   renderedActions = signature;
@@ -1269,6 +1278,7 @@ function renderThreadActions(availableActions, thread, driveState, codeGovernanc
   meta.append(element('span', 'hint', '核对审查停损候选 · 完整候选 SHA '), element('code', 'reference', sha));
   panel.append(meta);
 
+  if (onBoard) return showBoardLink(panel);
   const locked = current?.status === 'submitting' || current?.status === 'accepted' || current?.status === 'uncertain';
   const reasonField = element('textarea', 'field review-risk-reason');
   reasonField.rows = 2;
@@ -1348,7 +1358,7 @@ function renderThread() {
           : element('span', 'hint', driveState.reason));
     }
   }
-  renderThreadActions(availableActions, thread, driveState, view.codeGovernanceSummary);
+  renderThreadActions(availableActions, thread, driveState, view.codeGovernanceSummary, view.decisionTarget);
   // 审批卡失效或等待原因变化时可以没有新事件。
   const signature = JSON.stringify([thread.threadId, thread.lastSequence, thread.readSequence, merged, thread.releasedAt,
     thread.capabilities, canWrite(),

@@ -155,7 +155,7 @@ for (const id of ['wfV2','workers','wakegw','bus4330']) {
 catalog.components.find(c => c.id === 'wfV2').type = 'workflow';
 catalog.components.find(c => c.id === 'cli').paths = ['scripts/quality','scripts/check-architecture.mjs'];
 catalog.components.find(c => c.id === 'hookUser').paths = ['src/control/codex-hook-trust.mjs'];
-catalog.components.find(c => c.id === 'orcaRun').paths = ['src/domain/issue-delegation.mjs'];
+catalog.components.find(c => c.id === 'orcaRun').paths = ['src/control/issue-delegation.mjs'];
 catalog.quality = {testAssets:testAssets(),templates:['node','cli','plugin','workflow','web','module'], framework:'node:test', runtime:'Node.js 24',
   rules:['AGENTS.md','docs/reference/architecture.md'], baseline:'scripts/quality/pilots/xieshu-protected.json'};
 catalog.contracts.push(

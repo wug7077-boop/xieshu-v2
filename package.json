@@ -25,7 +25,6 @@
     "project": "node bin/project.mjs"
   },
   "dependencies": {
-    "@noble/hashes": "2.0.1",
     "@xieshu-v2/experiment-trace": "0.1.0",
     "@xieshu-v2/quality-runtime": "0.1.0",
     "acorn": "8.19.0",

@@ -474,7 +474,7 @@ async function live4330(t, {repoWide = false} = {}) {
   const foreign = bind(otherRepo, 'foreign', 3);
   const forbidden = () => assert.fail('Source reached a privileged control handler');
   const server = createCommunicationServer(service, {
-    pollIntervalMs: 5, heartbeatIntervalMs: 50, continuation: forbidden, workbenchCommands: forbidden,
+    pollIntervalMs: 5, heartbeatIntervalMs: 50, workbenchCommands: forbidden,
     delegations: {read: forbidden, dispatch: forbidden}, wakeGateway: {renudge: forbidden},
   });
   const requests = [];
@@ -529,6 +529,10 @@ test('real 4330 source grant denies privileged routes and coordinates concurrent
   assert.equal((await beyondGrant.json()).code, 'tenant-scope-denied');
 
   const thread = '/v1/threads/' + f.primary;
+  for (const suffix of ['', '/register', '/mode', '/claim', '/result']) {
+    const response = await f.raw(suffix ? 'POST' : 'GET', thread + '/continuation' + suffix, suffix ? {} : undefined);
+    assert.equal(response.status, 404);
+  }
   for (const [method, route, body] of [
     ['POST', '/v1/threads', {}],
     ['POST', '/v1/issue-drafts', {}],
@@ -540,8 +544,6 @@ test('real 4330 source grant denies privileged routes and coordinates concurrent
     ['GET', thread + '/delegations'],
     ['POST', thread + '/re-nudge', {}],
     ['POST', thread + '/wakes', {}],
-    ['GET', thread + '/continuation'],
-    ...['register', 'mode', 'claim', 'result'].map(verb => ['POST', thread + '/continuation/' + verb, {}]),
     ['POST', '/v1/config/project', {repository: repo, expectedRevision: 0, operationKey: 'forbidden-config', set: {'clarification.enabled': true}}],
     ['POST', '/v1/projects/pause', {}],
     ['POST', thread + '/messages?drive=1', {operationKey: 'forbidden', text: 'drive'}],

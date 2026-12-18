@@ -91,10 +91,6 @@ export function deliveryPolicy(repository, taskId, floor) {
   }, {mode: 'open'});
 }
 
-export function writableScopePaths(policy) {
-  return policy.allowlist.filter(entry => !policy.floor.deny.some(rule => matchesPath(rule, entry)));
-}
-
 export function nulPaths(output) {
   if (output === '') return [];
   if (!output.endsWith('\0')) throw new Error('Git 返回了不完整的路径列表');

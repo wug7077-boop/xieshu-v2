@@ -26,9 +26,9 @@
 
 **T3 交付流程核心路径（首轮或任一返修命中以下任一项即须完整执行 T3）：**
 
-- 微编排内核、流程与门禁执行包括 `src/control/orchestrator/`、`src/control/store/orchestrator-store.mjs`、`src/control/lifecycle-drain.mjs`、`src/control/store/identity.mjs`、`src/domain/orchestrator-kernel.mjs`、`src/domain/author-feedback.mjs` 和 `src/control/gate-providers/`。
+- 微编排内核、流程与门禁执行包括 `src/control/orchestrator/`、`src/control/store/orchestrator-store.mjs`、`src/control/lifecycle-drain.mjs`、`src/control/store/identity.mjs`、`src/domain/orchestrator-kernel.mjs` 和 `src/control/gate-providers/`。
 - 启动、委托、审查及唤醒入口包括 `bin/run-task.mjs`、`bin/xieshu.mjs`、`src/control/run-writer.mjs`、`src/control/issue-delegation.mjs`、`src/control/issue-review.mjs`、`src/control/communication-*.mjs` 和 `src/control/wake-*`。
-- 外部副作用与资源锁适配器：`src/agents/orca.mjs`、`src/agents/issue-worktree.mjs`、`src/agents/workspace-writer.mjs`、`src/agents/writer-claims.mjs`、`src/agents/delivery-writer-binding.mjs`、`src/github/`。
+- 外部副作用与资源锁适配器：`src/agents/native-orca.mjs`、`src/agents/issue-worktree.mjs`、`src/agents/workspace-writer.mjs`、`src/agents/writer-claims.mjs`、`src/github/`。
 - 跨层追踪/试验契约与 CI 验证脚本：`packages/experiment-trace/`、`scripts/delivery-verification.mjs`、`.github/workflows/check.yml`。
 
 **留痕与兜底约束：**

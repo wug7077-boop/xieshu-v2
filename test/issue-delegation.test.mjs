@@ -9,8 +9,8 @@ import { readWorktreeWriter } from '../src/agents/writer-claims.mjs';
 import { communicationService } from '../src/control/communication.mjs';
 import { grantAccess } from '../src/control/communication-access.mjs';
 import { communicationClient, listenCommunication } from '../src/control/communication-http.mjs';
-import { issueDelegationClient } from '../src/control/issue-delegation-client.mjs';
-import { advanceDeliveryCandidateReview, dispatchIssueDelegation, reconcileDeliveryCandidateReview } from '../src/control/issue-delegation.mjs';
+import { issueDelegationClient } from './fixtures/legacy/control/issue-delegation-client.mjs';
+import { advanceDeliveryCandidateReview, dispatchIssueDelegation, reconcileDeliveryCandidateReview } from './fixtures/legacy/control/issue-delegation.mjs';
 import { projectGitHooks } from '../src/control/project-git-hooks.mjs';
 import { setAgentProfile } from '../src/control/agent-profiles.mjs';
 import { putSetting, setSetting } from './fixtures/config-settings.mjs';
@@ -19,7 +19,7 @@ import { runStopGuardHook } from '../src/control/stop-guard-hook.mjs';
 import { wakeGateway } from '../src/control/wake-gateway.mjs';
 import { communicationThreadId } from '../src/domain/communication.mjs';
 import { issueCard } from '../src/domain/issue-card.mjs';
-import { candidateCountFromMessage } from '../src/domain/issue-delegation.mjs';
+import { candidateCountFromMessage } from './fixtures/legacy/domain/issue-delegation.mjs';
 import {
   DEFAULT_REVIEW_FINDING_SEVERITY,
   REVIEW_FINDING_SEVERITIES,

@@ -15,8 +15,8 @@ import { clarificationDisplayName, governanceDisplayName, initialDisplayName, is
 import { issueTaskId } from '../src/domain/issue-task.mjs';
 import { setSetting } from './fixtures/config-settings.mjs';
 import { openProjectStore } from '../src/control/project-store.mjs';
-import { delegationTreeNaming, namingReasonText, namingView, noteWorktreeBindings, recordNamingResult, recordTreeNaming,
-  saveIssueTreeNaming, saveWorktreeName } from '../src/control/worktree-naming.mjs';
+import { delegationTreeNaming, noteWorktreeBindings, saveIssueTreeNaming } from './fixtures/legacy/control/worktree-naming.mjs';
+import { namingReasonText, namingView, recordNamingResult, recordTreeNaming, saveWorktreeName } from '../src/control/worktree-naming.mjs';
 import { applyWorktreeBackfill, backfillDecision, planWorktreeBackfill, readWorktreeInventory, retryWorktreeName } from '../src/control/worktree-inventory.mjs';
 
 const exec = promisify(execFile);
