@@ -45,8 +45,9 @@ export async function refreshTasks({directory,registry},projects=[]) {
     for (const row of records.mainlines??[]) canonicalNames.set(row.repository.toLowerCase(),row.repository);
     for (const row of projects) if (row?.repository) canonicalNames.set(row.repository.toLowerCase(),row.repository);
 
-    let invalid=false;
+    const invalidTasks=new Set();
     let workInvalid=false;
+    const invalidRepositories=new Set();
     let workTruncated=false;
     const {tasks,workProjects,deliveries}=inspectRegistry(registry,store=>{
       const registered=[];
@@ -71,7 +72,7 @@ export async function refreshTasks({directory,registry},projects=[]) {
         } catch (error) {
           // The store decodes JSON for the entire repository in one read.
           if (!(error instanceof SyntaxError) && !/malformed JSON/i.test(error.message)) throw error;
-          invalid=true;
+          invalidTasks.add(repository);
           continue;
         }
         for (const run of runs) {
@@ -80,7 +81,7 @@ export async function refreshTasks({directory,registry},projects=[]) {
             if (visible.has(row.repository)) taskRows.push(row);
           } catch {
             // A malformed task must not suppress the other repositories' evidence.
-            invalid=true;
+            invalidTasks.add(repository);
           }
         }
         taskRows.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt) || a.taskId.localeCompare(b.taskId));
@@ -99,13 +100,13 @@ export async function refreshTasks({directory,registry},projects=[]) {
             const batch=store.orchestrator.listRuns({repository,status,limit:workLimit+1});
             if (batch.length>workLimit) workTruncated=true;
             for (const run of batch) {
-              if (seenRuns.has(run.runId)) workInvalid=true;
+              if (seenRuns.has(run.runId)) invalidRepositories.add(repository);
               seenRuns.set(run.runId,run);
             }
           }
         } catch (error) {
           if (!(error instanceof SyntaxError) && !/malformed JSON/i.test(error.message)) throw error;
-          workInvalid=true;
+          invalidRepositories.add(repository);
           continue;
         }
         const runs=[...seenRuns.values()];
@@ -115,7 +116,7 @@ export async function refreshTasks({directory,registry},projects=[]) {
           try {
             deployRuns.push({run,steps:store.orchestrator.getSteps(run.runId)});
           } catch {
-            workInvalid=true;
+            invalidRepositories.add(repository);
           }
         }
         const canonical=canonicalNames.get(repository);
@@ -153,7 +154,7 @@ export async function refreshTasks({directory,registry},projects=[]) {
             });
             deliveryRows.push(row);
           } catch {
-            workInvalid=true;
+            invalidRepositories.add(repository);
           }
         }
         deliveryRows.sort((a,b)=>Number(endedStatuses.has(a.status))-Number(endedStatuses.has(b.status)) ||
@@ -167,7 +168,7 @@ export async function refreshTasks({directory,registry},projects=[]) {
       return {tasks:taskRows,workProjects:registered,deliveries:deliveryRows};
     });
 
-    if (tasks.length || records.remediation || invalid) {
+    if (tasks.length || records.remediation || invalidTasks.size) {
       for (const task of tasks) {
         const source=sources.get(task.repository.toLowerCase());
         const headSha=source?.headSha ?? (mainlines.get(task.repository.toLowerCase())?.status==='verified'
@@ -176,10 +177,10 @@ export async function refreshTasks({directory,registry},projects=[]) {
           task.ancestorOf=headSha;
         }
       }
-      await writeTasks(directory,tasks,{invalid});
+      await writeTasks(directory,tasks,{invalidRepositories:[...invalidTasks]});
     }
 
-    if (workProjects.length || deliveries.length || records.work || workInvalid || workTruncated) {
+    if (workProjects.length || deliveries.length || records.work || invalidRepositories.size || workInvalid || workTruncated) {
       for (const item of deliveries) {
         if (!item.mergeSha) continue;
         const source=sources.get(item.repository.toLowerCase());
@@ -189,7 +190,7 @@ export async function refreshTasks({directory,registry},projects=[]) {
           item.ancestorOf=headSha;
         }
       }
-      await writeWork(directory,{projects:workProjects,deliveries,invalid:workInvalid,truncated:workTruncated});
+      await writeWork(directory,{projects:workProjects,deliveries,invalidRepositories:[...invalidRepositories],invalid:workInvalid,truncated:workTruncated});
     }
   },{retries:50});
 }
@@ -231,6 +232,7 @@ export async function refreshCheckouts({directory,registry},projects=[],{merge=f
         });
         byRepo.set(key,state);
       } catch {
+        byRepo.delete(key);
         invalid=true;
       }
     }

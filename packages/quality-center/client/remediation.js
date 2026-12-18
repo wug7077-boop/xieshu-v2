@@ -223,5 +223,6 @@ export function remediationBoard(records,repository) {
     const keys=new Set(group.findings.map(f=>f.id));
     group.related=tasks.filter(task=>task.findingIds.some(id=>keys.has(id))).map(t=>t.taskId);
   }
-  return {...plan,status,tasks,checkedAt:history?.checkedAt,invalid:history?.invalid,truncated:history?.truncated};
+  return {...plan,status,tasks,checkedAt:history?.checkedAt,invalid:history?.invalid &&
+    (!history.invalidRepositories?.length || history.invalidRepositories.includes(repository.toLowerCase())),truncated:history?.truncated};
 }

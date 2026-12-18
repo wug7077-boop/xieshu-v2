@@ -74,6 +74,7 @@ function normalizeScope(value) {
     return null;
   }
   return {
+    ...(value.truncated === true && {truncated: true}),
     ...(findingIds.length && {findingIds}),
     ...(caseIds.length && {caseIds}),
     ...(behaviorIds.length && {behaviorIds}),
@@ -81,6 +82,11 @@ function normalizeScope(value) {
     ...(sourceRunId && {sourceRunId}),
     ...(baseSha && {baseSha}),
   };
+}
+
+// Adapter error messages can contain secrets. Only persist stable public reason codes.
+function publicRollbackReason(reason) {
+  return ['prod-approval-rejected', 'verify_staging', 'verify_prod'].includes(reason) ? reason : null;
 }
 
 function normalizeDeploy(row) {
@@ -100,7 +106,7 @@ function normalizeDeploy(row) {
     runId, environment, targetSha, deployStatus, verifyStatus,
     ...(restoredSha && {restoredSha}),
     ...(priorVerifyStatus && {priorVerifyStatus}),
-    ...(rollbackReason && {rollbackReason}),
+    ...(publicRollbackReason(rollbackReason) && {rollbackReason}),
     updatedAt,
   };
 }
@@ -193,6 +199,7 @@ function extractScopeFromRun(run, artifacts = []) {
     }
   }
   return normalizeScope({
+    truncated: findingIds.size > 64 || caseIds.size > 128 || behaviorIds.size > 128 || componentIds.size > 64,
     findingIds: [...findingIds].slice(0, 64),
     caseIds: [...caseIds].slice(0, 128),
     behaviorIds: [...behaviorIds].slice(0, 128),
@@ -216,7 +223,7 @@ function deployReceiptFromRun(run, stepsList) {
     let verifyStatus = 'pending';
     let restoredSha = null;
     let priorVerifyStatus = null;
-    const rollbackReason = sanitizeLabel(ctx.rollbackReason, 160);
+    const rollbackReason = publicRollbackReason(ctx.rollbackReason);
     const rawVerify = ver?.status === 'completed' ? 'passed' : ver?.status === 'failed' ? 'failed' : 'pending';
     // Compensate steps succeed with status 'compensated' (scheduler.mjs:624). Never leave
     // an environment showing deployed/passed once compensation has been scheduled or executed.
@@ -492,32 +499,39 @@ export function normalizeCheckoutState(row) {
 const workFile = directory => join(directory, '.quality-work');
 const checkoutsFile = directory => join(directory, '.quality-checkouts');
 
-function normalizeWorkFile({schemaVersion, checkedAt, projects = [], deliveries = [], truncated = false, invalid = false}) {
+function normalizeWorkFile({schemaVersion, checkedAt, invalidRepositories = [], projects = [], deliveries = [], truncated = false, invalid = false}) {
   check(schemaVersion === 1 && time(checkedAt) && typeof truncated === 'boolean' && typeof invalid === 'boolean' &&
     Array.isArray(projects) && projects.length <= checkoutLimit &&
     Array.isArray(deliveries) && deliveries.length <= workLimit);
+  check(Array.isArray(invalidRepositories) && invalidRepositories.every(repoId));
+  const affected = new Set(invalidRepositories.map(repo => repo.toLowerCase()));
+  const reject = row => {
+    if (repoId(row?.repository)) affected.add(row.repository.toLowerCase());
+    else invalid = true;
+  };
   const cleanProjects = [];
   const seenRepos = new Set();
   for (const row of projects) {
     try {
       const item = normalizeProject(row);
       const key = item.repository.toLowerCase();
-      if (seenRepos.has(key)) { invalid = true; continue; }
+      if (seenRepos.has(key)) { reject(row); continue; }
       seenRepos.add(key);
       cleanProjects.push(item);
-    } catch { invalid = true; }
+    } catch { reject(row); }
   }
   const cleanDeliveries = [];
   for (const group of Map.groupBy(deliveries, d => d?.runId).values()) {
-    if (group.length !== 1) { invalid = true; continue; }
+    if (group.length !== 1) { group.forEach(reject); continue; }
     try { cleanDeliveries.push(normalizeDeliveryWork(group[0])); }
-    catch { invalid = true; }
+    catch { reject(group[0]); }
   }
   return {
     schemaVersion: 1,
     checkedAt,
     truncated,
     ...(invalid && {invalid: true}),
+    ...(affected.size && {invalidRepositories: [...affected]}),
     projects: cleanProjects,
     deliveries: cleanDeliveries,
   };
@@ -548,7 +562,7 @@ export async function readWork(directory) {
   } catch { return {invalid: true, projects: [], deliveries: [], truncated: false}; }
 }
 
-export async function writeWork(directory, {projects = [], deliveries = [], invalid = false, truncated = false} = {}) {
+export async function writeWork(directory, {invalidRepositories = [], projects = [], deliveries = [], invalid = false, truncated = false} = {}) {
   const projectRows = projects.slice(0, checkoutLimit);
   const deliveryRows = deliveries.slice(0, workLimit);
   let body;
@@ -556,6 +570,7 @@ export async function writeWork(directory, {projects = [], deliveries = [], inva
     body = JSON.stringify(normalizeWorkFile({
       schemaVersion: 1,
       checkedAt: new Date().toISOString(),
+      invalidRepositories,
       projects: projectRows,
       deliveries: deliveryRows,
       invalid,

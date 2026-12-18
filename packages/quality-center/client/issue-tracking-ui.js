@@ -200,7 +200,8 @@ export function triagePanel(tracking, activeTriage = '') {
             : (item.failedFiles > 0 ? item.failedFiles + ' 个文件失败' : '失败');
           return '<div class="detail"><div class="topline"><strong>' + esc(item.repository + ' · ' + item.title) + '</strong>' +
             badge(failBadge, 'bad') + '</div>' +
-            '<p>' + esc([item.pr ? 'PR #' + item.pr : null, item.branch, short(item.headSha), '轮次 ' + item.runId,
+            '<p>' + esc([item.pr ? 'PR #' + item.pr : null, item.branch, short(item.headSha),
+              item.runId ? '轮次 ' + item.runId : 'CI #' + item.ciRunId + ' / #' + item.ciAttempt + ' 已失败，待导入失败报告',
               item.failedFileList?.length ? '失败文件 ' + item.failedFileList.join('、') : null].filter(Boolean).join(' · ')) + '</p>' +
             (cases ? '<div class="flex"><small>失败用例</small>' + cases + '</div>' : '') +
             (comps ? '<div class="flex"><small>关联组件</small>' + comps + '</div>' : '') +
@@ -254,7 +255,7 @@ function developingRow(group, {links, offline}) {
     ? [roundLabels[roundKind(latestSnap)], short(latestSnap.headSha), latestSnap.runId.slice(0, 8), when(latestSnap.startedAt)].join(' · ')
     : openSnap
       ? '待核对历史 · ' + roundLabels[roundKind(openSnap)] + ' · ' + openSnap.runId.slice(0, 8)
-      : '暂无测试';
+      : primary.task?.ciFailure ? 'CI 失败报告待导入' : '暂无测试';
 
   const branchDetails = group.items.map(item => {
     const [itemLabel, itemTone] = candidateStateLabels[item.candidate.validationStatus] ?? ['未知', 'warn'];
@@ -289,7 +290,7 @@ function developingRow(group, {links, offline}) {
         item.task?.sha ? '当前候选 ' + short(item.task.sha) : null,
         ciMeta,
         snap ? '最新 PR 轮次 ' + snap.runId + ' (' + short(snap.headSha) + ') · ' + when(snap.startedAt)
-          : unverifiedCount ? `保留 ${unverifiedCount} 份待核对历史快照` : '暂无测试',
+          : item.task?.ciFailure ? 'CI 失败报告待导入' : unverifiedCount ? `保留 ${unverifiedCount} 份待核对历史快照` : '暂无测试',
         item.task?.updatedAt ? '任务更新 ' + when(item.task.updatedAt) : null,
       ].filter(Boolean).join(' · ')) + '</p>' +
       '<p>' + esc(item.candidate.matchNote) + '</p>' +
@@ -593,7 +594,7 @@ export function issueContextBar({repository, group, selectedItem, current, recor
 
 export function candidateDiffPanel(diff, {alternatives = [], selectedBaseId = '', isManual = false} = {}) {
   if (!diff) return '';
-  const basePicker = select('base', '手动选择同仓更早轮次', [
+  const basePicker = select('candidateBase', '手动选择同仓更早轮次', [
     ['', '默认对照同仓已核实远程主线'],
     ...alternatives.map(row => [row.runId, roundLabels[roundKind(row)] + ' · ' + runLabel(row)]),
   ], isManual ? selectedBaseId : '');
@@ -608,13 +609,15 @@ export function candidateDiffPanel(diff, {alternatives = [], selectedBaseId = ''
   const modeBadge = diff.comparisonSource === 'mainline'
     ? badge('对照同仓已核实远程主线', 'blue')
     : badge('手动对照同仓更早轮次', '');
-  const pairInfo = '<p class="sub">当前候选：' + esc(roundLabels[roundKind(current)] + ' · ' + short(current.headSha) + ' · ' + current.runId) +
+  const pairInfo = '<p class="sub">所选轮次：' + esc(roundLabels[roundKind(current)] +
+    (diff.currentCandidate.deliverySource === 'pinned' ? ' · 候选 ' + short(diff.currentCandidate.candidateSha) : '') +
+    ' · 实测 ' + short(current.headSha) + ' · ' + current.runId) +
     '　vs　对照方：' + esc(roundLabels[roundKind(baseline)] + ' · ' + short(baseline.headSha) + ' · ' + baseline.runId) + '</p>';
 
   const summaryCards = '<div class="summary">' +
     stat('用例变化', '+' + addedCases.length + ' / −' + removedCases.length,
       removedCases.length ? '存在用例移除，请核对保护' : '无用例移除') +
-    stat('新增失败', newFailures.length,
+    stat('新增失败', newFailures.length + ' 条用例 · ' + diff.newFailedFiles.length + ' 个文件',
       '已修复 ' + fixedCases.length + ' · 持续失败 ' + persistentFailures.length) +
     stat('业务保护退化', business.hasBaseline ? business.regressedFeatures.length : '未接入',
       business.hasBaseline ? '业务基线 v' + business.version + ' · 失败 ' + business.failedFeatures.length : business.reason) +
@@ -624,6 +627,14 @@ export function candidateDiffPanel(diff, {alternatives = [], selectedBaseId = ''
 
   const caseLink = c => button('case', c.id, c.id + (c.status === 'fail' ? ' · 失败' : ''), 'chip' + (c.status === 'fail' ? ' bad' : ''));
   const details = [];
+  if (diff.newFailedFiles?.length) {
+    details.push('<div class="detail"><h4>新增失败文件 · ' + diff.newFailedFiles.length + '</h4>' +
+      diff.newFailedFiles.map(file => badge(file, 'bad')).join(' ') + '</div>');
+  }
+  if (diff.persistentFailedFiles.length) {
+    details.push('<div class="detail"><h4>持续失败文件 · ' + diff.persistentFailedFiles.length + '</h4>' +
+      diff.persistentFailedFiles.map(file => badge(file, 'bad')).join(' ') + '</div>');
+  }
   if (newFailures.length) {
     details.push('<div class="detail"><h4>新增失败 · ' + newFailures.length + '</h4><div class="flex">' +
       newFailures.map(c => button('case', c.id, c.id + ' · ' + (c.kind === 'added-failed' ? '新增即失败' : '由通过变为失败'), 'chip bad')).join(' ') +

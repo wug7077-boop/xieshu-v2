@@ -444,6 +444,17 @@ test('AC5: 合入后待主线复核逐项校验、范围缩小/移除/缺整文�
     assert.equal(governanceTrackingSummary(records, terminal.repository)?.developingCount ?? 0, 0);
   }
 
+  for (const sourceRunId of [undefined, 'main-before', 'lost']) {
+    const scoped = {...mergedTask, scope: {...mergedTask.scope, sourceRunId}};
+    const snapshots = sourceRunId === 'lost' ? baseRecords.snapshots : [candidatePass, afterMainPass];
+    const result = verifyMergedDelivery(scoped, {...baseRecords, snapshots});
+    assert.equal(result.archived, false);
+    assert.equal(result.status, 'review');
+  }
+  const gone = {id: 'c.gone', name: 'gone', file: 'test/core.test.mjs', level: 'L1', behaviorIds: ['b.edge']};
+  const wider = makeSnapshot({runId: 'main-before', catalogOpts: {defect: '#518', extraCases: [gone]}});
+  assert.equal(verifyMergedDelivery(mergedTask, {...baseRecords, snapshots: [wider, candidatePass, afterMainPass]}).archived, false);
+
   // 2. Scoped failure path: original issue case c.edge fails on mainline -> reopened (back to pending).
   const afterMainFail = makeSnapshot({
     repository: 'acme/alpha', runId: 'main-after', headSha: SHA_M,
@@ -1237,6 +1248,16 @@ test('R02: CI 失败与批准后重测失败打回返修后（含清空 pendingF
   assert.equal(staleEval.matched, null);
   assert.equal(governanceTrackingSummary(baseRecords, 'acme/alpha').failedDevCount, 1);
 
+  for (const records of [baseRecords, {...baseRecords, snapshots: [], deliveries: [], work: {...work, deliveries: [firstFailTask]}}]) {
+    const tracking = issueTrackingPortfolio(records);
+    const [failure] = tracking.triage.devFailures;
+    assert.equal(tracking.triage.devFailures.length, 1);
+    assert.equal(failure.runId, null);
+    assert.equal(failure.failedCount, null);
+    assert.match(triagePanel(tracking, 'dev-failed'), /CI #(777 \/ #2|888 \/ #1) 已失败，待导入失败报告/);
+    assert.doesNotMatch(triagePanel(tracking, 'dev-failed'), /r-att1-green|轮次 null/);
+  }
+
   // Once attempt-2 failing report arrives, rerunTask binds as failed and enters devFailures & governance summary.
   const att2Fail = makeSnapshot({
     repository: 'acme/alpha', runId: 'r-att2-fail', headSha: SHA_M,
@@ -1510,6 +1531,21 @@ test('R08/R09/R10: 整改任务核实真实候选与新增用例保护、仅 fin
   assert.equal(r09Whole.status, 'verified');
   assert.equal(r09Whole.archived, true);
 
+  for (const [statuses, expected] of [
+    [{'c.ok': 'fail', 'c.edge': 'pass'}, 'review'],
+    [{'c.edge': 'unobserved'}, 'review'],
+    [{'c.edge': 'fail'}, 'reopened'],
+  ]) {
+    const main = makeSnapshot({runId: 'after', headSha: SHA_M, startedAt: mainWholeFile.startedAt, statuses});
+    const result = verifyMergedDelivery(findingOnlyTask, {
+      snapshots: [srcMain, ordCand, main], deliveries: [bindDelivery(ordCand, ARTIFACT_DIGEST)],
+      mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: '2026-12-10T04:05:00.000Z', status: 'verified'}],
+      issues: [],
+    });
+    assert.equal(result.status, expected);
+    assert.equal(result.checks[0].status === 'failed', expected === 'reopened');
+  }
+
   // --- R10: Attributable corrupt record in Repo A must NOT block Repo B archive or degrade Repo B summary ---
   const betaSrc = makeSnapshot({repository: 'acme/beta', runId: 'b-src', headSha: SHA_A, startedAt: '2026-12-10T01:00:00.000Z', catalogOpts: {defect: '#518'}, statuses: {'c.ok': 'pass', 'c.edge': 'fail'}});
   const betaDel = {repository: 'acme/beta', event: 'pull_request', pr: 9, runId: '950', attempt: 1, headSha: SHA_B, baseSha: SHA_A, testedSha: SHA_C};
@@ -1565,6 +1601,24 @@ test('R11/R12: 治理中心不借用任务工作树脏状态；部分装配时 c
   assert.equal(mainDirtySummary.localStatus, 'synced');
   assert.equal(mainDirtySummary.localBranch, 'main');
   assert.equal(mainDirtySummary.localDirty, true);
+
+  const repository = 'acme/main-dirty';
+  for (const branch of ['main', 'trunk']) {
+    const changed = {...taskWorktreeRecords, snapshots: [makeSnapshot({repository})],
+      mainlines: [{repository, branch, headSha: SHA_M, status: 'verified', observedAt: '2026-12-10T04:00:00.000Z'}]};
+    const local = localMainlineList(changed).find(row => row.repository === repository);
+    assert.equal(local.defaultBranch, branch);
+    assert.equal(local.remoteHeadSha, SHA_M);
+    assert.equal(local.syncStatus, 'unknown');
+    assert.equal(local.ahead, null);
+    const summary = governanceTrackingSummary(changed, repository);
+    assert.equal(summary.localStatus, 'unknown');
+    if (branch === 'trunk') {
+      assert.equal(local.matchedTest, null);
+      assert.equal(summary.localBranch, null);
+      assert.equal(summary.localDirty, null);
+    }
+  }
 
   // --- R12 ---
   const partialNone = contextLinks({
@@ -1734,6 +1788,35 @@ test('R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹
   assert.equal(new URLSearchParams(location.hash.slice(1)).has('base'), false);
   assert.match(panel.innerHTML, /对照同仓已核实远程主线/);
 
+  assert.match(panel.innerHTML, /候选 bbbbbbbbb · 实测 eeeeeeeee/);
+  click('kind', 'mainline');
+  assert.match(panel.innerHTML, /<dt>运行号<\/dt><dd>m-1<\/dd>/);
+  assert.doesNotMatch(location.hash, /ticket|workTask|branch/);
+
+  const task = payload.work.deliveries[0];
+  task.ciAttempt = 1;
+  const other = makeSnapshot({runId: 'other-519', headSha: SHA_M, startedAt: prAtt1Snap.startedAt,
+    ci: {trigger: 'pull_request', shards: 1, delivery: {...delAtt1, pr: 102, runId: '778'}}});
+  payload.snapshots.push(other);
+  payload.deliveries.push(bindDelivery(other, ARTIFACT_DIGEST));
+  payload.work.deliveries.push(makeDelivery({runId: 'task-other', issue: 519, title: '其他工单', pr: 102, ciRunId: 778, deliveryWorkflowId: 'wf-other'}));
+  const detail = '#repo=acme%2Falpha&view=developing&ticket=518&workTask=task-r04&run=d-att1&kind=pr';
+  route(detail);
+  click('run', 'd-0');
+  click('case', 'c.ok');
+  assert.match(dialog.innerHTML, /未绑定为当前候选权威依据/);
+  assert.doesNotMatch(dialog.innerHTML, /全部通过|均与当前任务一致/);
+  click('run', 'other-519');
+  assert.match(panel.innerHTML, /#519 其他工单/);
+  assert.doesNotMatch(panel.innerHTML, /task-r04|wf-518|#518 按 Issue/);
+
+  const newer = makeSnapshot({runId: 'm-2', startedAt: '2026-12-10T03:00:00.000Z'});
+  payload.snapshots.push(newer);
+  route(detail);
+  click('tab', 'history');
+  assert.match(panel.innerHTML, /对照 [^<]*m-2/);
+  assert.doesNotMatch(panel.innerHTML, /未选对照|暂无对照快照/);
+
   // A prior PR run is still available when the verified pointer disappears.
   payload.mainlines.length = 0;
   route('#repo=acme%2Falpha&view=developing&ticket=518&workTask=task-r04&run=d-att1&kind=pr');
@@ -1742,4 +1825,79 @@ test('R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹
     assert.equal(new URLSearchParams(location.hash.slice(1)).has('base'), false);
     assert.match(panel.innerHTML, /远程主线尚未核对/);
   }
+});
+
+test('第二轮：显式范围上限、回滚诊断隔离和损坏任务按仓隔离', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'tracking-boundaries-'));
+  t.after(() => rm(directory, {recursive: true, force: true}));
+  const run = {...makeDelivery(), currentStep: 'coding', context: {issue: 518, sha: SHA_B, pr: 101}};
+  for (const [key, limit] of Object.entries({caseIds: 128, behaviorIds: 128, componentIds: 64, findingIds: 64})) {
+    for (const length of [limit, limit + 1]) {
+      const qualityScope = {[key]: Array.from({length}, (_, i) => 'id-' + i)};
+      const delivery = deliveryFromRun({...run, configSnapshot: {qualityScope}});
+      await writeWork(directory, {deliveries: [delivery]});
+      const [stored] = (await readWork(directory)).deliveries;
+      assert.equal(stored.scope[key].length, limit);
+      assert.equal(Boolean(stored.scope.truncated), length > limit);
+      if (length > limit) {
+        const result = verifyMergedDelivery(stored, {snapshots: [], issues: []});
+        assert.equal(result.archived, false);
+        assert.match(result.reason, /截断/);
+      }
+    }
+  }
+  const context = {targetSha: SHA_M, previousSha: SHA_A, stagingEnv: 'staging'};
+  const failure = deployVerifyFlow.onTransition({...run, context}, [], [], {
+    type: 'step.failed', stepId: 'verify_staging', error: {message: 'private-diagnostic-marker'},
+  });
+  const delivery = deliveryFromRun({...run, status: 'completed', context: {...run.context, mergeSha: SHA_M}}, {
+    mergeStep: {status: 'completed', output: {mergeSha: SHA_M}},
+    deployRuns: [{run: {...run, context: {...context, ...failure.setContext}},
+      steps: [{stepId: 'rollback_staging', status: 'compensated', output: {restoredSha: SHA_A, environment: 'staging'}}]}],
+  });
+  assert.equal(delivery.deploy[0].deployStatus, 'rolled-back');
+  assert.doesNotMatch(JSON.stringify(delivery), /private-diagnostic-marker/);
+  delivery.deploy[0].rollbackReason = 'private-diagnostic-marker';
+  await writeWork(directory, {deliveries: [delivery, makeDelivery({repository: 'acme/beta', runId: 'bad', status: 'broken'})]});
+  const records = await readQualityRecords(directory);
+  assert.equal(records.work.deliveries.length, 1);
+  assert.doesNotMatch(await renderOffline(records), /private-diagnostic-marker/);
+  assert.equal(dataFreshness(records).degraded, true);
+  assert.equal(dataFreshness(records, 'acme/beta').degraded, true);
+  assert.equal(dataFreshness(records, 'acme/alpha').degraded, false);
+  await writeWork(directory, {deliveries: [null]});
+  assert.equal(dataFreshness(await readQualityRecords(directory), 'acme/alpha').degraded, true);
+});
+
+test('第二轮：同名分支本地失败独立展示，文件失败不算用例修复', () => {
+  const local = makeSnapshot({runId: 'local-fail', headSha: SHA_D, round: {kind: 'development', branch: 'shared'},
+    startedAt: '2026-12-10T05:00:00.000Z', fileSuccess: false});
+  const main = makeSnapshot({statuses: {'c.edge': 'fail'}});
+  const records = {snapshots: [local, main], issues: [], mainlines: [
+    {repository: 'acme/alpha', branch: 'main', status: 'verified', headSha: SHA_A, observedAt: main.startedAt},
+  ]};
+  for (const count of [0, 1, 2]) {
+    const deliveries = Array.from({length: count}, (_, i) => makeDelivery({
+      runId: 'work-' + i, issue: 518 + i, pr: 101 + i, branch: 'shared',
+    }));
+    const tracking = issueTrackingPortfolio({...records, work: {deliveries}});
+    assert.equal(tracking.triage.devFailures.length, 1);
+    assert.equal(tracking.triage.devFailures[0].runId, 'local-fail');
+    assert.equal(tracking.triage.devFailures[0].taskId, null);
+    for (const group of tracking.developingByRepo.get('acme/alpha').groups) {
+      if (group.issue) assert.equal(group.primary.latestSnapshot, null);
+    }
+  }
+  const persistent = candidateDiff(local, records);
+  assert.deepEqual(persistent.fixedCases, []);
+  assert.deepEqual(persistent.persistentFailedFiles, ['test/core.test.mjs']);
+  assert.match(candidateDiffPanel(persistent), /持续失败文件/);
+  main.files[0].success = true;
+  const diff = candidateDiff(local, records);
+  assert.deepEqual(diff.fixedCases, []);
+  assert.deepEqual(diff.newFailedFiles, ['test/core.test.mjs']);
+  assert.match(candidateDiffPanel(diff), /新增失败文件.*test\/core.test.mjs/s);
+  const clean = structuredClone(local);
+  clean.files[0].success = true;
+  assert.deepEqual(candidateDiff(clean, records).fixedCases.map(c => c.id), ['c.edge']);
 });

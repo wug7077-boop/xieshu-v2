@@ -68,17 +68,24 @@ export function fromRun(run,mergeStep) {
 }
 
 const file=directory=>join(directory,'.quality-tasks');
-function normalize({schemaVersion,checkedAt,tasks,truncated,invalid=false}) {
+function normalize({schemaVersion,checkedAt,tasks,truncated,invalid=false,invalidRepositories=[]}) {
   check(schemaVersion===1 && time(checkedAt) && typeof truncated==='boolean' && typeof invalid==='boolean' &&
     Array.isArray(tasks) && tasks.length<=taskLimit);
+  const repo=value=>typeof value==='string' && value.split('/').length===2 && value.split('/').every(id);
+  check(Array.isArray(invalidRepositories) && invalidRepositories.every(repo));
+  const affected=new Set(invalidRepositories.map(name=>name.toLowerCase()));
+  let globalFault=invalid && !affected.size;
+  // A malformed stored receipt may have a forged repository. Only the
+  // registry query that produced a fault can reliably scope it to one repo.
   const valid=[];
   for (const group of Map.groupBy(tasks,t=>t?.taskId).values()) {
     // Conflicting copies have no authoritative winner in a replaceable projection.
-    if (group.length!==1) {invalid=true;continue;}
+    if (group.length!==1) {globalFault=true;continue;}
     try { valid.push(receipt(group[0])); }
-    catch {invalid=true;}
+    catch {globalFault=true;}
   }
-  return {schemaVersion,checkedAt,truncated,...(invalid && {invalid:true}),tasks:valid};
+  return {schemaVersion,checkedAt,truncated,...((globalFault || affected.size) && {invalid:true}),
+    ...(!globalFault && affected.size && {invalidRepositories:[...affected]}),tasks:valid};
 }
 export async function readTasks(directory) {
   try {
@@ -86,11 +93,11 @@ export async function readTasks(directory) {
     return data===undefined ? undefined : normalize(data);
   } catch {return {invalid:true};}
 }
-export async function writeTasks(directory,values,{invalid=false}={}) {
+export async function writeTasks(directory,values,{invalid=false,invalidRepositories=[]}={}) {
   const rows=values.slice(0,taskLimit);
   let body;
   do {
-    body=JSON.stringify(normalize({schemaVersion:1,checkedAt:new Date().toISOString(),tasks:rows,invalid,truncated:rows.length<values.length}));
+    body=JSON.stringify(normalize({schemaVersion:1,checkedAt:new Date().toISOString(),tasks:rows,invalid,invalidRepositories,truncated:rows.length<values.length}));
     if (Buffer.byteLength(body)<=limit) break;
     rows.pop();
   } while (rows.length);

@@ -739,6 +739,9 @@ function resolveIssueContext(repository, activeRun) {
     group = allGroups.find(g => g.issue === ticketNum) ?? null;
     if (!group) return null;
   }
+  if (!group && branchParam && activeRun) {
+    group = allGroups.find(g => g.items.some(i => !i.task && i.candidate?.unverifiedSnapshots?.some(s => s.snapshot.runId === activeRun.runId))) ?? null;
+  }
   if (!group && branchParam) {
     group = allGroups.find(g => g.items.some(i => i.branch === branchParam)) ?? null;
   }
@@ -948,7 +951,7 @@ function render() {
       isOverview = false;
       noteIssues(recordIssues(records, repo));
       activeIssueContext = provisional;
-      const message = provisional ? '暂无测试，请等待该任务的测试报告。' : '未找到匹配的任务，请核对工单与任务编号。';
+      const message = provisional?.item?.task?.ciFailure ? provisional.item.candidate.matchNote : provisional ? '暂无测试，请等待该任务的测试报告。' : '未找到匹配的任务，请核对工单与任务编号。';
       panel.innerHTML = navigation(requested ?? 'business') +
         viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(dataFreshness(records, repo), {offline: Boolean(offline)}) +
         (provisional ? issueContextBar({repository: repo, group: provisional.group,
@@ -1012,8 +1015,14 @@ function render() {
       (tab==='remediation' && status!=='invalid' ? remediation() : '');
     return;
   }
+  const isCandidateRound = ['development', 'pr'].includes(roundKind(current)) || Boolean(activeIssueContext);
+  const manualBase = Boolean(params.get('base') && prior && !invalidBase);
+  const comparisonDisabled = params.has('base') && !manualBase;
+  const diff = isCandidateRound && !comparisonDisabled
+    ? candidateDiff(current, records, {baseRun: manualBase ? prior : null}) : null;
+  if (diff) prior = diff.baseline;
   protection = !requested || requested === 'business' || params.has('case') ?
-    businessProtection(current,records.businessBaselines ?? [],prior,{shadows:records.shadows}) : null;
+    businessProtection(current,records.businessBaselines ?? [],prior,{shadows:records.shadows,verifiedReference:selection.reference}) : null;
   const tab = requested ?? (protection.baseline || new URLSearchParams(location.search).has('repository') ? 'business' : 'tree');
   const historical = roundKind(current) === 'mainline' ? current !== selection.reference : current !== runs[0];
   const business = () => ruleLinksPanel(protection,selectedRuleLinks(records,protection),params,governancePath) +
@@ -1036,19 +1045,17 @@ function render() {
     stat('登记行为', view.behaviors.length, '未映射用例 ' + view.unmapped.length + ' 项') +
     stat('已关联用例的组件', mapped + ' / ' + view.components.length, '关联接口 ' + interfaceIds().size + ' 个');
   const compare = prior ? '对照 ' + roundName(prior) + ' · ' + short(prior.headSha) + ' · ' + prior.runId.slice(0,6) : '未选对照';
-  const isCandidateRound = ['development', 'pr'].includes(roundKind(current)) || Boolean(activeIssueContext);
-  const manualBase = Boolean(params.get('base') && prior);
-  const diffHtml = isCandidateRound
-    ? candidateDiffPanel(candidateDiff(current, records, {baseRun: manualBase ? prior : null}), {
+  const diffHtml = diff
+    ? candidateDiffPanel(diff, {
         alternatives,
         selectedBaseId: prior?.runId ?? '',
         isManual: manualBase,
       })
-    : '';
+    : isCandidateRound ? button('defaultBase', '', '恢复默认与主线对比', 'link') : '';
   const summary = repoModeBar + controls + issueBanner + roundContext() + diffHtml +
     '<div class="topline scope-options"><details><summary>' + esc(compare) +
     ' · 调整对照与查看统计</summary>' +
-    select('base','仅可选择同仓更早轮次',[['','不对比'],...labels],prior?.runId ?? '') +
+    select('base','仅可选择同仓更早轮次',[['',prior && !alternatives.includes(prior) ? '默认对照远程主线' : '不对比'],...labels],prior?.runId ?? '') +
     '<div class="summary">' + cards + '</div></details>' + governanceLink(repo,governancePath) + '</div>';
   panel.innerHTML = navigation(tab) + summary +
     ({business, tree, audit, plan, remediation, features, components, services, dependencies, history, baseline})[tab]() +
@@ -1091,7 +1098,8 @@ const issueParams = ['ticket', 'workTask', 'branch', 'view', 'triage'];
 const filters = ['route','taskGroup','taskView','task','rule','mapping','issue','fromAudit','auditQuery','businessFilter','businessDefect','group','page','node', 'tree', 'component','variant','level','q','change','dep','shared','axis','cell','interfaceGroup','case','category','finding','contract'];
 function change(key, value) {
   if (key === 'repo') navigate({repo:value,kind:'mainline'}, ['run','base',...issueParams,...filters]);
-  else if (key === 'kind') navigate({kind:value}, ['run','base','view',...filters]);
+  else if (key === 'kind') navigate({kind:value}, ['run','base',...issueParams,...filters]);
+  else if (key === 'candidateBase') navigate(value ? {base:value} : {}, ['base']);
   else if (key === 'businessDefect') {
     const scroll = ()=>panel.querySelector('.business-list')?.scrollIntoView();
     const from = location.hash;
@@ -1099,7 +1107,10 @@ function change(key, value) {
     if (from === location.hash) scroll();
     else window.addEventListener('hashchange',scroll,{once:true});
   }
-  else if (key === 'run') navigate(value ? {run:value} : {}, ['run','base', ...filters]);
+  else if (key === 'run') {
+    const sameTask = activeIssueContext?.item?.candidate?.snapshots?.some(s => s.snapshot.runId === value);
+    navigate(value ? {run:value} : {}, ['run','base', ...(sameTask ? [] : issueParams), ...filters]);
+  }
   else if (key === 'route') navigate({route:value},['taskGroup']);
   else if (key === 'group') navigate({group:value},['q','page','case']);
   else if (key === 'page') {

@@ -486,6 +486,13 @@ export async function registerReviewed(catalog) {
     '直达或切回远程主线无报错，用例弹窗与候选横幅共用绑定判定并显示报告 CI 尝试，仅接入无快照项目单列缺证，跨页签不隐式锁定历史基准。',
     'R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹窗与候选横幅一致、仅接入缺证单列、跨页签不隐式锁定历史基准');
 
+  issueTrack('quality.issue.scopeprivacy','显式范围、诊断隔离与分仓异常','boundary',
+    '验收范围截断不归档，补偿诊断不外泄，已知仓库异常仅影响本仓。',
+    '第二轮：显式范围上限、回滚诊断隔离和损坏任务按仓隔离');
+  issueTrack('quality.issue.unboundfailure','未绑定失败与文件失败','error',
+    '同名分支的未绑定失败保留独立入口，文件失败不能证明用例修复。',
+    '第二轮：同名分支本地失败独立展示，文件失败不算用例修复');
+
   const connector = 'test/im-connector.test.mjs';
   const store = suite(connector,['recordConsumedEvents'],['imconn'],'外部 IM 通知');
   store('imconn.outbox.commit','消费游标与发件箱事务','error',
