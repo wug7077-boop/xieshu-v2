@@ -9,6 +9,7 @@ import { deliveryFor, projectSnapshot, dependencyInventory, roundKind, roundLabe
 import { businessProtection, businessSummary, regressionPlan } from '@xieshu-v2/quality-center/impact';
 import { assemblyView, qualityPortfolio, registrationPlan } from '@xieshu-v2/quality-center/governance';
 import {remediationBoard} from '@xieshu-v2/quality-center/remediation';
+import {dataFreshness, issueTrackingPortfolio} from '@xieshu-v2/quality-center/issue-tracking';
 
 const project = ['repository','runId','kind'];
 const kindSchema = {type:'string',enum:Object.keys(roundLabels),
@@ -46,9 +47,20 @@ async function query(directory, name, args) {
   if (name === 'quality_projects') {
     const kind = args.kind ?? 'mainline';
     const {projects,shared,missing} = qualityPortfolio(records,kind);
-    return {kind,issues,monitor:records.monitor,service:records.service,capacity:records.capacity,shared,missing,projects:projects.map(({snapshot,audit,patrol,mainline,counts}) => ({...identity(snapshot),mainline,counts,delivery:deliveryFor(snapshot,records),
-      title:snapshot.catalog.title, business:businessSummary(snapshot,records), patrolStatus:patrol.status, findings:audit.findings.filter(f => f.state !== 'resolved').length,
-      components:snapshot.catalog.components.map(c => c.id)}))};
+    const tracking = records.work || records.checkouts ? issueTrackingPortfolio(records) : null;
+    return {
+      kind,issues,monitor:records.monitor,service:records.service,capacity:records.capacity,
+      ...(tracking ? {
+        freshness: dataFreshness(records),
+        developingCount: [...tracking.developingByRepo.values()].reduce((n,e)=>n+e.groups.length,0),
+        pendingReviewCount: tracking.triage.pendingReviews.length,
+        localMainlines: tracking.localMainlines.map(({matchedTest, ...row}) => ({...row, matchedRunId: matchedTest?.snapshot.runId ?? null})),
+      } : {}),
+      shared,missing,
+      projects:projects.map(({snapshot,audit,patrol,mainline,counts}) => ({...identity(snapshot),mainline,counts,delivery:deliveryFor(snapshot,records),
+        title:snapshot.catalog.title, business:businessSummary(snapshot,records), patrolStatus:patrol.status, findings:audit.findings.filter(f => f.state !== 'resolved').length,
+        components:snapshot.catalog.components.map(c => c.id)})),
+    };
   }
   const params = new URLSearchParams();
   if (args.kind) params.set('kind',args.kind);

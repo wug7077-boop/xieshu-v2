@@ -6,6 +6,7 @@ import { validateCatalog } from '@xieshu-v2/quality-center/catalog';
 import { regressionPlan, businessProtection, businessSummary } from '@xieshu-v2/quality-center/impact';
 import { deliveryFor, isEarlier, previousFor, recordIssues, roundKind, roundLabels } from '@xieshu-v2/quality-center/projection';
 import { auditProject, qualityPortfolio, registrationPlan, templates } from '@xieshu-v2/quality-center/governance';
+import { dataFreshness, issueTrackingPortfolio } from '@xieshu-v2/quality-center/issue-tracking';
 import { scanProject } from './scan.mjs';
 import { assessmentDigests, normalizeBusinessBaseline, normalizeSnapshot, readQualityRecords, governanceOf } from '@xieshu-v2/quality-center/records';
 import { collect, discover, registrationInventory, selectorInventory, validateSelectors } from './adapters/index.mjs';
@@ -260,11 +261,25 @@ async function main([action, ...args]) {
     if (!Object.hasOwn(roundLabels,kind)) throw new Error('不支持的轮次分类');
     const records = await readQualityRecords(values.directory ?? center);
     const {projects,shared,missing} = qualityPortfolio(records,kind);
-    return show({kind,issues:records.issues,monitor:records.monitor,service:records.service,capacity:records.capacity,shared,missing,projects:projects.map(({snapshot,audit,patrol,mainline,counts}) => ({
-      repository:snapshot.catalog.repository,runId:snapshot.runId,headSha:snapshot.headSha,
-      kind:roundKind(snapshot),branch:snapshot.round?.branch,mainline,counts,delivery:deliveryFor(snapshot,records),
-      startedAt:snapshot.startedAt,business:businessSummary(snapshot,records),components:snapshot.catalog.components.length,cases:snapshot.catalog.cases.length,audit,patrol,
-    }))});
+    const tracking = records.work || records.checkouts ? issueTrackingPortfolio(records) : null;
+    return show({
+      kind, issues:records.issues, monitor:records.monitor, service:records.service, capacity:records.capacity,
+      ...(tracking ? {
+        freshness: dataFreshness(records),
+        developing: [...tracking.developingByRepo.values()].map(e => ({
+          repository: e.repository, hasSnapshots: e.hasSnapshots,
+          groups: e.groups.map(g => ({title: g.title, issue: g.issue, stage: g.stage, validationStatus: g.validationStatus, prs: g.prs, branchCount: g.branchCount})),
+        })),
+        pendingReviews: tracking.triage.pendingReviews.map(g => ({repository: g.repository, title: g.title, issue: g.issue, status: g.status, verifiedCount: g.verifiedCount, totalPrs: g.totalPrs})),
+        localMainlines: tracking.localMainlines.map(({matchedTest, ...row}) => ({...row, matchedRunId: matchedTest?.snapshot.runId ?? null})),
+      } : {}),
+      shared, missing,
+      projects:projects.map(({snapshot,audit,patrol,mainline,counts}) => ({
+        repository:snapshot.catalog.repository,runId:snapshot.runId,headSha:snapshot.headSha,
+        kind:roundKind(snapshot),branch:snapshot.round?.branch,mainline,counts,delivery:deliveryFor(snapshot,records),
+        startedAt:snapshot.startedAt,business:businessSummary(snapshot,records),components:snapshot.catalog.components.length,cases:snapshot.catalog.cases.length,audit,patrol,
+      })),
+    });
   }
   if (action === 'publish') return importRecords({directory: center, ...values});
   if (action === 'impact') return impact(values);

@@ -1,0 +1,859 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {test} from 'node:test';
+import {openProjectStore} from '../src/control/project-store.mjs';
+import {deliveryFromRun,readCheckouts,readWork,writeCheckouts,writeWork} from '@xieshu-v2/quality-runtime/work';
+import {bindDelivery,deliveryKey,qualityRecordFile,readQualityRecords,writeMainline} from '@xieshu-v2/quality-center/records';
+import {renderOffline} from '@xieshu-v2/quality-center/offline';
+import {candidateDiff,governanceTrackingSummary,issueTrackingPortfolio,localMainlineList,verifyMergedDelivery} from '@xieshu-v2/quality-center/issue-tracking';
+import {candidateDiffPanel,developingView,freshnessBanner,historyIssuesPanel,issueContextBar,localMainlinePanel,postMergeReviewPanel,triagePanel,viewModeBar} from '../packages/quality-center/client/issue-tracking-ui.js';
+import {inspectLocalMainline} from '../scripts/quality/checkout.mjs';
+import {refreshCheckouts,refreshTasks} from '../scripts/quality/task-progress.mjs';
+import qualityProfile from '../profiles/dsh/quality.json' with {type:'json'};
+import {startWorkbenchHost} from '../scripts/quality/workbench-host.mjs';
+
+const SHA_A = 'a'.repeat(40);
+const SHA_B = 'b'.repeat(40);
+const SHA_C = 'c'.repeat(40);
+const SHA_D = 'd'.repeat(40);
+const SHA_M = 'e'.repeat(40);
+const DIGEST = '1'.repeat(64);
+const ARTIFACT_DIGEST = '2'.repeat(64);
+
+function makeCatalog(repository = 'acme/alpha', {extraCases = [], dropCaseId = null, defect = null} = {}) {
+  const cases = [
+    {id: 'c.ok', name: 'ok case', level: 'L1', file: 'test/core.test.mjs', behaviorIds: ['b.core']},
+    {id: 'c.edge', name: 'edge case', level: 'L1', file: 'test/core.test.mjs', behaviorIds: ['b.edge']},
+    ...extraCases,
+  ].filter(c => c.id !== dropCaseId);
+  return {
+    schemaVersion: 1,
+    repository,
+    sourceSha: SHA_A,
+    adapter: 'node',
+    components: [
+      {id: 'core', title: '核心引擎', responsibility: '主业务处理', paths: ['src/core.mjs']},
+    ],
+    behaviors: [
+      {id: 'b.core', title: '核心流程', version: 1, feature: '核心能力', variant: 'normal',
+        expect: '核心路径必须保持通过', componentIds: ['core'], interfaces: []},
+      {id: 'b.edge', title: '边界处理', version: 1, feature: '边界保护', variant: 'boundary',
+        ...(defect ? {defect} : {}),
+        expect: '异常边界必须被拦截', componentIds: ['core'], interfaces: []},
+    ],
+    cases,
+    quality: {templates: ['node'], framework: 'node:test', runtime: 'Node.js 24', rules: [], baseline: undefined},
+  };
+}
+
+function makeSnapshot({
+  repository = 'acme/alpha',
+  runId = 'run-1',
+  headSha = SHA_A,
+  startedAt = '2026-12-10T01:00:00.000Z',
+  round = {kind: 'mainline', branch: 'main', observedAt: startedAt},
+  ci = undefined,
+  statuses = {'c.ok': 'pass', 'c.edge': 'pass'},
+  dirty = false,
+  checkoutChanged = false,
+  catalogOpts = {},
+  truncated = false,
+  omitSelectors = false,
+} = {}) {
+  const catalog = makeCatalog(repository, catalogOpts);
+  const byFile = Map.groupBy(catalog.cases, c => c.file);
+  const files = [...byFile.entries()].map(([file, list]) => {
+    const results = list.map(c => ({id: c.id, status: statuses[c.id] ?? 'pass'}));
+    return {file, success: results.every(r => r.status !== 'fail'), wholeFile: true, enumerated: list.length, results};
+  });
+  const scan = {
+    sourceCount: 1,
+    testCount: files.length,
+    truncated,
+    sources: ['src/core.mjs'],
+    tests: files.map(f => f.file),
+    components: [],
+    assemblies: [],
+    ...(omitSelectors ? {} : {
+      testSelectors: {
+        truncated,
+        files: files.map(f => ({
+          file: f.file,
+          count: f.results.length,
+          matched: f.results.map(r => r.id),
+          ambiguous: [],
+          selectorDigest: DIGEST,
+        })),
+      },
+    }),
+  };
+  return {
+    schemaVersion: 1,
+    mode: 'project-report',
+    runId,
+    headSha,
+    startedAt,
+    dirty,
+    checkoutChanged,
+    runtime: 'Node.js v24.19.0',
+    catalogDigest: DIGEST,
+    catalog,
+    files,
+    dependencies: [],
+    governance: {scan},
+    ...(ci ? {ci} : {round}),
+  };
+}
+
+function makeBaseline(repository = 'acme/alpha', catalog = makeCatalog(repository)) {
+  return {
+    schemaVersion: 1,
+    mode: 'business-baseline',
+    version: 1,
+    repository,
+    sourceSha: SHA_A,
+    digest: '9'.repeat(64),
+    cases: catalog.cases,
+    features: [
+      {
+        id: 'f.core', title: '核心交易保护', priority: 'critical', impact: '核心流程中断',
+        requirements: [{
+          behaviorId: 'b.core', version: 1, expect: '核心路径必须保持通过',
+          componentIds: ['core'], interfaces: [], caseIds: ['c.ok'],
+        }],
+      },
+      {
+        id: 'f.edge', title: '边界拦截保护', priority: 'important', impact: '边界泄漏',
+        requirements: [{
+          behaviorId: 'b.edge', version: 1, expect: '异常边界必须被拦截',
+          componentIds: ['core'], interfaces: [], caseIds: ['c.edge'],
+        }],
+      },
+    ],
+  };
+}
+
+function makeDelivery(overrides = {}) {
+  return {
+    runId: 'run-dev-1',
+    rootRunId: 'run-dev-1',
+    parentRunId: null,
+    repository: 'acme/alpha',
+    flowType: 'single-pr-delivery',
+    kind: 'delivery',
+    status: 'running',
+    step: 'coding',
+    issue: 518,
+    title: '按 Issue 跟踪开发测试',
+    pr: 101,
+    prTitle: 'feat: issue tracking',
+    branch: 'xieshu/issue-518-a',
+    baseBranch: 'main',
+    sha: SHA_B,
+    baseSha: SHA_A,
+    mergeSha: null,
+    mergeState: 'none',
+    linkStatus: 'verified',
+    ancestorOf: null,
+    deliveryWorkflowId: 'wf-518',
+    waitKind: null,
+    remediationTaskId: null,
+    deploy: [],
+    createdAt: '2026-12-10T02:00:00.000Z',
+    updatedAt: '2026-12-10T03:00:00.000Z',
+    finishedAt: null,
+    ...overrides,
+  };
+}
+
+test('AC1/AC2/AC7: 主线失败不隐藏且缺证单列，四项下钻、跨仓同号隔离、多分支合并与反猜测归属', () => {
+  const mainFail = makeSnapshot({
+    repository: 'acme/alpha', runId: 'main-fail', headSha: SHA_A,
+    startedAt: '2026-12-10T01:00:00.000Z',
+    statuses: {'c.ok': 'pass', 'c.edge': 'fail'},
+  });
+  const devBranchA = makeSnapshot({
+    repository: 'acme/alpha', runId: 'dev-a', headSha: SHA_B,
+    startedAt: '2026-12-10T02:30:00.000Z',
+    round: {kind: 'development', branch: 'xieshu/issue-518-a'},
+    statuses: {'c.ok': 'fail', 'c.edge': 'pass'},
+  });
+  const devBranchB = makeSnapshot({
+    repository: 'acme/alpha', runId: 'dev-b', headSha: SHA_C,
+    startedAt: '2026-12-10T02:45:00.000Z',
+    round: {kind: 'development', branch: 'xieshu/issue-518-b'},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  // Anti-guessing trap: branch name contains "518" and same SHA_B, but NOT owned by task #518.
+  const orphanGuessTrap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'orphan-518', headSha: SHA_B,
+    startedAt: '2026-12-10T02:46:00.000Z',
+    round: {kind: 'development', branch: 'feature/issue-518-unrelated'},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  const records = {
+    snapshots: [mainFail, devBranchA, devBranchB, orphanGuessTrap],
+    mainlines: [
+      {repository: 'acme/alpha', branch: 'main', headSha: SHA_A, observedAt: '2026-12-10T01:00:00.000Z', status: 'verified'},
+      {repository: 'acme/missing', branch: 'main', headSha: SHA_D, observedAt: '2026-12-10T01:00:00.000Z', status: 'verified'},
+    ],
+    businessBaselines: [makeBaseline('acme/alpha')],
+    issues: [],
+    work: {
+      schemaVersion: 1,
+      checkedAt: '2026-12-10T04:00:00.000Z',
+      truncated: false,
+      projects: [
+        {repository: 'acme/alpha', baseBranch: 'main', state: 'active'},
+        {repository: 'acme/beta', baseBranch: 'main', state: 'active'}, // enrolled, zero snapshots!
+      ],
+      deliveries: [
+        makeDelivery({runId: 'dev-run-a', repository: 'acme/alpha', issue: 518, branch: 'xieshu/issue-518-a', pr: 101, sha: SHA_B}),
+        makeDelivery({runId: 'dev-run-b', repository: 'acme/alpha', issue: 518, branch: 'xieshu/issue-518-b', pr: 102, sha: SHA_C}),
+        // Same issue #518 in another repository must stay strictly isolated.
+        makeDelivery({runId: 'beta-run-518', repository: 'acme/beta', issue: 518, title: '另一仓的同号工单', branch: 'feat/beta-518', pr: 7, sha: SHA_D}),
+        // No issue fallback + unverified link/merge state.
+        makeDelivery({runId: 'no-issue-run', repository: 'acme/alpha', issue: null, title: null, pr: 205, prTitle: 'chore: no issue pr', branch: 'chore/no-issue', linkStatus: 'unverified', sha: SHA_D}),
+      ],
+    },
+  };
+
+  const portfolio = issueTrackingPortfolio(records);
+
+  // AC1: Mainline alerts include both failing repo (not hidden) and missing-evidence repo.
+  assert.equal(portfolio.triage.mainlineAlerts.length, 2);
+  const alphaAlert = portfolio.triage.mainlineAlerts.find(a => a.repository === 'acme/alpha');
+  assert.equal(alphaAlert.kind, 'failed');
+  assert.deepEqual(alphaAlert.failedCases.map(c => c.id), ['c.edge']);
+  assert.deepEqual(alphaAlert.failedCases[0].componentIds, ['core']);
+  assert.equal(portfolio.triage.mainlineAlerts.find(a => a.repository === 'acme/missing')?.kind, 'missing');
+
+  // AC1: Dev failures drill-down points straight to acme/alpha #518 dev-a failing c.ok.
+  assert.equal(portfolio.triage.devFailures.length, 1);
+  assert.equal(portfolio.triage.devFailures[0].repository, 'acme/alpha');
+  assert.equal(portfolio.triage.devFailures[0].issue, 518);
+  assert.equal(portfolio.triage.devFailures[0].failedCases[0].id, 'c.ok');
+
+  // AC2: Multi-branch same issue merged into one group with 2 items.
+  const alphaDev = portfolio.developingByRepo.get('acme/alpha');
+  const issue518 = alphaDev.groups.find(g => g.issue === 518);
+  assert.equal(issue518.items.length, 2);
+  assert.equal(issue518.branchCount, 2);
+  assert.deepEqual(issue518.prs.sort((a, b) => a - b), [101, 102]);
+  assert.equal(issue518.validationStatus, 'failed');
+
+  // AC2: Anti-guessing: orphan branch named "feature/issue-518-unrelated" with same SHA is NOT merged into #518.
+  const orphanGroup = alphaDev.groups.find(g => g.issue === null && g.branches.includes('feature/issue-518-unrelated'));
+  assert.ok(orphanGroup);
+  assert.equal(orphanGroup.fallbackLabel, true);
+  assert.equal(orphanGroup.unverifiedLink, true);
+
+  // AC2: No-issue task falls back to PR title and flags unverified link.
+  const noIssueGroup = alphaDev.groups.find(g => g.prs.includes(205));
+  assert.match(noIssueGroup.title, /PR #205 · chore: no issue pr/);
+  assert.equal(noIssueGroup.unverifiedLink, true);
+
+  // AC2: Cross-repo same issue isolation + enrolled repo without any snapshots still shown as "暂无测试".
+  const betaDev = portfolio.developingByRepo.get('acme/beta');
+  assert.equal(betaDev.hasSnapshots, false);
+  assert.equal(betaDev.groups.length, 1);
+  assert.equal(betaDev.groups[0].issue, 518);
+  assert.equal(betaDev.groups[0].validationStatus, 'no-test');
+
+  // Render UI checks: triage drill-down & developing view & source degradation warning.
+  const triageHtml = triagePanel(portfolio, 'mainline');
+  assert.match(triageHtml, /主线异常.*c\.edge.*整改入口/s);
+  const devHtml = developingView(portfolio, {offline: true});
+  assert.match(devHtml, /#518 按 Issue 跟踪开发测试.*2 个分支.*展开 2 个分支/s);
+  assert.match(devHtml, /acme\/beta.*暂无测试快照.*#518 另一仓的同号工单.*暂无测试/s);
+  assert.match(devHtml, /待核对/);
+
+  // AC7: Degraded / truncated sources never appear all-normal.
+  records.work.truncated = true;
+  const degraded = issueTrackingPortfolio(records);
+  assert.equal(degraded.freshness.degraded, true);
+  const banner = freshnessBanner(degraded.freshness, {offline: false});
+  assert.match(banner, /data-source-degraded="true".*已截断/s);
+});
+
+test('AC3/AC4: 候选换版旧绿灯失效、上下文链接在线/离线分离、默认对照主线差异与缺证不计零差异', () => {
+  const mainOk = makeSnapshot({
+    repository: 'acme/alpha', runId: 'main-1', headSha: SHA_A,
+    startedAt: '2026-12-10T01:00:00.000Z',
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  // PR snapshot tested candidate SHA_B (all pass), merged with SHA_A into testedSha SHA_M.
+  const prDelivery = {
+    repository: 'acme/alpha', event: 'pull_request', pr: 101, runId: '9001', attempt: 1,
+    headSha: SHA_B, baseSha: SHA_A, testedSha: SHA_M,
+  };
+  const prSnapOldCandidate = makeSnapshot({
+    repository: 'acme/alpha', runId: 'pr-old-green', headSha: SHA_M,
+    startedAt: '2026-12-10T02:00:00.000Z',
+    ci: {trigger: 'pull_request', shards: 1, delivery: prDelivery},
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  const pinned = bindDelivery(prSnapOldCandidate, ARTIFACT_DIGEST);
+
+  // Task has moved on to a NEW candidate SHA_C! Old green PR snapshot for SHA_B must NOT represent SHA_C.
+  const taskMoved = makeDelivery({
+    runId: 'dev-run-moved', repository: 'acme/alpha', issue: 518, pr: 101,
+    branch: 'xieshu/issue-518', sha: SHA_C,
+  });
+  const recordsMoved = {
+    snapshots: [mainOk, prSnapOldCandidate],
+    deliveries: [pinned],
+    mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_A, observedAt: '2026-12-10T01:00:00.000Z', status: 'verified'}],
+    businessBaselines: [makeBaseline('acme/alpha')],
+    issues: [],
+    work: {schemaVersion: 1, checkedAt: '2026-12-10T03:00:00.000Z', truncated: false, projects: [], deliveries: [taskMoved]},
+  };
+  const portfolio = issueTrackingPortfolio(recordsMoved);
+  const group = portfolio.developingByRepo.get('acme/alpha').groups[0];
+  assert.equal(group.validationStatus, 'stale-candidate');
+  assert.equal(group.items[0].candidate.matchState, 'mismatch');
+
+  // Online with mounted workbench pages -> shows internal links; offline -> hides internal links and preserves IDs.
+  const onlineBar = issueContextBar({
+    repository: 'acme/alpha', group, selectedItem: group.items[0], current: prSnapOldCandidate,
+    links: {issues: '/xieshu/projects/issues', orchestration: '/xieshu/orchestration/', approvals: '/xieshu/projects/approvals', deliveries: '/xieshu/experiments/deliveries'},
+    offline: false,
+  });
+  assert.match(onlineBar, /data-candidate-mismatch="true".*旧绿灯不能代表新候选/s);
+  assert.match(onlineBar, /\/xieshu\/projects\/issues\?repo=acme%2Falpha&amp;issue=518/);
+  assert.match(onlineBar, /\/xieshu\/orchestration\/\?repo=acme%2Falpha#run=dev-run-moved/);
+  assert.match(onlineBar, /\/xieshu\/projects\/approvals\?repo=acme%2Falpha/);
+
+  const offlineBar = issueContextBar({
+    repository: 'acme/alpha', group, selectedItem: group.items[0], current: prSnapOldCandidate,
+    links: {}, offline: true,
+  });
+  assert.doesNotMatch(offlineBar, /\/xieshu\/projects\/|\/xieshu\/orchestration\//);
+  assert.match(offlineBar, /可核对标识.*工单 #518.*PR #101.*任务 dev-run-moved/s);
+
+  // AC4: Candidate diff against verified remote mainline: added case, removed case, new failure, business regression.
+  const devRegressed = makeSnapshot({
+    repository: 'acme/alpha', runId: 'dev-diff', headSha: SHA_C,
+    startedAt: '2026-12-10T03:00:00.000Z',
+    round: {kind: 'development', branch: 'xieshu/issue-518'},
+    catalogOpts: {
+      dropCaseId: 'c.edge',
+      extraCases: [{id: 'c.new', name: 'new case', level: 'L1', file: 'test/core.test.mjs', behaviorIds: ['b.core']}],
+    },
+    statuses: {'c.ok': 'fail', 'c.new': 'pass'},
+  });
+  const diff = candidateDiff(devRegressed, {...recordsMoved, snapshots: [mainOk, devRegressed]});
+  assert.equal(diff.comparable, true);
+  assert.equal(diff.comparisonSource, 'mainline');
+  assert.deepEqual(diff.addedCases.map(c => c.id), ['c.new']);
+  assert.deepEqual(diff.removedCases.map(c => c.id), ['c.edge']);
+  assert.deepEqual(diff.newFailures.map(c => c.id), ['c.ok']);
+  assert.equal(diff.business.hasBaseline, true);
+  assert.ok(diff.business.regressedFeatures.some(f => f.id === 'f.core'));
+  assert.ok(diff.affectedComponents.some(c => c.id === 'core'));
+  assert.ok(diff.reviewItems.some(i => i.kind === 'removed'));
+  const diffHtml = candidateDiffPanel(diff, {alternatives: [mainOk], selectedBaseId: mainOk.runId});
+  assert.match(diffHtml, /\+1 \/ −1.*新增失败.*c\.ok.*核心交易保护/s);
+
+  // AC4: Missing remote mainline -> NOT zero diff, explains exact reason.
+  const noBaseline = candidateDiff(devRegressed, {...recordsMoved, mainlines: []});
+  assert.equal(noBaseline.comparable, false);
+  assert.equal(noBaseline.addedCases, null);
+  assert.equal(noBaseline.newFailures, null);
+  assert.match(noBaseline.reason, /尚未核对/);
+  const unavailHtml = candidateDiffPanel(noBaseline, {alternatives: []});
+  assert.match(unavailHtml, /未计为零差异.*尚未核对/s);
+});
+
+test('AC5: 合入后待主线复核逐项校验、范围缩小/移除/无映射/缺历史保留待核实、多 PR 不提前整单归档与四阶段分离', () => {
+  const beforeMain = makeSnapshot({
+    repository: 'acme/alpha', runId: 'main-before', headSha: SHA_A,
+    startedAt: '2026-12-10T01:00:00.000Z',
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+  });
+  const afterMainPass = makeSnapshot({
+    repository: 'acme/alpha', runId: 'main-after', headSha: SHA_M,
+    startedAt: '2026-12-10T05:00:00.000Z',
+    statuses: {'c.ok': 'pass', 'c.edge': 'pass'},
+    catalogOpts: {defect: '#518'},
+  });
+  const mergedTask = makeDelivery({
+    runId: 'merged-1', status: 'completed', step: 'merging',
+    issue: 518, pr: 101, sha: SHA_B, baseSha: SHA_A, mergeSha: SHA_M, mergeState: 'merged',
+    finishedAt: '2026-12-10T04:00:00.000Z',
+    scope: {caseIds: ['c.edge'], behaviorIds: ['b.edge'], baseSha: SHA_A},
+    deploy: [{
+      runId: 'dep-1', environment: 'staging', targetSha: SHA_M,
+      deployStatus: 'deployed', verifyStatus: 'passed', updatedAt: '2026-12-10T05:30:00.000Z',
+    }],
+  });
+  const baseRecords = {
+    snapshots: [beforeMain, afterMainPass],
+    mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: '2026-12-10T05:00:00.000Z', status: 'verified'}],
+    businessBaselines: [makeBaseline('acme/alpha')],
+    issues: [],
+    work: {schemaVersion: 1, checkedAt: '2026-12-10T06:00:00.000Z', truncated: false, projects: [], deliveries: [mergedTask]},
+  };
+
+  // 1. Happy path: mainline covers mergeSha + traceable scope passes + prior mainline exists -> verified & archived.
+  const okVer = verifyMergedDelivery(mergedTask, baseRecords);
+  assert.equal(okVer.status, 'verified');
+  assert.equal(okVer.archived, true);
+
+  // 2. Failure path: mainline fails case -> reopened (back to pending).
+  const afterMainFail = makeSnapshot({
+    repository: 'acme/alpha', runId: 'main-after', headSha: SHA_M,
+    startedAt: '2026-12-10T05:00:00.000Z',
+    statuses: {'c.ok': 'pass', 'c.edge': 'fail'},
+  });
+  const failVer = verifyMergedDelivery(mergedTask, {...baseRecords, snapshots: [beforeMain, afterMainFail]});
+  assert.equal(failVer.status, 'reopened');
+  assert.equal(failVer.archived, false);
+
+  // 3. No mapping -> review (kept for verification, never auto-archived).
+  const unmappedTask = {...mergedTask, issue: 999, scope: null};
+  const unmappedVer = verifyMergedDelivery(unmappedTask, baseRecords);
+  assert.equal(unmappedVer.status, 'review');
+  assert.equal(unmappedVer.archived, false);
+  assert.match(unmappedVer.reason, /验收映射/);
+
+  // 4. Case removed / scan truncated / missing history -> review (never archived).
+  const removedCaseMain = makeSnapshot({
+    repository: 'acme/alpha', runId: 'main-after', headSha: SHA_M,
+    startedAt: '2026-12-10T05:00:00.000Z',
+    catalogOpts: {dropCaseId: 'c.edge'},
+    statuses: {'c.ok': 'pass'},
+  });
+  assert.equal(verifyMergedDelivery(mergedTask, {...baseRecords, snapshots: [beforeMain, removedCaseMain]}).status, 'review');
+  const truncatedMain = makeSnapshot({
+    repository: 'acme/alpha', runId: 'main-after', headSha: SHA_M,
+    startedAt: '2026-12-10T05:00:00.000Z', truncated: true,
+  });
+  assert.equal(verifyMergedDelivery(mergedTask, {...baseRecords, snapshots: [beforeMain, truncatedMain]}).status, 'review');
+  assert.equal(verifyMergedDelivery(mergedTask, {...baseRecords, snapshots: [afterMainPass]}).status, 'review'); // missing prior history
+
+  // 5. Multi-PR same issue: PR #101 passed verification, PR #102 still in-flight -> issue NOT archived early!
+  const secondPr = makeDelivery({runId: 'in-flight-2', issue: 518, pr: 102, branch: 'xieshu/issue-518-p2', status: 'running'});
+  const multiPortfolio = issueTrackingPortfolio({
+    ...baseRecords,
+    work: {...baseRecords.work, deliveries: [mergedTask, secondPr]},
+  });
+  const pending = multiPortfolio.pendingReviewByRepo.get('acme/alpha');
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].archived, false);
+  assert.equal(pending[0].multiPrPending, true);
+  assert.equal(multiPortfolio.historyByRepo.get('acme/alpha'), undefined);
+
+  // Render four separate stages (merge / mainline review / deploy / env verify) and non-auto-close note.
+  const reviewHtml = postMergeReviewPanel(multiPortfolio, {offline: true});
+  assert.match(reviewHtml, /1\. 合入.*2\. 主线复核.*部署.*环境验收/s);
+  assert.match(reviewHtml, /staging.*已部署.*环境验收通过/s);
+  assert.match(reviewHtml, /多 PR 关联同一 Issue.*整单暂不归档/s);
+  assert.match(reviewHtml, /不自动关闭工单/);
+});
+
+test('AC6: 本地主线真实 Git 检出支持非 main 默认分支、同步/领先/落后/分叉/脏状态，独立任务工作树绝不冒充本地主线', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'xieshu-local-main-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const git = (cwd, ...args) => execFileSync('git', args, {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
+  const repoDir = join(dir, 'repo');
+  const taskWt = join(dir, 'task-wt');
+  const centerDir = join(dir, 'center');
+  await mkdir(repoDir, {recursive: true});
+  await mkdir(centerDir, {recursive: true});
+
+  git(repoDir, 'init', '-b', 'trunk');
+  git(repoDir, 'config', 'user.email', 'test@example.com');
+  git(repoDir, 'config', 'user.name', 'Test');
+  git(repoDir, 'remote', 'add', 'origin', 'https://github.com/acme/non-main.git');
+  await writeFile(join(repoDir, 'a.txt'), 'v1\n');
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'init');
+  const sha1 = git(repoDir, 'rev-parse', 'HEAD');
+
+  // 1. Synced on non-main default branch 'trunk'
+  const synced = inspectLocalMainline(repoDir, {repository: 'acme/non-main', defaultBranch: 'trunk', remoteHeadSha: sha1});
+  assert.equal(synced.checkoutRole, 'mainline-checkout');
+  assert.equal(synced.syncStatus, 'synced');
+  assert.equal(synced.dirty, false);
+  assert.equal(synced.defaultBranch, 'trunk');
+
+  // 2. Ahead on 'trunk' + dirty uncommitted modification
+  await writeFile(join(repoDir, 'a.txt'), 'v2\n');
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'local ahead');
+  const sha2 = git(repoDir, 'rev-parse', 'HEAD');
+  await writeFile(join(repoDir, 'dirty.txt'), 'wip\n');
+  const aheadDirty = inspectLocalMainline(repoDir, {repository: 'acme/non-main', defaultBranch: 'trunk', remoteHeadSha: sha1});
+  assert.equal(aheadDirty.syncStatus, 'ahead');
+  assert.equal(aheadDirty.ahead, 1);
+  assert.equal(aheadDirty.behind, 0);
+  assert.equal(aheadDirty.dirty, true);
+  assert.equal(aheadDirty.dirtyCount, 1);
+  await rm(join(repoDir, 'dirty.txt'));
+
+  // 3. Behind when remote is ahead (sha2) and local checked out at sha1 on trunk
+  git(repoDir, 'branch', 'remote-tip', sha2);
+  git(repoDir, 'reset', '--hard', sha1);
+  const behind = inspectLocalMainline(repoDir, {repository: 'acme/non-main', defaultBranch: 'trunk', remoteHeadSha: sha2});
+  assert.equal(behind.syncStatus, 'behind');
+  assert.equal(behind.behind, 1);
+  assert.equal(behind.ahead, 0);
+
+  // 4. Diverged
+  await writeFile(join(repoDir, 'b.txt'), 'diverge\n');
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'diverge');
+  const diverged = inspectLocalMainline(repoDir, {repository: 'acme/non-main', defaultBranch: 'trunk', remoteHeadSha: sha2});
+  assert.equal(diverged.syncStatus, 'diverged');
+  assert.equal(diverged.ahead, 1);
+  assert.equal(diverged.behind, 1);
+
+  // 5. Missing remote SHA in local objects -> unknown (never auto-fetch)
+  const unknownMissing = inspectLocalMainline(repoDir, {repository: 'acme/non-main', defaultBranch: 'trunk', remoteHeadSha: 'f'.repeat(40)});
+  assert.equal(unknownMissing.syncStatus, 'unknown');
+  assert.match(unknownMissing.reason, /未自动拉取/);
+
+  // 6. Linked task worktree must NEVER impersonate local mainline!
+  git(repoDir, 'worktree', 'add', '-b', 'xieshu/issue-9', taskWt, sha1);
+  const wtState = inspectLocalMainline(taskWt, {repository: 'acme/non-main', defaultBranch: 'trunk', remoteHeadSha: sha1});
+  assert.equal(wtState.isLinkedWorktree, true);
+  assert.equal(wtState.checkoutRole, 'task-worktree');
+  assert.equal(wtState.syncStatus, 'unknown');
+  assert.match(wtState.reason, /独立任务工作树/);
+
+  // Persist via refreshCheckouts and pair with matching local test snapshot.
+  await writeMainline(centerDir, {repository: 'acme/non-main', branch: 'trunk', headSha: sha2, observedAt: '2026-12-10T01:00:00.000Z', status: 'verified'});
+  await refreshCheckouts({directory: centerDir}, [{repository: 'acme/non-main', root: repoDir}]);
+  const stored = await readCheckouts(centerDir);
+  assert.equal(stored.checkouts[0].syncStatus, 'diverged');
+  assert.doesNotMatch(JSON.stringify(stored), new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  // Verify localMainlineList matches clean trunk snapshot and rejects task-worktree.
+  const localHead = git(repoDir, 'rev-parse', 'HEAD');
+  const localSnap = makeSnapshot({
+    repository: 'acme/non-main', runId: 'local-trunk-1', headSha: localHead,
+    round: {kind: 'development', branch: 'trunk'},
+  });
+  const rows = localMainlineList({
+    snapshots: [localSnap],
+    mainlines: [{repository: 'acme/non-main', branch: 'trunk', headSha: sha2, observedAt: '2026-12-10T01:00:00.000Z', status: 'verified'}],
+    checkouts: {schemaVersion: 1, checkedAt: '2026-12-10T02:00:00.000Z', truncated: false, checkouts: [diverged]},
+  });
+  assert.equal(rows[0].matchedTest.snapshot.runId, 'local-trunk-1');
+  const wtRows = localMainlineList({
+    snapshots: [localSnap],
+    checkouts: {schemaVersion: 1, checkedAt: '2026-12-10T02:00:00.000Z', truncated: false, checkouts: [wtState]},
+  });
+  assert.equal(wtRows[0].matchedTest, null);
+  assert.match(localMainlinePanel({localMainlines: wtRows}), /独立任务工作树（非本地主线）/);
+});
+
+test('AC2/AC5/AC7: refreshTasks 从登记库同步普通交付、祖先核实与部署验收，且离线页与 DSH 宿主路由完整', async t => {
+  const dir = await mkdtemp(join(tmpdir(), 'xieshu-work-sync-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const git = (cwd, ...args) => execFileSync('git', args, {cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']}).trim();
+  const repoDir = join(dir, 'repo');
+  const centerDir = join(dir, 'center');
+  const registryPath = join(dir, 'registry.sqlite');
+  await mkdir(repoDir, {recursive: true});
+  await mkdir(centerDir, {recursive: true});
+
+  git(repoDir, 'init', '-b', 'main');
+  git(repoDir, 'config', 'user.email', 'test@example.com');
+  git(repoDir, 'config', 'user.name', 'Test');
+  git(repoDir, 'remote', 'add', 'origin', 'https://github.com/acme/alpha.git');
+  await writeFile(join(repoDir, 'f.txt'), '1\n');
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'base');
+  const baseSha = git(repoDir, 'rev-parse', 'HEAD');
+  await writeFile(join(repoDir, 'f.txt'), '2\n');
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'merge');
+  const mergeSha = git(repoDir, 'rev-parse', 'HEAD');
+  await writeFile(join(repoDir, 'f.txt'), '3\n');
+  git(repoDir, 'add', '.');
+  git(repoDir, 'commit', '-m', 'head');
+  const headSha = git(repoDir, 'rev-parse', 'HEAD');
+
+  const store = openProjectStore(registryPath);
+  store.save({
+    profile: {repository: 'acme/alpha', localPath: repoDir, baseBranch: 'main', defaultBranch: 'main'},
+    state: 'active',
+  });
+  store.save({
+    profile: {repository: 'acme/empty-enrolled', localPath: join(dir, 'none'), baseBranch: 'release', defaultBranch: 'release'},
+    state: 'active',
+  });
+  // Merged regular delivery + matching deploy-verify run
+  store.orchestrator.createRun({
+    runId: 'reg-merged-1',
+    flowType: 'single-pr-delivery',
+    repository: 'acme/alpha',
+    externalRef: 'issue:42',
+    status: 'completed',
+    currentStep: 'merging',
+    context: {
+      issue: 42, title: '普通交付修复', pr: 77, branch: 'xieshu/issue-42', baseBranch: 'main',
+      sha: mergeSha, baseSha, mergeSha,
+    },
+    steps: [{stepId: 'merging', label: '合并', kind: 'action', status: 'completed', output: {mergeSha}}],
+  });
+  store.orchestrator.createRun({
+    runId: 'dep-42',
+    flowType: 'deploy-verify',
+    repository: 'acme/alpha',
+    externalRef: 'deploy:42',
+    status: 'completed',
+    currentStep: 'verify_staging',
+    context: {targetSha: mergeSha, stagingEnv: 'staging', pr: 77},
+    steps: [
+      {stepId: 'deploy_staging', label: '部署', kind: 'action', status: 'completed', output: {deployedSha: mergeSha}},
+      {stepId: 'verify_staging', label: '验收', kind: 'action', status: 'completed', output: {ok: true}},
+    ],
+  });
+  // In-flight delivery in enrolled project with zero snapshots
+  store.orchestrator.createRun({
+    runId: 'empty-run-1',
+    flowType: 'single-pr-delivery',
+    repository: 'acme/empty-enrolled',
+    externalRef: 'issue:10',
+    status: 'running',
+    currentStep: 'checking_ci',
+    context: {issue: 10, title: '首单无快照交付', pr: 5, branch: 'xieshu/issue-10', baseBranch: 'release', sha: SHA_B},
+  });
+  store.close();
+
+  await writeMainline(centerDir, {repository: 'acme/alpha', branch: 'main', headSha, observedAt: '2026-12-10T01:00:00.000Z', status: 'verified'});
+  await refreshTasks({directory: centerDir, registry: registryPath}, [{repository: 'acme/alpha', root: repoDir, headSha}]);
+  await refreshCheckouts({directory: centerDir, registry: registryPath}, [{repository: 'acme/alpha', root: repoDir}]);
+
+  const work = await readWork(centerDir);
+  assert.equal(work.projects.length, 2);
+  const merged = work.deliveries.find(d => d.runId === 'reg-merged-1');
+  assert.equal(merged.issue, 42);
+  assert.equal(merged.mergeState, 'merged');
+  assert.equal(merged.ancestorOf, headSha);
+  assert.equal(merged.deploy.length, 1);
+  assert.equal(merged.deploy[0].deployStatus, 'deployed');
+  assert.equal(merged.deploy[0].verifyStatus, 'passed');
+  // Never leak absolute local paths into public projections.
+  assert.doesNotMatch(JSON.stringify(work), new RegExp(dir.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+
+  // Offline HTML renders with generatedAt timestamp and embedded issue-tracking modules.
+  const records = await readQualityRecords(centerDir);
+  const html = await renderOffline(records);
+  assert.match(html, /"generatedAt":/);
+  assert.match(html, /acme\/empty-enrolled/);
+
+  // DSH host test: new assets served read-only, summary/projects expose tracking without breaking formal mainline verdict.
+  const host = await startWorkbenchHost(qualityProfile);
+  t.after(host.dispose);
+  const hostCenter = join(host.repository, 'center');
+  await mkdir(hostCenter, {recursive: true});
+  await writeWork(hostCenter, {projects: work.projects, deliveries: work.deliveries});
+  await writeCheckouts(hostCenter, (await readCheckouts(centerDir)).checkouts);
+  const qualityUrl = host.origin + '/xieshu/quality/';
+  for (const asset of ['issue-tracking.js', 'issue-tracking-ui.js']) {
+    const res = await fetch(qualityUrl + asset);
+    assert.equal(res.status, 200, asset);
+    assert.equal((await fetch(qualityUrl + asset, {method: 'POST'})).status, 405);
+  }
+  const summary = await (await fetch(qualityUrl + 'api/summary?repository=acme%2Falpha')).json();
+  assert.equal(summary.status, 'empty'); // formal conclusion remains remote-mainline only!
+  assert.equal(summary.available, false);
+  assert.equal(summary.runId, undefined);
+  assert.equal(summary.tracking.pendingReviewCount, 1);
+  assert.equal(summary.tracking.localStatus, 'synced');
+  const projectsRes = await (await fetch(qualityUrl + 'api/projects')).json();
+  const emptyProj = projectsRes.projects.find(p => p.repository === 'acme/empty-enrolled');
+  assert.ok(emptyProj);
+  assert.equal(emptyProj.hasReports, false);
+  assert.equal(emptyProj.tracking.developingCount, 1);
+
+  // Mount project-admin & experiment-workbench & orchestration-board -> context URLs appear and disappear on unload.
+  const pageHtmlBefore = await (await fetch(qualityUrl)).text();
+  assert.doesNotMatch(pageHtmlBefore, /data-issues-url|data-approvals-url|data-deliveries-url/);
+  await host.mount('@xieshu-v2/project-admin');
+  const pageHtmlMounted = await (await fetch(qualityUrl)).text();
+  assert.match(pageHtmlMounted, /data-issues-url="\/xieshu\/projects\/issues"/);
+  assert.match(pageHtmlMounted, /data-approvals-url="\/xieshu\/projects\/approvals"/);
+  await host.fibers.get('@xieshu-v2/project-admin').dispose();
+  const pageHtmlUnloaded = await (await fetch(qualityUrl)).text();
+  assert.doesNotMatch(pageHtmlUnloaded, /data-issues-url|data-approvals-url/);
+});
+
+test('AC7: 历史记录按 Issue 回看已归档和已关闭任务，保留独立试验和未分类旧报告入口', () => {
+  const expSnap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'exp-1', headSha: SHA_A,
+    round: {kind: 'experiment', branch: 'exp/trial'},
+  });
+  const legacySnap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'legacy-1', headSha: SHA_A,
+    round: undefined,
+  });
+  delete legacySnap.round;
+  const closedTask = makeDelivery({
+    runId: 'closed-1', issue: 88, title: '已取消的旧方案', status: 'cancelled', step: 'coding',
+    finishedAt: '2026-12-09T00:00:00.000Z',
+  });
+  const records = {
+    snapshots: [expSnap, legacySnap],
+    mainlines: [],
+    issues: [],
+    work: {schemaVersion: 1, checkedAt: '2026-12-10T01:00:00.000Z', truncated: false, projects: [], deliveries: [closedTask]},
+  };
+  const portfolio = issueTrackingPortfolio(records);
+  assert.equal(portfolio.historyByRepo.get('acme/alpha').length, 1);
+  const html = historyIssuesPanel(portfolio, {records, offline: true});
+  assert.match(html, /#88 已取消的旧方案.*已关闭/s);
+  assert.match(html, /独立试验 · 1.*未分类 · 1/s);
+  assert.match(html, /exp-1.*legacy-1/s);
+  const bar = viewModeBar('history', {mainline: 0, developing: 0, localMainline: 0, history: 3});
+  assert.match(bar, /远程主线.*开发中.*本地主线.*历史记录 · 3/s);
+});
+
+test('AC3/AC7: 页面端到端交互——从顶部四项下钻、切开发中、进入 Issue 定位当前候选、切页签与用例详情保持一致', async t => {
+  const listeners = {};
+  const makeNode = (dataset = {}) => ({
+    dataset,
+    innerHTML: '',
+    textContent: '',
+    open: false,
+    disabled: false,
+    hidden: false,
+    addEventListener(key, fn) { listeners[key] = fn; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    showModal() { this.open = true; },
+    close() { this.open = false; },
+    replaceChildren() { this.innerHTML = ''; },
+  });
+  const panel = makeNode();
+  const dialog = makeNode();
+  const scope = makeNode();
+  const notices = makeNode();
+  const reload = {...makeNode(), addEventListener() {}};
+  const main = makeNode({
+    governanceUrl: '/xieshu/repo-governance/',
+    orchestrationUrl: '/xieshu/orchestration/',
+    issuesUrl: '/xieshu/projects/issues',
+    approvalsUrl: '/xieshu/projects/approvals',
+    deliveriesUrl: '/xieshu/experiments/deliveries',
+  });
+  const doc = {
+    querySelector(sel) {
+      return sel === '#quality-snapshots' ? null
+        : sel === '#panel' ? panel
+        : sel === '#evidence' ? dialog
+        : sel === '#scope' ? scope
+        : sel === '#notices' ? notices
+        : sel === '#reload' ? reload
+        : sel === '#quality' || sel === 'main#quality' ? main
+        : makeNode();
+    },
+  };
+  const location = {search: '', hash: '', get href() { return 'http://127.0.0.1/xieshu/quality/' + this.search + this.hash; }};
+  const win = {
+    addEventListener(key, fn, opts) { if (!opts?.once) listeners[key] = fn; },
+    scrollTo() {},
+    history: {replaceState(_, __, url) {
+      const u = new URL(url, location.href);
+      location.search = u.search;
+      location.hash = u.hash;
+    }},
+  };
+
+  const mainSnap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'm-1', headSha: SHA_A,
+    startedAt: '2026-12-10T01:00:00.000Z',
+  });
+  const devSnap = makeSnapshot({
+    repository: 'acme/alpha', runId: 'd-1', headSha: SHA_B,
+    startedAt: '2026-12-10T02:00:00.000Z',
+    round: {kind: 'development', branch: 'xieshu/issue-518-a'},
+    statuses: {'c.ok': 'pass', 'c.edge': 'fail'},
+  });
+  const payload = {
+    snapshots: [mainSnap, devSnap],
+    mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_A, observedAt: '2026-12-10T01:00:00.000Z', status: 'verified'}],
+    businessBaselines: [makeBaseline('acme/alpha')],
+    issues: [],
+    work: {
+      schemaVersion: 1,
+      checkedAt: '2026-12-10T03:00:00.000Z',
+      truncated: false,
+      projects: [{repository: 'acme/alpha', baseBranch: 'main', state: 'active'}],
+      deliveries: [makeDelivery({runId: 'task-518', issue: 518, pr: 101, branch: 'xieshu/issue-518-a', sha: SHA_B})],
+    },
+  };
+  const fetchMock = async () => ({ok: true, json: async () => payload});
+  for (const [k, v] of Object.entries({document: doc, location, window: win, fetch: fetchMock})) {
+    const before = Object.getOwnPropertyDescriptor(globalThis, k);
+    Object.defineProperty(globalThis, k, {value: v, configurable: true});
+    t.after(() => before ? Object.defineProperty(globalThis, k, before) : delete globalThis[k]);
+  }
+  await import('../packages/quality-center/client/quality.js?e2e=' + Date.now());
+  const route = hash => { location.hash = hash.startsWith('#') ? hash : '#' + hash; listeners.hashchange(); };
+  const click = (action, value = '') => {
+    listeners.click({target: {closest: () => ({dataset: {action, value}})}});
+    route(location.hash);
+  };
+
+  // Overview starts on remote mainline with 4 triage cards.
+  assert.match(panel.innerHTML, /远程主线.*开发中.*本地主线.*历史记录/s);
+  assert.match(panel.innerHTML, /主线异常.*开发测试失败.*待主线复核.*巡检异常/s);
+
+  // Switch to developing view
+  click('viewMode', 'developing');
+  assert.match(panel.innerHTML, /#518 按 Issue 跟踪开发测试.*开发测试失败/s);
+
+  // Enter Issue detail -> auto-locates current candidate run d-1, shows context bar, candidate match, and diff against mainline!
+  click('openIssue', JSON.stringify({repo: 'acme/alpha', ticket: 518, workTask: 'task-518', branch: 'xieshu/issue-518-a'}));
+  assert.match(panel.innerHTML, /data-issue-context.*#518 按 Issue 跟踪开发测试/s);
+  assert.match(panel.innerHTML, /data-candidate-matched="true"/);
+  assert.match(panel.innerHTML, /data-candidate-diff="ready".*新增失败.*c\.edge/s);
+
+  // Switch to features tab & open case dialog -> consistent Issue, source, headSha, runId, candidate match!
+  click('tab', 'features');
+  assert.match(panel.innerHTML, /data-issue-context.*#518 按 Issue 跟踪开发测试/s);
+  route(location.hash + '&case=c.edge');
+  assert.equal(dialog.open, true);
+  assert.match(dialog.innerHTML, /开发分支.*#518 按 Issue 跟踪开发测试.*与当前候选一致.*bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.*d-1/s);
+
+  // Governance tracking summary stays synchronized while formal verdict uses remote mainline.
+  const govTrack = governanceTrackingSummary(payload, 'acme/alpha');
+  assert.equal(govTrack.developingCount, 1);
+  assert.equal(govTrack.failedDevCount, 1);
+});
+
+test('AC7: 治理中心名册与详情同步展示开发与主线复核口径，正式质量结论仍只采信远程主线', async t => {
+  const host = await startWorkbenchHost(qualityProfile);
+  t.after(host.dispose);
+  await host.mount('@xieshu-v2/repo-governance');
+  const centerDir = join(host.repository, 'center');
+  await mkdir(centerDir, {recursive: true});
+  await writeWork(centerDir, {
+    projects: [{repository: 'acme/alpha', baseBranch: 'main', state: 'active'}],
+    deliveries: [
+      makeDelivery({runId: 'dev-1', repository: 'acme/alpha', issue: 518, status: 'running', step: 'coding', sha: SHA_B}),
+      makeDelivery({runId: 'merged-1', repository: 'acme/alpha', issue: 500, status: 'completed', step: 'merging', mergeSha: SHA_M, mergeState: 'merged', finishedAt: '2026-12-10T03:00:00.000Z'}),
+    ],
+  });
+  const qualityUrl = host.origin + '/xieshu/quality/';
+  const projects = await (await fetch(qualityUrl + 'api/projects')).json();
+  const row = projects.projects.find(p => p.repository === 'acme/alpha');
+  assert.equal(row.status, 'empty');
+  assert.equal(row.runId, undefined);
+  assert.equal(row.tracking.developingCount, 1);
+  assert.equal(row.tracking.pendingReviewCount, 1);
+  // Confirm repo-governance page renders data-quality-url while both centers are mounted.
+  const govHtml = await (await fetch(host.origin + '/xieshu/repo-governance/')).text();
+  assert.match(govHtml, /data-quality-url="\/xieshu\/quality\/"/);
+  const govScript = await (await fetch(host.origin + '/xieshu/repo-governance/repo-governance.js')).text();
+  assert.match(govScript, /正式结论以远程主线为准/);
+  assert.match(govScript, /正式质量结论仍仅采信当前远程主线/);
+});

@@ -434,6 +434,33 @@ export async function registerReviewed(catalog) {
     '从总览进入目标仓库的指定轮次，旧报告缺少巡检数据仍可回读。',
     '总览将持续巡检状态链接至相应仓库和看板轮次，兼容无巡检结果的旧行');
 
+  const issueTrack = suite('test/quality-issue-tracking.test.mjs',['issueTrackingPortfolio','candidateDiff','verifyMergedDelivery','inspectLocalMainline'],['qualityCenter','qualityPatrol'],'Issue 跟踪与主线复核');
+  issueTrack('quality.issue.triage','主线异常与开发中聚合','boundary',
+    '主线失败不隐藏、缺证单列，顶部四项下钻直达失败与复核，开发中按仓与 Issue 合并多分支且绝不凭分支名、时间或同 SHA 猜测归属。',
+    'AC1/AC2/AC7: 主线失败不隐藏且缺证单列，四项下钻、跨仓同号隔离、多分支合并与反猜测归属');
+  issueTrack('quality.issue.candidate','候选匹配与主线差异','boundary',
+    '候选换版后旧绿灯不代表新候选，默认对照同仓已核实远程主线，缺证不计为零差异，在线离线保留可核对标识。',
+    'AC3/AC4: 候选换版旧绿灯失效、上下文链接在线/离线分离、默认对照主线差异与缺证不计零差异');
+  issueTrack('quality.issue.postmerge','合入后主线逐项复核','boundary',
+    'PR 合入后按原问题或可追溯验收范围逐项复核，范围缩小、用例移除、无映射或历史不足保留待核实，多 PR 不提前整单归档且四阶段独立呈现。',
+    'AC5: 合入后待主线复核逐项校验、范围缩小/移除/无映射/缺历史保留待核实、多 PR 不提前整单归档与四阶段分离');
+  issueTrack('quality.issue.localmainline','本地主线与工作树隔离','boundary',
+    '本地主线依据可信检出与非 main 默认分支只读展示同步状态与本地测试，独立任务工作树绝不冒充本地主线。',
+    'AC6: 本地主线真实 Git 检出支持非 main 默认分支、同步/领先/落后/分叉/脏状态，独立任务工作树绝不冒充本地主线');
+  issueTrack('quality.issue.sync','普通交付与部署同步','normal',
+    '从登记库只读同步普通交付、祖先关系与部署验收，离线快照标清时点，DSH 宿主按装配显隐上下文链接。',
+    'AC2/AC5/AC7: refreshTasks 从登记库同步普通交付、祖先核实与部署验收，且离线页与 DSH 宿主路由完整');
+  issueTrack('quality.issue.history','历史回看与旧入口兼容','normal',
+    '从历史记录按 Issue 回看已归档和已关闭任务，保留独立试验和未分类旧报告入口。',
+    'AC7: 历史记录按 Issue 回看已归档和已关闭任务，保留独立试验和未分类旧报告入口');
+  issueTrack('quality.issue.ux','Issue 详情交互一致性','normal',
+    '从 Issue 进入项目详情默认定位当前候选，切页签与用例详情一致展示 Issue、来源、受测提交、运行号与候选匹配。',
+    'AC3/AC7: 页面端到端交互——从顶部四项下钻、切开发中、进入 Issue 定位当前候选、切页签与用例详情保持一致');
+  suite('test/quality-issue-tracking.test.mjs',['governanceTrackingSummary'],['qualityCenter','repoGovernance'],'Issue 跟踪与主线复核')(
+    'quality.issue.governance','治理中心同步口径','boundary',
+    '治理中心名册与详情同步展示开发与复核口径，正式质量结论仍只采信当前远程主线。',
+    'AC7: 治理中心名册与详情同步展示开发与主线复核口径，正式质量结论仍只采信远程主线');
+
   const connector = 'test/im-connector.test.mjs';
   const store = suite(connector,['recordConsumedEvents'],['imconn'],'外部 IM 通知');
   store('imconn.outbox.commit','消费游标与发件箱事务','error',

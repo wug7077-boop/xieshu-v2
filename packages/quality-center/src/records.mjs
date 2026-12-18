@@ -15,6 +15,7 @@ import { compareRuns } from '../client/projection.js';
 import { normalizeRound, readMainline } from './rounds.mjs';
 import {readServiceStatus} from '@xieshu-v2/quality-runtime/status';
 import {readTasks} from '@xieshu-v2/quality-runtime/tasks';
+import {readCheckouts,readWork} from '@xieshu-v2/quality-runtime/work';
 import {readMonitor} from './monitor.mjs';
 export {saveMonitor,readMonitor} from './monitor.mjs';
 import { recordLimits } from './storage.mjs';
@@ -316,8 +317,12 @@ export async function readQualityRecords(directory) {
     if (error.code === 'ENOENT') return output;
     throw error;
   }
-  const [monitor,service,remediation]=await Promise.all([readMonitor(directory),readServiceStatus(directory),readTasks(directory)]);
+  const [monitor,service,remediation,work,checkouts]=await Promise.all([
+    readMonitor(directory),readServiceStatus(directory),readTasks(directory),readWork(directory),readCheckouts(directory),
+  ]);
   if (remediation) output.remediation=remediation;
+  if (work) output.work=work;
+  if (checkouts) output.checkouts=checkouts;
   if (service) output.service=service;
   if (monitor) output.monitor=monitor;
   const names = entries.filter(item => item.name.endsWith('.json'));

@@ -136,10 +136,34 @@ function qualityMount() {
   return mount === '/xieshu/quality/' ? mount : null;
 }
 
-function qualityHref(repository, run) {
-  const params = new URLSearchParams({ tab: 'business', repo: repository });
+function qualityHref(repository, run, extra = {}) {
+  const params = new URLSearchParams({ tab: 'business', repo: repository, ...extra });
   if (run) params.set('run', run);
   return `${qualityMount()}#${params}`;
+}
+
+const LOCAL_SYNC_LABELS = {
+  synced: '同步',
+  ahead: '领先',
+  behind: '落后',
+  diverged: '分叉',
+  unknown: '未知',
+};
+
+function trackingSummaryText(tracking) {
+  if (!tracking) return '';
+  const parts = [];
+  if (tracking.developingCount) {
+    parts.push(`开发中 ${tracking.developingCount}` + (tracking.failedDevCount ? `（失败 ${tracking.failedDevCount}）` : ''));
+  }
+  if (tracking.pendingReviewCount) parts.push(`待主线复核 ${tracking.pendingReviewCount}`);
+  if (tracking.localBranch || tracking.localStatus !== 'unknown') {
+    const syncText = LOCAL_SYNC_LABELS[tracking.localStatus] ?? '未知';
+    const dirtyText = tracking.localDirty === true ? ' · 有未提交修改' : '';
+    parts.push(`本地主线${tracking.localBranch ? ' ' + tracking.localBranch : ''} ${syncText}${dirtyText}`);
+  }
+  if (tracking.degraded) parts.push('来源异常或截断，请核对');
+  return parts.join(' · ');
 }
 
 function mainlineProblem(row, issues = row.issues) {
@@ -173,8 +197,15 @@ function reportLabel(repository) {
   const problem = mainlineProblem(row, index.issues);
   const label = problem || (row.hasBaseline ? '主线已采集' : '主线已采集，缺业务基线');
   const others = otherRounds(row.counts, !problem);
-  return el('a', { href: qualityHref(repository, problem ? null : row.runId) },
+  const tracking = trackingSummaryText(row.tracking);
+  const link = el('a', { href: qualityHref(repository, problem ? null : row.runId) },
     label + (others ? ' · ' + others : '') + ' ↗');
+  if (!tracking) return link;
+  const devLink = row.tracking.developingCount
+    ? el('a', { href: qualityHref(repository, null, { view: 'developing' }) }, '查看开发中 ↗')
+    : null;
+  return el('span', {}, link, el('div', { className: 'rg-muted' },
+    `${tracking}（正式结论以远程主线为准）`, devLink ? ' ' : null, devLink));
 }
 
 async function loadQualityProjects(version) {
@@ -1511,16 +1542,21 @@ async function loadQualityReference(detail) {
   const source = ref?.repository === repository && ref.status === 'verified' && fullSha(ref.headSha)
     ? el('div', { className:'rg-muted' }, `远程主线 ${ref.branch} · ${ref.headSha.slice(0, 8)} · 核对时间 ${ref.observedAt}`)
     : null;
+  const trackingText = trackingSummaryText(data.tracking);
+  const trackingNode = trackingText
+    ? el('div', { className: 'rg-muted', dataset: { qualityTracking: 'true' } },
+      `跟踪口径：${trackingText}${data.tracking.checkedAt ? ' · 时点 ' + data.tracking.checkedAt : ''}（正式质量结论仍仅采信当前远程主线）`)
+    : null;
   if (problem) {
     const others = otherRounds(data.counts);
     const note = data.issues ? `报告目录有 ${data.issues} 条读取提示` : '';
-    summary.replaceChildren(...(source ? [source] : []), [problem, others, note].filter(Boolean).join(' · '));
+    summary.replaceChildren(...(source ? [source] : []), [problem, others, note].filter(Boolean).join(' · '), ...(trackingNode ? [trackingNode] : []));
     return;
   }
   link.href = qualityHref(repository, data.runId);
   const s = data.summary;
   if (!data.available || !s) {
-    summary.replaceChildren(source, `轮次 ${data.runId} 已采集，暂无可用保护基线。`);
+    summary.replaceChildren(source, `轮次 ${data.runId} 已采集，暂无可用保护基线。`, ...(trackingNode ? [trackingNode] : []));
     return;
   }
   const alignment = !fullSha(detail.commitSha) ? '缺少治理提交版本，无法比对'
@@ -1530,6 +1566,7 @@ async function loadQualityReference(detail) {
     source,
     el('div', {}, `${passed} · 失败 ${s.failed} · 缺口 ${s.gap} · 变更待核实 ${s.changed ?? 0} · 未知 ${s.unknown}`),
     el('div', { className: 'rg-muted' }, `业务基线 ${data.baseline?.version ?? '未知'} · 轮次 ${data.runId} · SHA ${data.headSha ?? '未知'} · ${alignment}`),
+    ...(trackingNode ? [trackingNode] : []),
     el('details', {},
       el('summary', {}, '查看评估依据'),
       el('p', {}, `来源 ${data.mode ?? '未知'} · 采集时间 ${data.startedAt ?? '未知'} · 对照轮次 ${data.previousRunId ?? '无'}`),

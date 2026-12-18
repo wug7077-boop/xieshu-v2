@@ -4,6 +4,8 @@ import { esc, when, badge, button, select, empty, table, short, runLabel, toolba
 import { qualityTree } from './tree.js';
 import { remediationBoard, remediationSummary, taskDraft } from './remediation.js';
 import { remediationPanel, previewCommand } from './remediation-ui.js';
+import { allRepositories, candidateDiff, issueTrackingPortfolio, taskStageLabel } from './issue-tracking.js';
+import { candidateDiffPanel, developingView, freshnessBanner, historyIssuesPanel, issueContextBar, localMainlinePanel, postMergeReviewPanel, triagePanel, viewModeBar } from './issue-tracking-ui.js';
 import { businessProtection, businessSummary, regressionPlan } from './impact.js';
 import { deliveryFor, recordIssues, roundKind, roundLabels, selectQualityRuns, scopedSnapshots, projectSnapshot, featureRows, dependencyInventory, matrixCell, matrixInterfaces, versionLabel, historyEvidence } from './projection.js';
 
@@ -13,8 +15,16 @@ const scope = document.querySelector('#scope');
 const dialog = document.querySelector('#evidence');
 const offline = document.querySelector('#quality-snapshots');
 const reload = document.querySelector('#reload');
-const governancePath = offline ? null : document.querySelector('main#quality')?.dataset.governanceUrl;
-const boardPath = offline ? null : document.querySelector('main#quality')?.dataset.orchestrationUrl;
+const mainDataset = document.querySelector('main#quality')?.dataset ?? {};
+const governancePath = offline ? null : mainDataset.governanceUrl;
+const boardPath = offline ? null : mainDataset.orchestrationUrl;
+const hostLinks = offline ? {} : {
+  governance: mainDataset.governanceUrl ?? null,
+  orchestration: mainDataset.orchestrationUrl ?? null,
+  issues: mainDataset.issuesUrl ?? null,
+  approvals: mainDataset.approvalsUrl ?? null,
+  deliveries: mainDataset.deliveriesUrl ?? null,
+};
 const variants = {technical: '技术回归', normal: '正常', boundary: '边界', error: '异常', recovery: '恢复'};
 const statusNames = {
   pass: '通过', skip: '跳过', todo: '待办', fail: '失败', unobserved: '未取证', ambiguous: '同名歧义', incomplete: '执行不完整',
@@ -35,7 +45,7 @@ const fields = rows => '<dl>' + rows.map(([label, value]) => '<dt>' + esc(label)
 const matches = (...values) => values.join(' ').toLowerCase().includes((params.get('q') ?? '').trim().toLowerCase());
 const search = (hint = '搜索名称、行为或 ID') => '<input type="search" aria-label="搜索" placeholder="' +
   esc(hint) + '" value="' + esc(params.get('q')) + '">';
-let records, params, current, prior, view, runs, repo, protection, selection, isOverview;
+let records, params, current, prior, view, runs, repo, protection, selection, isOverview, tracking, activeIssueContext;
 const roundName = run => roundLabels[roundKind(run)];
 const roundDescription = run => roundName(run) + ' · ' + runLabel(run);
 const dependencyScope = () => dependencyInventory(scopedSnapshots(records,selection.kind),current);
@@ -635,9 +645,21 @@ function showCase(id,defects) {
     [['执行来源','DSH 实包浏览器回归'],['实包运行号',packed.packedRunId],['实包开始',when(packed.packedStartedAt)],
       ['实包结束',when(packed.packedFinishedAt)],['实包报告摘要',packed.packedDigest],['主包摘要',packed.packageDigest]] :
     [['执行来源','本地测试'],['本地运行号',packed.localRunId],['本地开始',when(packed.localStartedAt)],['本地报告摘要',packed.localDigest]];
+  const ctxTask = activeIssueContext?.item?.task ?? null;
+  const ctxTitle = activeIssueContext?.group?.title ?? (ctxTask?.issue ? '#' + ctxTask.issue + (ctxTask.title ? ' ' + ctxTask.title : '') : null);
+  const ctxSnapInfo = activeIssueContext?.item?.candidate?.snapshots?.find(s => s.snapshot.runId === current.runId);
+  const ctxCandidateSha = ctxSnapInfo?.candidateSha ?? current.headSha;
+  const ctxMatch = ctxTask?.sha
+    ? (ctxCandidateSha === ctxTask.sha && !current.dirty && !current.checkoutChanged
+      ? '与当前候选一致 (' + short(ctxTask.sha) + ')'
+      : '与当前候选不符（受测 ' + short(ctxCandidateSha) + ' ≠ 当前 ' + short(ctxTask.sha) + '，旧轮次不代表新候选）')
+    : null;
   dialog.innerHTML = '<article><div class="topline"><h2 id="detail-title">用例证据</h2>' +
     button('close','','关闭','toggle') + '</div>' + caseState(item) + '<h3>' + esc(item.name) + '</h3>' +
     fields([['用例 ID', item.id],['层级',item.level],['仓库',repo],['轮次类别',roundName(current)],
+      ...(ctxTitle ? [['Issue / 上下文', ctxTitle]] : []),
+      ...(ctxTask ? [['任务阶段', taskStageLabel(ctxTask)], ['编排任务', ctxTask.runId]] : []),
+      ...(ctxMatch ? [['候选匹配', ctxMatch]] : []),
       ...(current.catalog.version ? [['产品版本', current.catalog.version]] : []), ['检出提交',current.headSha],
       [packed ? '汇总运行号' : '运行号',current.runId],[packed ? '汇总时间' : '开始时间',when(current.startedAt)],...proof,['运行环境',current.runtime ?? current.node],
       ...(current.ci ? [['CI 触发',current.ci.trigger],['汇总分片',current.ci.shards]] : []),
@@ -657,7 +679,90 @@ function showCase(id,defects) {
   if (!dialog.open) dialog.showModal();
 }
 
+function overviewCounts(repository = null) {
+  const devGroups = repository
+    ? (tracking.developingByRepo.get(repository)?.groups ?? [])
+    : [...tracking.developingByRepo.values()].flatMap(e => e.groups);
+  const reviewGroups = repository
+    ? (tracking.pendingReviewByRepo.get(repository) ?? [])
+    : [...tracking.pendingReviewByRepo.values()].flat();
+  const histGroups = repository
+    ? (tracking.historyByRepo.get(repository) ?? [])
+    : [...tracking.historyByRepo.values()].flat();
+  const localRows = repository
+    ? tracking.localMainlines.filter(r => r.repository.toLowerCase() === repository.toLowerCase())
+    : tracking.localMainlines;
+  const mainlineCount = repository
+    ? (selectQualityRuns(records, repository).reference ? 1 : 0)
+    : scopedSnapshots(records, 'mainline').length;
+  const legacyRuns = (records.snapshots ?? []).filter(s => (!repository || s.catalog.repository === repository) &&
+    ['experiment', 'legacy'].includes(roundKind(s))).length;
+  return {
+    mainline: mainlineCount,
+    developing: devGroups.length + reviewGroups.length,
+    localMainline: localRows.filter(r => r.observedAt).length,
+    history: histGroups.length + legacyRuns,
+  };
+}
+
+function activeViewMode() {
+  const explicit = params.get('view');
+  if (['mainline', 'developing', 'local-mainline', 'history'].includes(explicit)) return explicit;
+  if (params.has('ticket') || params.has('workTask') || params.has('branch')) return 'developing';
+  const kind = params.get('kind');
+  if (kind === 'experiment' || kind === 'legacy' || kind === 'all') return 'history';
+  return 'mainline';
+}
+
+function resolveIssueContext(repository, activeRun) {
+  const devGroups = tracking.developingByRepo.get(repository)?.groups ?? [];
+  const reviewGroups = tracking.pendingReviewByRepo.get(repository) ?? [];
+  const histGroups = tracking.historyByRepo.get(repository) ?? [];
+  const allGroups = [...devGroups, ...reviewGroups, ...histGroups];
+  const ticketRaw = params.get('ticket');
+  const ticketNum = ticketRaw && /^[1-9]\d*$/.test(ticketRaw) ? Number(ticketRaw) : null;
+  const taskParam = params.get('workTask');
+  const branchParam = params.get('branch');
+
+  let group = null;
+  let item = null;
+  if (ticketNum !== null) {
+    group = allGroups.find(g => g.issue === ticketNum) ?? null;
+  }
+  if (!group && taskParam) {
+    group = allGroups.find(g => g.items.some(i => i.task?.runId === taskParam)) ?? null;
+  }
+  if (!group && branchParam) {
+    group = allGroups.find(g => g.items.some(i => i.branch === branchParam)) ?? null;
+  }
+  if (!group && activeRun && ['development', 'pr'].includes(roundKind(activeRun))) {
+    group = allGroups.find(g => g.items.some(i => i.candidate?.snapshots?.some(s => s.snapshot.runId === activeRun.runId))) ?? null;
+  }
+  if (group) {
+    item = (taskParam && group.items.find(i => i.task?.runId === taskParam))
+      ?? (branchParam && group.items.find(i => i.branch === branchParam))
+      ?? (activeRun && group.items.find(i => i.candidate?.snapshots?.some(s => s.snapshot.runId === activeRun.runId)))
+      ?? group.primary
+      ?? group.items[0]
+      ?? null;
+  }
+  return group ? {group, item} : null;
+}
+
 function overview() {
+  const viewMode = activeViewMode();
+  const modeBar = viewModeBar(viewMode, overviewCounts()) + freshnessBanner(tracking.freshness, {offline: Boolean(offline)});
+  if (viewMode === 'developing') {
+    return modeBar +
+      developingView(tracking, {links: hostLinks, offline: Boolean(offline)}) +
+      postMergeReviewPanel(tracking, {links: hostLinks, offline: Boolean(offline)});
+  }
+  if (viewMode === 'local-mainline') {
+    return modeBar + localMainlinePanel(tracking);
+  }
+  if (viewMode === 'history' && params.get('view') === 'history') {
+    return modeBar + historyIssuesPanel(tracking, {records, links: hostLinks, offline: Boolean(offline)});
+  }
   const kind = selection.kind;
   const portfolio = qualityPortfolio(records,kind);
   for (const project of portfolio.projects) {
@@ -665,7 +770,12 @@ function overview() {
     if (kind==='mainline') project.remediation=remediationSummary(project.snapshot,project.audit,records.remediation);
     project.roundLabel = roundName(project.snapshot);
   }
-  return overviewPanel({...portfolio,kind,labels:roundLabels,capacity:records.capacity,monitor:records.monitor,service:records.service,offline:Boolean(offline),changed:records.changed});
+  const reviewShortcut = kind === 'mainline' && tracking.triage.pendingReviews.length
+    ? postMergeReviewPanel(tracking, {links: hostLinks, offline: Boolean(offline)}) : '';
+  return modeBar +
+    (kind === 'mainline' ? triagePanel(tracking, params.get('triage') ?? '') : '') +
+    overviewPanel({...portfolio,kind,labels:roundLabels,capacity:records.capacity,monitor:records.monitor,service:records.service,offline:Boolean(offline),changed:records.changed}) +
+    reviewShortcut;
 }
 
 function roundControls(repos) {
@@ -729,9 +839,10 @@ function audit() {
 }
 
 function remediation() {
-  return remediationPanel(remediationBoard(records,repo),params,{
-    historical:Boolean(current && current!==selection.reference),offline:Boolean(offline),boardPath,
-  });
+  return postMergeReviewPanel(tracking, {repository: repo, links: hostLinks, offline: Boolean(offline)}) +
+    remediationPanel(remediationBoard(records,repo),params,{
+      historical:Boolean(current && current!==selection.reference),offline:Boolean(offline),boardPath,
+    });
 }
 
 function services() {
@@ -752,15 +863,18 @@ function render() {
   if (!records) return;
   if (dialog.open) dialog.close();
   params = new URLSearchParams(location.hash.slice(1));
-  const repos = [...new Set([...records.snapshots.map(s => s.catalog.repository),
-    ...(records.mainlines ?? []).map(row => row.repository)])];
+  tracking = issueTrackingPortfolio(records);
+  activeIssueContext = null;
+  const repos = allRepositories(records);
   const messages = [];
   const noteIssues = issues => {
     if (issues.length) messages.push(issues.length + ' 份记录未加载，请核对格式、大小和重复的运行号。');
   };
   const renderNotices = () => notices.innerHTML = messages.map(text => '<div class="note warn">' + esc(text) + '</div>').join('');
+  const stamp = offline && records.generatedAt ? ' · 离线快照 ' + when(records.generatedAt)
+    : records.work?.checkedAt ? ' · 任务同步 ' + when(records.work.checkedAt) : '';
   scope.textContent = (offline ? '离线快照' : '本地只读') + ' · ' + repos.length + ' 个项目 · ' +
-    records.snapshots.length + ' 个轮次';
+    records.snapshots.length + ' 个轮次' + stamp;
   const legacy = new URLSearchParams(location.search).getAll('repository');
   const projects = params.getAll('repo');
   if (legacy.length > 1 || projects.length > 1 ||
@@ -781,7 +895,7 @@ function render() {
       messages.length ? messages.join(' ') + '当前无法确认所选项目或轮次的采集情况。' :
       target != null ? '尚未接入测试中心或没有可用快照。请先在项目内确认质量清单，再导入首轮回执。' :
       '还没有测试快照。请先使用 scripts/quality/center.mjs 导入本地报告。';
-    panel.innerHTML = (!target && !repos.length ? capacityNotice(records.capacity)+servicePanel(records.service,Boolean(offline),records.changed)+monitorPanel(records.monitor,new Set(),Boolean(records.service)) : '') + empty((target ? target + ' · ' : '') + reason) + '<div class="flex">' +
+    panel.innerHTML = (!target && !repos.length ? freshnessBanner(tracking.freshness, {offline: Boolean(offline)}) + capacityNotice(records.capacity)+servicePanel(records.service,Boolean(offline),records.changed)+monitorPanel(records.monitor,new Set(),Boolean(records.service)) : '') + empty((target ? target + ' · ' : '') + reason) + '<div class="flex">' +
       (repos.length ? button('reset','','返回质量总览') : '') + (target ? governanceLink(target,governancePath) : '') + '</div>';
     return;
   }
@@ -789,7 +903,20 @@ function render() {
   const defaultProject = !target && !params.has('run') && requested && requested !== 'overview' ?
     scopedSnapshots(records,params.get('kind') ?? 'mainline')[0]?.catalog.repository : undefined;
   repo = target ?? linked[0]?.catalog.repository ?? defaultProject ?? repos[0];
-  selection = selectQualityRuns(records,repo,params);
+  const viewMode = activeViewMode();
+  const explicitIssue = params.has('ticket') || params.has('workTask') || params.has('branch');
+  // When entering from an Issue without an explicit runId, auto-locate the latest trusted run for that candidate.
+  let effectiveParams = params;
+  if (explicitIssue && !params.has('run')) {
+    const provisional = resolveIssueContext(repo, null);
+    const defaultRun = provisional?.item?.candidate?.matched?.snapshot ?? provisional?.item?.candidate?.latest?.snapshot;
+    if (defaultRun) {
+      effectiveParams = new URLSearchParams(params);
+      effectiveParams.set('run', defaultRun.runId);
+      effectiveParams.set('kind', roundKind(defaultRun));
+    }
+  }
+  selection = selectQualityRuns(records,repo,effectiveParams);
   ({filtered:runs,current,prior} = selection);
   const {alternatives,invalidBase,kind,status} = selection;
   if (invalidBase) messages.push('对照轮次须早于本轮且属于同一仓库。链接中的对照不可用，已取消对比。');
@@ -800,14 +927,44 @@ function render() {
     panel.innerHTML = navigation('overview') + overview();
     return;
   }
+
+  activeIssueContext = resolveIssueContext(repo, current);
   const controls = roundControls(repos);
+  const repoModeBar = viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(tracking.freshness, {offline: Boolean(offline)});
+  const issueBanner = activeIssueContext
+    ? issueContextBar({
+        repository: repo,
+        group: activeIssueContext.group,
+        selectedItem: activeIssueContext.item,
+        current,
+        links: hostLinks,
+        offline: Boolean(offline),
+      })
+    : '';
+
+  // Project-level developing / local-mainline / history top-mode views when not inspecting a specific snapshot.
+  const explicitModePage = (viewMode === 'local-mainline') ||
+    (viewMode === 'history' && params.get('view') === 'history' && !params.has('run')) ||
+    (viewMode === 'developing' && !current && !params.has('run'));
+  if (explicitModePage) {
+    renderNotices();
+    const tab = requested && requested !== 'overview' ? requested : 'business';
+    let body = '';
+    if (viewMode === 'local-mainline') body = localMainlinePanel(tracking, {repository: repo});
+    else if (viewMode === 'history') body = historyIssuesPanel(tracking, {repository: repo, records, links: hostLinks, offline: Boolean(offline)});
+    else body = developingView(tracking, {repository: repo, links: hostLinks, offline: Boolean(offline)}) +
+      postMergeReviewPanel(tracking, {repository: repo, links: hostLinks, offline: Boolean(offline)});
+    panel.innerHTML = navigation(tab) + repoModeBar + controls + issueBanner + body + governanceLink(repo, governancePath);
+    return;
+  }
+
   if (!current) {
     renderNotices();
     const tab = requested && requested !== 'overview' ? requested : 'business';
     const trials = status !== 'invalid' && records.experiments?.some(row => row.repository === repo);
     const trialReports = !trials ? '' : tab === 'baseline' ? baseline() :
       '<p>' + button('tab','baseline','查看独立保护基线试验 →') + '</p>';
-    panel.innerHTML = navigation(tab) + controls + missingRound(repo,selection,roundLabels) +
+    panel.innerHTML = navigation(tab) + repoModeBar + controls + issueBanner + missingRound(repo,selection,roundLabels) +
       governanceLink(repo,governancePath) + trialReports +
       (tab==='remediation' && status!=='invalid' ? remediation() : '');
     return;
@@ -836,7 +993,16 @@ function render() {
     stat('登记行为', view.behaviors.length, '未映射用例 ' + view.unmapped.length + ' 项') +
     stat('已关联用例的组件', mapped + ' / ' + view.components.length, '关联接口 ' + interfaceIds().size + ' 个');
   const compare = prior ? '对照 ' + roundName(prior) + ' · ' + short(prior.headSha) + ' · ' + prior.runId.slice(0,6) : '未选对照';
-  const summary = controls + roundContext() +
+  const isCandidateRound = ['development', 'pr'].includes(roundKind(current)) || Boolean(activeIssueContext);
+  const manualBase = Boolean(params.get('base') && prior);
+  const diffHtml = isCandidateRound
+    ? candidateDiffPanel(candidateDiff(current, records, {baseRun: manualBase ? prior : null}), {
+        alternatives,
+        selectedBaseId: prior?.runId ?? '',
+        isManual: manualBase,
+      })
+    : '';
+  const summary = repoModeBar + controls + issueBanner + roundContext() + diffHtml +
     '<div class="topline scope-options"><details><summary>' + esc(compare) +
     ' · 调整对照与查看统计</summary>' +
     select('base','仅可选择同仓更早轮次',[['','不对比'],...labels],prior?.runId ?? '') +
@@ -863,22 +1029,26 @@ function navigate(changes, clear = [], replace = false) {
     next.set('base', prior?.runId ?? '');
   }
   for (const name of clear) next.delete(name);
-  for (const [key, value] of Object.entries(changes)) next.set(key, value);
+  for (const [key, value] of Object.entries(changes)) {
+    if (value == null) next.delete(key);
+    else next.set(key, value);
+  }
   if (replace) {
     historyReplace(next);
     render();
   } else {
-    if ((changes.tab && changes.tab !== params.get('tab')) || changes.repo || changes.run || changes.kind) window.scrollTo(0,0);
+    if ((changes.tab && changes.tab !== params.get('tab')) || changes.repo || changes.run || changes.kind || changes.view) window.scrollTo(0,0);
     location.hash = next.toString();
   }
 }
 function historyReplace(next) {
   window.history.replaceState(null, '', '#' + next.toString());
 }
+const issueParams = ['ticket', 'workTask', 'branch', 'view', 'triage'];
 const filters = ['route','taskGroup','taskView','task','rule','mapping','issue','fromAudit','auditQuery','businessFilter','businessDefect','group','page','node', 'tree', 'component','variant','level','q','change','dep','shared','axis','cell','interfaceGroup','case','category','finding','contract'];
 function change(key, value) {
-  if (key === 'repo') navigate({repo:value,kind:'mainline'}, ['run','base',...filters]);
-  else if (key === 'kind') navigate({kind:value}, ['run','base',...filters]);
+  if (key === 'repo') navigate({repo:value,kind:'mainline'}, ['run','base',...issueParams,...filters]);
+  else if (key === 'kind') navigate({kind:value}, ['run','base','view',...filters]);
   else if (key === 'businessDefect') {
     const scroll = ()=>panel.querySelector('.business-list')?.scrollIntoView();
     const from = location.hash;
@@ -928,6 +1098,56 @@ document.querySelector('#quality').addEventListener('click', event => {
   const {action, value} = el.dataset;
   if (action === 'close') dialog.close();
   else if (action === 'reloadRecords' && !reload.disabled) loadRecords();
+  else if (action === 'viewMode') {
+    if (isOverview) {
+      navigate(value === 'mainline' ? {tab: 'overview', kind: 'mainline'} : {tab: 'overview', view: value},
+        ['kind', 'run', 'base', ...issueParams, ...filters]);
+    } else if (value === 'mainline') {
+      navigate({repo, kind: 'mainline'}, ['run', 'base', ...issueParams, ...filters]);
+    } else {
+      navigate({repo, view: value}, ['run', 'base', 'kind', ...issueParams, ...filters]);
+    }
+  }
+  else if (action === 'triage') {
+    navigate(value ? {tab: 'overview', triage: value} : {tab: 'overview'}, ['triage'], true);
+  }
+  else if (action === 'openIssue' || action === 'openIssueCase' || action === 'openIssueComponent') {
+    const payload = JSON.parse(value);
+    const snap = payload.run && records.snapshots.find(s => s.catalog.repository === payload.repo && s.runId === payload.run);
+    const next = {
+      repo: payload.repo,
+      view: 'developing',
+      tab: payload.tab ?? (action === 'openIssueCase' ? 'features' : action === 'openIssueComponent' ? 'components' : 'business'),
+      ...(payload.ticket != null && {ticket: String(payload.ticket)}),
+      ...(payload.workTask && {workTask: payload.workTask}),
+      ...(payload.branch && {branch: payload.branch}),
+      ...(snap && {run: snap.runId, kind: roundKind(snap)}),
+      ...(payload.caseId && {case: payload.caseId}),
+      ...(payload.component && {component: payload.component}),
+    };
+    navigate(next, ['run', 'base', 'kind', ...issueParams, ...filters]);
+  }
+  else if (action === 'openReviewRepo') {
+    const payload = JSON.parse(value);
+    navigate({repo: payload.repo, tab: 'remediation', kind: 'mainline', ...(payload.ticket != null && {ticket: String(payload.ticket)})},
+      ['run', 'base', ...issueParams, ...filters]);
+  }
+  else if (action === 'clearIssueContext') {
+    navigate({repo, kind: 'mainline'}, ['run', 'base', ...issueParams, ...filters]);
+  }
+  else if (action === 'defaultBase') {
+    navigate({}, ['base']);
+  }
+  else if (action === 'legacyKind') {
+    const [targetRepo, targetKind] = JSON.parse(value);
+    if (targetRepo) navigate({repo: targetRepo, kind: targetKind, tab: 'history'}, ['run', 'base', ...issueParams, ...filters]);
+    else navigate({tab: 'overview', kind: targetKind}, ['run', 'base', ...issueParams, ...filters]);
+  }
+  else if (action === 'openRunHistory') {
+    const [targetRepo, targetRun] = JSON.parse(value);
+    const snap = records.snapshots.find(s => s.catalog.repository === targetRepo && s.runId === targetRun);
+    navigate({repo: targetRepo, run: targetRun, ...(snap && {kind: roundKind(snap)}), tab: 'history'}, ['base', ...issueParams, ...filters]);
+  }
   else if (action === 'defectList') {
     navigate({tab:'business'},filters,true);
     panel.querySelector('.defect-list')?.scrollIntoView();
@@ -965,7 +1185,7 @@ document.querySelector('#quality').addEventListener('click', event => {
   else if (action === 'reset' || (action === 'tab' && value === 'overview')) {
     clearLegacyRepository();
     const first = scopedSnapshots(records)[0]?.catalog.repository ??
-      records.snapshots[0]?.catalog.repository ?? records.mainlines?.[0]?.repository;
+      records.snapshots[0]?.catalog.repository ?? records.mainlines?.[0]?.repository ?? allRepositories(records)[0];
     location.hash = new URLSearchParams({tab:'overview',...(first && {repo:action === 'reset' ? first : repo})});
   }
   else if (action === 'latest') navigate({repo,tab:'business',kind:'mainline'},['run','base',...filters]);

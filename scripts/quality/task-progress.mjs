@@ -2,10 +2,11 @@ import {execFileSync} from 'node:child_process';
 import {realpath} from 'node:fs/promises';
 import {openProjectStore} from '../../src/control/project-store.mjs';
 import {fromRun,taskLimit,writeTasks} from '@xieshu-v2/quality-runtime/tasks';
+import {deliveryFromRun,readCheckouts,workLimit,writeCheckouts,writeWork} from '@xieshu-v2/quality-runtime/work';
 import {withLease} from '@xieshu-v2/quality-runtime/files';
 import {join} from 'node:path';
 import {readQualityRecords} from '@xieshu-v2/quality-center/records';
-import {checkoutRepository} from './checkout.mjs';
+import {checkoutRepository,inspectLocalMainline} from './checkout.mjs';
 
 export function inspectRegistry(registry,read) {
   const projectStore=openProjectStore(registry,{readOnly:true});
@@ -19,11 +20,12 @@ export function executionReceipt(store,run) {
 
 // Never infer inclusion from time, PR number, or branch name. No fetch or checkout.
 async function includesMerge(project,task) {
-  if (!project?.root || !project.headSha || project.headSha===task.mergeSha || project.headSha===task.headSha) return false;
+  const targetSha=project?.headSha;
+  if (!project?.root || !targetSha || targetSha===task.mergeSha || (task.headSha && targetSha===task.headSha)) return false;
   try {
     const root=await realpath(project.root);
     if (checkoutRepository(root)!==task.repository) return false;
-    execFileSync('git',['--no-replace-objects','merge-base','--is-ancestor',task.mergeSha,project.headSha],{
+    execFileSync('git',['--no-replace-objects','merge-base','--is-ancestor',task.mergeSha,targetSha],{
       cwd:root,stdio:'ignore',timeout:3000,env:{PATH:process.env.PATH,GIT_NO_LAZY_FETCH:'1',GIT_CONFIG_NOSYSTEM:'1'}});
     return true;
   } catch {return false;}
@@ -32,14 +34,35 @@ async function includesMerge(project,task) {
 // SQLite owns the lifecycle. This replaceable projection contains no private prompts,
 // worktree locations, raw decisions, access credentials, or unrecognized model text.
 export async function refreshTasks({directory,registry},projects=[]) {
-  const sources=new Map(projects.map(p=>[p.repository,p]));
+  const sources=new Map(projects.map(p=>[p.repository.toLowerCase(),p]));
   return withLease(join(directory,'.quality-tasks.lock'),async()=>{
     const records=await readQualityRecords(directory);
     const visible=new Set(records.snapshots.map(row=>row.catalog.repository));
     const repositories=new Set([...visible].map(repo=>repo.toLowerCase()));
+    const mainlines=new Map((records.mainlines??[]).map(row=>[row.repository.toLowerCase(),row]));
+    const canonicalNames=new Map();
+    for (const repo of visible) canonicalNames.set(repo.toLowerCase(),repo);
+    for (const row of records.mainlines??[]) canonicalNames.set(row.repository.toLowerCase(),row.repository);
+    for (const row of projects) if (row?.repository) canonicalNames.set(row.repository.toLowerCase(),row.repository);
+
     let invalid=false;
-    const tasks=inspectRegistry(registry,store=>{
-      const rows=[];
+    let workInvalid=false;
+    const {tasks,workProjects,deliveries}=inspectRegistry(registry,store=>{
+      const registered=[];
+      try {
+        for (const p of store.projects()) {
+          if (!p?.profile?.repository || p.profile.repository.startsWith('local/')) continue;
+          const repo=p.profile.repository;
+          canonicalNames.set(repo.toLowerCase(),repo);
+          if (p.state==='active') {
+            registered.push({repository:repo,baseBranch:p.profile.baseBranch??null,state:p.state});
+          }
+        }
+      } catch {
+        workInvalid=true;
+      }
+
+      const taskRows=[];
       for (const repository of repositories) {
         let runs;
         try {
@@ -53,21 +76,131 @@ export async function refreshTasks({directory,registry},projects=[]) {
         for (const run of runs) {
           try {
             const row=executionReceipt(store.orchestrator,run);
-            if (visible.has(row.repository)) rows.push(row);
+            if (visible.has(row.repository)) taskRows.push(row);
           } catch {
             // A malformed task must not suppress the other repositories' evidence.
             invalid=true;
           }
         }
-        rows.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt) || a.taskId.localeCompare(b.taskId));
-        rows.splice(taskLimit+1);
+        taskRows.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt) || a.taskId.localeCompare(b.taskId));
+        taskRows.splice(taskLimit+1);
       }
-      return rows;
+
+      // Sync regular deliveries and deploy-verify receipts for all enrolled & observed repositories.
+      const workRepos=new Set([...repositories,...registered.map(p=>p.repository.toLowerCase()),...mainlines.keys()]);
+      const deliveryRows=[];
+      for (const repository of workRepos) {
+        let runs;
+        try {
+          runs=store.orchestrator.listRuns({repository,limit:workLimit+1});
+        } catch (error) {
+          if (!(error instanceof SyntaxError) && !/malformed JSON/i.test(error.message)) throw error;
+          workInvalid=true;
+          continue;
+        }
+        const deployRuns=[];
+        for (const run of runs) {
+          if (run.flowType!=='deploy-verify') continue;
+          try {
+            deployRuns.push({run,steps:store.orchestrator.getSteps(run.runId)});
+          } catch {
+            workInvalid=true;
+          }
+        }
+        const canonical=canonicalNames.get(repository);
+        for (const run of runs) {
+          if (!['single-pr-delivery','parent-multi-agent'].includes(run.flowType)) continue;
+          try {
+            const mergeStep=run.flowType==='single-pr-delivery'
+              ? store.orchestrator.getStep(run.runId,'merging') : null;
+            const sessions=store.orchestrator.listAgentSessions(run.runId);
+            const waits=store.orchestrator.listOpenWaits({runId:run.runId});
+            const artifacts=store.orchestrator.listArtifacts(run.rootRunId??run.runId)
+              .filter(a=>a.runId===run.runId);
+            const row=deliveryFromRun(run,{
+              repository:canonical??run.repository,
+              mergeStep,sessions,waits,artifacts,deployRuns,
+            });
+            deliveryRows.push(row);
+          } catch {
+            workInvalid=true;
+          }
+        }
+        deliveryRows.sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt) || a.runId.localeCompare(b.runId));
+        deliveryRows.splice(workLimit+1);
+      }
+
+      return {tasks:taskRows,workProjects:registered,deliveries:deliveryRows};
     });
-    if (!tasks.length && !records.remediation && !invalid) return;
-    for (const task of tasks) if (task.mergeSha && await includesMerge(sources.get(task.repository),task)) {
-      task.ancestorOf=sources.get(task.repository).headSha;
+
+    if (tasks.length || records.remediation || invalid) {
+      for (const task of tasks) {
+        const source=sources.get(task.repository.toLowerCase());
+        const headSha=source?.headSha ?? (mainlines.get(task.repository.toLowerCase())?.status==='verified'
+          ? mainlines.get(task.repository.toLowerCase()).headSha : null);
+        if (task.mergeSha && await includesMerge({root:source?.root,headSha},task)) {
+          task.ancestorOf=headSha;
+        }
+      }
+      await writeTasks(directory,tasks,{invalid});
     }
-    await writeTasks(directory,tasks,{invalid});
+
+    if (workProjects.length || deliveries.length || records.work || workInvalid) {
+      for (const item of deliveries) {
+        if (!item.mergeSha) continue;
+        const source=sources.get(item.repository.toLowerCase());
+        const ref=mainlines.get(item.repository.toLowerCase());
+        const headSha=source?.headSha ?? (ref?.status==='verified' ? ref.headSha : null);
+        if (headSha && await includesMerge({root:source?.root,headSha},item)) {
+          item.ancestorOf=headSha;
+        }
+      }
+      await writeWork(directory,{projects:workProjects,deliveries,invalid:workInvalid});
+    }
+  },{retries:50});
+}
+
+// Read-only local mainline checkout inspection for explicitly configured projects.
+export async function refreshCheckouts({directory,registry},projects=[],{merge=false}={}) {
+  return withLease(join(directory,'.quality-checkouts.lock'),async()=>{
+    const records=await readQualityRecords(directory);
+    const mainlines=new Map((records.mainlines??[]).map(row=>[row.repository.toLowerCase(),row]));
+    const registeredBranches=new Map();
+    if (registry) {
+      try {
+        inspectRegistry(registry,store=>{
+          for (const p of store.projects()) {
+            if (p?.profile?.repository && p.profile.baseBranch) {
+              registeredBranches.set(p.profile.repository.toLowerCase(),p.profile.baseBranch);
+            }
+          }
+        });
+      } catch { /* fallback to mainline branch when registry is unavailable */ }
+    }
+    const prior=merge ? await readCheckouts(directory) : null;
+    const byRepo=new Map((prior && !prior.invalid ? prior.checkouts : [])
+      .map(row=>[row.repository.toLowerCase(),row]));
+    let invalid=Boolean(merge && prior?.invalid);
+    for (const project of projects) {
+      if (!project?.repository || project.repository.startsWith('local/')) continue;
+      if (project.status==='inactive' || project.status==='unconfigured' || !project.root) continue;
+      const key=project.repository.toLowerCase();
+      const mainline=mainlines.get(key);
+      const verified=mainline?.status==='verified';
+      const defaultBranch=project.defaultBranch ?? (verified ? mainline.branch : null) ?? registeredBranches.get(key) ?? null;
+      const remoteHeadSha=project.remoteHeadSha ?? (verified ? mainline.headSha : null);
+      try {
+        const state=inspectLocalMainline(project.root,{
+          repository:project.repository,
+          defaultBranch,
+          remoteHeadSha,
+        });
+        byRepo.set(key,state);
+      } catch {
+        invalid=true;
+      }
+    }
+    if (!byRepo.size && !records.checkouts && !invalid) return;
+    await writeCheckouts(directory,[...byRepo.values()],{invalid});
   },{retries:50});
 }

@@ -7,8 +7,9 @@
     "./files": "./files.mjs",
     "./status": "./status.mjs",
     "./tasks": "./tasks.mjs",
+    "./work": "./work.mjs",
     "./package.json": "./package.json"
   },
-  "files": ["files.mjs", "status.mjs", "tasks.mjs"],
+  "files": ["files.mjs", "status.mjs", "tasks.mjs", "work.mjs"],
   "engines": {"node": ">=24"}
 }

@@ -211,6 +211,15 @@ async function loadDetail(runId) {
       const href = workspace.href(page,root.repository,params);
       if (href) related.append(el('a',{href,text:title,className:'btn sm'}));
     }
+    if (workspace.has?.('quality')) {
+      const q = new URLSearchParams({
+        repo: root.repository,
+        view: 'developing',
+        workTask: root.runId,
+        ...(root.context?.issue ? {ticket: String(root.context.issue)} : {}),
+      });
+      related.append(el('a', {href: '/xieshu/quality/#' + q, text: '测试中心', className: 'btn sm'}));
+    }
   }
   const cancelBtn = $('#cancel-run-btn');
   const active = ['queued', 'running', 'waiting'].includes(root.status);
