@@ -1,10 +1,11 @@
-import { SHA_PATTERN, validateWaitResolution } from '../../../platform/contracts/orchestration.mjs';
+import { SHA_PATTERN, isReviewProtocolError, reviewProtocolWait, validateWaitResolution } from '../../../platform/contracts/orchestration.mjs';
 import { reviewAcceptanceIds } from '../../../domain/issue-card.mjs';
 import { validReviewChecks } from '../../../domain/issue-review.mjs';
 import {
   DEFAULT_MAX_REVIEW_ROUNDS,
   evaluateCandidateDrift,
   evaluateReviewOutcome,
+  reviewOperationKey,
   validReviewFindings,
 } from '../../../domain/orchestrator-kernel.mjs';
 
@@ -30,7 +31,7 @@ function checkCiResponse(checks) {
 function candidateContext(ctx, { output, result }) {
   const sha = output.nextSha ?? output.sha;
   const update = { sha, baseSha: output.baseSha, reportId: output.reportId,
-    approval: null, riskAcceptance: null, reviewRedispaches: 0 };
+    approval: null, riskAcceptance: null };
   if (ctx.delivery) {
     const { candidateEvidence, ...delivery } = ctx.delivery;
     if (result?.candidateEvidence) delivery.candidateEvidence = { sha, text: result.candidateEvidence };
@@ -44,10 +45,34 @@ function reviewRecord(ctx, fields) {
     name: 'review', kind: 'review',
     payload: {
       sha: ctx.sha, expectedCriteria: reviewAcceptanceIds(ctx.delivery?.reviewCard),
-      round: (ctx.reviewRounds ?? 0) + 1, maxRounds: ctx.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
+      ...(!fields.failureCount && {round:(ctx.reviewRounds ?? 0) + 1}),
+      maxRounds: ctx.maxReviewRounds ?? DEFAULT_MAX_REVIEW_ROUNDS,
       blocking: [], advisory: [], checks: [], ...fields,
     },
   };
+}
+
+function reviewFault(run, {code, reason, reportId, reviewerSessionId}) {
+  const ctx = run.context;
+  const failureCount = (ctx.reviewProtocolFailures ?? 0) + 1;
+  // Older runs stored only the number of automatic redispatches.
+  const streak = (ctx.reviewFailureStreak ?? ctx.reviewRedispaches ?? 0) + 1;
+  const binding = {repository:run.repository, sha:ctx.sha, code, reason, failureCount,
+    ...(reportId != null && {reportId}), ...(reviewerSessionId && {reviewerSessionId})};
+  const result = {
+    status: 'wait', pendingOpKey: null, pendingOpMeta: null,
+    setContext: {reviewProtocolFailures:failureCount, reviewFailureStreak:streak, riskAcceptance:null},
+    recordArtifacts: [reviewRecord(ctx, {status:'pending', ...binding})],
+  };
+  // Only a valid review resets the streak. A different candidate cannot
+  // replenish automatic dispatches, and a known conflict cannot heal on retry.
+  if (code !== 'review-protocol-conflict' && streak === 1) {
+    result.retryAfterMs = 1_000;
+  } else {
+    result.escalateToParent = {role:'reviewer', reason};
+    result.wait = reviewProtocolWait(binding);
+  }
+  return result;
 }
 
 function reviewDisposition(ctx) {
@@ -102,7 +127,9 @@ export const singlePrDeliveryFlow = {
         pathPolicy: input.pathPolicy ?? configSnapshot.pathPolicy ?? null,
         maxReviewRounds,
         reviewRounds: 0,
-        reviewRedispaches: 0,
+        reviewProtocolFailures: 0,
+        reviewFailureStreak: 0,
+        reviewHumanRejections: 0,
         riskAcceptance: null,
         sha: null,
         baseSha: null,
@@ -207,6 +234,17 @@ export const singlePrDeliveryFlow = {
       return { status: 'wait', keepAttempt: true, retryAfterMs: 3_000 };
     }
 
+    // A previous version allowed missing reports to be waived. Check the
+    // evidence even if that run has advanced beyond review. An outstanding
+    // external write must still be reconciled under its original key.
+    const decision = ctx.riskAcceptance;
+    const waiver = decision && store.latestArtifact(run.runId, 'review')?.payload;
+    const invalidWaiver = decision && (decision.sha !== ctx.sha || waiver?.sha !== ctx.sha ||
+      waiver?.status !== 'waived' || waiver.decisionId !== decision.decisionId || !waiver.blocking?.length);
+    const missingReview = {code:'review-protocol-conflict', reason:'风险接受缺少当前候选的有效阻塞审查'};
+    if (invalidWaiver && step.stepId === 'reviewing') return reviewFault(run, missingReview);
+    if (invalidWaiver && !step.pendingOpKey) return {status:'failed', error:missingReview};
+
     // 3. reviewing: independent read-only review + severity grading + 3-round circuit breaker (#478 dead-reviewer recovery).
     if (step.stepId === 'reviewing') {
       // Old managed Runs could persist a disabled dispatch switch as a review exemption.
@@ -217,14 +255,28 @@ export const singlePrDeliveryFlow = {
         return { status: 'completed', output: { verdict: 'waived', skipped: true,
           reviewArtifact: reviewRecord(ctx, { status: 'waived', skipped: true, reason: '已跳过独立审查' }) } };
       }
-      const riskAccepted = Boolean(ctx.riskAcceptance && ctx.riskAcceptance.sha === ctx.sha);
-      if (riskAccepted) {
-        return { status: 'completed', output: { verdict: 'waived', reason: 'review-risk-accepted' } };
-      }
+      if (decision) return {status:'completed', output:{verdict:'waived',reason:'review-risk-accepted'}};
       requireAdapter(orca, 'orca');
-      // Spawn read-only reviewer (lock-free!) if none active for current SHA.
-      let reviewer = store.listAgentSessions(run.runId)
-        .find(s => s.role === 'reviewer' && s.lastReportId !== `done:${ctx.sha}` && !['released', 'stopped'].includes(s.status));
+      const sessions = store.listAgentSessions(run.runId);
+      const saved = step.pendingOpMeta?.reviewReceipt;
+      const key = step.pendingOpMeta?.sessionLaunch?.opKey ?? step.pendingOpKey ?? reviewOperationKey(run);
+      let reviewer = saved
+        ? sessions.find(s => s.role === 'reviewer' && s.sessionId === saved.sessionId && s.handleId === saved.handleId)
+        : sessions.find(s => s.role === 'reviewer' && s.lastReportId !== `done:${ctx.sha}` && !['released', 'stopped'].includes(s.status));
+      if (saved && (!reviewer || saved.runId !== run.runId || saved.sha !== ctx.sha || saved.opKey !== key || key !== reviewOperationKey(run))) {
+        return reviewFault(run, {code:'review-protocol-conflict',reason:'审查回执的任务、候选或会话已变化'});
+      }
+      // The adapter records a stopped session before handing its observation
+      // back to this step. Recover that gap without reusing its dispatch key.
+      if (!reviewer && !step.pendingOpMeta?.sessionLaunch) {
+        reviewer = sessions.find(s => s.role === 'reviewer' && s.status === 'stopped');
+        // Legacy daemons could release the reviewer before persisting the
+        // report. A bare key is never permission to repeat that launch.
+        if (!reviewer && (step.pendingOpKey || step.pendingOpMeta?.reviewBlocked)) {
+          return reviewFault(run, {code:'review-protocol-conflict',
+            reason:step.pendingOpMeta?.reviewBlocked?.reason ?? '原审查操作缺少会话或回执，已停止重复派审'});
+        }
+      }
       if (!reviewer && !step.pendingOpKey && orca.reviewDispatchEnabled?.(run.repository) === false) {
         // Pause new dispatches only. Existing sessions and uncertain launches still need reconciliation.
         return {status: 'wait', keepAttempt: true, retryAfterMs: 15_000, setContext: {reviewPaused: true}};
@@ -237,52 +289,45 @@ export const singlePrDeliveryFlow = {
           store, run, role: 'reviewer', writable: false,
           worktreePath: ctx.worktreePath,
           brief: `独立审查候选 ${ctx.sha}（基线 ${ctx.baseSha}）`,
-          pendingOpKey: step.pendingOpKey ?? `review:${run.runId}:${ctx.sha}:${ctx.reviewRedispaches}`,
+          pendingOpKey: key,
           signal,
         }));
         if (spawned.status === 'cancelled') return { status: 'wait', keepAttempt: true, retryAfterMs: 1_000 };
+        if (spawned.status === 'review-blocked') {
+          return reviewFault(run, {code:'review-protocol-conflict', reason:spawned.reason});
+        }
         reviewer = spawned.session;
       }
-      const obs = await withPool('orca', () => orca.observe({ store, session: reviewer }));
+      let obs;
+      if (saved) obs = saved.observation;
+      else if (reviewer.status === 'stopped') obs = {state:'stopped', reason:'原审查会话已退出'};
+      else obs = await withPool('orca', () => orca.observe({store, session:reviewer}));
       if (obs?.state === 'working') {
-        return { status: 'wait', keepAttempt: true, retryAfterMs: 3_000, pendingOpKey: step.pendingOpKey ?? `review:${run.runId}:${ctx.sha}:${ctx.reviewRedispaches}` };
+        return { status: 'wait', keepAttempt: true, retryAfterMs: 3_000, pendingOpKey: key };
       }
-      // #478 safeguard: malformed conclusion or dead reviewer -> bounded 1 auto-redispatch, then escalate to human!
+
+      // Releasing the reviewer can also retire its worktree. A restart after
+      // that point must finish this observation, never launch a replacement.
+      signal?.throwIfAborted();
+      if (!saved && store.upsertStep) {
+        const reviewReceipt = {runId:run.runId, sha:ctx.sha, opKey:key, sessionId:reviewer.sessionId,
+          handleId:reviewer.handleId, observation:obs};
+        store.upsertStep({...step, pendingOpKey:null, pendingOpMeta:{reviewReceipt}});
+      }
+      if (reviewer.status !== 'released') {
+        const released = await orca.release({store,session:reviewer});
+        if (released?.reviewConflict) obs = released.reviewConflict;
+      }
       const required = reviewAcceptanceIds(ctx.delivery?.reviewCard);
       const stale = obs?.sha !== undefined && obs.sha !== ctx.sha;
       if (obs?.state !== 'review-done' || stale || !validReviewFindings(obs.findings) ||
           ((required.length || obs.checks !== undefined) && !validReviewChecks(obs.checks, required, obs.findings))) {
-        const reason = stale ? '审查报告与当前候选 SHA 不符' : obs?.reason ?? '独立审查结论格式无效';
-        await orca.release({ store, session: reviewer });
-        if ((ctx.reviewRedispaches ?? 0) < 1) {
-          return {
-            status: 'wait',
-            retryAfterMs: 1_000,
-            pendingOpKey: null,
-            setContext: { reviewRedispaches: (ctx.reviewRedispaches ?? 0) + 1 },
-          };
-        }
-        return {
-          status: 'wait',
-          recordArtifacts: [reviewRecord(ctx, { status: 'pending', reason, reviewerSessionId: reviewer.sessionId })],
-          escalateToParent: { role: 'reviewer', reason },
-          wait: {
-            kind: 'review_risk',
-            binding: { repository: run.repository, sha: ctx.sha, reason },
-            card: {
-              title: `独立审查异常中断（${obs?.state === 'stopped' ? 'stopped' : 'malformed-report'}）`,
-              summary: `审查员连续异常：${reason}`,
-              binding: { repository: run.repository, sha: ctx.sha },
-              actions: [
-                { id: 'accept', label: '风险接受并放行', style: 'primary' },
-                { id: 'reject', label: '打回作者返修', style: 'secondary' },
-                { id: 'cancel', label: '取消交付', style: 'danger' },
-              ],
-            },
-          },
-        };
+        const code = stale ? 'stale-sha' : obs?.details?.code ??
+          (['stopped','stuck'].includes(obs?.state) ? obs.state : 'malformed-report');
+        return reviewFault(run, {code, reviewerSessionId:reviewer.sessionId,
+          reportId:obs?.details?.reportId ?? obs?.reportId,
+          reason:stale ? '审查报告与当前候选 SHA 不符' : obs?.reason ?? '独立审查结论格式无效'});
       }
-      await orca.release({ store, session: reviewer });
       const nextRound = (ctx.reviewRounds ?? 0) + 1;
       const evalResult = evaluateReviewOutcome({
         round: nextRound,
@@ -306,7 +351,8 @@ export const singlePrDeliveryFlow = {
       if (evalResult.verdict === 'circuit-break') {
         return {
           status: 'wait',
-          setContext: { reviewRounds: nextRound },
+          setContext: { reviewRounds: nextRound, reviewFailureStreak: 0 },
+          pendingOpKey: null, pendingOpMeta: null,
           recordArtifacts: [reviewArtifact],
           wait: {
             kind: 'review_risk',
@@ -348,6 +394,7 @@ export const singlePrDeliveryFlow = {
         baseSha: liveBase,
         pathPolicy: ctx.pathPolicy,
       }));
+      if (invalidWaiver && step.pendingOpMeta?.sent !== 'create-pr') return {status:'failed', error:missingReview};
       if (pushed.rejected) {
         return {
           status: 'completed',
@@ -544,6 +591,18 @@ export const singlePrDeliveryFlow = {
         if (res.action === 'cancel') return { failRun: { reason: 'cancelled-after-worker-block' } };
         return { addSteps: resetForStage('coding') };
       }
+      if (isReviewProtocolError(wait)) {
+        if (res.action === 'cancel') return {cancelRun:{actor:wait.resolvedBy,reason:'review-protocol-cancelled'}};
+        if (!wait.waitId || wait.binding?.sha !== ctx.sha || wait.binding.repository !== run.repository ||
+            !validateWaitResolution({...wait, status:'open'}, res).valid) {
+          return {failRun:{reason:'review-protocol-binding-changed'}};
+        }
+        return {
+          setContext: {riskAcceptance:null,
+            reviewFailureStreak:Math.max(1, ctx.reviewFailureStreak ?? 0)},
+          addSteps: resetForStage('reviewing'),
+        };
+      }
       if (wait.kind === 'review_risk') {
         if (res.action === 'cancel') return { failRun: { reason: 'review-circuit-breaker-cancelled' } };
         if (res.action === 'accept') {
@@ -561,6 +620,7 @@ export const singlePrDeliveryFlow = {
         }
         return {
           setContext: {
+            reviewHumanRejections: (ctx.reviewHumanRejections ?? 0) + 1,
             repairHistory: [...(ctx.repairHistory ?? []).slice(-9), { sha: ctx.sha, reportId: ctx.reportId, reason: 'human-rejected-at-review' }],
             pendingFeedback: {
               subject: '人工在审查停损阶段打回返修',
@@ -611,7 +671,7 @@ export const singlePrDeliveryFlow = {
           return {
             recordArtifacts,
             setContext: {
-              reviewRounds: output.round,
+              reviewRounds: output.round, reviewFailureStreak: 0,
               pendingFeedback: {
                 subject: `审查打回 (${output.round}/${ctx.maxReviewRounds})`,
                 body: JSON.stringify({ sha: ctx.sha, blocking: output.reviewArtifact.payload.blocking, repairHistory: ctx.repairHistory }),
@@ -622,7 +682,7 @@ export const singlePrDeliveryFlow = {
             addSteps: resetForStage('coding'),
           };
         }
-        return { recordArtifacts, setContext: { reviewRounds: output.round ?? ctx.reviewRounds } };
+        return { recordArtifacts, setContext: { reviewRounds: output.round ?? ctx.reviewRounds, reviewFailureStreak: 0 } };
       }
       // Resume the author through the same queued agent step used for review
       // feedback. Waiting for a slot must never re-run a push or a CI operation.
@@ -654,7 +714,7 @@ export const singlePrDeliveryFlow = {
       if (stepId === 'checking_ci') {
         if (output.verdict === 'drifted') {
           return {
-            cancelWaits: ['approval', 'review_risk'],
+            cancelWaits: ['approval', 'review_risk', 'review_protocol_error'],
             setContext: candidateContext(ctx, trigger),
             addSteps: resetForStage('reviewing'),
           };
@@ -670,7 +730,7 @@ export const singlePrDeliveryFlow = {
       if (stepId === 'rechecking') {
         if (output.verdict === 'drifted') {
           return {
-            cancelWaits: ['approval', 'review_risk'],
+            cancelWaits: ['approval', 'review_risk', 'review_protocol_error'],
             setContext: candidateContext(ctx, trigger),
             addSteps: resetForStage('reviewing'),
           };

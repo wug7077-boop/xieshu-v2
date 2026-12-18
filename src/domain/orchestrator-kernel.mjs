@@ -13,6 +13,13 @@ export const DEFAULT_MAX_REVIEW_ROUNDS = 3;
 export const DEFAULT_BACKOFF_BASE_MS = 5_000;
 export const DEFAULT_BACKOFF_MAX_MS = 60_000;
 
+// A settled review advances exactly one counter. All reads and retries of an
+// unsettled dispatch must keep using the original operation.
+export function reviewOperationKey({runId, context}) {
+  const {sha, reviewRounds = 0, reviewProtocolFailures = 0} = context;
+  return `review:${runId}:${sha}:${reviewRounds}:${reviewProtocolFailures}`;
+}
+
 /** Exponential backoff for transient external read/network failures (K6). */
 export function computeRetryDelayMs(attempt, { baseMs = DEFAULT_BACKOFF_BASE_MS, maxMs = DEFAULT_BACKOFF_MAX_MS } = {}) {
   const power = Math.max(0, Math.min(10, (Number(attempt) || 1) - 1));
@@ -194,7 +201,7 @@ export function evaluateCandidateDrift({ currentSha, observedSha, openWaits = []
     return { drifted: false, cancelWaitIds: [] };
   }
   const cancelWaitIds = openWaits
-    .filter(wait => wait.status === 'open' && ['approval', 'review_risk'].includes(wait.kind))
+    .filter(wait => wait.status === 'open' && ['approval', 'review_risk', 'review_protocol_error'].includes(wait.kind))
     .map(wait => wait.waitId);
   return {
     drifted: true,

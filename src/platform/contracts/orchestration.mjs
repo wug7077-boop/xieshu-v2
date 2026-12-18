@@ -13,7 +13,7 @@ export const TERMINAL_RUN_STATUSES = Object.freeze(new Set(['completed', 'failed
 export const STEP_KINDS = Object.freeze(['action', 'wait', 'fork', 'join', 'agent', 'compensate']);
 
 export const WAIT_KINDS = Object.freeze([
-  'approval', 'review_risk', 'user_input', 'children_join', 'agent_reply', 'resource_lock', 'timer', 'external_signal',
+  'approval', 'review_risk', 'review_protocol_error', 'user_input', 'children_join', 'agent_reply', 'resource_lock', 'timer', 'external_signal',
 ]);
 
 export const ARTIFACT_KINDS = Object.freeze([
@@ -80,7 +80,13 @@ export function validateArtifactPayload(kind, payload) {
   }
 
   if (kind === 'review') {
-    if (!Number.isSafeInteger(payload.round) || payload.round < 1) throw new TypeError('review 产物 round 须为正整数');
+    if (payload.status === 'pending' && payload.code) {
+      if (payload.round != null || !Number.isSafeInteger(payload.failureCount) || payload.failureCount < 1) {
+        throw new TypeError('审查回执异常须记录故障次数，不能计作有效审查轮次');
+      }
+    } else if (!Number.isSafeInteger(payload.round) || payload.round < 1) {
+      throw new TypeError('review 产物 round 须为正整数');
+    }
     if (!Number.isSafeInteger(payload.maxRounds) || payload.maxRounds < 1) throw new TypeError('review 产物 maxRounds 须为正整数');
     if (!Array.isArray(payload.blocking) || !Array.isArray(payload.advisory)) {
       throw new TypeError('review 产物缺少 blocking 或 advisory 数组');
@@ -123,6 +129,29 @@ export function validateArtifactPayload(kind, payload) {
   return payload;
 }
 
+// Before protocol faults had their own kind, a reason replaced the round
+// number on malformed/aborted review waits. Never waive such a missing report.
+export function isReviewProtocolError(wait) {
+  return wait.kind === 'review_protocol_error' ||
+    (wait.kind === 'review_risk' && wait.binding?.reason != null && wait.binding.round == null);
+}
+
+export function reviewProtocolWait(binding) {
+  const { repository, sha, reason } = binding;
+  return {
+    kind: 'review_protocol_error', binding,
+    card: {
+      title: '独立审查回执异常',
+      summary: reason + '。请排除故障后重新审查当前候选，或取消交付。',
+      binding: { repository, sha },
+      actions: [
+        { id: 'retry', label: '修复后重新派审', style: 'primary' },
+        { id: 'cancel', label: '取消交付', style: 'danger' },
+      ],
+    },
+  };
+}
+
 /** Validate approval against the fields bound by the flow, including the deployment environment. */
 export function validateWaitResolution(wait, resolution) {
   assertObject(wait, '缺少等待记录');
@@ -160,6 +189,18 @@ export function validateWaitResolution(wait, resolution) {
       if (typeof resolution.decisionId !== 'string' || !resolution.decisionId.trim()) {
         return { valid: false, reason: '批准决定缺少 decisionId' };
       }
+    }
+    return { valid: true };
+  }
+
+  if (isReviewProtocolError(wait)) {
+    if (resolution.action === 'cancel') return { valid: true };
+    if (resolution.action !== 'retry') return { valid: false, reason: '审查回执异常只能重新派审或取消交付' };
+    if (typeof binding.repository !== 'string' || !binding.repository || typeof resolution.repository !== 'string' ||
+        resolution.repository.toLowerCase() !== binding.repository.toLowerCase() ||
+        typeof resolution.sha !== 'string' || !SHA_PATTERN.test(resolution.sha.toLowerCase()) ||
+        resolution.sha.toLowerCase() !== binding.sha) {
+      return { valid: false, reason: '重新派审的仓库或完整候选 SHA 与等待绑定不符' };
     }
     return { valid: true };
   }

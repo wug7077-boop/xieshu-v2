@@ -170,6 +170,8 @@ test('交付里程碑展示阶段、PR 和完整提交链接', async () => {
     ['review_risk-opened', '审查风险待裁决', {}],
     ['review_risk-rejected', '审查风险已打回返修', {}],
     ['review_risk-resolved', '审查风险已裁决，详情见任务看板', {}],
+    ['review_protocol_error-opened', '审查协议故障待处理', {}],
+    ['review_protocol_error-resolved', '审查协议故障已处理，详情见任务看板', {}],
     ['approval-opened', '等待人工批准', {}],
   ];
   const events = phases.map(([phase, , delivery], index) => ({sequence: index + 1,
@@ -1956,6 +1958,26 @@ test('AC1 审查回归：调查批准严核回执三元组与状态、待批准�
       assert.match(page.node('feedback').textContent, /冲突/);
     }
   }
+});
+
+test('任务对话中的审查协议故障只链接原任务等待，不提供风险接受', async () => {
+  const sha = 'a'.repeat(40);
+  const summary = thread({businessType:'single-pr',lastSequence:0});
+  const decision = {kind:'review-protocol-error',sha,runId:'r1',waitId:'w1'};
+  const page = await openPage([
+    service(() => ({channel:'parallel'})), listing(summary),
+    [new RegExp(`^api/threads/${THREAD}$`), () => ({body: {
+      thread:summary,channel:'parallel',requests:[],references:{},investigations:[],events:[],
+      driveState:{state:'WAITING_HUMAN',decision,waiting:decision},availableActions:[],decisionTarget:'orchestration',
+    }})],
+  ], {search: `?thread=${THREAD}`});
+  const slot = page.node('thread-actions');
+  assert.equal(slot.hidden,false);
+  assert.equal(slot.querySelector('a').href,'/xieshu/orchestration/#run=r1&wait=w1');
+  assert.ok(slot.textContent.includes(sha));
+  assert.match(slot.textContent,/审查协议故障/);
+  assert.doesNotMatch(slot.textContent,/接受风险|审查停损/);
+  assert.equal(slot.querySelector('button'),null);
 });
 
 test('AC6: 任务对话客户端移除硬编码能力名称，改由服务端提供并按 availableActions 渲染操作区', async () => {

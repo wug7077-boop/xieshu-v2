@@ -53,7 +53,7 @@ function el(tag, attrs = {}, children = []) {
 const statusLabels = {
   queued:'排队中', running:'运行中', waiting:'等待中', pending:'未开始', ready:'就绪',
   completed:'已完成', failed:'失败', cancelling:'取消中', cancelled:'已取消', skipped:'已跳过',
-  approval:'待批准', review_risk:'审查风险', user_input:'待答复',
+  approval:'待批准', review_risk:'审查风险', review_protocol_error:'审查协议故障', user_input:'待答复',
 };
 const statusLabel = name => Object.hasOwn(statusLabels,name) ? statusLabels[name] : name;
 
@@ -116,7 +116,9 @@ function reviewCard(artifact, current) {
       el('span', { className: blocking ? 'pill pill-err' : 'pill pill-info', text: blocking ? '阻塞' : '建议' }),
     ]);
   });
-  const details = [payload.round && `第 ${payload.round}/${payload.maxRounds} 轮`, runId && '任务 ' + runId].filter(Boolean);
+  const fault = payload.status === 'pending' && payload.code;
+  const attempt = fault ? protocolDetails(payload) : payload.round && `第 ${payload.round}/${payload.maxRounds} 轮`;
+  const details = [attempt, runId && '任务 ' + runId].filter(Boolean);
   const decision = [textValue(payload.reason), textValue(payload.decidedBy) && '裁决人 ' + payload.decidedBy,
     textValue(payload.decisionId) && '决定 ' + payload.decisionId].filter(Boolean);
   return el('div', { className: 'artifact-card review-card' }, [
@@ -202,6 +204,12 @@ function renderArtifactCard(artifact, currentReview, tracksReview) {
   ]);
 }
 
+function protocolDetails(binding) {
+  return ['审查协议故障', binding.failureCount && '累计 ' + binding.failureCount + ' 次', binding.code,
+    binding.reviewerSessionId && '审查会话 ' + binding.reviewerSessionId,
+    binding.reportId != null && '消息 ' + binding.reportId].filter(Boolean).join(' · ');
+}
+
 function decisionTarget(wait) {
   const binding = wait.binding ?? {};
   return [
@@ -240,16 +248,25 @@ async function resolveWaitAction(wait, action) {
   await refreshAll();
 }
 
-function renderWaitCard(wait, review) {
+function renderWaitCard(wait, review, run) {
   const card = wait.card ?? { title: `${wait.kind} (${wait.stepId})`, summary: '', actions: wait.kind === 'approval' ? [{ id: 'approve', label: '批准', style: 'primary' }] : [] };
-  const buttons = (card.actions ?? []).map(action => el('button', {
+  const protocol = wait.kind === 'review_protocol_error';
+  if (protocol && (run?.flowType !== 'single-pr-delivery' || run.currentStep !== 'reviewing' ||
+      wait.stepId !== 'reviewing' || !wait.binding?.repository ||
+      wait.binding.repository !== run.repository || !isSha(wait.binding.sha) || wait.binding.sha !== run.context?.sha)) {
+    return el('p', {text:'待办与当前仓库或候选不一致，无法办理。请重新核对绑定。'});
+  }
+  const actions = (card.actions ?? []).filter(action => !protocol || ['retry','cancel'].includes(action.id));
+  const buttons = actions.map(action => el('button', {
     type: 'button',
     className: action.style === 'danger' ? 'btn btn-danger' : action.style === 'primary' ? 'btn btn-primary' : 'btn',
     text: action.label,
     onClick: () => resolveWaitAction(wait, action).catch(err => window.alert(err.message)),
   }));
   let reviewNote;
-  if (wait.kind === 'review_risk' || wait.binding?.pr != null && wait.binding?.sha) {
+  if (protocol) {
+    reviewNote = el('div', {className:'review-note', text:protocolDetails(wait.binding)});
+  } else if (wait.kind === 'review_risk' || wait.binding?.pr != null && wait.binding?.sha) {
     const payload = review?.payload;
     if (payload && payload.sha === wait.binding?.sha) {
       const { status } = review.assessment;
@@ -332,6 +349,9 @@ async function loadDetail(runId) {
         el('strong', { text: `${run.parentRunId ? '↳ ' : ''}${run.context?.title ?? run.flowType} (${run.runId.slice(0, 8)})` }),
         el('span', { className: statusPillClass(run.status), text: statusLabel(run.status) }),
       ]),
+      run.flowType === 'single-pr-delivery' && run.context?.reviewProtocolFailures != null
+        ? el('div', {className:'board-subtitle', text:
+          `有效审查 ${run.context.reviewRounds ?? 0} 轮 · 协议故障 ${run.context.reviewProtocolFailures} 次 · 人工退回 ${run.context.reviewHumanRejections ?? 0} 次`}) : null,
       el('div', { className: 'step-pills' }, steps.map(s => {
         if (s.stageGroup === 'review' && run.context?.reviewPaused) {
           return el('span', { className: 'pill pill-warn', text: s.label + ' · 等待启用派审' });
@@ -345,8 +365,8 @@ async function loadDetail(runId) {
     ]);
   }));
 
-  const openWaits = Object.values(view.waitsByRun ?? {}).flat().filter(w => w.status === 'open' && ['approval', 'review_risk', 'user_input'].includes(w.kind));
-  $('#detail-waits').replaceChildren(...(openWaits.length ? openWaits.map(w => renderWaitCard(w, reviews.get(w.runId))) : [el('div', { className: 'board-subtitle', text: '当前无待人工裁决项' })]));
+  const openWaits = Object.values(view.waitsByRun ?? {}).flat().filter(w => w.status === 'open' && ['approval', 'review_risk', 'review_protocol_error', 'user_input'].includes(w.kind));
+  $('#detail-waits').replaceChildren(...(openWaits.length ? openWaits.map(w => renderWaitCard(w, reviews.get(w.runId), view.runs.find(r => r.runId === w.runId))) : [el('div', { className: 'board-subtitle', text: '当前无待人工裁决项' })]));
   const cards = [...reviews.values(), ...visibleArtifacts.filter(a => reviews.get(a.runId) !== a)];
   $('#detail-artifacts').replaceChildren(...(cards.length
     ? cards.map(a => renderArtifactCard(a, reviews.get(a.runId), contexts.get(a.runId)?.requireReview != null))
@@ -379,6 +399,7 @@ async function refreshAll() {
     el('span', { className: 'pill pill-lock', text: `🔒 ${lock.resourceKey}` }),
   ));
 
+  const faults = new Set((data.openWaits ?? []).filter(w => w.kind === 'review_protocol_error' && w.status === 'open').map(w => w.runId));
   const list = $('#run-list');
   if (!runs.length) {
     list.replaceChildren(el('div', { className: 'empty-state', text: '暂无编排任务' }));
@@ -392,7 +413,7 @@ async function refreshAll() {
         el('strong', { text: run.context?.title ?? run.externalRef ?? run.flowType }),
         el('span', { className: statusPillClass(run.status), text: statusLabel(run.status) }),
       ]),
-      el('div', { className: 'board-subtitle', text: `${run.repository} · ${run.flowType} · ${run.context?.reviewPaused ? '独立审查暂停，等待启用派审' : run.currentStep ?? '-'}` }),
+      el('div', { className: 'board-subtitle', text: `${run.repository} · ${run.flowType} · ${faults.has(run.runId) ? '审查协议故障' : run.context?.reviewPaused ? '独立审查暂停，等待启用派审' : run.currentStep ?? '-'}` }),
     ])));
   }
 

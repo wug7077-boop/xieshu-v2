@@ -41,6 +41,17 @@ function investigationsFor(store, thread, events) {
   });
 }
 
+const decisionKinds = {
+  approval: 'merge-approval',
+  review_risk: 'review-risk-decision',
+  review_protocol_error: 'review-protocol-error',
+};
+const decisionPhases = {
+  'merge-approval': 'awaiting-approval',
+  'review-risk-decision': 'awaiting-review-risk-decision',
+  'review-protocol-error': 'awaiting-review-protocol-recovery',
+};
+
 // Re-read open kernel waits; timeline messages can be acknowledged independently of the decision.
 function deliveryDecision(store, thread) {
   if (!thread.issue || !thread.sessionId || thread.releasedAt || thread.mergedDelivery) return null;
@@ -52,15 +63,16 @@ function deliveryDecision(store, thread) {
     if (run.flowType !== 'single-pr-delivery' || run.context.issue !== issue ||
         (run.externalRef && run.externalRef !== 'issue:' + issue)) return null;
     const waits = store.orchestrator.listOpenWaits({runId: run.runId})
-      .filter(wait => ['approval', 'review_risk'].includes(wait.kind));
+      .filter(wait => Object.hasOwn(decisionKinds, wait.kind));
     if (waits.length !== 1) return null;
-    const [{kind, binding, stepId}] = waits;
+    const [{kind, binding, stepId, waitId}] = waits;
     const {sha, pr} = run.context;
     if (!binding || binding.repository !== repository || !/^[a-f0-9]{40}$/.test(sha) ||
         binding.sha !== sha || stepId !== run.currentStep) return null;
     if (kind === 'approval' && (!Number.isSafeInteger(pr) || pr < 1 || binding.pr !== pr)) return null;
-    return {runId: run.runId, sha, ...(kind === 'approval' && {pr}),
-      kind: kind === 'approval' ? 'merge-approval' : 'review-risk-decision'};
+    if (kind === 'review_protocol_error' && stepId !== 'reviewing') return null;
+    return {runId: run.runId, sha, kind: decisionKinds[kind],
+      ...(kind === 'approval' && {pr}), ...(kind === 'review_protocol_error' && {waitId})};
   });
 }
 
@@ -68,11 +80,11 @@ export function communicationDrive(store, {thread, events, requests, delegations
   const saved = store.threadDriveSnapshot(thread.threadId);
   let snapshot = saved?.intakeRunId === thread.continuation?.intakeRunId ? saved : null;
   const decision = kernelDecisions && deliveryDecision(store, thread);
-  if (kernelDecisions && ['awaiting-approval', 'awaiting-review-risk-decision'].includes(snapshot?.delivery?.phase)) {
+  if (kernelDecisions && Object.values(decisionPhases).includes(snapshot?.delivery?.phase)) {
     snapshot = {...snapshot, delivery: null};
   }
   if (decision) snapshot = {engineVersion: 'v2', delivery: {...decision, state: 'active',
-    phase: decision.kind === 'merge-approval' ? 'awaiting-approval' : 'awaiting-review-risk-decision'}};
+    phase: decisionPhases[decision.kind]}};
   const finishedWorkers = new Set(events.filter(event => ['done', 'stuck'].includes(event.report?.state))
     .map(event => event.report.delegationId));
   const draft = events.findLast(event => event.type === 'draft.submitted');

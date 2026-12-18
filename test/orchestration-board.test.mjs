@@ -11,6 +11,7 @@ import { setImmediate } from 'node:timers/promises';
 import { Context } from '@deepseek-ai/cordis';
 import WebServer from '@deepseek-ai/dsh-host-webserver';
 import * as orchestrationBoard from '@xieshu-v2/orchestration-board';
+import { reviewProtocolWait } from '../src/platform/contracts/orchestration.mjs';
 import { grantAccess } from '../src/control/communication-access.mjs';
 import { renderDaemonSystemdUnit, startXieshuDaemon } from '../src/control/orchestrator/daemon.mjs';
 
@@ -71,6 +72,41 @@ const review = (payload, version = 1, runId = 'r1') => ({
     blocking: [], advisory: [], ...payload,
   },
 });
+test('审查协议故障独立展示来源和计数，重试仅提交原仓库和完整候选，拒绝过期候选', async () => {
+  const run = { runId: 'r1', flowType: 'single-pr-delivery', repository: 'org/app', status: 'waiting',
+    currentStep: 'reviewing', context: { sha: candidate, reviewRounds: 1, reviewProtocolFailures: 4, reviewHumanRejections: 2 } };
+  const binding = { repository: run.repository, sha: candidate, reason: '写者交卷与审查回执冲突', code: 'review-protocol-conflict',
+    failureCount: 4, reviewerSessionId: 'reviewer-4', reportId: 'msg-4' };
+  const wait = { runId: run.runId, waitId: 'w1', stepId: 'reviewing', kind: 'review_protocol_error', status: 'open', binding,
+    card: { title: '审查协议故障', summary: binding.reason,
+      actions: [{ id: 'retry', label: '重新派审' }, { id: 'cancel', label: '取消交付' }] } };
+  const view = { runs: [run], rootRunId: run.runId, stepsByRun: {}, waitsByRun: { r1: [wait] }, openWaits: [wait],
+    artifacts: [review({ ...binding, status: 'pending', checks: [] })] };
+  const { querySelector, prompts, writes } = await openBoard(view);
+  assert.match(domText(querySelector('#run-list')), /审查协议故障/);
+  const text = domText(querySelector('#detail-waits'));
+  for (const value of [binding.reason, binding.reportId, binding.reviewerSessionId, candidate, '重新派审', '取消交付']) {
+    assert.ok(text.includes(value), value);
+  }
+  assert.doesNotMatch(text, /接受风险|返修|批准合并/);
+  assert.match(domText(querySelector('#detail-tree')), /有效审查 1 轮.*协议故障 4 次.*人工退回 2 次/);
+  const history = domText(querySelector('#detail-artifacts'));
+  assert.match(history, /协议故障.*reviewer-4.*msg-4/);
+  assert.doesNotMatch(history, /第 1\/3 轮/);
+  const retry = querySelector('#detail-waits').children[0].children.at(-1).children[0];
+  await retry.click();
+  assert.equal(writes.length, 0);
+  assert.ok(prompts[0].includes(candidate));
+  await retry.click();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].route, 'api/orchestrator/waits/w1/resolve');
+  assert.deepEqual(writes[0].body, { action:'retry', repository: run.repository, sha: candidate, decisionId: writes[0].body.decisionId });
+  run.context.sha = 'b'.repeat(40);
+  const stale = await openBoard(view);
+  assert.match(domText(stale.querySelector('#detail-waits')), /不一致/);
+  assert.doesNotMatch(domText(stale.querySelector('#detail-waits')), /重新派审/);
+});
+
 async function openReview(artifacts, context = {}) {
   const run = { runId: 'r1', flowType: 'generic', repository: 'org/app', status: 'waiting',
     context: { sha: candidate, requireReview: true, ...context } };
@@ -381,4 +417,53 @@ test('orchestration-board renders arbitrary custom flows via daemon proxy and en
   const locksCli = await execFileAsync(process.execPath, [cli, 'run', 'locks'], { env: cliEnv, encoding: 'utf8' });
   assert.ok(Array.isArray(JSON.parse(locksCli.stdout).locks));
   assert.ok(opGrant.file);
+});
+
+test('看板 HTTP 和 CLI 对新旧审查故障只接受绑定候选的重派或取消', async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'xieshu-protocol-board-'));
+  const filename = path.join(dir, 'registry.sqlite');
+  const daemon = await startXieshuDaemon({filename, port:0, startScheduler:false});
+  const ctx = new Context();
+  t.after(async () => {
+    await ctx.fiber.dispose();
+    await daemon.close();
+    rmSync(dir,{recursive:true,force:true});
+  });
+  const env = {...process.env, XIESHU_PROJECT_STATE:filename, XIESHU_DAEMON_API:daemon.url, XIESHU_COMMUNICATION_HOME:dir};
+  const repository = 'acme/demo';
+  daemon.store.put({profile:{repository},state:'active'});
+  const grant = role => grantAccess(daemon.store,{role,repository,api:daemon.url,env}).file;
+  const wb = grant('workbench');
+  env.XIESHU_OPERATOR_CREDENTIAL = grant('operator');
+  await ctx.plugin(WebServer,{host:'127.0.0.1',port:0});
+  await ctx.plugin(orchestrationBoard, {api:daemon.url,credentialFile:wb});
+  const origin = ctx.webServer.getOrigin();
+  const route = origin + '/xieshu/orchestration/api/orchestrator/';
+  const store = daemon.store.orchestrator;
+  const target = {repository,sha:candidate};
+  const binding = {...target,reason:'无法解析审查回执'};
+  for (const wait of [
+    reviewProtocolWait({...binding,code:'malformed-report',failureCount:2}),
+    {kind:'review_risk',binding,card:{title:'旧异常',actions:[{id:'accept',label:'接受风险'}]}},
+  ]) {
+    const {runId} = store.createRun({repository,flowType:'single-pr-delivery',currentStep:'reviewing',
+      status:'waiting',context:{sha:candidate}});
+    const {waitId} = store.openWait({runId,stepId:'reviewing',...wait});
+    const view = await (await fetch(route+'runs/'+runId)).json();
+    const [current] = view.waitsByRun[runId];
+    assert.equal(current.kind,'review_protocol_error');
+    assert.deepEqual(current.card.actions.map(a=>a.id),['retry','cancel']);
+    const resolve = body => fetch(route+'waits/'+waitId+'/resolve',{method:'POST',
+      headers:{'content-type':'application/json',origin},body:JSON.stringify({...target,decisionId:'d1',...body})});
+    for (const invalid of [{action:'accept',reason:'放行'},{action:'reject'},{action:'retry',sha:'b'.repeat(40)}]) {
+      assert.equal((await resolve(invalid)).status,409);
+    }
+    if (wait.kind === 'review_risk') {
+      const result = await execFileAsync(process.execPath,[cli,'run','resolve',waitId,JSON.stringify({...target,action:'retry'})],{env});
+      assert.equal(JSON.parse(result.stdout).wait.resolution.action,'retry');
+    } else {
+      assert.equal((await resolve({action:'retry'})).status,200);
+    }
+    assert.equal(store.getWait(waitId).status,'resolved');
+  }
 });

@@ -291,7 +291,7 @@ export function identityStore(db, atomic) {
     deleteInstance: (...ids) => deleteEntity(instances, ...ids),
     resourceBinding: bindings.get,
     putResourceBinding,
-    reserveReadonlyWorkspace({projectId, containerId, instanceId, bindingId, workspaceIdentity, gitDir, operationKey = bindingId}) {
+    reserveReadonlyWorkspace({projectId, containerId, instanceId, bindingId, workspaceIdentity, gitDir, operationKey = bindingId, review}) {
       if (typeof workspaceIdentity !== 'string' || !workspaceIdentity.trim() || !path.isAbsolute(gitDir)) {
         throw new TypeError('缺少只读工作树身份');
       }
@@ -301,6 +301,14 @@ export function identityStore(db, atomic) {
         const record = {projectId, containerId, instanceId, bindingId, resourceKind: 'readonly-workspace',
           resourceKey: workspaceIdentity, state: 'active'};
         const prior = bindings.get(bindingId);
+        // A native review owns a short-lived instance in the existing single-PR
+        // container. It must commit together with its read-only claim.
+        if (review && !prior) {
+          if (instanceId !== bindingId || instances.get(projectId, containerId, instanceId)) {
+            throw lifecycleConflict('审查工作树实例已被占用');
+          }
+          putEntity('instance', {projectId, containerId, instanceId, data:{reviewRunId:review.runId}});
+        }
         if (!prior && instances.get(projectId, containerId, instanceId)?.state !== 'active') {
           throw lifecycleConflict('只读验收实例已停止接入工作树');
         }
@@ -315,9 +323,15 @@ export function identityStore(db, atomic) {
           throw lifecycleConflict('工作树已有活跃 writer');
         }
         if (!marker) db.prepare('INSERT INTO claims.readonly_workspaces VALUES (?,?)').run(key, bindingId);
-        if (!prior) putResourceBinding({...record, data: {gitDir, operationKey}});
+        if (!prior) putResourceBinding({...record, data: {gitDir, operationKey, ...(review && {review})}});
         return !prior;
       });
+    },
+    readonlyWorkspaceIntact(bindingId) {
+      const row = bindings.get(bindingId);
+      return row?.resourceKind === 'readonly-workspace' && row.state === 'active' &&
+        withReadonlyClaims(row.data.gitDir, key => db.prepare(
+          'SELECT binding_id FROM claims.readonly_workspaces WHERE git_dir_key=?').get(key)?.binding_id === bindingId);
     },
     releaseReadonlyWorkspace(bindingId, observed) {
       const row = bindings.get(bindingId);
@@ -332,6 +346,10 @@ export function identityStore(db, atomic) {
           JSON.stringify(observed.launch) === JSON.stringify(latest.data);
         if (ownerPid && !ownerIsDead(ownerPid) || !unstarted && !detached) return latest;
         db.prepare('DELETE FROM claims.readonly_workspaces WHERE git_dir_key=? AND binding_id=?').run(key, bindingId);
+        if (latest.data.review && latest.instanceId === bindingId &&
+            instances.get(latest.projectId, latest.containerId, bindingId)?.state === 'active') {
+          instances.put({projectId:latest.projectId, containerId:latest.containerId, instanceId:bindingId, state:'closed'});
+        }
         return putResourceBinding({bindingId, state: 'released'});
       });
     },

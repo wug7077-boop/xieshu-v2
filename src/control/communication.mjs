@@ -44,6 +44,7 @@ const defaultCommunicationCapabilities = declareCapabilities(['communication-thr
 const WAITING_LABELS = Object.freeze({
   'merge-approval': '待合并批准',
   'review-risk-decision': '待审查裁决',
+  'review-protocol-error': '待处理审查协议故障',
 });
 const mainAgentDelegableActions = new Set(['answer', 'investigation-approval']);
 const endedDeliveryReportDelays = [15_000, 60_000, 300_000, 1_800_000];
@@ -124,7 +125,10 @@ export function communicationService(store, {
     const availableActions = actions(driveState);
     if (!kernelDecisions) return {availableActions};
     const local = availableActions.filter(action => !['merge-approval', 'review-risk-acceptance'].includes(action));
-    const canDecide = driveState.decision && actions({state: 'WAITING_HUMAN', waiting: driveState.decision}).length;
+    // Recovery is a board link only. Never grant a thread action or inherit a source's risk waiver permission.
+    const canDecide = driveState.decision?.kind === 'review-protocol-error'
+      ? capabilities.includes('pr-merge') && actor?.role === 'user' && actor.entry === 'workbench'
+      : driveState.decision && actions({state: 'WAITING_HUMAN', waiting: driveState.decision}).length;
     return {availableActions: local, ...(canDecide && {decisionTarget: 'orchestration'})};
   }
   const channel = () => operatorInteractionChannel(store);

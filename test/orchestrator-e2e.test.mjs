@@ -22,7 +22,7 @@ const SHA_BASE = '0'.repeat(40);
 const SHA_MERGE = '9'.repeat(40);
 
 async function driveUntilSettled(orch, runId, advanceClock, maxTicks = 40) {
-  const humanWaits = new Set(['approval', 'review_risk', 'user_input']);
+  const humanWaits = new Set(['approval', 'review_risk', 'review_protocol_error', 'user_input']);
   for (let i = 0; i < maxTicks; i++) {
     await orch.tick();
     const run = orch._store.getRun(runId);
@@ -258,7 +258,7 @@ test('E2E: review skips, incomplete third-party evidence and candidate changes c
     observe: async()=>({state:'review-done', findings:[], checks:[{criterion:'AC1',result:'pass',evidence:'ok'}]}),
     release: async()=>{},
   });
-  assert.equal(partial.wait.kind,'review_risk');
+  assert.equal(partial.wait.kind,'review_protocol_error');
   assert.deepEqual(partial.recordArtifacts[0].payload.expectedCriteria,['AC1','AC2']);
   assert.equal(partial.recordArtifacts[0].payload.status,'pending');
   const adapter = createOrcaSessionAdapter({ transport: {
@@ -267,7 +267,7 @@ test('E2E: review skips, incomplete third-party evidence and candidate changes c
   }});
   store.upsertAgentSession = ()=>{};
   const stale = await execute('reviewing', {observe:adapter.observe, release: async()=>{}});
-  assert.equal(stale.wait.kind,'review_risk');
+  assert.equal(stale.wait.kind,'review_protocol_error');
   assert.match(stale.wait.binding.reason,/SHA/);
   assert.deepEqual(stale.recordArtifacts[0].payload.checks,[]);
   for (const stepId of ['coding','checking_ci','rechecking']) {
@@ -576,4 +576,48 @@ test('E2E: 4330 HTTP /api/runs, /api/waits/:id/resolve, /api/locks, and SSE /api
   const finalTree = await fetch(`${server.url}/api/runs/${created.run.runId}`, { headers }).then(r => r.json());
   assert.equal(finalTree.target.status, 'completed');
   assert.ok(finalTree.events.length >= 4);
+});
+
+test('E2E: review rejects a revoked report at release and a legacy waiver without valid findings', async () => {
+  const run = {runId:'r', repository:'org/repo', context:{ ...singlePrDeliveryFlow.initialPlan({}).context, sha:SHA_1 }};
+  const keys = [];
+  const orca = {
+    spawn: async ({pendingOpKey}) => {
+      keys.push(pendingOpKey);
+      return { session:{role:'reviewer',sessionId:'reviewer-'+keys.length} };
+    },
+    observe:async()=>({state:'review-done',sha:SHA_1,findings:[]}),
+    release:async()=>({reviewConflict:{state:'malformed-report',reason:'结论已变化',
+      details:{code:'review-protocol-conflict',reportId:'new-message'}}}),
+  };
+  const store = {listAgentSessions:()=>[],latestArtifact:()=>({payload:{sha:SHA_1,status:'waived',blocking:[]}})};
+  const review = () => singlePrDeliveryFlow.executeStep({stepId:'reviewing'},run,{store,orca,withPool:(_,fn)=>fn()});
+  const changed = await review();
+  assert.equal(changed.wait.kind,'review_protocol_error');
+  assert.equal(changed.wait.binding.reportId,'new-message');
+  run.context.reviewRounds = 1;
+  await review();
+  assert.notEqual(keys[0],keys[1]);
+  run.context.riskAcceptance = {sha:SHA_1,decisionId:'old',reason:'accepted before upgrade'};
+  assert.equal((await review()).wait.kind,'review_protocol_error');
+  const calls=[];
+  const github={
+    readBaseSha:async()=>SHA_2,
+    pushCandidate:async()=>{calls.push('push');return {ok:true};},
+    ensurePullRequest:async()=>assert.fail('no new PR'),
+    prepareMerge:async({pendingOpKey})=>{
+      assert.ok(pendingOpKey);
+      calls.push('merge-readback');
+      return {pending:true};
+    },
+  };
+  const advance=step=>singlePrDeliveryFlow.executeStep(step,run,{store,github,withPool:(_,fn)=>fn()});
+  for (const stepId of ['publishing','rechecking','merging']) {
+    assert.equal((await advance({stepId})).error.code,'review-protocol-conflict');
+  }
+  assert.deepEqual(calls,[]);
+  run.context.pr=7;
+  const merge=await advance({stepId:'merging',pendingOpKey:'merge:r:7:'+SHA_1});
+  assert.equal(merge.status,'wait');
+  assert.deepEqual(calls,['merge-readback']);
 });

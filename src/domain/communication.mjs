@@ -337,6 +337,9 @@ function waitingReminder(waiting) {
     const pr = waiting.pr ? `PR #${waiting.pr}` : '原 PR';
     return `等待人工合并批准。请核对本仓库的 ${pr} 和完整候选 SHA${waiting.sha ? ' ' + waiting.sha : ''}。普通留言不能替代批准。`;
   }
+  if (waiting?.kind === 'review-protocol-error') {
+    return `审查协议故障。请维护者在编排看板核对候选 SHA${waiting.sha ? ' ' + waiting.sha : ''} 和审查回执，排查后重新派审或取消交付。`;
+  }
   if (waiting?.kind === 'review-risk-decision') {
     return `审查停损，等待维护者裁决。请核对完整候选 SHA${waiting.sha ? ' ' + waiting.sha : ''} 及原审查记录。`;
   }
