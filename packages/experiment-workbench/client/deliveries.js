@@ -409,6 +409,18 @@ function renderRecord() {
       const url = workbench.href(page,repository,query);
       if (url) { const a = element('a',label); a.href = url; a.className = 'btn sm'; bar.append(a); }
     }
+    if (workbench.has?.('quality') && repository) {
+      const q = new URLSearchParams({
+        repo: repository,
+        view: 'developing',
+        ...(record.issue ? {ticket: String(record.issue)} : {}),
+        ...(record.runId ? {workTask: String(record.runId)} : {}),
+      });
+      const a = element('a', '测试中心');
+      a.href = '/xieshu/quality/#' + q;
+      a.className = 'btn sm';
+      bar.append(a);
+    }
   }
   const readonly = record.capabilities?.includes("read-only-workspace");
   byId("task-heading").textContent = readonly ? "只读验收 · Issue #" + record.issue : workflowId;

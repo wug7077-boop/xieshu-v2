@@ -235,6 +235,23 @@ function verifiedRun(repository,runId,extras = {}) {
 }
 
 test('联装时区分受管、仅有报告和目录异常，按仓只读摘要隔离乱序响应与工作树修改', async () => {
+  const local = [
+    {repository:'local/App',status:'local',hasReports:true,counts:{development:1},
+      tracking:{developingCount:1,failedDevCount:1,localStatus:'unknown'}},
+    {repository:'local/app',status:'local',hasReports:true,counts:{experiment:1}},
+  ];
+  for (const rows of [local,local.toReversed()]) {
+    const roster = client({quality:true,respond(path) {
+      if (path.endsWith('/api/projects')) return ok({projects:[...rows,verifiedRun('Team/Alpha','r1')],issues:0});
+    }});
+    await settle();
+    const items = roster.get('quality-projects').all().filter(e=>e.tag==='li');
+    assert.equal(items.length,2);
+    assert.match(items.find(e=>e.text.includes('local/App')).text,/开发 1.*失败 1/);
+    assert.match(items.find(e=>e.text.includes('local/app')).text,/试验 1/);
+    assert.doesNotMatch(items.find(e=>e.text.includes('local/app')).text,/失败 1/);
+    assert.match(roster.find('reportRepo',alpha)[0].text,/主线已采集/);
+  }
   const pending = Promise.withResolvers();
   const projects = [verifiedRun(alpha,'run-1',{hasBaseline:true}),
     { repository: 'local/demo', status:'local', hasReports:true, counts:{legacy:1} },
@@ -304,6 +321,7 @@ test('缺基线、缺采集、只读接口失败及错误仓库回执均不能�
 
 test('治理名册与详情仅采信远程主线同提交的测试，缺证时只提供查仓入口', async () => {
   const ready = verifiedRun(alpha,'exact',{available:true,hasBaseline:true,baseline:{version:2},counts:{mainline:2,development:3},
+    tracking:{localBranch:'trunk',localStatus:'synced',localObservedAt:'2026-12-10T04:00:00.000Z',checkedAt:'2026-12-11T04:00:00.000Z'},
     summary:{critical:3,criticalPassed:1,failed:1,gap:0,unknown:1,changed:1}});
   let row=ready;
   const app=client({quality:true,respond(path) {
@@ -315,6 +333,8 @@ test('治理名册与详情仅采信远程主线同提交的测试，缺证时�
   app.enter(alpha);
   await settle();
   assert.match(app.get('quality-summary').text, /trunk.*2026-12-01.*已验证 1 \/ 3.*变更待核实 1.*基线 2.*同一提交/);
+  assert.match(app.get('quality-summary').text,/本地主线 trunk .*检出采集 2026-12-10.*任务同步 2026-12-11/);
+  assert.match(app.find('reportRepo',alpha)[0].text,/检出采集 2026-12-10/);
   assert.equal(app.get('quality-link').href,'/xieshu/quality/#tab=business&repo=team%2Falpha&run=exact');
   for (const [change,reason] of [
     [{status:'missing',counts:{mainline:2,development:1,pr:1,experiment:3,legacy:4}},/当前提交缺报告.*历史主线.*开发.*PR.*试验.*未分类/],

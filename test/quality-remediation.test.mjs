@@ -1,3 +1,4 @@
+import {bindDelivery} from '@xieshu-v2/quality-center/records';
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {remediationPlan,remediationBoard,taskDraft} from '@xieshu-v2/quality-center/remediation';
@@ -114,6 +115,16 @@ function taskData(){
   const task={repository:repo,sourceRunId:first.runId,branch:'main',headSha:first.headSha,catalogDigest:first.catalogDigest,
     taskId:'qc-'+'f'.repeat(64),groupId:group.id,action:'deliver',issue:6,findingIds:group.findings.map(f=>f.id),
     status:'completed',step:'merging',pr:8,sha:'a'.repeat(40),mergeSha:latest.headSha,finishedAt:time(3),updatedAt:time(3),advice:[]};
+  const candidate=loaded(sample(2));
+  delete candidate.round;
+  latest.files[0].wholeFile=candidate.files[0].wholeFile=true;
+  candidate.mode='project-report';
+  candidate.ci={trigger:'pull_request',shards:1,delivery:{repository:repo,event:'pull_request',pr:8,
+    runId:'101',attempt:1,headSha:task.sha,baseSha:first.headSha,testedSha:candidate.headSha}};
+  data.snapshots.push(candidate);
+  data.deliveries=[bindDelivery(candidate,'1'.repeat(64))];
+  data.work={get deliveries(){return [{...task,kind:'remediation',runId:task.taskId,remediationTaskId:task.taskId,
+    mergeState:'merged',ciRunId:101,ciAttempt:1,linkStatus:'verified'}];}};
   data.remediation={tasks:[task],checkedAt:time(5)};
   return {first,latest,data,task,result:()=>remediationBoard(data,repo).tasks[0].verification};
 }
@@ -161,6 +172,7 @@ test('整改验收固定发起轮次和合入回执，来源失配、主线漂�
 test('上轮已消失的整改项在同一主线重现时撤销通过提示，调查结果不能替代主线验收',()=>{
   const {data,task,result}=taskData();
   const again=sample(5);
+  again.governance.observations=[{assemblyId:'site0',componentId:'reader',status:'failed'}];
   again.headSha=task.mergeSha;
   data.snapshots.push(again);
   data.mainlines[0].observedAt=again.startedAt;
@@ -179,6 +191,7 @@ test('补登行为和接口须有对应的新通过回执，不能只靠映射�
     const needed=remediationPlan(first).groups.find(g=>g.id.startsWith(contract?'coverage.':'unmapped.'));
     task.groupId=needed.id;
     task.findingIds=needed.findings.map(f=>f.id);
+    delete latest.files[0].wholeFile;
     const prior=latest.files[0].results[0];
     assert.equal(result().status,'review','旧版或按选择器执行的回执无法证明整文件通过');
     latest.files[0].wholeFile=true;
@@ -242,4 +255,21 @@ test('同一宿主的大批缺证按有界范围拆分，排序及每项归属�
   assert.equal(new Set(original).size,131);
   row.catalog.assemblies.reverse();
   assert.deepEqual(remediationPlan(row).groups,groups);
+});
+
+test('同组整改逐项显示通过、失败和缺证',()=>{
+  const {first,latest,task,result}=taskData();
+  first.governance.observations.push({assemblyId:'site1',componentId:'writer',status:'failed'});
+  const group=remediationPlan(first).groups.find(g=>g.id===task.groupId);
+  task.findingIds=group.findings.map(f=>f.id);
+  assert.equal(task.findingIds.length,2);
+  const writer=latest.governance.observations.pop();
+  assert.equal(result().status,'review');
+  assert.deepEqual(result().checks.map(c=>c.status),['passed','incomplete']);
+  latest.governance.observations.push({...writer,status:'failed'});
+  assert.equal(result().status,'reopened');
+  assert.deepEqual(result().checks.map(c=>c.status),['passed','failed']);
+  latest.governance.observations[1]=writer;
+  assert.equal(result().status,'verified');
+  assert.deepEqual(result().checks.map(c=>c.status),['passed','passed']);
 });

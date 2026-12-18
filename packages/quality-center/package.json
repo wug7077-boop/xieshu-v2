@@ -12,6 +12,7 @@
     "./impact": "./client/impact.js",
     "./governance": "./client/governance.js",
     "./remediation": "./client/remediation.js",
+    "./issue-tracking": "./client/issue-tracking.js",
     "./catalog": "./src/catalog.mjs",
     "./package.json": "./package.json"
   },

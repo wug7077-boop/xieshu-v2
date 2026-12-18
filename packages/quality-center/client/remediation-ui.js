@@ -1,5 +1,5 @@
 import {esc,badge,button,empty,select,stat,toolbar,short,when} from './portfolio.js';
-import {routes,taskDraft} from './remediation.js';
+import {routes,taskDraft} from './remediation-plan.js';
 
 const stateNames={new:'新增',open:'持续存在',tracked:'已跟踪'};
 const statuses={queued:'排队中',running:'办理中',waiting:'等待中',cancelling:'取消中',completed:'已完成',failed:'失败',cancelled:'已取消'};

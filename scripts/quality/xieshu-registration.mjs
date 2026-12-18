@@ -87,6 +87,8 @@ export async function registerReviewed(catalog) {
     '上轮已消失的整改项在同一主线重现时撤销通过提示，调查结果不能替代主线验收');
   remediation('quality.remediation.evidence','实际复测','boundary','用例和接口新关联须有同轮通过的用例证据。',
     '补登行为和接口须有对应的新通过回执，不能只靠映射消除问题');
+  remediation('quality.remediation.mixed','混合问题逐项复核','boundary','同组每项按自身证据判定，区分复测失败、通过和缺证。',
+    '同组整改逐项显示通过、失败和缺证');
   remediation('quality.remediation.ui','办理界面','normal','只读展示归并、原问题和验收，核对筛选、转义及历史限制。',
     '整改任务页按处理方式和关键字筛选，历史轮次不生成委派材料，输出仅含安全预览');
   remediation('quality.remediation.batch','大批量补采','boundary','限制一次调查的成员数，保留问题顺序和归属。',
@@ -434,6 +436,89 @@ export async function registerReviewed(catalog) {
     '从总览进入目标仓库的指定轮次，旧报告缺少巡检数据仍可回读。',
     '总览将持续巡检状态链接至相应仓库和看板轮次，兼容无巡检结果的旧行');
 
+  const issueTrack = suite('test/quality-issue-tracking.test.mjs',['issueTrackingPortfolio','candidateDiff','verifyMergedDelivery','inspectLocalMainline'],['qualityCenter','qualityPatrol'],'Issue 跟踪与主线复核');
+  issueTrack('quality.issue.triage','主线异常与开发中聚合','boundary',
+    '主线失败不隐藏、缺证单列，顶部四项下钻直达失败与复核，开发中按仓与 Issue 合并多分支且绝不凭分支名、时间或同 SHA 猜测归属。',
+    'AC1/AC2/AC7: 主线失败不隐藏且缺证单列，四项下钻、跨仓同号隔离、多分支合并与反猜测归属');
+  issueTrack('quality.issue.candidate','候选匹配与主线差异','boundary',
+    '候选换版后旧绿灯不代表新候选，默认对照同仓已核实远程主线，缺证不计为零差异，在线离线保留可核对标识。',
+    'AC3/AC4: 候选换版旧绿灯失效、上下文链接在线/离线分离、默认对照主线差异与缺证不计零差异');
+  issueTrack('quality.issue.postmerge','合入后主线逐项复核','boundary',
+    'PR 合入后对照真实候选与原问题映射逐项整文件复核，范围缩小、用例移除、缺整文件、截断或无映射保留待核实，无关失败不误判原问题重现，多 PR 不提前整单归档且四阶段独立呈现。',
+    'AC5: 合入后待主线复核逐项校验、范围缩小/移除/缺整文件/截断/无映射保留待核实、无关失败不误判重现、多 PR 不提前整单归档与四阶段分离');
+  issueTrack('quality.issue.localmainline','本地主线与工作树隔离','boundary',
+    '本地主线依据可信检出与非 main 默认分支只读展示同步状态与本地测试，独立任务工作树绝不冒充本地主线。',
+    'AC6: 本地主线真实 Git 检出支持非 main 默认分支、同步/领先/落后/分叉/脏状态，独立任务工作树绝不冒充本地主线');
+  issueTrack('quality.issue.sync','普通交付与部署同步','normal',
+    '从登记库只读同步普通交付、祖先关系与部署验收，离线快照标清时点，DSH 宿主按装配显隐上下文链接。',
+    'AC2/AC5/AC7: refreshTasks 从登记库同步普通交付、祖先核实与部署验收，且离线页与 DSH 宿主路由完整');
+  issueTrack('quality.issue.history','历史回看与旧入口兼容','normal',
+    '从历史记录按 Issue 回看已归档和已关闭任务，保留独立试验和未分类旧报告入口。',
+    'AC7: 历史记录按 Issue 回看已归档和已关闭任务，保留独立试验和未分类旧报告入口');
+  issueTrack('quality.issue.ux','Issue 详情交互一致性','normal',
+    '从 Issue 进入项目详情默认定位当前候选，切页签与用例详情一致展示 Issue、来源、受测提交、运行号与候选匹配。',
+    'AC3/AC7: 页面端到端交互——从顶部四项下钻、切开发中、进入 Issue 定位当前候选、切页签与用例详情保持一致');
+  issueTrack('quality.issue.binding','候选绑定反例矩阵','error',
+    '按同仓唯一任务+PR、候选 SHA、受测 SHA、已知 CI 运行与准确尝试绑定，重跑旧绿灯、错运行、未来尝试、本地分支、缺提交、文件失败、同 PR 冲突与同尝试多份回执均不得误报通过。',
+    'AC2/AC3: 候选绑定反例矩阵——control/retry/wrong-run/local-only/missing-head/failed-file/duplicate-pr/future-attempt 与冲突回执');
+  issueTrack('quality.issue.recheck','重测回执与尝试号同步','boundary',
+    '同步 rechecking 重测回执中的 ciRunId/ciAttempt 与工单标题，拦截重跑前的旧尝试绿灯。',
+    'AC2/AC5: refreshTasks 同步 rechecking 重测回执 ciRunId/ciAttempt 与工单标题，并拦截旧尝试绿灯');
+  suite('test/quality-issue-tracking.test.mjs',['governanceTrackingSummary'],['qualityCenter','repoGovernance'],'Issue 跟踪与主线复核')(
+    'quality.issue.governance','治理中心同步口径','boundary',
+    '治理中心名册与详情同步展示开发与复核口径，正式质量结论仍只采信当前远程主线。',
+    'AC7: 治理中心名册与详情同步展示开发与主线复核口径，正式质量结论仍只采信远程主线');
+  issueTrack('quality.issue.cireset','CI 失败打回后禁止旧绿灯复活','error',
+    'CI 失败或批准后重测失败经 resetForStage 回到编码阶段且清空反馈后，旧尝试绿灯不得复活，新失败归属为开发测试失败，换新 SHA 后正常恢复。',
+    'R02: CI 失败与批准后重测失败打回返修后（含清空 pendingFeedback）禁止旧绿灯复活，换新 SHA 后恢复正常');
+  issueTrack('quality.issue.rollback','部署回滚补偿状态呈现','boundary',
+    'deploy-verify 补偿回滚（compensated）准确呈现已回滚与恢复提交，未核实回滚标回滚未核实，不残留已部署或验收通过。',
+    'R03: deploy-verify 补偿回滚（compensated）准确呈现已回滚/回滚未核实，不残留在已部署/验收通过');
+  issueTrack('quality.issue.conflictlink','冲突归属任务不展示当前通过','error',
+    '任务工单归属存在冲突（linkStatus=unverified）时即使 PR/SHA/CI 命中也不得显示当前通过，失败不隐藏。',
+    'R05: 工单归属冲突（linkStatus=unverified）即使 PR/SHA/CI 全命中也不得显示当前通过，失败不隐藏');
+  issueTrack('quality.issue.remediationverify','整改候选校验与按仓异常隔离','boundary',
+    '整改任务合入复核同步核实真实候选与新增用例保护；仅 findingIds 验收要求整文件证据；多仓可归属坏记录按仓隔离且未知归属保守降级。',
+    'R08/R09/R10: 整改任务核实真实候选与新增用例保护、仅 findingIds 验收要求整文件证据、多仓异常按仓隔离');
+  suite('test/quality-issue-tracking.test.mjs',['governanceTrackingSummary'],['qualityCenter','repoGovernance'],'Issue 跟踪与主线复核')(
+    'quality.issue.partialmount','工作树脏状态隔离与部分装配可核对标识','boundary',
+    '治理中心不把独立任务工作树脏状态算作本地主线，部分装配时保留未链接的完整任务与交付标识。',
+    'R11/R12: 治理中心不借用任务工作树脏状态；部分装配时 contextLinks 保留未链接完整任务与交付标识');
+  issueTrack('quality.issue.pageparity','主线直达、弹窗一致、仅接入缺证与基准保持','normal',
+    '直达或切回远程主线无报错，用例弹窗与候选横幅共用绑定判定并显示报告 CI 尝试，仅接入无快照项目单列缺证，跨页签不隐式锁定历史基准。',
+    'R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹窗与候选横幅一致、仅接入缺证单列、跨页签不隐式锁定历史基准');
+
+  issueTrack('quality.issue.scopeprivacy','显式范围、诊断隔离与分仓异常','boundary',
+    '验收范围截断不归档，补偿诊断不外泄，已知仓库异常仅影响本仓。',
+    '第二轮：显式范围上限、回滚诊断隔离和损坏任务按仓隔离');
+  issueTrack('quality.issue.unboundfailure','未绑定失败与文件失败','error',
+    '同名分支的未绑定失败保留独立入口，文件失败不能证明用例修复。',
+    '第二轮：同名分支本地失败独立展示，文件失败不算用例修复');
+
+  issueTrack('quality.issue.ciproof','托管 CI 失败与候选实测凭据','error',
+    '托管失败即使缺少运行号也计入任务失败，未确认重测和不同实测提交不能通过。',
+    '第三轮：托管失败、重测意图和实测提交按控制端证据判定');
+  issueTrack('quality.issue.projection','巡检、差异与证据完整性','boundary',
+    '巡检保留身份变化，差异展示真实基准状态，已截断范围与矛盾检出依据不能通过。',
+    '第三轮：巡检身份、差异前态、上游截断和检出证据');
+
+  issueTrack('quality.issue.live','实时交付记录与独立失败','normal',
+    '固定卡片提供工单标题，真实阶段与实时列表一致，独立开发失败在治理名册和详情可见。',
+    '第三轮：工单标题、父任务阶段、实时交付定位与独立开发失败摘要');
+
+  issueTrack('quality.issue.failureevents','逐项失败与文件失败','error',
+    '同文件中跳过或缺测不会冒充失败，明示新增、持续及已修复用例。',
+    '第四轮：文件失败与逐项结果独立，仓库名大小写不影响同仓定位');
+  issueTrack('quality.issue.deploymenthistory','检出隔离与部署容量','boundary',
+    '单仓检出损坏不阻断其他仓库，部署截断在投影和界面都可追溯。',
+    '第四轮：检出坏行按仓隔离，部署截断保留近期失败及回滚告警');
+
+  issueTrack('quality.issue.ciidentity','独立运行与任务标题','boundary',
+    '只认领本次运行，其他运行失败仍可下钻，无工单按标题或分支回退。',
+    '第五轮：同候选独立 CI 失败与无工单托管任务标题');
+  issueTrack('quality.issue.aliasconflict','同仓别名冲突','error',
+    '同仓同号报告和同版业务基线冲突均隔离，顺序不改变结论。',
+    '第五轮：同仓别名下的运行号与业务基线冲突');
   const connector = 'test/im-connector.test.mjs';
   const store = suite(connector,['recordConsumedEvents'],['imconn'],'外部 IM 通知');
   store('imconn.outbox.commit','消费游标与发件箱事务','error',

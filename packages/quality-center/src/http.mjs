@@ -1,7 +1,8 @@
 import { entries, withNavigation } from '@xieshu-v2/workbench-shell';
 import { createControlPage } from '@xieshu-v2/workbench-shell/control-page';
-import { qualityScopes, recordIssues, selectQualityRuns } from '../client/projection.js';
+import { repositoryKey, qualityScopes, recordIssues, selectQualityRuns } from '../client/projection.js';
 import { businessSummary } from '../client/impact.js';
+import { governanceTrackingSummary, issueTrackingPortfolio } from '../client/issue-tracking.js';
 import { repositoryId } from './catalog.mjs';
 import { ruleLinkSummary } from './rule-links.mjs';
 
@@ -12,8 +13,11 @@ const assets = new Map([
   ['quality.js', ['quality.js', 'text/javascript']],
   ['governance.js', ['governance.js', 'text/javascript']],
   ['portfolio.js', ['portfolio.js', 'text/javascript']],
+  ['remediation-plan.js', ['remediation-plan.js', 'text/javascript']],
   ['remediation.js', ['remediation.js', 'text/javascript']],
   ['remediation-ui.js', ['remediation-ui.js', 'text/javascript']],
+  ['issue-tracking.js', ['issue-tracking.js', 'text/javascript']],
+  ['issue-tracking-ui.js', ['issue-tracking-ui.js', 'text/javascript']],
   ['impact.js', ['impact.js', 'text/javascript']],
   ['tree.js', ['tree.js', 'text/javascript']],
   ['projection.js', ['projection.js', 'text/javascript']],
@@ -22,8 +26,8 @@ const assets = new Map([
 
 // Match the workbench default. Keep the project visible even if it only has
 // non-mainline runs, without sending their IDs or exposing the full catalog.
-function governanceScope(repository, {current, mainline, status, counts, runs}) {
-  const context = {repository, status, mainline, counts, hasReports: runs.length > 0};
+function governanceScope(repository, {current, mainline, status, counts, runs}, tracking) {
+  const context = {repository, status, mainline, counts, hasReports: runs.length > 0, ...(tracking && {tracking})};
   if (!current) return context;
   const {headSha, runId, startedAt, dirty, checkoutChanged} = current;
   return {...context, headSha, runId, startedAt, dirty, checkoutChanged};
@@ -32,7 +36,8 @@ function governanceScope(repository, {current, mainline, status, counts, runs}) 
 function summaryFor(records, repository) {
   const scope = selectQualityRuns(records, repository);
   const {current} = scope;
-  const base = {...governanceScope(repository, scope), issues: recordIssues(records,repository).length};
+  const tracking = governanceTrackingSummary(records, repository);
+  const base = {...governanceScope(repository, scope, tracking), issues: recordIssues(records,repository).length};
   if (!current) return {...base, available: false, summary: null};
   const {mode, catalogDigest} = current;
   const {baseline, summary, previousRunId} = businessSummary(current, records);
@@ -42,10 +47,23 @@ function summaryFor(records, repository) {
 }
 
 function projectList(records) {
-  const baselines = new Set(records.businessBaselines?.map(row => row.repository));
-  const projects = qualityScopes(records).map(scope => ({
-    ...governanceScope(scope.repository, scope), hasBaseline: baselines.has(scope.repository),
-  }));
+  const baselines = new Set(records.businessBaselines?.map(row => repositoryKey(row.repository)));
+  const seen = new Set();
+  const scopes = qualityScopes(records);
+  for (const s of scopes) seen.add(repositoryKey(s.repository));
+  const extraRepos = [];
+  for (const row of [...(records.work?.projects ?? []), ...(records.work?.deliveries ?? []), ...(records.checkouts?.checkouts ?? []), ...(records.remediation?.tasks ?? [])]) {
+    const repo = row?.repository;
+    if (!repo || seen.has(repositoryKey(repo))) continue;
+    seen.add(repositoryKey(repo));
+    extraRepos.push(repo);
+  }
+  const allScopes = [...scopes, ...extraRepos.map(repository => ({repository, ...selectQualityRuns(records, repository)}))];
+  const portfolio = issueTrackingPortfolio(records);
+  const projects = allScopes.map(scope => {
+    const tracking = governanceTrackingSummary(records, scope.repository, portfolio);
+    return {...governanceScope(scope.repository, scope, tracking), hasBaseline: baselines.has(repositoryKey(scope.repository))};
+  });
   const issues = records.issues.length;
   const directoryIssues = recordIssues(records).length;
   return {projects, issues, ...(directoryIssues !== issues && {directoryIssues})};
@@ -59,9 +77,14 @@ export function createHandler(origin, readRecords, navigation, readPatrol) {
   return createControlPage({
     origin, mount, assets, client: new URL('../client/', import.meta.url), label: '测试中心', navigation,
     renderHtml(content, available) {
-      const governance=available.includes('repo-governance')?' data-governance-url="'+entries['repo-governance'].href+'"':'';
-      const board=available.includes('orchestration')?' data-orchestration-url="'+entries.orchestration.href+'"':'';
-      return withNavigation(content.replace('id="quality"','id="quality"'+governance+board),available);
+      const attrs = [
+        available.includes('repo-governance') && ' data-governance-url="' + entries['repo-governance'].href + '"',
+        available.includes('orchestration') && ' data-orchestration-url="' + entries.orchestration.href + '"',
+        available.includes('issues') && ' data-issues-url="' + entries.issues.href + '"',
+        available.includes('approvals') && ' data-approvals-url="' + entries.approvals.href + '"',
+        available.includes('deliveries') && ' data-deliveries-url="' + entries.deliveries.href + '"',
+      ].filter(Boolean).join('');
+      return withNavigation(content.replace('id="quality"','id="quality"' + attrs),available);
     },
     async proxy({ route, search, method }) {
       if (method !== 'GET' && method !== 'HEAD') {

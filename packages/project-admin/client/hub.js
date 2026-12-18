@@ -31,7 +31,7 @@ function metric(label, value, url, tone) {
 }
 async function threads(repository) {
   const result = await request(null, '/xieshu/communication/api/threads?' + new URLSearchParams({repository}));
-  return result.threads.filter(item => item.repository === repository);
+  return result.threads.filter(item => belongs(repository,item));
 }
 async function investigations(repository) {
   const items = await request({repository}, '/xieshu/investigations/api/investigations/list');
@@ -219,11 +219,11 @@ async function issues(projects, snapshot, deliveries) {
       const element = line(results,'#' + item.number + '  ' + item.title, item.repository,
         issueUrl(item.repository,item.number), item.flags.includes('reply') ? ['待答复','warn'] : item.flags.includes('running') ? ['执行中','info'] :
         item.state === 'closed' ? ['已关闭','neutral'] : item.state === 'open' ? ['开放','pass'] : ['已关联','neutral']);
-      if (item.number === issue && item.repository === repo) element.setAttribute('aria-current','true');
+      if (item.number === issue && belongs(repo,item)) element.setAttribute('aria-current','true');
     }
     empty(results,'本页没有匹配的工单。可翻页或按编号直接查询。');
   };
-  const row = projects.find(row => repositoryOf(row) === repo);
+  const row = projects.find(row => repo && belongs(repo,row.project.profile));
   if (row) {
     $('issue-finalization-card').hidden = false;
     const panel = issueFinalizationPanel({request, add, badge, facts, githubLink, stamp, onChange:entry => attachDecision(row,panel,entry,snapshot)});
@@ -250,7 +250,7 @@ async function issues(projects, snapshot, deliveries) {
     for (const thread of conversations ?? []) {
       if (!thread.issue) continue;
       if (!byNumber.has(thread.issue) && !source && pageNo === 1) byNumber.set(thread.issue,{number:thread.issue,title:'任务对话中的工单'});
-      if (issue === thread.issue && repo === repository) line(detail,thread.task || '任务对话',stamp(thread.updatedAt),
+      if (issue === thread.issue && repo && belongs(repo,thread)) line(detail,thread.task || '任务对话',stamp(thread.updatedAt),
         href('communication',repository,{thread:thread.threadId}), [thread.releasedAt ? '已结束' : '查看对话','neutral']);
     }
     for (const item of byNumber.values()) {
@@ -275,6 +275,10 @@ async function issues(projects, snapshot, deliveries) {
     githubLink(links,'GitHub #' + issue,'https://github.com/' + repo + '/issues/' + issue,'btn sm');
     link(links,'观察记录',href('observer',repo,{issue}));
     link(links,'项目调查',href('investigations',repo));
+    if (has('quality')) {
+      const q = new URLSearchParams({repo, view: 'developing', ticket: String(issue)});
+      link(links, '测试中心', '/xieshu/quality/#' + q);
+    }
   } else add(detail,'p',row ? '选择左侧工单，或在下方输入工单号查看定稿。' : '选择工单后自动进入所属项目。','hub-empty');
 }
 
