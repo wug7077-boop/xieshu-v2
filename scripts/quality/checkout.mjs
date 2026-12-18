@@ -4,7 +4,7 @@ import { devNull } from 'node:os';
 import path from 'node:path';
 
 function git(root, ...args) {
-  return execFileSync('git', ['--no-replace-objects', ...args], {
+  return execFileSync('git', ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', ...args], {
     cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
     env: {PATH: process.env.PATH, GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1',
       GIT_CONFIG_GLOBAL: devNull, GIT_LITERAL_PATHSPECS: '1'},
@@ -24,14 +24,6 @@ export function checkoutRepository(root) {
 export function checkout(root) {
   return {repository:checkoutRepository(root), headSha: git(root, 'rev-parse', '--verify', 'HEAD^{commit}').trim(),
     dirty: !!git(root, 'status', '--porcelain').trim()};
-}
-
-function gitReadOnly(root, ...args) {
-  return execFileSync('git', ['--no-optional-locks', '--no-replace-objects', ...args], {
-    cwd: root, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'],
-    env: {PATH: process.env.PATH, GIT_NO_LAZY_FETCH: '1', GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: devNull, GIT_LITERAL_PATHSPECS: '1'},
-  });
 }
 
 // Read-only local mainline inspection. Never fetch, pull, checkout, or acquire optional index locks.
@@ -57,12 +49,12 @@ export function inspectLocalMainline(root, {repository, defaultBranch = null, re
     return {...base, reason: '本地检出路径不可达或不是有效 Git 仓库'};
   }
   try {
-    const gitDir = realpathSync(path.resolve(resolved, gitReadOnly(resolved, 'rev-parse', '--git-dir').trim()));
-    const commonDir = realpathSync(path.resolve(resolved, gitReadOnly(resolved, 'rev-parse', '--git-common-dir').trim()));
+    const gitDir = realpathSync(path.resolve(resolved, git(resolved, 'rev-parse', '--git-dir').trim()));
+    const commonDir = realpathSync(path.resolve(resolved, git(resolved, 'rev-parse', '--git-common-dir').trim()));
     const isLinkedWorktree = gitDir !== commonDir;
-    const branch = gitReadOnly(resolved, 'branch', '--show-current').trim() || null;
-    const headSha = gitReadOnly(resolved, 'rev-parse', '--verify', 'HEAD^{commit}').trim();
-    const porcelain = gitReadOnly(resolved, 'status', '--porcelain').trim();
+    const branch = git(resolved, 'branch', '--show-current').trim() || null;
+    const headSha = git(resolved, 'rev-parse', '--verify', 'HEAD^{commit}').trim();
+    const porcelain = git(resolved, 'status', '--porcelain').trim();
     const dirtyCount = porcelain ? porcelain.split(/\r?\n/).filter(Boolean).length : 0;
     const dirty = dirtyCount > 0;
     const common = {...base, branch, headSha, dirty, dirtyCount, isLinkedWorktree};
@@ -83,12 +75,12 @@ export function inspectLocalMainline(root, {repository, defaultBranch = null, re
         reason: '远程主线尚未核对，无法比较同步状态'};
     }
     try {
-      gitReadOnly(resolved, 'cat-file', '-e', `${remoteHeadSha}^{commit}`);
+      git(resolved, 'cat-file', '-e', `${remoteHeadSha}^{commit}`);
     } catch {
       return {...common, checkoutRole: 'mainline-checkout', syncStatus: 'unknown',
         reason: '本地对象库不含远程主线提交（未自动拉取）'};
     }
-    const counts = gitReadOnly(resolved, 'rev-list', '--left-right', '--count', `${remoteHeadSha}...${headSha}`).trim();
+    const counts = git(resolved, 'rev-list', '--left-right', '--count', `${remoteHeadSha}...${headSha}`).trim();
     const match = /^(\d+)\s+(\d+)$/.exec(counts);
     if (!match) {
       return {...common, checkoutRole: 'mainline-checkout', syncStatus: 'unknown',

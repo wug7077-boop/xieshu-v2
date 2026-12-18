@@ -13,6 +13,7 @@ const assets = new Map([
   ['quality.js', ['quality.js', 'text/javascript']],
   ['governance.js', ['governance.js', 'text/javascript']],
   ['portfolio.js', ['portfolio.js', 'text/javascript']],
+  ['remediation-plan.js', ['remediation-plan.js', 'text/javascript']],
   ['remediation.js', ['remediation.js', 'text/javascript']],
   ['remediation-ui.js', ['remediation-ui.js', 'text/javascript']],
   ['issue-tracking.js', ['issue-tracking.js', 'text/javascript']],
@@ -58,8 +59,7 @@ function projectList(records) {
     extraRepos.push(repo);
   }
   const allScopes = [...scopes, ...extraRepos.map(repository => ({repository, ...selectQualityRuns(records, repository)}))];
-  const portfolio = records.work || records.checkouts || records.remediation?.tasks?.length
-    ? issueTrackingPortfolio(records) : null;
+  const portfolio = issueTrackingPortfolio(records);
   const projects = allScopes.map(scope => {
     const tracking = governanceTrackingSummary(records, scope.repository, portfolio);
     return {...governanceScope(scope.repository, scope, tracking), hasBaseline: baselines.has(scope.repository)};

@@ -1,3 +1,8 @@
+import {managedGitHub} from '../src/control/orchestrator/adapters/managed-github.mjs';
+import {readCandidateCheck} from '../src/github/candidate-check.mjs';
+import {remediationBoard} from '@xieshu-v2/quality-center/remediation';
+import {normalizeCheckoutState} from '@xieshu-v2/quality-runtime/work';
+import {createLiveDeliverySource} from '@xieshu-v2/experiment-records/live-delivery-source';
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import {mkdir,mkdtemp,readFile,rm,writeFile} from 'node:fs/promises';
@@ -10,7 +15,7 @@ import {singlePrDeliveryFlow} from '../src/control/orchestrator/flows/single-pr-
 import {deliveryFromRun,readCheckouts,readWork,writeCheckouts,writeWork} from '@xieshu-v2/quality-runtime/work';
 import {bindDelivery,deliveryKey,qualityRecordFile,readQualityRecords,writeMainline} from '@xieshu-v2/quality-center/records';
 import {renderOffline} from '@xieshu-v2/quality-center/offline';
-import {candidateDiff,dataFreshness,describeRunCandidateMatch,evaluateTaskCandidate,governanceTrackingSummary,issueTrackingPortfolio,localMainlineList,verifyMergedDelivery} from '@xieshu-v2/quality-center/issue-tracking';
+import {taskStageLabel,candidateDiff,dataFreshness,describeRunCandidateMatch,evaluateTaskCandidate,governanceTrackingSummary,issueTrackingPortfolio,localMainlineList,verifyMergedDelivery} from '@xieshu-v2/quality-center/issue-tracking';
 import {candidateDiffPanel,contextLinks,developingView,freshnessBanner,historyIssuesPanel,issueContextBar,localMainlinePanel,postMergeReviewPanel,triagePanel,viewModeBar} from '../packages/quality-center/client/issue-tracking-ui.js';
 import {inspectLocalMainline} from '../scripts/quality/checkout.mjs';
 import {refreshCheckouts,refreshTasks} from '../scripts/quality/task-progress.mjs';
@@ -371,6 +376,14 @@ test('AC3/AC4: 候选换版旧绿灯失效、上下文链接在线/离线分离�
   assert.deepEqual(diff.removedCases.map(c => c.id), ['c.edge']);
   assert.deepEqual(diff.newFailures.map(c => c.id), ['c.ok']);
   assert.equal(diff.business.hasBaseline, true);
+  const gap = structuredClone(devRegressed);
+  gap.files[0].success = true;
+  gap.files[0].results[0].status = 'pass';
+  const gapDiff = candidateDiff(gap, {...recordsMoved, snapshots: [mainOk, gap]});
+  assert.deepEqual(gapDiff.business.regressedFeatures, []);
+  assert.deepEqual(gapDiff.business.failedFeatures, []);
+  assert.deepEqual(gapDiff.business.gapFeatures.map(f => f.id), ['f.edge']);
+  assert.match(candidateDiffPanel(gapDiff), /业务保护缺口/);
   assert.ok(diff.business.regressedFeatures.some(f => f.id === 'f.core'));
   assert.ok(diff.affectedComponents.some(c => c.id === 'core'));
   assert.ok(diff.reviewItems.some(i => i.kind === 'removed'));
@@ -435,6 +448,61 @@ test('AC5: 合入后待主线复核逐项校验、范围缩小/移除/缺整文�
   const okVer = verifyMergedDelivery(mergedTask, baseRecords);
   assert.equal(okVer.status, 'verified');
   assert.equal(okVer.archived, true);
+  for (const overrides of [{testedSha: SHA_D}, {testedBaseSha: SHA_D}, {ciPending: true}, {scope: {...mergedTask.scope, truncated: true}}]) {
+    assert.equal(verifyMergedDelivery({...mergedTask, ...overrides}, baseRecords).archived, false);
+  }
+  const projects = [{repository: 'acme/alpha', status: 'ready'}, {repository: 'acme/beta', status: 'unavailable'}];
+  for (const [rows, ready] of [[projects, true], [[], false], [projects.slice(0, 1), false], [projects.slice(1), false]]) {
+    const records = {...baseRecords, monitor: {attempt: {projects: rows}}};
+    assert.equal(verifyMergedDelivery(mergedTask, records).archived, ready);
+    assert.equal(governanceTrackingSummary(records, mergedTask.repository)?.degraded ?? false, !ready);
+    assert.equal(dataFreshness(records, 'acme/beta').degraded, true);
+  }
+  for (const wholeFile of [true, false]) {
+    const records = structuredClone(baseRecords);
+    const [before, candidate, after] = records.snapshots;
+    for (const snap of records.snapshots) {
+      snap.catalog.contracts = [{id: 'api', providerId: 'core', consumers: [], paths: []}];
+      if (snap !== before) snap.catalog.behaviors[0].interfaces = ['api'];
+      delete snap.catalog.behaviors[1].defect;
+    }
+    records.deliveries = [bindDelivery(candidate, ARTIFACT_DIGEST)];
+    after.files[0].wholeFile = wholeFile;
+    const result = verifyMergedDelivery({...mergedTask, scope: {findingIds: ['coverage.api.core']}}, records);
+    assert.equal(result.archived, wholeFile, JSON.stringify(result));
+  }
+  for (const id of ['ambiguous.c_dedge', 'unconfirmed.c_dedge', 'recovery.driver.core', 'inventory.selectors', 'unmapped.b_dedge']) {
+    const records = structuredClone(baseRecords);
+    const [before, candidate, after] = records.snapshots;
+    const selectors = before.governance.scan.testSelectors.files[0];
+    for (const snap of records.snapshots) {
+      delete snap.catalog.behaviors[1].defect;
+      if (id.startsWith('recovery')) {
+        snap.catalog.quality.templates = ['driver'];
+        snap.catalog.components[0].type = 'driver';
+        if (snap !== before) {
+          snap.catalog.behaviors.push({...snap.catalog.behaviors[1], id: 'b.recover', variant: 'recovery'});
+          snap.catalog.cases[1].behaviorIds.push('b.recover');
+        }
+      }
+    }
+    if (id.startsWith('ambiguous')) selectors.ambiguous.push('c.edge');
+    if (id.startsWith('unconfirmed')) {
+      selectors.matched.pop();
+      before.files[0].results[1].status = 'skip';
+    }
+    if (id.startsWith('inventory') || id.startsWith('unmapped')) {
+      selectors.matched.pop();
+      before.catalog.cases.pop();
+      before.files[0].results.pop();
+    }
+    records.deliveries = [bindDelivery(candidate, ARTIFACT_DIGEST)];
+    for (const wholeFile of [true, false]) {
+      after.files[0].wholeFile = wholeFile;
+      const result = verifyMergedDelivery({...mergedTask, scope: {findingIds: [id]}}, records);
+      assert.equal(result.archived, wholeFile, id + JSON.stringify(result));
+    }
+  }
   for (const terminal of [mergedTask, makeDelivery({status: 'cancelled'})]) {
     const records = {...baseRecords, work: {...baseRecords.work, deliveries: [terminal]}};
     const portfolio = issueTrackingPortfolio(records);
@@ -565,8 +633,14 @@ test('AC6: 本地主线真实 Git 检出支持非 main 默认分支、同步/领
   git(repoDir, 'commit', '-m', 'init');
   const sha1 = git(repoDir, 'rev-parse', 'HEAD');
 
+  const marker = join(dir, 'monitor-ran');
+  const monitor = join(dir, 'monitor');
+  await writeFile(monitor, '#!/bin/sh\ntouch "' + marker + '"\n', {mode: 0o755});
+  git(repoDir, 'config', 'core.fsmonitor', monitor);
   // 1. Synced on non-main default branch 'trunk'
   const synced = inspectLocalMainline(repoDir, {repository: 'acme/non-main', defaultBranch: 'trunk', remoteHeadSha: sha1});
+  git(repoDir, 'config', '--unset', 'core.fsmonitor');
+  await assert.rejects(readFile(marker), {code: 'ENOENT'});
   assert.equal(synced.checkoutRole, 'mainline-checkout');
   assert.equal(synced.syncStatus, 'synced');
   assert.equal(synced.dirty, false);
@@ -1320,6 +1394,15 @@ test('R03: deploy-verify 补偿回滚（compensated）准确呈现已回滚/回�
   const mergeStep = {status: 'completed', output: {mergeSha: SHA_M}};
 
   const context = {targetSha: SHA_M, previousSha: SHA_A, stagingEnv: 'staging', prodEnv: 'prod'};
+  for (const [pr, expected] of [[101, 2], [999, 0], [null, 2]]) {
+    const projected = deliveryFromRun(baseRun, {mergeStep, deployRuns: [{
+      run: {runId: 'deploy-by-pr', repository: baseRun.repository, status: 'completed', updatedAt: baseRun.updatedAt,
+        context: {...context, pr}},
+      steps: [{stepId: 'deploy_staging', status: 'completed', output: {deployedSha: SHA_M}},
+        {stepId: 'verify_staging', status: 'completed', output: {passed: true}}],
+    }]});
+    assert.equal(projected.deploy.length, expected);
+  }
   const rejection = deployVerifyFlow.onTransition({...baseRun, context}, [], [], {
     type: 'wait.resolved', stepId: 'approve_prod', wait: {resolution: {action: 'reject'}},
   });
@@ -1452,6 +1535,30 @@ test('R08/R09/R10: 整改任务核实真实候选与新增用例保护、仅 fin
     issue: 518, pr: 120, sha: SHA_B, ciRunId: 901, ciAttempt: 1,
     mergeSha: SHA_M, mergeState: 'merged', finishedAt: '2026-12-10T03:00:00.000Z',
   });
+
+  for (const [main, receipts, expected] of [
+    [mainComplete, [], 'review'], [mainDropped, [remCand], 'review'], [mainComplete, [remCand], 'verified'],
+  ]) {
+    const records = {snapshots: [srcMain, ...receipts, main], deliveries: receipts.map(s => bindDelivery(s, ARTIFACT_DIGEST)),
+      mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: main.startedAt, status: 'verified'}],
+      remediation: {tasks: [remEntry]}, work: {deliveries: [remWorkTask]}, issues: []};
+    assert.equal(remediationBoard(records, remEntry.repository).tasks[0].verification.status, expected);
+    assert.equal(governanceTrackingSummary(records, remEntry.repository)?.pendingReviewCount ?? 0, Number(expected !== 'verified'));
+  }
+  for (const [ok, edge, status] of [['fail','pass','review'], ['pass','skip','review'], ['pass',null,'review'], ['pass','fail','reopened']]) {
+    const main = structuredClone(mainComplete);
+    main.files[0].results[0].status = ok;
+    if (edge) main.files[0].results[1].status = edge;
+    else main.files[0].results.splice(1, 1);
+    main.files[0].success = ![ok, edge].includes('fail');
+    const records = {snapshots: [srcMain, remCand, main], deliveries: [bindDelivery(remCand, ARTIFACT_DIGEST)],
+      mainlines: [{repository: 'acme/alpha', branch: 'main', headSha: SHA_M, observedAt: main.startedAt, status: 'verified'}],
+      remediation: {tasks: [remEntry]}, work: {deliveries: [remWorkTask]}, issues: []};
+    for (const result of [remediationBoard(records, remEntry.repository).tasks[0].verification, verifyMergedDelivery(remWorkTask, records)]) {
+      assert.equal(result.status, status, JSON.stringify(result));
+      assert.equal(result.checks[0].status, status === 'review' ? 'incomplete' : 'failed');
+    }
+  }
 
   // R08-a: Missing pre-merge candidate -> review (NOT archived).
   const remNoCand = verifyMergedDelivery(remWorkTask, {
@@ -1802,6 +1909,13 @@ test('R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹
   payload.work.deliveries.push(makeDelivery({runId: 'task-other', issue: 519, title: '其他工单', pr: 102, ciRunId: 778, deliveryWorkflowId: 'wf-other'}));
   const detail = '#repo=acme%2Falpha&view=developing&ticket=518&workTask=task-r04&run=d-att1&kind=pr';
   route(detail);
+  click('treeRun', JSON.stringify(['other-519', 'core']));
+  assert.doesNotMatch(location.hash, /workTask|ticket/);
+  assert.match(panel.innerHTML, /wf-other/);
+  route(detail.replace('d-att1', 'other-519'));
+  assert.match(panel.innerHTML, /wf-other/);
+  assert.doesNotMatch(panel.innerHTML, /wf-518/);
+  route(detail);
   click('run', 'd-0');
   click('case', 'c.ok');
   assert.match(dialog.innerHTML, /未绑定为当前候选权威依据/);
@@ -1816,6 +1930,21 @@ test('R01/R04/R06/R07: 页面交互——直达主线详情无报错、用例弹
   click('tab', 'history');
   assert.match(panel.innerHTML, /对照 [^<]*m-2/);
   assert.doesNotMatch(panel.innerHTML, /未选对照|暂无对照快照/);
+
+  route(detail);
+  click('taskLatest', '');
+  assert.doesNotMatch(location.hash, /ticket|workTask|branch|view|run=/);
+  assert.match(location.hash, /kind=mainline/);
+  const pinned = payload.deliveries;
+  payload.deliveries = [];
+  task.ciFailure = 'rerun-failed';
+  task.ciAttempt = 2;
+  click('openIssue', JSON.stringify({repo: task.repository, ticket: 518, workTask: task.runId, run: null}));
+  assert.match(panel.innerHTML, /暂无对应失败报告/);
+  assert.doesNotMatch(panel.innerHTML, /d-att1|d-0|candidate-diff/);
+  delete task.ciFailure;
+  task.ciAttempt = 1;
+  payload.deliveries = pinned;
 
   // A prior PR run is still available when the verified pointer disappears.
   payload.mainlines.length = 0;
@@ -1900,4 +2029,141 @@ test('第二轮：同名分支本地失败独立展示，文件失败不算用�
   const clean = structuredClone(local);
   clean.files[0].success = true;
   assert.deepEqual(candidateDiff(clean, records).fixedCases.map(c => c.id), ['c.edge']);
+});
+
+test('第三轮：托管失败、重测意图和实测提交按控制端证据判定', async () => {
+  const repository = 'acme/alpha';
+  const profile = {repository, baseBranch: 'main', workflow: 'check.yml', job: 'delivery-checks', allowedPaths: ['src/']};
+  const project = {profile, state: 'active', repositoryId: 19, workflowBlob: 'f'.repeat(40)};
+  const session = {handleId: 'worker', workspaceKey: 'isolated', worktreePath: '/fixture', branch: 'topic'};
+  const registry = {get: () => project, orchestrator: {listAgentSessions: () => [session]}};
+  const context = {...session, coderHandleId: 'worker', pr: 101, sha: SHA_B, issue: 518, baseBranch: 'main',
+    delivery: {profile, managed: project}, pathPolicy: {mode: 'strict', digest: SHA_A}, ciRunId: 777, ciAttempt: 1};
+  const run = {...makeDelivery(), currentStep: 'checking_ci', externalRef: 'issue:518', context};
+  const delivery = {repository, event: 'pull_request', pr: 101, runId: '777', attempt: 1, headSha: SHA_B, baseSha: SHA_A, testedSha: SHA_M};
+  const reports = [1, 2].map(attempt => makeSnapshot({runId: 'pr-' + attempt, headSha: SHA_M,
+    ci: {trigger: attempt === 1 ? 'pull_request' : 'approved_retest', shards: 1, delivery: {...delivery, attempt}}}));
+  const data = snapshots => ({snapshots, deliveries: snapshots.map(s => bindDelivery(s, ARTIFACT_DIGEST)), issues: []});
+  const evaluate = (task, snapshots) => evaluateTaskCandidate(task, snapshots, data(snapshots));
+  for (const testedSha of [SHA_M, SHA_C]) {
+    const checks = {runId: 777, attempt: 1, verification: {...delivery, runId: 777, testedSha}};
+    const task = deliveryFromRun(run, {checkingCiStep: {status: 'completed', output: {checks}}});
+    assert.equal(task.testedSha, testedSha);
+    assert.equal(evaluate(task, reports.slice(0, 1)).validationStatus, testedSha === SHA_M ? 'passed' : 'unverified');
+  }
+  for (const triggered of [true, false, undefined]) {
+    const task = deliveryFromRun({...run, currentStep: 'rechecking'}, {recheckingStep: {
+      status: 'running', pendingOpKey: 'rerun', pendingOpMeta: {runId: 777, attempt: 2, triggered}}});
+    assert.equal(evaluate(task, reports).validationStatus, triggered ? 'passed' : 'unverified');
+    assert.notEqual(evaluate(task, reports.slice(0, 1)).validationStatus, 'passed');
+  }
+  for (const [stepId, reason] of [['checking_ci', 'ci-failed'], ['rechecking', 'rerun-failed']]) {
+    const inspect = () => readCandidateCheck({repository, branch: 'topic', base: 'main', pr: 101, sha: SHA_B, workflow: 'check.yml'},
+      {}, async () => ({workflow_runs: [{id: 777, run_attempt: stepId === 'checking_ci' ? 1 : 2, head_sha: SHA_B,
+        head_repository: {full_name: repository}, head_branch: 'topic', event: 'pull_request', status: 'completed',
+        conclusion: 'failure', name: 'checks'}]}), {requireVerification: true});
+    const github = managedGitHub(registry, {activitiesFor: () => ({inspectCandidate: inspect, inspectVerificationRerun: inspect})});
+    const checks = await github.forRun({...run, currentStep: stepId}, {stepId}).readChecks({});
+    assert.equal(checks.status, 'failed');
+    assert.equal(checks.runId, undefined);
+    const output = {verdict: 'reject-to-author', reason, checks};
+    const transition = singlePrDeliveryFlow.onTransition(run, [], [], {type: 'step.completed', stepId, output});
+    const task = deliveryFromRun({...run, currentStep: 'coding', context: {...context, ...transition.setContext, pendingFeedback: null}},
+      {events: [{eventType: 'step.completed', stepId: 'coding', data: {output: {sha: SHA_B}}},
+        {eventType: 'step.completed', stepId, data: {output}}]});
+    assert.equal(task.ciFailure, reason);
+    assert.equal(task.ciRunId, null);
+    assert.equal(evaluate(task, reports).matched, null);
+    const records = {...data(reports), work: {deliveries: [task]}};
+    assert.equal(issueTrackingPortfolio(records).triage.devFailures.length, 1);
+    assert.equal(governanceTrackingSummary(records, repository).failedDevCount, 1);
+  }
+});
+
+test('第三轮：巡检身份、差异前态、上游截断和检出证据', () => {
+  const before = makeSnapshot();
+  const after = makeSnapshot({runId: 'later', headSha: SHA_C, startedAt: '2026-12-10T05:00:00.000Z'});
+  const repository = before.catalog.repository;
+  after.catalog.cases[0].name = 'renamed';
+  const records = {snapshots: [before, after], issues: [], mainlines: [
+    {repository, status: 'verified', branch: 'main', headSha: SHA_C, observedAt: after.startedAt}]};
+  assert.match(issueTrackingPortfolio(records).triage.patrolAlerts[0].message, /用例身份变化/);
+  const failed = makeSnapshot({runId: 'failed', round: {kind: 'development', branch: 'topic'},
+    startedAt: '2026-12-10T07:00:00.000Z', statuses: {'c.edge': 'fail'}});
+  for (const [status, label] of [['pass','通过'], ['skip','跳过'], ['todo','待办'], [null,'未取证']]) {
+    if (status) after.files[0].results[1].status = status;
+    else after.files[0].results.pop();
+    assert.ok(candidateDiffPanel(candidateDiff(failed, records)).includes('由' + label + '变为失败'), label);
+  }
+  const run = {...makeDelivery(), currentStep: 'coding', context: {issue: 518, sha: SHA_B, pr: 101}};
+  for (const qualityScope of [{caseIds: ['c.edge'], truncated: true}, {truncated: true}]) {
+    assert.equal(deliveryFromRun({...run, configSnapshot: {qualityScope}}).scope.truncated, true);
+  }
+  for (const key of ['caseIds','componentIds','behaviorIds','findingIds']) {
+    const qualityScope = {[key]: ['valid', 'invalid id']};
+    const projected = deliveryFromRun({...run, configSnapshot: {qualityScope}});
+    assert.deepEqual(projected.scope[key], ['valid']);
+    assert.equal(projected.scope.truncated, true);
+    assert.equal(verifyMergedDelivery(projected, records).status, 'review');
+  }
+  assert.equal(deliveryFromRun(run, {artifacts: [{kind: 'checklist', payload: {items: [{caseIds: ['ok', null]}]}}]}).scope.truncated, true);
+  const checkout = {repository, branch: 'trunk', defaultBranch: 'trunk', checkoutRole: 'mainline-checkout',
+    observedAt: after.startedAt, syncStatus: 'synced', headSha: SHA_A, remoteHeadSha: SHA_A, ahead: 0, behind: 0};
+  assert.equal(normalizeCheckoutState(checkout).syncStatus, 'synced');
+  for (const patch of [{headSha: null}, {remoteHeadSha: SHA_C}, {ahead: 1}, {behind: null}, {syncStatus: 'diverged'}]) {
+    const row = {...checkout, ...patch};
+    assert.equal(normalizeCheckoutState(row).syncStatus, 'unknown');
+    assert.equal(localMainlineList({checkouts: {checkouts: [row]}})[0].syncStatus, 'unknown');
+  }
+});
+
+test('第三轮：工单标题、父任务阶段、实时交付定位与独立开发失败摘要', async t => {
+  const repository = 'acme/alpha';
+  const delivery = {workflowId: 'issue-518', reviewCard: {url: 'https://github.com/acme/alpha/issues/518', title: '固定标题'}};
+  const context = {issue: 518, title: 'Issue #518', delivery};
+  const run = {...makeDelivery(), currentStep: 'coding', externalRef: 'issue:518', context};
+  const task = deliveryFromRun(run, {openingStep: {status: 'completed', pendingOpMeta: null}});
+  assert.equal(task.title, '固定标题');
+  const title = row => issueTrackingPortfolio({snapshots: [], issues: [], work: {deliveries: [row]}})
+    .developingByRepo.get(repository).groups[0].title;
+  assert.equal(title(task), '#518 固定标题');
+  delivery.reviewCard.url += '1';
+  assert.equal(title(deliveryFromRun(run)), '#518');
+  for (const currentStep of ['plan', 'fork_children', 'join_children', 'aggregate', 'planning', 'forking', 'joining', 'summarizing']) {
+    const parent = deliveryFromRun({...run, flowType: 'parent-multi-agent', currentStep});
+    assert.equal(parent.step, currentStep);
+    assert.match(taskStageLabel(parent), /规划|并行|汇聚|汇总/);
+  }
+  const dir = await mkdtemp(join(tmpdir(), 'quality-live-'));
+  t.after(() => rm(dir, {recursive: true, force: true}));
+  const statePath = join(dir, 'temp.sqlite');
+  const store = openProjectStore(statePath);
+  t.after(() => store.close());
+  const source = createLiveDeliverySource({statePath});
+  t.after(() => source.close());
+  const links = {deliveries: '/xieshu/experiments/deliveries'};
+  for (const runId of ['ordinary-live', 'qc-' + 'a'.repeat(64)]) {
+    store.orchestrator.createRun({runId, repository, flowType: 'single-pr-delivery', context,
+      configSnapshot: runId.startsWith('qc-') ? {qualityTask: {repository, issue: 518}} : {}});
+    const work = deliveryFromRun(store.orchestrator.getRun(runId));
+    const target = contextLinks({...work, links}).match(/delivery=([^"&]+)/)[1];
+    assert.equal((await source.list()).find(s => s.workflowId === target)?.runId, runId);
+  }
+  assert.match(contextLinks({repository, links, deliveryWorkflowId: 'legacy'}), /delivery=legacy/);
+
+  const host = await startWorkbenchHost(qualityProfile);
+  t.after(host.dispose);
+  const centerDir = join(host.repository, 'center');
+  await mkdir(centerDir, {recursive: true});
+  const local = makeSnapshot({runId: 'topic', round: {kind: 'development', branch: 'topic'}, statuses: {'c.ok': 'fail'}});
+  delete local.catalog.quality;
+  await writeFile(join(centerDir, qualityRecordFile(repository, local.runId)), JSON.stringify(local));
+  const api = host.origin + '/xieshu/quality/api/';
+  const projects = await (await fetch(api + 'projects')).json();
+  const row = projects.projects.find(p => p.repository === repository);
+  const detail = await (await fetch(api + 'summary?repository=acme%2Falpha')).json();
+  for (const item of [row, detail]) {
+    assert.equal(item?.tracking?.failedDevCount, 1, JSON.stringify(item ?? projects));
+    assert.equal(item.tracking.mainlineVerdict, '缺证');
+  }
 });

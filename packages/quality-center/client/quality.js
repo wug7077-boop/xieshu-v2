@@ -2,9 +2,9 @@ import { registrationPlan, remediationDraft, auditProject, qualityPortfolio, ass
 import { esc, when, badge, button, select, empty, table, short, runLabel, toolbar, stat,
   tabs, navigation, governanceLink, caseRuleLinks, ruleLinksPanel, selectedRuleLinks, ruleRetest, roundSelect, mainlineNote, missingRound, capacityNotice, servicePanel, monitorPanel, overviewPanel, businessPanel, businessRetest, auditPanel, draftPanel, registrationPanel, servicesPanel } from './portfolio.js';
 import { qualityTree } from './tree.js';
-import { remediationBoard, remediationSummary, taskDraft } from './remediation.js';
+import { remediationSummary, taskDraft } from './remediation-plan.js';
 import { remediationPanel, previewCommand } from './remediation-ui.js';
-import { allRepositories, candidateDiff, dataFreshness, describeRunCandidateMatch, issueTrackingPortfolio, taskStageLabel } from './issue-tracking.js';
+import { defaultCandidateReport, remediationBoard, allRepositories, candidateDiff, dataFreshness, describeRunCandidateMatch, issueTrackingPortfolio, taskStageLabel } from './issue-tracking.js';
 import { candidateDiffPanel, developingView, freshnessBanner, historyIssuesPanel, issueContextBar, localMainlinePanel, postMergeReviewPanel, triagePanel, viewModeBar } from './issue-tracking-ui.js';
 import { businessProtection, businessSummary, regressionPlan } from './impact.js';
 import { deliveryFor, recordIssues, roundKind, roundLabels, selectQualityRuns, scopedSnapshots, projectSnapshot, featureRows, dependencyInventory, matrixCell, matrixInterfaces, versionLabel, historyEvidence } from './projection.js';
@@ -724,6 +724,21 @@ function resolveIssueContext(repository, activeRun) {
   const reviewGroups = tracking.pendingReviewByRepo.get(repository) ?? [];
   const histGroups = tracking.historyByRepo.get(repository) ?? [];
   const allGroups = [...devGroups, ...reviewGroups, ...histGroups];
+  // A URL may carry a stale ticket across history navigation. Select the
+  // owner of the pinned report before consulting any URL hints.
+  if (activeRun) {
+    const kind = roundKind(activeRun);
+    if (!['pr', 'development'].includes(kind)) return null;
+    const owners = allGroups.flatMap(group => group.items
+      .filter(item => item.candidate?.snapshots?.some(s => s.snapshot.runId === activeRun.runId))
+      .map(item => ({group, item})));
+    if (owners.length === 1) return owners[0];
+    if (kind === 'pr' || owners.length > 1) {
+      const group = allGroups.find(g => g.items.some(i => !i.task &&
+        i.candidate?.unverifiedSnapshots?.some(s => s.snapshot.runId === activeRun.runId)));
+      return group ? {group, item: group.primary} : null;
+    }
+  }
   const ticketRaw = params.get('ticket');
   const ticketNum = ticketRaw && /^[1-9]\d*$/.test(ticketRaw) ? Number(ticketRaw) : null;
   const taskParam = params.get('workTask');
@@ -745,9 +760,6 @@ function resolveIssueContext(repository, activeRun) {
   if (!group && branchParam) {
     group = allGroups.find(g => g.items.some(i => i.branch === branchParam)) ?? null;
   }
-  if (!group && activeRun && ['development', 'pr'].includes(roundKind(activeRun))) {
-    group = allGroups.find(g => g.items.some(i => i.candidate?.snapshots?.some(s => s.snapshot.runId === activeRun.runId))) ?? null;
-  }
   if (group) {
     item = (taskParam && group.items.find(i => i.task?.runId === taskParam))
       ?? (branchParam && group.items.find(i => i.branch === branchParam))
@@ -758,6 +770,8 @@ function resolveIssueContext(repository, activeRun) {
       ?? group.items[0]
       ?? null;
   }
+  if (activeRun && item?.task && !item.candidate?.unverifiedSnapshots?.some(s=>s.snapshot.runId===activeRun.runId) &&
+      (!activeRun.round?.branch || item.branch!==activeRun.round.branch)) return null;
   return group ? {group, item} : null;
 }
 
@@ -937,11 +951,9 @@ function render() {
   const explicitIssue = params.has('ticket') || params.has('workTask') || params.has('branch');
   // When entering from an Issue without an explicit runId, auto-locate the latest trusted run for that candidate.
   let effectiveParams = params;
-  if (explicitIssue && !params.has('run') && viewMode === 'developing') {
+  if (explicitIssue && !params.has('run') && viewMode === 'developing' && params.get('kind') !== 'mainline') {
     const provisional = resolveIssueContext(repo, null);
-    const defaultRun = provisional?.item?.candidate?.matched?.snapshot
-      ?? provisional?.item?.candidate?.latest?.snapshot
-      ?? provisional?.item?.candidate?.unverifiedSnapshots?.[0]?.snapshot;
+    const defaultRun = defaultCandidateReport(provisional?.item);
     if (defaultRun) {
       effectiveParams = new URLSearchParams(params);
       effectiveParams.set('run', defaultRun.runId);
@@ -951,7 +963,7 @@ function render() {
       isOverview = false;
       noteIssues(recordIssues(records, repo));
       activeIssueContext = provisional;
-      const message = provisional?.item?.task?.ciFailure ? provisional.item.candidate.matchNote : provisional ? '暂无测试，请等待该任务的测试报告。' : '未找到匹配的任务，请核对工单与任务编号。';
+      const message = provisional?.item?.task?.ciFailure ? '暂无对应失败报告。' + provisional.item.candidate.matchNote : provisional ? '暂无测试，请等待该任务的测试报告。' : '未找到匹配的任务，请核对工单与任务编号。';
       panel.innerHTML = navigation(requested ?? 'business') +
         viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(dataFreshness(records, repo), {offline: Boolean(offline)}) +
         (provisional ? issueContextBar({repository: repo, group: provisional.group,
@@ -973,7 +985,7 @@ function render() {
     return;
   }
 
-  activeIssueContext = viewMode === 'mainline' && selection.kind === 'mainline' ? null : resolveIssueContext(repo, current);
+  activeIssueContext = current ? resolveIssueContext(repo, current) : null;
   const controls = roundControls(repos);
   const repoModeBar = viewModeBar(viewMode, overviewCounts(repo)) + freshnessBanner(dataFreshness(records, repo), {offline: Boolean(offline)});
   const issueBanner = activeIssueContext
@@ -1078,6 +1090,17 @@ function navigate(changes, clear = [], replace = false) {
     next.set('run', current.runId);
     if (params.has('base')) next.set('base', params.get('base'));
   }
+  const changedRepo = changes.repo && changes.repo !== repo;
+  const changedRun = changes.run && changes.run !== current?.runId;
+  if (changedRepo || changedRun || (changes.kind && changes.kind !== selection?.kind)) {
+    const sameTask = !changedRepo && changes.run && activeIssueContext?.item?.candidate?.snapshots
+      ?.some(s => s.snapshot.runId === changes.run);
+    if (!sameTask) for (const key of issueParams) next.delete(key);
+    if (changes.run && !changes.kind && (changedRepo || changedRun)) {
+      const target = records.snapshots.find(s => s.catalog.repository === (changes.repo ?? repo) && s.runId === changes.run);
+      if (target && (changedRepo || selection?.kind !== 'all')) next.set('kind', roundKind(target));
+    }
+  }
   for (const name of clear) next.delete(name);
   for (const [key, value] of Object.entries(changes)) {
     if (value == null) next.delete(key);
@@ -1107,10 +1130,7 @@ function change(key, value) {
     if (from === location.hash) scroll();
     else window.addEventListener('hashchange',scroll,{once:true});
   }
-  else if (key === 'run') {
-    const sameTask = activeIssueContext?.item?.candidate?.snapshots?.some(s => s.snapshot.runId === value);
-    navigate(value ? {run:value} : {}, ['run','base', ...(sameTask ? [] : issueParams), ...filters]);
-  }
+  else if (key === 'run') navigate(value ? {run:value} : {}, ['run','base', ...filters]);
   else if (key === 'route') navigate({route:value},['taskGroup']);
   else if (key === 'group') navigate({group:value},['q','page','case']);
   else if (key === 'page') {
@@ -1215,7 +1235,7 @@ document.querySelector('#quality').addEventListener('click', event => {
     detail?.focus({preventScroll:true});
     if (window.innerWidth<=850) detail?.scrollIntoView({block:'start'});
   }
-  else if (action==='taskLatest') navigate({repo,tab:'remediation',kind:'mainline'},['run','base',...filters]);
+  else if (action==='taskLatest') navigate({repo,tab:'remediation',kind:'mainline'},['run','base',...issueParams,...filters]);
   else if (action==='taskFinding') {
     const group=remediationBoard(records,repo).groups.find(g=>g.findings.some(f=>f.id===value));
     navigate({tab:'remediation',taskGroup:group?.id??value},filters);

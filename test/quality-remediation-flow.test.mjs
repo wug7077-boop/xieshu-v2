@@ -143,6 +143,8 @@ test('实施通过单 PR 编排派发、独立审查、精确批准并回读合�
   assert.equal(mergedRow.mergeSha,merged);
   assert.equal(mergedRow.verification.status,'waiting');
   await f.write('retest',merged,true,60000);
+  assert.equal((await f.inspect()).tasks[0].verification.status,'review');
+  await f.write('candidate','e'.repeat(40),true,-60000);
   assert.equal((await f.inspect()).tasks[0].verification.status,'verified');
   await f.write('recurrence',merged,false,120000);
   const late=await f.inspect();
@@ -418,6 +420,7 @@ test('主线推进后按本地 Git 祖先关系复核，分叉、替换引用或
     await refreshTasks(f.base,[{repository,root,headSha}]);
     return (await f.inspect()).tasks[0].verification.status;
   }
+  await f.write('candidate','e'.repeat(40),true,-60000);
   await f.write('advanced',next,true,60000);
   assert.equal(await verify(next,f.dir),'waiting');
   assert.equal(await verify(next),'verified');

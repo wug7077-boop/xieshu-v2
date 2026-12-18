@@ -4,6 +4,7 @@ import {badge,button,empty,esc,runLabel,select,short,stat,table,toolbar,when} fr
 import {roundKind,roundLabels} from './projection.js';
 import {
   candidateStateLabels,
+  defaultCandidateReport,
   describeRunCandidateMatch,
   syncStatusLabels,
   taskStageLabel,
@@ -50,7 +51,9 @@ export function contextLinks({repository, issue, runId, pr, deliveryWorkflowId, 
       parts.push('<a class="chip" href="' + esc(links.approvals + '?' + q) + '">交付审批 ↗</a>');
     }
     if (links.deliveries === '/xieshu/experiments/deliveries') {
-      const q = new URLSearchParams({repo: repository, ...(deliveryWorkflowId ? {delivery: deliveryWorkflowId} : {})});
+      // Live delivery rows expose the kernel run ID as workflowId. Archived rows may only carry a workflow ID.
+      const delivery = safeRunId(runId) ? runId : deliveryWorkflowId;
+      const q = new URLSearchParams({repo: repository, ...(delivery ? {delivery} : {})});
       parts.push('<a class="chip" href="' + esc(links.deliveries + '?' + q) + '">交付记录 ↗</a>');
       linkedDeliveries = true;
     }
@@ -201,7 +204,8 @@ export function triagePanel(tracking, activeTriage = '') {
           return '<div class="detail"><div class="topline"><strong>' + esc(item.repository + ' · ' + item.title) + '</strong>' +
             badge(failBadge, 'bad') + '</div>' +
             '<p>' + esc([item.pr ? 'PR #' + item.pr : null, item.branch, short(item.headSha),
-              item.runId ? '轮次 ' + item.runId : 'CI #' + item.ciRunId + ' / #' + item.ciAttempt + ' 已失败，待导入失败报告',
+              item.runId ? '轮次 ' + item.runId : !item.ciRunId || !item.ciAttempt
+                ? 'CI 已失败，运行号或尝试号待核对' : 'CI #' + item.ciRunId + ' / #' + item.ciAttempt + ' 已失败，待导入失败报告',
               item.failedFileList?.length ? '失败文件 ' + item.failedFileList.join('、') : null].filter(Boolean).join(' · ')) + '</p>' +
             (cases ? '<div class="flex"><small>失败用例</small>' + cases + '</div>' : '') +
             (comps ? '<div class="flex"><small>关联组件</small>' + comps + '</div>' : '') +
@@ -241,7 +245,7 @@ export function triagePanel(tracking, activeTriage = '') {
 function developingRow(group, {links, offline}) {
   const [stateLabel, stateTone] = candidateStateLabels[group.validationStatus] ?? ['未知', 'warn'];
   const primary = group.primary;
-  const openSnap = primary.candidate.latest?.snapshot ?? primary.candidate.unverifiedSnapshots?.[0]?.snapshot ?? null;
+  const openSnap = defaultCandidateReport(primary);
   const openTarget = JSON.stringify({
     repo: group.repository,
     ticket: group.issue,
@@ -260,7 +264,7 @@ function developingRow(group, {links, offline}) {
   const branchDetails = group.items.map(item => {
     const [itemLabel, itemTone] = candidateStateLabels[item.candidate.validationStatus] ?? ['未知', 'warn'];
     const snap = item.candidate.latest?.snapshot ?? null;
-    const inspectSnap = snap ?? item.candidate.unverifiedSnapshots?.[0]?.snapshot ?? null;
+    const inspectSnap = defaultCandidateReport(item);
     const itemTarget = JSON.stringify({
       repo: group.repository,
       ticket: group.issue,
@@ -295,7 +299,7 @@ function developingRow(group, {links, offline}) {
       ].filter(Boolean).join(' · ')) + '</p>' +
       '<p>' + esc(item.candidate.matchNote) + '</p>' +
       (failedChips ? '<div class="flex"><small>失败用例</small>' + failedChips + '</div>' : '') +
-      '<div class="flex">' + button('openIssue', itemTarget, snap ? '进入该分支候选详情 →' : '查看待核对历史详情 →', 'toggle') + '</div>' +
+      '<div class="flex">' + button('openIssue', itemTarget, snap ? '进入该分支候选详情 →' : item.task?.ciFailure ? '查看失败任务 →' : '查看待核对历史详情 →', 'toggle') + '</div>' +
       contextLinks({
         repository: group.repository,
         issue: group.issue,
@@ -556,7 +560,7 @@ export function issueContextBar({repository, group, selectedItem, current, recor
           ticket: group.issue,
           workTask: branchItem.task?.runId ?? null,
           branch: branchItem.branch,
-          run: branchItem.candidate.latest?.snapshot.runId ?? branchItem.candidate.unverifiedSnapshots?.[0]?.snapshot.runId ?? null,
+          run: defaultCandidateReport(branchItem)?.runId ?? null,
         }), label, active ? 'toggle' : 'chip');
       }).join(' ') + '</div>'
     : '';
@@ -627,6 +631,8 @@ export function candidateDiffPanel(diff, {alternatives = [], selectedBaseId = ''
 
   const caseLink = c => button('case', c.id, c.id + (c.status === 'fail' ? ' · 失败' : ''), 'chip' + (c.status === 'fail' ? ' bad' : ''));
   const details = [];
+  const fromState = {pass:'通过', skip:'跳过', todo:'待办', unobserved:'未取证', incomplete:'执行不完整',
+    ambiguous:'同名歧义', 'file-failed':'文件失败'};
   if (diff.newFailedFiles?.length) {
     details.push('<div class="detail"><h4>新增失败文件 · ' + diff.newFailedFiles.length + '</h4>' +
       diff.newFailedFiles.map(file => badge(file, 'bad')).join(' ') + '</div>');
@@ -637,7 +643,7 @@ export function candidateDiffPanel(diff, {alternatives = [], selectedBaseId = ''
   }
   if (newFailures.length) {
     details.push('<div class="detail"><h4>新增失败 · ' + newFailures.length + '</h4><div class="flex">' +
-      newFailures.map(c => button('case', c.id, c.id + ' · ' + (c.kind === 'added-failed' ? '新增即失败' : '由通过变为失败'), 'chip bad')).join(' ') +
+      newFailures.map(c => button('case', c.id, c.id + ' · ' + (c.kind === 'added-failed' ? '新增即失败' : '由' + (fromState[c.fromStatus] ?? '未取证') + '变为失败'), 'chip bad')).join(' ') +
       '</div></div>');
   }
   if (addedCases.length || removedCases.length) {
@@ -650,6 +656,13 @@ export function candidateDiffPanel(diff, {alternatives = [], selectedBaseId = ''
   if (business.hasBaseline && (business.regressedFeatures.length || business.failedFeatures.length)) {
     details.push('<div class="detail"><h4>业务保护退化与失败</h4><div class="flex">' +
       business.regressedFeatures.map(f => button('tab', 'business', f.title + ' (' + f.from + ' → ' + f.to + ')', 'chip bad')).join(' ') +
+      business.failedFeatures.filter(f => !business.regressedFeatures.some(r => r.id === f.id))
+        .map(f => button('tab', 'business', f.title + ' · 失败', 'chip bad')).join(' ') +
+      '</div></div>');
+  }
+  if (business.gapFeatures?.length) {
+    details.push('<div class="detail"><h4>业务保护缺口</h4><div class="flex">' +
+      business.gapFeatures.map(f => button('tab', 'business', f.title + ' · 缺口', 'chip warn')).join(' ') +
       '</div></div>');
   }
   if (affectedComponents.length) {

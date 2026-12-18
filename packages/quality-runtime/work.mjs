@@ -28,6 +28,7 @@ const flowTypes = ['single-pr-delivery', 'parent-multi-agent', 'deploy-verify', 
 const steps = [
   'approve_investigation', 'join_investigation', 'run_investigation', 'close_topic',
   'opening', 'coding', 'reviewing', 'publishing', 'checking_ci', 'awaiting_approval', 'rechecking', 'merging',
+  'plan', 'fork_children', 'join_children', 'aggregate',
   'planning', 'forking', 'joining', 'summarizing',
   'deploy_staging', 'verify_staging', 'approve_prod', 'deploy_prod', 'verify_prod', 'rollback_staging', 'rollback_prod',
 ];
@@ -70,7 +71,8 @@ function normalizeScope(value) {
   const baseSha = value.baseSha ?? null;
   check(sourceRunId === null || id(sourceRunId));
   check(baseSha === null || sha(baseSha));
-  if (!findingIds.length && !caseIds.length && !behaviorIds.length && !componentIds.length && !sourceRunId && !baseSha) {
+  check(value.truncated == null || typeof value.truncated === 'boolean');
+  if (!value.truncated && !findingIds.length && !caseIds.length && !behaviorIds.length && !componentIds.length && !sourceRunId && !baseSha) {
     return null;
   }
   return {
@@ -125,7 +127,7 @@ export function normalizeDeliveryWork(row) {
     runId, rootRunId, parentRunId = null, repository, flowType, kind = 'delivery',
     status, step = null, issue = null, title = null, pr = null, prTitle = null,
     branch = null, baseBranch = null, sha: candidate = null, baseSha = null,
-    ciRunId = null, ciAttempt = null, ciFailure = null,
+    ciRunId = null, ciAttempt = null, ciFailure = null, testedSha = null, testedBaseSha = null, ciPending = false,
     mergeSha = null, mergeState = 'none', linkStatus = 'verified', ancestorOf = null,
     deliveryWorkflowId = null, waitKind = null, remediationTaskId = null,
     scope = null, deploy = [], createdAt, updatedAt, finishedAt = null,
@@ -138,6 +140,7 @@ export function normalizeDeliveryWork(row) {
     (branch === null || branchName(branch)) && (baseBranch === null || branchName(baseBranch)) &&
     (candidate === null || sha(candidate)) && (baseSha === null || sha(baseSha)) &&
     (ciRunId === null || positive(ciRunId)) && (ciAttempt === null || positive(ciAttempt)) &&
+    (testedSha === null || sha(testedSha)) && (testedBaseSha === null || sha(testedBaseSha)) && typeof ciPending === 'boolean' &&
     (ciFailure === null || ['ci-failed', 'rerun-failed'].includes(ciFailure)) &&
     mergeStates.includes(mergeState) && linkStatuses.includes(linkStatus) &&
     (mergeSha === null || (pr && candidate && sha(mergeSha) && mergeState === 'merged' && status === 'completed')) &&
@@ -152,7 +155,7 @@ export function normalizeDeliveryWork(row) {
   return {
     runId, rootRunId, parentRunId, repository, flowType, kind, status, step,
     issue, title, pr, prTitle, branch, baseBranch, sha: candidate, baseSha,
-    ciRunId, ciAttempt, ...(ciFailure && {ciFailure}),
+    ciRunId, ciAttempt, ...(testedSha && {testedSha}), ...(testedBaseSha && {testedBaseSha}), ...(ciPending && {ciPending}), ...(ciFailure && {ciFailure}),
     mergeSha, mergeState, linkStatus, ancestorOf, deliveryWorkflowId, waitKind,
     remediationTaskId, ...(cleanScope && {scope: cleanScope}),
     deploy: deploy.map(normalizeDeploy),
@@ -170,36 +173,46 @@ function parseIssueRef(externalRef) {
 
 function extractScopeFromRun(run, artifacts = []) {
   const qt = run.configSnapshot?.qualityTask;
-  const qs = run.configSnapshot?.qualityScope ?? run.context?.qualityScope;
   const findingIds = new Set();
   const caseIds = new Set();
   const behaviorIds = new Set();
   const componentIds = new Set();
   let sourceRunId = null;
   let baseSha = sha(run.context?.baseSha) ? run.context.baseSha : null;
-  if (qt && typeof qt === 'object') {
-    for (const item of qt.findingIds ?? []) if (id(item)) findingIds.add(item);
-    if (id(qt.sourceRunId)) sourceRunId = qt.sourceRunId;
-  }
-  if (qs && typeof qs === 'object') {
-    for (const item of qs.findingIds ?? []) if (id(item)) findingIds.add(item);
-    for (const item of qs.caseIds ?? []) if (id(item)) caseIds.add(item);
-    for (const item of qs.behaviorIds ?? []) if (id(item)) behaviorIds.add(item);
-    for (const item of qs.componentIds ?? []) if (id(item)) componentIds.add(item);
-    if (!sourceRunId && id(qs.sourceRunId)) sourceRunId = qs.sourceRunId;
-    if (!baseSha && sha(qs.baseSha)) baseSha = qs.baseSha;
-  }
-  for (const artifact of artifacts) {
-    if (artifact?.kind === 'checklist' && Array.isArray(artifact.payload?.items)) {
-      for (const item of artifact.payload.items) {
-        for (const ref of item?.caseIds ?? []) if (id(ref)) caseIds.add(ref);
-        for (const ref of item?.behaviorIds ?? []) if (id(ref)) behaviorIds.add(ref);
-        for (const ref of item?.componentIds ?? []) if (id(ref)) componentIds.add(ref);
+  let truncated = false;
+  function collect(scope) {
+    if (scope == null) return;
+    if (typeof scope !== 'object' || Array.isArray(scope) || scope.truncated) truncated = true;
+    for (const [key, target] of Object.entries({findingIds, caseIds, behaviorIds, componentIds})) {
+      const values = scope[key];
+      if (values == null) continue;
+      if (!Array.isArray(values)) { truncated = true; continue; }
+      for (const value of values) {
+        if (id(value)) target.add(value);
+        else truncated = true;
       }
     }
+    if (scope.sourceRunId != null) {
+      if (!id(scope.sourceRunId) || (sourceRunId && sourceRunId !== scope.sourceRunId)) truncated = true;
+      else sourceRunId = scope.sourceRunId;
+    }
+    if (scope.baseSha != null) {
+      if (!sha(scope.baseSha) || (baseSha && baseSha !== scope.baseSha)) truncated = true;
+      else baseSha = scope.baseSha;
+    }
+  }
+  collect(qt);
+  collect(run.configSnapshot?.qualityScope);
+  collect(run.context?.qualityScope);
+  for (const artifact of artifacts) {
+    if (artifact?.kind !== 'checklist') continue;
+    collect(artifact.payload);
+    if (Array.isArray(artifact.payload?.items)) {
+      for (const item of artifact.payload.items) collect(item);
+    } else if (artifact.payload?.items != null) truncated = true;
   }
   return normalizeScope({
-    truncated: findingIds.size > 64 || caseIds.size > 128 || behaviorIds.size > 128 || componentIds.size > 64,
+    truncated: truncated || findingIds.size > 64 || caseIds.size > 128 || behaviorIds.size > 128 || componentIds.size > 64,
     findingIds: [...findingIds].slice(0, 64),
     caseIds: [...caseIds].slice(0, 128),
     behaviorIds: [...behaviorIds].slice(0, 128),
@@ -348,7 +361,11 @@ export function deliveryFromRun(run, {
     ? plan.displayName.slice(prefix.length) : ctx.title;
   const approvedTitle = issue && decision?.repository?.toLowerCase() === repo.toLowerCase() &&
     decision.issue === issue ? decision.card?.title : null;
-  const resolvedTitle = (!planTitle || planTitle === `Issue #${issue}`) && approvedTitle ? approvedTitle : planTitle;
+  const card = ctx.delivery?.reviewCard;
+  const fixedTitle = issue && linkStatus === 'verified' &&
+    card?.url?.toLowerCase() === `https://github.com/${repo.toLowerCase()}/issues/${issue}` ? card.title : null;
+  const resolvedTitle = [planTitle, fixedTitle, approvedTitle].map(value => sanitizeLabel(value))
+    .find(value => value && value !== `Issue #${issue}` && value !== `#${issue}`);
 
   const prArtifact = artifacts.find(a => a?.kind === 'pr')?.payload;
   const pr = positive(ctx.pr) ? ctx.pr : positive(prArtifact?.pr) ? prArtifact.pr : null;
@@ -364,7 +381,13 @@ export function deliveryFromRun(run, {
   // When checking_ci or rechecking fails, single-pr-delivery resets those steps to pending
   // without bumping ctx.ciAttempt; repairHistory and run_events preserve the failure so old
   // attempt-1 green receipts can never reappear as current passed.
-  const recheckChecks = recheckingStep?.output?.checks ?? recheckingStep?.pendingOpMeta ?? null;
+  const rerun = recheckingStep?.pendingOpMeta;
+  const rerunResult = recheckingStep?.output?.checks;
+  const confirmedRerun = rerun?.triggered === true && positive(rerun.runId) && positive(rerun.attempt) &&
+    rerun.runId === ctx.ciRunId && rerun.attempt === ctx.ciAttempt + 1;
+  const recheckChecks = rerunResult ?? (confirmedRerun ? rerun : null);
+  const ciPending = !rerunResult && !confirmedRerun && Boolean(rerun || recheckingStep?.pendingOpKey ||
+    run.currentStep === 'rechecking' || ['running', 'completed'].includes(recheckingStep?.status));
   const firstChecks = checkingCiStep?.status === 'completed' ? checkingCiStep.output?.checks ?? null : null;
   const currentShaCiRepairs = candidateSha
     ? (ctx.repairHistory ?? []).filter(entry => entry?.sha === candidateSha && ['ci-failed', 'rerun-failed'].includes(entry?.reason))
@@ -379,9 +402,11 @@ export function deliveryFromRun(run, {
   let ciRunId = null;
   let ciAttempt = null;
   let ciFailure = null;
-  if (recheckChecks && (positive(recheckChecks.runId) || positive(recheckChecks.attempt))) {
-    ciRunId = positive(recheckChecks.runId) ? recheckChecks.runId : (positive(ctx.ciRunId) ? ctx.ciRunId : null);
-    ciAttempt = positive(recheckChecks.attempt) ? recheckChecks.attempt : (positive(ctx.ciAttempt) ? ctx.ciAttempt : null);
+  if (ciPending) {
+    // An intent is not a rerun receipt. Neither attempt is authoritative.
+  } else if (recheckChecks) {
+    ciRunId = positive(recheckChecks.runId) ? recheckChecks.runId : null;
+    ciAttempt = positive(recheckChecks.attempt) ? recheckChecks.attempt : null;
   } else if (firstChecks) {
     ciRunId = positive(firstChecks.runId) ? firstChecks.runId : (positive(ctx.ciRunId) ? ctx.ciRunId : null);
     ciAttempt = positive(firstChecks.attempt) ? firstChecks.attempt : (positive(ctx.ciAttempt) ? ctx.ciAttempt : null);
@@ -400,6 +425,15 @@ export function deliveryFromRun(run, {
     ciAttempt = positive(ctx.ciAttempt) ? ctx.ciAttempt : null;
   }
 
+  // Context verification belongs to the first attempt, even after a rerun.
+  const proof = !ciRunId || !ciAttempt || ciPending || ciFailure ? null : recheckChecks
+    ? rerunResult?.verification : firstChecks?.verification ?? ctx.verification;
+  if (proof) {
+    check((proof.headSha == null || proof.headSha === candidateSha) &&
+      (proof.pr == null || proof.pr === pr) &&
+      (proof.repository == null || proof.repository.toLowerCase() === repo.toLowerCase()) &&
+      (proof.runId == null || proof.runId === ciRunId) && (proof.attempt == null || proof.attempt === ciAttempt));
+  }
   let mergeSha = null;
   let mergeState = 'none';
   if (run.flowType === 'single-pr-delivery') {
@@ -421,7 +455,9 @@ export function deliveryFromRun(run, {
   const deploy = [];
   if (mergeSha) {
     for (const item of deployRuns) {
-      if (item.run.context?.targetSha === mergeSha) {
+      if (item.run.context?.targetSha === mergeSha &&
+          (item.run.repository == null || item.run.repository.toLowerCase() === repo.toLowerCase()) &&
+          (item.run.context.pr == null || item.run.context.pr === pr)) {
         deploy.push(...deployReceiptFromRun(item.run, item.steps));
       }
     }
@@ -447,6 +483,9 @@ export function deliveryFromRun(run, {
     ciRunId,
     ciAttempt,
     ciFailure,
+    ciPending,
+    testedSha: proof?.testedSha ?? null,
+    testedBaseSha: proof?.baseSha ?? null,
     mergeSha,
     mergeState,
     linkStatus,
@@ -486,7 +525,12 @@ export function normalizeCheckoutState(row) {
     (reason === null || text(reason, 240)) &&
     time(observedAt));
   // Linked worktrees or non-default branches must never claim synced/ahead/behind/diverged mainline status.
-  const effectiveSync = checkoutRole === 'mainline-checkout' && !isLinkedWorktree ? syncStatus : 'unknown';
+  const complete = checkoutRole === 'mainline-checkout' && !isLinkedWorktree && defaultBranch && branch === defaultBranch &&
+    headSha && remoteHeadSha && ahead !== null && behind !== null;
+  const expected = !complete ? 'unknown' : headSha === remoteHeadSha
+    ? (ahead === 0 && behind === 0 ? 'synced' : 'unknown')
+    : ahead > 0 ? (behind > 0 ? 'diverged' : 'ahead') : behind > 0 ? 'behind' : 'unknown';
+  const effectiveSync = expected === syncStatus ? syncStatus : 'unknown';
   return {
     repository, defaultBranch, branch, headSha, dirty, dirtyCount, isLinkedWorktree,
     checkoutRole, syncStatus: effectiveSync,

@@ -14,16 +14,16 @@ export async function renderOffline(records) {
   const governanceUrl = moduleUrl(governance);
   const portfolio = (await asset('portfolio.js')).replaceAll('./projection.js', projectionUrl);
   const portfolioUrl = moduleUrl(portfolio);
-  const remediation = (await asset('remediation.js')).replace('./projection.js',projectionUrl)
+  const remediation = (await asset('remediation-plan.js')).replace('./projection.js',projectionUrl)
     .replace('./governance.js',governanceUrl).replace('./impact.js',impactUrl);
   const remediationUrl = moduleUrl(remediation);
   const tasks = (await asset('remediation-ui.js')).replace('./portfolio.js',portfolioUrl)
-    .replace('./remediation.js',remediationUrl);
+    .replace('./remediation-plan.js',remediationUrl);
   const issueTracking = (await asset('issue-tracking.js'))
     .replace('./governance.js', governanceUrl)
     .replace('./impact.js', impactUrl)
     .replace('./projection.js', projectionUrl)
-    .replace('./remediation.js', remediationUrl);
+    .replace('./remediation-plan.js', remediationUrl);
   const issueTrackingUrl = moduleUrl(issueTracking);
   const issueTrackingUi = (await asset('issue-tracking-ui.js'))
     .replace('./portfolio.js', portfolioUrl)
@@ -31,7 +31,7 @@ export async function renderOffline(records) {
     .replace('./issue-tracking.js', issueTrackingUrl);
   const issueTrackingUiUrl = moduleUrl(issueTrackingUi);
   const script = (await asset('quality.js')).replaceAll('./projection.js', projectionUrl)
-    .replace('./remediation-ui.js',moduleUrl(tasks)).replace('./remediation.js',remediationUrl)
+    .replace('./remediation-ui.js',moduleUrl(tasks)).replace('./remediation-plan.js',remediationUrl)
     .replace('./issue-tracking.js', issueTrackingUrl).replace('./issue-tracking-ui.js', issueTrackingUiUrl)
     .replace('./governance.js', governanceUrl).replace('./portfolio.js', portfolioUrl)
     .replace('./impact.js', impactUrl).replace('./tree.js', moduleUrl(await asset('tree.js')));

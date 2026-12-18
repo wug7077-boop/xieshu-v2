@@ -87,6 +87,8 @@ export async function registerReviewed(catalog) {
     '上轮已消失的整改项在同一主线重现时撤销通过提示，调查结果不能替代主线验收');
   remediation('quality.remediation.evidence','实际复测','boundary','用例和接口新关联须有同轮通过的用例证据。',
     '补登行为和接口须有对应的新通过回执，不能只靠映射消除问题');
+  remediation('quality.remediation.mixed','混合问题逐项复核','boundary','同组每项按自身证据判定，区分复测失败、通过和缺证。',
+    '同组整改逐项显示通过、失败和缺证');
   remediation('quality.remediation.ui','办理界面','normal','只读展示归并、原问题和验收，核对筛选、转义及历史限制。',
     '整改任务页按处理方式和关键字筛选，历史轮次不生成委派材料，输出仅含安全预览');
   remediation('quality.remediation.batch','大批量补采','boundary','限制一次调查的成员数，保留问题顺序和归属。',
@@ -492,6 +494,17 @@ export async function registerReviewed(catalog) {
   issueTrack('quality.issue.unboundfailure','未绑定失败与文件失败','error',
     '同名分支的未绑定失败保留独立入口，文件失败不能证明用例修复。',
     '第二轮：同名分支本地失败独立展示，文件失败不算用例修复');
+
+  issueTrack('quality.issue.ciproof','托管 CI 失败与候选实测凭据','error',
+    '托管失败即使缺少运行号也计入任务失败，未确认重测和不同实测提交不能通过。',
+    '第三轮：托管失败、重测意图和实测提交按控制端证据判定');
+  issueTrack('quality.issue.projection','巡检、差异与证据完整性','boundary',
+    '巡检保留身份变化，差异展示真实基准状态，已截断范围与矛盾检出依据不能通过。',
+    '第三轮：巡检身份、差异前态、上游截断和检出证据');
+
+  issueTrack('quality.issue.live','实时交付记录与独立失败','normal',
+    '固定卡片提供工单标题，真实阶段与实时列表一致，独立开发失败在治理名册和详情可见。',
+    '第三轮：工单标题、父任务阶段、实时交付定位与独立开发失败摘要');
 
   const connector = 'test/im-connector.test.mjs';
   const store = suite(connector,['recordConsumedEvents'],['imconn'],'外部 IM 通知');
