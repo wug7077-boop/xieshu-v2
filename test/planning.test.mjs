@@ -163,6 +163,9 @@ test('Orca 新建独立主树，身份变化后不能向另一个聊天发送消
   const session=randomUUID(), worktree='repo::/tree';
   const calls=[];
   let place=worktree;
+  const history={orcaSessionId:session,kind:'chat',agent:'codex',state:'working',entries:[
+    {kind:'message',role:'user',text:'提问'},{kind:'message',role:'assistant',text:'回答的前半'},
+  ]};
   const native=planningOrca(async (_,args)=>{
     calls.push(args);
     const op=args.slice(0,2).join(' ');
@@ -170,6 +173,7 @@ test('Orca 新建独立主树，身份变化后不能向另一个聊天发送消
       'worktree create':{worktree:{id:worktree,repoId:'repo'},launch:{worktreeId:worktree,outcome:{kind:'structured',sessionId:session}}},
       'agent show':{orcaSessionId:session,kind:'chat',places:[{agent:'codex',worktreeId:place}]},
       'agent send':{accepted:true},
+      'agent read':history,
     })[op];
     assert.ok(result,op);
     return JSON.stringify({ok:true,result});
@@ -180,6 +184,14 @@ test('Orca 新建独立主树，身份变化后不能向另一个聊天发送消
   assert.equal(calls[0][calls[0].indexOf('--surface')+1],'chat');
   assert.ok(!calls[0].includes('--prompt'));
   await native.send(row,'第一条消息');
+  const working=await native.read(row);
+  assert.equal(working.live,'回答的前半');
+  assert.deepEqual(working.messages.map(m=>m.text),['提问']);
+  history.entries.at(-1).text='回答的前半与后半';
+  history.state='done';
+  const completed=await native.read(row);
+  assert.equal(completed.live,'');
+  assert.deepEqual(completed.messages.map(m=>m.text),['提问','回答的前半与后半']);
   place='repo::/other';
   await assert.rejects(native.send(row,'另一条消息'),/核对原任务/);
   assert.equal(calls.filter(args=>args[1]==='send').length,1);

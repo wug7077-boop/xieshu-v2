@@ -237,7 +237,7 @@ export function planningService(store, communication, {native = planningOrca(), 
     const task = get(id);
     if (!task.session) return summary(task);
     assertLive(task);
-    const job = native.read(task).then(({messages,state,limited}) => {
+    const job = native.read(task).then(({messages,state,limited,live}) => {
       const keys = messages.map(messageKey);
       const updated = store.transaction(()=>{
         const row = get(id);
@@ -262,7 +262,7 @@ export function planningService(store, communication, {native = planningOrca(), 
         db.save(row);
         return row;
       });
-      return {...summary(updated),state};
+      return {...summary(updated),state,live};
     }).finally(()=>reads.delete(id));
     reads.set(id,job);
     return job;

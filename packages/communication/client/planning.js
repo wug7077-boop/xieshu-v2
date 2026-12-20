@@ -84,6 +84,16 @@ async function home() {
 
 let doc=params.get('document') || 'main', selected=0, after=0, generation=0, stamp=0, shown='';
 const position=()=> 'planning-position:' + task + ':' + doc + ':' + selected;
+const liveMessage=document.createElement('div');
+function renderLive(text) {
+  const chat=$('messages');
+  const bottom=chat.scrollHeight-chat.scrollTop-chat.clientHeight<80;
+  if (text) {
+    renderMessage(liveMessage,{role:'assistant',text});
+    chat.append(liveMessage);
+  } else liveMessage.remove();
+  if (bottom) chat.scrollTop=chat.scrollHeight;
+}
 function render(row) {
   const {plan}=row;
   $('title').textContent=row.title;
@@ -112,7 +122,8 @@ function render(row) {
     const el=document.createElement('div');
     renderMessage(el,m);
     el.id='msg-'+m.seq;
-    chat.append(el);
+    if (liveMessage.isConnected) liveMessage.before(el);
+    else chat.append(el);
     after=m.seq;
   }
   if (bottom) chat.scrollTop=chat.scrollHeight;
@@ -213,7 +224,8 @@ async function room() {
   const events=new EventSource('api/events?task='+encodeURIComponent(task));
   events.onmessage=event=>{
     const data=JSON.parse(event.data);
-    $('connection').textContent=({offline:'离线 · 保留已保存内容',working:'正在回复',idle:'已连接'})[data.state]||'原会话';
+    $('connection').textContent=({offline:'离线 · 保留已保存内容',working:'正在回复',idle:'已连接',done:'已连接'})[data.state]||'原会话';
+    renderLive(data.live);
     if (data.stamp!==stamp) refresh();
   };
   events.onerror=()=>{$('connection').textContent='正在重新连接…';};

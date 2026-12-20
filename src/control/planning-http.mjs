@@ -50,7 +50,7 @@ export async function servePlanning({req,res,service,planning,grant,send,parts,q
   res.writeHead(200,{'Content-Type':'text/event-stream; charset=utf-8','X-Accel-Buffering':'no'});
   if (req.method === 'HEAD') return res.end();
   res.write('retry: 1800\n\n');
-  let last, tick = 0, state = '', busy = false;
+  let last, tick = 0, state = '', live = '', busy = false;
   const stop = () => {
     clearInterval(timer);
     subscriptions.delete(stop);
@@ -60,12 +60,15 @@ export async function servePlanning({req,res,service,planning,grant,send,parts,q
     try {
       if (!can(task.repository,authenticate(req.headers,service.grant))) return stop();
       const stamp = planning.change(id);
-      const value = JSON.stringify({stamp,state});
+      const value = JSON.stringify({stamp,state,live});
       if (last !== value) {res.write('data: ' + value + '\n\n');last=value;}
       if (tick % 30 === 0) res.write(': alive\n\n');
       if (tick++ % 6 === 0 && !busy && planning.get(id).phase === 'discussion') {
         busy = true;
-        planning.sync(id).then(row=>{state=row.state ?? '';},()=>{state='offline';}).finally(()=>{busy=false;});
+        planning.sync(id).then(row=>{
+          state=row.state ?? '';
+          live=row.live ?? '';
+        },()=>{state='offline';live='';}).finally(()=>{busy=false;});
       }
     } catch { stop(); }
   }
