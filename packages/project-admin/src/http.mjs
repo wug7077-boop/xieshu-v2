@@ -18,7 +18,7 @@ const files = new Map([
   ...Object.keys(hubs).map(key => [key, [key === 'issues' ? 'hub.html' : 'activity.html', 'text/html']]),
   ['system', ['projects.html', 'text/html']],
   ['activity.css', ['activity.css','text/css']],
-  ...['workspace', 'hub', 'ui', 'overview', 'activity', 'activity-live', 'activity-model', 'activity-answer', 'new-task'].map(name => [name + '.js', [name + '.js', 'text/javascript']]),
+  ...['workspace', 'hub', 'ui', 'overview', 'activity', 'activity-live', 'activity-model', 'activity-answer'].map(name => [name + '.js', [name + '.js', 'text/javascript']]),
   ['', ['projects.html', 'text/html']],
   ['projects.js', ['projects.js', 'text/javascript']],
   ['injection.js', ['injection.js', 'text/javascript']],

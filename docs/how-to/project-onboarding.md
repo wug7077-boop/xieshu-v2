@@ -124,8 +124,7 @@ npm run --silent project -- injection apply owner/repo
 xieshu status
 xieshu doctor
 xieshu injection status
-xieshu clarification start my-topic
-xieshu clarification open my-topic
+xieshu plan read --outline  # 在已有绑定的主会话中查看规划
 xieshu issue-preview 96
 xieshu governance inspect
 xieshu governance plan-adapt

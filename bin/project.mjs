@@ -71,7 +71,7 @@ const usage = `项目管理
   npm run project -- agents models --agent <claude|codex|antigravity> [--repository <owner/repo>] [--role <角色>] [--refresh]
   npm run project -- agents configure <角色> [--repository <owner/repo>] [--agent <类型>] [--model <模型 ID>] [--effort <档位>]
   npm run project -- agents reset <角色> [--repository <owner/repo>]
-  npm run project -- clarification open|start|inventory|verify|history <owner/repo> <主题>
+  npm run project -- clarification open|inventory|verify|history <owner/repo> <主题>
   npm run project -- clarification save|preview|record|agree|close <owner/repo> <主题> <输入.json|->
   npm run project -- clarification approve <owner/repo> <主题> <决定 ID> <预览版本>
   npm run project -- clarification dispatch|status <owner/repo> <主题> <决定 ID>
@@ -432,6 +432,12 @@ try {
   else if (action === 'clarification') {
     const {clarification} = await import('../src/control/requirement-clarification.mjs');
     if (target === 'release') throw new Error('请查看整版 preview 的 approvalChannel，按当前入口批准调查');
+    if (['start','save'].includes(target)) {
+      const existing = openProjectStore(await projectStorePath(), {readOnly:true});
+      try {
+        if (!existing.clarificationTopic(third,fourth)) throw Error('请在协枢工作台「新任务」中开始讨论，已有澄清主题使用 open 恢复。');
+      } finally {existing.close();}
+    }
     const argument = positionals[4];
     const count = ['open', 'start', 'inventory', 'verify', 'history'].includes(target) ? 4 : target === 'approve' ? 6 : 5;
     if (positionals.length !== count) throw new Error(usage);

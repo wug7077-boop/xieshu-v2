@@ -32,7 +32,8 @@ const optionalPages = [
   ['@xieshu-v2/quality-center', '/xieshu/quality/'],
 ];
 const hubPages = ['home','issues','approvals','system'].map(key => '/xieshu/projects/' + key);
-const allPages = [...defaultPages, ...optionalPages.map(([, page]) => page), ...hubPages, '/xieshu/config/platform'];
+const planning = '/xieshu/communication/planning';
+const allPages = [planning,...defaultPages, ...optionalPages.map(([, page]) => page), ...hubPages, '/xieshu/config/platform'];
 
 async function startHost(t, profile) {
   const host = await startWorkbenchHost(profile);
@@ -44,6 +45,11 @@ async function assertNavigation(origin, available) {
   const hub = available.includes('/xieshu/projects/');
   available = [...available,...(hub ? hubPages : []),...(available.includes('/xieshu/config/') ? ['/xieshu/config/platform'] : [])];
   const parent = hub ? {'/xieshu/observer/':'/xieshu/projects/issues', '/xieshu/gate-diagnostics/':'/xieshu/projects/system'} : {};
+  if (available.includes('/xieshu/communication/')) {
+    available.push(planning);
+    parent['/xieshu/communication/'] = planning;
+    parent['/xieshu/investigations/'] = planning;
+  }
   const menuPages = available.filter(page => !parent[page]);
   for (const page of allPages) {
     const response = await fetch(origin + page);

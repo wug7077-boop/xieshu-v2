@@ -16,7 +16,7 @@ const model = JSON.parse(readFileSync(path.join(rootDir, 'docs/explanation/desig
 test('collectArchitectureFacts extracts exact real counts from current codebase', async () => {
   const facts = await collectArchitectureFacts(rootDir);
 
-  assert.equal(facts.storage.registry.count, 44);
+  assert.equal(facts.storage.registry.count, 48);
   assert.equal(facts.storage.registry.kernelCount, 7);
   assert.ok(facts.storage.registry.tables.includes('code_governance_bindings'));
   assert.ok(facts.storage.registry.tables.includes('code_governance_waivers'));
@@ -37,7 +37,7 @@ test('collectArchitectureFacts extracts exact real counts from current codebase'
   assert.equal(facts.packages.dshBundles.length, 15);
   assert.equal(facts.packages.sharedLibraries.length, 5);
   assert.ok(facts.packages.sharedLibraries.some(pkg => pkg.name === '@xieshu-v2/quality-runtime'));
-  assert.equal(facts.routes.length, 19);
+  assert.equal(facts.routes.length, 20);
   assert.ok(facts.routes.some(route => route.href === '/xieshu/quality/' && route.label === '测试中心'));
   assert.equal(facts.workbenchCommands.length, 5);
 

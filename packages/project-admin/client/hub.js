@@ -206,8 +206,6 @@ async function load() {
   const projects = data.filter(row => belongs(repo,row.project.profile) && row.project.state !== 'removed');
   if (snapshot?.partial) error('已达到 500 条运行记录上限，当前统计仅涵盖已读取范围。');
   if (repo && !projects.length) error('未找到该受管项目，请核对链接或切换项目。');
-  const {offerNewTask} = await import('./new-task.js');
-  offerNewTask($('commands'), data);
   await issues(projects,snapshot,deliveries);
   $('progress').hidden = true;
 }

@@ -653,11 +653,3 @@ select.field {
   .wb-menu > .wb-group:first-of-type {margin-top:0;border:0;padding-top:0}
   #wb-menu-toggle:not([hidden]) + .wb-menu[hidden] {display:none}
 }
-.new-task {width:min(540px,94vw);max-height:92dvh;padding:22px;border:1px solid var(--line);border-radius:14px;color:var(--ink)}
-.new-task::backdrop {background:#142e3270}
-.new-task form,.new-task label {display:grid;gap:9px}
-.new-task h2 {margin-right:auto}
-.new-task label {font-weight:600;gap:4px}
-.new-task textarea,.new-task select {width:100%;border:1px solid var(--line-strong);padding:9px;border-radius:6px;background:white;resize:vertical;font-weight:400}
-.new-task pre {background:var(--soft);white-space:pre-wrap;overflow-wrap:anywhere;padding:12px;max-height:220px;overflow:auto}
-.new-task a.btn {margin:6px 8px 0 0}

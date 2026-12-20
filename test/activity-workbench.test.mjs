@@ -3,8 +3,6 @@ import {test} from 'node:test';
 import {projection} from '../packages/project-admin/client/overview.js';
 import {mergeHead, combine, destinations, filterEvents, seenAfter, taskKey, pickEvent} from '../packages/project-admin/client/activity-model.js';
 import {definitiveRefusal, confirmed, questionOf} from '../packages/project-admin/client/activity-answer.js';
-import {draftIssue} from '../packages/project-admin/client/new-task.js';
-import {issueCard} from '../src/domain/issue-card.mjs';
 import {withNavigation} from '../packages/workbench-shell/navigation.mjs';
 
 const item = {id:'ev-1',repository:'acme/reports',issue:34,threadId:'thread-1',requestId:'a',kind:'reply',
@@ -67,17 +65,11 @@ test('答复前确认所属项目、事项和可操作状态，只认本次操�
   assert.ok(!confirmed(receipt,second,op,{option:'是'}));
   assert.ok(!confirmed(receipt,{...item,requestId:'b'},op,{option:'是'}));
 });
-test('提出任务预填真实工单格式，超长正文保留手动复制，限定在所选仓库',()=>{
-  const task={goal:'避免重复导出',boundary:'只改查询',criteria:'只导出一次\n\n允许再次点击'};
-  const draft=draftIssue(item.repository,task);
-  assert.equal(new URL(draft.prefilled).searchParams.get('body'),draft.body);
-  const card = issueCard(item.repository,item.issue,draft);
-  assert.deepEqual(card.acceptanceItems,{AC1:'只导出一次',AC2:'允许再次点击'});
-  assert.equal(draft.url,'https://github.com/acme/reports/issues/new');
-  assert.match(draft.body,/AC1: 只导出一次\n- AC2: 允许再次点击/);
-  assert.equal(draftIssue(item.repository,{...task,goal:'长'.repeat(1800)}).prefilled,null);
-  for(const repo of ['../bad','acme/../reports','al?x/b']) assert.throws(()=>draftIssue(repo,task));
-  assert.throws(()=>draftIssue(item.repository,{...task,criteria:'   '}));
+test('新任务只从统一规划入口开始，旧对话和调查保留详情地址',()=>{
+  const page = withNavigation('<body><!-- workbench-navigation:home --></body>', ['home','planning','communication','investigations']);
+  assert.equal(page.match(/data-page="planning"/g).length,1);
+  assert.doesNotMatch(page,/data-page="(?:communication|investigations)"/);
+  assert.match(page,/href="\/xieshu\/communication\/planning"/);
 });
 test('组合工作台优先提供事件、待办、任务和项目，任务工具按需展开',()=>{
   const page = '<body><!-- workbench-navigation:home --></body>';

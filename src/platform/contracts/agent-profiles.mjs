@@ -55,6 +55,18 @@ export const AGENT_ROLE_CATALOG = Object.freeze([
     constraint: null,
   }),
   Object.freeze({
+    id: 'main',
+    name: '任务主 Agent',
+    description: '负责原会话讨论、持续维护方案和局部定稿，默认继承项目配置。',
+    scopes: Object.freeze([GLOBAL_PROFILE_SCOPE, REPOSITORY_PROFILE_SCOPE]),
+    allowedAgents: MANAGED_AGENT_IDS,
+    executionMode: 'orca-chat',
+    supportsModel: true,
+    supportsEffort: true,
+    supportsChatEfforts: true,
+    constraint: null,
+  }),
+  Object.freeze({
     id: 'lead',
     name: '多 Agent 协调',
     description: '未预设子任务时，由 Lead 只读分析目标并拆解并行子任务。',

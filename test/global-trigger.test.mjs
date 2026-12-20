@@ -241,16 +241,12 @@ test('AC3 launcher routes from a nested Git directory to the pinned registration
   assert.deepEqual(JSON.parse(active.stdout).map(row => row.project.profile.repository), [profile.repository]);
 
   putSetting(store, 'clarification.enabled', true, {repository: 'example/target'});
-  // A 显式启动沿启动器入口：识别出运行时的 Orca 会话并关联主题，返回角色与当前主题。
+  // 全局启动器已收敛到工作台，不能再为新需求创建旧澄清主题。
   const SESSION = '11111111-1111-4111-8111-111111111111';
   const inSession = (...args) => spawnSync('xieshu', args, {cwd, env: {...env, ORCA_AGENT_SESSION_ID: SESSION}, encoding: 'utf8'});
   const started = inSession('clarification', 'start', 'test-topic');
-  assert.equal(started.status, 0, started.stderr);
-  const {topic, role, sessionId, resumed} = JSON.parse(started.stdout);
-  assert.deepEqual({topic, role, sessionId, resumed}, {topic: 'test-topic', role: '协枢主 Agent · 需求澄清', sessionId: SESSION, resumed: false});
-  const clarified = run('clarification', 'open', 'test-topic');
-  assert.equal(clarified.status, 0, clarified.stderr);
-  assert.equal(JSON.parse(clarified.stdout).topic, 'test-topic');
+  assert.equal(started.status, 1);
+  assert.match(started.stderr, /新任务/);
 
   const issue = {number: 97, state: 'open', title: 'Example', html_url: 'https://github.com/example/target/issues/97',
     body: '## 目标\n实现导出\n## 范围\n导出模块\n## 验收条件\n- AC1: 导出保留标题'};

@@ -90,6 +90,7 @@ function parsePackages(rootDir) {
 function parseStorageFacts(rootDir) {
   const storeTables = [
     ...parseCreateTables(readText(rootDir, 'src/control/store/schema.mjs')),
+    ...parseCreateTables(readText(rootDir, 'src/control/store/planning.mjs')),
     ...parseCreateTables(readText(rootDir, 'src/control/store/identity.mjs')),
     ...parseCreateTables(readText(rootDir, 'src/control/store/orchestrator-store.mjs')),
   ];

@@ -76,7 +76,7 @@ export function createDaemonProxy({
 }
 
 export function createDaemonEventProxy({
-  activity = false, api = DEFAULT_API, credentialFile = process.env.XIESHU_WORKBENCH_CREDENTIAL, signal: lifecycle,
+  activity = false, planning = false, api = DEFAULT_API, credentialFile = process.env.XIESHU_WORKBENCH_CREDENTIAL, signal: lifecycle,
 }) {
   if (!isControlEnd(api)) throw new Error('控制端沟通接口地址须为本机回环地址');
   const controlOrigin = new URL(api).origin;
@@ -98,7 +98,13 @@ export function createDaemonEventProxy({
       const signal = lifecycle ? AbortSignal.any([lifecycle, connection.signal]) : connection.signal;
       const headers = { authorization: 'Bearer ' + token };
       if (req.headers['last-event-id'] !== undefined) headers['last-event-id'] = req.headers['last-event-id'];
-      const endpoint = activity ? '/v1/activity/stream' : '/v1/events';
+      let endpoint = activity ? '/v1/activity/stream' : '/v1/events';
+      if (planning) {
+        const id = new URLSearchParams(search).get('task');
+        if (!/^[a-z0-9-]{1,128}$/.test(id ?? '')) return res.writeHead(400).end();
+        endpoint = '/v1/planning/' + id + '/events';
+        search = '';
+      }
       const response = await fetch(controlOrigin + endpoint + search, {
         headers, signal, redirect: 'error', method: req.method,
       });

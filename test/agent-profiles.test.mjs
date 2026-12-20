@@ -55,7 +55,7 @@ test('profile patches validate roles, scopes, IDs and effort and clear dependent
   const patch = (input, options) => normalizeAgentProfilePatch({ role: 'review', ...input }, {
     scope: repoScope, inheritedAgent: 'claude', now: () => at, ...options,
   });
-  assert.deepEqual(AGENT_ROLE_CATALOG.map(r => r.id), ['default', 'lead', 'delivery', 'review', 'investigation', 'observer']);
+  assert.deepEqual(AGENT_ROLE_CATALOG.map(r => r.id), ['default', 'main', 'lead', 'delivery', 'review', 'investigation', 'observer']);
   assert.equal(managedAgentInfo('antigravity').supportsPreToolGuard, true);
   assert.equal(managedAgentInfo('antigravity').supportsObserverCli, true);
   assert.deepEqual(AGENT_ROLE_CATALOG.find(role => role.id === 'lead').allowedAgents, MANAGED_AGENT_IDS);

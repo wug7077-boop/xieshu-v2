@@ -13,7 +13,7 @@ import {startWorkbenchHost} from './workbench-host.mjs';
 const root = path.resolve(import.meta.dirname,'../..');
 const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 const checksByPackage = new Map([
-  ['agent-profiles',['agents']], ['ci-panorama',['ci']], ['communication',['communication']],
+  ['agent-profiles',['agents']], ['ci-panorama',['ci']], ['communication',['communication','planning']],
   ['container-config',['container-config','platform']],
   ['experiment-records',[]], ['experiment-runner',[]], ['experiment-workbench',['experiments','deliveries']],
   ['gate-diagnostics',['gate-diagnostics']], ['investigations',['investigations']],
@@ -26,7 +26,9 @@ async function checkPage(origin, key) {
   const response = await fetch(origin + route, {redirect:'error',signal:AbortSignal.timeout(5000)});
   const html = await response.text();
   const menu = /<nav\b[^>]*aria-label="工作台导航"[^>]*>([\s\S]*?)<\/nav>/.exec(html)?.[1];
-  const mounted = menu?.includes('href="' + route + '" aria-current="page"');
+  const active = ['communication','investigations'].includes(key) && menu?.includes('data-page="planning"')
+    ? entries.planning.href : route;
+  const mounted = html.includes('data-current="' + key + '"') && menu?.includes('href="' + active + '" aria-current="page"');
   if (response.status !== 200 || !response.headers.get('content-type')?.startsWith('text/html') ||
       menu === undefined || !mounted) throw new Error('工作台首页未正确加载 ' + route);
   return {path:route,status:response.status,digest:digest(html)};

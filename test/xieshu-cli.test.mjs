@@ -55,6 +55,9 @@ test('xieshu clarification uses the calling linked worktree even when project.mj
   git(foreign, 'remote', 'add', 'origin', 'https://github.com/example/foreign.git');
   fixture.setAgents([workingChat(tree, 'claude', session), workingChat(source, 'claude', other),
     workingChat(foreign, 'claude', 'ddddcccc-2222-4222-8222-222222222222')]);
+  const legacy = openProjectStore(filename);
+  legacy.putClarificationTopic({repository,topic:'origin-probe',tree:null,epoch:0,findings:[]});
+  legacy.close();
   assert.equal(json(['clarification', 'start', 'origin-probe'], {
     cwd: nested, environment: {...env, INIT_CWD: foreign},
   }).sessionId, session);

@@ -316,6 +316,20 @@ export async function runCommunicationHook({agent,eventName,payload = {},env = p
     const credential = machineCredential('agent',session,env);
     if (!credential) return {output:{}};
     connected = true;
+    if (credential.planning) {
+      const { communicationClient } = await import('./communication-http.mjs');
+      const client = communicationClient(credential.api,{timeout:4000,token:credential.token,session});
+      if (stopping) {
+        const { finalText, antigravityTurn } = await import('./communication-transcript.mjs');
+        const text = eventName !== 'Stop' ? '' : antigravity
+          ? antigravityTurn(payload,{stopping:true})?.reply : finalText(payload,agent,false);
+        const result = await client.plan({action:'stop',text});
+        if (result.unsaved) return {output:{systemMessage:'本轮改稿未保存，保留上一次完整版本。'}};
+        return {output:result.revision ? {systemMessage:'已保存规划稿第 ' + result.revision + ' 轮'} : {}};
+      }
+      const {context} = await client.plan({action:'context'});
+      return {output:formatHookOutput(agent,eventName,context)};
+    }
     let turn;
     // PreInvocation repeats before model/tool steps. Only a transcript-backed user boundary may
     // become a native user message; Orca mail remains classified by workerPromptExclusion.

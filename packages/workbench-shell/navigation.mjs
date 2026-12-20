@@ -60,6 +60,10 @@ export const entries = {
     path:
       '<circle cx="12" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><circle cx="18" cy="6" r="3"/><path d="M18 9v2c0 .6-.4 1-1 1H7c-.6 0-1-.4-1-1V9"/><path d="M12 12v3"/>',
   },
+  planning: {
+    href:'/xieshu/communication/planning', label:'新任务',
+    path:'<path d="M12 5v14M5 12h14"/>',
+  },
   communication: {
     href: '/xieshu/communication/',
     label: '任务对话',
@@ -83,12 +87,12 @@ export const entries = {
   },
 };
 
-const daily = {home: '事件流', approvals: '待我处理', orchestration: '全部任务', projects: '项目'};
+const daily = {planning:'新任务',home: '事件流', approvals: '待我处理', orchestration: '全部任务', projects: '项目'};
 const workspaceSections = [
   ['', Object.keys(daily)],
-  ['任务工具', ['issues','communication','investigations','deliveries','worktrees','observer']],
+  ['任务工具', ['issues','communication','investigations','deliveries','observer']],
   ['项目与质量', ['container-config','ci','quality','repo-governance']],
-  ['平台管理', ['platform','agents','system','gate-diagnostics','experiments']],
+  ['平台管理', ['worktrees','platform','agents','system','gate-diagnostics','experiments']],
 ];
 
 const mounted = new WeakMap();
@@ -134,7 +138,7 @@ export function readShellCss() {
 }
 
 const sections = [
-  ['', ['home']],
+  ['', ['planning','home']],
   ['项目管理', ['projects', 'container-config']],
   ['需求与执行', ['issues', 'observer', 'orchestration', 'investigations', 'communication', 'worktrees']],
   ['交付管理', ['deliveries', 'approvals', 'ci']],
@@ -149,7 +153,7 @@ export function withNavigation(html, available) {
   const mounted = new Set(available.filter(key => Object.hasOwn(entries, key)));
   const integrated = mounted.has('home');
   const home = integrated ? entries.home.href : entries[current]?.href ?? entries[available[0]]?.href ?? '/';
-  const parent = {observer: 'issues', 'gate-diagnostics': 'system'};
+  const parent = {communication:'planning',investigations:'planning',observer: 'issues', 'gate-diagnostics': 'system'};
   const active = mounted.has(parent[current]) ? parent[current] : current;
   const items = (integrated ? workspaceSections : sections).map(([name, keys]) => {
     const links = keys.filter(key => mounted.has(key) && !mounted.has(parent[key])).map(key => {
