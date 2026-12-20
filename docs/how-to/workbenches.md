@@ -37,7 +37,7 @@
 
 ### 主 Agent 的规划命令
 
-在绑定会话中使用 `xieshu plan read --outline` 查看目录、版本、消息编号和确认记录。用 `xieshu plan capture` 标记本轮即将给出的首稿，Stop Hook 取得最终答复后保存。普通提问保持原稿。其余命令的 `-` 从标准输入接收 JSON。
+在绑定会话中使用 `xieshu plan read --outline` 查看目录、版本、消息编号和确认记录。用 `xieshu plan capture` 标记本轮即将给出的首稿，Stop Hook 取得最终答复后保存。结束回执缺席时，控制端核对已完成的同轮 Orca 回复和消息原文后补存。新一轮提问不继承上轮的采集请求。普通提问保持原稿。其余命令的 `-` 从标准输入接收 JSON。
 
 ```sh
 printf '%s' '{"section":"all","document":"main"}' | xieshu plan read -

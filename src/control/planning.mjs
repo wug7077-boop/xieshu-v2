@@ -34,6 +34,8 @@ export function planningService(store, communication, {native = planningOrca(), 
   const db = store.planning;
   const jobs = new Map();
   const reads = new Map();
+  const captures = new Map();
+  let closing = false;
   const summary = t => ({id:t.id,repository:t.repository,title:t.title,issue:t.issue,updated:t.updated,
     phase:t.phase,problem:t.problem,threadId:t.threadId,agent:t.agent,revision:t.documents.main.latest,
     documents:Object.entries(t.documents).map(([name,d])=>({name,title:d.title,latest:d.latest})),
@@ -156,9 +158,12 @@ export function planningService(store, communication, {native = planningOrca(), 
       try { await native.title(row); }
       catch { edit(id,t=>{t.titlePending=true;}); }
       await firstMessage(row);
-    }).catch(() => {
+    }).catch(error => {
       if (!communication.isRegistered(db.task(id)?.repository)) return;
       edit(id,t=>{
+        if (t.pending?.key === 'launch-'+id && !t.pending.operationId && typeof error.operationId === 'string') {
+          t.pending.operationId = error.operationId;
+        }
         t.problem = t.session ? '会话待核对' : t.pending ? '建树结果待核对' : 'Orca 暂不可用，请恢复原任务';
       });
     }).finally(()=>jobs.delete(id));
@@ -205,6 +210,8 @@ export function planningService(store, communication, {native = planningOrca(), 
       if (!task.session || task.pending || task.phase !== 'discussion') throw conflict('请先核对原会话状态');
       assertLive(task);
       task.pending = {key,text};
+      // 新消息不能沿用前一轮尚未完成的采集许可。
+      delete task.capture;
       (task.echoes ??= []).push(messageKey({role:'user',text}));
       db.record(id,key,digest,{seq:db.message(id,'user',text)});
       db.save(task);
@@ -227,17 +234,58 @@ export function planningService(store, communication, {native = planningOrca(), 
       if (!row.session || row.pending) throw conflict('请先核对原会话状态');
       assertLive(row);
       row.phase = phase;
+      if (phase === 'closed') delete row.capture;
       db.record(id,key,phase,{phase});
       db.save(row);
       return summary(row);
     });
+  }
+  // 老版本 Hook 或隔离的凭据目录可能让 Stop 回执缺席。仅在 Orca 确认同一轮完成、
+  // 且归档末条和原生最终回答逐字相同时，补办本轮已请求的首稿采集。
+  function settleCapture(row,messages,final) {
+    if (!row.capture) return row;
+    const saved = db.messages(row.id);
+    const last = saved.at(-1);
+    const user = saved.findLast(m=>m.role==='user');
+    const expectedUser = row.capture === true ? saved[0]?.seq : row.capture.user;
+    if (!user || user.seq !== expectedUser || row.phase !== 'discussion' || row.documents.main.latest) {
+      delete row.capture;
+      db.save(row);
+      return row;
+    }
+    if (!final) return row;
+    const nativeUser = messages.findLast(m=>m.role==='user');
+    if (!nativeUser || last?.role !== 'assistant' || last.text !== messages.at(-1)?.text) return row;
+    const first = user.seq === saved[0].seq && fingerprint(nativeUser.text) === row.bootstrap;
+    // 早期版本只保存了布尔标记。仅在首条需求仍是唯一用户消息时接续。
+    if (row.capture === true ? !first : last.seq <= row.capture.after) return row;
+    if (!first && nativeUser.text !== user.text) return row;
+    delete row.capture;
+    db.save(row);
+    planTool(store,row.id,{action:'create',baseRevision:0,sourceMessageId:last.seq,operationKey:'capture-'+last.seq});
+    return get(row.id);
+  }
+  function watchCapture(id,attempt=0) {
+    if (closing || captures.has(id) || attempt>=80) return;
+    const timer = setTimeout(async()=>{
+      captures.delete(id);
+      try {
+        const task=get(id);
+        if (!task.capture || task.phase !== 'discussion') return;
+        await sync(id);
+        if (!get(id).capture) return;
+      } catch { /* 断线后仍可在任务页继续核对。 */ }
+      watchCapture(id,attempt+1);
+    },Math.min(3_000 + attempt*1000,15_000));
+    timer.unref();
+    captures.set(id,timer);
   }
   async function sync(id) {
     if (reads.has(id)) return reads.get(id);
     const task = get(id);
     if (!task.session) return summary(task);
     assertLive(task);
-    const job = native.read(task).then(({messages,state,limited,live}) => {
+    const job = native.read(task).then(({messages,state,limited,live,final}) => {
       const keys = messages.map(messageKey);
       const updated = store.transaction(()=>{
         const row = get(id);
@@ -245,7 +293,7 @@ export function planningService(store, communication, {native = planningOrca(), 
         const previous = row.cursor ?? [];
         let overlap = Math.min(keys.length,previous.length);
         while (overlap && !previous.slice(-overlap).every((k,i)=>keys[i]===k)) overlap--;
-        if (!keys.length || overlap === keys.length) return row;
+        if (!keys.length || overlap === keys.length) return settleCapture(row,messages,final);
         if (previous.length && !overlap && !limited) throw conflict('会话历史无法连续核对');
         if (limited && !overlap) row.limited = true;
         for (const msg of messages.slice(overlap)) {
@@ -260,7 +308,7 @@ export function planningService(store, communication, {native = planningOrca(), 
         }
         row.cursor = keys;
         db.save(row);
-        return row;
+        return settleCapture(row,messages,final);
       });
       return {...summary(updated),state,live};
     }).finally(()=>reads.delete(id));
@@ -269,7 +317,12 @@ export function planningService(store, communication, {native = planningOrca(), 
   }
   return {
     create,send,sync,start,get,lifecycle,
-    async close() {await Promise.allSettled([...jobs.values(),...reads.values()]);},
+    async close() {
+      closing = true;
+      for (const timer of captures.values()) clearTimeout(timer);
+      captures.clear();
+      await Promise.allSettled([...jobs.values(),...reads.values()]);
+    },
     list:repos => repos.flatMap(repo=>db.list(repo)).sort((a,b)=>b.updated-a.updated).map(summary),
     async adopt(input) {
       const session = normalizeSessionId(input.session);
@@ -292,10 +345,20 @@ export function planningService(store, communication, {native = planningOrca(), 
       if (input.action === 'context') return {context:planningContext(task,db,env)};
       if (input.action === 'capture') {
         if (task.documents.main.latest) throw conflict('已经有首稿');
-        edit(task.id,t=>{t.capture = true;});
+        await sync(task.id).catch(()=>{});
+        edit(task.id,t=>{
+          if (t.documents.main.latest || t.phase !== 'discussion') throw conflict('当前任务不能采集首稿');
+          const saved=db.messages(t.id);
+          const user=saved.findLast(m=>m.role==='user');
+          requirePlan(user,'未找到当前用户消息');
+          t.capture = {user:user.seq,after:saved.at(-1).seq};
+        });
+        watchCapture(task.id);
         return {capture:true};
       }
       if (input.action === 'stop') {
+        clearTimeout(captures.get(task.id));
+        captures.delete(task.id);
         const unfinished = Object.values(task.documents).some(doc=>doc.preview);
         if (unfinished) edit(task.id,row=>{for (const doc of Object.values(row.documents)) delete doc.preview;});
         if (!task.capture) {

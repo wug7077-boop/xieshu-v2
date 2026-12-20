@@ -51,7 +51,7 @@ async function fixture(t) {
     await planning.start(id);
     return id;
   };
-  t.after(async()=>{await server.close();store.close();rmSync(home,{recursive:true,force:true});});
+  t.after(async()=>{await planning.close();await server.close();store.close();rmSync(home,{recursive:true,force:true});});
   return {planning,request,agent,start,store,session,calls,messages,native,env};
 }
 
@@ -75,9 +75,10 @@ test('首发即登记，重复提交和原工单接续只启动一次，工作�
 });
 test('建树回执丢失后只回读，回复与原生会话回放去重，异载荷不复用操作键',async t=>{
   const {planning,start,calls,native,messages}=await fixture(t);
-  native.launch=async()=>{calls.push('launch');throw Error('outcome unknown');};
+  native.launch=async()=>{calls.push('launch');throw Object.assign(Error('outcome unknown'),{operationId:'op-1'});};
   const id=await start();
   assert.match(planning.snapshot(id).problem,/核对/);
+  assert.equal(planning.get(id).pending.operationId,'op-1');
   await planning.start(id);
   assert.deepEqual(calls,['launch','recover','title','send']);
   const reply={text:'继续聊',operationKey:'reply1'};
@@ -186,11 +187,13 @@ test('Orca 新建独立主树，身份变化后不能向另一个聊天发送消
   await native.send(row,'第一条消息');
   const working=await native.read(row);
   assert.equal(working.live,'回答的前半');
+  assert.equal(working.final,false);
   assert.deepEqual(working.messages.map(m=>m.text),['提问']);
   history.entries.at(-1).text='回答的前半与后半';
   history.state='done';
   const completed=await native.read(row);
   assert.equal(completed.live,'');
+  assert.equal(completed.final,true);
   assert.deepEqual(completed.messages.map(m=>m.text),['提问','回答的前半与后半']);
   place='repo::/other';
   await assert.rejects(native.send(row,'另一条消息'),/核对原任务/);
@@ -219,4 +222,67 @@ test('消息回执不明时只回读，已有用户消息不会被重复记录',
   assert.equal(planning.snapshot(id).pending,false);
   assert.equal(planning.snapshot(id).messages.filter(m=>m.text==='追问').length,1);
   assert.equal(calls.filter(name=>name==='missing').length,1);
+});
+test('空聊天凭启动回执和原树实例投递首条消息，回放不新开会话',async()=>{
+  const session=randomUUID(), tree={id:'repo::/task',repoId:'repo',instanceId:randomUUID(),comment:'xieshu-plan/example'};
+  const launch={operationId:'op-1',worktreeId:tree.id,outcome:{kind:'structured',sessionId:session}};
+  const calls=[],entries=[];
+  const native=planningOrca(async(_,args)=>{
+    const op=args.slice(0,2).join(' ');
+    calls.push(args);
+    const result={
+      'worktree create':{worktree:tree,launch},'worktree show':{worktree:tree},
+      'agent show':{orcaSessionId:session,kind:'chat',places:[]},
+      'agent read':{orcaSessionId:session,kind:'chat',agent:'codex',entries,limited:false},
+      'agent send':{accepted:true},'worktree set':{worktree:tree},
+    }[op];
+    assert.ok(result,op);
+    return JSON.stringify({ok:true,result});
+  });
+  const row={id:'example',repoId:'repo',agent:'codex',path:'/source',pending:{operationId:'op-1'}};
+  Object.assign(row,await native.recover(row));
+  assert.equal(calls[0][calls[0].indexOf('--retry-launch')+1],'op-1');
+  assert.equal(row.session,session);
+  await native.title(row);
+  await assert.rejects(native.send(row,'普通追问'),/核对原任务/);
+  row.pending={key:'first-example'};
+  await assert.rejects(native.send({...row,treeInstance:randomUUID()},'被替换的树'),/工作树身份/);
+  await native.send(row,'第一条');
+  entries.push({kind:'message',role:'user',text:'第一条'});
+  await assert.rejects(native.send(row,'旧会话'),/已有记录/);
+  assert.equal(calls.filter(args=>args[1]==='send').length,1);
+  assert.equal(calls.filter(args=>args[1]==='create').length,1);
+});
+test('明确采集后只从同轮完成的原生最终回复补存首稿，回执迟到不重复保存',async t=>{
+  const {start,native,agent,planning,messages}=await fixture(t);
+  const id=await start();
+  let final=false;
+  native.read=async()=>({state:final?'done':'working',messages:[...messages],final});
+  await agent({action:'capture'});
+  messages.push({role:'assistant',text:'正在整理'});
+  await planning.sync(id);
+  assert.equal(planning.snapshot(id).plan.latest,0);
+  messages.push({role:'assistant',text:'## 入口\n\n正式内容'});
+  await planning.sync(id);
+  assert.equal(planning.snapshot(id).plan.latest,0);
+  final=true;
+  await planning.sync(id);
+  await agent({action:'stop',text:messages.at(-1).text});
+  await planning.sync(id);
+  const saved=planning.snapshot(id);
+  assert.equal(saved.plan.text,messages.at(-1).text);
+  assert.equal(saved.plan.latest,1);
+  assert.deepEqual(saved.plan.sources,[saved.messages.at(-1).seq]);
+  assert.equal(saved.messages.length,3);
+});
+test('原生回读跨到下一轮时，不能将后续闲聊保存成首稿',async t=>{
+  const {start,native,agent,planning,messages}=await fixture(t);
+  const id=await start();
+  await agent({action:'capture'});
+  messages.push({role:'user',text:'停止改稿，随便聊聊'},{role:'assistant',text:'好的'});
+  native.read=async()=>({state:'done',messages:[...messages],final:true});
+  await planning.sync(id);
+  await agent({action:'stop',text:'好的'});
+  assert.equal(planning.get(id).capture,undefined);
+  assert.equal(planning.snapshot(id).plan.latest,0);
 });
