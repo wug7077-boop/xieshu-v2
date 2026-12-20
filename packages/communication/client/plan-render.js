@@ -61,21 +61,44 @@ function markChanges(node,old) {
   }
 }
 
-// 用下一处相同的内容块对齐相邻两版，避免一次插入让下方所有章节一起变色。
+// 以两版中都只出现一次的块作锚点，取顺序一致的最长子序列。
+// 避免新增的分隔线、示例或重复小标题把后面未修改的整章配错。
+function align(current,old) {
+  const key=node=>node.tagName+'\n'+node.textContent;
+  const unique=nodes=>{
+    const ids=new Map();
+    nodes.forEach((node,i)=>{
+      const text=key(node);
+      ids.set(text,ids.has(text)?-1:i);
+    });
+    return ids;
+  };
+  const a=unique(old), b=unique(current), tails=[];
+  for (const [text,i] of b) {
+    const j=a.get(text);
+    if (i<0 || j===undefined || j<0) continue;
+    let lo=0,hi=tails.length;
+    while (lo<hi) {
+      const mid=(lo+hi)>>>1;
+      if (tails[mid].j<j) lo=mid+1;
+      else hi=mid;
+    }
+    tails[lo]={i,j,prev:tails[lo-1]};
+  }
+  const matches=[[current.length,old.length]];
+  for (let p=tails.at(-1);p;p=p.prev) matches.push([p.i,p.j]);
+  return matches.reverse();
+}
+
 function compare(fragment,prior) {
   const current = [...fragment.children], old = [...prior.children];
-  const index = new Map();
-  for (const [n,node] of old.entries()) {
-    const key = node.outerHTML;
-    if (!index.has(key)) index.set(key,[]);
-    index.get(key).push(n);
-  }
   let a = 0, b = 0;
-  for (let i = 0; i <= current.length; i++) {
-    const match = i === current.length ? old.length : index.get(current[i].outerHTML)?.find(j=>j>=a);
-    if (match === undefined) continue;
-    while (a < match && b < i && old[a].tagName === current[b].tagName) {
+  for (const [i,match] of align(current,old)) {
+    let end=i, until=match;
+    while (end>b && until>a && old[until-1].isEqualNode(current[end-1])) {end--;until--;}
+    while (a < until && b < end && old[a].tagName === current[b].tagName) {
       const next = current[b++], prev = old[a++];
+      if (next.isEqualNode(prev)) continue;
       if (next.tagName === 'TABLE' && next.rows.length === prev.rows.length &&
         [...next.rows].every((tr,r)=>tr.cells.length === prev.rows[r].cells.length)) {
         for (const [r,tr] of [...next.rows].entries()) {
@@ -87,12 +110,12 @@ function compare(fragment,prior) {
         next.classList.add('added');
       } else markChanges(next,prev);
     }
-    while (a < match) {
+    while (a < until) {
       const removed = old[a++];
       removed.classList.add('removed');
       fragment.insertBefore(removed,current[b] ?? null);
     }
-    while (b < i) current[b++].classList.add('added');
+    while (b < end) current[b++].classList.add('added');
     a=match+1;b=i+1;
   }
 }
@@ -109,7 +132,7 @@ export function renderPlan(article,toc,plan) {
     return;
   }
   const fragment = parse(text);
-  const headings = [...fragment.querySelectorAll('h1,h2,h3,h4,h5,h6')];
+  const headings = [...fragment.children].filter(node=>/^H[1-6]$/.test(node.tagName));
   const min = Math.min(...headings.map(h=>Number(h.tagName[1])));
   for (const h of headings) {
     const title = h.textContent;
