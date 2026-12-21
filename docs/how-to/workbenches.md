@@ -49,6 +49,29 @@ printf '%s' '{"baseRevision":3,"operationKey":"confirm-example","section":"章�
 
 示例中的轮次、消息和章节编号须换成当前任务的实际值。引用原答复时使用本任务的助手消息编号。多处修改可用 `edits` 组织在同一请求中。如需调整定稿范围，用户明确同意后，修改请求带上新的用户消息编号 `changeConfirmationMessageId`。用 `plan history` 回读，`plan cancel -` 取消预览。操作回执不明时沿原键、原内容重试。选择具体文稿时传 `document`，默认 `main`。
 
+### 实施 Spec 预览
+
+在任务里直接对主 Agent 说「只把第一个场景整理成实施 Spec，先不建单」。也可以在规划稿中选一段文字，点「用选段起草 Spec」，检查输入框里的范围再发送。无需另开会话。同一任务可以有多份 Spec，各自保留轮次。
+
+- 右栏切到「实施 Spec」，选择稿件与轮次。点 AC 编号下的来源，查看原句、主 Agent 的判断、约束、反例及核查证据。定位规划原文后可以回到刚才的验收项。
+- 点「改写」只会预填消息。也可直接说「只改 AC2，补上失败场景」。普通提问不会自动改稿。工作台会把发言时的文稿名和轮次作为定位信息传给主会话。
+- 规划更新后，原句、所在行或定稿状态有变化的项目提示核对。程序不能判断所有语义影响，仍由主 Agent 核对范围和证据。讨论中的来源可用于预览。
+- 「导出正文」下载当前轮次的 Markdown，含目标、范围、可选方案、排除项和验收条件。内部核查与来源留在协枢。保存、查看和导出都不会修改规划、创建工单或启动交付。
+
+主 Agent 先用 `xieshu plan read --outline` 查来源，再用 `xieshu spec help` 查看字段。下例中的文稿、轮次和原句须替换为当前任务的真实内容。
+
+```sh
+xieshu spec list
+printf '%s' '{"id":"entry","operationKey":"entry-1","baseRevision":0,"title":"登记","goal":"能找回讨论","scope":"首次发送","items":[{"text":"可从列表找回任务","sources":[{"document":"main","revision":1,"quote":"保留任务入口"}]}]}' | xieshu spec create -
+printf '%s' '{"id":"entry","operationKey":"entry-2","baseRevision":1,"items":[{"id":"AC1","text":"重新打开列表后可以找回任务"}]}' | xieshu spec update -
+printf '%s' '{"id":"entry","ac":"AC1"}' | xieshu spec sources -
+printf '%s' '{"id":"entry"}' | xieshu spec check -
+printf '%s' '{"id":"entry"}' | xieshu spec history -
+printf '%s' '{"id":"entry","revision":1}' | xieshu spec read -
+```
+
+写入可带 `preview:true` 做无保存预检，提交时去掉此字段。每项至少一条原文依据，规划原句重复时可加 `section` 或扩大选段，引用讨论用 `{messageId,quote}`。新增项省略编号，局部更新按编号合并，删除用 `remove:["AC2"]`。有变化才增加轮次，已删除的编号不会复用。回执不明时沿原操作键和内容核对，版本冲突则先读最新轮次。
+
 ## 测试中心
 
 总览默认对齐[远程主线](quality-center.md#远程主线与轮次分类)。先核对远端分支、提交和核对时间。开发、PR、试验和未分类报告可以单独查阅。

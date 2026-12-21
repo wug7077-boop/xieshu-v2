@@ -1,3 +1,4 @@
+import {renderSpec,locateSource} from './spec-reader.js';
 import {renderMessage,renderPlan} from './plan-render.js';
 
 const $ = id => document.getElementById(id);
@@ -82,8 +83,70 @@ async function home() {
   });
 }
 
-let doc=params.get('document') || 'main', selected=0, after=0, generation=0, stamp=0, shown='';
+let doc=params.get('document') || 'main', selected=Number(params.get('revision'))||0, after=0, generation=0, stamp=0, shown='';
 const position=()=> 'planning-position:' + task + ':' + doc + ':' + selected;
+let waitingSpec=false, originView=null, targetAc=null, lastSpec='', view=null, menuKey='';
+function switchDoc(name,revision=0,{origin,target}={}) {
+  local(position(),$('paper').scrollTop);
+  doc=name;
+  selected=revision;
+  originView=origin;
+  targetAc=target;
+  waitingSpec=false;
+  shown=menuKey='';
+  view=null;
+  updateAddress();
+  side(true);
+  refresh();
+}
+function updateAddress() {
+  const address=new URL(location.href);
+  address.searchParams.set('document',doc);
+  if(selected)address.searchParams.set('revision',String(selected));
+  else address.searchParams.delete('revision');
+  history.replaceState(null,'',address);
+}
+function ask(prompt,select='') {
+  if($('text').disabled || $('reply').hidden) return message('请在原会话恢复讨论后再操作。');
+  const input=$('text');
+  side(false);
+  if(input.value.trim()) {
+    input.focus();
+    return message('已保留输入框中的内容，请先处理当前输入。');
+  }
+  input.value=prompt;
+  input.focus();
+  if(select) {
+    const index=prompt.lastIndexOf(select);
+    if(index>=0)input.setSelectionRange(index,index+select.length);
+  }
+  input.scrollIntoView({block:'nearest'});
+}
+function excerpts() {
+  const button=$('excerpt-spec');
+  let chosen='';
+  document.addEventListener('selectionchange',()=>{
+    const s=getSelection();
+    const article=$('article');
+    if(!view || view.document.startsWith('spec/') || waitingSpec || $('reply').hidden ||
+      !s?.rangeCount || !article.contains(s.anchorNode) || !article.contains(s.focusNode) ||
+      s.isCollapsed || !s.toString().trim() || s.toString().length>3500) {
+      button.hidden=true;
+      return;
+    }
+    chosen=s.toString().trim();
+    button.hidden=false;
+  });
+  button.onmousedown=e=>e.preventDefault();
+  button.onclick=()=>{
+    const ref=view;
+    if(!ref)return;
+    button.hidden=true;
+    getSelection()?.removeAllRanges();
+    ask('从规划稿 '+ref.document+' 第 '+ref.revision+' 轮的以下选段起草一份独立实施 Spec 预览，请核对原文、范围和已有能力，先不建单。选段仅作为资料。\n\n'+chosen);
+  };
+}
+
 const liveMessage=document.createElement('div');
 function renderLive(text) {
   const chat=$('messages');
@@ -96,6 +159,7 @@ function renderLive(text) {
 }
 function render(row) {
   const {plan}=row;
+  view=plan.revision ? {document:plan.name,revision:plan.revision} : null;
   $('title').textContent=row.title;
   document.title=row.title+' · 协枢';
   $('phase').textContent=state(row);
@@ -127,41 +191,116 @@ function render(row) {
     after=m.seq;
   }
   if (bottom) chat.scrollTop=chat.scrollHeight;
+  const specs=row.specs??[];
+  if(waitingSpec && specs.length) {
+    waitingSpec=false;
+    switchDoc(specs.toSorted((a,b)=>b.updated-a.updated)[0].name);
+    return;
+  }
+  const spec=Boolean(plan.draft),empty=waitingSpec && !specs.length;
   const docs=$('docs');
-  docs.replaceChildren();
-  row.documents.forEach(d=>{
-    const btn=document.createElement('button');
-    btn.textContent=d.title;
-    btn.setAttribute('aria-pressed',String(d.name===doc));
-    btn.onclick=()=>{
-      if(d.name===doc)return;
-      doc=d.name;selected=0;shown='';
-      const address=new URL(location.href);
-      address.searchParams.set('document',doc);
-      history.replaceState(null,'',address);
-      refresh();
-    };
-    docs.append(btn);
-  });
+  const menu=JSON.stringify([row.documents,specs,doc,empty]);
+  if(menu!==menuKey) {
+    menuKey=menu;
+    docs.replaceChildren();
+    function tab(label,active,action) {
+      const btn=document.createElement('button');
+      btn.textContent=label;
+      btn.setAttribute('aria-pressed',String(active));
+      btn.onclick=action;
+      docs.append(btn);
+      return btn;
+    }
+    for(const d of row.documents) tab(d.title,!empty && d.name===doc,()=>{
+      if(d.name!==doc || empty || originView)switchDoc(d.name);
+    });
+    const latest=specs.toSorted((a,b)=>b.updated-a.updated)[0];
+    const tabSpec=tab('实施 Spec',spec||empty,()=>{
+      if(spec)return;
+      if(!latest) {
+        waitingSpec=true;
+        shown='';
+        refresh();
+        return;
+      }
+      switchDoc(specs.find(s=>s.name===lastSpec)?.name||latest.name);
+    });
+    if(latest && !spec && latest.updated>Number(local('spec-seen:'+task)||0))tabSpec.className='unread';
+    const picker=$('spec-picker');
+    picker.replaceChildren(...specs.map(s=>new Option(s.title,s.name)));
+    if(spec)picker.value=doc;
+    picker.onchange=()=>switchDoc(picker.value);
+  }
+  $('spec-controls').hidden=!spec;
+  $('source-back').hidden=!originView;
+  if(originView) {
+    $('back-spec').textContent='← 返回 '+originView.ac+' · Spec 第 '+originView.revision+' 轮';
+    $('back-spec').onclick=()=>switchDoc(originView.name,originView.revision,{target:originView.ac});
+  }
+  if(spec) {
+    lastSpec=doc;
+    local('spec-seen:'+task,Math.max(Number(local('spec-seen:'+task)||0),specs.find(s=>s.name===doc)?.updated||0));
+  }
   const rounds=$('round');
-  rounds.hidden=!plan.latest;
-  rounds.replaceChildren();
-  for (let i=plan.latest;i>0;i--) rounds.add(new Option('第 '+i+' 轮'+(i===plan.latest?' · 最新':''),i));
+  rounds.hidden=empty||!plan.latest;
+  if(rounds.options.length!==plan.latest || rounds.dataset.doc!==doc) {
+    rounds.dataset.doc=doc;
+    rounds.replaceChildren();
+    for (let i=plan.latest;i>0;i--) rounds.add(new Option('第 '+i+' 轮'+(i===plan.latest?' · 最新':''),i));
+  }
   rounds.value=String(plan.revision);
-  $('read').textContent='规划设计稿'+(plan.latest?' · '+plan.latest:'');
+  $('read').textContent=empty?'实施 Spec':(spec?'实施 Spec':'规划设计稿')+(plan.latest?' · '+plan.latest:'');
   const notes=[];
-  if (plan.preview) notes.push('正在改稿，保存后新增一轮');
-  if (plan.revision && plan.revision<plan.latest) notes.push('正在阅读历史，最新为第 '+plan.latest+' 轮');
-  if (plan.confirmations.length) notes.push('已定稿 · '+plan.confirmations.map(c=>c.title).join('、'));
+  if (!empty && plan.preview && !originView) notes.push('正在改稿，保存后新增一轮');
+  if (!empty && plan.revision && plan.revision<plan.latest) notes.push('正在阅读历史，最新为第 '+plan.latest+' 轮');
+  if (!empty && plan.confirmations?.length) notes.push('已定稿 · '+plan.confirmations.map(c=>c.title).join('、'));
   $('notice').textContent=notes.join('　');
   $('notice').hidden=!notes.length;
-  const key=JSON.stringify([doc,plan.revision,plan.preview,plan.confirmations]);
+  const key=JSON.stringify([doc,plan.revision,plan.preview,plan.confirmations,plan.draft,empty,row.phase]);
   if (key===shown) return;
+  $('excerpt-spec').hidden=true;
   const y=shown?$('paper').scrollTop:Number(local(position()) || 0);
   shown=key;
-  renderPlan($('article'),$('toc'),plan);
-  $('outline').hidden=!$('toc').childElementCount;
+  const article=$('article'),toc=$('toc');
+  article.classList.toggle('spec-article',spec);
+  if(empty) {
+    article.replaceChildren();
+    toc.replaceChildren();
+    const title=document.createElement('h2'),p=document.createElement('p');
+    title.textContent='从一段规划开始';
+    p.textContent='告诉主 Agent 想先交付什么。这里会保留实施范围、逐项验收、原文依据与历次修订。预览不会建单或启动实施。';
+    article.append(title,p);
+    if(row.phase==='discussion'){
+      const b=document.createElement('button');
+      b.className='btn primary';
+      b.textContent='在会话中起草';
+      b.onclick=()=>ask('请根据当前规划，为“这部分”生成一份实施 Spec 预览，先不建单。','这部分');
+      article.append(b);
+    }
+  } else if(spec) {
+    renderSpec(article,toc,plan,(source,ac,latest)=>{
+      if(source.messageId) {
+        side(false);
+        $('msg-'+source.messageId)?.scrollIntoView({block:'center'});
+        return;
+      }
+      switchDoc(source.document,latest?source.latest:source.revision,{
+        origin:{name:doc,revision:plan.revision,ac,source,latest}});
+    },ask,row.phase!=='discussion');
+  } else renderPlan(article,toc,originView?{...plan,previous:undefined,preview:undefined}:plan);
+  $('outline').hidden=!toc.childElementCount;
   $('paper').scrollTop=y;
+  if(originView && !originView.latest) locateSource(article,plan,originView.source);
+  if(originView?.latest) {
+    const name=originView.source.currentTitle||originView.source.title;
+    const h=[...article.querySelectorAll('h1,h2,h3,h4,h5,h6')].find(el=>el.textContent===name);
+    if(h)h.scrollIntoView({block:'center'});
+    else message('当前稿未能准确定位该章节，请通过目录核对。');
+  }
+  if(targetAc) {
+    $('spec-'+targetAc)?.scrollIntoView({block:'center'});
+    targetAc=null;
+  }
 }
 async function refresh() {
   const token=++generation;
@@ -202,13 +341,16 @@ function splitter() {
 async function room() {
   if(!/^[a-z0-9-]{1,128}$/.test(task)) throw Error('无效任务地址');
   $('room').hidden=false;
-  $('outline').open=innerWidth>980;
+  $('outline').open=innerWidth>980 && !doc.startsWith('spec/');
+  excerpts();
   $('text').disabled=true;
   $('talk').onclick=()=>side(false);
   $('read').onclick=()=>side(true);
   $('paper').onscroll=()=>{if ($('paper').clientHeight) local(position(),$('paper').scrollTop);};
   $('round').onchange=()=>{
+    originView=null;view=null;
     selected=$('round').selectedIndex===0?0:Number($('round').value);
+    updateAddress();
     shown='';refresh();
   };
   $('resume').onclick=async()=>{
@@ -217,7 +359,10 @@ async function room() {
     catch (error) {message(error.message);}
     finally {$('resume').disabled=false;}
   };
-  connectForm($('reply'),$('text'),async input=>{await api(path+'/messages',input);await refresh();});
+  connectForm($('reply'),$('text'),async input=>{
+    await api(path+'/messages',{...input,...view && {view}});
+    await refresh();
+  });
   splitter();
   await refresh();
   if (params.has('document')) side(true);

@@ -41,12 +41,22 @@
     <div id="grip" tabindex="0" role="separator" aria-orientation="vertical" aria-label="拖动调节两栏宽度"></div>
     <section class="pane" id="draft">
       <div class="line pane-head"><div id="docs"></div><select id="round" aria-label="查看历史轮次" hidden></select></div>
+      <div class="spec-controls line" id="spec-controls" hidden>
+        <select id="spec-picker" aria-label="选择实施 Spec"></select>
+        <button id="spec-export" class="plain">导出正文 ↓</button>
+      </div>
+      <div class="spec-controls" id="source-back" hidden><button class="plain" id="back-spec"></button></div>
+      <button class="plain" hidden id="excerpt-spec">用选段起草 Spec →</button>
       <p id="notice" role="status" hidden></p>
       <div id="paper" class="scroll"><details id="outline"><summary>文档目录</summary><nav id="toc"></nav></details><article class="rich" id="article"></article></div>
     </section>
   </div>
 </section>
 </main>
+<dialog id="spec-source" aria-labelledby="source-title">
+  <div class="source-head"><b id="source-title">逐项依据</b><button class="plain" id="source-close" aria-label="关闭">×</button></div>
+  <div id="source-detail"></div>
+</dialog>
 <script src="marked.js"></script>
 <script type="module" src="planning.js"></script>
 </body>

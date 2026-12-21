@@ -40,7 +40,7 @@
 
 ## 任务对话
 
-主任务页在同一插件的 `planning` 路径。工作台可读取和创建 `api/planning`，按任务标识读取指定文稿及轮次，提交 `messages`、`resume` 或 `phase`。浏览器通过 `api/events?task=…` 接收变更提示，使用消息序号增量读取。控制端按仓库授权，订阅中持续复核凭据。仅原主会话可直接向控制端 `POST /v1/planning/tool` 提交规划操作，最大请求 5 MiB，单稿上限 4 MiB。工作台代理不开放此写入口。
+主任务页在同一插件的 `planning` 路径。工作台可读取和创建 `api/planning`，按任务标识读取指定文稿及轮次，提交 `messages`、`resume` 或 `phase`。浏览器通过 `api/events?task=…` 接收变更提示，使用消息序号增量读取。控制端按仓库授权，订阅中持续复核凭据。仅原主会话可直接向控制端 `POST /v1/planning/tool` 提交规划操作，最大请求 5 MiB，单稿上限 4 MiB。工作台代理不开放此写入口。用 `document=spec%2F<id>` 和可选的 `revision` 回读独立 Spec、上一轮和逐项依据。消息可附 `view` 指明该任务的文稿与轮次。Spec 写入限原主会话，草稿及来源合计最多 1 MiB。
 
 该插件为组合工作台提供 `api/activity` 与 `api/activity/stream`。后者由独立的 SSE 代理处理，插件卸载时断开订阅。历史摘要与待办从同一授权快照生成，答复仍提交到原问题。见[多端接口](workbench-activity.md)。独立项目管理页在未装配此插件时标明缺失来源。
 

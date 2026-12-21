@@ -286,3 +286,88 @@ test('原生回读跨到下一轮时，不能将后续闲聊保存成首稿',asy
   assert.equal(planning.get(id).capture,undefined);
   assert.equal(planning.snapshot(id).plan.latest,0);
 });
+
+async function specFixture(t) {
+  const f=await fixture(t);
+  const id=await f.start();
+  const text='# 首次发送\n\n首次发送时登记任务。\n\n# 找回\n\n仍是同一主会话。';
+  await f.agent({action:'create',text,baseRevision:0,operationKey:'plan-draft'});
+  const source={document:'main',revision:1,quote:'首次发送时登记任务。'};
+  const draft={action:'spec-create',id:'entry',operationKey:'entry-1',baseRevision:0,
+    title:'提交与找回',goal:'不丢首句',scope:'新任务',excluded:'实施',findings:'仅本地证据',
+    items:[{text:'能看到任务卡',sources:[source],reason:'中途可找回',counterexample:'等待期间没有卡'},
+      {text:'继续原话题',sources:[{...source,quote:'仍是同一主会话。'}]}]};
+  return {...f,id,draft,source};
+}
+
+test('Spec 使用绑定主会话和独立轮次，预检不落稿，局部修订带跨轮差异和历史',async t=>{
+  const {agent,draft,request,id,planning,calls,env}=await specFixture(t);
+  const hold=await agent({...draft,preview:true});
+  assert.equal(hold.preview,true);
+  assert.deepEqual((await agent({action:'spec-list'})).specs,[]);
+  assert.equal((await request('/tool',draft)).status,403);
+  const r=await agent(draft);
+  assert.equal(r.revision,1);
+  assert.deepEqual(await agent(draft),r);
+  await assert.rejects(agent({...draft,title:'重写'}),/操作键/);
+  const next={id:'entry',action:'spec-update',items:[{id:'AC1',text:'首次发送就能看到任务卡'}],
+    operationKey:'entry-2',baseRevision:1};
+  assert.equal((await agent(next)).revision,2);
+  assert.equal((await agent({...next,operationKey:'no-change',baseRevision:2})).changed,false);
+  await assert.rejects(agent({...next,operationKey:'stale'}),/最新轮次/);
+  const {body}=await request('/'+id+'?document=spec%2Fentry');
+  assert.equal(body.plan.latest,2);
+  assert.equal(body.plan.prior.items[0].text,draft.items[0].text);
+  assert.deepEqual(body.plan.draft.items.map(i=>i.text),['首次发送就能看到任务卡','继续原话题']);
+  assert.match(body.plan.text,/## 排除\n\n实施/);
+  assert.doesNotMatch(body.plan.text,/本地证据|可找回|source/);
+  assert.equal(body.specs[0].name,'spec/entry');
+  assert.deepEqual((await agent({action:'spec-history',id:'entry'})).history,[1,2]);
+  assert.equal((await agent({action:'spec-read',id:'entry',revision:1})).draft.items[0].text,'能看到任务卡');
+  assert.equal(planning.snapshot(id).plan.latest,1);
+  assert.deepEqual(planning.snapshot(id).plan.confirmations,[]);
+  await assert.rejects(agent({action:'update',document:'spec/entry',baseRevision:2,text:'绕过',operationKey:'overwrite'}),/规划稿/);
+  const sent={text:'只解释 AC1',operationKey:'ask-ac',view:{document:'spec/entry',revision:1}};
+  assert.equal((await request('/'+id+'/messages',sent)).status,200);
+  assert.equal((await request('/'+id+'/messages',{...sent,view:{document:'main',revision:1}})).status,409);
+  const ctx=(await runCommunicationHook({agent:'codex',env,eventName:'UserPromptSubmit',payload:{}})).output;
+  assert.match(JSON.stringify(ctx),/spec help/);
+  assert.match(JSON.stringify(ctx),/spec\/entry 第 1 轮/);
+  await agent({action:'stop',text:'说明'});
+  assert.doesNotMatch((await agent({action:'context'})).context,/发送时正在看/);
+  assert.deepEqual(calls,['launch','title','send','send']);
+  assert.equal((await request('/'+id+'/phase',{phase:'closed',operationKey:'close-spec'})).status,200);
+  assert.equal((await agent({action:'spec-read',id:'entry'})).revision,2);
+  await assert.rejects(agent({...next,baseRevision:2,operationKey:'closed-update'}),/恢复讨论/);
+});
+
+test('Spec 来源只引本任务原句，核对局部确认和规划影响，原修订与编号不可篡改',async t=>{
+  const {agent,draft,source,planning,id}=await specFixture(t);
+  const msg=planning.snapshot(id).messages[0];
+  const section=sections(planning.snapshot(id).plan.text)[0].id;
+  await agent({action:'finalize',section,baseRevision:1,operationKey:'fix-entry',confirmationMessageId:msg.seq});
+  for (const ref of [{...source,quote:'虚构'},{...source,revision:8},{messageId:9999,quote:'外部'},{...source,task:'other'}]) {
+    await assert.rejects(agent({...draft,items:[{text:'结果',sources:[ref]}]}));
+  }
+  await assert.rejects(agent({...draft,items:[{text:'遗漏来源'}]}),/依据/);
+  await assert.rejects(agent({...draft,scope:'范围\n## 目标\n覆盖'}),/预检/);
+  const saved=await agent(draft);
+  assert.deepEqual(saved.checks.unconfirmed,['AC2']);
+  await agent({action:'update',baseRevision:1,operationKey:'rename',before:'# 找回',text:'# 隔天找回'});
+  const check=()=>agent({action:'spec-check',id:'entry'});
+  assert.deepEqual((await check()).changed,[]);
+  await agent({action:'update',baseRevision:2,operationKey:'change',before:'仍是同一主会话。',text:'新建主会话。'});
+  assert.deepEqual((await check()).changed,['AC2']);
+  const old=(await agent({action:'spec-sources',id:'entry',ac:'AC2'})).items[0].sources[0];
+  assert.equal(old.quote,'仍是同一主会话。');
+  assert.equal(old.latest,3);
+  const patch={action:'spec-update',id:'entry',operationKey:'remove',baseRevision:1,
+    remove:['AC2'],items:[{text:'讨论内容可回看',sources:[{messageId:msg.seq,quote:msg.text}]}]};
+  await agent(patch);
+  assert.deepEqual((await agent({action:'spec-read',id:'entry'})).draft.items.map(i=>i.id),['AC1','AC3']);
+  await assert.rejects(agent({...patch,operationKey:'reuse-id',remove:[],baseRevision:2,
+    items:[{id:'AC2',text:'新内容',sources:[source]}]}),/重用/);
+  await agent({...draft,id:'another',operationKey:'another'});
+  assert.deepEqual((await agent({action:'spec-list'})).specs.map(s=>s.latest),[2,1]);
+  assert.equal(planning.snapshot(id).plan.latest,3);
+});

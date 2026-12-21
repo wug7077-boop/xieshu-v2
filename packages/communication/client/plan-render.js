@@ -12,7 +12,7 @@ renderer.link = function({href,tokens}) {
 };
 const options = {renderer,gfm:true,async:false};
 
-function parse(text) {
+export function parse(text) {
   const container = document.createElement('template');
   container.innerHTML = marked.parse(text,options);
   return container.content;
@@ -27,7 +27,7 @@ export function renderMessage(node,row) {
   }
 }
 
-function markChanges(node,old) {
+export function markChanges(node,old) {
   const a = old.textContent, b = node.textContent;
   if (a === b) return;
   let left = 0, right = 0;
@@ -90,7 +90,7 @@ function align(current,old) {
   return matches.reverse();
 }
 
-function compare(fragment,prior) {
+export function compare(fragment,prior) {
   const current = [...fragment.children], old = [...prior.children];
   let a = 0, b = 0;
   for (const [i,match] of align(current,old)) {

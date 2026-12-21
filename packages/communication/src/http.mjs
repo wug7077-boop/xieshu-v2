@@ -10,6 +10,7 @@ const assets = new Map([
   ['planning.js', ['planning.js','text/javascript']],
   ['planning.css', ['planning.css','text/css']],
   ['plan-render.js', ['plan-render.js','text/javascript']],
+  ['spec-reader.js', ['spec-reader.js','text/javascript']],
   ['marked.js', [new URL(markedPackage.browser,import.meta.resolve('marked/package.json')).href,'text/javascript']],
   ['communication.js', ['communication.js', 'text/javascript']],
   ['communication.css', ['communication.css', 'text/css']],
