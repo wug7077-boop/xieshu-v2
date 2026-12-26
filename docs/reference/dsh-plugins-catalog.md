@@ -46,6 +46,7 @@
 
 `@xieshu-v2/communication` bundle 注入本机 `webServer`，经 `@xieshu-v2/workbench-shell` 与 `@xieshu-v2/daemon-client` 在 `/xieshu/communication/` 提供任务对话页面（`observe`/`experiment` 默认装配，独立 profile：`--profile communication`；宿主读 `XIESHU_COMMUNICATION_API`，默认 `http://127.0.0.1:4330`）。[独立 profile](../../profiles/dsh/communication.json) · [插件入口](../../packages/communication/src/index.mjs) · [控制端接口](../../src/control/communication-http.mjs)
 
+- [立项预览](../how-to/workbenches.md#立项预览)在主任务阅读区展示拟发正文、分工和核验步骤。选择范围只预填原会话消息，预览写入沿用主会话授权。
 - **代理与鉴权边界**：页面经 `api/` 同源代理访问 4330（限定本机回环、同源 Origin、`application/json` 且 ≤ 64 KiB），代理放行服务查询、线程与事件回读、留言、超时重发、答复、调查批准（超时 195 秒），自动附加工作台用户入口身份；提交草稿、提问、撤回与确认已读仍由获授原主会话办理，控制端不可达时页面保留并提示启动命令。卸载只关路由与导航，事件与绑定留在控制端。
 - **页面呈现范围**：按仓库列出事项线程，展示启动事件、草稿版本与修改提议、请求状态、合并终态、Worker 报告、审查结论、推进态头部与异常停止卡（`agent.stopped`/`agent.paused`）、认领超时告警与「手动重发一次」，以及需求澄清的调查审批卡（同时装配 `@xieshu-v2/investigations` 时自动链接 `/xieshu/investigations/`）。从绑定起，工作台和原主会话并行受理留言、答复和调查审批；已释放且未合并的事项始终显示「本事项已释放主会话，历史仍可查看，留言已关闭。」并禁用留言框，同时隐藏告警重发按钮并停止普通旧通知投递（历史仍可查，已受理同键重试返回原回执）。历史只读验收实例与单 PR 实例可并列展示。页面按 4330 的 `capabilityLabels`、`waitingLabels` 和 `availableActions` 展示能力、等待项和可执行操作。默认守护进程按已绑定线程、仓库、工单和候选核对唯一在途 Run 的开放等待，已读状态不影响裁决。对具备权限的交付裁决下发 `decisionTarget: "orchestration"`，展示完整候选 SHA 和编排看板入口。合并批准同时展示目标 PR、匹配候选的门禁摘要与治理冲突。守护进程的旧裁决写入接口返回 410，工作台不再代理写入。页面可见时每 3 秒刷新并保留未提交输入，回执不明沿原操作键重试。
 - 时间线中的 **Worker 与独立审查运行告警**（`worker.alerted`）由 4330 核对。页面只读呈现原因和来源，不提供认领或重发操作。[查看 Orca 运行告警](../how-to/operator-communication-delegation.md#查看-orca-运行告警)

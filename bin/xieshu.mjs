@@ -20,6 +20,7 @@ const usage = `在已登记项目的 Git 工作树中使用协枢
   xieshu injection status | plan | apply [--uninstall] [--user]
   xieshu plan read|history|capture|create|append|update|finalize|cancel [--outline|-]
   xieshu spec help|list|read|history|sources|check|create|update [-]
+  xieshu launch help|list|read|history|check|create|update [-]
   xieshu clarification open|inventory|verify|history <存量主题>
   xieshu clarification save|preview|record|agree|close <主题> <输入.json|->
   xieshu clarification approve <主题> <决定 ID> <预览版本>
@@ -98,7 +99,7 @@ async function main([action, ...args]) {
   if (action === undefined || (['--help', '-h', 'help'].includes(action) && args.length === 0)) {
     return console.log(usage);
   }
-  if (action === 'plan' || action === 'spec') {
+  if (['plan','spec','launch'].includes(action)) {
     const { planCommand } = await import('../src/control/planning-cli.mjs');
     console.log(JSON.stringify(await planCommand(args,process.env,action),null,2));
     return;

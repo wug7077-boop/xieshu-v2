@@ -371,3 +371,83 @@ test('Spec 来源只引本任务原句，核对局部确认和规划影响，原
   assert.deepEqual((await agent({action:'spec-list'})).specs.map(s=>s.latest),[2,1]);
   assert.equal(planning.snapshot(id).plan.latest,3);
 });
+
+async function launchFixture(t) {
+  const f=await specFixture(t);
+  await f.agent(f.draft);
+  const launch={action:'launch-create',operationKey:'launch-initial',id:'entry',baseRevision:0,specRevision:1,
+    selected:['AC1','AC2'],reason:'按用户结果分别核对',children:[
+      {key:'A',title:'先登记',goal:'收到首句',scope:'首次发送',items:[{id:'AC1',text:'登记任务',covers:['AC1']}]},
+      {key:'B',title:'从列表恢复',goal:'回到原卡',scope:'重新打开',depends:['A'],
+        items:[{id:'AC1',text:'原卡展示原话',covers:['AC1','AC2']}]}],
+    verification:[{ac:'AC1',text:'关闭后能找到任务卡'},{ac:'AC2',text:'恢复后仍能继续讨论'}]};
+  return {...f,launch};
+}
+
+test('立项预览按主会话保存独立轮次和双向责任，浏览器只读，重放不派发',async t=>{
+  const {agent,launch,request,id,calls,planning}=await launchFixture(t);
+  const before=[...calls];
+  const simulated=await agent({...launch,preview:true});
+  assert.equal(simulated.bodies.length,3);
+  assert.deepEqual((await agent({action:'launch-list'})).launches,[]);
+  assert.equal((await request('/tool',launch)).status,403);
+  const first=await agent(launch);
+  assert.deepEqual(await agent(launch),first);
+  assert.equal(first.revision,1);
+  await assert.rejects(agent({...launch,reason:'其他理由'}),/操作键/);
+  const patch={action:'launch-update',id:'entry',baseRevision:1,specRevision:1,operationKey:'launch-patch',title:'新标题'};
+  assert.equal((await agent(patch)).revision,2);
+  assert.equal((await agent({...patch,baseRevision:2,operationKey:'launch-same'})).changed,false);
+  await assert.rejects(agent({...patch,operationKey:'launch-stale'}),/已更新/);
+  const {body:{plan,launches}}=await request('/'+id+'?document=launch%2Fentry');
+  assert.equal(launches[0].latest,2);
+  assert.equal(plan.proposal.title,'新标题');
+  assert.equal(plan.prior.title,'提交与找回');
+  assert.deepEqual(plan.stages,[['A'],['B']]);
+  assert.deepEqual(plan.coverage[0].owners,[{key:'A',id:'AC1'},{key:'B',id:'AC1'}]);
+  assert.deepEqual(plan.checks.problems,[]);
+  assert.deepEqual(plan.checks.unconfirmed,['AC1','AC2']);
+  assert.doesNotMatch(JSON.stringify(plan.bodies),/仅本地证据|首次发送时登记任务。|按用户结果分别核对/);
+  assert.match(plan.bodies[0].text,/AC2: 继续原话题/);
+  assert.equal((await agent({action:'launch-read',id:'entry',revision:1})).proposal.title,plan.prior.title);
+  assert.deepEqual((await agent({action:'launch-history',id:'entry'})).history,[1,2]);
+  assert.equal(planning.snapshot(id).plan.latest,1);
+  assert.equal((await agent({action:'spec-read',id:'entry'})).latest,1);
+  assert.deepEqual(calls,before);
+  const view={document:'launch/entry',revision:2};
+  assert.equal((await request('/'+id+'/messages',{text:'只解释拆分',operationKey:'just-ask',view})).status,200);
+  assert.match((await agent({action:'context'})).context,/launch\/entry 第 2 轮/);
+  assert.equal((await request('/'+id+'/phase',{phase:'closed',operationKey:'close-launch'})).status,200);
+  await assert.rejects(agent(patch),/恢复讨论/);
+  assert.equal((await agent({action:'launch-read',id:'entry'})).revision,2);
+});
+
+test('立项预览检查局部范围、遗漏、越界、循环和语义问题，换版须重新核对',async t=>{
+  const {agent,launch}=await launchFixture(t);
+  const first={...launch,selected:['AC2'],goal:'延续对话',scope:'恢复',title:'恢复原卡',
+    verification:[],concerns:[{kind:'暂缓',text:'包含下一阶段内容'}],
+    children:launch.children.map(c=>({...c,depends:c.key==='A'?['B']:['A'],items:[{id:'AC1',text:'这里只登记',covers:['AC1']}]}))};
+  const validation=await agent({...first,preview:true});
+  const issues=validation.checks.problems.join(' ');
+  for(const s of ['超出','没有子工单承接','依赖成环','缺少整体核验','下一阶段内容'])assert.ok(issues.includes(s),s);
+  assert.doesNotMatch(validation.bodies[0].text,/能看到任务卡/);
+  await assert.rejects(agent({...first,selected:['AC999']}),/不存在/);
+  await assert.rejects(agent({...first,publish:true}),/未知字段/);
+  await assert.rejects(agent({...first,children:[first.children[0],first.children[0]]}),/编号重复/);
+  await assert.rejects(agent({...first,children:[{...first.children[0],items:[{id:'AC1',text:'新增项',covers:['AC42']}]}]}),/不存在/);
+  const single={...first,verification:[launch.verification[1]],children:[],concerns:[]};
+  assert.deepEqual((await agent(single)).checks.problems,[]);
+  const original=await agent({action:'launch-read',id:'entry'});
+  assert.equal(original.bodies.length,1);
+  assert.deepEqual(original.coverage.map(i=>i.ac),['AC2']);
+  await agent({action:'update',operationKey:'change-plan',baseRevision:1,before:'仍是同一主会话。',text:'另开一个主会话。'});
+  const check=()=>agent({action:'launch-check',id:'entry'});
+  assert.deepEqual((await check()).changed,['AC2']);
+  await agent({action:'spec-update',id:'entry',baseRevision:1,operationKey:'change-spec',goal:'可追溯'});
+  assert.match((await check()).problems.join(),/Spec 已更新/);
+  const patch={action:'launch-update',id:'entry',baseRevision:1,specRevision:1,operationKey:'refresh-launch'};
+  await assert.rejects(agent(patch),/最新 Spec/);
+  await assert.rejects(agent({...patch,specRevision:2}),/换版/);
+  assert.equal((await agent({...single,...patch,specRevision:2})).revision,2);
+  assert.deepEqual((await agent({action:'launch-read',id:'entry',revision:1})).bodies,original.bodies);
+});
