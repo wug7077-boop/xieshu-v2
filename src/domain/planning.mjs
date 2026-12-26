@@ -37,14 +37,16 @@ function entryAction(rest,text) {
   // 明确只读或禁止发送优先于提问。即使没有绑定记录也不能借首发创建会话。
   const viewOnly=/(?:只|仅|光)(?:需|要|想)?(?:打开|定位|查看|看|读|浏览|返回|回到)|只读|read[- ]?only/i;
   const noSend=/(?:别|不用|不必|不要|无需|勿|禁止|不想|暂不|先不|不需|不再|do(?:not|n't)).{0,80}(?:发|投递|提问|打扰|联系|通知|唤醒|留言|转交|send)|不(?:发送|发消息|投递|提问)/i;
-  const readOnly=viewOnly.test(words) || noSend.test(words);
+  // “为什么不发送通知”在追问原因。同句另有“不要发送”等要求时仍优先保护只读意图。
+  const instructions=words.replace(/(?:为什么|为何|怎么)不(?=发送|发消息|投递|提问)/g,'');
+  const readOnly=viewOnly.test(words) || noSend.test(instructions);
   if (/参考|借鉴|类似|举例|比如|仿照|参照|另开|新需求|新任务/.test(words)) return {kind:'choose',readOnly};
   if (readOnly) return {kind:'locate',readOnly};
   if (/^(?:请|帮我)?(?:打开|定位|回到|返回|查看|看)(?:的)?(?:工单|发布记录|记录)?(?:可以吗|好吗)?[?？]?$/.test(words)) {
     return {kind:'locate',readOnly:true};
   }
   // 编号开头的普通陈述不等于发问。意图不明时展示选项，保留原文。
-  const request=/^(?:帮我|请)?(?:看看|查询|继续|比较|对比|解释|查一下|分析|问一下|为什么|怎么|如何|哪个|哪些|是否|什么)|^请问/;
+  const request=/^(?:帮我|请)?(?:看看|查询|继续|比较|对比|解释|查一下|分析|问一下|为什么|为何|怎么|如何|哪个|哪些|是否|什么)|^请问/;
   const addressed=/^\s*(?:#\d|https:\/\/github\.com\/|GitHub\s*#)/i.test(text);
   return {kind:request.test(words) || (addressed && /[?？]$/.test(words)) ? 'ask' : 'choose'};
 }

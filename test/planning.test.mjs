@@ -1095,7 +1095,11 @@ test('完整链接可从问题中识别项目，明确打开和裸编号只定�
   assert.equal((await open('这个需求可以参考#100')).body.choices[0].id,f.id);
   assert.deepEqual(f.calls,[...before,'send']);
   assert.equal((await open('请问 #100 的进度？')).body.asked,true);
-  assert.deepEqual(f.calls,[...before,'send','send']);
+  const reason='请问 #100 为什么不发送通知？';
+  assert.equal((await open(reason)).body.asked,true);
+  assert.equal(f.messages.at(-1).text,reason);
+  assert.equal((await open(reason+' 仅查看，不要发给 Agent。')).body.asked,undefined);
+  assert.deepEqual(f.calls,[...before,'send','send','send']);
 });
 
 test('问题重试遇到原主 Agent 回执未知，重启后不重发',async t=>{
