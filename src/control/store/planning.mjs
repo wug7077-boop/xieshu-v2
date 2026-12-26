@@ -17,6 +17,14 @@ CREATE TABLE IF NOT EXISTS planning_operations(
   task TEXT NOT NULL REFERENCES planning_tasks(id), op_key TEXT NOT NULL, digest TEXT NOT NULL,
   result TEXT NOT NULL, PRIMARY KEY(task,op_key)
 );
+CREATE TABLE IF NOT EXISTS planning_publications(
+  task TEXT NOT NULL REFERENCES planning_tasks(id), document TEXT NOT NULL, status TEXT NOT NULL,
+  version INTEGER NOT NULL, pending_op_key TEXT, data TEXT NOT NULL, PRIMARY KEY(task,document)
+);
+CREATE TABLE IF NOT EXISTS planning_publication_issues(
+  repository TEXT COLLATE NOCASE NOT NULL, number INTEGER NOT NULL, task TEXT NOT NULL, document TEXT NOT NULL,
+  PRIMARY KEY(repository,number), FOREIGN KEY(task,document) REFERENCES planning_publications(task,document)
+);
 `;
 
 export function planningStore(db) {
@@ -25,6 +33,22 @@ export function planningStore(db) {
   const changes = id => db.prepare('SELECT updated FROM planning_tasks WHERE id=?').get(id)?.updated;
   return {
     task, changes,
+    publication:(task,id)=>decode(db.prepare('SELECT data FROM planning_publications WHERE task=? AND document=?').get(task,id)),
+    pendingPublications:()=>db.prepare("SELECT task,document FROM planning_publications WHERE status IN ('publishing','waiting')").all(),
+    issueOwner:(repo,n)=>db.prepare('SELECT task,document FROM planning_publication_issues WHERE repository=? AND number=?').get(repo,n),
+    claimIssue(repo,n,task,id) {
+      db.prepare('INSERT INTO planning_publication_issues VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(repo,n,task,id);
+    },
+    savePublication(row) {
+      const {manifest:{task,id},version,status,pending_op_key}=row;
+      const data=JSON.stringify({...row,version:version+1});
+      const result=version===0
+        ? db.prepare('INSERT INTO planning_publications VALUES(?,?,?,?,?,?) ON CONFLICT DO NOTHING')
+          .run(task,id,status,1,pending_op_key??null,data)
+        : db.prepare('UPDATE planning_publications SET status=?,version=?,pending_op_key=?,data=? WHERE task=? AND document=? AND version=?')
+          .run(status,version+1,pending_op_key??null,data,task,id,version);
+      return result.changes===1;
+    },
     bySession: session => decode(db.prepare('SELECT data FROM planning_tasks WHERE session=?').get(session)),
     byIssue: (repository, issue) => decode(db.prepare('SELECT data FROM planning_tasks WHERE repository=? AND issue=?').get(repository, issue)),
     list: repository => db.prepare('SELECT data FROM planning_tasks WHERE repository=? ORDER BY updated DESC').all(repository).map(decode),

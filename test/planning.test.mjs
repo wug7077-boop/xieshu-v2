@@ -10,19 +10,22 @@ import {servePlanning} from '../src/control/planning-http.mjs';
 import {openProjectStore} from '../src/control/project-store.mjs';
 import {communicationService} from '../src/control/communication.mjs';
 import {communicationClient, listenCommunication} from '../src/control/communication-http.mjs';
-import {machineCredential,grantAccess} from '../src/control/communication-access.mjs';
+import {machineCredential,grantAccess,digest} from '../src/control/communication-access.mjs';
+import {startXieshuDaemon} from '../src/control/orchestrator/daemon.mjs';
 import {runCommunicationHook} from '../src/control/communication-hook.mjs';
 import {sections} from '../src/domain/planning.mjs';
+import {githubPublication} from '../src/github/issue-publication.mjs';
+import {issueCard} from '../src/domain/issue-card.mjs';
 
 const repository='acme/reports';
 const create={repository,text:'想让导出保留筛选条件',operationKey:'new-1'};
 
-async function fixture(t) {
+async function fixture(t,publicationRemote) {
   const home=mkdtempSync(join(tmpdir(),'planning-'));
   const session=randomUUID();
   const env={ORCA_AGENT_SESSION_ID:session,XIESHU_COMMUNICATION_HOME:home};
   const store=openProjectStore(join(home,'registry.sqlite'));
-  store.put({state:'active',profile:{repository}});
+  store.put({state:'active',repositoryId:721,profile:{repository}});
   const communication=communicationService(store);
   const calls=[],messages=[];
   const binding={session,worktree:'demo::/task',agent:'codex'};
@@ -34,7 +37,7 @@ async function fixture(t) {
     send:async(_,text)=>{calls.push('send');messages.push({role:'user',text});},
     read:async()=>({state:'idle',messages:[...messages]}),
   };
-  const planning=planningService(store,communication,{native,env,api:()=>server.url});
+  const planning=planningService(store,communication,{native,env,api:()=>server.url,publicationRemote});
   const server=await listenCommunication(communication,{port:0,planningRoute:options=>servePlanning({...options,planning})});
   const api=server.url;
   grantAccess(store,{role:'workbench',repository,env,api});
@@ -52,7 +55,7 @@ async function fixture(t) {
     return id;
   };
   t.after(async()=>{await planning.close();await server.close();store.close();rmSync(home,{recursive:true,force:true});});
-  return {planning,request,agent,start,store,session,calls,messages,native,env};
+  return {planning,request,agent,start,store,session,calls,messages,native,env,communication,credential,home};
 }
 
 test('首发即登记，重复提交和原工单接续只启动一次，工作台无改稿权限',async t=>{
@@ -287,8 +290,8 @@ test('原生回读跨到下一轮时，不能将后续闲聊保存成首稿',asy
   assert.equal(planning.snapshot(id).plan.latest,0);
 });
 
-async function specFixture(t) {
-  const f=await fixture(t);
+async function specFixture(t,remote) {
+  const f=await fixture(t,remote);
   const id=await f.start();
   const text='# 首次发送\n\n首次发送时登记任务。\n\n# 找回\n\n仍是同一主会话。';
   await f.agent({action:'create',text,baseRevision:0,operationKey:'plan-draft'});
@@ -372,8 +375,8 @@ test('Spec 来源只引本任务原句，核对局部确认和规划影响，原
   assert.equal(planning.snapshot(id).plan.latest,3);
 });
 
-async function launchFixture(t) {
-  const f=await specFixture(t);
+async function launchFixture(t,remote) {
+  const f=await specFixture(t,remote);
   await f.agent(f.draft);
   const launch={action:'launch-create',operationKey:'launch-initial',id:'entry',baseRevision:0,specRevision:1,
     selected:['AC1','AC2'],reason:'按用户结果分别核对',children:[
@@ -450,4 +453,343 @@ test('立项预览检查局部范围、遗漏、越界、循环和语义问题�
   await assert.rejects(agent({...patch,specRevision:2}),/换版/);
   assert.equal((await agent({...single,...patch,specRevision:2})).revision,2);
   assert.deepEqual((await agent({action:'launch-read',id:'entry',revision:1})).bodies,original.bodies);
+});
+
+async function publicationFixture(t,{single=false,concerns=[]}={}) {
+  const issues=new Map(),parents=new Map(),blocks=new Map(),posts=[],hooks={};
+  function insert(number,title,body) {
+    const item={number,title,body,id:99000+number,state:'open',html_url:'https://github.com/'+repository+'/issues/'+number};
+    issues.set(number,item);
+    return item;
+  }
+  const remote=githubPublication(async(repo,path,...args)=>{
+    assert.equal(repo,repository);
+    if (!path) return {id:hooks.repositoryId??721,full_name:repository};
+    const url=new URL(path,'https://github.test/');
+    const [, ,index,kind]=url.pathname.split('/'),number=Number(index);
+    const post=args.includes('POST');
+    if (post) {
+      const saved=record();
+      const step=saved.steps.find(s=>s.status==='pending');
+      posts.push({path,op:saved.pending_op_key,step:step?.op});
+      const value=name=>args.find(a=>a.startsWith(name+'='))?.slice(name.length+1);
+      if (path==='issues') {
+        const issue=insert(100+issues.size,value('title'),value('body'));
+        await hooks.created?.(issue);
+        return issue;
+      }
+      const other=Number(value(kind==='sub_issues'?'sub_issue_id':'issue_id'))-99000;
+      if (!issues.has(other) || !issues.has(number)) throw Error('bad id');
+      if (kind==='sub_issues') parents.set(other,number);
+      else if (kind==='dependencies' && path.endsWith('/blocked_by')) blocks.set(number,[...(blocks.get(number)??[]),other]);
+      else throw Error('bad relationship');
+      await hooks.added?.(number,other);
+      return issues.get(number);
+    }
+    if (!index) {
+      const size=Number(url.searchParams.get('per_page')),offset=(Number(url.searchParams.get('page'))-1)*size;
+      return (hooks.find?.()??Array.from(issues.values())).slice(offset,offset+size);
+    }
+    if (kind==='parent') {
+      if (!parents.has(number)) throw Object.assign(Error(),{stderr:'gh: Not Found (HTTP 404)'});
+      return issues.get(parents.get(number));
+    }
+    if (kind==='sub_issues') return [...parents].filter(([,p])=>p===number).map(([child])=>issues.get(child));
+    if (kind==='dependencies') return (blocks.get(number)??[]).map(n=>issues.get(n));
+    if (kind) throw Error('unexpected '+path);
+    return issues.get(number);
+  });
+  const f=await launchFixture(t,remote);
+  await f.agent({...f.launch,concerns,...(single&&{children:[]})});
+  const record=()=>f.store.planning.publication(f.id,'entry');
+  const post=(body,role)=>f.request('/'+f.id+'/publication',body,role);
+  const prepare={action:'prepare',id:'entry',revision:1,repository,reuse:[]};
+  const approve=async(reuse=[])=>{
+    const {status,body}=await post({...prepare,reuse});
+    assert.equal(status,200,JSON.stringify(body));
+    return {...prepare,reuse,action:'confirm',confirm:true,digest:body.digest,operationKey:randomUUID()};
+  };
+  const wait=async expected=>{
+    for (let i=0;i<200 && record()?.status==='publishing';i++) await new Promise(r=>setTimeout(r,10));
+    const row=record();
+    assert.equal(row?.status,expected,row?.problem);
+    assert.ok(posts.every(p=>p.op && p.op===p.step));
+    assert.equal(new Set(posts.map(p=>p.op)).size,posts.length);
+    return row;
+  };
+  const reconcile=()=>post({action:'reconcile',id:'entry',digest:record().manifest.digest});
+  return {...f,remote,insert,issues,parents,blocks,posts,hooks,record,post,prepare,approve,wait,reconcile};
+}
+
+test('发布授权只认操作者核对的最新仓库、范围与正文，换版和过期来源不写入',async t=>{
+  const f=await publicationFixture(t);
+  const approved=await f.approve();
+  assert.equal(f.record(),undefined);
+  assert.equal((await f.post(approved,'agent')).status,403);
+  await assert.rejects(f.agent({action:'launch-publish',id:'entry'}));
+  for (const patch of [{repository:'other/repo'},{confirm:false},{digest:'stale'},{revision:2},{body:'client'},
+    {reuse:[{key:'A',number:4}]},{reuse:[{key:'A',number:4},{key:'B',number:4}]}]) {
+    assert.ok((await f.post({...approved,...patch})).status>=400);
+  }
+  await f.agent({action:'launch-update',baseRevision:1,specRevision:1,id:'entry',title:'改标题',operationKey:'later'});
+  assert.equal((await f.post(approved)).status,409);
+  await f.agent({action:'update',operationKey:'change-source',baseRevision:1,before:'仍是同一主会话。',text:'换主会话。'});
+  assert.equal((await f.post({...f.prepare,revision:2})).status,409);
+  assert.equal(f.record(),undefined);
+  assert.deepEqual(f.posts,[]);
+  const g=await publicationFixture(t,{concerns:[{kind:'冲突',text:'有冲突'}]});
+  assert.equal((await g.post(g.prepare)).status,409);
+  assert.deepEqual(g.posts,[]);
+});
+
+test('单工单重复确认只写一次，正文不夹带规划，能从原任务回读正文差异',async t=>{
+  const f=await publicationFixture(t,{single:true});
+  const before=f.calls.slice(),approved=await f.approve();
+  const results=await Promise.all([f.post(approved),f.post({...approved,operationKey:'double-click'})]);
+  assert.deepEqual(results.map(r=>r.status),[200,200]);
+  const row=await f.wait('verified');
+  assert.equal(row.pending_op_key,null);
+  assert.equal(f.posts.length,1);
+  const issue=f.issues.get(100);
+  assert.equal(issue.body,row.manifest.cards[0].body);
+  assert.doesNotMatch(issue.body,/仅本地证据|仍是同一主会话|分别核对|Spec 待核实/);
+  assert.equal(issueCard(repository,100,issue).acceptanceItems.AC2,'继续原话题');
+  assert.equal((await f.post(approved)).body.status,'verified');
+  const pub=(await f.request('/'+f.id+'?document=launch%2Fentry')).body.plan.publication;
+  assert.equal(pub.steps[0].url,issue.html_url);
+  assert.deepEqual((await f.agent({action:'launch-read',id:'entry'})).publication,pub);
+  assert.throws(()=>f.planning.create({...create,text:'继续 #100',operationKey:'resume-from-issue'}),/重复登记/);
+  assert.deepEqual(f.calls,before);
+  issue.body='不同的正文';
+  await f.reconcile();
+  const diff=await f.wait('conflict');
+  assert.equal(diff.difference.actual,'不同的正文');
+  assert.deepEqual(diff.difference.ac,['AC1','AC2']);
+  assert.equal(f.posts.length,1);
+});
+
+test('复用工单拒绝错仓、关闭、PR、占用和已有其他父级，复用成功不覆盖正文',async t=>{
+  const f=await publicationFixture(t,{single:true});
+  const doc=await f.agent({action:'launch-read',id:'entry'});
+  const issue=f.insert(12,doc.proposal.title,doc.bodies[0].text);
+  const reuse=[{key:'',number:12}];
+  for (const patch of [{state:'closed'},{pull_request:{}},{html_url:'https://github.com/other/repo/issues/12'},
+    {number:25},{body:'内容不一致'},{title:'不同标题'}]) {
+    f.issues.set(12,{...issue,...patch});
+    assert.equal((await f.post({...f.prepare,reuse})).status,409);
+  }
+  f.issues.set(12,issue);
+  f.insert(28,'其他','');
+  f.parents.set(12,28);
+  assert.equal((await f.post({...f.prepare,reuse})).status,409);
+  f.parents.clear();
+  f.store.planning.save({id:'another',repository,issue:33});
+  assert.equal((await f.post({...f.prepare,reuse:[{key:'',number:33}]})).status,409);
+  const approved=await f.approve(reuse);
+  assert.equal((await f.post(approved)).status,200);
+  const row=await f.wait('verified');
+  assert.equal(row.steps[0].number,12);
+  assert.deepEqual(f.posts,[]);
+});
+
+test('父子与阻塞关系逐条按数据库 ID 写入并回读，已有关系不重复，漂移不自动修复',async t=>{
+  const f=await publicationFixture(t);
+  const doc=await f.agent({action:'launch-read',id:'entry'});
+  f.insert(5,doc.proposal.title,doc.bodies[0].text);
+  f.insert(6,doc.proposal.children[0].title,doc.bodies[1].text);
+  f.parents.set(6,5);
+  const approved=await f.approve([{key:'',number:5},{key:'A',number:6}]);
+  f.hooks.added=()=>{throw Error('connection lost');};
+  await f.post(approved);
+  const row=await f.wait('verified');
+  assert.deepEqual(f.posts.map(p=>p.path),['issues','issues/5/sub_issues','issues/102/dependencies/blocked_by']);
+  assert.equal(f.parents.get(102),5);
+  assert.deepEqual(f.blocks.get(102),[6]);
+  assert.equal(row.steps.length,6);
+  f.blocks.clear();
+  await f.reconcile();
+  const diff=await f.wait('conflict');
+  assert.equal(diff.difference.field,'阻塞依赖');
+  assert.deepEqual(diff.difference.ac,['AC1','AC2']);
+  assert.equal(f.posts.length,3);
+});
+
+test('建单回执丢失后零个或多个候选只回读，重启后唯一匹配再接续其余步骤',async t=>{
+  const f=await publicationFixture(t);
+  const approved=await f.approve();
+  f.hooks.created=()=>{throw Error('lost');};
+  f.hooks.find=()=>[];
+  await f.post(approved);
+  const first=await f.wait('waiting');
+  assert.equal(first.pending_op_key,first.steps[0].op);
+  assert.equal(f.posts.length,1);
+  f.hooks.find=()=>Array.from({length:16},(_,i)=>i===0||i===15?f.issues.get(100):{});
+  await f.reconcile();
+  assert.match((await f.wait('waiting')).problem,/多个工单/);
+  assert.equal(f.posts.length,1);
+  await f.planning.close();
+  delete f.hooks.find;
+  const resumed=planningService(f.store,f.communication,{publicationRemote:f.remote});
+  resumed.recoverPublications();
+  const final=await f.wait('verified');
+  await resumed.close();
+  assert.equal(final.pending_op_key,null);
+  assert.equal(f.posts.length,6);
+  assert.equal(f.issues.size,3);
+  assert.equal(final.manifest.digest,first.manifest.digest);
+});
+
+test('部分完成后范围变化冻结余下写入，保留已核实的工单与批准版本',async t=>{
+  const f=await publicationFixture(t);
+  f.hooks.created=()=>f.agent({action:'launch-update',id:'entry',baseRevision:1,specRevision:1,
+    operationKey:'different-goal',goal:'新的目标'});
+  await f.post(await f.approve());
+  const row=await f.wait('conflict');
+  assert.equal(row.steps[0].status,'done');
+  assert.equal(row.steps[1].status,'planned');
+  assert.equal(row.pending_op_key,null);
+  assert.equal(row.manifest.revision,1);
+  assert.equal(f.posts.length,1);
+  await f.reconcile();
+  await f.wait('conflict');
+  assert.equal(f.posts.length,1);
+});
+
+test('确认后第三张工单和第一条关系分别中断，原操作可核实时只接续未发部分',async t=>{
+  const f=await publicationFixture(t);
+  const has=f.remote.has;
+  let delayed=false;
+  f.hooks.created=issue=>{if(issue.number===102) throw Error('lost issue');};
+  f.hooks.added=()=>{delayed=true;throw Error('lost edge');};
+  f.remote.has=async (...args)=>delayed?false:has(...args);
+  await f.post(await f.approve());
+  const pending=await f.wait('waiting');
+  assert.equal(pending.pending_op_key,pending.steps[3].op);
+  assert.equal(f.posts.length,4);
+  assert.ok(pending.steps.slice(0,3).every(s=>s.status==='done'));
+  await f.reconcile();
+  await f.wait('waiting');
+  assert.equal(f.posts.length,4);
+  delete f.hooks.added;
+  delayed=false;
+  await f.reconcile();
+  const row=await f.wait('verified');
+  assert.equal(f.posts.length,6);
+  assert.ok(row.steps.every(s=>s.status==='done'));
+  assert.equal(row.pending_op_key,null);
+});
+
+test('仓库同名换 ID、在途 Run 和其他容器占用都不允许发单，重复确认键不可跨清单复用',async t=>{
+  const f=await publicationFixture(t,{single:true});
+  const doc=await f.agent({action:'launch-read',id:'entry'});
+  for(const n of [12,13]) f.insert(n,doc.proposal.title,doc.bodies[0].text);
+  f.store.orchestrator.createRun({repository,flowType:'single-pr-delivery',status:'running',context:{issue:12}});
+  const {projectId}=f.store.projectIdentity(repository);
+  f.communication.bind({repository,issue:13,projectId,containerId:'standalone-task',instanceId:'issue:13',session:randomUUID()});
+  for (const number of [12,13]) {
+    const res=await f.post({...f.prepare,reuse:[{key:'',number}]});
+    assert.equal(res.status,409);
+    assert.match(res.body.error,/占用/);
+  }
+  const approved=await f.approve();
+  f.hooks.repositoryId=722;
+  assert.equal((await f.post(approved)).status,409);
+  assert.equal(f.posts.length,0);
+  f.hooks.repositoryId=721;
+  await f.post({...approved,operationKey:'undefined'});
+  await f.wait('verified');
+  await f.post({...approved,operationKey:'second-click'});
+  await f.agent({...f.draft,id:'another',operationKey:'spec-another'});
+  await f.agent({...f.launch,id:'another',operationKey:'preview-another'});
+  const prepared=await f.post({...f.prepare,id:'another'});
+  assert.equal(prepared.status,200);
+  assert.equal((await f.post({...approved,id:'another',digest:prepared.body.digest,operationKey:'second-click'})).status,409);
+  assert.equal(f.posts.length,1);
+});
+
+test('标识搜索后的单条回读断线须重新核唯一性，已建父单多出子项时不再续建',async t=>{
+  const f=await publicationFixture(t);
+  const read=f.remote.read;
+  f.hooks.created=()=>{throw Error('lost');};
+  f.remote.read=async()=>{throw Error('offline');};
+  await f.post(await f.approve());
+  assert.equal((await f.wait('waiting')).steps[0].number,undefined);
+  f.remote.read=read;
+  const item=f.issues.get(100);
+  f.insert(77,item.title,item.body);
+  await f.reconcile();
+  assert.match((await f.wait('waiting')).problem,/多个工单/);
+  f.issues.get(77).body='unrelated';
+  f.parents.set(77,100);
+  await f.reconcile();
+  assert.match((await f.wait('conflict')).problem,/子工单/);
+  assert.equal(f.posts.length,1);
+});
+
+test('失效批准不续写，重新确认只继续剩余步骤，复核保留多处差异直到排除',async t=>{
+  const f=await publicationFixture(t);
+  f.hooks.created=()=>{throw Error('lost');};
+  f.hooks.find=()=>[];
+  const original=await f.approve();
+  await f.post(original);
+  const pending=await f.wait('waiting');
+  pending.expiresAt=Date.now()-1;
+  assert.ok(f.store.planning.savePublication(pending));
+  delete f.hooks.find;
+  await f.reconcile();
+  const blocked=await f.wait('conflict');
+  assert.equal(blocked.renewable,true);
+  assert.equal(f.posts.length,1);
+  await f.post(original);
+  assert.equal(f.record().status,'conflict');
+  const renew=blocked.version;
+  assert.equal((await f.post({...f.prepare,renew})).body.digest,original.digest);
+  assert.equal((await f.post({...original,renew,operationKey:'new-authorization'})).status,200);
+  assert.equal((await f.wait('verified')).previousApprovals.length,1);
+  assert.equal(f.posts.length,6);
+  const old=f.issues.get(101).body;
+  f.issues.get(101).body='drift';
+  f.blocks.clear();
+  await f.reconcile();
+  const changes=(await f.wait('conflict')).differences;
+  assert.deepEqual(changes.map(c=>c.field),['正文','阻塞依赖']);
+  const read=f.remote.read;
+  f.remote.read=async()=>{throw Error('offline');};
+  await f.reconcile();
+  assert.deepEqual((await f.wait('waiting')).differences,changes);
+  f.remote.read=read;
+  f.issues.get(101).body=old;
+  f.blocks.set(102,[101]);
+  await f.reconcile();
+  assert.equal((await f.wait('verified')).differences,undefined);
+  assert.equal(f.posts.length,6);
+});
+
+test('守护进程显式隔离时禁用未配置的发布，注入适配器后恢复仍核对批准人权限',async t=>{
+  const f=await publicationFixture(t);
+  f.hooks.created=()=>{throw Error('lost');};
+  f.hooks.find=()=>[];
+  await f.post(await f.approve());
+  const row=await f.wait('waiting');
+  await f.planning.close();
+  const token=f.credential('workbench').token;
+  const options={filename:join(f.home,'registry.sqlite'),port:0,startWakeLoop:false};
+  const isolated=await startXieshuDaemon({...options,adapters:{}});
+  try {
+    const res=await fetch(isolated.url+'/v1/planning/'+f.id+'/publication',{method:'POST',
+      headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+      body:JSON.stringify({action:'reconcile',id:'entry',digest:row.manifest.digest})});
+    assert.equal(res.status,409);
+    assert.match((await res.json()).error,/适配器/);
+    assert.equal(f.record().version,row.version);
+  } finally {await isolated.close();}
+  delete f.hooks.find;
+  f.store.putCommunicationGrant(digest(token),{id:row.principal,role:'workbench',scopes:[]});
+  const resumed=await startXieshuDaemon({...options,adapters:{publication:f.remote}});
+  try {
+    const result=await f.wait('conflict');
+    assert.equal(result.steps[0].number,100);
+    assert.equal(result.renewable,true);
+    assert.equal(f.posts.length,1);
+  } finally {await resumed.close();}
 });

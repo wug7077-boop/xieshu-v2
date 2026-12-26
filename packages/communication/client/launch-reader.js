@@ -125,7 +125,7 @@ function diff(box,plan) {
   }
 }
 
-export function renderLaunch(article,row,{ask,go,mode,active,setMode,adjust}) {
+export function renderLaunch(article,row,{ask,go,mode,active,setMode,adjust,publish}) {
   const {plan}=row;
   const {proposal:d,source,coverage,checks,stages}=plan;
   const {children}=d,tree=children.length>0,problems=checks.problems;
@@ -149,12 +149,12 @@ export function renderLaunch(article,row,{ask,go,mode,active,setMode,adjust}) {
   }
   function issue(key) {
     const child=children.find(c=>c.key===key);
-    const name=key?'子工单 '+key:tree?'父工单':'独立工单';
+    const name=cardName(key,tree);
     const body=plan.bodies.find(c=>c.key===key);
     const box=drawer(name+' · 拟发布正文');
     const paper=el('div',null,'rich launch-body');
     paper.append(parse(body.text));
-    box.append(el('small',row.repository+' · 尚未发布'),paper,el('h4','仅在协枢保留的关联'));
+    box.append(el('small',row.repository+' · 预览第 '+plan.revision+' 轮'),paper,el('h4','仅在协枢保留的关联'));
     if (child) {
       box.append(button('查看父工单 →',()=>issue('')));
       box.append(el('p','前置工单　'+(child.depends.join('、')||'无')));
@@ -187,7 +187,7 @@ export function renderLaunch(article,row,{ask,go,mode,active,setMode,adjust}) {
     }));
   }
   const tabs=el('div',null,'launch-tabs');
-  for(const [k,t] of [['tree','工单安排'],['ac','AC 关联'],['outcome','立项后预演']]) {
+  for(const [k,t] of [['tree','工单安排'],['ac','AC 关联'],['outcome',plan.publication?'发布记录':'预演与发布']]) {
     const b=button(t,()=>setMode(k,current.ac));
     b.setAttribute('aria-pressed',String(k===mode));
     tabs.append(b);
@@ -197,7 +197,8 @@ export function renderLaunch(article,row,{ask,go,mode,active,setMode,adjust}) {
   article.append(title);
   const meta=el('div',null,'launch-meta');
   meta.append(el('span',row.repository),button('Spec 第 '+source.revision+' 轮 ↗',()=>origin()),
-    el('span','选中 '+coverage.length+' / '+source.count+' 项'),el('span','未建单','launch-badge'));
+    el('span','选中 '+coverage.length+' / '+source.count+' 项'),el('span',plan.publication?
+      '第 '+plan.publication.revision+' 轮 · '+progressName[plan.publication.status]:'未建单','launch-badge'));
   article.append(meta);
   if(problems.length) article.append(button(problems[0]+' · 查看检查 →',inspect,'plain concern'));
   if (mode==='tree') {
@@ -287,7 +288,8 @@ export function renderLaunch(article,row,{ask,go,mode,active,setMode,adjust}) {
     trace.append(el('b','整体核验 · 待实施后验证'),el('p',current.check||'待补充核验步骤'));
     article.append(trace);
   }
-  if (mode==='outcome') {
+  if (mode==='outcome' && plan.publication) showPublication(article,row,heading,publish,go);
+  if (mode==='outcome' && !plan.publication) {
     article.append(el('p','以下只预演立项后的原任务，不会发布工单、改名、建立实施子树或开工。','launch-muted'));
     if (problems.length) article.append(button('先处理范围问题 →',inspect));
     else {
@@ -304,11 +306,144 @@ export function renderLaunch(article,row,{ask,go,mode,active,setMode,adjust}) {
   }
   const foot=$('launch-footer');
   foot.replaceChildren(button(problems.length?'待处理 '+problems.length+' 项':checks.notes.length?'查看范围检查 · 有提示':'查看范围检查',inspect));
-  if (writable) foot.append(button('调整范围',adjust));
+  if (writable && mode!=='outcome') foot.append(button('调整范围',adjust));
   if (mode==='tree'&&writable) foot.append(button('讨论拆分 →',()=>{
     discuss('请将“这部分”调整后保存新一轮，其他范围保持不变，不建单。','这部分');
   },'btn primary'));
+  else if (mode==='outcome' && writable && !plan.publication && !problems.length)
+    foot.append(button('准备发布 →',()=>preparePublication(row,publish,()=>setMode('outcome',current.ac)),'btn primary'));
   else foot.append(button('返回工单安排',()=>setMode('tree',current.ac),'btn'));
   if (checks.unconfirmed.length) meta.append(button('含未定稿依据',inspect,'plain launch-warning'));
   return entries;
+}
+
+const progressName={publishing:'发布中',waiting:'等待回执',conflict:'有差异待核对',verified:'已核实 · 待定稿'};
+const edgeName=s=>s.kind==='blocked'?s.from+' 受 '+s.to+' 阻塞':s.from+' 归属父工单';
+const cardName=(key,tree)=>key?'子工单 '+key:tree?'父工单':'独立工单';
+function preparePublication(row,publish,done) {
+  const {plan,repository}=row;
+  const box=drawer('准备发布到 GitHub');
+  const form=el('div'),inputs=[];
+  const tree=plan.proposal.children.length>0;
+  form.append(el('h3',repository),el('p',plan.publication?.renew?'仅接续原清单中未执行的步骤，已发布工单不重复创建。':
+    '留空将新建工单。要沿用已有工单，请填入同仓库的编号。协枢会核对正文和归属，不会覆盖原工单。'));
+  for (const {key} of plan.bodies) {
+    const label=el('label',null,'publish-choice'),number=el('input');
+    const title=key?plan.proposal.children.find(c=>c.key===key).title:plan.proposal.title;
+    number.inputMode='numeric';
+    number.placeholder='新建';
+    if (plan.publication?.renew) {
+      const step=plan.publication.steps.find(s=>s.kind==='issue' && s.key===key);
+      number.disabled=true;
+      if (step.reused) number.value=String(step.number);
+      else number.placeholder=step.number?'#'+step.number:'原计划';
+    }
+    number.setAttribute('aria-label',cardName(key,tree)+'复用编号');
+    label.append(el('span',cardName(key,tree)+' · '+title),number);
+    form.append(label);
+    inputs.push({key,number});
+  }
+  const error=el('p',null,'concern');
+  error.setAttribute('role','alert');
+  const next=button('核对发布内容 →',async()=>{
+    next.disabled=true;
+    error.textContent='';
+    try {
+      const reuse=[];
+      for (const {key,number} of inputs) if (number.value.trim()) {
+        if (!/^[1-9]\d*$/.test(number.value.trim())) throw Error('请填写正整数工单编号');
+        reuse.push({key,number:Number(number.value)});
+      }
+      const request={repository,id:plan.id,revision:plan.revision,reuse,renew:plan.publication?.renew};
+      const manifest=await publish({...request,action:'prepare'});
+      if (form.isConnected && $('spec-source').open) review(manifest,request);
+    } catch (e) {error.textContent=e.message;}
+    finally {next.disabled=false;}
+  },'btn primary');
+  form.append(error,next);
+  box.append(form);
+  function review(m,request) {
+    drawer('确认本轮发布');
+    if (request.renew) box.append(el('h4','重新批准原清单 · 只接续未执行的步骤'));
+    box.append(el('h3',m.repository),el('p','立项预览第 '+m.revision+' 轮 · Spec 第 '+m.specRevision+
+      ' 轮 · '+m.cards.length+' 张工单 · '+m.edges.length+' 条关系'));
+    for (const note of m.notes) box.append(el('p',note,'concern'));
+    box.append(el('small','展开核对完整正文。新工单末尾的隐藏标识用于断线后找回原单。'));
+    for (const c of m.cards) {
+      const details=el('details',null,'publish-item');
+      const number=plan.publication?.steps.find(s=>s.kind==='issue' && s.key===c.key)?.number;
+      details.append(el('summary',(c.reuse?'复用 #'+c.reuse:number?'已登记 #'+number:'新建')+' · '+cardName(c.key,tree)+' · '+c.title),
+        el('pre',c.body));
+      box.append(details);
+    }
+    if (m.edges.length) box.append(el('h4','将建立或沿用以下关系'),el('p',m.edges.map(edgeName).join('，')));
+    const label=el('label',null,'launch-choice'),mark=el('input');
+    mark.type='checkbox';
+    label.append(mark,el('span','我已核对以上内容和提示，批准在 24 小时内发布本轮工单及关系。规划和工单仍需另行定稿，不启动实施。'));
+    const actions=el('div',null,'launch-actions');
+    const back=button('上一步',()=>{drawer('准备发布到 GitHub');form.append(error,next);box.append(form);});
+    const operationKey=crypto.randomUUID();
+    const submit=button('确认发布到 GitHub',async()=>{
+      if (submit.disabled || !mark.checked) return;
+      submit.disabled=mark.disabled=back.disabled=true;
+      error.textContent='';
+      try {
+        await publish({...request,action:'confirm',digest:m.digest,operationKey,confirm:true});
+        if (label.isConnected) close();
+        done();
+      } catch (e) {
+        error.textContent=e.message+'。若已提交，请回原任务核对进度。';
+        submit.disabled=mark.disabled=back.disabled=false;
+      }
+    },'btn primary');
+    submit.disabled=true;
+    mark.onchange=()=>{submit.disabled=!mark.checked;};
+    actions.append(back,submit);
+    box.append(label,error,actions);
+  }
+}
+
+function showPublication(article,row,heading,publish,go) {
+  const {plan}=row,p=plan.publication;
+  const complete=p.steps.filter(s=>s.status==='done').length;
+  heading(progressName[p.status]+' · '+complete+' / '+p.steps.length+' 步');
+  article.append(el('p','批准于 '+new Date(p.approvedAt).toLocaleString('zh-CN')+' · 预览第 '+p.revision+
+    ' 轮 · Spec 第 '+p.specRevision+' 轮','launch-muted'));
+  if (p.revision!==plan.revision) article.append(button('查看批准时的第 '+p.revision+' 轮 ↗',()=>go(plan.name,p.revision)));
+  if (p.problem) article.append(el('p',p.problem,'concern'));
+  for (const change of p.differences??(p.difference?[p.difference]:[])) {
+    const box=el('div',null,'publish-diff');
+    box.append(el('b',(change.number?'#'+change.number+' · ':'')+change.field+' · '+change.ac.join('、')),
+      el('del','批准稿　'+change.expected),el('ins','GitHub　'+change.actual));
+    article.append(box);
+  }
+  const tree=p.steps.some(s=>s.kind==='parent');
+  for (const step of p.steps) {
+    const line=el('div',null,'publish-step');
+    const name=step.kind==='issue'?cardName(step.key,tree)+' · '+step.title:edgeName(step);
+    const info=el('span',name);
+    if (step.url) {
+      const link=el('a',(step.reused?'复用 ':'')+'#'+step.number+' ↗　');
+      link.href=step.url;link.target='_blank';link.rel='noopener noreferrer';
+      info.prepend(link);
+    }
+    const done=p.status==='verified'?'已核实':'此前已核实';
+    line.append(info,el('small',({planned:'未执行',pending:'待回读',done})[step.status],
+      step.status==='done' && p.status==='verified'?'launch-badge':'launch-muted'));
+    article.append(line);
+  }
+  article.append(el('p','这里只发布工单和关系。原主树和会话保留，工单定稿、开工与交付另行办理。','launch-muted'));
+  if (p.status==='publishing') return;
+  if (p.renew && p.revision===plan.revision && row.phase==='discussion') {
+    article.append(button('重新核对并批准剩余步骤',()=>preparePublication(row,publish,()=>{}),'btn'));
+    return;
+  }
+  const error=el('p',null,'concern');
+  const check=button(p.status==='verified'?'重新核对 GitHub':'核对并接续',async()=>{
+    check.disabled=true;
+    try {await publish({action:'reconcile',id:p.id,digest:p.digest});}
+    catch (e) {error.textContent=e.message;}
+    finally {check.disabled=false;}
+  },'btn');
+  article.append(check,error);
 }

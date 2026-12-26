@@ -9,6 +9,7 @@
 | 接缝 | 交付约定 |
 |---|---|
 | 任务上下文进入会话 | 简报提供任务 ID 和候选回报格式。控制端从项目清单和 Orca 回执固定仓库、工作树与会话；适配器回读原生身份、分支和 HEAD。 |
+| [从立项预览发布工单](../how-to/workbenches.md#发布-github-工单) | 守护进程逐步核对发布操作，重启时只恢复已授权且未结束的发布记录。回执未知时仅回读原操作，不重发。发布结果停在待定稿，不能据此启动交付流程。 |
 | 以已有 GitHub Issue 开工 | `xieshu task` / `xieshu run start` 向 `xieshu-daemon`（4330）提交创建 Run 请求。守护进程在单库短事务中核对项目登记、工单准入与冻结 `config_snapshot`，申请 `worktree:<path>` 独占锁并推进 `single-pr-delivery` 流程。 |
 | 多 Agent 并行协作 | `parent-multi-agent` 流程由 Lead 生成计划产物后，经 `Fork`/`Join` 原语并行派发 N 个子 Run（可写子 Agent 独占各自 `worktree:*` 锁，只读调研/审查免写锁）。静态和动态计划在创建首个子任务前校验所有后代的仓库。只有内核可按绑定的子 Run 实际状态结算汇聚。跨 Agent 交接须通过 `run_artifacts` 与内核事件星型路由，禁止兄弟直聊。子 Agent 上报 `stuck` 时应触发 `Escalate`。父 Run 取消时级联回收会话与锁。 |
 | 普通工单候选独立审查 | 受管单 PR 在发布前[按候选验收](#按候选验收)。关闭 `review.dispatchEnabled` 仅暂停新派审，已有会话和回执不明的启动继续沿原操作键核对。 |

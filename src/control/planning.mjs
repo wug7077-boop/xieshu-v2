@@ -7,6 +7,8 @@ import { grantAccess } from './communication-access.mjs';
 import { initialPlan, planDocument, planTool } from './planning-documents.mjs';
 import { specDocument, specList, specReads, specTool } from './spec-documents.mjs';
 import { launchDocument, launchList, launchReads, launchTool } from './launch-documents.mjs';
+import { publicationService } from './issue-publication.mjs';
+import { publicationView } from '../domain/issue-publication.mjs';
 
 const cli = fileURLToPath(new URL('../../bin/xieshu.mjs',import.meta.url));
 const messageKey = m => fingerprint(m.role + '\n' + m.text);
@@ -42,8 +44,9 @@ export function planningContext(task, db, env = {}) {
     ...(task.view ? ['工作台消息 '+task.view.seq+' 发送时正在看 '+task.view.document+' 第 '+task.view.revision+' 轮。仅供定位，不是改稿授权。']:[])].join('\n');
 }
 
-export function planningService(store, communication, {native = planningOrca(), api, env = process.env} = {}) {
+export function planningService(store, communication, {native = planningOrca(), api, env = process.env, publicationRemote} = {}) {
   const db = store.planning;
+  const publications=publicationService(store,{get,assertLive,remote:publicationRemote});
   const jobs = new Map();
   const reads = new Map();
   const captures = new Map();
@@ -125,6 +128,8 @@ export function planningService(store, communication, {native = planningOrca(), 
       }
       const linked = issue && db.byIssue(repository,issue);
       if (linked) return linked;
+      const owner=issue && db.issueOwner(repository,issue);
+      if (owner) throw conflict('该工单已在原任务发布，请勿重复登记');
       if (issue) {
         const subject = communication.resolveSubject({repository,issue});
         const legacy = store.communicationThread(subject.threadId);
@@ -340,11 +345,12 @@ export function planningService(store, communication, {native = planningOrca(), 
   }
   return {
     create,send,sync,start,get,lifecycle,
+    publish:publications.publish,recoverPublications:publications.recoverPublications,
     async close() {
       closing = true;
       for (const timer of captures.values()) clearTimeout(timer);
       captures.clear();
-      await Promise.allSettled([...jobs.values(),...reads.values()]);
+      await Promise.allSettled([publications.close(),...jobs.values(),...reads.values()]);
     },
     list:repos => repos.flatMap(repo=>db.list(repo)).sort((a,b)=>b.updated-a.updated).map(summary),
     async adopt(input) {
@@ -359,6 +365,7 @@ export function planningService(store, communication, {native = planningOrca(), 
       const plan=document?.startsWith('launch/') ? launchDocument(db,task,document.slice(7),revision,true) :
         document?.startsWith('spec/') ? specDocument(db,task,document.slice(5),revision,true) :
         planDocument(db,task,document,revision,true);
+      if (plan.proposal) plan.publication=publicationView(db.publication(id,plan.id));
       return {...summary(task),messages:db.messages(id,after),plan};
     },
     forAgent:session => db.bySession(session),
@@ -368,7 +375,11 @@ export function planningService(store, communication, {native = planningOrca(), 
       assertLive(task);
       requirePlan(typeof input?.action === 'string','需要指定规划操作');
       if (task.phase === 'closed' && !['read','history','context',...specReads,...launchReads].includes(input.action)) throw conflict('请先从任务卡恢复讨论');
-      if (input.action.startsWith('launch-')) return launchTool(store,task.id,input);
+      if (input.action.startsWith('launch-')) {
+        const result=launchTool(store,task.id,input);
+        if (input.action==='launch-read') result.publication=publicationView(db.publication(task.id,result.id));
+        return result;
+      }
       if (input.action.startsWith('spec-')) {
         const citesMessage=Array.isArray(input.items) && input.items.some(i=>
           Array.isArray(i?.sources) && i.sources.some(s=>s?.messageId));

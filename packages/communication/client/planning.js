@@ -309,7 +309,7 @@ function render(row) {
   if (!empty && plan.confirmations?.length) notes.push('已定稿 · '+plan.confirmations.map(c=>c.title).join('、'));
   $('notice').textContent=notes.join('　');
   $('notice').hidden=!notes.length;
-  const key=JSON.stringify([doc,plan.revision,plan.latest,plan.preview,plan.confirmations,plan.draft,plan.checks,plan.source,empty,row.phase]);
+  const key=JSON.stringify([doc,plan.revision,plan.latest,plan.preview,plan.confirmations,plan.draft,plan.checks,plan.source,plan.publication,empty,row.phase]);
   if (key===shown) return;
   $('excerpt-spec').hidden=true;
   const y=shown?$('paper').scrollTop:Number(local(position()) || 0);
@@ -335,6 +335,11 @@ function render(row) {
     if(!['tree','ac','outcome'].includes(launchMode))launchMode='tree';
     function paint() {
       return renderLaunch(article,row,{ask,go:switchDoc,mode:launchMode,active:activeAc,adjust:chooseScope,
+        async publish(input) {
+          const result=await api(path+'/publication',input);
+          if (input.action!=='prepare') refresh();
+          return result;
+        },
         setMode(mode,ac,focusTrace) {
           if(view?.document!==plan.name||view.revision!==plan.revision)return;
           launchMode=mode;activeAc=ac;updateAddress();
