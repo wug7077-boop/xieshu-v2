@@ -47,6 +47,8 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 
 `planning_messages` 保存可见消息，`planning_revisions` 以任务、文稿名、轮次定位不可变正文及来源，`planning_operations` 核对写入键与载荷。局部定稿记录用户消息、章节和该轮正文摘要。预览与正式提交分开，整轮修订、版本校验、已定范围保护和回执在同一事务内完成。七张编排内核表保持独立。用法见[新任务与规划稿](../how-to/workbenches.md#新任务与规划稿)。
 
+[实施 Spec 服务](../../src/control/spec-documents.mjs)沿用同一主会话授权和事务，按 `spec/<id>` 独立保存草稿、稳定的验收编号和来源快照。每次读取时按原轮次和最新规划核对引用，只标记待复核项，不自动改写。工作台发言带可选的阅读位置，原文与定位信息分开保存。[正文生成与预检](../../src/domain/spec-preview.mjs)仅使用本地工单解析器，不访问托管端。详见[实施 Spec 预览](../how-to/workbenches.md#实施-spec-预览)。
+
 ### 各可插拔流程的完成条件
 
 - **`single-pr-delivery`**（[源码](../../src/control/orchestrator/flows/single-pr-delivery.mjs)）：从绑定工作树、交卷、发布前在独立只读工作树[按冻结验收项审查](architecture-delivery-flow.md#按候选验收)、推送建 PR、CI、强绑定人工批准、最新 `baseSha` 重测走到合并回读。候选漂移自动重置到审查并作废旧等待。

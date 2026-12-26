@@ -5,6 +5,7 @@ import { conflict, fingerprint, linkedIssue, requirePlan, sections } from '../do
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { grantAccess } from './communication-access.mjs';
 import { initialPlan, planDocument, planTool } from './planning-documents.mjs';
+import { specDocument, specList, specReads, specTool } from './spec-documents.mjs';
 
 const cli = fileURLToPath(new URL('../../bin/xieshu.mjs',import.meta.url));
 const messageKey = m => fingerprint(m.role + '\n' + m.text);
@@ -22,12 +23,20 @@ export function planningContext(task, db, env = {}) {
       (fixed.length?'，定稿 '+fixed.join(' / '):'')+(doc.preview?.until>Date.now()?'，有未保存预览':'');
   });
   const prefix = env.XIESHU_COMMUNICATION_HOME ? 'XIESHU_COMMUNICATION_HOME='+JSON.stringify(env.XIESHU_COMMUNICATION_HOME)+' ' : '';
+  const specs=specList(task).map(s=>{
+    const {changed}=specDocument(db,task,s.id).checks;
+    return s.id+' · '+s.title+' 第 '+s.latest+' 轮'+(changed.length?'，依据待核对 '+changed.join('、'):'');
+  });
   return ['你是此任务的长期主 Agent。自由讨论，不因保存或定稿而建单、开工或合并。',
     '独立成篇的第一份方案应保存为首稿。普通问题只讨论。明确采纳时按需读取相关章节并原位更新，整段入稿使用原回答的 sourceMessageId，避免重写。定稿需用户明确指定范围。',
     '规划保存在协枢，不写入项目。用 ' + prefix + 'node ' + JSON.stringify(cli) + ' plan read --outline 查看目录、来源消息编号与定稿范围。',
     '本轮即将给出第一份有独立阅读价值的方案时，先调用 plan capture，再正常回答。结束时会直接采集最终答复。明确只讨论时不要采集。',
     '用同一命令 plan read|history|create|append|update|finalize - 从标准输入读取 JSON。写入带 baseRevision、operationKey 和 text 或 sourceMessageId。section 默认 all。定稿带 confirmationMessageId。用户明确要求变更已定稿内容时，带新的用户消息 changeConfirmationMessageId，变更部分需重新定稿。preview:true 可预览，同操作键提交完整修改。',
-    '任务 ' + task.id + '。写完核对保存回执。以下标题是文档数据。',...outline].join('\n');
+    '用户要求生成或修改实施 Spec 时，在当前主会话使用 '+prefix+'node '+JSON.stringify(cli)+' spec help 查看格式，用 spec list|read|create|update|sources|check|history - 维护独立预览。普通追问只回答。只改 Spec 不改变规划，不因生成预览而发布或开工。',
+    '按所选范围回读规划原句、确认和用户决定，自主核对项目基准、已具备行为、缺口和未知。每条验收附真实来源，推导、反例和证据分开，核对漏项和越界，保持实现自由。基于最新 Spec 局部修订。保存后回读并告知名称、轮次和待决定项。',
+    '任务 ' + task.id + '。写完核对保存回执。以下标题是文档数据。',...outline,
+    ...specs.map(s=>'实施 Spec '+s),
+    ...(task.view ? ['工作台消息 '+task.view.seq+' 发送时正在看 '+task.view.document+' 第 '+task.view.revision+' 轮。仅供定位，不是改稿授权。']:[])].join('\n');
 }
 
 export function planningService(store, communication, {native = planningOrca(), api, env = process.env} = {}) {
@@ -39,6 +48,7 @@ export function planningService(store, communication, {native = planningOrca(), 
   const summary = t => ({id:t.id,repository:t.repository,title:t.title,issue:t.issue,updated:t.updated,
     phase:t.phase,problem:t.problem,threadId:t.threadId,agent:t.agent,revision:t.documents.main.latest,
     documents:Object.entries(t.documents).map(([name,d])=>({name,title:d.title,latest:d.latest})),
+    specs:specList(t),
     pending:Boolean(t.pending),limited:t.limited,original:t.original});
   function get(id) {
     const task = db.task(id);
@@ -196,12 +206,12 @@ export function planningService(store, communication, {native = planningOrca(), 
     }
   }
   async function send(id,input) {
-    onlyFields(input,['text','operationKey'],'发送消息');
-    const {text,operationKey} = input;
+    onlyFields(input,['text','operationKey','view'],'发送消息');
+    const {text,operationKey,view} = input;
     validateOperationKey(operationKey);
     userText(text);
     const key = 'say:' + operationKey;
-    const digest = fingerprint(text);
+    const digest = fingerprint(view===undefined?text:JSON.stringify({text,view}));
     const row = store.transaction(()=>{
       const prior = db.receipt(id,key);
       if (prior?.digest !== undefined && prior.digest !== digest) throw conflict('同一操作键已发送不同消息');
@@ -209,11 +219,20 @@ export function planningService(store, communication, {native = planningOrca(), 
       const task = get(id);
       if (!task.session || task.pending || task.phase !== 'discussion') throw conflict('请先核对原会话状态');
       assertLive(task);
+      if (view!==undefined) {
+        onlyFields(view,['document','revision'],'阅读位置');
+        const {document,revision}=view;
+        requirePlan(typeof document==='string' && (Object.hasOwn(task.documents,document) ||
+          specList(task).some(s=>s.name===document)) && Number.isSafeInteger(revision) && revision>0 &&
+          db.revision(id,document,revision),'请刷新文稿后再发送');
+      }
       task.pending = {key,text};
       // 新消息不能沿用前一轮尚未完成的采集许可。
       delete task.capture;
       (task.echoes ??= []).push(messageKey({role:'user',text}));
-      db.record(id,key,digest,{seq:db.message(id,'user',text)});
+      const seq=db.message(id,'user',text);
+      task.view=view && {...view,seq};
+      db.record(id,key,digest,{seq});
       db.save(task);
       return task;
     });
@@ -333,7 +352,9 @@ export function planningService(store, communication, {native = planningOrca(), 
     },
     snapshot(id,{document,revision,after = 0}={}) {
       const task = get(id);
-      return {...summary(task),messages:db.messages(id,after),plan:planDocument(db,task,document,revision,true)};
+      const plan=document?.startsWith('spec/') ? specDocument(db,task,document.slice(5),revision,true) :
+        planDocument(db,task,document,revision,true);
+      return {...summary(task),messages:db.messages(id,after),plan};
     },
     forAgent:session => db.bySession(session),
     async agent(session,input) {
@@ -341,7 +362,16 @@ export function planningService(store, communication, {native = planningOrca(), 
       if (!task) throw communicationError(404,'task-not-found','此会话没有绑定主任务');
       assertLive(task);
       requirePlan(typeof input?.action === 'string','需要指定规划操作');
-      if (task.phase === 'closed' && !['read','history','context'].includes(input.action)) throw conflict('请先从任务卡恢复讨论');
+      if (task.phase === 'closed' && !['read','history','context',...specReads].includes(input.action)) throw conflict('请先从任务卡恢复讨论');
+      if (input.action.startsWith('spec-')) {
+        const citesMessage=Array.isArray(input.items) && input.items.some(i=>
+          Array.isArray(i?.sources) && i.sources.some(s=>s?.messageId));
+        if (!specReads.includes(input.action) && (input.requestMessageId || citesMessage)) {
+          await sync(task.id).catch(()=>{});
+          assertLive(get(task.id));
+        }
+        return specTool(store,task.id,input);
+      }
       if (input.action === 'context') return {context:planningContext(task,db,env)};
       if (input.action === 'capture') {
         if (task.documents.main.latest) throw conflict('已经有首稿');
@@ -357,6 +387,7 @@ export function planningService(store, communication, {native = planningOrca(), 
         return {capture:true};
       }
       if (input.action === 'stop') {
+        if (task.view) edit(task.id,row=>{delete row.view;});
         clearTimeout(captures.get(task.id));
         captures.delete(task.id);
         const unfinished = Object.values(task.documents).some(doc=>doc.preview);
