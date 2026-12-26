@@ -7,13 +7,48 @@ export function requirePlan(condition, message) {
   if (!condition) throw communicationError(422, 'invalid-plan', message);
 }
 
-export function linkedIssue(text, repository) {
-  const url = text.match(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\b/i);
-  if (url) requirePlan(url[1].toLowerCase() === repository, '请切换到工单所属项目');
-  const number = url?.[2] ?? text.match(/(?:^|\s|GitHub\s*)#([1-9]\d*)\b/i)?.[1];
-  if (!number) return null;
-  requirePlan(Number.isSafeInteger(+number) && +number > 0, '无效的工单编号');
-  return +number;
+// 先按完整 URL 分词，避免把片段当作工单。URL 外的连续编号也要分别核对。
+export function issueIntent(text,repository) {
+  const numbers=new Set();
+  const rest=text.replace(/https?:\/\/[^\s，。！？、（）【】<>,;；：|)]+|(?<![\w#])(?:GitHub\s*)?#\d+\b/gi,token=>{
+    let number;
+    if (/^https?:/i.test(token)) {
+      const url=token.replace(/\.$/,'').match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/([1-9]\d*)\/?(?:\?[^\s#]*)?(?:#[^\s#]*)?$/i);
+      if (!url) {
+        requirePlan(!/github\.com.*\/issues\//i.test(token),'请核对 GitHub 工单链接');
+        return token;
+      }
+      const repo=url[1].toLowerCase();
+      repository ||= repo;
+      requirePlan(repo===repository,'请切换到工单所属项目');
+      number=Number(url[2]);
+    } else number=Number(token.split('#')[1]);
+    requirePlan(Number.isSafeInteger(number) && number>0,'无效的工单编号');
+    numbers.add(number);
+    requirePlan(numbers.size<=12,'请一次核对不超过 12 张工单');
+    return ' ';
+  });
+  return {numbers:[...numbers],repository,...entryAction(rest,text)};
+}
+
+function entryAction(rest,text) {
+  const words=rest.replace(/[\s，、,.。；;：:|/和与及]/g,'');
+  if (!words) return {kind:'locate'};
+  // 明确只读或禁止发送优先于提问。即使没有绑定记录也不能借首发创建会话。
+  const viewOnly=/(?:只|仅|光)(?:需|要|想)?(?:打开|定位|查看|看|读|浏览|返回|回到)|只读|read[- ]?only/i;
+  const noSend=/(?:别|不用|不必|不要|无需|勿|禁止|不想|暂不|先不|不需|不再|do(?:not|n't)).{0,80}(?:发|投递|提问|打扰|联系|通知|唤醒|留言|转交|send)|不(?:发送|发消息|投递|提问)/i;
+  // “为什么不发送通知”在追问原因。同句另有“不要发送”等要求时仍优先保护只读意图。
+  const instructions=words.replace(/(?:为什么|为何|怎么)不(?=发送|发消息|投递|提问)/g,'');
+  const readOnly=viewOnly.test(words) || noSend.test(instructions);
+  if (/参考|借鉴|类似|举例|比如|仿照|参照|另开|新需求|新任务/.test(words)) return {kind:'choose',readOnly};
+  if (readOnly) return {kind:'locate',readOnly};
+  if (/^(?:请|帮我)?(?:打开|定位|回到|返回|查看|看)(?:的)?(?:工单|发布记录|记录)?(?:可以吗|好吗)?[?？]?$/.test(words)) {
+    return {kind:'locate',readOnly:true};
+  }
+  // 编号开头的普通陈述不等于发问。意图不明时展示选项，保留原文。
+  const request=/^(?:帮我|请)?(?:看看|查询|继续|比较|对比|解释|查一下|分析|问一下|为什么|为何|怎么|如何|哪个|哪些|是否|什么)|^请问/;
+  const addressed=/^\s*(?:#\d|https:\/\/github\.com\/|GitHub\s*#)/i.test(text);
+  return {kind:request.test(words) || (addressed && /[?？]$/.test(words)) ? 'ask' : 'choose'};
 }
 
 // 保留原文的字符偏移。围栏里的标题属于代码或示例。

@@ -423,6 +423,7 @@ function showPublication(article,row,heading,publish,go) {
     const name=step.kind==='issue'?cardName(step.key,tree)+' · '+step.title:edgeName(step);
     const info=el('span',name);
     if (step.url) {
+      line.dataset.issue=String(step.number);
       const link=el('a',(step.reused?'复用 ':'')+'#'+step.number+' ↗　');
       link.href=step.url;link.target='_blank';link.rel='noopener noreferrer';
       info.prepend(link);

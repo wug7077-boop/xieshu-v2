@@ -16,13 +16,14 @@
   <div class="overline">协枢　/　任务讨论</div>
   <h1>想和主 Agent 讨论什么？</h1>
   <form id="create">
-    <textarea id="idea" rows="4" maxlength="20000" required aria-label="新任务" placeholder="说说你想解决的问题，也可以粘贴已有的 GitHub 工单链接…"></textarea>
+    <textarea id="idea" rows="4" maxlength="20000" required aria-label="新任务" placeholder="说说想做的事，或输入 #工单编号、粘贴 GitHub 工单链接…"></textarea>
     <div class="line">
-      <select id="project" aria-label="任务所属项目" required></select>
+      <select id="project" aria-label="任务所属项目"></select>
       <button type="submit" class="btn primary">开始讨论　↗</button>
     </div>
   </form>
-  <p class="hint" id="hint">发送后自动建立主树和主 Agent。讨论和稿件跟随任务保存。</p>
+  <div id="choices" role="region" aria-label="选择要继续的任务" hidden></div>
+  <p class="hint" id="hint">输入已关联的工单编号或链接可回到原任务。带上问题一起发送，就能接着问原主 Agent。</p>
   <div class="line recent"><h2>我的任务</h2><a id="archive" href="./">历史对话</a></div>
   <div id="cards"></div>
 </section>

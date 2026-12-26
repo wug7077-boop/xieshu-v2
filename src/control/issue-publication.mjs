@@ -12,6 +12,15 @@ const waitFor=message=>Object.assign(new Error(message),{code:'publication-waiti
 const reuseOf=m=>m.cards.filter(c=>c.reuse).map(c=>({key:c.key,number:c.reuse}));
 const issueStep=(row,key)=>row.steps.find(s=>s.kind==='issue' && s.key===key);
 
+// 新发布和从入口找回共用同一占用判断，避免已登记工单绕过在途检查。
+export function issueOccupied(store,repository,number) {
+  const {threadId}=communicationThreadId(repository,{issue:number});
+  return store.communicationThreads(repository).some(t=>t.issue===number && !t.releasedAt &&
+    threadBusinessContext(store,t).businessType!=='acceptance') ||
+    store.hasDeliveryReservation(threadId) ||
+    store.orchestrator.listRuns({repository,issueNumber:number,status:['queued','running','waiting','cancelling'],limit:1}).length>0;
+}
+
 export function publicationService(store,{get,assertLive,remote=githubPublication()}) {
   const db=store.planning,jobs=new Map(),timers=new Map();
   let closing=false;
@@ -34,12 +43,8 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
   function available({repository,task,id},n) {
     const owner=db.issueOwner(repository,n);
     const linked=db.byIssue(repository,n);
-    const {threadId}=communicationThreadId(repository,{issue:n});
-    const bound=store.communicationThreads(repository).some(t=>t.issue===n && !t.releasedAt &&
-      threadBusinessContext(store,t).businessType!=='acceptance');
-    const active=store.orchestrator.listRuns({repository,issueNumber:n,status:['queued','running','waiting','cancelling'],limit:1});
     if (owner && (owner.task!==task || owner.document!==id) || linked && linked.id!==task ||
-        bound || active.length || store.hasDeliveryReservation(threadId))
+        issueOccupied(store,repository,n))
       throw conflict('#'+n+' 已被其他任务占用');
   }
   function save(row,{authorize=false,claim=[]}={}) {
@@ -152,13 +157,19 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
     const ac=row.manifest.coverage.filter(c=>!key||c.owners.some(o=>o.key===key)).map(c=>c.ac);
     return {...error.difference,number:error.number,key,ac};
   }
+  // 核对旧冲突时会先转入 publishing，断网时又会转为 waiting。
+  // 在完整核实之前，入口仍须另行回读仓库和工单身份。
+  function beginPublishing(row) {
+    if (row.status==='conflict') row.recheckIdentity=true;
+    row.status='publishing';
+    row.problem=null;
+    delete row.renewable;
+  }
   async function run(task,id) {
     const row=db.publication(task,id);
     if (!row || closing) return;
     try {
-      row.status='publishing';
-      row.problem=null;
-      delete row.renewable;
+      beginPublishing(row);
       save(row);
       const m=row.manifest;
       // 早期已核实记录未保存仓库 ID，仅允许按当前登记身份回读，不能据此新增写入。
@@ -184,6 +195,7 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
       }
       delete row.difference;
       delete row.differences;
+      delete row.recheckIdentity;
       row.status='verified';
       row.verifiedAt=Date.now();
       save(row);
@@ -274,9 +286,9 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
       if (record!==row) {
         (record.previousApprovals??=[]).push({principal:record.principal,operationKey:record.operationKey,
           approvedAt:record.approvedAt,expiresAt:record.expiresAt});
-        delete record.renewable;
       }
-      Object.assign(record,{approvedAt:at,expiresAt:at+approvalWindow,principal:grant.id,operationKey,status:'publishing',problem:null});
+      beginPublishing(record);
+      Object.assign(record,{approvedAt:at,expiresAt:at+approvalWindow,principal:grant.id,operationKey});
       save(record,{authorize:true,claim:reuseOf(manifest).map(c=>c.number)});
       db.record(task,'publish:'+operationKey,digest,{id});
       // 事务提交之后才可开始任何远端操作。

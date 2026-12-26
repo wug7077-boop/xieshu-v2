@@ -35,6 +35,9 @@ export function planningStore(db) {
     task, changes,
     publication:(task,id)=>decode(db.prepare('SELECT data FROM planning_publications WHERE task=? AND document=?').get(task,id)),
     pendingPublications:()=>db.prepare("SELECT task,document FROM planning_publications WHERE status IN ('publishing','waiting')").all(),
+    pendingIssueWrites:repo=>db.prepare(`SELECT data FROM planning_publications
+      WHERE pending_op_key IS NOT NULL AND json_extract(data,'$.manifest.repository')=?`).all(repo)
+      .map(decode).filter(p=>p.steps.some(s=>s.kind==='issue' && s.op===p.pending_op_key)),
     issueOwner:(repo,n)=>db.prepare('SELECT task,document FROM planning_publication_issues WHERE repository=? AND number=?').get(repo,n),
     claimIssue(repo,n,task,id) {
       db.prepare('INSERT INTO planning_publication_issues VALUES(?,?,?,?) ON CONFLICT DO NOTHING').run(repo,n,task,id);
@@ -75,6 +78,7 @@ export function planningStore(db) {
     append(task, name, number, text, metadata) {
       db.prepare('INSERT INTO planning_revisions VALUES(?,?,?,?,?)').run(task,name,number,text,JSON.stringify(metadata));
     },
+    entryReceipt:key=>db.prepare('SELECT task,digest FROM planning_operations WHERE op_key=?').get(key),
     receipt(task, key) {
       const found = db.prepare('SELECT digest,result FROM planning_operations WHERE task=? AND op_key=?').get(task,key);
       return found && {digest:found.digest, result:JSON.parse(found.result)};
