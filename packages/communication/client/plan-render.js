@@ -64,7 +64,8 @@ export function markChanges(node,old) {
 // 以两版中都只出现一次的块作锚点，取顺序一致的最长子序列。
 // 避免新增的分隔线、示例或重复小标题把后面未修改的整章配错。
 function align(current,old) {
-  const key=node=>node.tagName+'\n'+node.textContent;
+  // 标题层级调整后仍用相同的标题文字对齐，避免显示两次。
+  const key=node=>(/^H[1-6]$/.test(node.tagName)?'heading':node.tagName)+'\n'+node.textContent;
   const unique=nodes=>{
     const ids=new Map();
     nodes.forEach((node,i)=>{
@@ -120,30 +121,26 @@ export function compare(fragment,prior) {
   }
 }
 
-export function renderPlan(article,toc,plan) {
+export function renderPlan(article,plan) {
   const text = plan.preview ?? plan.text;
-  toc.replaceChildren();
   if (!text) {
     article.replaceChildren();
     const p=document.createElement('p');
     p.className='empty';
     p.textContent='可以先聊，不急着写。第一份方案保存后，会出现在这里。';
     article.append(p);
-    return;
+    return [];
   }
   const fragment = parse(text);
   const headings = [...fragment.children].filter(node=>/^H[1-6]$/.test(node.tagName));
-  const min = Math.min(...headings.map(h=>Number(h.tagName[1])));
-  for (const h of headings) {
+  // 先取当前稿的目录，避免把对照版本中已删除的章节和文字带入目录。
+  const entries = headings.map(h=>{
     const title = h.textContent;
     if (plan.confirmations.some(lock=>lock.title.replaceAll('**','')===title)) h.classList.add('fixed');
-    const entry = document.createElement('button');
-    entry.textContent = title;
-    if (Number(h.tagName[1]) > min) entry.className='sub';
-    entry.onclick=()=>h.scrollIntoView({block:'start'});
-    toc.append(entry);
-  }
+    return {title,level:Number(h.tagName[1]),target:h};
+  });
   const previous = plan.preview ? plan.text : plan.previous;
   if (previous && previous!==text) compare(fragment,parse(previous));
   article.replaceChildren(fragment);
+  return entries;
 }
