@@ -99,7 +99,7 @@ function diff(box,plan) {
     changes.append(row);
   }
   const a=plan.prior,b=plan.proposal;
-  const child=c=>c && c.title+' · '+list(c.items.flatMap(i=>i.covers.map(ac=>({ac}))),'ac').join('、')+
+  const child=c=>c && c.title+' · '+c.items.map(i=>i.id+' → '+(i.covers.join('、')||'无对应项')).join(' / ')+
     (c.depends.length?' · 前置 '+c.depends.join('、'):'');
   delta('范围',a.selected.join('、'),b.selected.join('、'));
   delta('拆分理由',a.reason,b.reason);
@@ -109,7 +109,7 @@ function diff(box,plan) {
   for (const ac of new Set([...a.selected,...b.selected])) {
     delta(ac+' 核验',a.verification.find(v=>v.ac===ac)?.text,b.verification.find(v=>v.ac===ac)?.text);
   }
-  delta('待核对',a.concerns.map(c=>c.text).join('、'),b.concerns.map(c=>c.text).join('、'));
+  delta('待核对',a.concerns.map(c=>c.kind+' · '+c.text).join('、'),b.concerns.map(c=>c.kind+' · '+c.text).join('、'));
   delta('Spec','第 '+a.specRevision+' 轮','第 '+b.specRevision+' 轮');
   for (const {key,text} of plan.bodies) {
     const prev=plan.priorBodies.find(p=>p.key===key);
@@ -133,7 +133,7 @@ export function renderLaunch(article,row,{ask,go,mode,active,setMode,adjust}) {
   const owners=a=>tree?list(a.owners,'key'):['单工单'];
   const count=coverage.filter(a=>owners(a).length).length;
   const current=coverage.find(a=>a.ac===active)??coverage[0];
-  const openAC=ac=>setMode('ac',ac);
+  const openAC=ac=>setMode('ac',ac,true);
   const entries=[];
   article.replaceChildren();
   function heading(title) {
@@ -272,7 +272,10 @@ export function renderLaunch(article,row,{ask,go,mode,active,setMode,adjust}) {
     }
     wrap.append(table);article.append(wrap);
     heading(current.ac+' · 责任与核验');
-    article.append(el('p',current.text),button('返回 Spec 的 '+current.ac+' ↗',()=>origin(current.ac)));
+    const nav=el('div',null,'launch-actions');
+    nav.append(button('返回关联矩阵 ↑',()=>setMode('ac',current.ac)),
+      button('返回 Spec 的 '+current.ac+' ↗',()=>origin(current.ac)));
+    article.append(el('p',current.text),nav);
     const trace=el('div',null,'launch-trace');
     trace.append(button((tree?'父工单':'独立工单')+' · '+current.ac+'　›',()=>issue('')));
     for (const key of tree?owners(current):[]) {

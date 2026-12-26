@@ -39,7 +39,7 @@
 .launch-diff>div,.launch-diff>details{margin-top:6px}
 #workspace .launch-match{display:grid;align-items:baseline;gap:8px 12px;grid-template-columns:auto 1fr auto;width:100%;padding:10px 0;border-bottom:1px solid var(--line);font-size:14px;line-height:1.65}
 .launch-match small{color:var(--muted);font-size:12px;max-width:122px}
-.launch-matrix{overflow:auto;max-height:42dvh}
+.launch-matrix{position:relative;overflow:auto;max-height:42dvh;scroll-padding-top:45px}
 #article .launch-matrix table{display:table;width:100%;margin:0;border-collapse:separate;border-spacing:0;table-layout:auto}
 #article .launch-matrix :is(td,th){border:0;border-bottom:1px solid var(--line);min-width:45px;text-align:center;padding:6px 3px;color:var(--muted)}
 #article .launch-matrix th{position:sticky;top:0;background:var(--soft);z-index:1}
@@ -77,5 +77,6 @@
   #workspace .launch-tabs button{font-size:13px}
   .launch-tabs{gap:6px 12px}
   #workspace #spec-controls{flex-wrap:wrap;gap:4px 12px}
-  #workspace #spec-picker{flex-basis:100%;padding:2px 0}
+  #workspace #spec-picker{padding:2px 0}
+  #spec-controls:has(#spec-export:not([hidden])) #spec-picker{flex-basis:100%}
 }
