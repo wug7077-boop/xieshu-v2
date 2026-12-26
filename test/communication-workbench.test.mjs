@@ -58,7 +58,7 @@ test('the task dialog page reaches the control end only as the workbench user en
   assert.match(html, /<h1>任务对话<\/h1>/);
   assert.match(html, /href="\/xieshu\/communication\/planning" aria-current="page"/);
   assert.doesNotMatch(html, /href="\/xieshu\/experiments\//);
-  for (const asset of ['shell.css', 'communication.css', 'communication.js', 'planning.js', 'planning.css', 'marked.js', 'plan-render.js', 'plan-outline.js', 'spec-reader.js']) {
+  for (const asset of ['shell.css', 'communication.css', 'communication.js', 'planning.js', 'planning.css', 'marked.js', 'plan-render.js', 'plan-outline.js', 'spec-reader.js', 'launch-reader.js', 'launch.css']) {
     const response = await fetch(origin + mount + asset);
     assert.equal(response.status, 200, asset);
     if (asset === 'communication.js') {

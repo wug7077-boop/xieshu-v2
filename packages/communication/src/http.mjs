@@ -12,6 +12,8 @@ const assets = new Map([
   ['plan-render.js', ['plan-render.js','text/javascript']],
   ['plan-outline.js', ['plan-outline.js','text/javascript']],
   ['spec-reader.js', ['spec-reader.js','text/javascript']],
+  ['launch-reader.js', ['launch-reader.js','text/javascript']],
+  ['launch.css', ['launch.css','text/css']],
   ['marked.js', [new URL(markedPackage.browser,import.meta.resolve('marked/package.json')).href,'text/javascript']],
   ['communication.js', ['communication.js', 'text/javascript']],
   ['communication.css', ['communication.css', 'text/css']],

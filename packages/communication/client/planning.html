@@ -6,6 +6,7 @@
 <title>新任务 · 协枢</title>
 <link rel="stylesheet" href="shell.css">
 <link rel="stylesheet" href="planning.css">
+<link rel="stylesheet" href="launch.css">
 </head>
 <body>
 <!-- workbench-navigation:planning -->
@@ -43,6 +44,7 @@
       <div class="line pane-head"><div id="docs"></div><select id="round" aria-label="查看历史轮次" hidden></select></div>
       <div class="spec-controls line" id="spec-controls" hidden>
         <select id="spec-picker" aria-label="选择实施 Spec"></select>
+        <button id="launch-open" class="plain" hidden>立项预览</button>
         <button id="spec-export" class="plain">导出正文 ↓</button>
       </div>
       <div class="spec-controls" id="source-back" hidden><button class="plain" id="back-spec"></button></div>
@@ -53,6 +55,7 @@
         <nav id="toc" aria-label="文档目录"></nav>
       </details>
       <div id="paper" class="scroll"><article class="rich" id="article"></article></div>
+      <div id="launch-footer" class="line" hidden></div>
     </section>
   </div>
 </section>

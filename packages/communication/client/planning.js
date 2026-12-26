@@ -1,4 +1,5 @@
 import {renderSpec,locateSource} from './spec-reader.js';
+import {chooseLaunchScope,renderLaunch} from './launch-reader.js';
 import {renderMessage,renderPlan} from './plan-render.js';
 import {createOutline} from './plan-outline.js';
 
@@ -88,6 +89,7 @@ async function home() {
 let doc=params.get('document') || 'main', selected=Number(params.get('revision'))||0, after=0, generation=0, stamp=0, shown='';
 const position=()=> 'planning-position:' + task + ':' + doc + ':' + selected;
 let waitingSpec=false, originView=null, targetAc=null, lastSpec='', view=null, menuKey='';
+let launchMode=params.get('launchView')||'tree',activeAc=params.get('ac'),expectedLaunch;
 function switchDoc(name,revision=0,{origin,target}={}) {
   local(position(),$('paper').scrollTop);
   doc=name;
@@ -95,6 +97,10 @@ function switchDoc(name,revision=0,{origin,target}={}) {
   originView=origin;
   targetAc=target;
   waitingSpec=false;
+  launchMode='tree';
+  activeAc=null;
+  if (name.startsWith('launch/')) $('outline').open=false;
+  if ($('spec-source').open) $('spec-source').close();
   shown=menuKey='';
   view=null;
   updateAddress();
@@ -104,6 +110,12 @@ function switchDoc(name,revision=0,{origin,target}={}) {
 function updateAddress() {
   const address=new URL(location.href);
   address.searchParams.set('document',doc);
+  address.searchParams.delete('launchView');
+  address.searchParams.delete('ac');
+  if (doc.startsWith('launch/')) {
+    address.searchParams.set('launchView',launchMode);
+    if(activeAc)address.searchParams.set('ac',activeAc);
+  }
   if(selected)address.searchParams.set('revision',String(selected));
   else address.searchParams.delete('revision');
   history.replaceState(null,'',address);
@@ -130,7 +142,7 @@ function excerpts() {
   document.addEventListener('selectionchange',()=>{
     const s=getSelection();
     const article=$('article');
-    if(!view || view.document.startsWith('spec/') || waitingSpec || $('reply').hidden ||
+    if(!view || view.document.includes('/') || waitingSpec || $('reply').hidden ||
       !s?.rangeCount || !article.contains(s.anchorNode) || !article.contains(s.focusNode) ||
       s.isCollapsed || !s.toString().trim() || s.toString().length>3500) {
       button.hidden=true;
@@ -193,15 +205,37 @@ function render(row) {
     after=m.seq;
   }
   if (bottom) chat.scrollTop=chat.scrollHeight;
-  const specs=row.specs??[];
+  const specs=row.specs??[],launches=row.launches??[];
+  if(expectedLaunch && launches.some(l=>l.id===expectedLaunch.id && l.latest>expectedLaunch.latest)) {
+    const id=expectedLaunch.id;
+    expectedLaunch=null;
+    if(doc==='spec/'+id && !selected) return switchDoc('launch/'+id);
+  }
   if(waitingSpec && specs.length) {
     waitingSpec=false;
     switchDoc(specs.toSorted((a,b)=>b.updated-a.updated)[0].name);
     return;
   }
-  const spec=Boolean(plan.draft),empty=waitingSpec && !specs.length;
+  const spec=Boolean(plan.draft),launch=Boolean(plan.proposal),empty=waitingSpec && !specs.length;
+  const linked=launches.find(l=>l.id===plan.id);
+  async function chooseScope() {
+    try {
+      const name='spec/'+plan.id;
+      const fresh=await api(path+'?'+new URLSearchParams({document:name,after}));
+      if(view?.document!==plan.name || view.revision!==plan.revision)return;
+      const latest=fresh.launches?.find(l=>l.id===plan.id);
+      if ((spec && fresh.plan.latest!==plan.revision) || latest?.latest!==linked?.latest) {
+        message('文稿已变化，请回到最新轮次再选择。');
+        return refresh();
+      }
+      chooseLaunchScope(fresh.plan,latest,prompt=>{
+        ask(prompt);
+        if ($('text').value===prompt) expectedLaunch={id:plan.id,latest:latest?.latest??0};
+      },plan.proposal?.selected);
+    } catch(error) {message(error.message);}
+  }
   const docs=$('docs');
-  const menu=JSON.stringify([row.documents,specs,doc,empty]);
+  const menu=JSON.stringify([row.documents,specs,launches,doc,empty]);
   if(menu!==menuKey) {
     menuKey=menu;
     docs.replaceChildren();
@@ -225,15 +259,32 @@ function render(row) {
         refresh();
         return;
       }
-      switchDoc(specs.find(s=>s.name===lastSpec)?.name||latest.name);
+      switchDoc(launch?plan.source.name:specs.find(s=>s.name===lastSpec)?.name||latest.name);
     });
     if(latest && !spec && latest.updated>Number(local('spec-seen:'+task)||0))tabSpec.className='unread';
+    if(launches.length && (!spec || linked)) {
+      const recent=launches.toSorted((a,b)=>b.updated-a.updated)[0];
+      const tabLaunch=tab('立项预览',launch,()=>{
+        if(!launch)switchDoc(linked?.name||launches.find(l=>'spec/'+l.id===lastSpec)?.name||recent.name);
+      });
+      if(!launch && recent.updated>Number(local('launch-seen:'+task)||0))tabLaunch.className='unread';
+    }
     const picker=$('spec-picker');
     picker.replaceChildren(...specs.map(s=>new Option(s.title,s.name)));
-    if(spec)picker.value=doc;
-    picker.onchange=()=>switchDoc(picker.value);
+    if(spec||launch)picker.value=launch?plan.source.name:doc;
+    picker.onchange=()=>switchDoc((launch&&launches.find(l=>'spec/'+l.id===picker.value)?.name)||picker.value);
   }
-  $('spec-controls').hidden=!spec;
+  $('spec-controls').hidden=!spec&&!launch;
+  $('spec-export').hidden=!spec;
+  $('launch-footer').hidden=!launch;
+  const open=$('launch-open');
+  open.hidden=!(spec||launch) || (spec&&!linked&&(plan.latest!==plan.revision||row.phase!=='discussion'));
+  open.textContent=launch?'← 查看 Spec':linked?'查看立项预览 →':'准备立项预览 →';
+  open.onclick=launch?()=>switchDoc(plan.source.name):linked?()=>switchDoc(linked.name):chooseScope;
+  if (launch) {
+    lastSpec=plan.source.name;
+    local('launch-seen:'+task,Math.max(Number(local('launch-seen:'+task)||0),linked?.updated||0));
+  }
   $('source-back').hidden=!originView;
   if(originView) {
     $('back-spec').textContent='← 返回 '+originView.ac+' · Spec 第 '+originView.revision+' 轮';
@@ -251,14 +302,14 @@ function render(row) {
     for (let i=plan.latest;i>0;i--) rounds.add(new Option('第 '+i+' 轮'+(i===plan.latest?' · 最新':''),i));
   }
   rounds.value=String(plan.revision);
-  $('read').textContent=empty?'实施 Spec':(spec?'实施 Spec':'规划设计稿')+(plan.latest?' · '+plan.latest:'');
+  $('read').textContent=empty?'实施 Spec':(launch?'立项预览':spec?'实施 Spec':'规划设计稿')+(plan.latest?' · '+plan.latest:'');
   const notes=[];
   if (!empty && plan.preview && !originView) notes.push('正在改稿，保存后新增一轮');
   if (!empty && plan.revision && plan.revision<plan.latest) notes.push('正在阅读历史，最新为第 '+plan.latest+' 轮');
   if (!empty && plan.confirmations?.length) notes.push('已定稿 · '+plan.confirmations.map(c=>c.title).join('、'));
   $('notice').textContent=notes.join('　');
   $('notice').hidden=!notes.length;
-  const key=JSON.stringify([doc,plan.revision,plan.preview,plan.confirmations,plan.draft,empty,row.phase]);
+  const key=JSON.stringify([doc,plan.revision,plan.latest,plan.preview,plan.confirmations,plan.draft,plan.checks,plan.source,empty,row.phase]);
   if (key===shown) return;
   $('excerpt-spec').hidden=true;
   const y=shown?$('paper').scrollTop:Number(local(position()) || 0);
@@ -266,6 +317,7 @@ function render(row) {
   const article=$('article');
   let entries=[];
   article.classList.toggle('spec-article',spec);
+  article.classList.toggle('launch-article',launch);
   if(empty) {
     article.replaceChildren();
     const title=document.createElement('h2'),p=document.createElement('p');
@@ -279,6 +331,24 @@ function render(row) {
       b.onclick=()=>ask('请根据当前规划，为“这部分”生成一份实施 Spec 预览，先不建单。','这部分');
       article.append(b);
     }
+  } else if(launch) {
+    if(!['tree','ac','outcome'].includes(launchMode))launchMode='tree';
+    function paint() {
+      return renderLaunch(article,row,{ask,go:switchDoc,mode:launchMode,active:activeAc,adjust:chooseScope,
+        setMode(mode,ac,focusTrace) {
+          if(view?.document!==plan.name||view.revision!==plan.revision)return;
+          launchMode=mode;activeAc=ac;updateAddress();
+          showOutline(paint());
+          $('paper').scrollTop=0;
+          if(mode==='ac') {
+            const matrix=article.querySelector('.launch-matrix');
+            const selectedRow=matrix.querySelector('tr.selected');
+            matrix.scrollTop=selectedRow.offsetTop-matrix.clientHeight/2;
+            if(focusTrace) article.querySelector('h2').scrollIntoView({block:'start'});
+          }
+        }});
+    }
+    entries=paint();
   } else if(spec) {
     entries=renderSpec(article,plan,(source,ac,latest)=>{
       if(source.messageId) {
@@ -343,7 +413,7 @@ function splitter() {
 async function room() {
   if(!/^[a-z0-9-]{1,128}$/.test(task)) throw Error('无效任务地址');
   $('room').hidden=false;
-  $('outline').open=innerWidth>980 && !doc.startsWith('spec/');
+  $('outline').open=innerWidth>980 && !doc.includes('/');
   excerpts();
   $('text').disabled=true;
   $('talk').onclick=()=>side(false);
