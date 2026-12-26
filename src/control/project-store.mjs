@@ -1,3 +1,4 @@
+import { planningStore } from './store/planning.mjs';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
@@ -257,6 +258,7 @@ function projectStoreForConnection(db, readOnly, {migration = false} = {}) {
     close: () => db.close(),
     orchestrator,
     transaction: atomic,
+    planning: planningStore(db),
     readSnapshot: read => readSnapshot(db, read),
     foreignKeysEnabled: () => db.prepare('PRAGMA foreign_keys').get().foreign_keys === 1,
     foreignKeyCheck: () => db.prepare('PRAGMA foreign_key_check').all(),

@@ -28,7 +28,7 @@
 
 按仓启用方法见[单 PR 自动交付指南](../how-to/delivery-cli.md#从已有-github-issue-开工)。PR 合并另按仓库、PR 和完整候选 SHA 批准。
 
-需要受管调查时可用 `xieshu clarification start`。操作员批准整版预览后，调查者在独立 Orca 树按固定版本和获批权限查证。默认只读，宿主权限实跑须明确获批。调查、工单定稿与开工分别授权，详见[需求澄清操作指南](../how-to/requirement-clarification.md)。
+新需求在工作台「新任务」讨论。存量主题继续使用原有的受管调查流程。操作员批准整版预览后，调查者在独立 Orca 树按固定版本和获批权限查证。默认只读，宿主权限实跑须明确获批。调查、工单定稿与开工分别授权，详见[需求澄清操作指南](../how-to/requirement-clarification.md)。
 
 ## 交给协枢执行
 

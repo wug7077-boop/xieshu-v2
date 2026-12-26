@@ -6,6 +6,8 @@ import { command } from '../../agents/native-orca.mjs';
 import { agentCatalog, listAgentProfiles, listRoleAgentModels } from '../agent-profiles.mjs';
 import { codeGovernanceControl } from '../code-governance.mjs';
 import { communicationService } from '../communication.mjs';
+import { servePlanning } from '../planning-http.mjs';
+import { planningService } from '../planning.mjs';
 import { DEFAULT_COMMUNICATION_PORT, listenCommunication } from '../communication-http.mjs';
 import { issueDelegationReadback } from '../issue-delegation.mjs';
 import { readIssueMerge } from '../issue-merge-readback.mjs';
@@ -106,6 +108,7 @@ export async function startXieshuDaemon({
   });
   const service = communicationService(store, { storePath, observer, readMerge: readIssueMerge, kernelDecisions: true });
   let server = null;
+  const planning = planningService(store,service,{api:()=>server.url});
   const gateway = wakeGateway(store, storePath, {
     api: () => server?.url,
     claimTimeoutMs: claimTimeoutMs === undefined ? undefined : Number(claimTimeoutMs),
@@ -137,6 +140,7 @@ export async function startXieshuDaemon({
       port,
       wakeGateway: gateway,
       onWakeQueued: triggerWakePoll,
+      planningRoute: options => servePlanning({...options,planning}),
       workbenchCommands: workbenchCommands(store),
       delegations: {read: (id, actor) => issueDelegationReadback(store, id, actor)},
       codeGovernance: codeGovernanceControl(store),
@@ -201,6 +205,7 @@ export async function startXieshuDaemon({
       clearInterval(cleanupTimer);
       await Promise.all([orchestrator.stop(), patrol?.close(), cleanup]);
       await server.close();
+      await planning.close();
       await waking;
       await observer.close();
       store.close();

@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>新任务 · 协枢</title>
+<link rel="stylesheet" href="shell.css">
+<link rel="stylesheet" href="planning.css">
+</head>
+<body>
+<!-- workbench-navigation:planning -->
+<main id="workspace">
+<p class="banner" id="error" role="alert" hidden></p>
+<section id="landing" hidden>
+  <div class="overline">协枢　/　任务讨论</div>
+  <h1>想和主 Agent 讨论什么？</h1>
+  <form id="create">
+    <textarea id="idea" rows="4" maxlength="20000" required aria-label="新任务" placeholder="说说你想解决的问题，也可以粘贴已有的 GitHub 工单链接…"></textarea>
+    <div class="line">
+      <select id="project" aria-label="任务所属项目" required></select>
+      <button type="submit" class="btn primary">开始讨论　↗</button>
+    </div>
+  </form>
+  <p class="hint" id="hint">发送后自动建立主树和主 Agent。讨论和稿件跟随任务保存。</p>
+  <div class="line recent"><h2>我的任务</h2><a id="archive" href="./">历史对话</a></div>
+  <div id="cards"></div>
+</section>
+<section id="room" hidden>
+  <header class="line top"><a id="back" href="planning">‹ 我的任务</a><h1 id="title"></h1><span id="phase"></span><button class="btn sm" id="finish" hidden>结束讨论</button><button id="resume" class="btn sm" hidden>核对原任务</button></header>
+  <div class="switch"><button id="talk" aria-pressed="true">会话</button><button id="read" aria-pressed="false">规划设计稿</button></div>
+  <div class="panes" id="panes" data-side="chat">
+    <section class="pane" id="chat">
+      <div class="line pane-head"><b>主 Agent</b><span id="connection"></span></div>
+      <div id="messages" role="log" class="scroll"></div>
+      <div id="delivery" role="status"></div>
+      <form id="reply">
+        <textarea rows="3" maxlength="20000" id="text" required aria-label="继续讨论" placeholder="继续讨论，或告诉主 Agent 怎样修改方案…"></textarea>
+        <div class="line"><small>Shift + Enter 换行</small><button type="submit" class="btn primary">发送　↑</button></div>
+      </form>
+    </section>
+    <div id="grip" tabindex="0" role="separator" aria-orientation="vertical" aria-label="拖动调节两栏宽度"></div>
+    <section class="pane" id="draft">
+      <div class="line pane-head"><div id="docs"></div><select id="round" aria-label="查看历史轮次" hidden></select></div>
+      <p id="notice" role="status" hidden></p>
+      <div id="paper" class="scroll"><details id="outline"><summary>文档目录</summary><nav id="toc"></nav></details><article class="rich" id="article"></article></div>
+    </section>
+  </div>
+</section>
+</main>
+<script src="marked.js"></script>
+<script type="module" src="planning.js"></script>
+</body>
+</html>

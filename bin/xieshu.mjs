@@ -18,7 +18,8 @@ const usage = `在已登记项目的 Git 工作树中使用协枢
   xieshu quality init|discover|enroll|doctor|collect|business|impact|plan|patrol|onboard|sync|service|overview|publish|mcp|ci-plan|ci-merge [参数]（独立质量工具）
   xieshu status | doctor
   xieshu injection status | plan | apply [--uninstall] [--user]
-  xieshu clarification open|start|inventory|verify|history <主题>
+  xieshu plan read|history|capture|create|append|update|finalize|cancel [--outline|-]
+  xieshu clarification open|inventory|verify|history <存量主题>
   xieshu clarification save|preview|record|agree|close <主题> <输入.json|->
   xieshu clarification approve <主题> <决定 ID> <预览版本>
   xieshu clarification dispatch|status <主题> <决定 ID>
@@ -95,6 +96,11 @@ async function runTask(repository, issue, { api } = {}) {
 async function main([action, ...args]) {
   if (action === undefined || (['--help', '-h', 'help'].includes(action) && args.length === 0)) {
     return console.log(usage);
+  }
+  if (action === 'plan') {
+    const { planCommand } = await import('../src/control/planning-cli.mjs');
+    console.log(JSON.stringify(await planCommand(args),null,2));
+    return;
   }
   if (action === 'quality') return run('../scripts/quality/cli.mjs', args, undefined, process.cwd());
   if (action === 'injection') {

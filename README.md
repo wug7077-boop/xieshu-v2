@@ -4,6 +4,8 @@
 
 三端 Agent Hook 与流程、治理、质量技能通过[用户级注入](docs/how-to/project-onboarding.md#受管项目注入)集中管理。项目保留独立策略和 Git 钩子。CLI、工作台和守护进程默认共用 `~/.local/state/xieshu/projects/registry.sqlite`。
 
+从工作台的[新任务](docs/how-to/workbenches.md#新任务与规划稿)输入一句需求，就能在建立 Issue 之前找回主会话、讨论和历次方案。已有 Issue 可以直接贴链接。定稿只确认选定范围，正式交付仍需单独授权。
+
 ## 项目目标与边界
 
 协枢用[任务卡](docs/agents/task-card.md)固定目标、边界和可验证的结果。Agent 自主选择探索顺序、工具、分工与实现路径。已有信息足够时可以直接成稿或按授权开工。发现影响目标、边界或验收的反例时，把证据和待决定的取舍交给维护者。

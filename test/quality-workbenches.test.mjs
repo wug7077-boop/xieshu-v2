@@ -35,7 +35,8 @@ test('临时回环宿主逐项核对真实页面与服务，区分观察和试�
   assert.deepEqual(runner.map(row => row.assemblyId),['experiment']);
   assert.deepEqual(runner[0].services,['experimentRunner']);
   const pages = checks.flatMap(row => row.pages);
-  assert.equal(pages.length,38);
+  assert.equal(pages.length,41);
+  assert.equal(pages.filter(page => page.path === '/xieshu/communication/planning').length,3);
   const profiles = componentId => checks.filter(row => row.componentId === componentId).map(row => row.assemblyId);
   assert.deepEqual(profiles('orchestrationBoard'),['experiment','observe','orchestration']);
   assert.deepEqual(profiles('repoGovernance'),['experiment','observe','repo-governance']);
@@ -48,7 +49,7 @@ test('临时回环宿主逐项核对真实页面与服务，区分观察和试�
   }
   assert.ok(pages.every(p => p.path.startsWith('/xieshu/') && !p.path.includes('/api/') &&
     p.status === 200 && /^[a-f0-9]{64}$/.test(p.digest)));
-  assert.equal(new Set(pages.map(p => p.path)).size,19);
+  assert.equal(new Set(pages.map(p => p.path)).size,20);
 });
 
 function workbenches() {

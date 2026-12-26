@@ -6,11 +6,13 @@
   const picker = document.querySelector('#wb-project');
   const links = [...shell.querySelectorAll('.wb-item')];
   const destinations = new Map(links.map(link => [link.dataset.page, link.pathname]));
+  destinations.set('communication','/xieshu/communication/');
+  destinations.set('investigations','/xieshu/investigations/');
   destinations.set('observer', '/xieshu/observer/');
   destinations.set('gate-diagnostics', '/xieshu/gate-diagnostics/');
   const globalPages = ['system', 'platform', 'experiments'];
   const key = page => globalPages.includes(page) ? 'context' :
-    ['communication', 'investigations', 'repo-governance', 'quality'].includes(page) ? 'repository' : 'repo';
+    ['planning','communication', 'investigations', 'repo-governance', 'quality'].includes(page) ? 'repository' : 'repo';
   const valid = value => /^[\w.-]+\/[\w.-]+$/.test(value ?? '');
   function selected() {
     const params = new URLSearchParams(location.search);
@@ -56,7 +58,7 @@
       relatedLinks.append(item);
     }
     const scope = globalPages.includes(current) || (current === 'agents' && !repo) ? '平台全局' : repo || '全部项目';
-    const title = document.querySelector('h1')?.textContent ?? '';
+    const title = current === 'planning' ? '任务讨论' : document.querySelector('h1')?.textContent ?? '';
     document.querySelector('#wb-breadcrumb').textContent = [scope, current === 'home' ? '' : title].filter(Boolean).join('  /  ');
   }
   function select(repo) {

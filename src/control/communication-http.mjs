@@ -215,7 +215,7 @@ function streamActivity(req, res, read, after, {pollIntervalMs, heartbeatInterva
 
 // 沟通接口独立于工作台宿主运行，只监听本机回环地址。控制端按机器凭据派生参与方角色与事项范围。
 export function createCommunicationServer(service, {
-  delegations, legacyDispatch, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, codeGovernance, orchestratorRoute, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
+  planningRoute, delegations, legacyDispatch, wakeGateway, onWakeQueued, workbenchCommands, agentProfiles, codeGovernance, orchestratorRoute, pollIntervalMs = 500, heartbeatIntervalMs = 15_000,
 } = {}) {
   const subscriptions = new Set();
   const server = createServer(async (req, res) => {
@@ -261,6 +261,9 @@ export function createCommunicationServer(service, {
       }
       if (version !== 'v1') throw notFound();
 
+      if (resource === 'planning' && planningRoute) {
+        return await planningRoute({req,res,service,grant,send,parts,query,read,readJson,subscriptions});
+      }
       if (resource === 'service' && threadId === undefined) {
         if (!read) throw methodNotAllowed('GET, HEAD');
         onlyQuery(query, []);
@@ -735,6 +738,7 @@ export function communicationClient(api, { timeout = 15_000, token, session } = 
   }
   const thread = id => `/threads/${id}`;
   return {
+    plan: body => call('POST','/planning/tool',{body}),
     submitWake: (id, body) => call('POST', thread(id) + '/wakes', {body}),
     getWake: async (id, query) => (await call('GET', thread(id) + '/wakes', {query})).wake,
     syncDelivery: (id, body) => call('POST', thread(id) + '/delivery-observations', {body}),

@@ -327,7 +327,9 @@ export function streamTriggers(source) {
   }).join('');
 }
 
-export const registryDDL = registrySchema + identitySchema + configSchema + streamSchema +
+import { planningSchema } from './planning.mjs';
+
+export const registryDDL = planningSchema + registrySchema + identitySchema + configSchema + streamSchema +
   streamSources.map(streamTriggers).join('');
 
 export const requiredSchema = schemaInventory(registryDDL);

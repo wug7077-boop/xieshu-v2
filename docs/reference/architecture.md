@@ -41,6 +41,12 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 | 操作员如何看记录、验收、改配置 | [DSH 插件](dsh-plugins-catalog.md)按 profile 组合页面和服务，[编排看板](../../packages/orchestration-board/src/index.mjs)按产物种类呈现证据和裁决 | 页面按运行号和候选展示逐项证据、豁免与审批卡；CLI 和试验可脱离宿主独立运行 |
 | 怎样核对迭代行为 | [试验入口](../../bin/experiment.mjs)按[场景映射](../../src/lab/kernel-scenarios.mjs)归集 Node.js 测试结果，[报告](../../src/lab/report.mjs)和流程表读取同一清单 | 候选提交、轮次与每个场景实际执行的测试及结论 |
 
+### 主任务与持续规划
+
+[主任务服务](../../src/control/planning.mjs)由同一个守护进程装配。任务先于工单和运行存在。登记库中的 `planning_tasks` 保存项目、独立任务标识、可选工单号、会话与准备状态。首次登记后按原操作核对 Orca 工作树和聊天身份，通过任务对话绑定建立唯一会话授权。Orca 新建的空聊天可能尚无活动窗格。首发前按启动回执、工作树实例、任务标记和空聊天记录交叉核对，后续仍要求唯一的活动位置。建树回执不明时，优先沿原生操作编号回读，缺少编号时只查询原工作树标记与会话身份。发送结果待核对时保留原消息，不另发。存量迁入只读取原会话，不改共享树。
+
+`planning_messages` 保存可见消息，`planning_revisions` 以任务、文稿名、轮次定位不可变正文及来源，`planning_operations` 核对写入键与载荷。局部定稿记录用户消息、章节和该轮正文摘要。预览与正式提交分开，整轮修订、版本校验、已定范围保护和回执在同一事务内完成。七张编排内核表保持独立。用法见[新任务与规划稿](../how-to/workbenches.md#新任务与规划稿)。
+
 ### 各可插拔流程的完成条件
 
 - **`single-pr-delivery`**（[源码](../../src/control/orchestrator/flows/single-pr-delivery.mjs)）：从绑定工作树、交卷、发布前在独立只读工作树[按冻结验收项审查](architecture-delivery-flow.md#按候选验收)、推送建 PR、CI、强绑定人工批准、最新 `baseSha` 重测走到合并回读。候选漂移自动重置到审查并作废旧等待。

@@ -59,7 +59,7 @@ function definitions({home = homedir(), controlRoot = root, filename, env = proc
     `Shell 无法找到命令时使用已安装的启动器 ${quote(cli)}。`,
     '',
     '- 巡检用 `xieshu doctor` 或 `xieshu injection status`。检查拟安装或卸载的内容时运行 `xieshu injection plan` 或 `xieshu injection plan --uninstall`。按操作员的授权使用 `apply` 执行对应计划。',
-    '- 用户显式进入需求澄清时用 `xieshu clarification start <主题slug>` 关联主题。明确目标、边界和验收条件，调查须获整版批准。恢复沿原主题继续，普通聊天不另开主题。',
+    '- 新任务统一从工作台「新任务」开始。已有澄清主题可用 `xieshu clarification open <主题slug>` 恢复，普通聊天不另开主题。',
     '- 用 `xieshu issue-preview <工单号>` 回读工单及准入结果。操作员明确要求开工时运行 `xieshu task <工单号>`，由本机常驻 `xieshu-daemon` 按登记项目配置推进交付。E 定稿由操作员在原会话确认整版后运行 `xieshu issue-approve <工单号> <审阅的预览版本> <决定 ID>`。',
     '- 原主会话用 `xieshu communication show <工单号>` 查看任务对话，用 `xieshu communication read <工单号>` 回读待办，并按回读提示确认已读。操作员可用 `xieshu run list|show|resolve|cancel` 或编排看板查看与裁决运行中的流程。',
     '',

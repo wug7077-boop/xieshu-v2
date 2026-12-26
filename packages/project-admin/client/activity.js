@@ -1,9 +1,8 @@
-import {add, request, stamp} from './ui.js';
+import {add, stamp} from './ui.js';
 import {link, tasks} from './overview.js';
 import {category, combine, destinations, filterEvents, labels, seenAfter, taskKey, titleOf, mergeHead, pickEvent} from './activity-model.js';
 import {changeNotifications, follow, notifyEnabled, pageOfEvents, updateBadge} from './activity-live.js';
 import {replyPanel} from './activity-answer.js';
-import {offerNewTask} from './new-task.js';
 
 const $ = id => document.getElementById(id);
 const {selected,href,has} = window.workbench;
@@ -269,7 +268,7 @@ link(shortcuts,'查看工单',href('issues',repository));
 link(shortcuts,'全部任务',href('orchestration',repository));
 link(shortcuts,'项目巡检',href('projects',repository,repository?{section:'checks'}:{filter:'attention'}));
 link(shortcuts,'交付记录',href('deliveries',repository));
-request().then(rows => offerNewTask($('options'),rows)).catch(()=>link($('options'),'工单管理',href('issues',repository)));
+if (has('planning')) link(shortcuts,'继续讨论',href('planning',repository));
 if (current) $('layout').classList.add('focused');
 async function standalone() {
   state('未装配事件服务','offline');

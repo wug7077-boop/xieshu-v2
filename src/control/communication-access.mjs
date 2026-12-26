@@ -36,12 +36,12 @@ export function credentialPath(role, identity, env) {
 }
 
 // Only the operator writes grants. A file is private to one machine principal and never contains the registry.
-export function grantAccess(store, { role, repository, threadId, issue, session, api, env, userActions }, {inTransaction = false} = {}) {
-  const write = () => writeGrant(store, {role, repository, threadId, issue, session, api, env, userActions});
+export function grantAccess(store, { role, repository, threadId, issue, session, api, env, userActions, planning }, {inTransaction = false} = {}) {
+  const write = () => writeGrant(store, {role, repository, threadId, issue, session, api, env, userActions, planning});
   return inTransaction ? write() : store.transaction(write);
 }
 
-function writeGrant(store, { role, repository, threadId, issue, session, api, env, userActions }) {
+function writeGrant(store, { role, repository, threadId, issue, session, api, env, userActions, planning }) {
   if (!['operator','workbench','agent','reader','source','controller'].includes(role)) throw Error('未知接入角色');
   if (repository === 'global') {
     if (!['operator', 'workbench'].includes(role) || threadId || issue || session) deny();
@@ -69,7 +69,7 @@ function writeGrant(store, { role, repository, threadId, issue, session, api, en
   const file = credentialPath(role, role === 'controller' ? threadId : session, env);
   mkdirSync(path.dirname(file),{recursive:true,mode:0o700});
   try {
-    writeFileSync(file,JSON.stringify({token:randomBytes(32).toString('hex'),api}),{flag:'wx',mode:0o600});
+    writeFileSync(file,JSON.stringify({token:randomBytes(32).toString('hex'),api,...(planning && role === 'agent' && {planning:true})}),{flag:'wx',mode:0o600});
   } catch (error) { if (error.code !== 'EEXIST') throw error; }
   const credential = JSON.parse(readFileSync(file,'utf8'));
   if (credential.api !== api || !/^[0-9a-f]{64}$/.test(credential.token)) throw Error('现有凭据绑定不同接口或格式不合法');

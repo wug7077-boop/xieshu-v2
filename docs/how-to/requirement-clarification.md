@@ -1,5 +1,7 @@
 # 需求澄清：A 与 A→B
 
+本页仅用于已有澄清主题。新需求统一从[工作台新任务](workbenches.md#新任务与规划稿)开始。
+
 本指南介绍 `requirement-clarification`。主 Agent（A）维护需求草稿，明确目标、边界和验收条件。信息充分时可直接成稿。需要受管调查时，操作员批准整版预览后，调查者（B）在独立 Orca 工作树按固定草稿、代码基准和获准执行方式查证，再将证据交回 A。
 
 ## 启用与权限
@@ -33,7 +35,7 @@ npm run --silent project -- clarification-hooks uninstall /path/to/target-repo
 
 Hook 全程只读 SQLite 状态库（文件不存在时静默返回 `{}`，不创建数据库）：
 
-- 通过 `clarification start` 显式进入需求澄清后，一个会话关联一个在途主题。Hook 为该会话或主题工作树内的会话注入角色、当前主题、调查授权边界与 `clarification open/save` 命令。提问方式、查证工具和探索顺序由 Agent 自主选择。恢复沿原主题继续，普通聊天不另开主题。同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
+- 通过 `clarification start` 恢复已有主题后，一个会话关联一个在途主题。Hook 为该会话或主题工作树内的会话注入角色、当前主题、调查授权边界与 `clarification open/save` 命令。提问方式、查证工具和探索顺序由 Agent 自主选择。恢复沿原主题继续，普通聊天不另开主题。同一状态按会话轨迹去重，停用后在下一轮对话即时停止。
 - 主题状态提醒：主题已启动而尚未保存草稿时提醒执行 `save`；主题树 `.scratch/<主题>/` 下有未提交或未跟踪的资料（含被 Git 忽略的文件，空目录不计）时提醒提交；草稿已提交且主题目录干净时给出收口指引——定稿内容同步进仓库活文档，过程草稿和调查记录留在主题目录作为冻结的过程快照，再经 `inventory`、`agree`、`close` 结项。是否已保存草稿、是否有未提交资料纳入去重指纹，状态变化时才重新注入；检查只读主题树，读不到时按没有未提交资料处理。
 - 自动跳过正式交付分支（`xieshu/issue-*` 等非 `xieshu/clarification/*` 分支）、持有活跃写入占用的工作树（`writer-claims.sqlite`）、分离 HEAD / `*-smoke` 临时树、`A→B` 调查目标树以及 Orca 派发的子 worker 会话。
 
@@ -43,17 +45,11 @@ Hook 全程只读 SQLite 状态库（文件不存在时静默返回 `{}`，不�
 
 ## A：保存和回读草稿
 
-CLI 的主题参数是小写 slug。用户显式进入需求澄清时，原会话先启动并关联主题，再按回读的会话视图引导：
+CLI 的主题参数是原有主题的小写 slug。已有主题可在原会话恢复。其他会话不能接管，已结项的主题保留回读。
 
 ```sh
 REPO=owner/repo
 TOPIC=service-timeout
-npm run --silent project -- clarification start "$REPO" "$TOPIC"
-```
-
-`start` 返回 `role`（协枢主 Agent · 需求澄清）、当前主题和 `sessionId`；已安装启动器时用 `xieshu clarification start "$TOPIC"`。对同一主题再次启动即恢复；已由其他会话启动的开放主题不接管，结项后的主题先回读结项状态或换新 slug。随后用 `open` 回读：
-
-```sh
 npm run --silent project -- clarification open "$REPO" "$TOPIC"
 ```
 
