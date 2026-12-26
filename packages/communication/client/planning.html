@@ -48,7 +48,11 @@
       <div class="spec-controls" id="source-back" hidden><button class="plain" id="back-spec"></button></div>
       <button class="plain" hidden id="excerpt-spec">用选段起草 Spec →</button>
       <p id="notice" role="status" hidden></p>
-      <div id="paper" class="scroll"><details id="outline"><summary>文档目录</summary><nav id="toc"></nav></details><article class="rich" id="article"></article></div>
+      <details id="outline" hidden>
+        <summary>文档目录<span id="reading-section"></span></summary>
+        <nav id="toc" aria-label="文档目录"></nav>
+      </details>
+      <div id="paper" class="scroll"><article class="rich" id="article"></article></div>
     </section>
   </div>
 </section>

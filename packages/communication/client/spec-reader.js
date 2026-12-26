@@ -59,15 +59,15 @@ function download(plan) {
   setTimeout(()=>URL.revokeObjectURL(url),3000);
 }
 
-export function renderSpec(article,toc,plan,open,ask,closed) {
+export function renderSpec(article,plan,open,ask,closed) {
   const {draft,prior,checks}=plan;
   article.replaceChildren();
-  toc.replaceChildren();
+  const entries=[];
   $('spec-export').onclick=()=>download(plan);
   function heading(title) {
     const el=node('h2',title);
     article.append(el);
-    toc.append(button(title,()=>el.scrollIntoView({block:'start'})));
+    entries.push({title,level:2,target:el});
   }
   function field(title,key) {
     const current=draft[key]??'',was=prior?.[key]??'';
@@ -96,6 +96,7 @@ export function renderSpec(article,toc,plan,open,ask,closed) {
     else if(old)markChanges(text,node('div',old.text));
     box.append(text);
     if(!removed) {
+      entries.push({title:i.id+' · '+i.text,level:3,target:row});
       const dirty=checks.changed.includes(i.id);
       const label=i.sources.length===1?sourceName(i.sources[0]):i.sources.length+' 处依据';
       const summary=button((dirty?'待核对 · ':'↗ ')+label,()=>details(plan,i,open),'plain spec-ref');
@@ -125,6 +126,7 @@ export function renderSpec(article,toc,plan,open,ask,closed) {
   if(checks.unverified.length) info.append(node('p','未附证据　'+checks.unverified.join('、')));
   article.append(info);
   if(!closed)article.append(button('在原会话中补充验收项',()=>ask('给实施 Spec「'+draft.title+'」补充一条验收条件：')));
+  return entries;
 }
 
 // 原文定位仅用于固定轮次。无法把 Markdown 标记映射到渲染文字时，展示精确的源文本上下文。

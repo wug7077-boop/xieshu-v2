@@ -57,7 +57,7 @@ V2 通过 DSH profile 装配需要在宿主中使用的产品能力，通过 Cor
 
 ### 新任务与规划稿
 
-任务对话插件一同挂载 `/xieshu/communication/planning`，向工作台登记「新任务」。规划稿与实施 Spec 预览共用主任务页、同源代理和事件流。Spec 的起草和修订由原主会话办理。卸载插件时取消订阅并撤销导航。历史对话保留原地址。具体接口见[任务对话](dsh-plugins-catalog.md#任务对话)。
+任务对话插件一同挂载 `/xieshu/communication/planning`，向工作台登记「新任务」。规划稿与实施 Spec 预览共用主任务页、分层目录、同源代理和事件流。Spec 的起草和修订由原主会话办理。卸载插件时取消订阅并撤销导航。历史对话保留原地址。具体接口见[任务对话](dsh-plugins-catalog.md#任务对话)。
 
 ## 如何验收
 
@@ -82,7 +82,7 @@ npm run workbench -- --profile document-governance --dump-config
 npm run workbench -- --profile repo-governance --dump-config
 npm run workbench -- --project-admin --document-governance --dump-config
 node --test test/workbench-host.test.mjs test/project-admin-host.test.mjs test/readonly-pages-host.test.mjs test/live-delivery-http.test.mjs
-node --test test/planning.test.mjs test/communication-workbench.test.mjs test/communication-client.test.mjs test/communication.test.mjs test/communication-http.test.mjs
+node --test test/planning.test.mjs test/plan-outline.test.mjs test/communication-workbench.test.mjs test/communication-client.test.mjs test/communication.test.mjs test/communication-http.test.mjs
 node --test test/orchestrator-e2e.test.mjs test/sqlite-journal-matrix.test.mjs test/browser-credentials.test.mjs
 node --test test/issue-observer.test.mjs test/workbench-navigation.test.mjs test/daemon-client.test.mjs
 node --test test/workbench-navigation.test.mjs test/delivery-gates.test.mjs

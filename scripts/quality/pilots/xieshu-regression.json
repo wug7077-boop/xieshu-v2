@@ -630,6 +630,16 @@
       "reg.774abb783ac4": "user schedule hook uses the Antigravity session for the Git checkout in workspacePaths"
     }
   },
+  "test/plan-outline.test.mjs": {
+    "component": "communicationPage",
+    "feature": "通信工作台",
+    "title": "文稿目录与阅读定位",
+    "selectors": {
+      "reg.13d1de63d22c": "章节从三级标题起、跳级和回到同级时，各自归到最近的父标题",
+      "reg.17e4218c241b": "实施 Spec 逐项导航只把验收项放在对应的章节下",
+      "reg.358b5c7103cf": "长文阅读位置覆盖首屏、标题交界和末章，单次滚动只测量少量位置"
+    }
+  },
   "test/communication-workbench.test.mjs": {
     "component": "communicationPage",
     "feature": "通信工作台",

@@ -1,7 +1,9 @@
 import {renderSpec,locateSource} from './spec-reader.js';
 import {renderMessage,renderPlan} from './plan-render.js';
+import {createOutline} from './plan-outline.js';
 
 const $ = id => document.getElementById(id);
+const showOutline=createOutline($('outline'),$('paper'));
 const params = new URLSearchParams(location.search);
 const task = params.get('task'), repo = params.get('repository') ?? '';
 const url = (repository,id) => 'planning?' + new URLSearchParams({...repository && {repository},...id && {task:id}});
@@ -261,11 +263,11 @@ function render(row) {
   $('excerpt-spec').hidden=true;
   const y=shown?$('paper').scrollTop:Number(local(position()) || 0);
   shown=key;
-  const article=$('article'),toc=$('toc');
+  const article=$('article');
+  let entries=[];
   article.classList.toggle('spec-article',spec);
   if(empty) {
     article.replaceChildren();
-    toc.replaceChildren();
     const title=document.createElement('h2'),p=document.createElement('p');
     title.textContent='从一段规划开始';
     p.textContent='告诉主 Agent 想先交付什么。这里会保留实施范围、逐项验收、原文依据与历次修订。预览不会建单或启动实施。';
@@ -278,7 +280,7 @@ function render(row) {
       article.append(b);
     }
   } else if(spec) {
-    renderSpec(article,toc,plan,(source,ac,latest)=>{
+    entries=renderSpec(article,plan,(source,ac,latest)=>{
       if(source.messageId) {
         side(false);
         $('msg-'+source.messageId)?.scrollIntoView({block:'center'});
@@ -287,8 +289,8 @@ function render(row) {
       switchDoc(source.document,latest?source.latest:source.revision,{
         origin:{name:doc,revision:plan.revision,ac,source,latest}});
     },ask,row.phase!=='discussion');
-  } else renderPlan(article,toc,originView?{...plan,previous:undefined,preview:undefined}:plan);
-  $('outline').hidden=!toc.childElementCount;
+  } else entries=renderPlan(article,originView?{...plan,previous:undefined,preview:undefined}:plan);
+  showOutline(entries);
   $('paper').scrollTop=y;
   if(originView && !originView.latest) locateSource(article,plan,originView.source);
   if(originView?.latest) {
