@@ -45,8 +45,8 @@ export function publicationManifest(task,plan,spec,reuse=[]) {
       !numbers.has(key) && ![...numbers.values()].includes(number),'复用对象无效或重复');
     numbers.set(key,number);
   }
-  const {repository}=task;
-  const identity={task:task.id,repository,id,revision,specRevision:spec.revision};
+  const {repository,repositoryId}=task;
+  const identity={task:task.id,repository,repositoryId,id,revision,specRevision:spec.revision};
   const children=proposal.children;
   const cards=plan.bodies.map(({key,text})=>{
     const title=key?children.find(c=>c.key===key).title:proposal.title;
@@ -81,14 +81,15 @@ export function publicationView(row) {
   if (!row)return null;
   const {manifest:m,status,problem,updated,approvedAt,steps,verifiedAt}=row;
   return {id:m.id,repository:m.repository,revision:m.revision,specRevision:m.specRevision,digest:m.digest,
-    status,problem,updated,approvedAt,verifiedAt,difference:row.difference,
+    status,problem,updated,approvedAt,verifiedAt,difference:row.difference,differences:row.differences,
+    ...(row.renewable && {renew:row.version}),
     steps:steps.map(({kind,key,from,to,number,status})=>({
       kind,key,from,to,status,...(number && {number,url:issueUrl(m.repository,number)}),
       ...(kind==='issue' && {title:m.cards.find(c=>c.key===key).title,reused:Boolean(m.cards.find(c=>c.key===key).reuse)})}))};
 }
 
 // 已有关系可以复用。任何额外父级或阻塞项都必须先核对，不擅自删除或替换。
-export function checkRelations(row,actual,final=false) {
+export function checkRelations(row,actual,final=false,report=error=>{throw error;}) {
   const issues=row.steps.filter(s=>s.kind==='issue');
   const number=key=>issues.find(i=>i.key===key)?.number;
   for (const item of issues) {
@@ -100,10 +101,10 @@ export function checkRelations(row,actual,final=false) {
     const expectedParent=item.key?number(''):null;
     const refs=ns=>ns.filter(Boolean).map(n=>'#'+n).join('、')||'无';
     if (parent!==null && parent!==expectedParent || final && parent!==expectedParent)
-      throw mismatch(item.number,'父工单',refs([expectedParent]),refs([parent]));
+      report(mismatch(item.number,'父工单',refs([expectedParent]),refs([parent])));
     if (children.some(i=>!wanted.includes(i)) || final&&!same(children,wanted))
-      throw mismatch(item.number,'子工单',refs(wanted),refs(children));
+      report(mismatch(item.number,'子工单',refs(wanted),refs(children)));
     if (blocked.some(i=>!allowed.includes(i)) || final&&!same(blocked,allowed))
-      throw mismatch(item.number,'阻塞依赖',refs(allowed),refs(blocked));
+      report(mismatch(item.number,'阻塞依赖',refs(allowed),refs(blocked)));
   }
 }

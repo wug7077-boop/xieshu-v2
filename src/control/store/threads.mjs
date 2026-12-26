@@ -190,6 +190,9 @@ export function threadStore(db, {
     communicationGrant(key) {
       return decode(db.prepare('SELECT data FROM communication_grants WHERE digest=?').get(key));
     },
+    communicationPrincipal(id) {
+      return decode(db.prepare("SELECT data FROM communication_grants WHERE json_extract(data,'$.id')=?").get(id));
+    },
     putCommunicationGrant(key, grant) {
       db.prepare('INSERT OR REPLACE INTO communication_grants VALUES(?,?)').run(key, JSON.stringify(grant));
     },

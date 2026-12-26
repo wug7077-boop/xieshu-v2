@@ -108,7 +108,9 @@ export async function startXieshuDaemon({
   });
   const service = communicationService(store, { storePath, observer, readMerge: readIssueMerge, kernelDecisions: true });
   let server = null;
-  const planning = planningService(store,service,{api:()=>server.url});
+  // 嵌入调用方未提供发布适配器时，不能把测试库的未完成操作交给本机 gh。
+  const planning = planningService(store,service,{api:()=>server.url,
+    publicationRemote:adapters==null?undefined:adapters.publication??null});
   const gateway = wakeGateway(store, storePath, {
     api: () => server?.url,
     claimTimeoutMs: claimTimeoutMs === undefined ? undefined : Number(claimTimeoutMs),

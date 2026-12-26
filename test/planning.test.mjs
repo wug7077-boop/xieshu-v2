@@ -10,7 +10,8 @@ import {servePlanning} from '../src/control/planning-http.mjs';
 import {openProjectStore} from '../src/control/project-store.mjs';
 import {communicationService} from '../src/control/communication.mjs';
 import {communicationClient, listenCommunication} from '../src/control/communication-http.mjs';
-import {machineCredential,grantAccess} from '../src/control/communication-access.mjs';
+import {machineCredential,grantAccess,digest} from '../src/control/communication-access.mjs';
+import {startXieshuDaemon} from '../src/control/orchestrator/daemon.mjs';
 import {runCommunicationHook} from '../src/control/communication-hook.mjs';
 import {sections} from '../src/domain/planning.mjs';
 import {githubPublication} from '../src/github/issue-publication.mjs';
@@ -24,7 +25,7 @@ async function fixture(t,publicationRemote) {
   const session=randomUUID();
   const env={ORCA_AGENT_SESSION_ID:session,XIESHU_COMMUNICATION_HOME:home};
   const store=openProjectStore(join(home,'registry.sqlite'));
-  store.put({state:'active',profile:{repository}});
+  store.put({state:'active',repositoryId:721,profile:{repository}});
   const communication=communicationService(store);
   const calls=[],messages=[];
   const binding={session,worktree:'demo::/task',agent:'codex'};
@@ -54,7 +55,7 @@ async function fixture(t,publicationRemote) {
     return id;
   };
   t.after(async()=>{await planning.close();await server.close();store.close();rmSync(home,{recursive:true,force:true});});
-  return {planning,request,agent,start,store,session,calls,messages,native,env,communication};
+  return {planning,request,agent,start,store,session,calls,messages,native,env,communication,credential,home};
 }
 
 test('首发即登记，重复提交和原工单接续只启动一次，工作台无改稿权限',async t=>{
@@ -463,6 +464,7 @@ async function publicationFixture(t,{single=false,concerns=[]}={}) {
   }
   const remote=githubPublication(async(repo,path,...args)=>{
     assert.equal(repo,repository);
+    if (!path) return {id:hooks.repositoryId??721,full_name:repository};
     const url=new URL(path,'https://github.test/');
     const [, ,index,kind]=url.pathname.split('/'),number=Number(index);
     const post=args.includes('POST');
@@ -556,7 +558,7 @@ test('单工单重复确认只写一次，正文不夹带规划，能从原任�
   const pub=(await f.request('/'+f.id+'?document=launch%2Fentry')).body.plan.publication;
   assert.equal(pub.steps[0].url,issue.html_url);
   assert.deepEqual((await f.agent({action:'launch-read',id:'entry'})).publication,pub);
-  assert.equal(f.planning.create({...create,text:'继续 #100',operationKey:'resume-from-issue'}).id,f.id);
+  assert.throws(()=>f.planning.create({...create,text:'继续 #100',operationKey:'resume-from-issue'}),/重复登记/);
   assert.deepEqual(f.calls,before);
   issue.body='不同的正文';
   await f.reconcile();
@@ -675,4 +677,119 @@ test('确认后第三张工单和第一条关系分别中断，原操作可核�
   assert.equal(f.posts.length,6);
   assert.ok(row.steps.every(s=>s.status==='done'));
   assert.equal(row.pending_op_key,null);
+});
+
+test('仓库同名换 ID、在途 Run 和其他容器占用都不允许发单，重复确认键不可跨清单复用',async t=>{
+  const f=await publicationFixture(t,{single:true});
+  const doc=await f.agent({action:'launch-read',id:'entry'});
+  for(const n of [12,13]) f.insert(n,doc.proposal.title,doc.bodies[0].text);
+  f.store.orchestrator.createRun({repository,flowType:'single-pr-delivery',status:'running',context:{issue:12}});
+  const {projectId}=f.store.projectIdentity(repository);
+  f.communication.bind({repository,issue:13,projectId,containerId:'standalone-task',instanceId:'issue:13',session:randomUUID()});
+  for (const number of [12,13]) {
+    const res=await f.post({...f.prepare,reuse:[{key:'',number}]});
+    assert.equal(res.status,409);
+    assert.match(res.body.error,/占用/);
+  }
+  const approved=await f.approve();
+  f.hooks.repositoryId=722;
+  assert.equal((await f.post(approved)).status,409);
+  assert.equal(f.posts.length,0);
+  f.hooks.repositoryId=721;
+  await f.post({...approved,operationKey:'undefined'});
+  await f.wait('verified');
+  await f.post({...approved,operationKey:'second-click'});
+  await f.agent({...f.draft,id:'another',operationKey:'spec-another'});
+  await f.agent({...f.launch,id:'another',operationKey:'preview-another'});
+  const prepared=await f.post({...f.prepare,id:'another'});
+  assert.equal(prepared.status,200);
+  assert.equal((await f.post({...approved,id:'another',digest:prepared.body.digest,operationKey:'second-click'})).status,409);
+  assert.equal(f.posts.length,1);
+});
+
+test('标识搜索后的单条回读断线须重新核唯一性，已建父单多出子项时不再续建',async t=>{
+  const f=await publicationFixture(t);
+  const read=f.remote.read;
+  f.hooks.created=()=>{throw Error('lost');};
+  f.remote.read=async()=>{throw Error('offline');};
+  await f.post(await f.approve());
+  assert.equal((await f.wait('waiting')).steps[0].number,undefined);
+  f.remote.read=read;
+  const item=f.issues.get(100);
+  f.insert(77,item.title,item.body);
+  await f.reconcile();
+  assert.match((await f.wait('waiting')).problem,/多个工单/);
+  f.issues.get(77).body='unrelated';
+  f.parents.set(77,100);
+  await f.reconcile();
+  assert.match((await f.wait('conflict')).problem,/子工单/);
+  assert.equal(f.posts.length,1);
+});
+
+test('失效批准不续写，重新确认只继续剩余步骤，复核保留多处差异直到排除',async t=>{
+  const f=await publicationFixture(t);
+  f.hooks.created=()=>{throw Error('lost');};
+  f.hooks.find=()=>[];
+  const original=await f.approve();
+  await f.post(original);
+  const pending=await f.wait('waiting');
+  pending.expiresAt=Date.now()-1;
+  assert.ok(f.store.planning.savePublication(pending));
+  delete f.hooks.find;
+  await f.reconcile();
+  const blocked=await f.wait('conflict');
+  assert.equal(blocked.renewable,true);
+  assert.equal(f.posts.length,1);
+  await f.post(original);
+  assert.equal(f.record().status,'conflict');
+  const renew=blocked.version;
+  assert.equal((await f.post({...f.prepare,renew})).body.digest,original.digest);
+  assert.equal((await f.post({...original,renew,operationKey:'new-authorization'})).status,200);
+  assert.equal((await f.wait('verified')).previousApprovals.length,1);
+  assert.equal(f.posts.length,6);
+  const old=f.issues.get(101).body;
+  f.issues.get(101).body='drift';
+  f.blocks.clear();
+  await f.reconcile();
+  const changes=(await f.wait('conflict')).differences;
+  assert.deepEqual(changes.map(c=>c.field),['正文','阻塞依赖']);
+  const read=f.remote.read;
+  f.remote.read=async()=>{throw Error('offline');};
+  await f.reconcile();
+  assert.deepEqual((await f.wait('waiting')).differences,changes);
+  f.remote.read=read;
+  f.issues.get(101).body=old;
+  f.blocks.set(102,[101]);
+  await f.reconcile();
+  assert.equal((await f.wait('verified')).differences,undefined);
+  assert.equal(f.posts.length,6);
+});
+
+test('守护进程显式隔离时禁用未配置的发布，注入适配器后恢复仍核对批准人权限',async t=>{
+  const f=await publicationFixture(t);
+  f.hooks.created=()=>{throw Error('lost');};
+  f.hooks.find=()=>[];
+  await f.post(await f.approve());
+  const row=await f.wait('waiting');
+  await f.planning.close();
+  const token=f.credential('workbench').token;
+  const options={filename:join(f.home,'registry.sqlite'),port:0,startWakeLoop:false};
+  const isolated=await startXieshuDaemon({...options,adapters:{}});
+  try {
+    const res=await fetch(isolated.url+'/v1/planning/'+f.id+'/publication',{method:'POST',
+      headers:{authorization:'Bearer '+token,'content-type':'application/json'},
+      body:JSON.stringify({action:'reconcile',id:'entry',digest:row.manifest.digest})});
+    assert.equal(res.status,409);
+    assert.match((await res.json()).error,/适配器/);
+    assert.equal(f.record().version,row.version);
+  } finally {await isolated.close();}
+  delete f.hooks.find;
+  f.store.putCommunicationGrant(digest(token),{id:row.principal,role:'workbench',scopes:[]});
+  const resumed=await startXieshuDaemon({...options,adapters:{publication:f.remote}});
+  try {
+    const result=await f.wait('conflict');
+    assert.equal(result.steps[0].number,100);
+    assert.equal(result.renewable,true);
+    assert.equal(f.posts.length,1);
+  } finally {await resumed.close();}
 });

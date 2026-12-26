@@ -129,7 +129,7 @@ export function planningService(store, communication, {native = planningOrca(), 
       const linked = issue && db.byIssue(repository,issue);
       if (linked) return linked;
       const owner=issue && db.issueOwner(repository,issue);
-      if (owner) return get(owner.task);
+      if (owner) throw conflict('该工单已在原任务发布，请勿重复登记');
       if (issue) {
         const subject = communication.resolveSubject({repository,issue});
         const legacy = store.communicationThread(subject.threadId);

@@ -43,6 +43,7 @@ export function githubPublication(request=api) {
   const blocked=(repo,n)=>list(repo,n,'dependencies/blocked_by');
   return {
     read,
+    repository:repo=>get(repo,''),
     async find(repo,marker,approvedAt) {
       const since=encodeURIComponent(new Date(approvedAt-86400000).toISOString());
       const rows=await pages(repo,'issues?state=all&sort=created&direction=desc&since='+since);

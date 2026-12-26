@@ -4,8 +4,10 @@ import {checkRelations,issueIdentity,publicationManifest,publicationView,stepsFo
 import {githubPublication} from '../github/issue-publication.mjs';
 import {launchDocument} from './launch-documents.mjs';
 import {specDocument} from './spec-documents.mjs';
+import {permits,threadBusinessContext} from './communication-access.mjs';
 
 const obsolete=Symbol('publication superseded');
+const approvalWindow=24*60*60*1000;
 const waitFor=message=>Object.assign(new Error(message),{code:'publication-waiting'});
 const reuseOf=m=>m.cards.filter(c=>c.reuse).map(c=>({key:c.key,number:c.reuse}));
 const issueStep=(row,key)=>row.steps.find(s=>s.kind==='issue' && s.key===key);
@@ -13,20 +15,31 @@ const issueStep=(row,key)=>row.steps.find(s=>s.kind==='issue' && s.key===key);
 export function publicationService(store,{get,assertLive,remote=githubPublication()}) {
   const db=store.planning,jobs=new Map(),timers=new Map();
   let closing=false;
+  async function checkTarget(m) {
+    const info=await remote.repository(m.repository);
+    if (!Number.isSafeInteger(m.repositoryId) || info?.id!==m.repositoryId || info.full_name?.toLowerCase()!==m.repository.toLowerCase() ||
+        info.archived || info.disabled || info.has_issues===false) throw conflict('GitHub 仓库身份已变化或工单已停用');
+  }
   function current({task,id,repository,revision},reuse) {
     const t=get(task);
     assertLive(t);
     if (t.phase!=='discussion' || t.repository!==repository) throw conflict('请核对任务状态和目标仓库');
     requirePlan(Number.isSafeInteger(revision),'请选择立项预览轮次');
-    return publicationManifest(t,launchDocument(db,t,id,revision),specDocument(db,t,id),reuse);
+    const project=store.get(repository);
+    if (project.state!=='active' || !Number.isSafeInteger(project.repositoryId) || project.repositoryId<1)
+      throw conflict('请先核对已启用项目的 GitHub 仓库身份');
+    return publicationManifest({...t,repositoryId:project.repositoryId},
+      launchDocument(db,t,id,revision),specDocument(db,t,id),reuse);
   }
   function available({repository,task,id},n) {
     const owner=db.issueOwner(repository,n);
     const linked=db.byIssue(repository,n);
     const {threadId}=communicationThreadId(repository,{issue:n});
-    const legacy=store.communicationThread(threadId);
+    const bound=store.communicationThreads(repository).some(t=>t.issue===n && !t.releasedAt &&
+      threadBusinessContext(store,t).businessType!=='acceptance');
+    const active=store.orchestrator.listRuns({repository,issueNumber:n,status:['queued','running','waiting','cancelling'],limit:1});
     if (owner && (owner.task!==task || owner.document!==id) || linked && linked.id!==task ||
-        legacy && !legacy.releasedAt || store.hasDeliveryReservation(threadId))
+        bound || active.length || store.hasDeliveryReservation(threadId))
       throw conflict('#'+n+' 已被其他任务占用');
   }
   function save(row,{authorize=false,claim=[]}={}) {
@@ -34,7 +47,11 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
       const m=row.manifest;
       if (authorize) {
         if (closing) throw obsolete;
+        const principal=store.communicationPrincipal(row.principal);
         if (current(m,reuseOf(m)).digest!==m.digest) throw conflict('批准内容已变化，停止写入');
+        if (!['workbench','operator'].includes(principal?.role) || !permits(principal,m.repository) ||
+            !(row.expiresAt>Date.now()))
+          throw Object.assign(conflict('发布授权已失效，剩余写入需要重新批准'),{renewable:true});
         for (const s of row.steps) if (s.number) available(m,s.number);
       }
       for (const n of claim) available(m,n);
@@ -47,11 +64,11 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
   }
 
   // 部分复用时先检查已知的归属，避免在发现父级冲突前新建其他工单。
-  async function relations(row,final=false) {
+  async function relations(row,final=false,report) {
     const actual=new Map();
     for (const s of row.steps) if (s.kind==='issue' && s.number)
       actual.set(s.key,await remote.relations(row.manifest.repository,s.number));
-    checkRelations(row,actual,final);
+    checkRelations(row,actual,final,report);
   }
   async function inspectReuse(row) {
     const m=row.manifest;
@@ -63,11 +80,17 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
     }
     if (reuseOf(m).length) await relations(row);
   }
-  function begin(row,s) {
+  async function writeOnce(row,s,write) {
     if (row.pending_op_key || s.status!=='planned') throw conflict('还有写入回执需要核对');
+    await checkTarget(row.manifest);
     s.status='pending';
     row.pending_op_key=s.op;
     save(row,{authorize:true});
+    try { return await write(); }
+    catch (error) {
+      if (error.code==='planning-conflict') throw error;
+      // 回执不明，调用方只能核对已保存的标识或关系。
+    }
   }
   function complete(row,s,info) {
     if (s.status==='done') return;
@@ -78,26 +101,21 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
   async function ensureIssue(row,card) {
     const {repository}=row.manifest,s=issueStep(row,card.key);
     if (!card.reuse && s.status==='planned') {
-      begin(row,s);
-      let receipt;
-      try { receipt=await remote.create(repository,card); }
-      catch (error) {
-        if (error.code==='planning-conflict') throw error;
-        // 可能已建单，沿持久化标识查找。
-      }
+      const receipt=await writeOnce(row,s,()=>remote.create(repository,card));
       if (receipt) {
         Object.assign(s,issueIdentity(repository,receipt));
         save(row);
       }
     }
+    let target=s;
     if (!s.number) {
       const matches=await remote.find(repository,card.marker,row.approvedAt);
       if (matches.length!==1) throw waitFor(matches.length?'多个工单含同一发布标识，请人工核对':'尚未找到建单回执，只会回读，不重复建单');
-      Object.assign(s,issueIdentity(repository,matches[0]));
-      save(row);
+      // 搜索结果只是线索。单条回读中断后仍要重新判断标识是否唯一。
+      target=issueIdentity(repository,matches[0]);
     }
-    if (row.steps.some(other=>other!==s && other.number===s.number)) throw conflict('多个步骤对应了同一工单');
-    const info=verifyIssue(repository,card,await remote.read(repository,s.number),s);
+    if (row.steps.some(other=>other!==s && other.number===target.number)) throw conflict('多个步骤对应了同一工单');
+    const info=verifyIssue(repository,card,await remote.read(repository,target.number),target);
     complete(row,s,info);
   }
   async function ensureEdge(row,s) {
@@ -107,16 +125,32 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
       if (s.status==='done') throw Object.assign(conflict('#'+from.number+' 已核实的关系发生变化'),{
         number:from.number,difference:{field:s.kind==='parent'?'父工单':'阻塞依赖',expected:'#'+to.number,actual:'缺失'}});
       if (s.status==='planned') {
-        begin(row,s);
-        try { await remote.add(repository,s,from,to); }
-        catch (error) {
-          if (error.code==='planning-conflict') throw error;
-          // 回执不明时以关系回读为准。
-        }
+        await writeOnce(row,s,()=>remote.add(repository,s,from,to));
       }
       if (!await has()) throw waitFor('#'+from.number+' 的关系尚未核实，不重复写入');
     }
     complete(row,s);
+  }
+  async function resume(row) {
+    const m=row.manifest;
+    if (row.steps.some(s=>s.status==='planned')) await inspectReuse(row);
+    let recovering=row.steps.some(s=>s.kind==='issue' && s.status!=='planned');
+    for (const card of m.cards) {
+      if (recovering && !card.reuse && issueStep(row,card.key).status==='planned') {
+        await relations(row);
+        recovering=false;
+      }
+      await ensureIssue(row,card);
+    }
+    if (m.edges.length) {
+      await relations(row);
+      for (const s of row.steps) if (s.kind!=='issue') await ensureEdge(row,s);
+    }
+  }
+  function describe(row,error) {
+    const key=row.steps.find(s=>s.number===error.number)?.key;
+    const ac=row.manifest.coverage.filter(c=>!key||c.owners.some(o=>o.key===key)).map(c=>c.ac);
+    return {...error.difference,number:error.number,key,ac};
   }
   async function run(task,id) {
     const row=db.publication(task,id);
@@ -124,20 +158,32 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
     try {
       row.status='publishing';
       row.problem=null;
-      delete row.difference;
+      delete row.renewable;
       save(row);
       const m=row.manifest;
-      if (row.steps.some(s=>s.status==='planned')) await inspectReuse(row);
-      for (const card of m.cards) await ensureIssue(row,card);
-      if (m.edges.length) {
-        await relations(row);
-        for (const s of row.steps) if (s.kind!=='issue') await ensureEdge(row,s);
-      }
+      // 早期已核实记录未保存仓库 ID，仅允许按当前登记身份回读，不能据此新增写入。
+      await checkTarget({...m,repositoryId:m.repositoryId??store.get(m.repository)?.repositoryId});
+      if (row.steps.some(s=>s.status!=='done')) await resume(row);
+      const changes=[];
       for (const card of m.cards) {
         const s=issueStep(row,card.key);
-        verifyIssue(m.repository,card,await remote.read(m.repository,s.number),s);
+        try { verifyIssue(m.repository,card,await remote.read(m.repository,s.number),s); }
+        catch (error) {
+          if (!error.difference) throw error;
+          changes.push(error);
+        }
       }
-      await relations(row,true);
+      await relations(row,true,error=>changes.push(error));
+      if (changes.length) {
+        row.status='conflict';
+        row.problem=changes.length===1?changes[0].message:changes.length+' 处工单或关系差异待核对';
+        row.differences=changes.map(e=>describe(row,e));
+        row.difference=row.differences[0];
+        save(row);
+        return;
+      }
+      delete row.difference;
+      delete row.differences;
       row.status='verified';
       row.verifiedAt=Date.now();
       save(row);
@@ -148,10 +194,9 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
       if (saved.version!==row.version) return;
       const blocked=error.status===409 || error.status===422;
       saved.status=blocked?'conflict':'waiting';
+      if (error.renewable) saved.renewable=true;
       if (error.difference) {
-        const key=saved.steps.find(s=>s.number===error.number)?.key;
-        const ac=saved.manifest.coverage.filter(c=>!key||c.owners.some(o=>o.key===key)).map(c=>c.ac);
-        saved.difference={...error.difference,key,ac};
+        saved.difference=describe(saved,error);
       }
       saved.problem=blocked || error.code==='publication-waiting'?error.message:'暂时无法核实 GitHub 回执，请检查访问权限和网络后重新核对';
       save(saved);
@@ -175,7 +220,8 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
     jobs.set(key,job);
   }
   async function publish(task,input,grant) {
-    const fields=['action','repository','id','revision','reuse'];
+    if (!remote) throw conflict('当前环境未配置工单发布适配器');
+    const fields=['action','repository','id','revision','reuse','renew'];
     const {action,id,operationKey,digest}=onlyFields(input,[...fields,'digest','operationKey','confirm'],'工单发布');
     requirePlan(typeof id==='string' && Object.hasOwn(get(task).launches??{},id),'请选择立项预览');
     if (action==='reconcile') {
@@ -195,35 +241,53 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
     const row={manifest,steps:stepsFor(manifest),status:'publishing',version:0};
     if (action==='confirm' && manifest.digest!==digest) throw conflict('发布清单已变化，请重新预检');
     const previous=()=>{
-      const prior=db.receipt(task,'publish:'+operationKey);
+      const prior=action==='confirm' && db.receipt(task,'publish:'+operationKey);
       if (prior && prior.digest!==digest) throw conflict('操作键已用于另一份发布');
       const saved=db.publication(task,id);
+      if (prior && saved?.manifest.digest===digest) return saved;
+      if (input.renew!==undefined) {
+        if (!saved?.renewable || saved.version!==input.renew || saved.manifest.digest!==manifest.digest)
+          throw conflict('请回读需要重新批准的原发布记录');
+        return;
+      }
       if (saved && (action==='prepare'||saved.manifest.digest!==digest)) throw conflict('本 Spec 已有发布记录，请回读原记录');
+      if (saved && !prior) db.record(task,'publish:'+operationKey,digest,{id});
       return saved;
     };
-    const existing=previous();
+    const existing=store.transaction(previous);
     if (existing) return publicationView(existing);
-    try { await inspectReuse(row); }
+    try {
+      await checkTarget(manifest);
+      if (input.renew===undefined) await inspectReuse(row);
+    }
     catch (error) {
       if (error.code==='planning-conflict') throw error;
-      throw conflict('无法读取复用工单，请检查仓库、编号和访问权限');
+      throw conflict('无法核对目标仓库或复用工单，请检查编号和访问权限');
     }
     return store.transaction(()=>{
       const prior=previous();
       if (prior) return publicationView(prior);
       if (current(manifest,input.reuse).digest!==manifest.digest) throw conflict('预览已更新，请重新预检');
       if (action==='prepare') return manifest;
-      Object.assign(row,{approvedAt:Date.now(),principal:grant.id,operationKey});
-      save(row,{authorize:true,claim:reuseOf(manifest).map(c=>c.number)});
+      const record=input.renew===undefined?row:db.publication(task,id);
+      const at=Date.now();
+      if (record!==row) {
+        (record.previousApprovals??=[]).push({principal:record.principal,operationKey:record.operationKey,
+          approvedAt:record.approvedAt,expiresAt:record.expiresAt});
+        delete record.renewable;
+      }
+      Object.assign(record,{approvedAt:at,expiresAt:at+approvalWindow,principal:grant.id,operationKey,status:'publishing',problem:null});
+      save(record,{authorize:true,claim:reuseOf(manifest).map(c=>c.number)});
       db.record(task,'publish:'+operationKey,digest,{id});
       // 事务提交之后才可开始任何远端操作。
       queueMicrotask(()=>schedule(task,id));
-      return publicationView(row);
+      return publicationView(record);
     });
   }
   return {
     publish,
     recoverPublications() {
+      if (!remote) return;
       for (const {task,document} of db.pendingPublications()) schedule(task,document);
     },
     async close() {
