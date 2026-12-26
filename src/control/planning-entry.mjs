@@ -2,7 +2,7 @@ import {conflict, requirePlan} from '../domain/planning.mjs';
 import {issueIdentity,verifyIssue} from '../domain/issue-publication.mjs';
 import {issueOccupied} from './issue-publication.mjs';
 
-const needsIdentity=pub=>!pub?.manifest.repositoryId || pub.status==='conflict';
+const needsIdentity=pub=>!pub?.manifest.repositoryId || pub.status==='conflict' || pub.recheckIdentity;
 const pendingStep=p=>p.steps.find(s=>s.op===p.pending_op_key);
 const unknown=p=>!pendingStep(p).number;
 const pendingCard=p=>p.manifest.cards.find(c=>c.op===p.pending_op_key);
@@ -13,11 +13,12 @@ const unresolved=()=>conflict('工单身份或发布归属待核对，请从原�
 export function inspectEntry(store,repository,intent,remote) {
   if (!intent.numbers.length) return;
   const db=store.planning;
-  const lost=db.pendingIssueWrites(repository).filter(unknown);
+  const pending=db.pendingIssueWrites(repository);
+  const lost=pending.filter(unknown);
   const needed=intent.numbers.filter(n=>{
     const owner=db.issueOwner(repository,n);
-    return owner ? needsIdentity(db.publication(owner.task,owner.document)) :
-      lost.length && !db.byIssue(repository,n);
+    const pub=owner ? db.publication(owner.task,owner.document) : pending.find(p=>pendingStep(p).number===n);
+    return pub ? needsIdentity(pub) : lost.length && !db.byIssue(repository,n);
   });
   if (needed.length) return readIdentities(repository,needed,remote,lost);
 }
@@ -112,11 +113,11 @@ export function resolveEntry(store,communication,repository,intent,choice,eviden
     groups.get(id).numbers.push(m.number);
   }
   let match=matches[0];
-  const ask=intent.kind!=='locate';
+  const ask=intent.kind!=='locate' && !intent.readOnly;
   const ambiguous=intent.kind==='choose' || (ask && match.legacy) ||
     (matches.length>1 && (groups.size!==1 || matches.some(m=>!m.row)));
   if (ambiguous) {
-    const allowNew=intent.kind==='choose';
+    const allowNew=intent.kind==='choose' && !intent.readOnly;
     if (choice===undefined) return {repository,choices:[...groups.values()],allowNew,ask};
     if (choice==='action:new' && allowNew) return {};
     requirePlan(groups.has(choice),'请重新核对目标任务');

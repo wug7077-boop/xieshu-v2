@@ -884,6 +884,22 @@ test('工单身份变化不得续聊，旧清单回读真实身份，错仓和�
   f.hooks.repositoryId=777;
   await f.reconcile();await f.wait('conflict');
   assert.equal((await open('#101 进度如何？')).status,409);
+  const lookup=f.remote.repository;
+  let rejectLookup;
+  const offline=new Promise((_,reject)=>{rejectLookup=reject;});
+  let first=true;
+  f.remote.repository=(...args)=>{
+    if (!first) return lookup(...args);
+    first=false;
+    return offline;
+  };
+  await f.reconcile();
+  try {
+    assert.equal(f.record().status,'publishing');
+    assert.equal((await open('#101 进度如何？')).status,409);
+  } finally {rejectLookup(Error('offline'));}
+  await f.wait('waiting');
+  assert.equal((await open('#101 进度如何？')).status,409);
   delete f.hooks.repositoryId;
   assert.equal((await open()).body.id,f.id);
   await f.reconcile();await f.wait('verified');
@@ -970,6 +986,21 @@ test('已登记编号但未核实的写入在重启后仍只定位到原记录�
     assert.deepEqual(f.calls,initial);
     assert.equal(f.posts.length,1);
   } finally {await second.close();}
+  // 已拿到建单编号，但首次回读时正文被修改。必须核对身份，再回原记录处理差异。
+  f.remote.read=async(repo,n)=>f.issues.get(n);
+  f.issues.get(100).body='改过的正文';
+  await f.reconcile();
+  const conflict=await f.wait('conflict');
+  assert.equal(conflict.steps[0].status,'pending');
+  const open=text=>f.request('',{...create,text,operationKey:randomUUID()});
+  const known=await open('#100');
+  assert.equal(known.body.id,f.id);
+  assert.equal(known.body.location.status,'pending');
+  assert.equal((await open('#100 能发吗？')).status,409);
+  f.issues.get(100).id++;
+  assert.equal((await open('#100')).status,409);
+  assert.deepEqual(f.calls,initial);
+  assert.equal(f.posts.length,1);
 });
 
 test('历史清单回读期间撤销仓库权限不返回任务或投递',async t=>{
@@ -1044,12 +1075,18 @@ test('完整链接可从问题中识别项目，明确打开和裸编号只定�
   await f.post(await f.approve());await f.wait('verified');
   const before=[...f.calls];
   const open=(text,repo=repository)=>f.request('',{repository:repo,text,operationKey:randomUUID()});
-  for (const text of ['打开 #100','GitHub#100',' #100、#100 ']) {
+  for (const text of ['打开 #100','GitHub#100',' #100、#100 ','看看 #100，别发消息','看看 #100，不用发消息',
+    '帮我看看 #100，不要给主 Agent 发消息','只打开 #100 的发布记录','#100 只打开记录可以吗？',
+    'https://github.com/acme/reports/issues/100?plain=1#issuecomment-5']) {
     const res=await open(text);
     assert.equal(res.body.id,f.id);
     assert.deepEqual(f.calls,before);
   }
+  const reference=await open('参考 #100，只查看，不发送');
+  assert.equal(reference.body.ask,false);
+  assert.equal(reference.body.allowNew,false);
   assert.equal((await open('#404 仅查看，不要发送')).status,409);
+  assert.equal((await open('#404 只打开记录可以吗？')).status,409);
   assert.deepEqual(f.calls,before);
   const q='看看 https://github.com/acme/reports/issues/100 的进度';
   assert.equal((await open(q,'')).body.asked,true);
@@ -1057,6 +1094,8 @@ test('完整链接可从问题中识别项目，明确打开和裸编号只定�
   assert.deepEqual(f.calls,[...before,'send']);
   assert.equal((await open('这个需求可以参考#100')).body.choices[0].id,f.id);
   assert.deepEqual(f.calls,[...before,'send']);
+  assert.equal((await open('请问 #100 的进度？')).body.asked,true);
+  assert.deepEqual(f.calls,[...before,'send','send']);
 });
 
 test('问题重试遇到原主 Agent 回执未知，重启后不重发',async t=>{

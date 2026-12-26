@@ -13,7 +13,7 @@ export function issueIntent(text,repository) {
   const rest=text.replace(/https?:\/\/[^\s，。！？、（）【】<>,;；：|)]+|(?<![\w#])(?:GitHub\s*)?#\d+\b/gi,token=>{
     let number;
     if (/^https?:/i.test(token)) {
-      const url=token.replace(/\.$/,'').match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/([1-9]\d*)\/?(?:[?#][^\s#]*)?$/i);
+      const url=token.replace(/\.$/,'').match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/([1-9]\d*)\/?(?:\?[^\s#]*)?(?:#[^\s#]*)?$/i);
       if (!url) {
         requirePlan(!/github\.com.*\/issues\//i.test(token),'请核对 GitHub 工单链接');
         return token;
@@ -33,11 +33,18 @@ export function issueIntent(text,repository) {
 
 function entryAction(rest,text) {
   const words=rest.replace(/[\s，、,.。；;：:|/和与及]/g,'');
-  const readOnly=/^(?:请)?(?:只|仅)?(?:打开|定位|回到|返回|查看|看)?(?:工单|发布记录|记录)?(?:(?:不要|勿|不|无需)(?:发送|投递|提问|发消息))?$/;
-  if (readOnly.test(words)) return {kind:'locate',readOnly:words.length>0};
-  // 引用、意图冲突和无法判断的陈述均保留原文，选择之前不投递。
-  if (/参考|借鉴|类似|举例|比如|仿照|参照|另开|新需求|新任务|只看|仅查|只查|仅看|(?:不|勿|无需)(?:要)?(?:发|投递|提问)/.test(words)) return {kind:'choose'};
-  const request=/^(?:帮我|请)?(?:看看|查询|继续|比较|对比|解释|查一下|分析|问一下|为什么|怎么|如何|哪个|哪些|是否|什么)/;
+  if (!words) return {kind:'locate'};
+  // 明确只读或禁止发送优先于提问。即使没有绑定记录也不能借首发创建会话。
+  const viewOnly=/(?:只|仅|光)(?:需|要|想)?(?:打开|定位|查看|看|读|浏览|返回|回到)|只读|read[- ]?only/i;
+  const noSend=/(?:别|不用|不必|不要|无需|勿|禁止|不想|暂不|先不|不需|不再|do(?:not|n't)).{0,80}(?:发|投递|提问|打扰|联系|通知|唤醒|留言|转交|send)|不(?:发送|发消息|投递|提问)/i;
+  const readOnly=viewOnly.test(words) || noSend.test(words);
+  if (/参考|借鉴|类似|举例|比如|仿照|参照|另开|新需求|新任务/.test(words)) return {kind:'choose',readOnly};
+  if (readOnly) return {kind:'locate',readOnly};
+  if (/^(?:请|帮我)?(?:打开|定位|回到|返回|查看|看)(?:的)?(?:工单|发布记录|记录)?(?:可以吗|好吗)?[?？]?$/.test(words)) {
+    return {kind:'locate',readOnly:true};
+  }
+  // 编号开头的普通陈述不等于发问。意图不明时展示选项，保留原文。
+  const request=/^(?:帮我|请)?(?:看看|查询|继续|比较|对比|解释|查一下|分析|问一下|为什么|怎么|如何|哪个|哪些|是否|什么)|^请问/;
   const addressed=/^\s*(?:#\d|https:\/\/github\.com\/|GitHub\s*#)/i.test(text);
   return {kind:request.test(words) || (addressed && /[?？]$/.test(words)) ? 'ask' : 'choose'};
 }
