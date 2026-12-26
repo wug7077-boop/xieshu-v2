@@ -7,13 +7,31 @@ export function requirePlan(condition, message) {
   if (!condition) throw communicationError(422, 'invalid-plan', message);
 }
 
-export function linkedIssue(text, repository) {
-  const url = text.match(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/(\d+)\b/i);
-  if (url) requirePlan(url[1].toLowerCase() === repository, '请切换到工单所属项目');
-  const number = url?.[2] ?? text.match(/(?:^|\s|GitHub\s*)#([1-9]\d*)\b/i)?.[1];
-  if (!number) return null;
-  requirePlan(Number.isSafeInteger(+number) && +number > 0, '无效的工单编号');
-  return +number;
+// 只识别完整的 GitHub Issue 地址。先移除 URL，再识别独立编号，避免把片段或嵌套地址当成目标。
+export function issueIntent(text,repository) {
+  const numbers=new Set();
+  const add=value=>{
+    const n=Number(value);
+    requirePlan(Number.isSafeInteger(n) && n>0,'无效的工单编号');
+    numbers.add(n);
+    return ' ';
+  };
+  const rest=text.replace(/https?:\/\/[^\s，。！？、（）【】<>]+|(?<![\w/#])(?:GitHub\s*)?#\d+\b/gi,token=>{
+    if (!/^https?:/i.test(token)) return add(token.split('#')[1]);
+    const url=token.match(/^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/([1-9]\d*)\/?(?:[?#].*)?$/i);
+    if (!url) {
+      requirePlan(!/github\.com.*\/issues\//i.test(token),'请核对 GitHub 工单链接');
+      return token;
+    }
+    requirePlan(url[1].toLowerCase()===repository,'请切换到工单所属项目');
+    return add(url[2]);
+  });
+  requirePlan(numbers.size<=12,'请一次核对不超过 12 张工单');
+  const locate=/^(?:请)?(?:打开|定位|回到|返回)?(?:工单)?$/.test(rest.replace(/[\s，、,。；;和与及]/g,''));
+  // 只自动投递指向明确的问题。引用、举例和无法判断的原文先让用户选择。
+  const explicit=/^\s*(?:#\d|https:\/\/github\.com\/|GitHub\s*#|(?:帮我|请)?(?:看|继续|比较|对比|解释|查|分析|关于|问))/i.test(text)
+    && !/(?:参考|借鉴|类似|举例|比如|仿照|参照)/.test(text);
+  return {numbers:[...numbers],kind:locate?'locate':explicit?'ask':'choose'};
 }
 
 // 保留原文的字符偏移。围栏里的标题属于代码或示例。

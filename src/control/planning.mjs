@@ -1,12 +1,14 @@
 import { fileURLToPath } from 'node:url';
 import { planningOrca } from '../agents/planning-orca.mjs';
 import { communicationError, communicationRepository, normalizeSessionId, onlyFields, validateOperationKey } from '../domain/communication.mjs';
-import { conflict, fingerprint, linkedIssue, requirePlan, sections } from '../domain/planning.mjs';
+import { conflict, fingerprint, issueIntent, requirePlan, sections } from '../domain/planning.mjs';
 import { resolveRoleAgentProfile } from './agent-profiles.mjs';
 import { grantAccess } from './communication-access.mjs';
 import { initialPlan, planDocument, planTool } from './planning-documents.mjs';
 import { specDocument, specList, specReads, specTool } from './spec-documents.mjs';
 import { launchDocument, launchList, launchReads, launchTool } from './launch-documents.mjs';
+import { githubPublication } from '../github/issue-publication.mjs';
+import { inspectEntry, resolveEntry } from './planning-entry.mjs';
 import { publicationService } from './issue-publication.mjs';
 import { publicationView } from '../domain/issue-publication.mjs';
 
@@ -44,7 +46,7 @@ export function planningContext(task, db, env = {}) {
     ...(task.view ? ['工作台消息 '+task.view.seq+' 发送时正在看 '+task.view.document+' 第 '+task.view.revision+' 轮。仅供定位，不是改稿授权。']:[])].join('\n');
 }
 
-export function planningService(store, communication, {native = planningOrca(), api, env = process.env, publicationRemote} = {}) {
+export function planningService(store, communication, {native = planningOrca(), api, env = process.env, publicationRemote=githubPublication()} = {}) {
   const db = store.planning;
   const publications=publicationService(store,{get,assertLive,remote:publicationRemote});
   const jobs = new Map();
@@ -112,38 +114,57 @@ export function planningService(store, communication, {native = planningOrca(), 
       return summary(row);
     });
   }
-  function create(input) {
-    onlyFields(input,['repository','text','operationKey'],'创建任务');
+  function create(input,authorize=()=>{}) {
+    onlyFields(input,['repository','text','operationKey','choice'],'创建任务');
     const {operationKey,text} = input;
     const repository = communicationRepository(input.repository);
     userText(text);
     validateOperationKey(operationKey);
-    const issue = linkedIssue(text,repository);
+    const intent = issueIntent(text,repository);
+    const checked=inspectEntry(store,repository,intent,publicationRemote);
+    const finish=evidence=>{
+      authorize();
+      return enter(repository,input,intent,evidence);
+    };
+    return checked ? checked.then(finish) : finish();
+  }
+  function enter(repository,input,intent,evidence) {
+    const {operationKey,text}=input;
     const id = 'plan-' + fingerprint(repository+'\n'+operationKey).slice(0,32);
-    const row = store.transaction(() => {
+    const entryKey='entry:'+id;
+    const digest=fingerprint(JSON.stringify([text,input.choice]));
+    const match = store.transaction(() => {
       const existing = db.task(id);
       if (existing) {
         if (existing.first !== text) throw conflict('同一提交键已有不同的需求');
-        return existing;
+        return {row:existing};
       }
-      const linked = issue && db.byIssue(repository,issue);
-      if (linked) return linked;
-      const owner=issue && db.issueOwner(repository,issue);
-      if (owner) throw conflict('该工单已在原任务发布，请勿重复登记');
-      if (issue) {
-        const subject = communication.resolveSubject({repository,issue});
-        const legacy = store.communicationThread(subject.threadId);
-        if (legacy && !legacy.releasedAt) return {legacy:true,threadId:subject.threadId,repository};
+      const entry=resolveEntry(store,communication,repository,intent,input.choice,evidence);
+      const sent=db.entryReceipt(entryKey);
+      if (sent && (sent.task!==entry.row?.id || sent.digest!==digest)) throw conflict('这次提交已有其他目标或内容');
+      if (entry.ask && entry.row && !sent) {
+        const {row,location}=entry;
+        const view=location && {document:location.document,revision:location.revision};
+        stageMessage(row,entryKey,digest,text,view);
+        entry.dispatch=true;
       }
+      if (entry.row || entry.legacy || entry.choices) return entry;
+      const {issue}=entry;
       requirePlan(communication.isRegistered(repository),'项目未登记');
       const {agent,model,effort} = resolveRoleAgentProfile(store,'main',{repository,env});
       const t = {id,repository,agent,model,effort,issue,title:taskName(text),first:text,
         phase:'preparing',documents:{main:initialPlan()},cursor:[]};
       db.save(t);
       db.message(id,'user',text);
-      return t;
+      return {row:t};
     });
-    if (row.legacy) return row;
+    if (match.legacy || match.choices) return match;
+    const {row,location}=match;
+    if (match.ask) {
+      const result=()=>({...summary(get(row.id)),location,asked:true});
+      return match.dispatch ? dispatch(row).then(result) : result();
+    }
+    if (match.number) return {...summary(row),location};
     if (!row.session && row.phase === 'preparing') start(row.id);
     return summary(row);
   }
@@ -213,6 +234,28 @@ export function planningService(store, communication, {native = planningOrca(), 
       edit(row.id,t => {if (t.pending?.key === key) t.problem = '消息回执待核对，暂不重复投递';});
     }
   }
+  // 归属核对、操作回执和待发送原文在同一事务登记，提交后才调用 Orca。
+  function stageMessage(task,key,digest,text,view) {
+    const {id}=task;
+    if (!task.session || task.pending || task.phase !== 'discussion') throw conflict('请先核对原会话状态');
+    assertLive(task);
+    if (view!==undefined) {
+      onlyFields(view,['document','revision'],'阅读位置');
+      const {document,revision}=view;
+      requirePlan(typeof document==='string' && (Object.hasOwn(task.documents,document) ||
+        specList(task).some(s=>s.name===document) || launchList(task).some(s=>s.name===document)) &&
+        Number.isSafeInteger(revision) && revision>0 &&
+        db.revision(id,document,revision),'请刷新文稿后再发送');
+    }
+    task.pending = {key,text};
+    // 新消息不能沿用前一轮尚未完成的采集许可。
+    delete task.capture;
+    (task.echoes ??= []).push(messageKey({role:'user',text}));
+    const seq=db.message(id,'user',text);
+    task.view=view && {...view,seq};
+    db.record(id,key,digest,{seq});
+    db.save(task);
+  }
   async function send(id,input) {
     onlyFields(input,['text','operationKey','view'],'发送消息');
     const {text,operationKey,view} = input;
@@ -225,24 +268,7 @@ export function planningService(store, communication, {native = planningOrca(), 
       if (prior?.digest !== undefined && prior.digest !== digest) throw conflict('同一操作键已发送不同消息');
       if (prior) return null;
       const task = get(id);
-      if (!task.session || task.pending || task.phase !== 'discussion') throw conflict('请先核对原会话状态');
-      assertLive(task);
-      if (view!==undefined) {
-        onlyFields(view,['document','revision'],'阅读位置');
-        const {document,revision}=view;
-        requirePlan(typeof document==='string' && (Object.hasOwn(task.documents,document) ||
-          specList(task).some(s=>s.name===document) || launchList(task).some(s=>s.name===document)) &&
-          Number.isSafeInteger(revision) && revision>0 &&
-          db.revision(id,document,revision),'请刷新文稿后再发送');
-      }
-      task.pending = {key,text};
-      // 新消息不能沿用前一轮尚未完成的采集许可。
-      delete task.capture;
-      (task.echoes ??= []).push(messageKey({role:'user',text}));
-      const seq=db.message(id,'user',text);
-      task.view=view && {...view,seq};
-      db.record(id,key,digest,{seq});
-      db.save(task);
+      stageMessage(task,key,digest,text,view);
       return task;
     });
     if (row) await dispatch(row);

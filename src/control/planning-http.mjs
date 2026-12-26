@@ -26,8 +26,14 @@ export async function servePlanning({req,res,service,planning,grant,send,parts,q
   }
   if (!id && post) {
     const input = await readJson(req);
-    if (!can(communicationRepository(input?.repository))) denied();
-    return send(200,planning.create(input));
+    const fromLink=typeof input?.text==='string' &&
+      input.text.match(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/\d+\b/i)?.[1];
+    const repository=communicationRepository(input?.repository || fromLink);
+    const authorize=()=>{if (!can(repository,authenticate(req.headers,service.grant))) denied();};
+    authorize();
+    const result=await planning.create({...input,repository},authorize);
+    authorize();
+    return send(200,result);
   }
   if (!id) return missing();
   const task = planning.get(id);
