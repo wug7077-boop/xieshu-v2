@@ -175,6 +175,7 @@ export async function startXieshuDaemon({
   let cleanup, cleanupTimer;
   if (startScheduler) {
     orchestrator.start();
+    planning.recoverPublications();
     if (services.orca?.collectReviewTrees) {
       const sweep = () => {
         if (!closed && !cleanup) cleanup = services.orca.collectReviewTrees()

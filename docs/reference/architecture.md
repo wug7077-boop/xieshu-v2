@@ -51,6 +51,8 @@ V2 的交付与多 Agent 编排采用 **Orca 执行会话、独立领域模块�
 
 [立项预览服务](../../src/control/launch-documents.mjs)由绑定主会话按 `launch/<Spec 标识>` 保存，复用规划版本表和操作回执。每份预览固定 Spec 轮次，由[范围检查](../../src/domain/launch-preview.mjs)回取所选 AC、生成拟发正文，分开核对归属、依赖、局部责任与整体核验。重读时显示当前依据变化。语义问题由主 Agent 明示，未定稿依据保留提示。工作台通过原有快照和事件流读取，修改建议走原会话，不接入托管端写入或交付内核。
 
+[发布服务](../../src/control/issue-publication.mjs)独立受理工作台操作者的确认。控制端从最新预览、所选来源和复用编号重建[发布清单](../../src/domain/issue-publication.mjs)，核对摘要后在登记库保存 `planning_publications`。每份记录冻结批准人、目标、版本、正文、AC 对应关系及步骤。按版本写入检查点，`planning_publication_issues` 约束同仓工单唯一归属。每次外写前复核批准范围并提交 `pending_op_key`，由[GitHub 适配器](../../src/github/issue-publication.mjs)读回身份、正文、父子和阻塞关系。重启接续和手动核对共用同一路径。此处不创建交付 Run，见[发布操作](../how-to/workbenches.md#发布-github-工单)。
+
 ### 各可插拔流程的完成条件
 
 - **`single-pr-delivery`**（[源码](../../src/control/orchestrator/flows/single-pr-delivery.mjs)）：从绑定工作树、交卷、发布前在独立只读工作树[按冻结验收项审查](architecture-delivery-flow.md#按候选验收)、推送建 PR、CI、强绑定人工批准、最新 `baseSha` 重测走到合并回读。候选漂移自动重置到审查并作废旧等待。

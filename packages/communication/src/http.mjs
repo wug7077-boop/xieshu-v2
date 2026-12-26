@@ -22,7 +22,7 @@ const assets = new Map([
 const routes = [
   ['GET', /^planning(?:\/[a-z0-9-]+)?$/],
   ['POST', /^planning$/],
-  ['POST', /^planning\/[a-z0-9-]+\/(?:messages|resume|phase)$/, 100_000],
+  ['POST', /^planning\/[a-z0-9-]+\/(?:messages|resume|phase|publication)$/, 100_000],
   ['GET', /^service$/],
   ['GET', /^activity$/],
   ['GET', /^threads$/],

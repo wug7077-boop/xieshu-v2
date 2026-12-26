@@ -60,6 +60,15 @@
 .launch-actions select{max-width:100%;border:1px solid var(--line-strong);border-radius:7px;padding:6px;background:white;color:var(--accent)}
 .launch-submit{position:sticky;bottom:0;padding:14px 0;background:white}
 .launch-body{border-bottom:1px solid var(--line);padding-bottom:10px}
+.publish-choice,.publish-step{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid var(--line);overflow-wrap:anywhere}
+.publish-choice input{width:92px;flex:none;border:1px solid var(--line-strong);padding:8px;border-radius:7px}
+.publish-step small{flex:none}
+.publish-step a{color:var(--accent);font-weight:600}
+.publish-item{border-bottom:1px solid var(--line);padding:12px 0;cursor:pointer}
+.publish-item pre,.publish-diff{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.7 var(--mono);background:var(--soft);padding:12px;border-radius:7px}
+.publish-diff del,.publish-diff ins{display:block}
+#source-detail .concern{color:var(--wait)}
+#source-detail .concern:empty,#article.launch-article .concern:empty{display:none}
 #source-detail .launch-body h1{font-size:20px}
 #source-detail .launch-body h2{font-size:16px}
 @container (max-width:570px){

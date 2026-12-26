@@ -40,6 +40,7 @@ export async function servePlanning({req,res,service,planning,grant,send,parts,q
       revision:query.revision === undefined ? undefined : Number(query.revision),after}));
   }
   if (post && action === 'phase') return send(200,planning.lifecycle(id,await readJson(req)));
+  if (post && action === 'publication') return send(200,await planning.publish(id,await readJson(req),grant));
   if (post && action === 'messages') return send(200,await planning.send(id,await readJson(req)));
   if (post && action === 'resume') {
     onlyFields(await readJson(req),[],'恢复任务');

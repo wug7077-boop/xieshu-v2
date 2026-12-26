@@ -16,8 +16,10 @@ const model = JSON.parse(readFileSync(path.join(rootDir, 'docs/explanation/desig
 test('collectArchitectureFacts extracts exact real counts from current codebase', async () => {
   const facts = await collectArchitectureFacts(rootDir);
 
-  assert.equal(facts.storage.registry.count, 48);
+  assert.equal(facts.storage.registry.count, 50);
   assert.equal(facts.storage.registry.kernelCount, 7);
+  assert.ok(facts.storage.registry.tables.includes('planning_publications'));
+  assert.ok(facts.storage.registry.tables.includes('planning_publication_issues'));
   assert.ok(facts.storage.registry.tables.includes('code_governance_bindings'));
   assert.ok(facts.storage.registry.tables.includes('code_governance_waivers'));
   assert.ok(facts.storage.registry.tables.includes('runs'));
