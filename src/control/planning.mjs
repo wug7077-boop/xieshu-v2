@@ -120,6 +120,7 @@ export function planningService(store, communication, {native = planningOrca(), 
     const repository = communicationRepository(input.repository);
     userText(text);
     validateOperationKey(operationKey);
+    requirePlan(input.choice===undefined || typeof input.choice==='string','请核对选择的目标');
     const intent = issueIntent(text,repository);
     const checked=inspectEntry(store,repository,intent,publicationRemote);
     const finish=evidence=>{
@@ -136,7 +137,7 @@ export function planningService(store, communication, {native = planningOrca(), 
     const match = store.transaction(() => {
       const existing = db.task(id);
       if (existing) {
-        if (existing.first !== text) throw conflict('同一提交键已有不同的需求');
+        if (existing.first!==text || existing.entryChoice!==input.choice) throw conflict('同一提交键已有不同的需求或目标');
         return {row:existing};
       }
       const entry=resolveEntry(store,communication,repository,intent,input.choice,evidence);
@@ -145,26 +146,26 @@ export function planningService(store, communication, {native = planningOrca(), 
       if (entry.ask && entry.row && !sent) {
         const {row,location}=entry;
         const view=location && {document:location.document,revision:location.revision};
-        stageMessage(row,entryKey,digest,text,view);
+        stageMessage(row,entryKey,digest,text,view,entry.locations);
         entry.dispatch=true;
       }
       if (entry.row || entry.legacy || entry.choices) return entry;
       const {issue}=entry;
       requirePlan(communication.isRegistered(repository),'项目未登记');
       const {agent,model,effort} = resolveRoleAgentProfile(store,'main',{repository,env});
-      const t = {id,repository,agent,model,effort,issue,title:taskName(text),first:text,
+      const t = {id,repository,agent,model,effort,issue,title:taskName(text),first:text,entryChoice:input.choice,
         phase:'preparing',documents:{main:initialPlan()},cursor:[]};
       db.save(t);
       db.message(id,'user',text);
       return {row:t};
     });
     if (match.legacy || match.choices) return match;
-    const {row,location}=match;
+    const {row,location,locations}=match;
     if (match.ask) {
-      const result=()=>({...summary(get(row.id)),location,asked:true});
+      const result=()=>({...summary(get(row.id)),location,locations,asked:true});
       return match.dispatch ? dispatch(row).then(result) : result();
     }
-    if (match.number) return {...summary(row),location};
+    if (match.number) return {...summary(row),location,locations};
     if (!row.session && row.phase === 'preparing') start(row.id);
     return summary(row);
   }
@@ -235,7 +236,7 @@ export function planningService(store, communication, {native = planningOrca(), 
     }
   }
   // 归属核对、操作回执和待发送原文在同一事务登记，提交后才调用 Orca。
-  function stageMessage(task,key,digest,text,view) {
+  function stageMessage(task,key,digest,text,view,locations) {
     const {id}=task;
     if (!task.session || task.pending || task.phase !== 'discussion') throw conflict('请先核对原会话状态');
     assertLive(task);
@@ -252,7 +253,7 @@ export function planningService(store, communication, {native = planningOrca(), 
     delete task.capture;
     (task.echoes ??= []).push(messageKey({role:'user',text}));
     const seq=db.message(id,'user',text);
-    task.view=view && {...view,seq};
+    task.view=view && {...view,seq,locations};
     db.record(id,key,digest,{seq});
     db.save(task);
   }

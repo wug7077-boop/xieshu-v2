@@ -12,6 +12,15 @@ const waitFor=message=>Object.assign(new Error(message),{code:'publication-waiti
 const reuseOf=m=>m.cards.filter(c=>c.reuse).map(c=>({key:c.key,number:c.reuse}));
 const issueStep=(row,key)=>row.steps.find(s=>s.kind==='issue' && s.key===key);
 
+// 新发布和从入口找回共用同一占用判断，避免已登记工单绕过在途检查。
+export function issueOccupied(store,repository,number) {
+  const {threadId}=communicationThreadId(repository,{issue:number});
+  return store.communicationThreads(repository).some(t=>t.issue===number && !t.releasedAt &&
+    threadBusinessContext(store,t).businessType!=='acceptance') ||
+    store.hasDeliveryReservation(threadId) ||
+    store.orchestrator.listRuns({repository,issueNumber:number,status:['queued','running','waiting','cancelling'],limit:1}).length>0;
+}
+
 export function publicationService(store,{get,assertLive,remote=githubPublication()}) {
   const db=store.planning,jobs=new Map(),timers=new Map();
   let closing=false;
@@ -34,12 +43,8 @@ export function publicationService(store,{get,assertLive,remote=githubPublicatio
   function available({repository,task,id},n) {
     const owner=db.issueOwner(repository,n);
     const linked=db.byIssue(repository,n);
-    const {threadId}=communicationThreadId(repository,{issue:n});
-    const bound=store.communicationThreads(repository).some(t=>t.issue===n && !t.releasedAt &&
-      threadBusinessContext(store,t).businessType!=='acceptance');
-    const active=store.orchestrator.listRuns({repository,issueNumber:n,status:['queued','running','waiting','cancelling'],limit:1});
     if (owner && (owner.task!==task || owner.document!==id) || linked && linked.id!==task ||
-        bound || active.length || store.hasDeliveryReservation(threadId))
+        issueOccupied(store,repository,n))
       throw conflict('#'+n+' 已被其他任务占用');
   }
   function save(row,{authorize=false,claim=[]}={}) {

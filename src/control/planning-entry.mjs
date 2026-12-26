@@ -1,13 +1,14 @@
 import {conflict, requirePlan} from '../domain/planning.mjs';
 import {issueIdentity,verifyIssue} from '../domain/issue-publication.mjs';
-import {threadBusinessContext} from './communication-access.mjs';
+import {issueOccupied} from './issue-publication.mjs';
 
+const needsIdentity=pub=>!pub?.manifest.repositoryId || pub.status==='conflict';
 const pendingStep=p=>p.steps.find(s=>s.op===p.pending_op_key);
 const unknown=p=>!pendingStep(p).number;
 const pendingCard=p=>p.manifest.cards.find(c=>c.op===p.pending_op_key);
 const unresolved=()=>conflict('工单身份或发布归属待核对，请从原任务的发布记录核对，未重复登记');
 
-// 旧清单没有仓库数字身份。未收到编号的写入只有隐藏标识。两者在事务外只读核查。
+// 旧清单、已记录冲突的清单和缺编号的在途写入都需在事务外只读核查。
 // 完成网络操作后仍要回到登记事务，重查权限、当前归属和未完成操作。
 export function inspectEntry(store,repository,intent,remote) {
   if (!intent.numbers.length) return;
@@ -15,7 +16,7 @@ export function inspectEntry(store,repository,intent,remote) {
   const lost=db.pendingIssueWrites(repository).filter(unknown);
   const needed=intent.numbers.filter(n=>{
     const owner=db.issueOwner(repository,n);
-    return owner ? !db.publication(owner.task,owner.document)?.manifest.repositoryId :
+    return owner ? needsIdentity(db.publication(owner.task,owner.document)) :
       lost.length && !db.byIssue(repository,n);
   });
   if (needed.length) return readIdentities(repository,needed,remote,lost);
@@ -55,9 +56,10 @@ function publicationTarget(db,repository,repoId,number,owner,pub,evidence) {
   const step=pub?.steps.find(s=>s.kind==='issue' && (s.number===number || s.op===card?.op));
   if (row?.repository!==repository || m?.repository!==repository || !step ||
       m.task!==row.id || m.id!==owner.document || !row.launches?.[m.id] ||
-      !Number.isSafeInteger(repoId) || repoId<1 || (m.repositoryId??evidence?.repositoryId)!==repoId ||
+      !Number.isSafeInteger(repoId) || repoId<1 || (m.repositoryId!=null && m.repositoryId!==repoId) ||
+      (proof && evidence.repositoryId!==repoId) ||
       (step.status==='done' && (!step.id || step.number!==number)) ||
-      (!m.repositoryId && (!step.id || proof?.id!==step.id))) throw unresolved();
+      (needsIdentity(pub) && (!step.id || proof?.id!==step.id))) throw unresolved();
   return {row,number,location:{document:'launch/'+owner.document,revision:m.revision,number,status:step.status}};
 }
 
@@ -73,16 +75,18 @@ function target(store,communication,repository,number,evidence,pending) {
   if (inFlight.length>1) throw unresolved();
   const pub=owner?db.publication(owner.task,owner.document):inFlight[0];
   if (owner && (!pub || (inFlight.length && inFlight[0].manifest.digest!==pub.manifest.digest))) throw unresolved();
+  if (legacy && !direct && !pub) return {legacy:true,threadId,repository,number};
+  if (legacy || issueOccupied(store,repository,number))
+    throw conflict('该工单已有其他在途任务，请先核对原任务');
   if (pub) {
-    if (legacy || (direct && direct.id!==pub.manifest.task)) throw unresolved();
+    if (direct && direct.id!==pub.manifest.task) throw unresolved();
     const source=owner??{task:pub.manifest.task,document:pub.manifest.id};
     return publicationTarget(db,repository,store.get(repository)?.repositoryId,number,source,pub,evidence);
   }
   if (direct) {
-    if (legacy || direct.repository!==repository) throw unresolved();
+    if (direct.repository!==repository) throw unresolved();
     return {row:direct,number};
   }
-  if (legacy) return {legacy:true,threadId,repository,number};
   // 回执和正文标识都可能丢失。除非工单早于首次批准，否则不能排除是本次建单。
   for (const p of pending.filter(unknown)) {
     const approved=p.previousApprovals?.[0]?.approvedAt??p.approvedAt;
@@ -90,11 +94,6 @@ function target(store,communication,repository,number,evidence,pending) {
         evidence.repositoryId!==store.get(repository)?.repositoryId ||
         !(proof.createdAt<Math.floor(approved/1000)*1000)) throw unresolved();
   }
-  const bound=store.communicationThreads(repository).some(t=>t.issue===number && !t.releasedAt &&
-    threadBusinessContext(store,t).businessType!=='acceptance');
-  if (bound || store.hasDeliveryReservation(threadId) ||
-      store.orchestrator.listRuns({repository,issueNumber:number,status:['queued','running','waiting','cancelling'],limit:1}).length)
-    throw conflict('该工单已有其他在途任务，请先核对原任务');
   return {number};
 }
 
@@ -119,12 +118,14 @@ export function resolveEntry(store,communication,repository,intent,choice,eviden
   if (ambiguous) {
     const allowNew=intent.kind==='choose';
     if (choice===undefined) return {repository,choices:[...groups.values()],allowNew,ask};
-    if (choice==='new' && allowNew) return {};
+    if (choice==='action:new' && allowNew) return {};
     requirePlan(groups.has(choice),'请重新核对目标任务');
     match=matches.find(m=>(m.row?.id??m.threadId)===choice);
   } else requirePlan(choice===undefined,'当前工单归属已变化，请重新核对');
   if (match.legacy) return match;
+  if (!match.row && intent.readOnly) throw conflict('未找到已关联的任务，未发送消息');
   if (!match.row) return {issue:match.number};
-  if (ask && matches.some(m=>m.location && m.location.status!=='done')) throw unresolved();
-  return {...match,ask};
+  const locations=matches.filter(m=>m.row?.id===match.row.id).map(m=>m.location??{number:m.number});
+  if (ask && locations.some(l=>l.document && l.status!=='done')) throw unresolved();
+  return {...match,ask,locations,location:locations.find(l=>l.document)};
 }

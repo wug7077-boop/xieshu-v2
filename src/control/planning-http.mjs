@@ -1,3 +1,4 @@
+import { issueIntent, requirePlan } from '../domain/planning.mjs';
 import { communicationError, communicationRepository, onlyFields } from '../domain/communication.mjs';
 import { authenticate, permits } from './communication-access.mjs';
 
@@ -26,9 +27,9 @@ export async function servePlanning({req,res,service,planning,grant,send,parts,q
   }
   if (!id && post) {
     const input = await readJson(req);
-    const fromLink=typeof input?.text==='string' &&
-      input.text.match(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/issues\/\d+\b/i)?.[1];
-    const repository=communicationRepository(input?.repository || fromLink);
+    const selected=input?.repository || (typeof input?.text==='string' && issueIntent(input.text).repository);
+    requirePlan(selected,'请先选择项目，或粘贴完整的 GitHub 工单链接');
+    const repository=communicationRepository(selected);
     const authorize=()=>{if (!can(repository,authenticate(req.headers,service.grant))) denied();};
     authorize();
     const result=await planning.create({...input,repository},authorize);

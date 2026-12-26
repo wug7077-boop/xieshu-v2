@@ -802,13 +802,20 @@ test('工单入口同时处理纯定位和同任务多单追问，重复提交�
   await f.post(await f.approve());
   await f.wait('verified');
   const calls=[...f.calls];
-  for (const text of ['#100','https://github.com/acme/reports/issues/102#issuecomment-5','#101']) {
+  for (const text of ['#100','https://github.com/acme/reports/issues/102#issuecomment-5','#101',
+    '#100 / #101','#101.','#102：只看记录','#100 仅查看，不要发送','https://github.com/acme/reports/issues/101.']) {
     const {body,status}=await f.request('',{...create,text,operationKey:randomUUID()});
     assert.equal(status,200);
     assert.equal(body.id,f.id);
     assert.equal(body.location.number,Number(text.match(/10\d/)[0]));
   }
   assert.deepEqual(f.calls,calls);
+  for (const text of ['#100 是旧方案，我想做一个新需求','#100 版本讨论','https://github.com/acme/reports/issues/101 是例子',
+    '#101 我想另开一个任务，可以吗？','请看看新页面，样式参考 #102']) {
+    const res=await f.request('',{...create,text,operationKey:randomUUID()});
+    assert.equal(res.body.choices?.[0]?.id,f.id,text);
+    assert.deepEqual(f.calls,calls);
+  }
   const q={...create,text:'#102 为什么要依赖 #101？',operationKey:'ask-once'};
   const result=await Promise.all([f.request('',q),f.request('',q)]);
   assert.deepEqual(f.calls,[...calls,'send']);
@@ -816,10 +823,22 @@ test('工单入口同时处理纯定位和同任务多单追问，重复提交�
   for (const r of result) {
     assert.equal(r.body.id,f.id);
     assert.equal(r.body.location.number,102);
+    assert.deepEqual(r.body.locations.map(l=>l.number),[102,101]);
     assert.equal(r.body.asked,true);
   }
+  assert.deepEqual(f.planning.get(f.id).view.locations,result[0].body.locations);
   assert.equal((await f.request('',{...q,text:'#102 换个问题？'})).status,409);
   assert.equal((await f.request('')).body.tasks.length,1);
+  const {projectId}=f.store.projectIdentity(repository);
+  f.communication.bind({repository,issue:100,projectId,containerId:'standalone-task',instanceId:'issue:100',session:randomUUID()});
+  f.store.orchestrator.createRun({repository,flowType:'single-pr-delivery',status:'running',context:{issue:101}});
+  f.store.reserveDeliveryThread(f.communication.resolveSubject({repository,issue:102}));
+  for (const number of [100,101,102]) {
+    const res=await f.request('',{...create,text:'#'+number+' 进度如何？',operationKey:randomUUID()});
+    assert.equal(res.status,409);
+    assert.equal(res.body.id,undefined);
+  }
+  assert.deepEqual(f.calls,[...calls,'send']);
 });
 
 test('参考和跨任务问题先选择，页面提供的目标不能越过原文候选，选择前无投递',async t=>{
@@ -838,6 +857,12 @@ test('参考和跨任务问题先选择，页面提供的目标不能越过原�
   await f.planning.start(other);
   const q={...create,text:'比较 #100 和 #303 的关系',operationKey:'choose-mixed'};
   const sent=f.calls.slice();
+  for(const text of ['#100/#303 怎么排？',
+    'https://github.com/acme/reports/issues/100#issuecomment-12,https://github.com/acme/reports/issues/303 哪张先做？']) {
+    const choice=await f.request('',{...q,text,operationKey:randomUUID()});
+    assert.deepEqual(choice.body.choices?.map(c=>c.id),[f.id,other],text);
+    assert.deepEqual(f.calls,sent);
+  }
   const ambiguous=await f.request('',q);
   assert.deepEqual(ambiguous.body.choices.map(c=>c.id),[f.id,other]);
   assert.deepEqual(f.calls,sent);
@@ -846,6 +871,9 @@ test('参考和跨任务问题先选择，页面提供的目标不能越过原�
   assert.equal(f.messages.at(-1).text,q.text);
   assert.equal((await f.request('',{...q,choice:other})).status,409);
   assert.deepEqual(f.calls,[...sent,'send']);
+  f.store.orchestrator.createRun({repository,flowType:'single-pr-delivery',status:'running',context:{issue:303}});
+  assert.equal((await f.request('',{...q,text:'#303 进度？',operationKey:'occupied'})).status,409);
+  assert.deepEqual(f.calls,[...sent,'send']);
 });
 
 test('工单身份变化不得续聊，旧清单回读真实身份，错仓和伪造链接不会建树',async t=>{
@@ -853,6 +881,12 @@ test('工单身份变化不得续聊，旧清单回读真实身份，错仓和�
   await f.post(await f.approve());await f.wait('verified');
   const open=(text='#101')=>f.request('',{repository,text,operationKey:randomUUID()});
   const n=f.calls.length;
+  f.hooks.repositoryId=777;
+  await f.reconcile();await f.wait('conflict');
+  assert.equal((await open('#101 进度如何？')).status,409);
+  delete f.hooks.repositoryId;
+  assert.equal((await open()).body.id,f.id);
+  await f.reconcile();await f.wait('verified');
   const record=f.record();
   delete record.manifest.repositoryId; // 上线前发布的旧清单
   f.store.planning.savePublication(record);
@@ -888,6 +922,9 @@ test('父单可以提前找回，子单丢回执时只定位恢复记录，标�
   assert.equal(parent.body.location.status,'done');
   assert.equal((await ask('#101')).status,409);
   delete f.hooks.find;
+  f.hooks.repositoryId=777;
+  assert.equal((await ask('#101')).status,409);
+  delete f.hooks.repositoryId;
   const found=await ask('#101');
   assert.equal(found.body.id,f.id);
   assert.equal(found.body.location.status,'pending');
@@ -991,13 +1028,14 @@ test('普通引用新建需求不会绑定参考单，原话只发到新会话',
   const ref={...create,text:'参考 #100 做另一项需求',operationKey:'new-ref'};
   assert.equal((await f.request('',ref)).body.allowNew,true);
   f.native.launch=async()=>({session:randomUUID(),worktree:'demo::/new',agent:'codex'});
-  const input={...ref,choice:'new'};
+  const input={...ref,choice:'action:new'};
   const {body}=await f.request('',input);
   assert.notEqual(body.id,f.id);
   await f.planning.start(body.id);
   assert.equal((await f.request('',input)).body.id,body.id);
   assert.equal(f.messages.filter(m=>m.text.endsWith('\n用户需求\n'+ref.text)).length,1);
   assert.equal(f.planning.get(body.id).issue,undefined);
+  for(const choice of [f.id,'invalid']) assert.equal((await f.request('',{...input,choice})).status,409);
   assert.equal((await f.request('',{...create,text:'#100',operationKey:'check-ref'})).body.id,f.id);
 });
 
@@ -1011,6 +1049,8 @@ test('完整链接可从问题中识别项目，明确打开和裸编号只定�
     assert.equal(res.body.id,f.id);
     assert.deepEqual(f.calls,before);
   }
+  assert.equal((await open('#404 仅查看，不要发送')).status,409);
+  assert.deepEqual(f.calls,before);
   const q='看看 https://github.com/acme/reports/issues/100 的进度';
   assert.equal((await open(q,'')).body.asked,true);
   assert.equal(f.messages.at(-1).text,q);

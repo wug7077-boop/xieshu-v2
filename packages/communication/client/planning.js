@@ -85,9 +85,6 @@ async function home() {
   const reset=()=>{choices.hidden=true;choices.replaceChildren();};
   picker.onchange=idea.oninput=reset;
   const submit=connectForm($('create'),idea,async input=>{
-    if (!picker.value && !/https:\/\/github\.com\/[^/]+\/[^/]+\/issues\/\d+/i.test(input.text)) {
-      throw Error('请先选择项目，或粘贴完整的 GitHub 工单链接');
-    }
     const project=picker.value;
     const row=await api('',{...input,repository:picker.value});
     if (input.text!==idea.value || project!==picker.value) return false;
@@ -110,18 +107,20 @@ async function home() {
       };
       for (const c of row.choices) option(c.id,c.numbers.map(n=>'#'+n).join('、')+'　'+c.title,
         c.legacy?'另页打开，不发送':row.ask?'发送原文':'打开',c.legacy && row.repository);
-      if (row.allowNew) option('new','作为新需求','新建并发送');
+      if (row.allowNew) option('action:new','作为新需求','新建并发送');
       choices.hidden=false;
       return false;
     }
     if (row.legacy) return location.assign('./?'+new URLSearchParams({repository:row.repository,thread:row.threadId}));
     const dest=new URL(url(row.repository,row.id),location.href);
     if (row.location) {
-      const {document,revision,number,status}=row.location;
+      const {document,revision}=row.location;
       dest.searchParams.set('document',document);
       dest.searchParams.set('revision',revision);
       dest.searchParams.set('launchView','outcome');
-      if (status==='done') dest.searchParams.set('issue',number);
+      for (const loc of row.locations) {
+        if (loc.status==='done') dest.searchParams.append('issue',loc.number);
+      }
       if (row.asked) dest.searchParams.set('side','chat');
     }
     location.assign(dest);
@@ -488,11 +487,13 @@ async function room() {
   await refresh();
   if (params.has('document')) side(params.get('side')!=='chat');
   if (params.has('issue') && launchMode==='outcome') {
-    const step=[...$('article').querySelectorAll('.publish-step')].find(s=>s.dataset.issue===params.get('issue'));
-    if (step) {
-      step.classList.add('current-issue');
-      step.setAttribute('aria-current','true');
-      if (params.get('side')!=='chat' || step.offsetWidth) step.scrollIntoView({block:'center'});
+    const steps=[...$('article').querySelectorAll('.publish-step')];
+    const selected=params.getAll('issue').map(n=>steps.find(s=>s.dataset.issue===n)).filter(Boolean);
+    for (const step of selected) step.classList.add('current-issue');
+    const first=selected[0];
+    if (first) {
+      first.setAttribute('aria-current','true');
+      if (params.get('side')!=='chat' || first.offsetWidth) first.scrollIntoView({block:'center'});
     }
   }
   const events=new EventSource('api/events?task='+encodeURIComponent(task));
